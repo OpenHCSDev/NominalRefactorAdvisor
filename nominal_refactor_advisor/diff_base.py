@@ -60,7 +60,7 @@ from nominal_refactor_advisor.diff_report_inputs import (
 from nominal_refactor_advisor.result_reuse import ResultReuse, ReuseKey
 from nominal_refactor_advisor.finding_fix import FixAnchor
 from nominal_refactor_advisor.fork_point_types import ForkPointIdentity, ForkPointKey
-from nominal_refactor_advisor.new_type_errors import type_errors_written
+from nominal_refactor_advisor.new_type_errors import TypeErrorsReadyProgress, type_errors_written
 from nominal_refactor_advisor.remembered_facts import remembered_facts_written
 from nominal_refactor_advisor.spelled_locations import spelled_locations_written
 from nominal_refactor_advisor.repeated_measurement import repeated_measurements_written
@@ -2410,6 +2410,34 @@ def run_diff_base_analysis(
                 """The report over the parsed head: both sides' findings and every
                 diff-only gate."""
 
+                head_preparation_seconds = time.perf_counter() - t_head
+                t_projection = time.perf_counter()
+                base_modules = _project_base_modules(
+                    repo_root,
+                    head_modules,
+                    base_scope.analysis_roots if base_scope is not None else anchor_scope.analysis_roots,
+                    source_policy,
+                    git_changes=git_changes,
+                    untracked_paths=untracked_paths,
+                    base_sources=submitted.base_sources,
+                )
+                base_input = DiffSourceInput.captured(base_modules, _module_sources_digest(base_modules))
+                base_preparation_seconds = time.perf_counter() - t_projection
+                type_findings = type_errors_written(
+                    head_modules,
+                    base_modules,
+                    repo_root,
+                    git_changes.renamed,
+                    ForkPointKey.of(
+                        repo_root=str(repo_root),
+                        fork_point=base_commit,
+                        base_sources=base_input.identity,
+                        code=code_identity(),
+                    ),
+                )
+                TypeErrorsReadyProgress(type_findings).publish()
+                t_head_analysis = time.perf_counter()
+
                 if head_scope is None:
                     head_findings: tuple[RefactorFinding, ...] = ()
                 else:
@@ -2429,18 +2457,11 @@ def run_diff_base_analysis(
                         _normalize_finding_paths(finding, repo_root)
                         for finding in head_result.findings
                     )
-                head_seconds = round(time.perf_counter() - t_head, 3)
+                head_seconds = round(
+                    head_preparation_seconds + time.perf_counter() - t_head_analysis, 3,
+                )
 
                 t_base = time.perf_counter()
-                base_modules = _project_base_modules(
-                    repo_root,
-                    head_modules,
-                    base_scope.analysis_roots if base_scope is not None else anchor_scope.analysis_roots,
-                    source_policy,
-                    git_changes=git_changes,
-                    untracked_paths=untracked_paths,
-                    base_sources=submitted.base_sources,
-                )
                 if base_scope is None:
                     base_findings: tuple[RefactorFinding, ...] = ()
                 else:
@@ -2463,7 +2484,7 @@ def run_diff_base_analysis(
                         )
                         for finding in base_result.findings
                     )
-                base_seconds = round(time.perf_counter() - t_base, 3)
+                base_seconds = round(base_preparation_seconds + time.perf_counter() - t_base, 3)
 
                 changed_file_set = frozenset(changed_files)
                 new_findings, gone_findings, unchanged_findings = _diff_normalized_findings(
@@ -2554,7 +2575,6 @@ def run_diff_base_analysis(
                 head_by_path = tuple(
                     (_relative_posix(str(module.path), repo_root), module) for module in head_modules
                 )
-                base_input = DiffSourceInput.captured(base_modules, _module_sources_digest(base_modules))
                 written_text_findings = tuple(
                     _normalize_finding_paths(written.finding(), repo_root)
                     for written in (
@@ -2574,18 +2594,7 @@ def run_diff_base_analysis(
                             base_sources_by_path,
                             DeclaredRoot.project_name(repo_root),
                         ),
-                        *type_errors_written(
-                            head_modules,
-                            base_modules,
-                            repo_root,
-                            git_changes.renamed,
-                            ForkPointKey.of(
-                                repo_root=str(repo_root),
-                                fork_point=base_commit,
-                                base_sources=base_input.identity,
-                                code=code_identity(),
-                            ),
-                        ),
+                        *type_findings,
                     )
                 )
                 adoption_gate_findings = _newly_introduced_adoption_and_factory_findings(
