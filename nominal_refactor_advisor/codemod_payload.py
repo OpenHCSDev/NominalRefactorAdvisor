@@ -10,7 +10,6 @@ from dataclasses import fields as dataclass_fields
 from enum import StrEnum
 from functools import lru_cache
 from nominal_refactor_advisor.case_root import Case
-from nominal_refactor_advisor.models import SourceLineReference
 from typing import (
     ClassVar,
     Generic,
@@ -26,6 +25,7 @@ from nominal_refactor_advisor.json_reports import (
     declared_dataclass_field,
     json_report_object,
 )
+from nominal_refactor_advisor.source_location import SourceLineReference
 
 PayloadOwnerT = TypeVar("PayloadOwnerT")
 PayloadValueT = TypeVar("PayloadValueT")

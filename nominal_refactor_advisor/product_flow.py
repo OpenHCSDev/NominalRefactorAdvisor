@@ -44,7 +44,6 @@ from nominal_refactor_advisor.annotation_semantics import (
     NOMINAL_ANNOTATION_SOURCE_AUTHORITY,
 )
 from nominal_refactor_advisor.ast_tools import (
-    BuiltinCall,
     CollectedFamily,
     CompactModuleIdentity,
     EagerFunctionAnnotationVisitor,
@@ -53,6 +52,7 @@ from nominal_refactor_advisor.ast_tools import (
     VariableAnnotationVisitorABC,
     is_docstring_statement,
 )
+from nominal_refactor_advisor.builtin_calls import BuiltinCall
 from nominal_refactor_advisor.call_binding import (
     CallValueT,
     CompactBoundCallArgument as CompactBoundCallArgument,

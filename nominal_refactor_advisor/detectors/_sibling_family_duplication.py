@@ -62,7 +62,7 @@ from nominal_refactor_advisor.installed_ancestry import (
     InstalledAncestry,
     installed_external_ancestry,
 )
-from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
+from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relocation_observations import scoped_definitions
@@ -77,6 +77,7 @@ from nominal_refactor_advisor.role_suffixes import (
     is_non_dunder_method,
     trailing_role_suffix,
 )
+from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 _MIN_SIBLING_METHOD_COUNT = 3

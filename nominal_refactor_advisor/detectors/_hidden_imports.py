@@ -15,11 +15,12 @@ from nominal_refactor_advisor.hidden_imports import (
     HiddenImportModuleFacts,
     HiddenImportModuleFamily,
 )
-from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
+from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.hidden_imports import (
     HiddenImportFindingRecipeSynthesizer,
 )
+from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 

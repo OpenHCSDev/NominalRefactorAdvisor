@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Generic, TypeVar
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
+from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.class_syntax_facets import (
     CompactClosedAxisBranchFunction,
     CompactNamedProjectionSurface,
@@ -28,7 +29,6 @@ from nominal_refactor_advisor.refactors.autoregister import (
 from nominal_refactor_advisor.semantic_algebra import ObjectFamilyShape
 from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
 from nominal_refactor_advisor.ast_tools import (
-    BuiltinCallName,
     CompactModuleIdentity,
     PythonSourcePathPolicy,
     SourceModule,
@@ -53,6 +53,10 @@ from nominal_refactor_advisor.native_syntax import NativePythonSyntaxIndex
 from nominal_refactor_advisor.registry_identity import (
     INHERITABLE_AUTOREGISTER_CONFIGURATION_ATTRIBUTE_NAMES,
 )
+from nominal_refactor_advisor.source_location import (
+    SourceLineReference,
+    SourceLocation,
+)
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 from typing import cast
@@ -76,8 +80,6 @@ from nominal_refactor_advisor.models import (
     RefactorFinding,
     RegistrationMetrics,
     RepeatedMethodMetrics,
-    SourceLineReference,
-    SourceLocation,
     WitnessCarrierMetrics,
 )
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA

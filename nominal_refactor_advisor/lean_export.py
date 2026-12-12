@@ -15,8 +15,9 @@ from typing import ClassVar, Mapping
 from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.detectors._base import high_confidence_spec
-from nominal_refactor_advisor.models import FindingSpec, RefactorFinding, SourceLocation
+from nominal_refactor_advisor.models import FindingSpec, RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.json_reports import JsonObject
 

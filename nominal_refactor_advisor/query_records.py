@@ -46,7 +46,7 @@ def query_cache_revision(builder: str = "nominal_refactor_advisor.query_index") 
 
 def _package_module_path(package: Path, name: str) -> Path | None:
     """The source file of package module `name`, or None for a name imported from a module
-    (`from nominal_refactor_advisor.models import SourceLocation` names a class, not a module)."""
+    (`from nominal_refactor_advisor.source_location import SourceLocation` names a class, not a module)."""
 
     relative = Path(*name.split(".")[1:])
     for candidate in (package / relative / "__init__.py", (package / relative).with_suffix(".py")):

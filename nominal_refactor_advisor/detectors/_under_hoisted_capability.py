@@ -27,11 +27,9 @@ from nominal_refactor_advisor.detectors._base import (
     high_confidence_spec,
 )
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
-from nominal_refactor_advisor.models import (
-    HierarchyCandidateMetrics,
-    SourceLocation,
-)
+from nominal_refactor_advisor.models import HierarchyCandidateMetrics
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 

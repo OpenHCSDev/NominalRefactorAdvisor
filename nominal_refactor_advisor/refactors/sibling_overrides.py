@@ -83,10 +83,7 @@ from nominal_refactor_advisor.codemod_statement_source import (
     StatementDeletionSource,
     StatementSource,
 )
-from nominal_refactor_advisor.models import (
-    RefactorFinding,
-    SourceLocation,
-)
+from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactor_concepts import SiblingOverrideConcept
 from nominal_refactor_advisor.registration_facets import _direct_class_assignments
@@ -132,6 +129,7 @@ from nominal_refactor_advisor.refactors.restated_overrides import (
     method_header_annotations,
     next_binder,
 )
+from nominal_refactor_advisor.source_location import SourceLocation
 
 
 @dataclass(frozen=True)

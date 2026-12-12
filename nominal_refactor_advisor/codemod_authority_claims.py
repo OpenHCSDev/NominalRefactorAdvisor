@@ -13,10 +13,7 @@ from nominal_refactor_advisor.codemod_payload import (
 )
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
-from nominal_refactor_advisor.models import (
-    RefactorFinding,
-    SourceLocation,
-)
+from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.semantic_descent import (
     AuthorityClaim,
@@ -29,6 +26,7 @@ from nominal_refactor_advisor.source_index import (
     AstTargetDigest,
     SourceIndex,
 )
+from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import (
     CertificationLevel,
     ConfidenceLevel,

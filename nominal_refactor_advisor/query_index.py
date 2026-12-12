@@ -54,6 +54,7 @@ from nominal_refactor_advisor.query_records import (
     _declared_words,
     _suggest_close_names,
 )
+from nominal_refactor_advisor.query_syntax import _RootSyntaxStamps, _SourceSyntaxStamp
 from nominal_refactor_advisor.source_identity import (
     PythonSourcePathDiscovery,
     PythonSourcePathPolicy,
@@ -551,23 +552,6 @@ def _write_pickle_atomic(path: Path, payload: object) -> None:
         Path(temporary.name).unlink(missing_ok=True)
 
 
-@dataclass(frozen=True)
-class _SourceSyntaxStamp:
-    mtime_ns: int
-    byte_size: int
-    syntax_digest: str
-
-    def matches(self, mtime_ns: int, byte_size: int) -> bool:
-        return self.mtime_ns == mtime_ns and self.byte_size == byte_size
-
-
-@dataclass
-class _RootSyntaxStamps:
-    """Only checked disk syntax identities; never another copy of module facts."""
-
-    sources: dict[str, _SourceSyntaxStamp]
-
-
 class _ModuleSummaries:
     """One compilation authority, also used when persistence is disabled."""
 
@@ -590,10 +574,19 @@ class _ModuleSummaries:
     def store_syntax(self, inputs: ModuleSummaryInput, syntax: bytes) -> None:
         self._syntax[inputs] = syntax
 
+    def inputs_for(
+        self, identity: PythonModulePathIdentity, syntax_digest: str, roots: frozenset[str]
+    ) -> ModuleSummaryInput:
+        return ModuleSummaryInput.from_digest(
+            identity, syntax_digest, roots,
+            producer_revision=query_cache_revision(_summarize_module.__module__),
+        )
+
     def for_tree(
         self, identity: PythonModulePathIdentity, tree: ast.Module, roots: frozenset[str]
     ) -> tuple[ModuleSummaryInput, ModuleSummary]:
-        inputs, syntax = ModuleSummaryInput.capture(identity, tree, roots)
+        syntax = ModuleSummaryInput.syntax_bytes(tree)
+        inputs = self.inputs_for(identity, hashlib.sha256(syntax).hexdigest(), roots)
         return inputs, self.for_input(inputs, tree, syntax)
 
     def for_input(
@@ -655,7 +648,10 @@ class _CachedModuleSummaries(_ModuleSummaries):
         _write_pickle_atomic(self._module_path(inputs), summary)
 
     def _root_path(self, root: Path, include_tests: bool) -> Path:
-        identity = (str(root), include_tests, query_cache_revision(), query_runtime_identity())
+        identity = (
+            str(root), include_tests,
+            query_cache_revision(_SourceSyntaxStamp.__module__), query_runtime_identity(),
+        )
         key = hashlib.sha256(pickle.dumps(identity, protocol=pickle.HIGHEST_PROTOCOL)).hexdigest()
         return self.directory / "roots" / f"{key}.pkl"
 
@@ -729,12 +725,11 @@ class _DiskQuerySource(_QuerySource):
         stat = self.source_stat
         stamp = self.stamps.sources.get(self.source_path)
         if stamp is not None and stamp.matches(stat.st_mtime_ns, stat.st_size):
-            inputs = ModuleSummaryInput.from_digest(self.identity, stamp.syntax_digest, roots)
+            inputs = summaries.inputs_for(self.identity, stamp.syntax_digest, roots)
             summary = summaries.get(inputs)
             if summary is not None:
                 return summary
-        text = self.identity.path.read_text(encoding="utf-8", errors="replace")
-        tree = ast.parse(text, filename=self.source_path)
+        tree = _SourceSyntaxStamp.read_tree(self.identity.path, self.source_path)
         summaries.parsed_count += 1
         inputs, summary = summaries.for_tree(self.identity, tree, roots)
         self.stamps.sources[self.source_path] = _SourceSyntaxStamp(
@@ -790,7 +785,7 @@ class _RecordedQuerySource(_QuerySource):
         if self.summary.inputs.repo_roots == roots:
             summaries.hit_count += 1
             return self.summary
-        inputs = ModuleSummaryInput.from_digest(
+        inputs = summaries.inputs_for(
             self.identity, self.summary.inputs.syntax_digest, roots
         )
         summary = summaries.get(inputs)

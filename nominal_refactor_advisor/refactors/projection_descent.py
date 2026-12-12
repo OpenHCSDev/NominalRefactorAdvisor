@@ -15,10 +15,10 @@ from functools import cached_property
 from typing import cast
 
 from nominal_refactor_advisor.ast_tools import (
-    BuiltinCallName,
     ParsedModule,
     statements_without_docstring,
 )
+from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.class_families.parsed_index import (
     ClassFamilyIndex,
     IndexedClass,

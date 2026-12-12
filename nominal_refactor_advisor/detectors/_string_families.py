@@ -26,12 +26,12 @@ from nominal_refactor_advisor.models import (
     FindingMetrics,
     ImpactDelta,
     RefactorFinding,
-    SourceLocation,
 )
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.finding_recipes import (
     SourceDesignLeadRecipeSynthesizer,
 )
+from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.string_families import (
     StringFamily,
     StringKeySiteFamily,

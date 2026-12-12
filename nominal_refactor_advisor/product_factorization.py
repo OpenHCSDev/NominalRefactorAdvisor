@@ -25,7 +25,6 @@ from nominal_refactor_advisor.models import (
     DefaultBasePickSpec,
     FindingMetrics,
     RefactorFinding,
-    SourceLocation,
 )
 from nominal_refactor_advisor.overlap_receipts import OverlapReceiptKind
 from nominal_refactor_advisor.relation_factorization import (
@@ -35,6 +34,7 @@ from nominal_refactor_advisor.relation_factorization import (
     RequiredRelationPair,
     factor_laminar_relation,
 )
+from nominal_refactor_advisor.source_location import SourceLocation
 
 _EXACT_GAP_MAX_BUNDLES = 8
 _EXACT_GAP_MAX_CLASSES = 10

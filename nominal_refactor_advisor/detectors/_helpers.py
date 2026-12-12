@@ -28,6 +28,10 @@ from nominal_refactor_advisor.ast_field_decoders import (
     end_line_numbers,
     variadic_parameters,
 )
+from nominal_refactor_advisor.builtin_calls import (
+    BuiltinCall,
+    BuiltinCallName,
+)
 from nominal_refactor_advisor.class_families.parsed_index import (
     ClassFamilyIndex,
     IndexedClass,
@@ -42,6 +46,7 @@ from nominal_refactor_advisor.class_method_facets import (
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
 from nominal_refactor_advisor.class_syntax_facets import annotation_type_names
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.annotation_semantics import (
     CLASSVAR_ANNOTATION_AUTHORITY,
@@ -55,8 +60,6 @@ from nominal_refactor_advisor.ast_projection import (
     single_name_targets,
 )
 from nominal_refactor_advisor.ast_tools import (
-    BuiltinCall,
-    BuiltinCallName,
     SourceModule,
     walk_function_body_nodes,
 )
@@ -101,7 +104,6 @@ from nominal_refactor_advisor.ast_tools import (
     statements_without_docstring,
 )
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
-from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
 from nominal_refactor_advisor.observation_shapes import (
     BuilderCallShape,

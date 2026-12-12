@@ -31,11 +31,11 @@ from nominal_refactor_advisor.models import (
     CarriedReferenceRewrites,
     CoveredReferenceRewrites,
     RefactorFinding,
-    SourceLocation,
     StoppedReferenceRewrites,
 )
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.observation_shapes import RestatingSite
+from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.detectors._restated_facts import (
     JoinedRestatedFactDetector,

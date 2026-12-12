@@ -6,6 +6,7 @@ surface.
 
 from __future__ import annotations
 
+from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from collections import defaultdict
 from dataclasses import dataclass
@@ -17,7 +18,6 @@ from nominal_refactor_advisor.models import (
     MappingMetrics,
     RefactorFinding,
     RepeatedMethodMetrics,
-    SourceLocation,
 )
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.detectors._base import (

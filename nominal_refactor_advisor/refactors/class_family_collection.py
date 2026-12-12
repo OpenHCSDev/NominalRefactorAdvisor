@@ -10,7 +10,7 @@ from typing import Self, cast
 from nominal_refactor_advisor.assignment_projection import (
     SingleAssignmentAndValueNameProjection,
 )
-from nominal_refactor_advisor.ast_tools import BuiltinCallName
+from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.class_families.parsed_index import (
     ClassFamilyIndex,
     IndexedClass,

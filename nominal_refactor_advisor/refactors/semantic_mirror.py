@@ -38,7 +38,6 @@ from nominal_refactor_advisor.models import (
     FindingMetrics,
     MappingMetrics,
     RefactorFinding,
-    SourceLocation,
 )
 from nominal_refactor_advisor.registry_identity import mro_registry_value
 from nominal_refactor_advisor.semantic_descent import PresentationProjectionKind
@@ -47,6 +46,7 @@ from nominal_refactor_advisor.source_index import (
     AstTargetDigest,
     AstTargetNodeKind,
 )
+from nominal_refactor_advisor.source_location import SourceLocation
 
 
 @dataclass(frozen=True, kw_only=True)

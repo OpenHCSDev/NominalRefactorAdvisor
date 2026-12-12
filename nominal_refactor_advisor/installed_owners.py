@@ -43,7 +43,6 @@ from nominal_refactor_advisor.cache_paths import AdvisorCacheLayout
 from nominal_refactor_advisor.class_creation_store import CreatedClassStore
 from nominal_refactor_advisor.class_index import CompactModuleClassHeader
 from nominal_refactor_advisor.declared_root import DeclaredRoot
-from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.owner_candidates import (
     OwnerCandidate,
     OwnerCost,
@@ -53,6 +52,7 @@ from nominal_refactor_advisor.python_module_identity import PythonModulePathIden
 from nominal_refactor_advisor.source_identity import PACKAGE_INIT_FILE_NAME
 from nominal_refactor_advisor.receipts import Receipt
 from nominal_refactor_advisor.scan_cache import ScanCache
+from nominal_refactor_advisor.source_location import SourceLocation
 
 
 _FRAMEWORK_METACLASS_BASES: frozenset[str] = frozenset({"type", "ABCMeta"})

@@ -15,8 +15,8 @@ from enum import StrEnum
 from typing import Self
 
 from nominal_refactor_advisor.json_reports import SemanticRecord, json_report_property
-from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.source_location import SourceLocation
 
 
 class ReceiptKind(StrEnum):

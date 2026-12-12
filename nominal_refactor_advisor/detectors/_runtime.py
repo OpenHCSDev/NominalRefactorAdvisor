@@ -22,6 +22,10 @@ from typing import Generic, TypeAlias, TypeVar, cast
 from tree_sitter import Node
 
 from nominal_refactor_advisor.ast_field_decoders import exception_types, import_modules
+from nominal_refactor_advisor.builtin_calls import (
+    BuiltinCall,
+    BuiltinCallName,
+)
 from nominal_refactor_advisor.detectors._regex_bundle import (
     RepeatedLocalRegexBundleDetector,
 )
@@ -30,8 +34,6 @@ from nominal_refactor_advisor.class_syntax_facets import CompactExactTypeGuard
 from nominal_refactor_advisor.foreign_family import AssignmentStatement
 from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection
 from nominal_refactor_advisor.ast_tools import (
-    BuiltinCall,
-    BuiltinCallName,
     CollectedFamily,
     CollectedFamilyDemand,
     LITERAL_DISPATCH_CASE_MATCHER,
@@ -96,7 +98,6 @@ from nominal_refactor_advisor.models import (
     ConstructorOwnedMappingMetrics,
     HierarchyCandidateMetrics,
     RefactorFinding,
-    SourceLocation,
 )
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.observation_shapes import (
@@ -125,6 +126,7 @@ from nominal_refactor_advisor.semantic_identity import (
 )
 from nominal_refactor_advisor.semantic_algebra import ObjectFamilyShape
 from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
+from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.type_keyed_behavior import (
     TypeKeyedBehaviorProjectionComponent,

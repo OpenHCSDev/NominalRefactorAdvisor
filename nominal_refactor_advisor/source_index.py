@@ -27,12 +27,12 @@ from nominal_refactor_advisor.json_reports import (
     json_report_field_metadata,
     json_report_property,
 )
-from nominal_refactor_advisor.models import (
-    RefactorFinding,
+from nominal_refactor_advisor.models import RefactorFinding
+from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
+from nominal_refactor_advisor.source_location import (
     SourceLocation,
     stable_source_location_id,
 )
-from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 
 SourceTargetIdentityValueT = TypeVar(
     "SourceTargetIdentityValueT",

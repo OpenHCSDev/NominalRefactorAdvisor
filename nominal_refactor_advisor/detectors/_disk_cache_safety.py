@@ -45,7 +45,6 @@ from nominal_refactor_advisor.models import (
     FindingBuildContext,
     HierarchyCandidateMetrics,
     RefactorFinding,
-    SourceLocation,
 )
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
@@ -53,6 +52,7 @@ from nominal_refactor_advisor.restated_fact_observations import (
     RestatingSiteFamily,
     RestatingSiteModule,
 )
+from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 _CACHE_CLASS_SUFFIXES = ("Cache", "CachePolicy", "CacheStore")

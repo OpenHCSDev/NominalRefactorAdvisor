@@ -139,7 +139,6 @@ from nominal_refactor_advisor.json_reports import json_report_field
 from nominal_refactor_advisor.models import (
     MappingMetrics,
     RefactorFinding,
-    SourceLocation,
 )
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
 from nominal_refactor_advisor.owner_candidates import (
@@ -168,6 +167,7 @@ from nominal_refactor_advisor.source_index import (
     AstTargetDigest,
     AstTargetNodeKind,
 )
+from nominal_refactor_advisor.source_location import SourceLocation
 
 
 @dataclass(frozen=True)

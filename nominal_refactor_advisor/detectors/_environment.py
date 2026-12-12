@@ -13,6 +13,8 @@ from typing import ClassVar
 
 from metaclass_registry import AutoRegisterMeta
 
+from nominal_refactor_advisor.builtin_calls import BuiltinCallName
+from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations
@@ -22,7 +24,6 @@ from nominal_refactor_advisor.ast_projection import (
     StatementValues,
 )
 from nominal_refactor_advisor.ast_tools import (
-    BuiltinCallName,
     CollectedFamily,
     ParsedModule,
     SourceModule,
@@ -37,7 +38,6 @@ from nominal_refactor_advisor.models import (
     FixedKeyEnvironmentAuthorityWrapperMetrics,
     LocalEnvironmentBooleanParserMetrics,
     RefactorFinding,
-    SourceLocation,
 )
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
 from nominal_refactor_advisor.native_syntax import NativePythonSyntaxIndex

@@ -35,11 +35,11 @@ from nominal_refactor_advisor.ast_projection import (
     single_name_targets,
 )
 from nominal_refactor_advisor.ast_tools import (
-    BuiltinCall,
     ParsedModule,
     ParsedModuleFact,
     PythonSourcePathPolicy,
 )
+from nominal_refactor_advisor.builtin_calls import BuiltinCall
 from nominal_refactor_advisor.class_symbols import (
     ClassSymbolResolutionAuthority,
     referenced_bases,

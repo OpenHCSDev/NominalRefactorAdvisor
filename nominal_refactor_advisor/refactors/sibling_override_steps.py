@@ -73,7 +73,7 @@ from nominal_refactor_advisor.declaration_dependencies import (
     ModuleLexicalDependencyProjection,
 )
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
-from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
+from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactor_concepts import SiblingOverrideStepConcept
 from nominal_refactor_advisor.refactors.class_creation import (
@@ -98,6 +98,7 @@ from nominal_refactor_advisor.refactors.restated_overrides import (
     RestatedOverrideDeletion,
     next_binder,
 )
+from nominal_refactor_advisor.source_location import SourceLocation
 
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 

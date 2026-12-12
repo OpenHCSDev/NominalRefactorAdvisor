@@ -24,7 +24,7 @@ from nominal_refactor_advisor.detectors._base import (
     finding_spec_template,
 )
 from nominal_refactor_advisor.detectors._restated_bases import RestatedBaseCandidate
-from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
+from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.restated_overrides import (

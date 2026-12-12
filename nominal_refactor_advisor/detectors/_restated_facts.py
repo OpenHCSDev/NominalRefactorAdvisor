@@ -50,6 +50,7 @@ from nominal_refactor_advisor.refactors.dispatch_polymorphism import (
     DispatchToPolymorphismOperation,
     LiteralDispatchFindingRecipeSynthesizer,
 )
+from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.type_checker_session import (
     SourceFiles,
     SourceTexts,
@@ -91,7 +92,6 @@ from nominal_refactor_advisor.models import (
     ForwardingFacadeMetrics,
     OwnTypeTestMetrics,
     RefactorFinding,
-    SourceLocation,
 )
 from nominal_refactor_advisor.observation_families import (
     FieldObservationFamily,

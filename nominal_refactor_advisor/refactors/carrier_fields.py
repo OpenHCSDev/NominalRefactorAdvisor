@@ -6,10 +6,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from nominal_refactor_advisor.ast_tools import (
-    BuiltinCall,
     LEXICAL_SCOPE_BINDING_AUTHORITY,
     PythonSourcePathPolicy,
 )
+from nominal_refactor_advisor.builtin_calls import BuiltinCall
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.ast_projection import CallKeyword, CallKeywords
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation

@@ -15,12 +15,12 @@ from typing import Generic, TypeVar
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import (
-    BuiltinCall,
     ParsedModule,
     is_docstring_statement,
     statements_without_docstring,
     _walk_nodes,
 )
+from nominal_refactor_advisor.builtin_calls import BuiltinCall
 from nominal_refactor_advisor.class_families.parsed_index import (
     ClassFamilyIndex,
     IndexedClass,

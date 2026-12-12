@@ -16,12 +16,12 @@ from nominal_refactor_advisor.import_cycle_cuts import CycleCutEdge
 from nominal_refactor_advisor.models import (
     HiddenImportCycleMetrics,
     RefactorFinding,
-    SourceLocation,
 )
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.hidden_import_cuts import (
     HiddenImportCutFindingRecipeSynthesizer,
 )
+from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 

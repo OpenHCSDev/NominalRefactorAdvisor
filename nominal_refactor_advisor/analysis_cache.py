@@ -47,7 +47,7 @@ from nominal_refactor_advisor.implementation_identity import (
     ImplementationSource,
     declaration_implementation_module_names,
 )
-from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
+from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.planner import (
     RefactorExecutionPlanReport,
     build_refactor_execution_plan,
@@ -58,6 +58,7 @@ from nominal_refactor_advisor.semantic_descent import (
     SemanticDescentModuleFamilySignature,
 )
 from nominal_refactor_advisor.source_identity import python_source_cache_signature
+from nominal_refactor_advisor.source_location import SourceLocation
 
 
 @dataclass(frozen=True)

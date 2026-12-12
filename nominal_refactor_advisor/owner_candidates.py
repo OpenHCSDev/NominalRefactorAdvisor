@@ -67,13 +67,13 @@ from nominal_refactor_advisor.models import (
     DeclaredBasePickMetrics,
     DefaultSynthesizedBasePick,
     ProductAxisPick,
-    SourceLocation,
 )
 from nominal_refactor_advisor.fresh_names import (
     has_numbered_declaration_suffix,
     reserve_fresh_declaration_name,
 )
 from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.source_location import SourceLocation
 
 
 MINIMUM_SHARED_WEIGHT = 1.5

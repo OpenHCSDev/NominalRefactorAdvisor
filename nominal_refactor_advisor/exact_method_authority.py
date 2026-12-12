@@ -30,7 +30,6 @@ from nominal_refactor_advisor.descriptor_algebra import (
     AliasProperty,
     CollectionAttributeProjection,
 )
-from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
 from nominal_refactor_advisor.semantic_algebra import UndirectedGraph, VertexIndexEdge
 from nominal_refactor_advisor.semantic_description_length import (
@@ -38,6 +37,7 @@ from nominal_refactor_advisor.semantic_description_length import (
     ExactMethodRoleCompressionProfile,
     ExistingAuthorityMethodPromotionCompressionProfile,
 )
+from nominal_refactor_advisor.source_location import SourceLocation
 
 
 @dataclass(frozen=True)

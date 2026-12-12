@@ -31,7 +31,6 @@ from nominal_refactor_advisor.models import (
     RefactorPatternEvidence,
     RefactorPatternEvidenceCarrier,
     RefactorPlan,
-    SourceLocation,
 )
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relation_factorization import (
@@ -39,6 +38,7 @@ from nominal_refactor_advisor.relation_factorization import (
     RelationFactorizationCertificate,
     RequiredRelation,
 )
+from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import (
     CapabilityTag,
     CertificationLevel,

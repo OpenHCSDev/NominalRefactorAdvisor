@@ -72,7 +72,7 @@ from nominal_refactor_advisor.foreign_family import (
     ReturnStatement,
 )
 from nominal_refactor_advisor.json_reports import JsonObject
-from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
+from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.patterns import PatternId
@@ -94,6 +94,7 @@ from nominal_refactor_advisor.refactors.semantic_mirror import (
     SemanticMirrorRecipeSeedLocations,
 )
 from nominal_refactor_advisor.semantic_descent import PresentationProjectionKind
+from nominal_refactor_advisor.source_location import SourceLocation
 
 _MUTATING_MAPPING_METHODS = frozenset(
     {"clear", "pop", "popitem", "setdefault", "update"}

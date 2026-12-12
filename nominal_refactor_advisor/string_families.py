@@ -35,10 +35,10 @@ from nominal_refactor_advisor.ast_annotation_types import (
 from nominal_refactor_advisor.ast_field_decoders import match_guards, match_patterns
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
-from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.observation_families import ShapeFamily
 from nominal_refactor_advisor.observation_shapes import LinenoSymbolObservationMixin
 from nominal_refactor_advisor.role_suffixes import AstNodeVisitorDispatch
+from nominal_refactor_advisor.source_location import SourceLocation
 
 FALLS_THROUGH = "<falls through>"
 """The branch of a literal a chain names no arm for and has no else: the code after it."""

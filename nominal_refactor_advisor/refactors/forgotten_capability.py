@@ -46,7 +46,7 @@ from nominal_refactor_advisor.codemod_runtime import (
 )
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.declared_family import DeclaredFamily
-from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
+from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactor_concepts import ForgottenCapabilityConcept
 from nominal_refactor_advisor.refactors.class_overlap import (
@@ -66,6 +66,7 @@ from nominal_refactor_advisor.refactors.repeated_leaf_mixin import (
 )
 from nominal_refactor_advisor.restated_fact_observations import is_dunder
 from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
+from nominal_refactor_advisor.source_location import SourceLocation
 
 _MIN_HOLDERS = 3
 _MIN_RESTATEMENTS = 2

@@ -10,7 +10,6 @@ and prune any now-unused imports of the listed subclasses.
 
 from __future__ import annotations
 
-from nominal_refactor_advisor.models import SourceLineReference
 
 import ast
 from abc import ABC, abstractmethod
@@ -62,6 +61,7 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingRecipeSynthesizer,
 )
 from nominal_refactor_advisor.refactors.function_operations import imports_only_read_by
+from nominal_refactor_advisor.source_location import SourceLineReference
 
 
 def is_effectively_abstract_class(
