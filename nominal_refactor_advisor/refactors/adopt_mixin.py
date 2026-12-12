@@ -401,6 +401,19 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
                         "own __dict__ (not blocking): "
                         + (", ".join(reads.own_namespace(member)) or "no reader")
                     )
+                CodemodProgress.phase(
+                    f"Selected {placement.label} placement for {adopter_symbol!r}; "
+                    "source-C3 lookup candidates follow (an unreadable ancestor "
+                    "may answer the name; native dispatch and intended winner unproved)"
+                )
+                for member in sorted(offered | drop_members):
+                    before = resolver.answer(member, old_order, own_members)
+                    after = resolver.answer(member, new_order, kept_members)
+                    change = "unchanged" if before == after else "changed"
+                    CodemodProgress.phase(
+                        f"{adopter_symbol}.{member}: {before!r} -> {after!r} "
+                        f"({change}; None means no indexed source candidate)"
+                    )
                 placements[adopter_symbol] = placement
                 break
             else:
