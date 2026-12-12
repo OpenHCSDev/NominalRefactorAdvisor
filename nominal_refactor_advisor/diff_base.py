@@ -103,6 +103,9 @@ from nominal_refactor_advisor.ast_projection import ExpressionReference, Shallow
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactIndexedClass,
+    CompactModuleClassHeader,
+    build_compact_class_family_index,
+    repository_settled_projections,
 )
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.class_index import CompactRepositoryPublicExposureIndex
@@ -695,9 +698,17 @@ class _HeadClassFamilyIndexHolder:
 
     def index(self) -> CompactClassFamilyIndex:
         if not self._built:
-            self._built = (
-                CompactClassFamilyIndex.from_modules(self._head_modules.modules),
+            # Family context and adoption checks read names, signatures and
+            # ancestry; normalizing every method body supplies none of them.
+            projections = repository_settled_projections(
+                tuple(
+                    CompactModuleClassHeader.declared_in(
+                        module, include_body_facets=False
+                    )
+                    for module in self._head_modules.modules
+                )
             )
+            self._built = (build_compact_class_family_index(projections),)
         return self._built[0]
 
 
