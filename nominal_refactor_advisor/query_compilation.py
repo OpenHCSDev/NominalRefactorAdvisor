@@ -6,6 +6,8 @@ import ast
 import hashlib
 import pickle
 import sys
+from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from dataclasses import astuple, dataclass
 from functools import cache, cached_property, partial
 from pathlib import Path
@@ -83,7 +85,36 @@ class ModuleSummaryInput(PythonImportNamespace, QuerySyntaxInput):
 
 
 @dataclass(frozen=True)
-class ModuleSummary(QuerySourceSnapshot):
+class ModuleSummaryPreparation(QuerySourceSnapshot, ABC):
+    """An admitted module is either already compiled or needs one independent job."""
+
+    inputs: ModuleSummaryInput
+    source_text: QuerySourceText
+
+    @property
+    def syntax_input(self) -> QuerySyntaxInput:
+        return self.inputs
+
+    def pending(self) -> tuple[ModuleSummaryRequest, ...]:
+        return ()
+
+    @abstractmethod
+    def finish(self, compiled: Mapping[ModuleSummaryInput, ModuleSummary]) -> ModuleSummary: ...
+
+
+@dataclass(frozen=True)
+class ModuleSummaryRequest(ModuleSummaryPreparation):
+    syntax: bytes
+
+    def pending(self) -> tuple[ModuleSummaryRequest, ...]:
+        return (self,)
+
+    def finish(self, compiled: Mapping[ModuleSummaryInput, ModuleSummary]) -> ModuleSummary:
+        return compiled[self.inputs]
+
+
+@dataclass(frozen=True)
+class ModuleSummary(ModuleSummaryPreparation):
     """One compilation, ready to bind the current source's path and stat values.
 
     The owned record constructor retains its declared field schema. Deferring
@@ -92,16 +123,13 @@ class ModuleSummary(QuerySourceSnapshot):
     fact readers do not need to load that certificate.
     """
 
-    inputs: ModuleSummaryInput
-    source_text: QuerySourceText
     record_factory: partial[QueryModuleRecord]
     references: tuple[ReferenceSiteTuple, ...]
     field_accesses: tuple[FieldAccessTuple, ...]
     call_sites: tuple[CallSiteTuple, ...]
 
-    @property
-    def syntax_input(self) -> QuerySyntaxInput:
-        return self.inputs
+    def finish(self, compiled: Mapping[ModuleSummaryInput, ModuleSummary]) -> ModuleSummary:
+        return self
 
     def at_source(self, source_path: str, *, mtime_ns: int, byte_size: int) -> QueryModuleRecord:
         return self.record_factory(source_path=source_path, mtime_ns=mtime_ns, byte_size=byte_size)

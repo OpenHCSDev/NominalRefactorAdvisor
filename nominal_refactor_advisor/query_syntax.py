@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import pickle
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from functools import cached_property
@@ -38,6 +39,13 @@ class QuerySyntaxInput(ABC):
     @property
     @abstractmethod
     def cache_key(self) -> str: ...
+
+    def decode_tree(self, syntax: bytes) -> ast.Module:
+        """Decode one positioned syntax certificate without retaining its AST."""
+        tree: object = pickle.loads(syntax)
+        if not isinstance(tree, ast.Module):
+            raise TypeError(f"Invalid captured syntax for {self.cache_key}")
+        return tree
 
 
 class QuerySourceSnapshot(ABC):
