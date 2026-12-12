@@ -19,6 +19,7 @@ Use `nra query --help` and `nra codemod --help` for the complete inventory of th
 | What is this class? MRO, overrides, subclasses | `nra query mro ClassName` |
 | Where is X, who calls it, show its source | `nra query symbol Class.method --source` |
 | Show a known declaration without indexing the whole repository (references are file-scoped) | `nra query symbol EnvironmentStep.apply --root tools/live_training_vm.py --source` |
+| Find a named function inside a method | `nra query symbol Class.method.local_function --root path/to/file.py --source` |
 | Which entry points (`__main__`, `__main__.py`, pyproject scripts) reach X, by which chain? | `nra query reachers Class.method --entry-points` |
 | Who reads or writes this field? | `nra query field name --receiver ClassName` |
 | Does something already do this? | `nra query owners "group items by twin key"` |
@@ -57,6 +58,7 @@ Read each operation's configured proof and every resulting diff before applying 
 | Make an `= None` parameter required | `nra codemod require-param FILE func param` |
 | Add a keyword-only parameter and migrate proved calls | `nra codemod add-param FILE func name --at-callers EXPR` |
 | Give selected nested closures their shared owner | `nra codemod closure-to-owner FILE func --closures a,b --owner Owner` |
+| Copy returned tuple elements into declared owners without adding fake receiving arguments | Native SDK [tuple-owner recipe](references/consumer-capabilities.md#copy-returned-tuple-elements-into-declared-owners); inspect binding and evaluation-count limits before selecting it. |
 | Move a module or package, rewriting importers | `nra codemod move SRC DST` / `move-package SRC_DIR DST_DIR` |
 | Carve symbols out of a monolith | `nra codemod extract SRC DST --roots A,B` |
 | Delete a facade, retargeting its importers | `nra codemod dissolve SRC --successor DST` |
@@ -208,6 +210,7 @@ Design to two rules: consumers never switch on kinds (`isinstance`, kind strings
 
 ## Deep references
 
+- [Current consumer capabilities: query costs/cache identity, installed-build observation, nested readers and tuple-owner extraction](references/consumer-capabilities.md)
 - [Theory → evidence → migration](references/theory-to-workflow.md)
 - [Anti-pattern → owned-structure cookbook](references/pattern-cookbook.md)
 - [Action-dispatch batching example](references/action-batch.md)
