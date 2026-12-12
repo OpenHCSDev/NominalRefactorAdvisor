@@ -1,0 +1,29 @@
+START native-controls
+EXIT native-controls 0
+START birth-final
+EXIT birth-final 0
+START qualified-name-retained
+EXIT qualified-name-retained 0
+START root-normalization
+EXIT root-normalization 0
+START mypy-baseline
+EXIT mypy-baseline 1
+START mypy-candidate
+EXIT mypy-candidate 1
+START ruff-baseline-0
+EXIT ruff-baseline-0 1
+START ruff-candidate-0
+EXIT ruff-candidate-0 1
+START ruff-baseline-1
+EXIT ruff-baseline-1 1
+START ruff-candidate-1
+EXIT ruff-candidate-1 1
+START ruff-baseline-2
+EXIT ruff-baseline-2 1
+START ruff-candidate-2
+EXIT ruff-candidate-2 1
+MYPY 157 157 NEW []
+RUFF nominal_refactor_advisor/native_compilation.py 28 28 NEW []
+RUFF nominal_refactor_advisor/source_execution.py 41 41 NEW []
+RUFF nominal_refactor_advisor/captured_reference.py 5 5 NEW []
+COMPLETE_ROOT_NORMALIZATION_BOUNDARIES_NOT_DECORATOR_ACTIVATION_OR_NATIVE_NEW0

@@ -24,7 +24,11 @@ except ValueError as error:
  assert str(error)=='Type dictionary construction effects remain unproved',error
  print('CANDIDATE_DIRECT_SLOT_REFUSES_UNPROVED_CONSTRUCTOR_STATE',flush=True)
 else:
- assert mode=='baseline'
- assert value.require_native_text()=='Owner'
- print('BASELINE_FALSE_CURRENT_SLOT_QUALNAME_PRESENT_BUT_REAL_TYPE_DICT_ABSENT',flush=True)
+ if mode=='normalized':
+  assert value is None
+  print('NORMALIZED_CURRENT_SLOT_MATCHES_REAL_ABSENCE_NOT_BIRTH_QUALNAME',flush=True)
+ else:
+  assert mode=='baseline'
+  assert value.require_native_text()=='Owner'
+  print('BASELINE_FALSE_CURRENT_SLOT_QUALNAME_PRESENT_BUT_REAL_TYPE_DICT_ABSENT',flush=True)
 print('REAL_NATIVE_NORMALIZATION_AND_EXACT_SOURCE_PRODUCER',nominal_refactor_advisor.__file__,flush=True)

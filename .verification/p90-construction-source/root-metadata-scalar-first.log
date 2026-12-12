@@ -1,0 +1,12 @@
+Traceback (most recent call last):
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/p90-construction-source/root_contents_controls.py", line 38, in <module>
+    assert value.require_native_scalar()==native[key],(name,key)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/captured_reference.py", line 431, in require_native_scalar
+    return super().require_native_scalar()
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/native_declarations.py", line 270, in require_native_scalar
+    value = self._native_scalar_value()
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/native_declarations.py", line 267, in _native_scalar_value
+    raise ValueError("Native scalar contents remain unproved")
+ValueError: Native scalar contents remain unproved

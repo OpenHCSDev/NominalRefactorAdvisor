@@ -1,0 +1,19 @@
+ACTUAL_ROOT_CURRENT_NAMES_AND_NORMALIZED_SLOTS plain 7
+Traceback (most recent call last):
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/p90-construction-source/root_contents_controls.py", line 24, in <module>
+    dictionary.require_available(execution.kernel,prefix)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/source_execution.py", line 4142, in require_available
+    self.constructed_contents.require_closed()
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/source_execution.py", line 4175, in require_closed
+    _ = self.entries
+        ^^^^^^^^^^^^
+  File "/home/ts/.local/share/uv/python/cpython-3.14.8-linux-x86_64-gnu/lib/python3.14/functools.py", line 1126, in __get__
+    val = self.func(instance)
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/source_execution.py", line 4186, in entries
+    NativeCreationBackend.current().root_type_dictionary_entries(fields)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/native_compilation.py", line 5360, in root_type_dictionary_entries
+    raise ValueError("Native type layout or cell update effects remain unproved")
+ValueError: Native type layout or cell update effects remain unproved

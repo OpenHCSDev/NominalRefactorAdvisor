@@ -1,0 +1,30 @@
+START native-controls
+EXIT native-controls 0
+START birth-final
+EXIT birth-final 0
+START qualified-name-retained
+EXIT qualified-name-retained 0
+START root-normalization
+EXIT root-normalization 0
+START mypy-baseline
+EXIT mypy-baseline 1
+START mypy-candidate
+EXIT mypy-candidate 1
+START ruff-baseline-0
+EXIT ruff-baseline-0 1
+START ruff-candidate-0
+EXIT ruff-candidate-0 1
+START ruff-baseline-1
+EXIT ruff-baseline-1 1
+START ruff-candidate-1
+EXIT ruff-candidate-1 1
+START ruff-baseline-2
+EXIT ruff-baseline-2 1
+START ruff-candidate-2
+EXIT ruff-candidate-2 1
+MYPY 157 157 NEW ['nominal_refactor_advisor/native_compilation.py: error: Name "declaration" already defined on line 811  [no-redef]', 'nominal_refactor_advisor/native_compilation.py: error: Name "declaration" already defined on line 908  [no-redef]']
+Traceback (most recent call last):
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/p90-root-normalization/qualify.py", line 26, in <module>
+    b=mypy('mypy-baseline');c=mypy('mypy-candidate');print('MYPY',sum(b.values()),sum(c.values()),'NEW',list((c-b).elements()),flush=True);assert not c-b
+                                                                                                                                                  ^^^^^^^
+AssertionError

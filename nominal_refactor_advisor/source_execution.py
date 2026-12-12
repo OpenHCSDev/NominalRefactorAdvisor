@@ -78,6 +78,7 @@ from nominal_refactor_advisor.lexical_bindings import (
 from nominal_refactor_advisor.native_class_mro import NativeClassMroDeclaration
 from nominal_refactor_advisor.native_compilation import (
     CPythonClassConstructionField,
+    NativeTypeDictionaryEntryKind,
     ExactNativeClassCapture,
     ExactNativeClassPrologue,
     ExactNativeFunctionExecution,
@@ -4130,23 +4131,80 @@ class SourceClassDictionaryBirth(CreatedNamespaceDictionary):
                     return
         raise ValueError("Type dictionary has no proved retained class at this cut")
 
+    @cached_property
+    def constructed_contents(self) -> SourceRootClassDictionaryContents:
+        return SourceRootClassDictionaryContents(self)
+
     def require_available(
         self, kernel: CapturedReferenceKernel, prefix: AdmittedExecutionPrefixABC,
     ) -> None:
         self.require_retained(kernel, prefix)
-        raise ValueError("Type dictionary construction effects remain unproved")
+        self.constructed_contents.require_closed()
 
     def entry_contents(
         self, kernel: CapturedReferenceKernel, prefix: AdmittedExecutionPrefixABC,
     ) -> NamespaceContentsABC:
-        # Direct CapturedSlotQuery resolution also enters through this owner;
-        # checking only NamespaceMemberInventory would leave a birth-state bypass.
+        # The post-construction view is not CapturedEntryContents over birth.
         self.require_available(kernel, prefix)
-        return super().entry_contents(kernel, prefix)
+        return self.constructed_contents
 
     def require_dictionary_contents_current(self, initial: InitialNativeIsland) -> None:
         self.require_admitted(initial)
-        raise ValueError("Type dictionary construction effects remain unproved")
+        raise ValueError("Type dictionary contents require their actual execution cut")
+
+
+@dataclass(frozen=True, eq=False)
+class SourceRootClassDictionaryContents(NamespaceContentsABC):
+    """Native construction's contents view over the one canonical dictionary.
+
+    Only an undecorated object-root class without layout/cell work is admitted.
+    Generated descriptor/wrapper values remain explicitly OPEN, not fabricated.
+    Retention and subsequent source mutations belong to the caller's slot query.
+    """
+
+    namespace: SourceClassDictionaryBirth
+    kernel = AliasProperty[CapturedReferenceKernel]("namespace.entry.execution.kernel")
+
+    def require_closed(self) -> None:
+        self.namespace.require_admitted(self.kernel.initial)
+        entry = self.namespace.entry
+        if entry.node.bases:
+            raise ValueError("Native inherited type layout remains unproved")
+        if entry.definition.target.decorator_uses:
+            raise ValueError("Post-construction class decoration effects remain unproved")
+        _ = self.entries
+
+    @cached_property
+    def entries(self) -> Mapping[NativeDictionaryKey, NativeTypeDictionaryEntryKind]:
+        self.namespace.require_admitted(self.kernel.initial)
+        fields = {}
+        for name in self.namespace.initial_names:
+            value = self.namespace.birth_contents.require_member(name)
+            value.require_closed()
+            fields[name] = value.native_type
+        return MappingProxyType(
+            NativeCreationBackend.current().root_type_dictionary_entries(fields)
+        )
+
+    @property
+    def names(self) -> frozenset[NativeDictionaryKey]:
+        self.require_closed()
+        return frozenset(
+            name for name, kind in self.entries.items()
+            if kind is not NativeTypeDictionaryEntryKind.ABSENT
+        )
+
+    def member(self, key: NativeDictionaryKey) -> CapturedReferenceResolution | None:
+        self.namespace.require_key(key)
+        self.require_closed()
+        kind = self.entries.get(key, NativeTypeDictionaryEntryKind.ABSENT)
+        if kind is NativeTypeDictionaryEntryKind.ABSENT:
+            return None
+        if kind is NativeTypeDictionaryEntryKind.NONE:
+            return CapturedNativeObject(None)
+        if kind is NativeTypeDictionaryEntryKind.PRESENT_UNPROVED:
+            return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_ACCESS)
+        return self.namespace.birth_contents.require_member(key)
 
 
 @dataclass(frozen=True, eq=False)

@@ -33,12 +33,17 @@ context=execution.source.module_context
 prefix=execution.required_prefix(context,None)
 namespace.require_retained(execution.kernel,prefix)
 print('ACTUAL_CURRENT_FRAME_CLASS_REFERENCE_RETAINS_COPY_NOT_ANALYZER_ALIAS',flush=True)
-for operation in (lambda:namespace.require_available(execution.kernel,prefix),lambda:namespace.require_dictionary_contents_current(execution.initial),lambda:NamespaceMemberInventory(execution.kernel,namespace,prefix).member('__init__'),lambda:execution.kernel._namespace_resolution(namespace,'__init__',prefix,frozenset())):
- try:operation()
- except ValueError as error:
-  assert str(error)=='Type dictionary construction effects remain unproved',error
- else:raise AssertionError('Birth or retention promoted to current type contents')
-print('CURRENT_TYPE_NAMESPACE_AND_INITIALIZER_ABSENCE_STILL_OPEN',flush=True)
+namespace.require_available(execution.kernel,prefix)
+current=NamespaceMemberInventory(execution.kernel,namespace,prefix)
+assert current.names==frozenset(actual['Owner'].__dict__)
+assert current.member('__qualname__') is None
+assert current.member('__init__') is None
+assert execution.kernel._namespace_resolution(namespace,'__init__',prefix,frozenset()) is None
+try:namespace.require_dictionary_contents_current(execution.initial)
+except ValueError as error:
+ assert str(error)=='Type dictionary contents require their actual execution cut',error
+else:raise AssertionError('Initial admission substituted for actual execution cut')
+print('NORMALIZED_ROOT_CURRENT_STATE_PROVED_WITH_ACTUAL_CUT_ONLY',flush=True)
 assert path.read_text()==text
 alias_path=out/'retained_alias.py'
 alias_text=text+'Owner = None\n'

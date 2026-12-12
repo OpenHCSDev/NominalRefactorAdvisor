@@ -11,6 +11,7 @@ from collections.abc import (
     Hashable,
     Iterable,
     Iterator,
+    Mapping,
     Sequence,
 )
 from dataclasses import (
@@ -3748,6 +3749,17 @@ class NativeCreationBackend(ABC, metaclass=AutoRegisterMeta):
         """Require a supported native wrapper over independently proved metadata."""
         raise ValueError("Native descriptor wrapping remains unproved")
 
+    def root_type_dictionary_entries(
+        self, fields: Mapping[NativeDictionaryKey, type],
+    ) -> dict[NativeDictionaryKey, NativeTypeDictionaryEntryKind]:
+        """Conditional native entry state for an ordinary root heap type.
+
+        The source owner separately proves object-only bases, original successful
+        construction, no decoration and current retention/interference. Unknown
+        generated member values remain present but unproved, never initial absence.
+        """
+        raise ValueError("Native root type dictionary normalization remains unproved")
+
     def require_type_dictionary_copy(self) -> None:
         """Require type_new's fresh copy of its exact prepared dictionary.
 
@@ -4748,6 +4760,15 @@ def _fast_cpython_instructions(parent: CodeType) -> list[dis.Instruction]:
     return out
 
 
+class NativeTypeDictionaryEntryKind(Enum):
+    """Native construction's effect on a dictionary entry, not object identity."""
+
+    COPIED = auto()
+    ABSENT = auto()
+    NONE = auto()
+    PRESENT_UNPROVED = auto()
+
+
 class CPythonClassConstructionField(StrEnum):
     """Native ABI fields own their operand obligations and activation witnesses.
 
@@ -5311,6 +5332,45 @@ class CPython314CreationBackend(
 
     compiler_identity = CompilerIdentity("cpython", PythonVersion(3, 14))
     application_prelude = ()
+
+    def root_type_dictionary_entries(
+        self, fields: Mapping[NativeDictionaryKey, type],
+    ) -> dict[NativeDictionaryKey, NativeTypeDictionaryEntryKind]:
+        """CPython3.14 type_new/Type_Ready over object, without layout/cell hooks.
+
+        type_new_alloc starts Python-visible callable slots empty; readiness fills
+        root dict/weakref getsets, doc and conditional hash, then dispatch fixup.
+        Direct C wrapper allocation does not execute the stored function bodies.
+        """
+        self.require_type_dictionary_copy()
+        for name in fields:
+            self.require_dictionary_key(name)
+            if type(name) is not str:
+                raise ValueError("Native type dictionary warning effects remain unproved")
+        for value_type in fields.values():
+            self.require_inert_class_member_type(value_type)
+        if "__module__" not in fields:
+            raise ValueError("Native type module fallback remains unproved")
+        for requirement in (
+            CPythonClassConstructionField.SLOTS,
+            CPythonClassConstructionField.CLASS_CELL,
+            CPythonClassConstructionField.CLASS_DICTIONARY_CELL,
+        ):
+            if requirement.value in fields:
+                raise ValueError("Native type layout or cell update effects remain unproved")
+        result = {name: NativeTypeDictionaryEntryKind.COPIED for name in fields}
+        result[CPythonClassConstructionField.QUALIFIED_NAME.value] = NativeTypeDictionaryEntryKind.ABSENT
+        for name in ("__dict__", "__weakref__"):
+            if name not in fields:
+                result[name] = NativeTypeDictionaryEntryKind.PRESENT_UNPROVED
+        if "__doc__" not in fields:
+            result["__doc__"] = NativeTypeDictionaryEntryKind.NONE
+        if "__eq__" in fields and "__hash__" not in fields:
+            result["__hash__"] = NativeTypeDictionaryEntryKind.NONE
+        for name in ("__new__", "__init_subclass__", "__class_getitem__"):
+            if fields.get(name) is FunctionType:
+                result[name] = NativeTypeDictionaryEntryKind.PRESENT_UNPROVED
+        return result
 
     call_operand_order = NativeCallOperandOrder.CALLEE_NULL
 
