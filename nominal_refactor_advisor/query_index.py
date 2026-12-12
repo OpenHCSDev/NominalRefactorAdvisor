@@ -14,7 +14,7 @@ from abc import ABC, abstractmethod
 from bisect import bisect_left
 from collections import Counter, defaultdict, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 from typing import ClassVar
@@ -664,6 +664,9 @@ class _ModuleSummaries:
             compiled[request.request_key] = summary
         return tuple(preparation.finish(compiled) for preparation in preparations)
 
+    def report_reads(self) -> None:
+        """Nonpersistent queries perform no cached record reads."""
+
     def root_stamps(self, root: Path, include_tests: bool) -> _RootSyntaxStamps:
         return _RootSyntaxStamps({})
 
@@ -671,10 +674,36 @@ class _ModuleSummaries:
         """Nonpersistent queries publish no disk syntax stamps."""
 
 
+@dataclass
+class _CacheReadStats:
+    lookups: int = 0
+    seconds: float = 0.0
+    reported_at: float = field(default_factory=time.perf_counter)
+    report_interval: ClassVar[float] = 1.0
+
+    def observe(self, path: Path, started: float) -> None:
+        now = time.perf_counter()
+        elapsed = now - started
+        self.lookups += 1
+        self.seconds += elapsed
+        if elapsed >= self.report_interval:
+            CliProgress.phase(f"Slow cache record: {path} ({elapsed:.3f}s)")
+        if now - self.reported_at >= self.report_interval:
+            self.report()
+
+    def report(self) -> None:
+        CliProgress.phase(f"Cache reads: {self.lookups} record lookups in {self.seconds:.3f}s")
+        self.reported_at = time.perf_counter()
+
+
 class _CachedModuleSummaries(_ModuleSummaries):
     def __init__(self, directory: Path) -> None:
         super().__init__()
         self.directory = directory
+        self.read_stats = _CacheReadStats()
+
+    def report_reads(self) -> None:
+        self.read_stats.report()
 
     def _module_path(self, inputs: ModuleSummaryInput) -> Path:
         return self.directory / "modules" / f"{inputs.cache_key}.pkl"
@@ -695,15 +724,18 @@ class _CachedModuleSummaries(_ModuleSummaries):
         # Publish the input before any fact payload that may later require it.
         _write_pickle_atomic(self._syntax_path(inputs), syntax)
 
-    @staticmethod
-    def _read_record[Record](path: Path, record_type: type[Record]) -> Record | None:
+    def _read_record[Record](self, path: Path, record_type: type[Record]) -> Record | None:
+        started = time.perf_counter()
         try:
-            raw: object = pickle.loads(path.read_bytes())
-        except FileNotFoundError:
-            return None
-        if not isinstance(raw, record_type):
-            raise TypeError(f"Invalid {record_type.__name__} at {path}")
-        return raw
+            try:
+                raw: object = pickle.loads(path.read_bytes())
+            except FileNotFoundError:
+                return None
+            if not isinstance(raw, record_type):
+                raise TypeError(f"Invalid {record_type.__name__} at {path}")
+            return raw
+        finally:
+            self.read_stats.observe(path, started)
 
     def get(self, inputs: ModuleSummaryInput) -> ModuleSummary | None:
         path = self._module_path(inputs)
@@ -1113,6 +1145,7 @@ class RepositoryQueryIndex:
         admitted_sources = tuple(sources)
         CliProgress.phase(f"Checking summary cache: {len(admitted_sources)} modules")
         preparations = tuple(source.prepare_summary(summaries, roots) for source in admitted_sources)
+        summaries.report_reads()
         compiled = summaries.complete(preparations)
         del preparations
         bound = tuple(

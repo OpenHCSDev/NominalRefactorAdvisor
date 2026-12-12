@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import json
 import pickle
 import sys
 from abc import ABC, abstractmethod
@@ -54,7 +55,9 @@ class ModuleCompilationContext(PythonImportNamespace):
 
     @cached_property
     def cache_key(self) -> str:
-        return hashlib.sha256(pickle.dumps(astuple(self), protocol=pickle.HIGHEST_PROTOCOL)).hexdigest()
+        # Addresses depend on declared values, not pickle's object-sharing memo.
+        payload = json.dumps(astuple(self), ensure_ascii=True, separators=(",", ":"))
+        return hashlib.sha256(payload.encode("ascii")).hexdigest()
 
     @classmethod
     def bind_source(
