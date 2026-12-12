@@ -58,6 +58,7 @@ class SinkAbstractMethodsToDescendantOperation(MoveClassMembersOperationABC):
                 selection.context.admitted_decorators | {ABSTRACT_METHOD_DECORATOR}
             ),
         )
+        methods: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
         for member in selection.members:
             match member.statement:
                 case ast.FunctionDef() | ast.AsyncFunctionDef() as method:
@@ -81,6 +82,7 @@ class SinkAbstractMethodsToDescendantOperation(MoveClassMembersOperationABC):
                     "Abstract-method sink requires the same bound abstractmethod decorator"
                 )
             member.require_safe_move(context)
+            methods.append(method)
 
         classes = index.classes_by_symbol
         source_declaration = classes[source_symbol]
@@ -112,12 +114,9 @@ class SinkAbstractMethodsToDescendantOperation(MoveClassMembersOperationABC):
                         losing[name].add(symbol)
                 elif previous is not None:
                     after.require_owner(name, previous)
-        for member in selection.members:
-            name = member.name
-            if name is None:
-                raise ValueError("Selected abstract method has no declared name")
+        for method in methods:
             reads = SunkAbstractMemberReads(
-                snapshot, source, member.statement, name, frozenset(losing[name])
+                snapshot, source, method, method.name, frozenset(losing[method.name])
             )
             reads.require_no_remaining_reads()
             reads.require_no_lookup_by_name()
