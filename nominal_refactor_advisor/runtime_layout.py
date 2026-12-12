@@ -15,7 +15,7 @@ from importlib.metadata import Distribution, distributions
 import json
 from pathlib import Path
 import sys
-from typing import BinaryIO, ClassVar, Protocol, overload
+from typing import BinaryIO, ClassVar, overload
 
 
 @dataclass(frozen=True)
@@ -119,23 +119,6 @@ class RuntimeRef:
             entry.name for entry in self.distribution.entry_points
             if entry.group == "console_scripts"
         )
-
-
-class ProjectObservationConstructor[T](Protocol):
-    """The observing process supplies its record without becoming an NRA dependency."""
-
-    def __call__(self, *, repository: str, revision: str, prefix: Path) -> T: ...
-
-
-def observe[T](record_type: ProjectObservationConstructor[T]) -> T:
-    """Read this installed NRA's identity into the observer's own record."""
-    runtime = RuntimeRef.running()
-    if not Path(__file__).resolve(strict=True).is_relative_to(runtime.root):
-        raise ValueError(f"NRA's runtime provider was imported outside {runtime.root}")
-    manifest = runtime.manifest
-    return record_type(
-        repository=manifest.repository, revision=manifest.revision, prefix=runtime.root,
-    )
 
 
 class _HomePath:
