@@ -1,0 +1,8 @@
+{"case": "delete", "changes": [], "comparisons": null, "functions": 1200, "modules": 40, "profiled": false, "retained_module_projections": 80, "seconds": 0.7858625128865242, "variant": "baseline"}
+EXIT 0
+{"case": "delete", "changes": [], "comparisons": null, "functions": 1200, "modules": 40, "profiled": false, "retained_module_projections": 2, "seconds": 0.014103649882599711, "variant": "candidate"}
+EXIT 0
+{"case": "delete", "changes": [], "comparisons": null, "functions": 1200, "modules": 40, "profiled": false, "retained_module_projections": 80, "seconds": 0.5882724758703262, "variant": "baseline"}
+EXIT 0
+{"case": "delete", "changes": [], "comparisons": null, "functions": 1200, "modules": 40, "profiled": false, "retained_module_projections": 2, "seconds": 0.01515816687606275, "variant": "candidate"}
+EXIT 0

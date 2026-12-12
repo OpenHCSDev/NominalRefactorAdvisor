@@ -1,0 +1,38 @@
+CONTROL baseline delete
+{"case": "delete", "changes": [], "comparisons": 1199, "functions": 1200, "modules": 40, "profiled": true, "retained_module_projections": 80, "seconds": 1.2832747439388186, "variant": "baseline"}
+EXIT 0
+CONTROL candidate delete
+{"case": "delete", "changes": [], "comparisons": 29, "functions": 1200, "modules": 40, "profiled": true, "retained_module_projections": 2, "seconds": 0.029485261999070644, "variant": "candidate"}
+EXIT 0
+CONTROL baseline unchanged
+{"case": "unchanged", "changes": [], "comparisons": 1200, "functions": 1200, "modules": 40, "profiled": true, "retained_module_projections": 80, "seconds": 2.013839574996382, "variant": "baseline"}
+EXIT 0
+CONTROL candidate unchanged
+{"case": "unchanged", "changes": [], "comparisons": 0, "functions": 1200, "modules": 40, "profiled": true, "retained_module_projections": 0, "seconds": 0.00020269188098609447, "variant": "candidate"}
+EXIT 0
+CONTROL baseline keyword
+{"case": "keyword", "changes": [["module_000.function_0", 1, 1, [[["keyword_only", "value", false]]], [[["keyword_only", "renamed", false]]]]], "comparisons": 1200, "functions": 1200, "modules": 40, "profiled": true, "retained_module_projections": 80, "seconds": 1.8897575959563255, "variant": "baseline"}
+EXIT 0
+CONTROL candidate keyword
+{"case": "keyword", "changes": [["module_000.function_0", 1, 1, [[["keyword_only", "value", false]]], [[["keyword_only", "renamed", false]]]]], "comparisons": 30, "functions": 1200, "modules": 40, "profiled": true, "retained_module_projections": 2, "seconds": 0.04358407389372587, "variant": "candidate"}
+EXIT 0
+CONTROL baseline annotation
+{"case": "annotation", "changes": [["module_000.function_0", 1, 1, [[["keyword_only", "value", false]]], [[["keyword_only", "value", false]]]]], "comparisons": 1200, "functions": 1200, "modules": 40, "profiled": true, "retained_module_projections": 80, "seconds": 1.5132387429475784, "variant": "baseline"}
+EXIT 0
+CONTROL candidate annotation
+{"case": "annotation", "changes": [["module_000.function_0", 1, 1, [[["keyword_only", "value", false]]], [[["keyword_only", "value", false]]]]], "comparisons": 30, "functions": 1200, "modules": 40, "profiled": true, "retained_module_projections": 2, "seconds": 0.0543105099350214, "variant": "candidate"}
+EXIT 0
+CONTROL baseline decorator
+{"case": "decorator", "changes": [], "comparisons": 1200, "functions": 1200, "modules": 40, "profiled": true, "retained_module_projections": 80, "seconds": 1.1344537588302046, "variant": "baseline"}
+Traceback (most recent call last):
+  File "/home/ts/wt/sol-nra-constructor-callers--83ef70e602aa4251bd8a0d60ca6f0d0c--nominalrefactoradvisor/.verification/call-binding-cost/qualify.py", line 77, in <module>
+    raise RuntimeError('Changed callable obligation was lost or expanded')
+RuntimeError: Changed callable obligation was lost or expanded
+EXIT 1
+CONTROL candidate decorator
+{"case": "decorator", "changes": [], "comparisons": 30, "functions": 1200, "modules": 40, "profiled": true, "retained_module_projections": 2, "seconds": 0.0473615441005677, "variant": "candidate"}
+Traceback (most recent call last):
+  File "/home/ts/wt/sol-nra-constructor-callers--83ef70e602aa4251bd8a0d60ca6f0d0c--nominalrefactoradvisor/.verification/call-binding-cost/qualify.py", line 77, in <module>
+    raise RuntimeError('Changed callable obligation was lost or expanded')
+RuntimeError: Changed callable obligation was lost or expanded
+EXIT 1

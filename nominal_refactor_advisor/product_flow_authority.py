@@ -3206,18 +3206,23 @@ class SourceProductFlowRepository(RepositoryModuleBindingProof, ProductFlowRepos
         return candidates[0] if len(candidates) == 1 else None
 
     def projections_for_symbol(
-        self, symbol: str
+        self, symbol: str, *additional_symbols: str,
     ) -> Iterator[CompactProductFlowModuleProjection]:
-        """Visit every possible module owner, including overlapping and duplicate names.
+        """Visit every possible owner of the requested symbols in one module pass.
 
         Owner symbols are module names followed by qualified scope names. A prefix
         selects possible owners, never a unique declaration or an execution proof.
-        The selected queries still check all matching original declaration rows.
+        Keep overlapping names and repeated original rows; a batch must not scan
+        the complete module collection separately for each requested symbol.
         """
+        module_names = {
+            ".".join(parts[:length])
+            for requested in (symbol, *additional_symbols)
+            for parts in (requested.split("."),)
+            for length in range(1, len(parts) + 1)
+        }
         for module in self.modules:
-            if symbol == module.module_name or symbol.startswith(
-                module.module_name + "."
-            ):
+            if module.module_name in module_names:
                 yield self.source_projection(module).compact
 
     @classmethod
