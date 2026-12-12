@@ -30,6 +30,7 @@ import inspect
 from collections import defaultdict, deque
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import ClassVar
 
 from nominal_refactor_advisor.ast_projection import (
@@ -81,6 +82,25 @@ this few share it: a polymorphic family member (`lineage.seed`, 2 definitions) r
 generic verb (`run`, 104 in personal-model) does not."""
 
 
+@dataclass(frozen=True, eq=False)
+class CanonicalExpression:
+    """Render a captured expression only when its text or text equality is needed."""
+
+    node: ast.expr
+
+    @cached_property
+    def text(self) -> str:
+        return ast.unparse(self.node)
+
+    def __hash__(self) -> int:
+        return hash(self.text)
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, CanonicalExpression):
+            return NotImplemented
+        return self.text == other.text
+
+
 @dataclass(frozen=True)
 class Event:
     """One thing a function does, in source order: a call or a write."""
@@ -88,8 +108,12 @@ class Event:
     state_write: ClassVar[bool] = False
 
     line: int
-    text: str
+    expression: CanonicalExpression
     path: tuple[tuple[int, str], ...]
+
+    @property
+    def text(self) -> str:
+        return self.expression.text
 
     def handed_over(self) -> tuple[str, ...]:
         """The expressions this event touches."""
@@ -364,15 +388,15 @@ class _FunctionCollector(ast.NodeVisitor):
             match self._calls_by_node.get(item.context_expr):
                 case CallEvent() as call:
                     exit_event: Event = CalledContextExitEvent(
-                        node.end_lineno or node.lineno, ast.unparse(item.context_expr),
+                        node.end_lineno or node.lineno, CanonicalExpression(item.context_expr),
                         tuple(self._path), call,
                     )
                 case None:
                     self._current[-1].events.append(ContextBoundaryEvent(
-                        node.lineno, ast.unparse(item.context_expr), tuple(self._path),
+                        node.lineno, CanonicalExpression(item.context_expr), tuple(self._path),
                     ))
                     exit_event = ContextBoundaryEvent(
-                        node.end_lineno or node.lineno, ast.unparse(item.context_expr), tuple(self._path),
+                        node.end_lineno or node.lineno, CanonicalExpression(item.context_expr), tuple(self._path),
                     )
             self._current[-1].mutates |= exit_event.state_write
             exits.append(exit_event)
@@ -401,7 +425,7 @@ class _FunctionCollector(ast.NodeVisitor):
         arguments, has_receiver = _Arguments.of(node)
         call = CallEvent(
             node.lineno,
-            ast.unparse(node),
+            CanonicalExpression(node),
             tuple(self._path),
             name,
             owner,
@@ -448,9 +472,11 @@ class _ReturnsValue(ShallowAstNodeProbe):
         self.value = False
 
     def visit_Return(self, node: ast.Return) -> None:
-        self.value = any(
-            ast.unparse(value) != "None" for value in filter(None, (node.value,))
-        )
+        match node.value:
+            case None | ast.Constant(value=None):
+                self.value = False
+            case _:
+                self.value = True
 
     @classmethod
     def of(cls, node: ast.Return) -> bool:
@@ -468,13 +494,13 @@ class _WrittenThrough(ShallowAstNodeProbe):
         self.written: tuple[WriteEvent, ...] = ()
 
     def visit_Name(self, node: ast.Name) -> None:
-        self.written = (BindingEvent(self.line, node.id, self.path),)
+        self.written = (BindingEvent(self.line, CanonicalExpression(node), self.path),)
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.written = (WriteEvent(self.line, ast.unparse(node), self.path),)
+        self.written = (WriteEvent(self.line, CanonicalExpression(node), self.path),)
 
     def visit_Subscript(self, node: ast.Subscript) -> None:
-        self.written = (WriteEvent(self.line, ast.unparse(node.value), self.path),)
+        self.written = (WriteEvent(self.line, CanonicalExpression(node.value), self.path),)
 
     def visit_Tuple(self, node: ast.Tuple) -> None:
         self.written = tuple(event for element in node.elts for event in self.of(element, self.line, self.path))
@@ -500,15 +526,17 @@ class MeasurementGraph:
         self.by_name: dict[str, list[FunctionFacts]] = defaultdict(list)
         for facts in self.functions:
             self.by_name[facts.name].append(facts)
+        # Held functions keep every event alive. Per-occurrence target lookup must
+        # not force display text; measurement history still uses value equality.
         self._targets = {
-            event: tuple(event.targets(self.by_name))
+            id(event): tuple(event.targets(self.by_name))
             for facts in self.functions for event in facts.events
         }
         callers: dict[str, set[str]] = defaultdict(set)
         measuring_callers: dict[str, set[str]] = defaultdict(set)
         for facts in self.functions:
             for event in facts.events:
-                for callee in self._targets[event]:
+                for callee in self._targets[id(event)]:
                     callers[callee.qualname].add(facts.qualname)
                     if event.passed_from(facts):
                         measuring_callers[callee.qualname].add(facts.qualname)
@@ -539,13 +567,13 @@ class MeasurementGraph:
                     pending.append(caller)
 
     def call_mutates(self, event: CallEvent) -> bool:
-        return any(callee.qualname in self.mutating for callee in self._targets[event])
+        return any(callee.qualname in self.mutating for callee in self._targets[id(event)])
 
     def reached_by(self, event: Event) -> frozenset[str]:
         """The measurements an event reaches through its known implementations."""
         return frozenset(
             measurement
-            for callee in self._targets[event]
+            for callee in self._targets[id(event)]
             for measurement in self.reaches.get(callee.qualname, ())
         )
 
