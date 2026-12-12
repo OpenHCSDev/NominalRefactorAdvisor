@@ -40,6 +40,16 @@ for operation in (lambda:namespace.require_available(execution.kernel,prefix),la
  else:raise AssertionError('Birth or retention promoted to current type contents')
 print('CURRENT_TYPE_NAMESPACE_AND_INITIALIZER_ABSENCE_STILL_OPEN',flush=True)
 assert path.read_text()==text
+alias_path=out/'retained_alias.py'
+alias_text=text+'Owner = None\n'
+alias_path.write_text(alias_text)
+alias_module=SourceModule.from_source_path(alias_path,alias_text).parse()
+alias_execution=SourceModuleExecution.from_module(alias_module)
+alias_node=next(node for node in alias_module.module.body if isinstance(node,ast.ClassDef))
+alias_namespace=alias_execution.class_entry(alias_node).type_dictionary
+alias_prefix=alias_execution.required_prefix(alias_execution.source.module_context,None)
+alias_namespace.require_retained(alias_execution.kernel,alias_prefix)
+print('ORIGINAL_CLASS_NAME_REPLACED_ACTUAL_ALIAS_STILL_RETAINS_COPY',flush=True)
 lost_path=out/'released_class.py'
 lost_text=text+'Owner = None\nalias = None\n'
 lost_path.write_text(lost_text)
