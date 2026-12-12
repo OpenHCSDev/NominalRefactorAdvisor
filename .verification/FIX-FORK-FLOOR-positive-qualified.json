@@ -1,0 +1,14 @@
+{
+  "operation": "8bc385e7b88d4aa2a55a43154c976690",
+  "state": "ReapedRun",
+  "outcome": "complete",
+  "execution_reaped": true,
+  "consumer_module_count": 4,
+  "consumer_source_bytes": 217,
+  "runtime": "/home/ts/.local/share/nominal-refactor-advisor/runtimes/c9877f3a2c954dd39610c78521c92ca8",
+  "source_directory": "/home/ts/.local/share/nominal-refactor-advisor/operations/sources/bd1bbd1e24472234/nominal_refactor_advisor",
+  "native_exit": 0,
+  "cli_matches_head": true,
+  "cli_sha256": "6a1ec9bdcddb299492df63f74148a8302a7d3cd9afb4437ccb2753969a404337",
+  "application_outputs_equal": true
+}
