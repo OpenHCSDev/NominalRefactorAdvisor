@@ -248,6 +248,7 @@ class BuiltinCall(ABC, metaclass=AutoRegisterMeta):
     __registry_key__ = "signature"
     __skip_if_no_key__ = True
 
+    __registry__: ClassVar[dict[tuple[str, int], type[BuiltinCall]]]
     signature: ClassVar[tuple[BuiltinCallName, int]]
     is_globals: ClassVar[bool] = False
     is_type_call: ClassVar[bool] = False
