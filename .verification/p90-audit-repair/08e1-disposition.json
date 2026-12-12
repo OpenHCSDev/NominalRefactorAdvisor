@@ -1,0 +1,468 @@
+{
+  "operation": "08e1dcf16ac74ac4bb02c7d75e4e11bc",
+  "execution_id": "9d248932-b9a2-4485-a4a3-5e3b7edd50ca",
+  "state": "ReapedRun",
+  "outcome": "complete",
+  "execution_reaped": true,
+  "native_exit": 0,
+  "report_counts": {
+    "new": 108,
+    "gone": 3,
+    "unchanged": 171,
+    "touched_existing": 15
+  },
+  "introduced_mypy_diagnostics": 7,
+  "new_type_error_findings": 4,
+  "terminal_receipt_sha256": "6bb1bc72fcf4a52b5943dbbcfef8287d0fdb32076d655e5a21246030a256eff7",
+  "product_new": [
+    {
+      "kind": "sibling_override_step",
+      "site": "nominal_refactor_advisor/source_execution.py:4244"
+    },
+    {
+      "kind": "sibling_override_step",
+      "site": "nominal_refactor_advisor/source_execution.py:4252"
+    },
+    {
+      "kind": "external_enum_case_recovery",
+      "site": "nominal_refactor_advisor/native_compilation.py:4763"
+    },
+    {
+      "kind": "repeated_literal_roster_lead",
+      "site": "nominal_refactor_advisor/native_compilation.py:4866"
+    },
+    {
+      "kind": "manual_product_enumeration",
+      "site": "nominal_refactor_advisor/source_entry.py:301"
+    },
+    {
+      "kind": "long_condition_factoring_lead",
+      "site": "nominal_refactor_advisor/source_execution.py:1151"
+    },
+    {
+      "kind": "own_type_test",
+      "site": "nominal_refactor_advisor/source_execution.py:1248"
+    },
+    {
+      "kind": "restated_override",
+      "site": "nominal_refactor_advisor/source_execution.py:3959"
+    },
+    {
+      "kind": "long_condition_factoring_lead",
+      "site": "nominal_refactor_advisor/source_execution.py:4168"
+    }
+  ],
+  "verification_new": [
+    {
+      "kind": "foreign_type_switch",
+      "site": ".verification/p90-absorption-54700/birth_controls.py:13"
+    },
+    {
+      "kind": "foreign_type_switch",
+      "site": ".verification/p90-construction-source/root_contents_controls.py:39"
+    },
+    {
+      "kind": "foreign_type_switch",
+      "site": ".verification/p90-absorption-54700/birth_controls.py:16"
+    },
+    {
+      "kind": "foreign_family_routable_filter",
+      "site": ".verification/p90-absorption-54700/birth_controls.py:16"
+    },
+    {
+      "kind": "dead_module",
+      "site": ".verification/p90-audit-repair/qualify_audit_repair.py:1"
+    },
+    {
+      "kind": "dead_module",
+      "site": ".verification/p90-construction-source/qualified_name_controls.py:1"
+    },
+    {
+      "kind": "foreign_type_switch",
+      "site": ".verification/p90-construction-source/qualified_name_controls.py:16"
+    },
+    {
+      "kind": "dead_module",
+      "site": ".verification/p90-construction-source/qualified_name_probe.py:1"
+    },
+    {
+      "kind": "dead_module",
+      "site": ".verification/p90-construction-source/root_contents_controls.py:1"
+    },
+    {
+      "kind": "own_type_test",
+      "site": ".verification/p90-construction-source/root_contents_controls.py:35"
+    },
+    {
+      "kind": "dead_module",
+      "site": ".verification/p90-decorator-transport/assert_entry_boundary.py:1"
+    },
+    {
+      "kind": "dead_module",
+      "site": ".verification/p90-final-audit/import_cycle_controls.py:1"
+    },
+    {
+      "kind": "dead_module",
+      "site": ".verification/p90-main-integration/decorator_cut_probe.py:1"
+    },
+    {
+      "kind": "dead_module",
+      "site": ".verification/p90-root-normalization/mutation_cut.py:1"
+    },
+    {
+      "kind": "dead_module",
+      "site": ".verification/p90-slot-entry-54890/direct_slot_repro.py:1"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/class-cell-52456/fixture.py:18"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-construction-source/root_open_module_fallback.py:2"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/analysis_cache.py:329"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/class_index.py:2494"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/class_overlap.py:1916"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/class_overlap.py:1916"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/codemod_module_declarations.py:1455"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/codemod_module_declarations.py:1456"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/codemod_runtime.py:4094"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/codemod_workflow.py:2521"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/codemod_workflow.py:4136"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/codemod_workflow.py:4137"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/detectors/_runtime.py:1551"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/models.py:1132"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/models.py:1152"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/refactors/class_overlap.py:4348"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/refactors/constant_subtype_answer.py:2072"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/refactors/threaded_absence.py:2793"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/refactors/threaded_absence.py:2832"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/refactors/type_erased_parameter.py:166"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/refactors/type_test_dispatch.py:1789"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-slot-entry-54890/baseline-source/nominal_refactor_advisor/analysis_cache.py:329"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-slot-entry-54890/baseline-source/nominal_refactor_advisor/class_index.py:2494"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-slot-entry-54890/baseline-source/nominal_refactor_advisor/class_overlap.py:1916"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-slot-entry-54890/baseline-source/nominal_refactor_advisor/class_overlap.py:1916"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-slot-entry-54890/baseline-source/nominal_refactor_advisor/codemod_module_declarations.py:1455"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-slot-entry-54890/baseline-source/nominal_refactor_advisor/codemod_module_declarations.py:1456"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-slot-entry-54890/baseline-source/nominal_refactor_advisor/codemod_runtime.py:4094"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-slot-entry-54890/baseline-source/nominal_refactor_advisor/codemod_workflow.py:2521"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-slot-entry-54890/baseline-source/nominal_refactor_advisor/codemod_workflow.py:4136"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-slot-entry-54890/baseline-source/nominal_refactor_advisor/codemod_workflow.py:4137"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-slot-entry-54890/baseline-source/nominal_refactor_advisor/detectors/_runtime.py:1551"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-slot-entry-54890/baseline-source/nominal_refactor_advisor/models.py:1132"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-slot-entry-54890/baseline-source/nominal_refactor_advisor/models.py:1152"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-slot-entry-54890/baseline-source/nominal_refactor_advisor/refactors/class_overlap.py:4348"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-slot-entry-54890/baseline-source/nominal_refactor_advisor/refactors/constant_subtype_answer.py:2072"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-slot-entry-54890/baseline-source/nominal_refactor_advisor/refactors/threaded_absence.py:2793"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-slot-entry-54890/baseline-source/nominal_refactor_advisor/refactors/threaded_absence.py:2832"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-slot-entry-54890/baseline-source/nominal_refactor_advisor/refactors/type_erased_parameter.py:166"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/p90-slot-entry-54890/baseline-source/nominal_refactor_advisor/refactors/type_test_dispatch.py:1789"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/sdk-baseline-2564/nominal_refactor_advisor/analysis_cache.py:328"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/sdk-baseline-2564/nominal_refactor_advisor/class_index.py:2494"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/sdk-baseline-2564/nominal_refactor_advisor/class_overlap.py:1916"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/sdk-baseline-2564/nominal_refactor_advisor/class_overlap.py:1916"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/sdk-baseline-2564/nominal_refactor_advisor/cli.py:4256"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/sdk-baseline-2564/nominal_refactor_advisor/codemod_module_declarations.py:1455"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/sdk-baseline-2564/nominal_refactor_advisor/codemod_module_declarations.py:1456"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/sdk-baseline-2564/nominal_refactor_advisor/codemod_runtime.py:4067"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/sdk-baseline-2564/nominal_refactor_advisor/codemod_workflow.py:2521"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/sdk-baseline-2564/nominal_refactor_advisor/codemod_workflow.py:4136"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/sdk-baseline-2564/nominal_refactor_advisor/codemod_workflow.py:4137"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/sdk-baseline-2564/nominal_refactor_advisor/detectors/_runtime.py:1549"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/sdk-baseline-2564/nominal_refactor_advisor/models.py:1193"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/sdk-baseline-2564/nominal_refactor_advisor/models.py:1213"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/sdk-baseline-2564/nominal_refactor_advisor/refactors/class_overlap.py:4348"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/sdk-baseline-2564/nominal_refactor_advisor/refactors/constant_subtype_answer.py:2072"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/sdk-baseline-2564/nominal_refactor_advisor/refactors/threaded_absence.py:2793"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/sdk-baseline-2564/nominal_refactor_advisor/refactors/threaded_absence.py:2832"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/sdk-baseline-2564/nominal_refactor_advisor/refactors/type_erased_parameter.py:166"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/sdk-baseline-2564/nominal_refactor_advisor/refactors/type_test_dispatch.py:1792"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/type-baseline/nominal_refactor_advisor/analysis_cache.py:328"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/type-baseline/nominal_refactor_advisor/class_index.py:2494"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/type-baseline/nominal_refactor_advisor/class_overlap.py:1916"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/type-baseline/nominal_refactor_advisor/class_overlap.py:1916"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/type-baseline/nominal_refactor_advisor/cli.py:4163"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/type-baseline/nominal_refactor_advisor/codemod_module_declarations.py:1455"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/type-baseline/nominal_refactor_advisor/codemod_module_declarations.py:1456"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/type-baseline/nominal_refactor_advisor/codemod_runtime.py:4067"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/type-baseline/nominal_refactor_advisor/codemod_workflow.py:2521"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/type-baseline/nominal_refactor_advisor/codemod_workflow.py:4136"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/type-baseline/nominal_refactor_advisor/codemod_workflow.py:4137"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/type-baseline/nominal_refactor_advisor/detectors/_runtime.py:1547"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/type-baseline/nominal_refactor_advisor/models.py:1190"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/type-baseline/nominal_refactor_advisor/models.py:1210"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/type-baseline/nominal_refactor_advisor/refactors/class_overlap.py:4348"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/type-baseline/nominal_refactor_advisor/refactors/constant_subtype_answer.py:2072"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/type-baseline/nominal_refactor_advisor/refactors/threaded_absence.py:2793"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/type-baseline/nominal_refactor_advisor/refactors/threaded_absence.py:2832"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/type-baseline/nominal_refactor_advisor/refactors/type_erased_parameter.py:166"
+    },
+    {
+      "kind": "unresolved_name_written",
+      "site": ".verification/type-baseline/nominal_refactor_advisor/refactors/type_test_dispatch.py:1792"
+    },
+    {
+      "kind": "new_type_error_written",
+      "site": ".verification/p90-absorption-54700/released_class.py:5"
+    },
+    {
+      "kind": "new_type_error_written",
+      "site": ".verification/p90-absorption-54700/released_class.py:6"
+    },
+    {
+      "kind": "new_type_error_written",
+      "site": ".verification/p90-absorption-54700/retained_alias.py:5"
+    },
+    {
+      "kind": "new_type_error_written",
+      "site": ".verification/p90-audit-repair/qualify_audit_repair.py:19"
+    }
+  ],
+  "new_kind_counts": {
+    "foreign_type_switch": 4,
+    "sibling_override_step": 2,
+    "foreign_family_routable_filter": 1,
+    "dead_module": 9,
+    "own_type_test": 2,
+    "external_enum_case_recovery": 1,
+    "repeated_literal_roster_lead": 1,
+    "manual_product_enumeration": 1,
+    "long_condition_factoring_lead": 2,
+    "restated_override": 1,
+    "unresolved_name_written": 80,
+    "new_type_error_written": 4
+  },
+  "disposition": "OPEN: nine product findings and99 verification/archive findings retained; no exclusions, NEW0 or readiness claim. Forge reviewing six deliberate rebinding diagnostics. Qualification-driver job metadata schema corrected only after terminal/reap verification; focused driver mypy now exits0. No product repair is claimed yet."
+}

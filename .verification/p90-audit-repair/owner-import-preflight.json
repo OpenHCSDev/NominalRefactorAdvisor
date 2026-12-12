@@ -1,0 +1,18 @@
+{
+  "nominal_refactor_advisor/native_compilation.py": {
+    "loaded": "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/native_compilation.py",
+    "sha256": "3a73f529480327274a9f3d86ef928faa7e4a23644e09ae94f5946df244150242"
+  },
+  "nominal_refactor_advisor/source_execution.py": {
+    "loaded": "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/source_execution.py",
+    "sha256": "586773b97e264702d49402346b47aa628445a9743e93b27ef093fb5e8bb7c5eb"
+  },
+  "nominal_refactor_advisor/captured_reference.py": {
+    "loaded": "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/captured_reference.py",
+    "sha256": "26cf7a60357f997fcee4b014a108639c4a6cd2d6729e2b21d369155f296b5bbf"
+  },
+  "nominal_refactor_advisor/codemod_import_graph.py": {
+    "loaded": "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/codemod_import_graph.py",
+    "sha256": "64f6989bc6b0cbda008d6c41d5a703a37608e5cc612f1a04ea7325769f07778a"
+  }
+}

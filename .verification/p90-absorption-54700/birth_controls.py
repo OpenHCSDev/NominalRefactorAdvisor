@@ -3,7 +3,7 @@ from pathlib import Path
 import ast
 from nominal_refactor_advisor.ast_tools import SourceModule
 from nominal_refactor_advisor.source_execution import SourceModuleExecution, SourceClassDictionaryBirth, SourceClassEntry
-from nominal_refactor_advisor.captured_reference import NamespaceMemberInventory, CapturedReferenceRejection, CapturedReferenceViolation
+from nominal_refactor_advisor.captured_reference import NamespaceMemberInventory, CapturedReferenceRejection, CapturedReferenceViolation, CapturedNativeObject, OpenCapturedReference
 out=Path(__file__).resolve().parent
 path=out/'actual_class.py'
 text='class Owner:\n    marker = 7\n\nalias = Owner\n'
@@ -58,6 +58,12 @@ alias_entry=alias_execution.class_entry(alias_node);assert isinstance(alias_entr
 alias_namespace=alias_entry.type_dictionary
 alias_prefix=alias_execution.required_prefix(alias_execution.source.module_context,None)
 alias_namespace.require_retained(alias_execution.kernel,alias_prefix)
+created=entry.created_result
+assert created.proves_definition_argument_identity(created)
+assert not created.proves_definition_argument_identity(alias_entry.created_result)
+assert not created.proves_definition_argument_identity(CapturedNativeObject(native_owner))
+assert not created.proves_definition_argument_identity(OpenCapturedReference(CapturedReferenceViolation.UNPROVED_ACCESS))
+print('RAW_CLASS_IDENTITY_SAME_CREATION_ONLY_OTHER_CAPTURE_FAMILIES_UNPROVED',flush=True)
 print('ORIGINAL_CLASS_NAME_REPLACED_ACTUAL_ALIAS_STILL_RETAINS_COPY',flush=True)
 lost_path=out/'released_class.py'
 lost_text=text+'Owner = None\nalias = None\n'

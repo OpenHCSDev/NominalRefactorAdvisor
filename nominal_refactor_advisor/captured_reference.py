@@ -104,6 +104,7 @@ if TYPE_CHECKING:
         SourceAllocatedInstance,
         SourceClassCellResultCheck,
         SourceClassEntry,
+        SourceCreatedClassCapture,
         SourceDefinitionDecoratorApplicationABC,
         SourceFreshCellCapture,
         SourceFunctionActivationABC,
@@ -204,6 +205,10 @@ class CapturedReferenceResolution(NativeScalarValueABC):
 
     def proves_same_object(self, other: CapturedReferenceResolution) -> bool:
         """Return a same-object proof; False leaves identity unknown, not distinct."""
+        return False
+
+    def proves_class_argument_identity(self, argument: SourceCreatedClassCapture) -> bool:
+        """Prove the raw class argument's identity; False leaves it unproved."""
         return False
 
     def proves_receiver_identity(self, receiver: SourceAllocatedInstance) -> bool:

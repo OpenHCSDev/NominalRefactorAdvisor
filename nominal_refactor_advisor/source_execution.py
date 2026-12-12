@@ -1245,13 +1245,16 @@ class SourceCreatedClassCapture(
         self, other: CapturedReferenceResolution,
     ) -> bool:
         """Original raw class identity, not its decorator result or final store."""
-        if not isinstance(other, SourceCreatedClassCapture):
-            return False
+        return other.proves_class_argument_identity(self)
+
+    def proves_class_argument_identity(self, argument: SourceCreatedClassCapture) -> bool:
+        # Preserve the original left-then-right admission order. Other capture
+        # families leave this identity unproved without admitting either side.
+        argument.require_definition_application_argument()
         self.require_definition_application_argument()
-        other.require_definition_application_argument()
         # The entry owns the original native production AND its activation;
         # matching AST, class name, compiler code or namespace shape is not enough.
-        return self.entry is other.entry
+        return argument.entry is self.entry
 
     def return_continuation(self, prefix: AdmittedExecutionPrefixABC) -> NativeReturn:
         self.require_native_installation(prefix)

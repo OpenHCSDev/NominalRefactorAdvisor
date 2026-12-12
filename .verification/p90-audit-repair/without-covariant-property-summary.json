@@ -1,0 +1,14 @@
+{
+  "kind": "negative static-contract control; no product source modified",
+  "source_sha256": "586773b97e264702d49402346b47aa628445a9743e93b27ef093fb5e8bb7c5eb",
+  "baseline_diagnostics": 157,
+  "without_override_diagnostics": 162,
+  "introduced": [
+    "nominal_refactor_advisor/source_execution.py: error: \"SourceDefinitionResultABC\" has no attribute \"proves_definition_argument_identity\"  [attr-defined]",
+    ".verification/p90-absorption-54700/birth_controls.py: error: \"SourceDefinitionResultABC\" has no attribute \"proves_definition_argument_identity\"  [attr-defined]",
+    ".verification/p90-absorption-54700/birth_controls.py: error: \"SourceDefinitionResultABC\" has no attribute \"proves_definition_argument_identity\"  [attr-defined]",
+    ".verification/p90-absorption-54700/birth_controls.py: error: \"SourceDefinitionResultABC\" has no attribute \"proves_definition_argument_identity\"  [attr-defined]",
+    ".verification/p90-absorption-54700/birth_controls.py: error: \"SourceDefinitionResultABC\" has no attribute \"proves_definition_argument_identity\"  [attr-defined]"
+  ],
+  "mypy_exit": 1
+}

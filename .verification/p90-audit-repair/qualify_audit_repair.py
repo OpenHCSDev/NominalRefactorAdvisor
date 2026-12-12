@@ -1,15 +1,27 @@
 """P90 birth/copy focused real controls and baseline; not a native full diff."""
 from pathlib import Path
 from collections import Counter
-import hashlib,json,re,subprocess,sys
+import hashlib,importlib,json,re,subprocess,sys
 root=Path.cwd();out=Path(__file__).resolve().parent
 files=['nominal_refactor_advisor/native_compilation.py','nominal_refactor_advisor/source_execution.py','nominal_refactor_advisor/captured_reference.py','nominal_refactor_advisor/codemod_import_graph.py','.verification/p90-absorption-54700/native_controls.py','.verification/p90-absorption-54700/birth_controls.py','.verification/p90-construction-source/qualified_name_controls.py','.verification/p90-construction-source/qualified_name_probe.py','.verification/p90-construction-source/root_contents_controls.py','.verification/p90-main-integration/decorator_cut_probe.py','.verification/p90-root-normalization/mutation_cut.py','.verification/p90-slot-entry-54890/direct_slot_repro.py']
 flags=['--follow-imports=silent','--no-incremental','--show-error-codes','--no-error-summary','--no-pretty']
 hashes={f:hashlib.sha256((root/f).read_bytes()).hexdigest() for f in files}
+# Invoking a script by pathname otherwise puts its directory, not the checkout,
+# first on sys.path. Refuse a qualification against an installed product copy.
+imports={}
+for f in files[:4]:
+ module=importlib.import_module(f.removesuffix('.py').replace('/','.'))
+ filename=module.__file__
+ assert filename is not None,f
+ loaded=Path(filename).resolve()
+ assert loaded==(root/f).resolve(),(f,loaded)
+ assert hashlib.sha256(loaded.read_bytes()).hexdigest()==hashes[f],f
+ imports[f]={'loaded':str(loaded),'sha256':hashes[f]}
+(out/'owner-import-preflight.json').write_text(json.dumps(imports,indent=2)+'\n')
 for f in files:
  baseline=out/(Path(f).name+'.baseline.txt')
  baseline.write_bytes(subprocess.run(['git','show','84e31e50:'+f],capture_output=True,check=True).stdout)
-jobs=[('actual-import-cycle-boundary',[sys.executable,str(root/'.verification/p90-final-audit/import_cycle_controls.py')],None,90),('assert-entry-boundary',[sys.executable,str(root/'.verification/p90-decorator-transport/assert_entry_boundary.py')],None,90),('native-controls',[sys.executable,str(root/'.verification/p90-absorption-54700/native_controls.py')],None,60),('birth-final',[sys.executable,str(root/'.verification/p90-absorption-54700/birth_controls.py')],None,90)]
+jobs: list[tuple[str, list[str], str | None, int]]=[('actual-import-cycle-boundary',[sys.executable,str(root/'.verification/p90-final-audit/import_cycle_controls.py')],None,90),('assert-entry-boundary',[sys.executable,str(root/'.verification/p90-decorator-transport/assert_entry_boundary.py')],None,90),('native-controls',[sys.executable,str(root/'.verification/p90-absorption-54700/native_controls.py')],None,60),('birth-final',[sys.executable,str(root/'.verification/p90-absorption-54700/birth_controls.py')],None,90)]
 control=root/'.verification/p90-construction-source/qualified_name_controls.py'
 jobs.extend([('conditional-decorator-probe',[sys.executable,str(root/'.verification/p90-main-integration/decorator_cut_probe.py')],None,90),('qualified-name-retained',[sys.executable,str(control),str(root),'candidate'],None,90),('root-normalization',[sys.executable,str(root/'.verification/p90-construction-source/root_contents_controls.py')],None,100),('mutation-cut',[sys.executable,str(root/'.verification/p90-root-normalization/mutation_cut.py')],None,75),('direct-slot-normalized',[sys.executable,str(root/'.verification/p90-slot-entry-54890/direct_slot_repro.py'),str(root),'normalized'],None,75)])
 shadow=[]

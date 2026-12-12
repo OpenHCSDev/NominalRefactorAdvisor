@@ -5360,7 +5360,7 @@ class CPython314CreationBackend(
                 raise ValueError("Native type layout or cell update effects remain unproved")
         result = {name: NativeTypeDictionaryEntryKind.COPIED for name in fields}
         result[CPythonClassConstructionField.QUALIFIED_NAME.value] = NativeTypeDictionaryEntryKind.ABSENT
-        for name in ("__dict__", "__weakref__"):
+        for name in sorted(self.implicit_instance_members):
             if name not in fields:
                 result[name] = NativeTypeDictionaryEntryKind.PRESENT_UNPROVED
         if "__doc__" not in fields:
