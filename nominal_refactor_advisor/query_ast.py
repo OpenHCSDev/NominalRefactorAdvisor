@@ -32,7 +32,8 @@ from nominal_refactor_advisor.python_module_identity import PythonImportNamespac
 from nominal_refactor_advisor.query_compilation import (
     ModuleSummary,
     ModuleSummaryInput,
-    ModuleSummaryRequest,
+    CompiledModuleSummary,
+    PendingModuleSummary,
 )
 from nominal_refactor_advisor.query_syntax import QuerySourceText
 from nominal_refactor_advisor.query_ast_probes import (
@@ -1148,11 +1149,11 @@ class _ModuleSyntaxFacts(_FirstUseIndex, _RuntimeClassBases):
     """Original use positions and dynamic class bases share one syntax walk."""
 
 
-def compile_summary_request(request: ModuleSummaryRequest) -> ModuleSummary:
-    """Compile one admitted worker payload; publication remains with its parent."""
-    return _summarize_module(
-        request.inputs, request.inputs.decode_tree(request.syntax), request.source_text
-    )
+def compile_summary_request(request: PendingModuleSummary) -> CompiledModuleSummary:
+    """Prepare syntax and facts in one worker; publication remains with its parent."""
+    prepared, tree = request.prepare()
+    summary = _summarize_module(prepared.inputs, tree, prepared.source_text)
+    return CompiledModuleSummary(summary=summary, syntax=prepared.syntax)
 
 
 def _summarize_module(
