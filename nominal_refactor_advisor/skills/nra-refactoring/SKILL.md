@@ -33,6 +33,8 @@ Batch targets in one call (`nra query mro A B C`), add `--include-tests` to inde
 
 `symbol ClassName` and `mro ClassName` share indexed bases, record flags and MRO field evidence. Their JSON `value_summary` is source text, not a required/optional verdict: `field(kw_only=False)` and `field(metadata={})` still lack defaults, and explicit `MISSING` is not a default either. Both views mark constructor requiredness **unproved**. Use the actual constructor authority before assembling arguments or choosing a record-copy mechanism; a decorator label or stored-field list is not a generated dataclass or Pydantic signature.
 
+`mro` also exposes original direct class-receiver calls in inherited methods (including receiver names other than `cls`). These are factory candidates, with their actual source locations and constructor binding **unproved**—not a verdict that the factory accepts or rejects the queried descendant. The compiler's existing flow supplies the observations; alias coverage, native descriptor identity, selected-descendant activation and generated initializer binding remain separate obligations. `--method` restricts these observations too; an empty list does not certify factory safety.
+
 `query field NAME` counts indexed declarations and attribute accesses. Constructor-keyword caller coverage is **unproved**, including zero-site results and typed receiver filters. A keyword such as `ProcessPathWalk(query_options=...)` can require migration without appearing among those attribute sites; do not treat the count as a complete caller search or deletion proof.
 
 ## Rank possible next moves without writing source
