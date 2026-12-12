@@ -1,0 +1,20 @@
+START native-controls
+EXIT native-controls 0
+START birth-final
+EXIT birth-final 0
+START mypy-baseline
+EXIT mypy-baseline 1
+START mypy-candidate
+EXIT mypy-candidate 1
+START ruff-baseline-0
+EXIT ruff-baseline-0 1
+START ruff-candidate-0
+EXIT ruff-candidate-0 1
+START ruff-baseline-1
+EXIT ruff-baseline-1 1
+START ruff-candidate-1
+EXIT ruff-candidate-1 1
+MYPY 147 147 NEW []
+RUFF nominal_refactor_advisor/native_compilation.py 28 28 NEW []
+RUFF nominal_refactor_advisor/source_execution.py 41 41 NEW []
+COMPLETE_COPY_BIRTH_RETENTION_CURRENT_CONSTRUCTION_EFFECTS_OPEN_NOT_NATIVE_NEW0

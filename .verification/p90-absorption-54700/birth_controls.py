@@ -1,0 +1,61 @@
+"""Real source birth/retention controls; current type contents must stay OPEN."""
+from pathlib import Path
+import ast
+from nominal_refactor_advisor.ast_tools import SourceModule
+from nominal_refactor_advisor.source_execution import SourceModuleExecution, SourceClassDictionaryBirth
+from nominal_refactor_advisor.captured_reference import NamespaceMemberInventory, CapturedReferenceRejection, CapturedReferenceViolation
+out=Path(__file__).resolve().parent
+path=out/'actual_class.py'
+text='class Owner:\n    marker = 7\n\nalias = Owner\n'
+path.write_text(text)
+actual={'__name__':'actual_class'}
+exec(compile(text,str(path),'exec'),actual)
+module=SourceModule.from_source_path(path,text).parse()
+execution=SourceModuleExecution.from_module(module)
+node=next(node for node in module.module.body if isinstance(node,ast.ClassDef))
+entry=execution.class_entry(node)
+namespace=entry.type_dictionary
+assert namespace is entry.type_dictionary
+namespace.require_admitted(execution.initial)
+assert namespace.captured_dictionary() is namespace
+assert namespace.dictionary_namespace(execution.initial) is namespace
+assert namespace.member('marker').require_native_scalar()==7
+assert namespace.member('missing') is None
+assert '__dict__' not in namespace.initial_names
+assert '__dict__' in actual['Owner'].__dict__
+print('CANONICAL_SOURCE_COPY_BIRTH_NOT_NORMALIZED_DICTIONARY',flush=True)
+try:
+ SourceClassDictionaryBirth(entry).require_admitted(execution.initial)
+except ValueError as error:
+ assert str(error)=='Type dictionary requires its canonical class creator',error
+else:raise AssertionError('Duplicate source dictionary owner admitted')
+context=execution.source.module_context
+prefix=execution.required_prefix(context,None)
+namespace.require_retained(execution.kernel,prefix)
+print('ACTUAL_CURRENT_FRAME_CLASS_REFERENCE_RETAINS_COPY_NOT_ANALYZER_ALIAS',flush=True)
+for operation in (lambda:namespace.require_available(execution.kernel,prefix),lambda:namespace.require_dictionary_contents_current(execution.initial),lambda:NamespaceMemberInventory(execution.kernel,namespace,prefix).member('__init__')):
+ try:operation()
+ except ValueError as error:
+  assert str(error)=='Type dictionary construction effects remain unproved',error
+ else:raise AssertionError('Birth or retention promoted to current type contents')
+print('CURRENT_TYPE_NAMESPACE_AND_INITIALIZER_ABSENCE_STILL_OPEN',flush=True)
+assert path.read_text()==text
+lost_path=out/'released_class.py'
+lost_text=text+'Owner = None\nalias = None\n'
+lost_path.write_text(lost_text)
+lost_module=SourceModule.from_source_path(lost_path,lost_text).parse()
+lost_execution=SourceModuleExecution.from_module(lost_module)
+lost_node=next(node for node in lost_module.module.body if isinstance(node,ast.ClassDef))
+lost=lost_execution.class_entry(lost_node).type_dictionary
+lost.require_admitted(lost_execution.initial)
+try:lost_execution.required_prefix(lost_execution.source.module_context,None)
+except CapturedReferenceRejection as error:
+ assert error.violation is CapturedReferenceViolation.UNPROVED_EFFECTS,error
+ assert str(error.__cause__)=='Object release has no proved independent retained reference',error
+else:raise AssertionError('Last class release unexpectedly admitted by source prefix')
+try:namespace.require_admitted(lost_execution.initial)
+except ValueError as error:
+ assert str(error)=='Source class belongs to a foreign native admission',error
+else:raise AssertionError('Foreign initial admission accepted')
+print('RELEASED_CLASS_AND_FOREIGN_ADMISSION_REFUSED',flush=True)
+print('COMPLETE_SOURCE_BIRTH_RETENTION_NOT_GENERATED_INSTALLATION',flush=True)

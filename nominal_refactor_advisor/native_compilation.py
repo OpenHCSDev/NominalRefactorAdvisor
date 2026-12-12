@@ -3748,6 +3748,15 @@ class NativeCreationBackend(ABC, metaclass=AutoRegisterMeta):
         """Require a supported native wrapper over independently proved metadata."""
         raise ValueError("Native descriptor wrapping remains unproved")
 
+    def require_type_dictionary_copy(self) -> None:
+        """Require type_new's fresh copy of its exact prepared dictionary.
+
+        The source owner proves the selected original construction. This law
+        supplies neither field transformations nor constructor effects, later
+        dictionary contents, availability or attribute lookup behavior.
+        """
+        raise ValueError("Native type dictionary creation remains unproved")
+
     def require_type_descriptor_storage(
         self, name: str, constructor: NativeDeclaration
     ) -> None:
@@ -4891,13 +4900,20 @@ class CPythonClassConstruction(NativeCreationBackend):
         # neither is silently treated as an ordinary stored member here.
         self.require_dictionary_key(name)
         self.require_descriptor_wrapping(constructor)
-        self.require_static_type_mro(type)
-        if self.compiler_identity != CompilerIdentity.running():
-            raise ValueError("Type storage requires its actual interpreter backend")
+        self.require_type_dictionary_copy()
         if self.class_construction_fields(frozenset((name,))):
             raise ValueError("Type construction field storage remains unproved")
         if NativeClassMroDeclaration(type).member_owner(name) is not None:
             raise ValueError("Native metaclass member precedence remains unproved")
+
+    def require_type_dictionary_copy(self) -> None:
+        # Ordinary type_new_init copies the supplied exact dictionary with
+        # PyDict_Copy and installs that fresh storage on the new heap type.
+        # Later normalization and callbacks are separate construction effects.
+        self.require_static_type_mro(type)
+        self.require_static_type_mro(dict)
+        if self.compiler_identity != CompilerIdentity.running():
+            raise ValueError("Type storage requires its actual interpreter backend")
 
     def require_plain_instance_field(self, name: str) -> None:
         self.require_dictionary_key(name)

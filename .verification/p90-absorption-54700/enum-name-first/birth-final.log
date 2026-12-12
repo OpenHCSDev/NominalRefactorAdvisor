@@ -1,0 +1,25 @@
+CANONICAL_SOURCE_COPY_BIRTH_NOT_NORMALIZED_DICTIONARY
+ACTUAL_CURRENT_FRAME_CLASS_REFERENCE_RETAINS_COPY_NOT_ANALYZER_ALIAS
+CURRENT_TYPE_NAMESPACE_AND_INITIALIZER_ABSENCE_STILL_OPEN
+ValueError: Object release has no proved independent retained reference
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/p90-absorption-54700/birth_controls.py", line 51, in <module>
+    try:lost_execution.required_prefix(lost_execution.source.module_context,None)
+        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/source_execution.py", line 4674, in required_prefix
+    result.require_closed()
+    ~~~~~~~~~~~~~~~~~~~~~^^
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/captured_reference.py", line 586, in require_closed
+    raise self.rejection("Object capture")
+nominal_refactor_advisor.captured_reference.CapturedReferenceRejection: Object capture remains open: unproved_execution_effects
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/p90-absorption-54700/birth_controls.py", line 53, in <module>
+    assert error.violation is CapturedReferenceViolation.UNPROVED_EXECUTION_EFFECTS,error
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AttributeError: type object 'CapturedReferenceViolation' has no attribute 'UNPROVED_EXECUTION_EFFECTS'
