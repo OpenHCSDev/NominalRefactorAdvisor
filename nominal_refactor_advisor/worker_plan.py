@@ -78,13 +78,20 @@ def _analysis_process_pool_mp_context() -> multiprocessing.context.BaseContext |
     )
 
 
+class ParentBatchAllocation:
+    """Compute batches retained by the process that receives worker results."""
+
+    parent_batch_count: ClassVar[int] = 1
+
+
 def _fork_map_batches(
     items: Sequence[WorkItemT],
     worker_count: int,
     run_batch: Callable[[tuple[WorkItemT, ...]], list[WorkResultT]],
+    *,
+    parent_batch_count: int = ParentBatchAllocation.parent_batch_count,
 ) -> list[WorkResultT]:
-    """Run round-robin batches across parent + `worker_count - 1` direct forked
-    children on Linux, avoiding ProcessPoolExecutor queue/feeder overhead."""
+    """Distribute batches between the parent and its admitted forked children."""
 
     w = min(worker_count, len(items))
     if w <= 1:
@@ -98,7 +105,7 @@ def _fork_map_batches(
     try:
         sys.stdout.flush()
         sys.stderr.flush()
-        for offset in range(1, w):
+        for offset in range(parent_batch_count, w):
             reader, writer = os.pipe()
             pid = os.fork()
             if pid == 0:
@@ -122,7 +129,8 @@ def _fork_map_batches(
             os.close(writer)
             children[reader] = (offset, pid, bytearray())
 
-        results_by_offset[0] = run_batch(batches[0])
+        for offset, batch in enumerate(batches[:parent_batch_count]):
+            results_by_offset[offset] = run_batch(batch)
 
         with selectors.DefaultSelector() as selector:
             for fd in children:
@@ -360,7 +368,7 @@ class WorkerMemoryCost:
 
 
 @dataclass(frozen=True)
-class DetectorAnalysisWorkerPlan:
+class DetectorAnalysisWorkerPlan(ParentBatchAllocation):
     """Resolve detector-analysis process parallelism for one scan."""
 
     requested_worker_count: int
@@ -387,8 +395,12 @@ class DetectorAnalysisWorkerPlan:
         ):
             return _fork_map_batches(
                 item_list,
-                min(self.desired_worker_count, self.memory_worker_ceiling + 1),
+                min(
+                    self.desired_worker_count,
+                    self.memory_worker_ceiling + self.parent_batch_count,
+                ),
                 lambda batch: [function(item) for item in batch],
+                parent_batch_count=self.parent_batch_count,
             )
         if not self.uses_process_pool:
             return [function(item) for item in item_list]
@@ -478,3 +490,9 @@ class DetectorAnalysisWorkerPlan:
         if not self.uses_process_pool:
             return 1
         return max(1, self.work_item_count // (self.effective_worker_count * 2))
+
+
+class ReceivingAnalysisWorkerPlan(DetectorAnalysisWorkerPlan):
+    """Keep the parent free to receive parallel preparation results."""
+
+    parent_batch_count = 0
