@@ -1,0 +1,22 @@
+[
+  {
+    "operation": "fd21424744d5401a88b52fdb0adfe7fa",
+    "state": "ReapedRun",
+    "outcome": "complete",
+    "execution_reaped": true,
+    "source_directory": "/home/ts/.local/share/nominal-refactor-advisor/operations/sources/f044f521633b0917/nominal_refactor_advisor",
+    "runtime": "/home/ts/.local/share/nominal-refactor-advisor/runtimes/bff188d6a7d34f0abc2f7c2afeec460a",
+    "execution_id": "58d4d21d-d2ec-42b8-94a8-5db85f1cb76a",
+    "native_exit": 0
+  },
+  {
+    "operation": "87e3768d45a548f6abb27eab7958a4a1",
+    "state": "ReapedRun",
+    "outcome": "complete",
+    "execution_reaped": true,
+    "source_directory": "/home/ts/.local/share/nominal-refactor-advisor/operations/sources/914aecefcab87b25/nominal_refactor_advisor",
+    "runtime": "/home/ts/.local/share/nominal-refactor-advisor/runtimes/e217118d2bb34f33ba1a11a317676927",
+    "execution_id": "f10411f1-7c7b-462d-9a46-83798972b588",
+    "native_exit": 0
+  }
+]
