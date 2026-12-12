@@ -1,0 +1,7 @@
+BEFORE_HOOK dictionary_slot_absent=true attribute_absence_unproved=true
+MISSING_ATTRIBUTE_REFUSED module 'openhcs.agent.dto' has no attribute 'NraMissingExportForControl'
+REAL_FROM_IMPORT exact_supplier_identity=true cached_in_original_module=true
+OLD_CUT_REFUSED Native dictionary binding changed after source entry
+AFTER_HOOK exact_current_identity=true historical_execution_proof=false
+OPENHCS_LAZY_CUT_EXIT=0
+PROCESS_EXIT=0

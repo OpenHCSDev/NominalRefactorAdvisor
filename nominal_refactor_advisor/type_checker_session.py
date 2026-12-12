@@ -9,8 +9,6 @@ its type map, keyed by the receiver's exact source span.
 
 from __future__ import annotations
 
-from nominal_refactor_advisor.module_exports import InitialModuleExports
-
 import ast
 from bisect import bisect_left, bisect_right
 import fcntl
@@ -972,18 +970,12 @@ class TypeCheckerSession(ABC):
 
     @staticmethod
     def started(
-        sources: TypeCheckerSources, request: ScannedBuildRequest = WholeScanRequest(),
-        *, initial_module_exports: Sequence[InitialModuleExports] = (),
+        sources: TypeCheckerSources, request: ScannedBuildRequest = WholeScanRequest()
     ) -> TypeCheckerSession:
-        """Build source declarations, optionally under explicit initial module inputs.
+        """Build these sources once with exported types, or name why that failed:
+        a session for receivers asked about later, so it keeps every file's types
+        (an in-memory build may hold only what `request` asks about, grown on demand)."""
 
-        Initial native exports are scoped inputs, not source-created declarations.
-        Their build is fresh: a source-only incremental session cannot own them.
-        """
-        if initial_module_exports:
-            return TypeCheckerSession._built(
-                sources, AllBuiltExpressions(), initial_module_exports,
-            )
         return sources.started(request)
 
     @staticmethod
@@ -1000,7 +992,6 @@ class TypeCheckerSession(ABC):
     def _built(
         sources: TypeCheckerSources,
         scope: ExpressionExtractionScope,
-        initial_module_exports: Sequence[InitialModuleExports] = (),
     ) -> TypeCheckerSession:
         """One build of `sources`, configured and exported according to `scope`."""
 
@@ -1022,18 +1013,11 @@ class TypeCheckerSession(ABC):
         )
         CodemodProgress.phase(f"typing receivers: mypy over {len(build_sources)} files")
         started = perf_counter()
-        plugins = []
-        if initial_module_exports:
-            bridge = importlib.import_module(
-                "nominal_refactor_advisor.mypy_module_exports"
-            )
-            plugins.append(bridge.InitialModuleExportsPlugin(options, initial_module_exports))
         try:
             with _quiet_mypy():
                 result = build.build(
                     compiler_sources.entries, options,
                     fscache=compiler_sources.filesystem,
-                    extra_plugins=plugins,
                 )
         except errors.CompileError as error:
             return UnavailableTypeChecker(
