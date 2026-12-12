@@ -128,8 +128,14 @@ class AnalysisPathScope:
         # Canonicalize it here so cache identities and execution use the same
         # scope, including callers constructing this declaration directly.
         inputs = PythonModuleInputs.current()
+        analysis_roots, report_roots = (
+            tuple(dict.fromkeys(lexical_absolute_path(root) for root in roots))
+            for roots in (self.analysis_roots, self.report_roots)
+        )
+        object.__setattr__(self, "analysis_roots", analysis_roots)
+        object.__setattr__(self, "report_roots", report_roots)
         selection = ReportRootSelection(tuple(
-            ReportRoot.for_path(inputs.normalized_path(root)) for root in self.report_roots
+            ReportRoot.for_path(inputs.normalized_path(root)) for root in report_roots
         ))
         if selection.roots and self.analysis_roots and all(
             selection.includes(inputs.normalized_path(root)) for root in self.analysis_roots
@@ -154,17 +160,18 @@ class AnalysisPathScope:
             # A context root widens what the scan reads; it never drops the roots
             # asked for. A sibling repository (`--context-root ../toad`) neither
             # contains nor sits inside a requested root, so that root stays an
-            # analysis root too, ahead of the context, and its modules still
-            # answer for one another. Nested roots are already covered.
+            # analysis root too. A nested context cannot cover its requested
+            # parent. Keep nested contexts as distinct readers: git submodules
+            # and ignored source trees need not occur in the parent's roster.
             context_selection = ReportRootSelection(tuple(
                 ReportRoot.for_path(root) for root in context_roots
             ))
-            disjoint = tuple(
+            uncovered = tuple(
                 root for root in requested_roots
-                if not context_selection.intersects(ReportRoot.for_path(root))
+                if not context_selection.includes_parent(root)
             )
             return cls(
-                analysis_roots=(*disjoint, *context_roots),
+                analysis_roots=(*uncovered, *context_roots),
                 report_roots=requested_roots,
             )
         if auto_context:
