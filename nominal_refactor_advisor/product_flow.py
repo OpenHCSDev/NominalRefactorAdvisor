@@ -1032,11 +1032,12 @@ class CompactCallTargetReference(FastSlottedState, ABC):
 
     __slots__ = ()
 
-    def capture_callable_input(
+    def capture_callable_reference(
         self, collector: _CompactFlowCollector, expression: ast.expr,
-    ) -> CompactValueUse | None:
-        """Retain the original evaluated value of a non-lexical callable."""
-        return collector._capture_callable_value(expression)
+    ) -> CompactCallableReferenceUse:
+        """Retain a non-lexical callable's actual evaluated-reference state."""
+        value = collector._capture_callable_value(expression)
+        return collector._evaluated_callable_reference_use(expression, self, value)
 
     def resolve_target(
         self,
@@ -1094,11 +1095,11 @@ class LexicalCallableInput(CompactCallTargetReference):
 
     __slots__ = ()
 
-    def capture_callable_input(
+    def capture_callable_reference(
         self, collector: _CompactFlowCollector, expression: ast.expr,
-    ) -> CompactValueUse | None:
+    ) -> CompactCallableReferenceUse:
         collector._visit_reference_evaluation(expression)
-        return None
+        return collector._callable_reference_use(expression)
 
 
 class LexicalCallTargetReference(LexicalCallableInput):
@@ -1237,14 +1238,14 @@ class CurrentClassMemberMethodReference(CurrentClassCallTargetReference):
     method_name: str
     uses_runtime_class_lookup: bool
 
-    def capture_callable_input(
+    def capture_callable_reference(
         self, collector: _CompactFlowCollector, expression: ast.expr,
-    ) -> CompactValueUse | None:
+    ) -> CompactCallableReferenceUse:
         if self.uses_runtime_class_lookup:
-            return CompactCallTargetReference.capture_callable_input(
+            return CompactCallTargetReference.capture_callable_reference(
                 self, collector, expression,
             )
-        return super().capture_callable_input(collector, expression)
+        return super().capture_callable_reference(collector, expression)
 
     @property
     def lexical_attribute_path(self) -> tuple[str, ...] | None:
@@ -2584,7 +2585,6 @@ class CompactCallableReferenceUse(CompactPositionedReference):
     target: CompactCallTargetReference
     position: CompactFlowPosition
     source_span: SourceByteSpan
-    evaluated_use: CompactValueUse | None = None
 
     line = AliasProperty[int]("source_span.start_line")
     lexical_reference = AliasProperty[LexicalValueReference | None](
@@ -2596,9 +2596,7 @@ class CompactCallableReferenceUse(CompactPositionedReference):
         resolver: CompactValueResolverABC[ResolutionContextT, TargetResolutionT],
         context: ResolutionContextT,
     ) -> TargetResolutionT:
-        if self.evaluated_use is not None:
-            return resolver._evaluated_callable_value_resolution(self.evaluated_use, context)
-        # Legacy/computed reference metadata is not an evaluated object identity.
+        # Unevaluated target syntax supplies lexical lookup, not an object identity.
         reference = self.lexical_reference
         return (
             resolver._unproved_value_resolution(context)
@@ -2624,6 +2622,26 @@ class CompactCallableReferenceUse(CompactPositionedReference):
             pending_bindings=pending_bindings,
             attribute_path=attribute_path,
         )
+
+
+@dataclass(frozen=True, slots=True)
+class CompactEvaluatedCallableReferenceUse(CompactCallableReferenceUse):
+    """A callable reference retaining its required original evaluated operand."""
+
+    evaluated_use: CompactValueUse
+
+    def require_value_production(
+        self, value: CompactValueExpression | CompactResolvableValue,
+    ) -> None:
+        if self.evaluated_use is not value:
+            raise ValueError("Computed callee requires its original captured operand")
+
+    def resolve_value(
+        self,
+        resolver: CompactValueResolverABC[ResolutionContextT, TargetResolutionT],
+        context: ResolutionContextT,
+    ) -> TargetResolutionT:
+        return resolver._evaluated_callable_value_resolution(self.evaluated_use, context)
 
 
 @dataclass(frozen=True, eq=False, slots=True)
@@ -4602,23 +4620,29 @@ class _CompactFlowCollector(
             )
         return QualifiedCallTargetReference(reference)
 
-    def _callable_reference_use(
-        self, node: ast.expr, *, evaluated_use: CompactValueUse | None = None,
-    ) -> CompactCallableReferenceUse:
+    def _callable_reference_use(self, node: ast.expr) -> CompactCallableReferenceUse:
         use = CompactCallableReferenceUse(
             target=self._call_target(node),
             position=self._position(),
             source_span=SourceByteSpan.require_node(node),
-            evaluated_use=evaluated_use,
+        )
+        self._record_operation(node, use)
+        return use
+
+    def _evaluated_callable_reference_use(
+        self, node: ast.expr, target: CompactCallTargetReference, value: CompactValueUse,
+    ) -> CompactEvaluatedCallableReferenceUse:
+        use = CompactEvaluatedCallableReferenceUse(
+            target=target,
+            position=self._position(),
+            source_span=SourceByteSpan.require_node(node),
+            evaluated_use=value,
         )
         self._record_operation(node, use)
         return use
 
     def visit_Call(self, node: ast.Call) -> CallResultValue:
-        evaluated_use = self._call_target(node.func).capture_callable_input(
-            self, node.func,
-        )
-        target_use = self._callable_reference_use(node.func, evaluated_use=evaluated_use)
+        target_use = self._call_target(node.func).capture_callable_reference(self, node.func)
         arguments = CompactCallArguments[CompactValueUse].from_call(
             node, self._capture_value
         )

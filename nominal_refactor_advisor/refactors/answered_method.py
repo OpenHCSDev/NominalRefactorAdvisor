@@ -371,19 +371,28 @@ class AnsweredMethod:
         )
 
     def answered_uses(
-        self, reached: Sequence[tuple[TypedReceiver, ReceiverBinding]]
+        self, reached: Sequence[tuple[TypedReceiver, ReceiverBinding]],
+        *, additional: Sequence[AnsweredUse] = (),
     ) -> tuple[AnsweredUse, ...]:
-        """The reached references as uses the member answers; one nested in another needs input."""
+        """Validate all answered uses together, including separately bound invocations."""
 
-        answering = [self.answer(receiver.site, binding) for receiver, binding in reached if receiver.site]
-        nested = [
-            site for site in answering
-            for other in answering
-            if other is not site and other.node in ast.walk(site.node)
-        ]
-        if nested:
-            raise ValueError(f"{nested[0].where} nests one answered use inside another")
-        return tuple(answering)
+        answering = (
+            *(self.answer(receiver.site, binding) for receiver, binding in reached if receiver.site),
+            *additional,
+        )
+        identities_by_node: dict[ast.AST, set[int]] = {}
+        for use in answering:
+            identities_by_node.setdefault(use.node, set()).add(id(use))
+        visited: set[ast.AST] = set()
+        for site in answering:
+            if site.node in visited:
+                continue
+            for node in ast.walk(site.node):
+                identities = identities_by_node.get(node)
+                if identities and (len(identities) > 1 or id(site) not in identities):
+                    raise ValueError(f"{site.where} nests one answered use inside another")
+            visited.add(site.node)
+        return answering
 
     @cached_property
     def _family_reachable_file_paths(self) -> frozenset[str] | None:

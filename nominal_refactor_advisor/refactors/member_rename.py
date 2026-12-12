@@ -557,11 +557,15 @@ class RenamedMember(FamilyMember):
         return AnsweredUse(site.file_path, site.attribute)
 
     def answered_uses(
-        self, reached: Sequence[tuple[TypedReceiver, ReceiverBinding]]
+        self, reached: Sequence[tuple[TypedReceiver, ReceiverBinding]],
+        *, additional: Sequence[AnsweredUse] = (),
     ) -> tuple[AnsweredUse, ...]:
         """A rename edits only the attribute's name, so one read nested in another is fine."""
 
-        return tuple(self.answer(receiver.site, binding) for receiver, binding in reached if receiver.site)
+        return (
+            *(self.answer(receiver.site, binding) for receiver, binding in reached if receiver.site),
+            *additional,
+        )
 
     def annotation_replacements(
         self, annotation_source: str,

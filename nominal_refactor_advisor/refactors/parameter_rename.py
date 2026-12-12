@@ -22,6 +22,7 @@ from nominal_refactor_advisor.ast_projection import (
 )
 from nominal_refactor_advisor.call_binding import CompactFunctionSignature
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
+from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority
 from nominal_refactor_advisor.codemod_payload import (
     RequiredStringPayloadValueCodec,
     codemod_payload_field,
@@ -79,21 +80,21 @@ class ParameterMethodCalls(AnsweredMethod):
         self, keyword: str, targets: frozenset[tuple[str, SourceByteSpan]],
     ) -> tuple[AnsweredUse, ...]:
         repository = self.snapshot.product_flow_repository
-        declarations = tuple(
-            declaration
-            for projection in repository.product_projections
-            for declaration in projection.function_declarations
-            if (declaration.execution.compilation.file_path, declaration.source_span) in targets
+        declarations = UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle(
+            (
+                declaration
+                for projection in repository.product_projections
+                for declaration in projection.function_declarations
+                if (declaration.execution.compilation.file_path, declaration.source_span) in targets
+            ),
+            lambda declaration: (declaration.execution.compilation.file_path, declaration.source_span),
         )
         for target in targets:
-            if sum(
-                (declaration.execution.compilation.file_path, declaration.source_span) == target
-                for declaration in declarations
-            ) != 1:
+            if target not in declarations:
                 raise NeedsInput("Parameter target needs one exact native declaration", NeededInput.PROOF)
         executions = tuple(
             (declaration.execution.compilation, declaration.source_span)
-            for declaration in declarations
+            for declaration in declarations.values()
         )
         ordinary: list[TypedReceiver] = []
         native: list[AnsweredUse] = []
@@ -131,13 +132,7 @@ class ParameterMethodCalls(AnsweredMethod):
                 raise NeedsInput(f"{receiver.where} super destination has mixed declarations", NeededInput.PROOF)
             if selected:
                 native.append(MethodCall(site.file_path, site.attribute, call))
-        uses = (*self.answered_uses(self.reaching(ordinary)), *native)
-        if any(
-            other is not use and other.node in ast.walk(use.node)
-            for use in uses for other in uses
-        ):
-            raise ValueError("Parameter calls nest one answered use inside another")
-        return uses
+        return self.answered_uses(self.reaching(ordinary), additional=native)
 
 
 def all_parameter_names(args: ast.arguments) -> frozenset[str]:

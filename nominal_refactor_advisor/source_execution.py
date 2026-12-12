@@ -2756,11 +2756,7 @@ class SourceExecutionKernel(
         self, value: CompactValueUse, context: ValueQuery,
     ) -> CapturedReferenceResolution:
         read, pending = context
-        if (
-            not isinstance(read.use, CompactCallableReferenceUse)
-            or read.use.evaluated_use is not value
-        ):
-            raise ValueError("Computed callee requires its original captured operand")
+        read.use.require_value_production(value)
         reference = self.effects.source.source_operation(read.context, read.use)
         evaluated = self.effects.source.value_operation(CompactFlowValue(read.context, value))
         if (
