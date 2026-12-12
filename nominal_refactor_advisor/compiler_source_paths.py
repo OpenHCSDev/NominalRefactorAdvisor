@@ -78,12 +78,15 @@ class CompilerSourcePaths:
             grouped.setdefault(self.original_path(address), []).extend(items)
         return {path: tuple(items) for path, items in grouped.items()}
 
-    def canonical_states(self, graph: Mapping[str, StateT]) -> dict[str, StateT]:
-        """Select built canonical states without folding imported alias states."""
+    def canonical_states(
+        self, graph: Mapping[str, StateT], names: Iterable[str] | None = None,
+    ) -> dict[str, StateT]:
+        """Select canonical states; a delta visits only its named modules."""
         selected: dict[str, StateT] = {}
         owners: dict[str, str] = {}
-        for name, original in self.canonical_paths.items():
-            if name not in graph:
+        for name in self.canonical_names if names is None else names:
+            original = self.canonical_paths.get(name)
+            if original is None or name not in graph:
                 continue
             if original in owners:
                 raise ValueError(
