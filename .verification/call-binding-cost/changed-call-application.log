@@ -1,0 +1,19 @@
+Traceback (most recent call last):
+  File "/home/ts/wt/sol-nra-constructor-callers--83ef70e602aa4251bd8a0d60ca6f0d0c--nominalrefactoradvisor/.verification/call-binding-cost/changed_call_application.py", line 9, in <module>
+    result=run_codemod(
+        ReplaceTargetOperation(target=SourceRewriteTarget(file_path=str(target),qualname='answer'),
+                               replacement_source='def answer(*, renamed=7):\n    return renamed\n'),
+        root,apply=False,auto_context=False,
+    )
+  File "/home/ts/.local/share/uv/python/cpython-3.14.8-linux-x86_64-gnu/lib/python3.14/contextlib.py", line 85, in inner
+    return func(*args, **kwds)
+  File "/home/ts/wt/sol-nra-constructor-callers--83ef70e602aa4251bd8a0d60ca6f0d0c--nominalrefactoradvisor/nominal_refactor_advisor/codemod_cli.py", line 383, in run_codemod
+    simulation = sequence.simulate(resolved_snapshot)
+  File "/home/ts/.local/share/uv/python/cpython-3.14.8-linux-x86_64-gnu/lib/python3.14/contextlib.py", line 85, in inner
+    return func(*args, **kwds)
+  File "/home/ts/wt/sol-nra-constructor-callers--83ef70e602aa4251bd8a0d60ca6f0d0c--nominalrefactoradvisor/nominal_refactor_advisor/codemod_runtime.py", line 2040, in simulate
+    stage.preflight_report.require_clean()
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/home/ts/wt/sol-nra-constructor-callers--83ef70e602aa4251bd8a0d60ca6f0d0c--nominalrefactoradvisor/nominal_refactor_advisor/codemod_preflight.py", line 121, in require_clean
+    raise CodemodPlanPreflightError(self)
+nominal_refactor_advisor.codemod_preflight.CodemodPlanPreflightError: stage 1: ComposedCallBindings: Changed call interfaces target.answer need native binding proof: /home/ts/wt/sol-nra-constructor-callers--83ef70e602aa4251bd8a0d60ca6f0d0c--nominalrefactoradvisor/.verification/call-binding-cost/changed-call/target.py:4: External source interference remains unproved

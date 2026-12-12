@@ -1,0 +1,6 @@
+native_seconds 0.04584861802868545
+native_result_type CodemodExecutionResult
+rewritten_source def answer():
+    return 7
+
+application_stdout '7\n'
