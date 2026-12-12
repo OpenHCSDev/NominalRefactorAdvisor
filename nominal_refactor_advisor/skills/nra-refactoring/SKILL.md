@@ -7,6 +7,8 @@ description: "Use NRA before reading, grepping or editing Python: query owners, 
 
 NRA's structural queries parse target source without importing it. Warm queries reuse the index; a cold load must build it. Use `--timing` for the running build's actual load/cache measurements, not a blanket sub-second promise. Native proof and real runtime values are separate evidence. Use NRA **first**: open a file or grep for what its structural answers do not establish (string contents, comments, non-Python files, live state).
 
+The query CLI flushes elapsed phase notices to stderr while loading sources/cache, checking summaries, compiling misses, publishing the root cache and resolving the query. JSON stays on stdout. Compilation and per-module cache writes interleave; phase notices are not separate timings, successful results or worker-reaping evidence. Programmatic queries stay quiet outside an explicit CLI progress scope.
+
 Use `nra query --help` and `nra codemod --help` for the complete inventory of the **running build**. These lists come from registered command declarations; the tables below are selected workflow recipes, not a second verb roster. Use each verb's `--help` for its actual arguments and output options.
 
 ## Understand code before you read or grep it
