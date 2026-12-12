@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import sys
+import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field
 from typing import ClassVar
 
 
@@ -32,8 +33,29 @@ class HeavyRunProgress:
     def description(self) -> str:
         return 'No admission phase has been recorded'
 
-    def summary(self) -> dict[str, str]:
-        return {'phase': self.label, 'description': self.description}
+    def summary(self) -> dict[str, object]:
+        return {'phase': self.label, 'description': self.description, **asdict(self)}
+
+    def retain_result(self, write: Callable[[HeavyRunProgress], None]) -> None:
+        """Ordinary phase updates carry no independently completed result."""
+
+
+class CompletedPhaseProgress(HeavyRunProgress):
+    """A completed result remains readable after another phase takes over."""
+
+    def retain_result(self, write: Callable[[HeavyRunProgress], None]) -> None:
+        write(self)
+
+
+@dataclass(frozen=True)
+class StructuralProgress(HeavyRunProgress):
+    step: str
+    started_at: float = field(default_factory=time.time)
+    label = 'STRUCTURE'
+
+    @property
+    def description(self) -> str:
+        return self.step
 
 
 @dataclass(frozen=True)
@@ -83,3 +105,31 @@ class WaitingOnSeedProgress(HeavyRunProgress):
     @property
     def description(self) -> str:
         return f'Waiting for baseline {self.fork_point[:8]} within admitted job capacity'
+
+
+@dataclass(frozen=True)
+class BuildingSeedProgress(WaitingOnSeedProgress):
+    pid: int
+    label = 'BUILDING_SEED'
+
+    @property
+    def description(self) -> str:
+        return f'Building baseline {self.fork_point[:8]} in seed worker {self.pid}'
+
+
+@dataclass(frozen=True)
+class FailedSeedProgress(WaitingOnSeedProgress):
+    detail: str
+    label = 'SEED_FAILED'
+
+    @property
+    def description(self) -> str:
+        return f'Baseline {self.fork_point[:8]} failed: {self.detail}'
+
+
+class ReadySeedProgress(WaitingOnSeedProgress):
+    label = 'SEED_READY'
+
+    @property
+    def description(self) -> str:
+        return f'Baseline {self.fork_point[:8]} is ready; comparing head diagnostics'

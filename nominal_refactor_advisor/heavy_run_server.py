@@ -300,7 +300,7 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
     def job_progressed(self, job_id: str, progress: HeavyRunProgress) -> None:
         record = self.active_executions[job_id]
         operation = OperationIdentity.parse(record.subject_id)
-        ReceiptJournal.default().change(operation, lambda receipt: receipt.progressed(progress))
+        ReceiptJournal.default().progressed(operation, progress)
         self.send_progress_update(TaskProgress(
             execution_id=job_id,
             subject_id=record.subject_id,

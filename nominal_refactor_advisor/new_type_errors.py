@@ -25,7 +25,7 @@ from nominal_refactor_advisor.ast_tools import ParsedModuleSet
 from nominal_refactor_advisor.audit.checkers import CheckerSite
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.fork_point_types import ForkPointKey, ForkPointTypes
-from nominal_refactor_advisor.heavy_run_progress import HeavyRunProgress
+from nominal_refactor_advisor.heavy_run_progress import CompletedPhaseProgress
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
@@ -75,7 +75,7 @@ class TypeErrorsWritten(DiffGateFinding):
 
 
 @dataclass(frozen=True)
-class TypeErrorsReadyProgress(HeavyRunProgress):
+class TypeErrorsReadyProgress(CompletedPhaseProgress):
     """The computed diagnostics, before the remaining structural report is ready."""
 
     findings: tuple[TypeErrorsWritten, ...]

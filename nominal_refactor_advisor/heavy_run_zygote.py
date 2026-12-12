@@ -42,7 +42,7 @@ from zmqruntime.messages import ProcessIdentity
 from nominal_refactor_advisor.ast_tools import PythonModuleInputs
 from nominal_refactor_advisor.heavy_run_reservations import HostMemoryReservations
 from nominal_refactor_advisor.heavy_run_progress import (
-    HeavyRunProgress, QueuedMemoryProgress, RunningProgress, WaitingOnSeedProgress,
+    HeavyRunProgress, QueuedMemoryProgress, RunningProgress,
 )
 
 from nominal_refactor_advisor.fork_point_types import (
@@ -496,7 +496,7 @@ class RequestedWarmBuild[Answer](WorkerEvent[Answer]):
         slot = zygote.warm_builds.request(self.seed, running.pid, running.answers)
         running.borrow_baseline(slot)
         zygote.server.send(ProgressedJob[Answer](
-            running.job.job_id, WaitingOnSeedProgress(self.seed.key.fork_point),
+            running.job.job_id, slot.build.progress(slot.seed.key),
         ))
         zygote._deliver(slot)
 
@@ -719,7 +719,9 @@ class Zygote[Request, Answer]:
         for pid in waiting - slot.waiting:
             running = self.admission.running.get(pid)
             if running is not None:
-                self.server.send(ProgressedJob[Answer](running.job.job_id, RunningProgress()))
+                self.server.send(ProgressedJob[Answer](
+                    running.job.job_id, slot.build.progress(slot.seed.key),
+                ))
 
     def _start_seeds(self) -> None:
         for slot in tuple(self.warm_builds.slots.values()):
@@ -734,6 +736,10 @@ class Zygote[Request, Answer]:
                 *self.warm_builds.waitables(),
             )
             slot.start(channels)
+            progress = slot.build.progress(slot.seed.key)
+            for pid in slot.waiting:
+                running = self.admission.running[pid]
+                self.server.send(ProgressedJob[Answer](running.job.job_id, progress))
 
     def _reap(self, running: RunningJob[Request]) -> int:
         for key in tuple(running.leases):
