@@ -42,8 +42,7 @@ class CliProgress:
 
     def _line(self, description: str) -> None:
         command = " ".join(self.command_prefix)
-        print(
-            f"{command} [{monotonic() - self.started:6.1f}s] {description}",
-            file=sys.stderr,
-            flush=True,
+        sys.stderr.write(
+            f"{command} [{monotonic() - self.started:6.1f}s] {description}\n"
         )
+        sys.stderr.flush()
