@@ -54,8 +54,8 @@ with corpus.activated(), submitted.activated(), ScanCache.isolated_scope():
     # Private lifecycle key from these actual retained inputs, never a live admission.
     key = ForkPointKey.of(repo_root=str(submitted.submitted_ref.repo_root),
         fork_point=submitted.submitted_ref.merge_base,
-        base_sources=hashlib.sha256(repr(base.state).encode()).hexdigest(), code=request.code)
-    seed = ForkPointSeed(key, TextState(base.state))
+        base=base, code=request.code)
+    seed = ForkPointSeed(key, TextState(base.state), corpus)
     started = perf_counter()
     seeding = NoWarmBuild().seeded_for(seed)
     child_pid = seeding.pid
