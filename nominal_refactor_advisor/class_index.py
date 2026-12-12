@@ -203,6 +203,7 @@ from nominal_refactor_advisor.native_declarations import (
     NativeDeclaration,
     QualifiedDeclaration,
 )
+from nominal_refactor_advisor.native_class_namespace import NATIVE_CLASS_NAMESPACE
 from nominal_refactor_advisor.native_syntax import NativePythonSyntaxIndex
 from nominal_refactor_advisor.native_reference import NativeReferenceEnvironment
 from nominal_refactor_advisor.read_sources import EmbeddedSource, EmbeddedSources
@@ -4006,6 +4007,29 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
                 raise NeedsInput(
                     f"`{owner.declaration.symbol}`'s fields are not proved by its source: "
                     f"{failure.violation.explanation}", NeededInput.PROOF,
+                )
+        private_owner = owner.declaration.qualname.rsplit(".", 1)[-1]
+        intrinsic_names = (
+            NATIVE_CLASS_NAMESPACE.ordinary_names | NATIVE_CLASS_NAMESPACE.dataclass_names
+        )
+        for declared_field in declaration.fields:
+            bound_name = LEXICAL_SCOPE_BINDING_AUTHORITY.class_bound_name(
+                private_owner, declared_field.name
+            )
+            if bound_name != declared_field.name:
+                raise NeedsInput(
+                    f"`{owner.declaration.symbol}.{declared_field.name}` needs scoped "
+                    f"field composition for its native name `{bound_name}`",
+                    NeededInput.PROOF,
+                )
+            if (
+                declared_field.role.contributes_semantic_field
+                and declared_field.name in intrinsic_names
+            ):
+                raise NeedsInput(
+                    f"`{owner.declaration.symbol}.{declared_field.name}` needs its "
+                    "native class/dataclass namespace lookup",
+                    NeededInput.PROOF,
                 )
         fields: dict[str, CompactDataclassFieldDeclaration] = {}
         for base in reversed(owner.declared_base_entries):
