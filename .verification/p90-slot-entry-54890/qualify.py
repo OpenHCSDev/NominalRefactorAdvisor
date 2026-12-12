@@ -1,0 +1,30 @@
+"""P90 birth/copy focused real controls and baseline; not a native full diff."""
+from pathlib import Path
+from collections import Counter
+import hashlib,json,re,subprocess,sys
+root=Path.cwd();out=Path(__file__).resolve().parent
+files=['nominal_refactor_advisor/native_compilation.py','nominal_refactor_advisor/source_execution.py','nominal_refactor_advisor/captured_reference.py']
+flags=['--follow-imports=silent','--no-incremental','--show-error-codes','--no-error-summary','--no-pretty']
+hashes={f:hashlib.sha256((root/f).read_bytes()).hexdigest() for f in files}
+for f in files:
+ baseline=out/(Path(f).name+'.baseline.txt')
+ baseline.write_bytes(subprocess.run(['git','show','31149a2e:'+f],capture_output=True,check=True).stdout)
+jobs=[('native-controls',[sys.executable,str(root/'.verification/p90-absorption-54700/native_controls.py')],None,60),('birth-final',[sys.executable,str(root/'.verification/p90-absorption-54700/birth_controls.py')],None,90)]
+shadow=[]
+for f in files:shadow.extend(['--shadow-file',f,str(out/(Path(f).name+'.baseline.txt'))])
+jobs.extend([('mypy-baseline',[sys.executable,'-m','mypy',*flags,*shadow,*files],None,100),('mypy-candidate',[sys.executable,'-m','mypy',*flags,*files],None,100)])
+for i,f in enumerate(files):
+ jobs.extend([(f'ruff-baseline-{i}',[sys.executable,'-m','ruff','check','--stdin-filename',f,'--output-format=json','-'],(out/(Path(f).name+'.baseline.txt')).read_text(),30),(f'ruff-candidate-{i}',[sys.executable,'-m','ruff','check',f,'--output-format=json'],None,30)])
+for name,argv,content,seconds in jobs:
+ print('START',name,flush=True)
+ with (out/(name+'.log')).open('w') as log:result=subprocess.run(argv,cwd=root,input=content,text=True,stdout=log,stderr=subprocess.STDOUT,timeout=seconds)
+ (out/(name+'.exit')).write_text(str(result.returncode)+'\n');print('EXIT',name,result.returncode,flush=True)
+ assert result.returncode in ((0,1) if name.startswith(('mypy','ruff')) else (0,)),name
+def mypy(name):return Counter(re.sub(r':\d+: error:',': error:',s) for s in (out/(name+'.log')).read_text().splitlines() if ': error:' in s)
+b=mypy('mypy-baseline');c=mypy('mypy-candidate');print('MYPY',sum(b.values()),sum(c.values()),'NEW',list((c-b).elements()),flush=True);assert not c-b
+for i in range(len(files)):
+ def ruff(name):return Counter((x['code'],x['message']) for x in json.loads((out/(name+f'-{i}.log')).read_text()))
+ b=ruff('ruff-baseline');c=ruff('ruff-candidate');print('RUFF',files[i],sum(b.values()),sum(c.values()),'NEW',list((c-b).elements()),flush=True);assert not c-b
+assert hashes=={f:hashlib.sha256((root/f).read_bytes()).hexdigest() for f in files}
+(out/'qualified-hashes.json').write_text(json.dumps(hashes,indent=2)+'\n')
+print('COMPLETE_DIRECT_SLOT_ENTRY_OWNER_REFUSAL_CURRENT_CONSTRUCTION_EFFECTS_OPEN_NOT_NATIVE_NEW0',flush=True)

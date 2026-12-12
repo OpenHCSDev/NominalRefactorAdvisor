@@ -33,7 +33,7 @@ context=execution.source.module_context
 prefix=execution.required_prefix(context,None)
 namespace.require_retained(execution.kernel,prefix)
 print('ACTUAL_CURRENT_FRAME_CLASS_REFERENCE_RETAINS_COPY_NOT_ANALYZER_ALIAS',flush=True)
-for operation in (lambda:namespace.require_available(execution.kernel,prefix),lambda:namespace.require_dictionary_contents_current(execution.initial),lambda:NamespaceMemberInventory(execution.kernel,namespace,prefix).member('__init__')):
+for operation in (lambda:namespace.require_available(execution.kernel,prefix),lambda:namespace.require_dictionary_contents_current(execution.initial),lambda:NamespaceMemberInventory(execution.kernel,namespace,prefix).member('__init__'),lambda:execution.kernel._namespace_resolution(namespace,'__init__',prefix,frozenset())):
  try:operation()
  except ValueError as error:
   assert str(error)=='Type dictionary construction effects remain unproved',error

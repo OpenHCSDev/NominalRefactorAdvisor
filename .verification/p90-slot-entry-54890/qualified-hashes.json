@@ -1,0 +1,5 @@
+{
+  "nominal_refactor_advisor/native_compilation.py": "482b4bbf8dfe8e39b63485770331d2d78200f0407bc04aef31ab41f7d7e7c036",
+  "nominal_refactor_advisor/source_execution.py": "c4d3cf5479d1c73927d54cbe820491bd1eed41c6ae613c6a482edbeb278ffc4e",
+  "nominal_refactor_advisor/captured_reference.py": "64f2d0624f6ff050044fb161c733b77036d31e16cbb527ebb5ec68583fa3e127"
+}

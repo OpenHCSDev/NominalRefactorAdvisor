@@ -4136,6 +4136,14 @@ class SourceClassDictionaryBirth(CreatedNamespaceDictionary):
         self.require_retained(kernel, prefix)
         raise ValueError("Type dictionary construction effects remain unproved")
 
+    def entry_contents(
+        self, kernel: CapturedReferenceKernel, prefix: AdmittedExecutionPrefixABC,
+    ) -> NamespaceContentsABC:
+        # Direct CapturedSlotQuery resolution also enters through this owner;
+        # checking only NamespaceMemberInventory would leave a birth-state bypass.
+        self.require_available(kernel, prefix)
+        return super().entry_contents(kernel, prefix)
+
     def require_dictionary_contents_current(self, initial: InitialNativeIsland) -> None:
         self.require_admitted(initial)
         raise ValueError("Type dictionary construction effects remain unproved")

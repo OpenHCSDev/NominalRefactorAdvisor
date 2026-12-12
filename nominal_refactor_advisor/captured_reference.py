@@ -804,6 +804,16 @@ class NamespaceEvidenceABC(ABC):
     def initial_names(self) -> frozenset[NativeDictionaryKey]:
         raise ValueError("Complete initial namespace membership remains unproved")
 
+    def entry_contents(
+        self, kernel: CapturedReferenceKernel, prefix: AdmittedExecutionPrefixABC,
+    ) -> NamespaceContentsABC:
+        """Own native entry work before this cut, independently of birth entries.
+
+        Storage whose creation includes further native mutations must authenticate
+        those effects here; a direct slot query must not bypass that distinction.
+        """
+        return CapturedEntryContents(kernel, self)
+
     def captured_dictionary(self) -> CapturedReferenceResolution:
         """A namespace is not automatically an observed dictionary value."""
         return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_ACCESS)
@@ -1834,7 +1844,7 @@ class CapturedReferenceEffectsABC(ABC):
         prefix: AdmittedExecutionPrefixABC,
     ) -> NamespaceContentsABC:
         """Storage before source operations, including admitted native entry work."""
-        return CapturedEntryContents(kernel, namespace)
+        return namespace.entry_contents(kernel, prefix)
 
     def require_interval_effects(self, interval: SingleFlowPrefix) -> None:
         raise ValueError("Original interval effects remain unproved")
