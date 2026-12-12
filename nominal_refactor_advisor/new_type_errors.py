@@ -5,9 +5,10 @@ where a declared type is required, imports cleanly and passes every test that ne
 (personal-model #3015: three constructors omitting a now-required `source`, an f-string passed
 where a `RowSource` was required). The codemods already prove an edit type-safe with
 `TypeErrors`: a whole-tree build of the result reports no error the build of its source does
-not. The diff gate asks the same question of a diff: the head tree's build against the base
-tree's, the second built incrementally on the first. Errors match by file and message, never by
-line, so the repository's pre-existing errors and any error an edit only moved stay out.
+not. The diff gate compares fresh head diagnostics against exact-keyed baseline diagnostics.
+It publishes those findings before structural analysis and reuses them in the final report.
+Errors match by file and message, never by line, so the repository's pre-existing errors and
+any error an edit only moved stay out.
 
 mypy is NRA's `types` extra; without it the gate raises, rather than passing.
 """
@@ -24,6 +25,7 @@ from nominal_refactor_advisor.ast_tools import ParsedModuleSet
 from nominal_refactor_advisor.audit.checkers import CheckerSite
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.fork_point_types import ForkPointKey, ForkPointTypes
+from nominal_refactor_advisor.heavy_run_progress import HeavyRunProgress
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
@@ -32,7 +34,7 @@ from nominal_refactor_advisor.type_checker_session import SourceTexts, TypeError
 
 UNANALYZED_BASE_ARTIFACTS = ('for "__init_subclass__" of "object"',)
 """Messages that say nothing about the code: the shared build skips imports it does not scan
-(`TypeCheckerSession.options`, `follow_imports = "skip"`), so a base from an installed package
+(`TypeErrors.options`, `follow_imports = "skip"`), so a base from an installed package
 types as `Any`, and mypy then checks the class keywords against `object.__init_subclass__`
 (personal-model `class WarmStatePolicy(DeclaredFamily, affix=...)`: "Unexpected keyword argument
 "affix" for "__init_subclass__" of "object""). A new file subclassing such a base would report
@@ -70,6 +72,22 @@ class TypeErrorsWritten(DiffGateFinding):
     @property
     def evidence(self) -> tuple[SourceLocation, ...]:
         return (SourceLocation(self.path, self.line, self.errors[0].message),)
+
+
+@dataclass(frozen=True)
+class TypeErrorsReadyProgress(HeavyRunProgress):
+    """The computed diagnostics, before the remaining structural report is ready."""
+
+    findings: tuple[TypeErrorsWritten, ...]
+    label = 'TYPE_ERRORS_READY'
+
+    @property
+    def description(self) -> str:
+        count = sum(len(finding.errors) for finding in self.findings)
+        return '\n'.join((
+            f'Fresh type diagnostics ready: {count} introduced errors; structural analysis pending',
+            *(f'{finding.path}:{finding.line}: {finding.summary}' for finding in self.findings),
+        ))
 
 
 def type_errors_written(

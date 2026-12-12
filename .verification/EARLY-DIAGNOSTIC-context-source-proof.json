@@ -1,0 +1,14 @@
+{
+  "operation": "651768db8101414ba4fab9371d6e7aae",
+  "state": "ReapedRun",
+  "outcome": "complete",
+  "reaped": true,
+  "native_exit": 0,
+  "source": "/home/ts/.local/share/nominal-refactor-advisor/operations/sources/f837dda0b8806d73/nominal_refactor_advisor",
+  "equal_files": {
+    "diff_base.py": true,
+    "heavy_run_progress.py": true,
+    "heavy_run_zygote.py": true,
+    "new_type_errors.py": true
+  }
+}
