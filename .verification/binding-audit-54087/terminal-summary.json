@@ -1,0 +1,14 @@
+{
+  "all_five_product_hashes_unchanged": true,
+  "consumer_module_count": 632,
+  "consumer_source_bytes": 16653981,
+  "execution_id": "8a0aafca-1c8b-49a4-95a3-bdf17a681e22",
+  "execution_reaped": true,
+  "native_exit": 0,
+  "observer_source_directory": "/home/ts/.local/share/nominal-refactor-advisor/runtimes/7a30e99f7caa4eb89b57b9e14585073e/lib/python3.14/site-packages/nominal_refactor_advisor",
+  "outcome": "complete",
+  "runtime": "/home/ts/.local/share/nominal-refactor-advisor/runtimes/7a30e99f7caa4eb89b57b9e14585073e",
+  "source_directory": "/home/ts/.local/share/nominal-refactor-advisor/operations/sources/dcaf6deb846608ab/nominal_refactor_advisor",
+  "state": "ReapedRun",
+  "summary": "Changed Python files: 5 | NEW: 0 | GONE: 3 | UNCHANGED: 195 | TOUCHED-EXISTING: 20 | Wall: 215.03s (head 87.31s, base 30.31s)"
+}

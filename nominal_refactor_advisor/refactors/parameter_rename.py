@@ -20,6 +20,7 @@ from nominal_refactor_advisor.ast_projection import (
     ExpressionReference,
     ShallowAstNodeProbe,
 )
+from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.call_binding import CompactFunctionSignature
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority
@@ -40,6 +41,11 @@ from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTH
 from nominal_refactor_advisor.local_dataflow import FunctionNode
 from nominal_refactor_advisor.native_call import CallAuthority
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from nominal_refactor_advisor.product_flow import (
+    CompactFlowContext,
+    CompactFunctionCall,
+    CompactFunctionDeclaration,
+)
 from nominal_refactor_advisor.product_flow_authority import CompactFunctionCallResolution
 from nominal_refactor_advisor.refactors.answered_method import (
     AnsweredMethod,
@@ -67,28 +73,78 @@ class ParameterMethodCalls(AnsweredMethod):
         receivers.append(receiver)
 
     @cached_property
-    def calls_by_target(self) -> dict[
-        tuple[str, SourceByteSpan], list[CompactFunctionCallResolution]
-    ]:
-        grouped: dict[tuple[str, SourceByteSpan], list[CompactFunctionCallResolution]] = {}
-        for resolution in self.snapshot.product_flow_repository.function_call_resolutions:
-            key = (resolution.context.file_path, resolution.call.target_use.source_span)
-            grouped.setdefault(key, []).append(resolution)
-        return grouped
+    def _modules_by_file(self) -> dict[str, tuple[ParsedModule, ...]]:
+        """Index owner metadata once without projecting or resolving any module."""
+        modules: dict[str, list[ParsedModule]] = {}
+        for module in self.snapshot.product_flow_repository.modules:
+            modules.setdefault(module.file_path, []).append(module)
+        return {file_path: tuple(owners) for file_path, owners in modules.items()}
+
+    @cached_property
+    def _call_sites_by_file(
+        self,
+    ) -> dict[str, dict[SourceByteSpan, tuple[tuple[CompactFlowContext, CompactFunctionCall], ...]]]:
+        return {}
+
+    def call_sites_for_file(
+        self, file_path: str,
+    ) -> dict[SourceByteSpan, tuple[tuple[CompactFlowContext, CompactFunctionCall], ...]]:
+        """Index raw occurrences once for a requested file; resolve none here.
+
+        Preserve all matching owners, contexts and calls in repository order.
+        In particular, repeated contexts at one span must remain ambiguous.
+        """
+        if file_path not in self._call_sites_by_file:
+            repository = self.snapshot.product_flow_repository
+            sites: dict[SourceByteSpan, list[tuple[CompactFlowContext, CompactFunctionCall]]] = {}
+            for module in self._modules_by_file.get(file_path, ()):
+                for context in repository.source_projection(module).compact.flow_contexts:
+                    if context.file_path != file_path:
+                        continue
+                    for call in context.flow.calls:
+                        sites.setdefault(call.target_use.source_span, []).append((context, call))
+            self._call_sites_by_file[file_path] = {
+                span: tuple(occurrences) for span, occurrences in sites.items()
+            }
+        return self._call_sites_by_file[file_path]
+
+    def call_resolutions_for_target(
+        self, file_path: str, span: SourceByteSpan,
+    ) -> tuple[CompactFunctionCallResolution, ...]:
+        """Resolve only the selected site's original, multiplicity-preserved calls."""
+        repository = self.snapshot.product_flow_repository
+        return tuple(
+            repository.resolve_function_call(context, call)
+            for context, call in self.call_sites_for_file(file_path).get(span, ())
+        )
+
+    def declarations_for_targets(
+        self, targets: frozenset[tuple[str, SourceByteSpan]],
+    ) -> dict[tuple[str, SourceByteSpan], CompactFunctionDeclaration]:
+        """Project exact native target owners before filtering their declarations.
+
+        Unrelated files cannot own these compilation/file/span handles. Selecting
+        by file identity retains ambiguous module names and all matching owners;
+        the existing declaration multiplicity authority still decides uniqueness.
+        """
+        repository = self.snapshot.product_flow_repository
+        target_files = frozenset(file_path for file_path, _ in targets)
+        return UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle(
+            (
+                declaration
+                for module in repository.modules
+                if module.native_compilation.identity.file_path in target_files
+                for declaration in repository.source_projection(module).compact.function_declarations
+                if (declaration.execution.compilation.file_path, declaration.source_span) in targets
+            ),
+            lambda declaration: (declaration.execution.compilation.file_path, declaration.source_span),
+        )
 
     def answering_parameter_calls(
         self, keyword: str, targets: frozenset[tuple[str, SourceByteSpan]],
     ) -> tuple[AnsweredUse, ...]:
         repository = self.snapshot.product_flow_repository
-        declarations = UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle(
-            (
-                declaration
-                for projection in repository.product_projections
-                for declaration in projection.function_declarations
-                if (declaration.execution.compilation.file_path, declaration.source_span) in targets
-            ),
-            lambda declaration: (declaration.execution.compilation.file_path, declaration.source_span),
-        )
+        declarations = self.declarations_for_targets(targets)
         for target in targets:
             if target not in declarations:
                 raise NeedsInput("Parameter target needs one exact native declaration", NeededInput.PROOF)
@@ -108,10 +164,10 @@ class ParameterMethodCalls(AnsweredMethod):
             if site is None:
                 raise NeedsInput(f"{receiver.where} needs original super invocation binding", NeededInput.PROOF)
             call = site.require_parameter_invocation(receiver.where)
-            resolutions = self.calls_by_target.get(
-                (site.file_path, SourceByteSpan.require_node(site.attribute))
+            resolutions = self.call_resolutions_for_target(
+                site.file_path, SourceByteSpan.require_node(site.attribute),
             )
-            if resolutions is None or len(resolutions) != 1:
+            if len(resolutions) != 1:
                 raise NeedsInput(f"{receiver.where} needs one exact super call flow", NeededInput.PROOF)
             resolution = resolutions[0]
             try:

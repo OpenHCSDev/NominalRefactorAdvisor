@@ -1,0 +1,27 @@
+{
+  "argv": [
+    "/home/ts/.local/share/nominal-refactor-advisor/current/bin/nra",
+    "--from",
+    "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor",
+    "nominal_refactor_advisor/captured_reference.py",
+    "nominal_refactor_advisor/native_call.py",
+    "nominal_refactor_advisor/native_compilation.py",
+    "nominal_refactor_advisor/refactors/parameter_rename.py",
+    "nominal_refactor_advisor/source_execution.py",
+    "--diff-base",
+    "origin/main",
+    "--fail-on-new",
+    "--analysis-workers",
+    "1"
+  ],
+  "head": "8bd05bd0aa74d9416ec5509c3a5d6509f5d0ad38",
+  "inputs": {
+    "nominal_refactor_advisor/captured_reference.py": "ab0e5af71e5a5831e1afa0cf34c5f0c744a880dac82891f79e59f822e1cac9f2",
+    "nominal_refactor_advisor/native_call.py": "2c0d541f80e795361aec7e5457676fa6b985a8ecbb49d059f660ea18340a3d09",
+    "nominal_refactor_advisor/native_compilation.py": "0413b1f184bc8d0b8efe9d3ef1fba007c0d4d8e4f7d2505edf7f20fcb2f142e4",
+    "nominal_refactor_advisor/refactors/parameter_rename.py": "0fc17318cf420aa43b68046f67f4fc094ae57764db1da50d27fbcb3e5596a00c",
+    "nominal_refactor_advisor/source_execution.py": "16e2b8c25cda16a838b1afd40fed46f29d77dfac8b101b16bc5380e4c5b4e71e"
+  },
+  "requested_base": "71b08018f9cfda4f8ce115993774cdad908b95fe",
+  "scope": "Changed five-file dirty candidate; not original706, not CURRENT consumer rename, not exact-commit/installed acceptance"
+}

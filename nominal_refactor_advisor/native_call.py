@@ -716,6 +716,18 @@ class NativeDefinitionApplicationAuthorityABC(NativeDeclarationFamily, ABC):
     def result(self) -> CapturedReferenceResolution:
         raise NotImplementedError
 
+    def attribute_namespace(
+        self, initial: InitialNativeIsland, attribute: str
+    ) -> NamespaceEvidenceABC | OpenCapturedReference:
+        """Require transformed attribute storage, independently of returned identity.
+
+        An admitted native application may preserve its input object while changing
+        its dictionary. The selected authority must prove that dictionary's creation
+        and initial entries; its namespace then authenticates availability at the
+        consumer's admitted prefix and uses the existing mutation inventory.
+        """
+        return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_ACCESS)
+
     def require_plain_class_base(
         self,
         resolver: CapturedReferenceKernel,
@@ -729,10 +741,14 @@ class NativeDefinitionApplicationAuthorityABC(NativeDeclarationFamily, ABC):
 @dataclass(frozen=True, eq=False)
 class NativeDataclassDefinitionApplicationABC(
     CompactBranchPredicateResolverABC,
+    NativeDefinitionApplicationAuthorityABC,
     ABC,
 ):
     """Current dataclass source proving one in-place class transformation."""
 
+    # Factory-produced closures have no fixed native declaration to select by.
+    # Direct applications supply their captured native identity in the member.
+    native_declarations: ClassVar[tuple[NativeDeclaration, ...]] = ()
     application: SourceDefinitionApplicationAuthorityABC
 
     factory_declaration: ClassVar[NativeDeclaration] = (
@@ -938,7 +954,6 @@ class NativeDataclassDefinitionApplicationABC(
 @dataclass(frozen=True, eq=False)
 class NativeDataclassDefinitionApplication(
     NativeDataclassDefinitionApplicationABC,
-    NativeDefinitionApplicationAuthorityABC,
 ):
     """Direct ``@dataclass`` application selected by captured function identity."""
 

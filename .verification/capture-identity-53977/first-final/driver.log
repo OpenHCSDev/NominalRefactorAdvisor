@@ -1,0 +1,40 @@
+INPUTS /home/ts/.local/share/nominal-refactor-advisor/runtimes/ef90b35283ce45bbbf7976ce2200a33e/bin/python {'nominal_refactor_advisor/captured_reference.py': 'c40d77e05e9c30ed3cd7cf0f1779962e6e8ec98b288b871a8c5444335f77b057', 'nominal_refactor_advisor/native_compilation.py': '0413b1f184bc8d0b8efe9d3ef1fba007c0d4d8e4f7d2505edf7f20fcb2f142e4', 'nominal_refactor_advisor/source_execution.py': '16e2b8c25cda16a838b1afd40fed46f29d77dfac8b101b16bc5380e4c5b4e71e', 'nominal_refactor_advisor/refactors/parameter_rename.py': '0fc17318cf420aa43b68046f67f4fc094ae57764db1da50d27fbcb3e5596a00c', 'nominal_refactor_advisor/native_call.py': '2c0d541f80e795361aec7e5457676fa6b985a8ecbb49d059f660ea18340a3d09'}
+START namespace
+EXIT namespace 0
+START controls
+EXIT controls 0
+START mypy-baseline
+EXIT mypy-baseline 1
+START mypy-candidate
+EXIT mypy-candidate 1
+START ruff-baseline-native_call
+EXIT ruff-baseline-native_call 1
+START ruff-baseline-source_execution
+EXIT ruff-baseline-source_execution 1
+START ruff-baseline-captured_reference
+EXIT ruff-baseline-captured_reference 1
+START ruff-baseline-other
+EXIT ruff-baseline-other 1
+START ruff-candidate
+EXIT ruff-candidate 1
+START attachment
+EXIT attachment 0
+START caller
+EXIT caller 0
+START super
+EXIT super 0
+START retention
+EXIT retention 0
+START completion
+EXIT completion 0
+START guards
+EXIT guards 0
+START default
+EXIT default 0
+MYPY_FIVE_FILE_BASELINE_CANDIDATE 173 173 INTRODUCED []
+RUFF_FIVE_FILE_BASELINE_CANDIDATE 83 84 INTRODUCED [('captured_reference.py', 'I001', 'Import block is un-sorted or un-formatted')]
+Traceback (most recent call last):
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/capture-identity-53977/qualify.py", line 64, in <module>
+    assert not c-b
+           ^^^^^^^
+AssertionError

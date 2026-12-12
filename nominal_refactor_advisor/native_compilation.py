@@ -3820,6 +3820,33 @@ class NativeCreationBackend(ABC, metaclass=AutoRegisterMeta):
         """Conditional equality at the builder's successful type/cell check only."""
         raise ValueError("Native class-cell result check remains unproved")
 
+    def require_default_initializer_entry(
+        self, dispatcher: NativeDeclaration, allocator: NativeDeclaration,
+    ) -> None:
+        """Conditional entry for ordinary type-call/default allocation only.
+
+        The source owner must establish the actual ordinary metaclass, unchanged
+        allocator, nonabstract class and plain source initializer. This law does
+        not close the initializer, its result, object release or class storage.
+        """
+        raise ValueError("Native default allocation-to-initializer entry remains unproved")
+
+    def require_initializer_receiver_retention(
+        self, dispatcher: NativeDeclaration, allocator: NativeDeclaration,
+    ) -> None:
+        """Conditional retention during the original active initializer frame only."""
+        raise ValueError("Native initializer receiver retention remains unproved")
+
+    def require_default_initializer_return(
+        self, dispatcher: NativeDeclaration, allocator: NativeDeclaration,
+    ) -> None:
+        """Conditional result transfer after proved normal exact-None completion.
+
+        The source owner must close the original body, effects, frame cleanup and
+        exact result first. Exceptional paths and later result release stay open.
+        """
+        raise ValueError("Native initialized allocation result transfer remains unproved")
+
     def function_closure_arguments(
         self, compilation: NativeCompilationIdentity,
         execution: NativeFunctionExecution, value: NativeProducedValue,
@@ -4799,6 +4826,49 @@ class CPythonClassConstruction(NativeCreationBackend):
         "__dict__", "__weakref__",
     ))
     """type_new's generated instance-layout descriptors, not prepared body keys."""
+
+    def require_default_initializer_entry(
+        self, dispatcher: NativeDeclaration, allocator: NativeDeclaration,
+    ) -> None:
+        if (
+            dispatcher.declaration is not type.__call__
+            or allocator.declaration is not object.__new__
+        ):
+            raise ValueError("Initializer entry requires exact default native dispatch/allocation")
+        if self.compiler_identity != CompilerIdentity.running():
+            raise ValueError("Initializer entry requires its actual interpreter backend")
+        self.require_static_type_mro(type)
+        self.require_static_type_mro(object)
+        # type_call invokes tp_new with the original args/kwargs. object_new
+        # accepts those operands when tp_init is not object_init and allocates
+        # exactly the requested type. Consequently type_call's subtype test
+        # succeeds and its actual-type tp_init dispatch enters slot_tp_init.
+        # A plain source function is bound to that allocated receiver. Unlike
+        # inert object() binding, this law must NOT reject initializer arguments.
+        # slot_tp_init's exact-None check and type_call's result/DECREF paths
+        # occur AFTER entry and are deliberately not discharged here.
+
+    def require_initializer_receiver_retention(
+        self, dispatcher: NativeDeclaration, allocator: NativeDeclaration,
+    ) -> None:
+        self.require_default_initializer_entry(dispatcher, allocator)
+        # Generic type_call owns tp_new's `obj` across slot_tp_init, including
+        # source frame cleanup. CPython 3.14 CALL_ALLOC_AND_ENTER_INIT instead
+        # duplicates self into the _Py_InitCleanup shim before entering that
+        # frame. Either path retains the receiver, not arbitrary CALL operands:
+        # the specialized path transfers arguments and closes the class callee.
+        # No retention in unrelated/nested frames or after return is granted.
+
+    def require_default_initializer_return(
+        self, dispatcher: NativeDeclaration, allocator: NativeDeclaration,
+    ) -> None:
+        self.require_default_initializer_entry(dispatcher, allocator)
+        # Generic slot_tp_init consumes exact None before type_call transfers
+        # its owned `obj`. CPython 3.14's specialized init shim instead checks
+        # exact None with EXIT_INIT_CHECK, then returns its retained receiver.
+        # Neither route substitutes an object or proves its current class: a
+        # body can change __class__. Non-None, exception and final-release paths
+        # remain outside this normal-result transfer law.
 
     def require_type_query(self, declaration: NativeDeclaration) -> None:
         # type(x) reads Py_TYPE(x); unlike three-operand type(), it neither
