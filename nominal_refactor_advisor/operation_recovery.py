@@ -26,7 +26,7 @@ from zmqruntime.messages import (
 from zmqruntime.timeouts import OperationDeadline
 
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
-from nominal_refactor_advisor.heavy_run_messages import HeavyRequest
+from nominal_refactor_advisor.heavy_run_messages import HeavyAnswer, HeavyRequest
 from nominal_refactor_advisor.heavy_run_server import HeavyRunClient, HeavyRunConfig
 from nominal_refactor_advisor.heavy_run_reservations import HostMemoryReservations, MemoryReservation
 from nominal_refactor_advisor.heavy_run_zygote import HeavyJobMemoryCost, HostMemory, repository_of
@@ -213,42 +213,46 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         command[0] = str(owner.python)
         return subprocess.run(command).returncode
-    receipt = journal.read(args.operation)
     with ExitStack() as observation:
         observer_exit = 0
         capacity: OriginalCapacity | None = None
-        try:
-            if args.capacity:
-                capacity = receipt.inspect_execution(
-                    lambda execution_id: OriginalOperationClient.read_capacity(
-                        receipt.request,
+        observed: ExecutionRecord | None = None
+        if args.capacity or args.cancel or args.wait is not None or args.show_output:
+            receipt = journal.read(args.operation)
+            try:
+                if args.capacity:
+                    capacity = receipt.inspect_execution(
+                        lambda execution_id: OriginalOperationClient.read_capacity(
+                            receipt.request,
+                            args.wait if args.wait is not None else HeavyRunClient.connect_seconds,
+                            execution_id,
+                        ),
+                        lambda record: OriginalCapacity.observed(receipt.request, record, None),
+                    )
+                elif args.cancel:
+                    receipt = receipt.cancel(lambda execution_id: OriginalOperationClient.cancel_original(
+                        receipt.request, journal,
                         args.wait if args.wait is not None else HeavyRunClient.connect_seconds,
                         execution_id,
-                    ),
-                    lambda record: OriginalCapacity.observed(receipt.request, record, None),
-                )
-            elif args.cancel:
-                receipt = receipt.cancel(lambda execution_id: OriginalOperationClient.cancel_original(
-                    receipt.request, journal,
-                    args.wait if args.wait is not None else HeavyRunClient.connect_seconds,
-                    execution_id,
-                ))
-                receipt.require_reaped()
-            elif args.wait is not None:
-                receipt = receipt.wait_for_terminal(
-                    lambda execution_id: observation.enter_context(
-                        OriginalOperationClient.read_terminal(receipt.request, args.wait, execution_id)
+                    ))
+                    receipt.require_reaped()
+                elif args.wait is not None:
+                    observed = receipt.wait_for_terminal(
+                        lambda execution_id: observation.enter_context(
+                            OriginalOperationClient.read_terminal(receipt.request, args.wait, execution_id)
+                        ),
                     )
-                )
-        except TimeoutError as error:
-            print(f'nra: {error}', file=sys.stderr, flush=True)
-            observer_exit = 124
-        # A remote terminal record remains authoritative if observer cleanup fails.
-        # Present that record first; cleanup errors still fail this observer command.
-        if args.show_output and observer_exit == 0:
-            return receipt.answer().replay()
+            except TimeoutError as error:
+                print(f'nra: {error}', file=sys.stderr, flush=True)
+                observer_exit = 124
+            # A remote terminal record remains authoritative if observer cleanup fails.
+            # Present that record first; cleanup errors still fail this observer command.
+            if args.show_output and observer_exit == 0:
+                if observed is not None:
+                    return HeavyAnswer.of(observed).replay()
+                return receipt.answer().replay()
         print(json.dumps({
-            **receipt.summary(),
+            **journal.summary(args.operation, observed),
             **({'capacity': asdict(capacity)} if capacity is not None else {}),
             'runtime': str(owner.root),
             'source_directory': str(source),

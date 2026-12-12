@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import fcntl
+import json
 import os
 import pickle
 import shutil
+import subprocess
 import tempfile
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
@@ -36,11 +38,14 @@ class RunReceipt:
     def progressed(self, progress: HeavyRunProgress) -> RunReceipt:
         return self
 
-    def completed(self, record: ExecutionRecord) -> RunReceipt:
+    def require_terminal(self, record: ExecutionRecord) -> None:
         if record.subject_id != self.request.operation.hex:
             raise ValueError('The terminal record belongs to another NRA operation')
         if not ExecutionStatus(record.status).is_terminal:
             raise ValueError('An NRA terminal receipt needs a terminal execution record')
+
+    def completed(self, record: ExecutionRecord) -> RunReceipt:
+        self.require_terminal(record)
         if ExecutionStatus(record.status) is ExecutionStatus.CANCELLED:
             return CancelledRun(self.request, self.inputs, record)
         return TerminalRun(self.request, self.inputs, record)
@@ -64,7 +69,7 @@ class RunReceipt:
     def cancel(self, cancel: Callable[[str], RunReceipt]) -> RunReceipt:
         raise RuntimeError('This operation has no admitted execution to cancel; nothing will be submitted')
 
-    def wait_for_terminal(self, wait: Callable[[str], ExecutionRecord]) -> RunReceipt:
+    def wait_for_terminal(self, wait: Callable[[str], ExecutionRecord]) -> ExecutionRecord | None:
         raise RuntimeError(
             f'Operation {self.request.operation.hex} has no admitted execution id; '
             'its outcome remains UNKNOWN and must not be replayed'
@@ -125,13 +130,16 @@ class AdmittedRun(SubmittedRun):
             raise RuntimeError('One NRA operation was admitted as two executions')
         return self
 
-    def completed(self, record: ExecutionRecord) -> RunReceipt:
+    def require_terminal(self, record: ExecutionRecord) -> None:
         if record.execution_id != self.execution_id:
             raise ValueError('The terminal record belongs to another admitted execution')
-        return super().completed(record)
+        super().require_terminal(record)
 
-    def wait_for_terminal(self, wait: Callable[[str], ExecutionRecord]) -> RunReceipt:
-        return self.completed(wait(self.execution_id))
+    def wait_for_terminal(self, wait: Callable[[str], ExecutionRecord]) -> ExecutionRecord:
+        """Observe the record without reconstructing a historical receipt in this runtime."""
+        record = wait(self.execution_id)
+        self.require_terminal(record)
+        return record
 
     def inspect_execution[Result](
         self, active: Callable[[str], Result], terminal: Callable[[ExecutionRecord], Result],
@@ -152,8 +160,9 @@ class AdmittedRun(SubmittedRun):
 class AnsweredRun(RunReceipt):
     """A retained answer needs no server connection or further observation."""
 
-    def wait_for_terminal(self, wait: Callable[[str], ExecutionRecord]) -> RunReceipt:
-        return self
+    def wait_for_terminal(self, wait: Callable[[str], ExecutionRecord]) -> ExecutionRecord | None:
+        """An available answer needs no remote wait; local answers have no record."""
+        return None
 
     def cancel(self, cancel: Callable[[str], RunReceipt]) -> RunReceipt:
         return self
@@ -162,6 +171,9 @@ class AnsweredRun(RunReceipt):
 @dataclass(frozen=True)
 class TerminalRun(AnsweredRun):
     record: ExecutionRecord
+
+    def wait_for_terminal(self, wait: Callable[[str], ExecutionRecord]) -> ExecutionRecord:
+        return self.record
 
     def admitted(self, execution_id: str) -> RunReceipt:
         if execution_id != self.record.execution_id:
@@ -230,6 +242,26 @@ class ReceiptJournal:
 
     def source(self, operation: OperationIdentity) -> Path:
         return (self.directory(operation) / 'source').resolve(strict=True)
+
+    def summary(
+        self, operation: OperationIdentity, observed: ExecutionRecord | None = None,
+    ) -> dict[str, object]:
+        """Render historical state under its own declarations; never rewrite its artifacts."""
+        source = self.source(operation)
+        helper = Path(__file__).with_name('operation_receipt_summary.py')
+        command = ChildSearchPath((source.parent,)).isolated_argv(
+            f'import runpy; runpy.run_path({str(helper)!r}, run_name="__main__")',
+            operation.hex, '--receipt-home', str(self.home),
+        )
+        command[0] = str(self.owner(operation).python)
+        output = subprocess.run(
+            command, check=True, stdout=subprocess.PIPE, text=True,
+            input=json.dumps(observed.to_dict() if observed is not None else None),
+        )
+        value: object = json.loads(output.stdout)
+        if not isinstance(value, dict):
+            raise TypeError('The original receipt renderer did not return a summary')
+        return value
 
     def _capture_source(self, request: HeavyRequest, runtime: RuntimeRef) -> Path:
         package = ChildSearchPath.package_directory()
