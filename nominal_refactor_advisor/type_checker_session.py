@@ -2095,16 +2095,27 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             next_paths = self._compiler_sources.paths.reselected(next_canonical)
             if next_paths is None:
                 return None
+            next_texts = dict(self._text_by_module)
+            for module_name, _path in removed:
+                next_texts.pop(module_name)
+            next_texts.update(
+                (module_name, text) for module_name, _path, text in changed
+            )
+            source_type = importlib.import_module("mypy.modulefinder").BuildSource
+            canonical = [
+                (path, source_type(path, name, next_texts[name]))
+                for name, path in next_canonical.items()
+            ]
+            planned = CompilerNamespaceSources.prepared(
+                canonical,
+                [source for _path, source in canonical
+                 if self._build_scope.holds(source.module) or source.module in entered],
+                TypeCheckerSession.compiler_filesystem(), self.options(),
+            )
+            if planned.paths.native_originals != next_paths.native_originals:
+                return None
             self._compiler_sources.paths = next_paths
-        retained_originals = self._compiler_sources.paths.canonical_originals
-        removed_views: dict[str, str] = {}
         for module_name, path in removed:
-            if path not in retained_originals:
-                for view in self._compiler_sources.paths.by_original[path]:
-                    if view.module in self._manager.graph:
-                        removed_views[view.module] = view.address
-                    self._delete_memory_file(view.module, view.address)
-                self._delete_memory_file(module_name, path)
             self._text_by_module.pop(module_name, None)
             self._path_by_module.pop(module_name, None)
             self._state_by_path.pop(path, None)
@@ -2151,7 +2162,7 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         self._ast_fallback._module_by_path.update(
             {path: module_name for module_name, path, _text in changed}
         )
-        built_changed, built_removed, grown = self._build_scope.delta(
+        built_changed, _removed_entries, grown = self._build_scope.delta(
             [(module_name, path) for module_name, path, _text in changed],
             removed,
             asked,
@@ -2171,19 +2182,14 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             if name in built_names or name in self._manager.graph:
                 native_changed[name] = address
         built_changed = list(native_changed.items())
-        built_removed = [
-            (name, self._compiler_sources.paths.by_module[name].address)
-            for name, path in built_removed if path not in retained_originals
-        ]
-        built_removed = list(dict((*built_removed, *removed_views.items())).items())
         self._manager.previous_targets_with_errors = set()
         updated_modules: list[str] = []
         processed_targets: list[str] = []
         retired: tuple[str, ...] = ()
-        if built_changed or built_removed:
+        if built_changed or removed:
             try:
                 with _quiet_mypy():
-                    self._manager.update(built_changed, built_removed)
+                    self._manager.update(built_changed, [])
                     if self._manager.blocking_error is None and not self._manager.stale:
                         updated_modules = list(self._manager.updated_modules)
                         processed_targets = list(self._manager.processed_targets)
@@ -2795,6 +2801,10 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         return (
             not removed
             and len(changed) >= 3
+            and all(
+                self._path_by_module.get(name) == path
+                for name, path, _text in changed
+            )
             and _fine_grained_update_fits(len(changed), self._path_by_module)
         )
 

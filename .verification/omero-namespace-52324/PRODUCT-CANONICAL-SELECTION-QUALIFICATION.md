@@ -1,6 +1,10 @@
 # Canonical receiver selection is not provider deletion
 
-## Qualified scope
+## Later qualification boundary
+
+v25's roster-dependent native comparison supersedes the in-place eligibility claim below. v15 established the held graph's behavior, but did not establish native grants for the new entry roster. The same real reselection changes fresh native grants; it now requires fresh preparation before held-engine mutation. Original v15 bytes/logs remain historical evidence; the driver is retained as `product-source-control-before-roster-qualification.py` at the hash below. See `PRODUCT-ROSTER-LIFECYCLE-QUALIFICATION.md`.
+
+## Historical v15 scope
 
 Native mypy2.3.0 product-source-v15 exits0 / PROCESS_EXIT0. This qualifies changing an existing original file's canonical receiver name to another ALREADY GRANTED native namespace, then restoring it. It does not qualify new namespace bindings, rebinding a name to another original, or physical provider removal.
 

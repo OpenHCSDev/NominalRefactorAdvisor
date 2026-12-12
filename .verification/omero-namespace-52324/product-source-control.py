@@ -217,20 +217,22 @@ with corpus.activated():
         reselected_module if module.file_path == str(views) else module
         for module in parsed_sources.modules
     ))
-    assert engine.sync_corpus(reselected_sources) is engine
-    assert engine._compiler_sources.paths.canonical_paths['host_pkg.plugins.plugin_pkg.views'] == str(views)
-    assert 'plugin_pkg.views' not in engine._compiler_sources.paths.canonical_paths
-    assert engine._state_by_path[str(views)] is engine._manager.graph['host_pkg.plugins.plugin_pkg.views']
+    before_selection = engine._compiler_sources.paths
+    before_graph = frozenset(engine._manager.graph)
+    assert engine.sync_corpus(reselected_sources) is None
+    assert engine._compiler_sources.paths is before_selection
+    assert frozenset(engine._manager.graph) == before_graph
     assert all(engine._fscache.read(address) == data for address, data in available_before.items())
-    assert all(view.module in engine._manager.graph for view in loaded_views)
-    reselected_tokens = [engine._manager.graph[view.module].tree.names['Token'].node for view in loaded_views]
-    assert len({id(token) for token in reselected_tokens}) == len(loaded_views)
-    assert [token.fullname for token in reselected_tokens] == [f'{view.module}.Token' for view in loaded_views]
+    reselected_engine = FineGrainedTypeChecker.seeded(reselected_sources)
+    assert isinstance(reselected_engine, FineGrainedTypeChecker), reselected_engine.status
+    assert reselected_engine._state_by_path[str(views)] is reselected_engine._manager.graph['host_pkg.plugins.plugin_pkg.views']
+    assert reselected_engine.receiver_types((span,))[span] == inferred
+    assert 'plugin_pkg.views' not in reselected_engine._manager.graph
+    assert reselected_engine.sync_corpus(parsed_sources) is None
+    reselected_engine.stop()
     assert engine.receiver_types((span,))[span] == inferred
-    assert engine.sync_corpus(parsed_sources) is engine
     assert engine._state_by_path[str(views)] is engine._manager.graph[original_module.module_name]
-    assert all(engine._fscache.read(address) == data for address, data in available_before.items())
-    print('ACTUAL_CANONICAL_RESELECTION retained alias graph/providers; selected native state restored', flush=True)
+    print('ACTUAL_CANONICAL_RESELECTION roster changes native grants; old graph/bytes unchanged; fresh selected state/receiver qualified', flush=True)
     assert engine._rebuild_whole_scan()
     rebuilt_answer = engine.receiver_types((span,))[span]
     assert rebuilt_answer == inferred, (rebuilt_answer, inferred)

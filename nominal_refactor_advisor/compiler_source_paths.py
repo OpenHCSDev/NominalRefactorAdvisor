@@ -62,6 +62,13 @@ class CompilerSourcePaths:
         )
 
     @cached_property
+    def native_originals(self) -> Mapping[str, str]:
+        """Names granted by original native lookup, independent of view addresses."""
+        return MappingProxyType(
+            {name: source.original for name, source in self.by_module.items()}
+        )
+
+    @cached_property
     def canonical_paths(self) -> Mapping[str, str]:
         return MappingProxyType(
             {name: self.by_module[name].original for name in self.canonical_names}
