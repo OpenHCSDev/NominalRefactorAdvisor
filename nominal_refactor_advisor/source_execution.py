@@ -137,6 +137,7 @@ from nominal_refactor_advisor.native_call import (
     SignatureCallAuthorityABC,
 )
 from nominal_refactor_advisor.product_flow import (
+    AttributeResultValue,
     CompactAttributeTarget,
     CompactBranchPredicateResolverABC,
     CompactBindingValueResolverABC,
@@ -789,6 +790,10 @@ class SourceFunctionActivationABC(ABC):
 
 class SourceFunctionCall(SignatureCallAuthorityABC, SourceFunctionActivationABC):
     """An original source-function invocation, not an assumed body activation."""
+
+    def initializer_signature_projection(self) -> None:
+        self.callee.require_closed()
+        return None
 
     @property
     def source_signature_declarations(self) -> tuple[CompactFunctionDeclaration, ...]:
@@ -1537,6 +1542,33 @@ class SourceFreshCellCapture(SourceNativeCaptureABC):
         )
         if len(bindings) != 1:
             field.require_default()
+
+
+@dataclass(frozen=True, eq=False)
+class SourceClassCellResultCheck:
+    """A PAST native builder comparison, never a current cell read.
+
+    Successful ordinary type construction checks the original returned cell
+    against the raw class result. Cleanup, decorators and subsequent mutation
+    need separate transport proof. This receipt is deliberately NOT a captured
+    runtime value or a source-function activation.
+    """
+
+    raw_class: SourceCreatedClassCapture
+    cell: CapturedReferenceResolution
+
+    def require_closed(self) -> None:
+        self.raw_class.entry.require_class_cell_result_check(self)
+
+    @property
+    def checked_contents(self) -> SourceCreatedClassCapture:
+        self.require_closed()
+        return self.raw_class
+
+    @property
+    def native_cell(self) -> NativeProducedValue:
+        self.require_closed()
+        return self.raw_class.entry.native_tail.receipt.value
 
 
 @dataclass(frozen=True, eq=False)
@@ -2702,6 +2734,38 @@ class SourceExecutionKernel(
             )
         return result
 
+    def _attribute_result_value_resolution(
+        self, value: AttributeResultValue, context: ValueQuery,
+    ) -> CapturedReferenceResolution:
+        read, pending = context
+        source = self.effects.source
+        operation = source.value_operation(read)
+        receiver = CompactFlowValue(read.context, value.receiver_use)
+        receiver_operation = source.value_operation(receiver)
+        read.use.require_value_production(value)
+        if not value.matches_receiver_production(
+            operation, receiver_operation, read.use.position,
+        ):
+            raise ValueError("Attribute access requires its original receiver production")
+        resolution = self._read_use(value.receiver_use, read.context, pending)
+        return resolution.access(
+            self, value.attribute_name, read.context, read.use.position, pending,
+        )
+
+    def _evaluated_callable_value_resolution(
+        self, value: CompactValueUse, context: ValueQuery,
+    ) -> CapturedReferenceResolution:
+        read, pending = context
+        read.use.require_value_production(value)
+        reference = self.effects.source.source_operation(read.context, read.use)
+        evaluated = self.effects.source.value_operation(CompactFlowValue(read.context, value))
+        if (
+            reference.node is not evaluated.node
+            or not value.position.dominates(read.use.position)
+        ):
+            raise ValueError("Computed callee evaluation differs from its original reference")
+        return self._read_use(value, read.context, pending)
+
     def _unproved_value_resolution(
         self,
         context: ValueQuery,
@@ -3018,6 +3082,12 @@ class SourceClassBodyEntryABC(
     native_bindings = AliasProperty[tuple[NativeBindingTransfer, ...]](
         "capture.prologue.bindings"
     )
+
+    def require_class_cell_result_check(
+        self, check: SourceClassCellResultCheck,
+    ) -> None:
+        """Only an admitted ordinary type result supplies the builder check."""
+        raise ValueError("Source class-cell result check remains unproved")
 
     def require_construction_inputs(self) -> None:
         """Validate actual prepared values, without claiming constructor effects."""
@@ -3535,6 +3605,27 @@ class EntryOnlyNamespaceContinuation(PreparedNamespaceContinuationABC):
 class SourceClassEntry(SourceClassBodyEntryABC):
     """Ordinary native type construction over the actual prepared body."""
 
+    def require_class_cell_result_check(
+        self, check: SourceClassCellResultCheck,
+    ) -> None:
+        if check.raw_class.entry is not self:
+            raise ValueError("Class-cell check belongs to another class creation")
+        check.raw_class.require_closed()
+        _ = check.raw_class.native_construction
+        field = CPythonClassConstructionField.CLASS_CELL
+        check.cell.require_class_construction_field(field, self)
+        tail = self.native_tail
+        bindings = tuple(
+            binding for binding in tail.native_bindings if binding.name == field.value
+        )
+        if len(bindings) != 1:
+            raise ValueError("Class-cell check requires one original field store")
+        if bindings[0].value is not tail.receipt.value:
+            raise ValueError("Construction cell differs from original body return")
+        NativeCreationBackend.current().require_class_cell_result_check(
+            self.capture.body.compilation,
+        )
+
     def require_native_preparation(self) -> None:
         """Retain ordinary base/MRO admission before exposing the frame."""
         _ = self.mro_type
@@ -3927,7 +4018,7 @@ class SourceExecutionABC(
         authority.origin.resolve(
             self.kernel,
             (authority.native_frame_context, authority.binding, frozenset()),
-        ).require_closed()
+        ).at_source_mutation(authority.binding).require_closed()
         self._require_binding_operation(operation)
 
     def _require_binding_operation(self, operation: SourceFlowOperation) -> None:

@@ -425,27 +425,35 @@ class _Carve:
                 NeededInput.SOURCE_CHANGE,
             )
         early = [reference.name for reference in references.own() if reference.before(mark) and reference.name.id in self.closure_names]
+        refused: list[ValueError] = []
         for site in early:
-            raise NeedsInput(
-                f"{self.where}:{site.lineno} `{self.enclosing.name}` uses `{site.id}` before the owner is built",
-                NeededInput.SOURCE_CHANGE,
+            refused.append(
+                NeedsInput(
+                    f"{self.where}:{site.lineno} `{self.enclosing.name}` uses `{site.id}` before the owner is built",
+                    NeededInput.SOURCE_CHANGE,
+                )
             )
         for line, name in references.unwritable:
             if line < mark[0]:
                 continue
-            raise NeedsInput(
-                f"{self.where}:{line} `{self.enclosing.name}` binds `{name}` after the owner is built, "
-                "in a way an attribute cannot",
-                NeededInput.SOURCE_CHANGE,
+            refused.append(
+                NeedsInput(
+                    f"{self.where}:{line} `{self.enclosing.name}` binds `{name}` after the owner is built, "
+                    "in a way an attribute cannot",
+                    NeededInput.SOURCE_CHANGE,
+                )
             )
         through_owner = self.closure_names | self.rebound
         for reference in references.found:
             if reference.nested and reference.name.id in through_owner:
-                raise NeedsInput(
-                    f"{self.where}:{reference.name.lineno} a nested function outside --closures reads `{reference.name.id}`; "
-                    "add it to --closures",
-                    NeededInput.SOURCE_CHANGE,
+                refused.append(
+                    NeedsInput(
+                        f"{self.where}:{reference.name.lineno} a nested function outside --closures reads `{reference.name.id}`; "
+                        "add it to --closures",
+                        NeededInput.SOURCE_CHANGE,
+                    )
                 )
+        NeedsInput.refuse_all(refused)
 
     def _construction(self, geometry: SourceTextGeometry, first_use: ast.stmt) -> tuple[int, int, str]:
         start = _line_start(self.source, geometry.required_node_offsets(first_use)[0])

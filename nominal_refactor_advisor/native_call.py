@@ -99,6 +99,10 @@ class CallAuthority(CompletedSourceOperation):
         """Require binding and retain its source declarations, never body execution."""
         raise ValueError("Original invocation has no proved signature binding")
 
+    def initializer_signature_projection(self) -> None:
+        """The invocation family owns exclusion from a source initializer ABI."""
+        raise ValueError("Class-call target is not uniquely selected")
+
     def require_inert_native_binding(self, declaration: NativeDeclaration) -> None:
         """Bind an explicitly proved value-independent native protocol with inert values.
 

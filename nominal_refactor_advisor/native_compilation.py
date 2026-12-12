@@ -33,6 +33,7 @@ from functools import (
 import inspect
 from operator import attrgetter
 from types import (
+    CellType,
     CodeType,
     FunctionType,
 )
@@ -62,6 +63,7 @@ from nominal_refactor_advisor.lexical_bindings import (
     CompactParameterKind,
     FunctionAnnotationVisitor,
     FunctionArgumentSource,
+    LexicalScopeBindingAuthority,
 )
 from nominal_refactor_advisor.native_class_mro import NativeClassMroDeclaration
 from nominal_refactor_advisor.cached_descriptor import CachedPropertyDescriptor
@@ -161,6 +163,10 @@ class NativeFunctionExecution(ABC):
     def require_applications(self) -> tuple[NativeDefinitionApplication, ...]:
         raise ValueError("Native definition applications remain unproved")
 
+    def require_closure_names(self) -> tuple[str, ...]:
+        """Only exact native code supplies its ordered free-variable names."""
+        raise ValueError("Native function closure layout remains unproved")
+
     @property
     @abstractmethod
     def mode(self) -> NativeFunctionExecutionMode | None:
@@ -176,6 +182,10 @@ class ExactNativeFunctionExecution(NativeFunctionExecution):
     """One emitted raw code object at the exact requested source span."""
 
     native_flags: int
+    native_freevars: tuple[str, ...]
+
+    def require_closure_names(self) -> tuple[str, ...]:
+        return self.native_freevars
 
     @property
     def mode(self) -> NativeFunctionExecutionMode:
@@ -603,6 +613,20 @@ class NativeProducedValue(DataclassGraphNode, NativeCallSlotABC):
                 )
         return values
 
+    def require_tuple_elements(self) -> tuple[NativeProducedValue, ...]:
+        """Only an original tuple production supplies its ordered operands."""
+        raise ValueError("Native tuple operands remain unproved")
+
+    def require_function_value(self) -> NativeFunctionValue:
+        """An arbitrary production does not establish raw function creation."""
+        raise ValueError("Native function creation remains unproved")
+
+    def function_attribute_attachments(
+        self, flag: int,
+    ) -> tuple[NativeFunctionAttributeValue, ...]:
+        """Only the original function family owns its attachment inventory."""
+        raise ValueError("Native function metadata remains unproved")
+
     def require_scalar_store_value(self) -> NativeConstantValue:
         """A produced type or read alone does not establish scalar contents."""
         raise ValueError("Native scalar production remains unproved")
@@ -638,6 +662,14 @@ class NativeFunctionValue(DataclassGraphValue, NativeTypedValue):
 
     declaration: ClassVar[NativeTypeDeclaration] = NativeTypeDeclaration(FunctionType)
 
+    def require_function_value(self) -> NativeFunctionValue:
+        return self
+
+    def function_attribute_attachments(
+        self, flag: int,
+    ) -> tuple[NativeFunctionAttributeValue, ...]:
+        return ()
+
     @property
     def creation(self) -> NativeFunctionValue:
         return self
@@ -654,9 +686,26 @@ class NativeFunctionAttributeValue(NativeFunctionValue):
 
     attribute_flag: int
 
+    def function_attribute_attachments(
+        self, flag: int,
+    ) -> tuple[NativeFunctionAttributeValue, ...]:
+        attachments = self.function.function_attribute_attachments(flag)
+        if self.attribute_flag == flag:
+            return (*attachments, self)
+        return attachments
+
+    def require_distinct_function_argument(self) -> NativeFunctionValue:
+        function = self.function
+        argument = self.inputs[0].require_function_value()
+        if argument.creation is function.creation:
+            raise ValueError("Native function argument must have its own creation")
+        return argument
+
     @property
     def function(self) -> NativeFunctionValue:
-        return cast(NativeFunctionValue, self.inputs[-1])
+        if len(self.inputs) != 2:
+            raise ValueError("Native function attachment has unknown operands")
+        return self.inputs[-1].require_function_value()
 
     creation = AliasProperty[NativeFunctionValue]("function.creation")
 
@@ -841,6 +890,9 @@ class NativeTupleValue(NativeSequenceValue):
     """Original BUILD_TUPLE and its ordered operands, not a constant pool value."""
 
     declaration: ClassVar[NativeTypeDeclaration] = NativeTypeDeclaration(tuple)
+
+    def require_tuple_elements(self) -> tuple[NativeProducedValue, ...]:
+        return self.inputs
 
     def resolve(
         self, resolver: NativeValueResolverABC[NativeResolutionT]
@@ -1491,6 +1543,18 @@ class NativeOperandStack:
                 raise ValueError("A call protocol marker is not a Python operand")
         return cast(tuple[NativeProducedValue, ...], operands)
 
+    def copy_operand(
+        self, operation: NativePrimitiveOperation, instruction: dis.Instruction,
+    ) -> None:
+        depth = instruction.arg
+        if type(depth) is not int or not 1 <= depth <= len(self.stack):
+            raise ValueError("Native COPY requires an existing positive-depth operand")
+        value = self.stack[-depth]
+        if value.is_call_marker():
+            raise ValueError("Native COPY of a call protocol marker remains unproved")
+        # COPY duplicates this original reference, not the object or its production.
+        self.stack.append(value)
+
     def invoke(
         self, operation: NativePrimitiveOperation, instruction: dis.Instruction
     ) -> None:
@@ -1712,6 +1776,7 @@ class NativePrimitiveOperation(Enum):
     RESUME = auto()
     NOP = auto()
     POP_TOP = (auto(), NativeDiscardValue.capture)
+    COPY = (auto(), NativeOperandStack.copy_operand)
     STORE_SUBSCR = (auto(), NativeItemStoreValue.capture)
     PUSH_NULL = (auto(), NativeOperandStack.push_call_marker)
     PRECALL = (auto(), NativeOperandStack.prepare_call)
@@ -3350,7 +3415,9 @@ class NativeEmissionBinding:
         span = source.source_span
         if span is None:
             return None
-        arguments = (source.compilation, span, source.code.co_flags)
+        arguments = (
+            source.compilation, span, source.code.co_flags, source.code.co_freevars,
+        )
         if (
             source.creation is None
             or NativeInstructionSite(
@@ -3746,6 +3813,19 @@ class NativeCreationBackend(ABC, metaclass=AutoRegisterMeta):
     ) -> None:
         """Conditional empty custom storage at raw native function creation only."""
         raise ValueError("Native fresh function namespace remains unproved")
+
+    def require_class_cell_result_check(
+        self, compilation: NativeCompilationIdentity,
+    ) -> None:
+        """Conditional equality at the builder's successful type/cell check only."""
+        raise ValueError("Native class-cell result check remains unproved")
+
+    def function_closure_arguments(
+        self, compilation: NativeCompilationIdentity,
+        execution: NativeFunctionExecution, value: NativeProducedValue,
+    ) -> tuple[NativeProducedValue, ...]:
+        """Original closure layout supplies no cell contents or activation."""
+        raise ValueError("Native function closure attachment remains unproved")
 
     def deferred_function_annotator(
         self, compilation: NativeCompilationIdentity, value: NativeProducedValue
@@ -4211,11 +4291,21 @@ class EagerAnnotationOrderBackend(NativeCreationBackend):
                 compilation.identity,
                 NativeAnnotationOrderUnavailable.COMPILATION_REJECTED,
             )
-        function = ast.parse(compilation.source).body[0]
-        parameters = FunctionArgumentSource.from_arguments(function.args)
-        roots = tuple(parameter.argument.annotation for parameter in parameters) + (
-            function.returns,
+        function = LexicalScopeBindingAuthority.single_synchronous_function(
+            ast.parse(compilation.source).body
         )
+        if function is None:
+            return OpenNativeAnnotationOrder(
+                compilation.identity,
+                NativeAnnotationOrderUnavailable.COMPILATION_REJECTED,
+            )
+        parameters = FunctionArgumentSource.from_arguments(function.args)
+        roots = FunctionArgumentSource.annotation_roots(parameters, function)
+        if len(roots) != len(parameters) + 1:
+            return OpenNativeAnnotationOrder(
+                compilation.identity,
+                NativeAnnotationOrderUnavailable.INCOMPLETE_EMISSION,
+            )
         offsets = UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle(
             (
                 instruction
@@ -5145,27 +5235,53 @@ class CPython314CreationBackend(
     def annotate_flag(self) -> int:
         return 1 << self.native_attributes.index("annotate")
 
+    def require_class_cell_result_check(
+        self, compilation: NativeCompilationIdentity,
+    ) -> None:
+        # CPython 3.14 bltinmodule.c builtin___build_class__: for a normal type
+        # result and original body-returned cell, disagreement sets cls=NULL.
+        # This is the comparison cut, BEFORE cleanup, not later cell storage.
+        if compilation.interpreter != InterpreterBuild.running():
+            raise ValueError("Class-cell check belongs to another interpreter")
+        if self.compiler_identity != CompilerIdentity.running():
+            raise ValueError("Class-cell check requires its actual native backend")
+        self.require_static_type_release(type)
+        self.require_static_type_release(CellType)
+
+    def function_closure_arguments(
+        self, compilation: NativeCompilationIdentity,
+        execution: NativeFunctionExecution, value: NativeProducedValue,
+    ) -> tuple[NativeProducedValue, ...]:
+        self.require_fresh_function_namespace(compilation)
+        if execution.compilation is not compilation:
+            raise ValueError("Closure layout belongs to a different compilation")
+        function = value.require_function_value()
+        if function.creation.instruction_offset != execution.require_creation().instruction_offset:
+            raise ValueError("Closure attachment belongs to a different original function")
+        if self.native_attributes.count("closure") != 1:
+            raise ValueError("Native backend lacks unique closure metadata")
+        flag = 1 << self.native_attributes.index("closure")
+        attachments = function.function_attribute_attachments(flag)
+        names = execution.require_closure_names()
+        if not names:
+            if attachments:
+                raise ValueError("Native function with no free variables has a closure attachment")
+            return ()
+        if len(attachments) != 1:
+            raise ValueError("Native function requires one original closure attachment")
+        operands = attachments[0].inputs[0].require_tuple_elements()
+        if len(operands) != len(names):
+            raise ValueError("Native closure operands differ from original free-variable layout")
+        return operands
+
     def deferred_function_annotator(
         self, compilation: NativeCompilationIdentity, value: NativeProducedValue
     ) -> NativeFunctionValue:
         self.require_fresh_function_namespace(compilation)
-        annotators: list[NativeFunctionValue] = []
-        while isinstance(value, NativeFunctionAttributeValue):
-            if value.attribute_flag == self.annotate_flag:
-                if len(value.inputs) != 2:
-                    raise ValueError("Native annotation attachment has unknown operands")
-                annotator, function = value.inputs
-                if not isinstance(annotator, NativeFunctionValue) or not isinstance(
-                    function, NativeFunctionValue
-                ):
-                    raise ValueError("Native annotation attachment requires original functions")
-                if annotator.creation is function.creation:
-                    raise ValueError("Native annotator must have its own creation")
-                annotators.append(annotator)
-            value = value.function
-        if len(annotators) != 1:
+        attachments = value.function_attribute_attachments(self.annotate_flag)
+        if len(attachments) != 1:
             raise ValueError("Native function requires one deferred annotation attachment")
-        return annotators[0]
+        return attachments[0].require_distinct_function_argument()
 
     @cached_property
     def attribute_flags(self) -> frozenset[int]:
@@ -5447,6 +5563,18 @@ class NativePythonCompilation(SourceLineSegmentAuthority):
             raise ValueError("Native function annotation header has no installed operand")
         return NativeCreationBackend.current().deferred_function_annotator(
             self.identity, value
+        )
+
+    def function_closure_arguments(
+        self, receipt: NativeFunctionExecution,
+    ) -> tuple[NativeProducedValue, ...]:
+        """Join an original installed function to its actual native closure layout."""
+        self.execution_outcome.require_function(receipt)
+        value = receipt.require_installation().value
+        if value is None:
+            raise ValueError("Native closure header has no installed operand")
+        return NativeCreationBackend.current().function_closure_arguments(
+            self.identity, receipt, value,
         )
 
     def constant_store_for(

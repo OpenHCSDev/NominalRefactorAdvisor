@@ -195,6 +195,10 @@ class LexicalValueReference(CompactValueExpression):
     ) -> TargetResolutionT:
         return resolver._lexical_value_resolution(self, context)
 
+    def names_attribute(self, name: str) -> bool:
+        """Whether this path selects the named attribute, not a same-spelled root."""
+        return bool(self.attribute_path and self.attribute_path[-1] == name)
+
     def is_prefix_of(self, other: LexicalValueReference) -> bool:
         """Whether replacing this reference can replace the other's value."""
         return (

@@ -384,6 +384,7 @@ class _ConstructorBoundMethod(_BoundMethod, metaclass=AutoRegisterMeta):
             return None
         return variant.from_parameter(file_path, method, parameter)
 
+
     def edit_constructor(
         self,
         edits: _FileEdits,

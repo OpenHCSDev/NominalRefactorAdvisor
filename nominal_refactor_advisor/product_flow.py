@@ -1026,11 +1026,28 @@ class CompactCallTargetResolverABC(
         """Resolve a method through a declared current-class member."""
         raise NotImplementedError
 
+    @abstractmethod
+    def _runtime_class_member_method_resolution(
+        self,
+        context: ResolutionContextT,
+        target: RuntimeClassMemberMethodReference,
+        position: CompactFlowPosition,
+    ) -> TargetResolutionT:
+        """Require an unshadowed type builtin before the shared member lookup."""
+        raise NotImplementedError
+
 
 class CompactCallTargetReference(FastSlottedState, ABC):
     """Nominal call-target syntax with leaf-owned resolution behavior."""
 
     __slots__ = ()
+
+    def capture_callable_reference(
+        self, collector: _CompactFlowCollector, expression: ast.expr,
+    ) -> CompactCallableReferenceUse:
+        """Retain a non-lexical callable's actual evaluated-reference state."""
+        value = collector._capture_callable_value(expression)
+        return collector._evaluated_callable_reference_use(expression, self, value)
 
     def resolve_target(
         self,
@@ -1083,7 +1100,19 @@ class CompactCallTargetReference(FastSlottedState, ABC):
         return ()
 
 
-class LexicalCallTargetReference(CompactCallTargetReference):
+class LexicalCallableInput(CompactCallTargetReference):
+    """Call-target family for syntax needing no second callable-value read."""
+
+    __slots__ = ()
+
+    def capture_callable_reference(
+        self, collector: _CompactFlowCollector, expression: ast.expr,
+    ) -> CompactCallableReferenceUse:
+        collector._visit_reference_evaluation(expression)
+        return collector._callable_reference_use(expression)
+
+
+class LexicalCallTargetReference(LexicalCallableInput):
     """Call syntax whose target is supplied by an exact lexical path."""
 
     __slots__ = ()
@@ -1186,7 +1215,7 @@ class BareCallTargetReference(LexicalCallTargetReference):
 
 
 @dataclass(frozen=True, slots=True)
-class CurrentClassMethodReference(CurrentClassCallTargetReference):
+class CurrentClassMethodReference(LexicalCallableInput, CurrentClassCallTargetReference):
     receiver_name: str
     owner_class_qualname: str
     method_name: str
@@ -1217,15 +1246,11 @@ class CurrentClassMemberMethodReference(CurrentClassCallTargetReference):
     owner_class_qualname: str
     member_name: str
     method_name: str
-    uses_runtime_class_lookup: bool
 
     @property
+    @abstractmethod
     def lexical_attribute_path(self) -> tuple[str, ...] | None:
-        return (
-            None
-            if self.uses_runtime_class_lookup
-            else (self.member_name, self.method_name)
-        )
+        raise NotImplementedError
 
     def resolve_current_class_target(
         self,
@@ -1235,9 +1260,8 @@ class CurrentClassMemberMethodReference(CurrentClassCallTargetReference):
     ) -> TargetResolutionT:
         return resolver._class_member_method_resolution(context, self, position)
 
-    @classmethod
+    @staticmethod
     def from_expression(
-        cls,
         expression: ast.expr,
         *,
         owner_class_qualname: str | None,
@@ -1254,20 +1278,19 @@ class CurrentClassMemberMethodReference(CurrentClassCallTargetReference):
         if isinstance(member_access.value, ast.Name):
             if member_access.value.id != receiver_name:
                 return None
-            uses_runtime_class_lookup = False
+            reference_type: type[CurrentClassMemberMethodReference] = InstanceMemberMethodReference
         elif (
             isinstance(subject := BuiltinCall.type_query_subject(member_access.value), ast.Name)
             and subject.id == receiver_name
         ):
-            uses_runtime_class_lookup = True
+            reference_type = RuntimeClassMemberMethodReference
         else:
             return None
-        return cls(
+        return reference_type(
             receiver_name=receiver_name,
             owner_class_qualname=owner_class_qualname,
             member_name=member_access.attr,
             method_name=expression.attr,
-            uses_runtime_class_lookup=uses_runtime_class_lookup,
         )
 
     def local_candidate_symbols(
@@ -1280,6 +1303,32 @@ class CurrentClassMemberMethodReference(CurrentClassCallTargetReference):
             f"{module_name}.{self.owner_class_qualname}."
             f"{self.member_name}.{self.method_name}",
         )
+
+
+@dataclass(frozen=True, slots=True)
+class InstanceMemberMethodReference(LexicalCallableInput, CurrentClassMemberMethodReference):
+    """Instance-member lookup with lexical capture and its exact access path."""
+
+    @property
+    def lexical_attribute_path(self) -> tuple[str, ...]:
+        return (self.member_name, self.method_name)
+
+
+@dataclass(frozen=True, slots=True)
+class RuntimeClassMemberMethodReference(CurrentClassMemberMethodReference):
+    """Runtime-class member lookup retaining evaluation and builtin shadow proof."""
+
+    @property
+    def lexical_attribute_path(self) -> None:
+        return None
+
+    def resolve_current_class_target(
+        self,
+        resolver: CompactCallTargetResolverABC[ResolutionContextT, TargetResolutionT],
+        context: ResolutionContextT,
+        position: CompactFlowPosition,
+    ) -> TargetResolutionT:
+        return resolver._runtime_class_member_method_resolution(context, self, position)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1497,6 +1546,10 @@ class CompactAssignmentTargetABC(ValueExpressionShapeABC, DataclassGraphNode):
 
     imported_origin: ImportedNameOrigin | None = None
 
+    def diagnostic_source(self, line: int) -> str:
+        """The available source address of this original write."""
+        return f"line {line}"
+
     @abstractmethod
     def resolve_mutation(
         self,
@@ -1564,6 +1617,9 @@ class CompactImportTarget(CompactLexicalBindingTargetABC):
 
     bound_name = AliasProperty[str]("origin.bound_name")
     imported_origin = AliasProperty[ImportedNameOrigin]("origin")
+
+    def diagnostic_source(self, line: int) -> str:
+        return f"{self.origin.module_identity.path}:{line} `{self.origin.source.strip()}`"
 
 
 @dataclass(frozen=True)
@@ -2249,6 +2305,18 @@ class CompactValueResolverABC(
         """Retained operands do not establish the subscription's native result."""
         return self._unproved_value_resolution(context)
 
+    def _attribute_result_value_resolution(
+        self, value: AttributeResultValue, context: ResolutionContextT,
+    ) -> TargetResolutionT:
+        """Retained receiver/name inputs alone do not prove attribute access."""
+        return self._unproved_value_resolution(context)
+
+    def _evaluated_callable_value_resolution(
+        self, value: CompactValueUse, context: ResolutionContextT,
+    ) -> TargetResolutionT:
+        """A captured callee still needs its original evaluation/activation witness."""
+        return self._unproved_value_resolution(context)
+
     def _tuple_value_resolution(
         self,
         value: CompactTupleValue,
@@ -2311,6 +2379,37 @@ class CompactTupleValue(
 
 
 @dataclass(frozen=True, eq=False, slots=True)
+class AttributeResultValue(
+    DataclassGraphValue, NonLexicalValueShape, CompactResolvableValue
+):
+    """One attribute result with its original, already evaluated receiver."""
+
+    receiver_use: CompactValueUse
+    attribute_name: str
+
+    def matches_receiver_production(
+        self,
+        operation: SourceFlowOperation,
+        receiver_operation: SourceFlowOperation,
+        position: CompactFlowPosition,
+    ) -> bool:
+        """Match this attribute's receiver at its original source evaluation cut."""
+        return not (
+            not isinstance(operation.node, ast.Attribute)
+            or operation.node.attr != self.attribute_name
+            or receiver_operation.node is not operation.node.value
+            or not self.receiver_use.position.dominates(position)
+        )
+
+    def resolve_value(
+        self,
+        resolver: CompactValueResolverABC[ResolutionContextT, TargetResolutionT],
+        context: ResolutionContextT,
+    ) -> TargetResolutionT:
+        return resolver._attribute_result_value_resolution(self, context)
+
+
+@dataclass(frozen=True, eq=False, slots=True)
 class CompilerStoredValue(
     DataclassGraphValue, NonLexicalValueShape, CompactResolvableValue
 ):
@@ -2350,6 +2449,12 @@ class CompactPositionedReference(DataclassGraphNode, CompactResolvableValue):
     __slots__ = ()
 
     position: CompactFlowPosition
+
+    def require_value_production(
+        self, value: CompactValueExpression | CompactResolvableValue,
+    ) -> None:
+        """A reference alone is not an evaluated expression production."""
+        raise ValueError("Reference has no evaluated value production")
 
     def require_native_origin(
         self,
@@ -2395,6 +2500,12 @@ class CompactValueUse(DataclassGraphValue, CompactPositionedReference):
     value: CompactValueExpression | CompactResolvableValue
     position: CompactFlowPosition
     indexes_source_expression: ClassVar[bool] = True
+
+    def require_value_production(
+        self, value: CompactValueExpression | CompactResolvableValue,
+    ) -> None:
+        if self.value is not value:
+            raise ValueError("Value read has a different original production")
 
     lexical_reference = AliasProperty[LexicalValueReference | None](
         "value.lexical_reference"
@@ -2506,8 +2617,7 @@ class CompactCallableReferenceUse(CompactPositionedReference):
         resolver: CompactValueResolverABC[ResolutionContextT, TargetResolutionT],
         context: ResolutionContextT,
     ) -> TargetResolutionT:
-        # Computed callable targets have no retained evaluated object here. A source
-        # declaration candidate would not repair that missing captured identity.
+        # Unevaluated target syntax supplies lexical lookup, not an object identity.
         reference = self.lexical_reference
         return (
             resolver._unproved_value_resolution(context)
@@ -2533,6 +2643,26 @@ class CompactCallableReferenceUse(CompactPositionedReference):
             pending_bindings=pending_bindings,
             attribute_path=attribute_path,
         )
+
+
+@dataclass(frozen=True, slots=True)
+class CompactEvaluatedCallableReferenceUse(CompactCallableReferenceUse):
+    """A callable reference retaining its required original evaluated operand."""
+
+    evaluated_use: CompactValueUse
+
+    def require_value_production(
+        self, value: CompactValueExpression | CompactResolvableValue,
+    ) -> None:
+        if self.evaluated_use is not value:
+            raise ValueError("Computed callee requires its original captured operand")
+
+    def resolve_value(
+        self,
+        resolver: CompactValueResolverABC[ResolutionContextT, TargetResolutionT],
+        context: ResolutionContextT,
+    ) -> TargetResolutionT:
+        return resolver._evaluated_callable_value_resolution(self.evaluated_use, context)
 
 
 @dataclass(frozen=True, eq=False, slots=True)
@@ -2636,6 +2766,10 @@ class SubscriptionResultValue(
 
 class CompactLocalSignatureObserver(StrEnum):
     """Runtime operations which can observe a function's local signature."""
+
+    _accepted_reference_parts: tuple[tuple[str, ...], ...]
+    _requires_no_arguments: bool
+    _unbounded_namespace_access: bool
 
     LOCAL_MAPPING = (
         "local_mapping",
@@ -4190,6 +4324,10 @@ class _CompactFlowCollector(
 ):
     """Collect one source scope without descending into nested scope bodies."""
 
+    event_index: int
+    evaluation_path: tuple[CompactEvaluationBranch, ...]
+    mutation_targets: _CompactMutationTargetCollector
+
     declaration_collector_type: ClassVar[type[_DeclarationCollector]] = (
         _DeclarationCollector
     )
@@ -4324,13 +4462,30 @@ class _CompactFlowCollector(
 
     visit_annotation = _capture_definition_input
 
-    def _capture_value(self, expression: ValueExpressionNode) -> CompactValueUse:
-        value = self.visit(expression)
-        if value is None:
-            value = CompactValueExpression.project(expression)
+    def _capture_evaluated_value(
+        self, expression: ValueExpressionNode,
+        value: CompactValueExpression | CompactResolvableValue,
+    ) -> CompactValueUse:
         use = CompactValueUse(value, self._position())
         self._record_operation(expression, use)
         return use
+
+    def _capture_value(self, expression: ValueExpressionNode) -> CompactValueUse:
+        value = self.visit(expression)
+        return self._capture_evaluated_value(
+            expression,
+            CompactValueExpression.project(expression) if value is None else value,
+        )
+
+    def _capture_callable_value(self, expression: ast.expr) -> CompactValueUse:
+        if isinstance(expression, ast.Attribute):
+            # The terminal callable reference is recorded by visit_Call. Retain
+            # the receiver's original value without replay or a duplicate access.
+            receiver_use = self._capture_value(expression.value)
+            return self._capture_evaluated_value(
+                expression, AttributeResultValue(receiver_use, expression.attr),
+            )
+        return self._capture_value(expression)
 
     def __init__(
         self,
@@ -4495,9 +4650,20 @@ class _CompactFlowCollector(
         self._record_operation(node, use)
         return use
 
+    def _evaluated_callable_reference_use(
+        self, node: ast.expr, target: CompactCallTargetReference, value: CompactValueUse,
+    ) -> CompactEvaluatedCallableReferenceUse:
+        use = CompactEvaluatedCallableReferenceUse(
+            target=target,
+            position=self._position(),
+            source_span=SourceByteSpan.require_node(node),
+            evaluated_use=value,
+        )
+        self._record_operation(node, use)
+        return use
+
     def visit_Call(self, node: ast.Call) -> CallResultValue:
-        self._visit_reference_evaluation(node.func)
-        target_use = self._callable_reference_use(node.func)
+        target_use = self._call_target(node.func).capture_callable_reference(self, node.func)
         arguments = CompactCallArguments[CompactValueUse].from_call(
             node, self._capture_value
         )

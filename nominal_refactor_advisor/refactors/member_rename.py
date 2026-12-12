@@ -166,29 +166,37 @@ class FamilyMember(NamedFamilyMember, ABC):
     def require_dispatch_inside_family(self) -> None:
         """No class outside the family declares the member where a family class inherits it."""
 
+        refused: list[ValueError] = []
         classes = self.index.classes_by_symbol
         for symbol in sorted(self.lineage - self.family):
             if symbol in classes and self.member_name in classes[symbol].member_binding_names:
-                raise NeedsInput(
-                    f"{self.where} needs to start where dispatch starts: "
-                    f"{classes[symbol].qualname!r} ({classes[symbol].file_path}:{classes[symbol].line}) "
-                    f"also declares {self.member_name!r} and a family class inherits it; "
-                    "start from that class, or show it is not the same member",
-                    NeededInput.SOURCE_CHANGE,
+                refused.append(
+                    NeedsInput(
+                        f"{self.where} needs to start where dispatch starts: "
+                        f"{classes[symbol].qualname!r} ({classes[symbol].file_path}:{classes[symbol].line}) "
+                        f"also declares {self.member_name!r} and a family class inherits it; "
+                        "start from that class, or show it is not the same member",
+                        NeededInput.SOURCE_CHANGE,
+                    )
                 )
         for symbol, owner, spelled in self.foreign_bases:
             if self.foreign_base_may_bind(symbol, spelled, self.member_name):
-                raise NeedsInput(
-                    f"{self.where} needs to know `{spelled}` (a base of {owner!r} outside the scan) "
-                    f"does not declare {self.member_name!r}; the family's member may override it",
-                    NeededInput.PROOF,
+                refused.append(
+                    NeedsInput(
+                        f"{self.where} needs to know `{spelled}` (a base of {owner!r} outside the scan) "
+                        f"does not declare {self.member_name!r}; the family's member may override it",
+                        NeededInput.PROOF,
+                    )
                 )
             if spelled.split("[", 1)[0].rsplit(".", 1)[-1] in self.NAME_KEYED_BASES:
-                raise NeedsInput(
-                    f"{self.where} needs every construction and key of `{spelled}` ({owner!r}); "
-                    "its members are built and read by name",
-                    NeededInput.PROOF,
+                refused.append(
+                    NeedsInput(
+                        f"{self.where} needs every construction and key of `{spelled}` ({owner!r}); "
+                        "its members are built and read by name",
+                        NeededInput.PROOF,
+                    )
                 )
+        NeedsInput.refuse_all(refused)
 
     @cached_property
     def is_enum(self) -> bool:
@@ -242,23 +250,34 @@ class FamilyMember(NamedFamilyMember, ABC):
         field = self._annotated_dataclass_field
         if field is None:
             return
+        refused: list[ValueError] = []
         if "InitVar" in ast.unparse(field.annotation):
-            raise NeedsInput(f"{self.where} needs `__post_init__`'s parameter for the InitVar changed with it", NeededInput.OPERATION)
+            refused.append(
+                NeedsInput(
+                    f"{self.where} needs `__post_init__`'s parameter for the InitVar changed with it",
+                    NeededInput.OPERATION,
+                )
+            )
         stored = sorted(self.family & frozenset(StoredRecords.of(self.snapshot, self.source_class.file_path).records))
         if stored:
-            raise NeedsInput(
-                f"{self.where} is a data migration: {', '.join(stored)} are stored records "
-                "(durable-bases) whose rows keep the field's name",
-                NeededInput.OPERATION,
+            refused.append(
+                NeedsInput(
+                    f"{self.where} is a data migration: {', '.join(stored)} are stored records "
+                    "(durable-bases) whose rows keep the field's name",
+                    NeededInput.OPERATION,
+                )
             )
         classes = self.index.classes_by_symbol
         for symbol in sorted(self.family):
             if symbol in classes and classes[symbol].member_binding_names & {"__init__", "__new__"}:
-                raise NeedsInput(
-                    f"{self.where} needs `{classes[symbol].qualname}.__init__`'s parameters: it declares "
-                    "its own constructor, so its keywords are not the field",
-                    NeededInput.PROOF,
+                refused.append(
+                    NeedsInput(
+                        f"{self.where} needs `{classes[symbol].qualname}.__init__`'s parameters: it declares "
+                        "its own constructor, so its keywords are not the field",
+                        NeededInput.PROOF,
+                    )
                 )
+        NeedsInput.refuse_all(refused)
 
     @cached_property
     def field_calls(self) -> tuple[FieldPassingCall, ...]:
@@ -453,29 +472,37 @@ class RenamedMember(FamilyMember):
         """No class in the family's MRO binds the new name, and no read of it reaches the family."""
 
         CodemodProgress.phase(f"proving {self.new_name!r} is free across the family and its callers")
+        refused: list[ValueError] = []
         classes = self.index.classes_by_symbol
         for symbol in sorted(self.lineage):
             if symbol in classes and self.new_name in classes[symbol].member_binding_names:
-                raise NeedsInput(
-                    f"{self.where} needs another name: {classes[symbol].qualname!r} "
-                    f"({classes[symbol].file_path}:{classes[symbol].line}) already binds {self.new_name!r}",
-                    NeededInput.SOURCE_CHANGE,
+                refused.append(
+                    NeedsInput(
+                        f"{self.where} needs another name: {classes[symbol].qualname!r} "
+                        f"({classes[symbol].file_path}:{classes[symbol].line}) already binds {self.new_name!r}",
+                        NeededInput.SOURCE_CHANGE,
+                    )
                 )
         for symbol, owner, spelled in self.foreign_bases:
             if self.foreign_base_may_bind(symbol, spelled, self.new_name):
-                raise NeedsInput(
-                    f"{self.where} needs another name, or proof that `{spelled}` (a base of {owner!r} "
-                    f"outside the scan) does not declare {self.new_name!r}",
-                    NeededInput.PROOF,
+                refused.append(
+                    NeedsInput(
+                        f"{self.where} needs another name, or proof that `{spelled}` (a base of {owner!r} "
+                        f"outside the scan) does not declare {self.new_name!r}",
+                        NeededInput.PROOF,
+                    )
                 )
         for _file_path, body in self.declaring_bodies:
             for node in class_scope_nodes(body):
                 if isinstance(node, ast.Name) and node.id == self.new_name:
-                    raise NeedsInput(
-                        f"{self.where} needs another name: the body of {body.name!r} reads "
-                        f"{self.new_name!r} at line {node.lineno}, which the renamed member would bind",
-                        NeededInput.SOURCE_CHANGE,
+                    refused.append(
+                        NeedsInput(
+                            f"{self.where} needs another name: the body of {body.name!r} reads "
+                            f"{self.new_name!r} at line {node.lineno}, which the renamed member would bind",
+                            NeededInput.SOURCE_CHANGE,
+                        )
                     )
+        NeedsInput.refuse_all(refused)
         probe = replace(self, member_name=self.new_name)
         try:
             reached = probe.reaching(probe.references())
@@ -530,11 +557,15 @@ class RenamedMember(FamilyMember):
         return AnsweredUse(site.file_path, site.attribute)
 
     def answered_uses(
-        self, reached: Sequence[tuple[TypedReceiver, ReceiverBinding]]
+        self, reached: Sequence[tuple[TypedReceiver, ReceiverBinding]],
+        *, additional: Sequence[AnsweredUse] = (),
     ) -> tuple[AnsweredUse, ...]:
         """A rename edits only the attribute's name, so one read nested in another is fine."""
 
-        return tuple(self.answer(receiver.site, binding) for receiver, binding in reached if receiver.site)
+        return (
+            *(self.answer(receiver.site, binding) for receiver, binding in reached if receiver.site),
+            *additional,
+        )
 
     def annotation_replacements(
         self, annotation_source: str,
@@ -631,7 +662,7 @@ class RenamedInstanceAttribute(RenamedMember):
             receiver = TypedReceiver(
                 parsed, attribute.value, attribute,
                 f"{source_class.file_path}:{attribute.lineno}",
-                MethodReference(source_class.file_path, attribute, None),
+                MethodReference(source_class.file_path, attribute),
             )
             if renamed.reaching((receiver,)):
                 return renamed

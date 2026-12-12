@@ -41,6 +41,7 @@ from nominal_refactor_advisor.ast_tools import (
 )
 from nominal_refactor_advisor.call_binding import (
     CallValueT,
+    CompactCallArgument,
     CompactCallBinding,
     CompactFunctionSignature,
 )
@@ -109,13 +110,11 @@ from nominal_refactor_advisor.product_flow import (
     CompactValueUse,
     CompactVariableAnnotationTarget,
     CurrentClassMemberMethodReference,
+    RuntimeClassMemberMethodReference,
     SourceProductFlowProjection,
 )
 from nominal_refactor_advisor.native_reference import NativeReferenceEnvironment
-from nominal_refactor_advisor.source_execution import (
-    SourceFunctionCall,
-    SourceInitializerSignatureCall,
-)
+from nominal_refactor_advisor.source_execution import SourceInitializerSignatureCall
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.value_expression import LexicalValueReference
@@ -227,11 +226,8 @@ class CompactCallTargetResolution(ABC):
         context: CompactFlowContext,
         call: CompactFunctionCall,
     ) -> SourceInitializerSignatureCall | None:
-        authority = environment.call_authority(context, call)
-        if isinstance(authority, SourceFunctionCall):
-            authority.callee.require_closed()
-            return None
-        raise ValueError("Class-call target is not uniquely selected")
+        environment.call_authority(context, call).initializer_signature_projection()
+        return None
 
     def resolve_call(
         self, context: CompactFlowContext, call: CompactFunctionCall
@@ -1748,10 +1744,9 @@ class ProductFlowRepository(
                     fetches.append(CompactDynamicFetch(context, use.line, None, None))
                 if (
                     reference is not None
-                    and not reference.attribute_path
-                    and reference.root_name in self.NAMESPACE_FETCH_BUILTINS
-                    and use.position not in call_targets
-                    and not self._lexical_binding_exists(context, reference, use.position)
+                    and self._is_namespace_value_lookup(
+                        context, reference, use, call_targets,
+                    )
                 ):
                     fetches.append(
                         CompactDynamicFetch(
@@ -1763,8 +1758,7 @@ class ProductFlowRepository(
                     )
                 if (
                     reference is not None
-                    and reference.attribute_path
-                    and reference.attribute_path[-1] == self.NAMESPACE_ATTRIBUTE
+                    and reference.names_attribute(self.NAMESPACE_ATTRIBUTE)
                 ):
                     fetches.append(
                         CompactDynamicFetch(
@@ -1787,6 +1781,21 @@ class ProductFlowRepository(
         (BuiltinCallName.GLOBALS, BuiltinCallName.LOCALS, BuiltinCallName.VARS)
     )
 
+    def _is_namespace_value_lookup(
+        self,
+        context: CompactFlowContext,
+        reference: LexicalValueReference,
+        use: CompactCallableReferenceUse,
+        call_targets: frozenset[CompactFlowPosition],
+    ) -> bool:
+        """A bare namespace builtin used as a value, without lexical shadowing."""
+        return (
+            not reference.attribute_path
+            and reference.root_name in self.NAMESPACE_FETCH_BUILTINS
+            and use.position not in call_targets
+            and not self._lexical_binding_exists(context, reference, use.position)
+        )
+
     def _scope_namespace_owners(
         self, context: CompactFlowContext, name: str
     ) -> frozenset[str] | None:
@@ -1795,6 +1804,25 @@ class ProductFlowRepository(
         if name == BuiltinCallName.LOCALS:
             return frozenset((context.owner_symbol,))
         return None
+
+    def _computed_fetch_arguments(
+        self, context: CompactFlowContext, call: CompactFunctionCall, name: str | None,
+    ) -> tuple[CompactCallArgument[CompactValueUse], ...]:
+        """Select the actual operands after contextual builtin admission.
+
+        `name` is the caller's already evaluated terminal name. Shape/name
+        refusal precedes lexical lookup; lookup precedes argument inspection.
+        """
+        if (
+            not isinstance(call.target, BareCallTargetReference)
+            or name not in self.COMPUTED_FETCH_BUILTINS
+        ):
+            return ()
+        if self._lexical_binding_exists(
+            context, LexicalValueReference(name), call.position,
+        ):
+            return ()
+        return call.arguments.positional
 
     def _dynamic_fetch_call(
         self,
@@ -1818,22 +1846,17 @@ class ProductFlowRepository(
                 or (name == BuiltinCallName.VARS and not call.arguments.positional)
             )
             and not self._lexical_binding_exists(
+
                 context, LexicalValueReference(name), call.position
             )
         ):
             return CompactDynamicFetch(
                 context, call.line, None, self._scope_namespace_owners(context, name)
             )
-        if (
-            not isinstance(target, BareCallTargetReference)
-            or name not in self.COMPUTED_FETCH_BUILTINS
-            or self._lexical_binding_exists(
-                context, LexicalValueReference(name), call.position
-            )
-            or not call.arguments.positional
-        ):
+        positional = self._computed_fetch_arguments(context, call, name)
+        if not positional:
             return None
-        receiver = call.arguments.positional[0].value.lexical_reference
+        receiver = positional[0].value.lexical_reference
         receiver_classes = (
             None
             if receiver is None
@@ -2119,6 +2142,19 @@ class ProductFlowRepository(
         """Resolve through the target declaration rather than its concrete class."""
         return target.resolve(self, context, position)
 
+    def _runtime_class_member_method_resolution(
+        self,
+        context: CompactFlowContext,
+        target: RuntimeClassMemberMethodReference,
+        position: CompactFlowPosition,
+    ) -> CompactCallTargetResolution:
+        if self._lexical_binding_exists(context, LexicalValueReference("type"), position):
+            return UnboundedCompactFunctionTarget(
+                target.local_candidate_symbols(context.module_name, ()),
+                CompactFunctionTargetResolutionViolation.DYNAMIC_BINDING,
+            )
+        return self._class_member_method_resolution(context, target, position)
+
     def _class_member_method_resolution(
         self,
         context: CompactFlowContext,
@@ -2126,15 +2162,6 @@ class ProductFlowRepository(
         position: CompactFlowPosition,
     ) -> CompactCallTargetResolution:
         candidate_symbols = target.local_candidate_symbols(context.module_name, ())
-        if target.uses_runtime_class_lookup and self._lexical_binding_exists(
-            context,
-            LexicalValueReference("type"),
-            position,
-        ):
-            return UnboundedCompactFunctionTarget(
-                candidate_symbols,
-                CompactFunctionTargetResolutionViolation.DYNAMIC_BINDING,
-            )
         # Until the member's class is proved, `self.member.method` is attribute
         # `method` of an unproved object, not the current class's own method.
         owner_symbol = self.class_index.symbol_for(
