@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import pickle
 import signal
 import sys
 import traceback
@@ -21,6 +22,7 @@ from multiprocessing.connection import Connection
 from time import monotonic, perf_counter
 from typing import ClassVar
 
+from nominal_refactor_advisor.ast_tools import PythonModuleInputs
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.type_checker_session import (
     SourceState,
@@ -45,31 +47,40 @@ class ForkPointIdentity:
 
 @dataclass(frozen=True)
 class ForkPointKey(ForkPointIdentity):
-    """The lineage, complete baseline source signature and native compiler options."""
+    """The lineage, baseline texts, remaining compiler providers and native options."""
 
     base_sources: str
     mypy_options: str
 
     @classmethod
-    def of(cls, *, repo_root: str, fork_point: str, base_sources: str, code: str) -> ForkPointKey:
+    def of(cls, *, repo_root: str, fork_point: str, base: SourceState, code: str) -> ForkPointKey:
         TypeErrors.require_available()
+        state = base.state
+        overridden = frozenset(path for path, _name, _text in state)
+        providers = tuple(
+            (path, content, observed)
+            for path, content, observed in PythonModuleInputs.current().compiler_sources()
+            if str(path) not in overridden
+        )
+        sources = hashlib.blake2s(pickle.dumps((state, providers)), digest_size=16)
         options = TypeErrors.options().snapshot()
         digest = hashlib.blake2s(repr(sorted(options.items())).encode(), digest_size=16)
         return cls(
             repo_root=repo_root,
             fork_point=fork_point,
             code=code,
-            base_sources=base_sources,
+            base_sources=sources.hexdigest(),
             mypy_options=digest.hexdigest(),
         )
 
 
 @dataclass(frozen=True)
 class ForkPointSeed:
-    """An admitted baseline's key and plain-text sources, without parsed ASTs."""
+    """An admitted baseline's texts and retained compiler input authority."""
 
     key: ForkPointKey
     base: TextState
+    inputs: PythonModuleInputs
 
 
 class _SeedOutcome(ABC):
@@ -133,7 +144,7 @@ def _serve_warm_child(seed: ForkPointSeed, ready_writer: Connection) -> None:
     signal.signal(signal.SIGTERM, lambda _sig, _frame: os._exit(0))
     try:
         started = perf_counter()
-        with ScanCache.isolated_scope():
+        with seed.inputs.activated(), ScanCache.isolated_scope():
             base_errors = TypeErrors.of(seed.base)
         ready_writer.send(_SeedReady(base_errors, perf_counter() - started))
     except BaseException:  # noqa: BLE001

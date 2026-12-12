@@ -1,5 +1,4 @@
 """Exercise cancellation and unexpected EOF on owned real baseline children."""
-import hashlib
 import os
 import signal
 
@@ -28,10 +27,10 @@ with corpus.activated(), submitted.activated(), ScanCache.isolated_scope():
     key = ForkPointKey.of(
         repo_root=str(submitted.submitted_ref.repo_root),
         fork_point=submitted.submitted_ref.merge_base,
-        base_sources=hashlib.sha256(repr(sources.state).encode()).hexdigest(),
+        base=sources,
         code=request.code,
     )
-    seed = ForkPointSeed(key, TextState(sources.state))
+    seed = ForkPointSeed(key, TextState(sources.state), corpus)
     cancelled = NoWarmBuild().seeded_for(seed)
     cancelled_pid = cancelled.pid
     assert isinstance(cancelled.dropped("actual consumer cancellation"), NoWarmBuild)
