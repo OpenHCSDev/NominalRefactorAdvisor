@@ -339,12 +339,6 @@ def string_identity_written(
     file is in `changed` and its line's text is absent from that file's base copy."""
 
     parsed_sites = [(module, StringIdentitySites.of(path, module)) for path, module in modules]
-    repository = SourceProductFlowRepository(tuple(module for module, _ in parsed_sites))
-    keyed_by_path = {
-        sites.path: tuple(sites.nominal_keyed_values(module, repository))
-        for module, sites in parsed_sites
-    }
-    sites = [sites for _, sites in parsed_sites]
     base_lines = {
         path: frozenset(line.strip() for line in source.splitlines())
         for path, source in base_sources.items()
@@ -353,6 +347,18 @@ def string_identity_written(
     def written(site: TextSite) -> bool:
         return site.path in changed and site.text not in base_lines.get(site.path, frozenset())
 
+    repository = SourceProductFlowRepository(tuple(module for module, _ in parsed_sites))
+    # Only keyed writes can emit a family finding. When one is new, retain
+    # every module's nominal evidence so its complete family spread survives.
+    keyed_by_path = (
+        {
+            sites.path: tuple(sites.nominal_keyed_values(module, repository))
+            for module, sites in parsed_sites
+        }
+        if any(written(value.site) for _, sites in parsed_sites for value in sites.keyed)
+        else {sites.path: () for _, sites in parsed_sites}
+    )
+    sites = [sites for _, sites in parsed_sites]
     keys_by_class: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
     returners: dict[str, set[str]] = defaultdict(set)
     for module in sites:

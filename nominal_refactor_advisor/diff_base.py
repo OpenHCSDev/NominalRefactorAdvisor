@@ -103,6 +103,10 @@ from nominal_refactor_advisor.ast_projection import ExpressionReference, Shallow
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactIndexedClass,
+    CompactModuleClassHeader,
+    CompactModuleClassProjectionFamily,
+    build_compact_class_family_index,
+    repository_settled_projections,
 )
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.class_index import CompactRepositoryPublicExposureIndex
@@ -695,9 +699,22 @@ class _HeadClassFamilyIndexHolder:
 
     def index(self) -> CompactClassFamilyIndex:
         if not self._built:
-            self._built = (
-                CompactClassFamilyIndex.from_modules(self._head_modules.modules),
+            # Family context and adoption checks read names, signatures and
+            # ancestry; normalizing every method body supplies none of them.
+            projections = repository_settled_projections(
+                tuple(
+                    CompactModuleClassProjectionFamily._required_module_projection(
+                        module
+                    )
+                    if module.cached_family_batch(CompactModuleClassProjectionFamily)
+                    is not None
+                    else CompactModuleClassHeader.declared_in(
+                        module, include_body_facets=False
+                    )
+                    for module in self._head_modules.modules
+                )
             )
+            self._built = (build_compact_class_family_index(projections),)
         return self._built[0]
 
 
@@ -2139,8 +2156,6 @@ def _newly_orphaned_attribute_read_findings(
             if ancestor in index.classes_by_fqn
         )
 
-    base_families = base_modules.fact(ClassFamilyIndex)
-
     def stranded(receiver: str, name: str) -> tuple[str, ...]:
         """The deleting classes whose concrete members, among what `receiver`
         can be at run time, no longer reach a concrete `name`. Only a class that
@@ -2152,7 +2167,11 @@ def _newly_orphaned_attribute_read_findings(
         for record in (index.classes_by_fqn[receiver], *index.all_subclasses(receiver)):
             if record.is_abstract:
                 continue
-            if record.fqn != receiver and receiver not in base_families.ancestor_symbols(record.fqn):
+            if (
+                record.fqn != receiver
+                and receiver
+                not in base_modules.fact(ClassFamilyIndex).ancestor_symbols(record.fqn)
+            ):
                 continue
             mro = index.c3_mro(record.fqn)
             lost = {
