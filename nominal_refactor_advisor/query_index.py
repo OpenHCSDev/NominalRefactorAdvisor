@@ -80,7 +80,7 @@ from nominal_refactor_advisor.source_identity import (
     PythonSourcePathPolicy,
     SourceRoot,
 )
-from nominal_refactor_advisor.worker_plan import DetectorAnalysisWorkerPlan
+from nominal_refactor_advisor.worker_plan import ReceivingAnalysisWorkerPlan
 
 class _ContainerHop(ABC, metaclass=AutoRegisterMeta):
     """A receiver-chain step through a container whose recorded element type is `elem`."""
@@ -649,7 +649,7 @@ class _ModuleSummaries:
         CliProgress.phase(
             f"Summaries: {len(preparations)} modules; {len(requests)} need compilation"
         )
-        plan = DetectorAnalysisWorkerPlan(0, len(requests))
+        plan = ReceivingAnalysisWorkerPlan(0, len(requests))
         results = plan.map(compile_summary_request, requests.values())
         compiled: dict[ModuleCompilationContext, ModuleSummary] = {}
         for request, result in zip(requests.values(), results, strict=True):
