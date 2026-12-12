@@ -41,14 +41,19 @@ jobs:
       - name: Query NRA's own class graph
         run: nra query mro RefactorRecipeOperation .
 
-      - name: Round-trip the nra-mcp stdio server agents call
+      - name: Install an isolated runtime and round-trip its MCP gateway
         run: |
+          runtime_home="$RUNNER_TEMP/nra-mcp"
+          nra install "$PWD" --revision "$(git rev-parse HEAD)" \
+            --python "$(command -v python)" \
+            --home "$runtime_home" --bin-dir "$runtime_home/bin" \
+            --cache-home "$runtime_home/cache"
           printf '%s\n' \
             '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}' \
             '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
             '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
             '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"nra_query","arguments":{"verb":"mro","targets":["QueryVerb"],"root":"."}}}' \
-            | nra-mcp > mcp.out
+            | "$runtime_home/bin/nra-mcp" --home "$runtime_home" > mcp.out
           python - mcp.out <<'PY'
           import json, sys
           replies = {r["id"]: r for r in map(json.loads, open(sys.argv[1])) if "id" in r}
