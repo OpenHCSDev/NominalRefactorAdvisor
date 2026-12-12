@@ -78,7 +78,7 @@ from nominal_refactor_advisor.heavy_run_zygote import (
     start_zygote,
 )
 from nominal_refactor_advisor.operation_identity import OperationIdentity
-from nominal_refactor_advisor.operation_receipts import ReceiptJournal
+from nominal_refactor_advisor.operation_receipts import ReceiptJournal, RunReceipt
 from nominal_refactor_advisor.result_reuse import ResultReuse
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
 
@@ -477,21 +477,59 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
                 flush=True,
             )
             waited = ExecutionWaitResult.from_wire(client.execute(request))
-            record = waited.require_completed_execution(
-                "the host's heavy NRA server could not answer",
-                expected_execution_id=str(waited.execution_id),
-            )
+            return HeavyOutcome.from_wait(waited, request, journal)
         finally:
             client.disconnect()
-        return ServerAnswered(HeavyAnswer.of(record))
 
 
 class HeavyOutcome(ABC):
     """How a heavy run gets its result: from the host's server, or in this process."""
 
+    @staticmethod
+    def from_wait(
+        waited: ExecutionWaitResult, request: HeavyRequest, journal: ReceiptJournal,
+    ) -> HeavyOutcome:
+        """Decode one terminal reply without turning cancellation into a second run."""
+        if waited.status == ExecutionStatus.CANCELLED.value:
+            record = waited.execution
+            if (
+                record is None
+                or record.execution_id != waited.execution_id
+                or record.status != ExecutionStatus.CANCELLED.value
+            ):
+                raise RuntimeError("The cancellation reply has no matching cancelled execution record")
+            receipt = journal.read(request.operation)
+            receipt.require_terminal(record)
+            return ServerCancelled(receipt.completed(record))
+        record = waited.require_completed_execution(
+            "the host's heavy NRA server could not answer",
+            expected_execution_id=str(waited.execution_id),
+        )
+        return ServerAnswered(HeavyAnswer.of(record))
+
     @abstractmethod
     def result(self, own: Callable[[], int]) -> int:
         """The run's exit code; `own` runs it in this process."""
+
+
+@dataclass(frozen=True)
+class ServerCancelled(HeavyOutcome):
+    """A client cancellation result, not an invented captured worker exit."""
+
+    receipt: RunReceipt
+    exit_code: ClassVar[int] = 130
+
+    def result(self, own: Callable[[], int]) -> int:
+        reaping = (
+            "reaped" if self.receipt.execution_reaped
+            else "reaping pending; keep the original inputs unchanged"
+        )
+        print(
+            f"nra: operation {self.receipt.request.operation.hex} cancelled; {reaping}",
+            file=sys.stderr,
+            flush=True,
+        )
+        return self.exit_code
 
 
 @dataclass(frozen=True)
