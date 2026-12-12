@@ -4,6 +4,7 @@ import ast
 from abc import abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import cached_property
 from typing import ClassVar, TypeVar
 
 from nominal_refactor_advisor.ast_projection import (
@@ -25,7 +26,7 @@ from nominal_refactor_advisor.class_families.parsed_index import (
 from nominal_refactor_advisor.class_index import declared_nominal_base_count
 from nominal_refactor_advisor.class_mro import NativeMroBase
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
-from nominal_refactor_advisor.declared_c3 import BASES_READ_AT_CREATION
+from nominal_refactor_advisor.declared_c3 import BASES_READ_AT_CREATION, InconsistentDeclaredC3
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.public_exports import ModulePublicExportSourceAuthority
@@ -832,6 +833,116 @@ def _hoist_mro_shifts_for_class(
     return tuple(shifts)
 
 
+@dataclass(frozen=True)
+class _HoistDescendants:
+    """One descendant selection and edit plan for insertion or inherited-base pruning."""
+
+    snapshot: CodemodSourceSnapshot
+    target_class: ResolvedClassTarget
+    hoisted_class: ResolvedClassTarget
+    operation: HoistSharedBaseOperation
+
+    @cached_property
+    def symbols(self) -> tuple[str, ...]:
+        return tuple(sorted(self.snapshot.required_class_family_index.descendant_symbols(
+            self.target_class.required_symbol(self.snapshot)
+        )))
+
+    @cached_property
+    def pruned_targets(self) -> tuple[_PrunedDescendantTarget, ...]:
+        snapshot = self.snapshot
+        hoisted_symbol = self.hoisted_class.required_symbol(snapshot)
+        target_ids = ClassFamilyTargetSelector.target_ids_for_symbols(
+            snapshot.source_index, snapshot.required_class_family_index, self.symbols
+        )
+        pruned = []
+        for target_id in target_ids:
+            target = snapshot.source_index.target_by_id[target_id]
+            cls = ResolvedClassTarget.from_rewrite_target(
+                snapshot, SourceRewriteTarget(file_path=target.file_path, qualname=target.qualname)
+            )
+            resolver = snapshot.class_reference_resolver_for_source_path(target.file_path)
+            base_symbols = tuple(resolver.symbol_for_reference(base) or "" for base in cls.node.bases)
+            matching = tuple(base for base, symbol in zip(cls.node.bases, base_symbols, strict=True)
+                             if symbol == hoisted_symbol)
+            if not matching:
+                continue
+            header = ClassHeaderSpanSourceAuthority(cls.node, snapshot.sources_by_file_path[target.file_path])
+            if not header.can_rewrite:
+                raise ValueError(f"Descendant class header for {target.qualname!r} is not reconstructible")
+            pruned.append(_PrunedDescendantTarget(
+                symbol=snapshot.source_index.symbol_for_target(target), file_path=target.file_path,
+                qualname=target.qualname, node=cls.node, header=header,
+                base_symbols=base_symbols, matching_bases=matching,
+            ))
+        return tuple(pruned)
+
+    def source_edits(self, relocated_symbols: frozenset[str]) -> tuple[NominalSourceEdit, ...]:
+        snapshot = self.snapshot
+        target_class = self.target_class
+        hoisted_class = self.hoisted_class
+        hoisted_symbol = hoisted_class.required_symbol(snapshot)
+        carrying_symbols = frozenset((target_class.required_symbol(snapshot), *self.symbols))
+        edits: list[NominalSourceEdit] = []
+        removed_nodes: dict[str, set[int]] = {}
+        removed_names: dict[str, set[str]] = {}
+        for pruned in self.pruned_targets:
+            for base in pruned.matching_bases:
+                removed_nodes.setdefault(pruned.file_path, set()).add(id(base))
+                removed_names.setdefault(pruned.file_path, set()).update(ROOT_NAME_PROJECTION.root_names(base))
+            if pruned.symbol in relocated_symbols:
+                kept = pruned.relocated_base_items(
+                    hoisted_symbol=hoisted_symbol, carrying_symbols=carrying_symbols
+                )
+                rationale = self.operation.rationale_text(
+                    f"Relocate {target_class.name!r} into {hoisted_class.name!r}'s base slot "
+                    f"to preserve MRO precedence after hoisting {hoisted_class.name!r} onto "
+                    f"{target_class.name!r}."
+                )
+            else:
+                kept = pruned.dropped_base_items(hoisted_symbol)
+                rationale = self.operation.rationale_text(
+                    f"Remove redundant direct base {hoisted_class.name!r} now inherited "
+                    f"through {target_class.name!r}."
+                )
+            edits.extend(pruned.header.source_edits(
+                pruned.header.with_base_items(kept), file_path=pruned.file_path, rationale=rationale
+            ))
+        edits.extend(prune_unused_imports_for_removed_nodes(
+            snapshot, removed_root_names_by_file=removed_names, removed_node_ids_by_file=removed_nodes,
+            skip_files=frozenset((target_class.file_path, hoisted_class.file_path)),
+            rationale_for_name=lambda name: self.operation.rationale_text(
+                f"Remove unused import {name!r} after hoisting "
+                f"{hoisted_class.name!r} onto {target_class.name!r}."
+            ),
+        ))
+        return tuple(edits)
+
+    def prune_inherited(self) -> tuple[NominalSourceEdit, ...]:
+        verdicts = self.snapshot.class_overlap_verdicts
+        hoisted_symbol = self.hoisted_class.required_symbol(self.snapshot)
+        verdicts.linearized(self.target_class.required_symbol(self.snapshot))
+        overrides = {
+            target.symbol: tuple(base for base in verdicts.bases(target.symbol) if base != hoisted_symbol)
+            or (NativeMroBase.OBJECT.value,)
+            for target in self.pruned_targets
+        }
+        for symbol in self.symbols:
+            after = verdicts.linearized_with(symbol, overrides)
+            try:
+                before = verdicts.linearized(symbol)
+            except InconsistentDeclaredC3:
+                # An invalid original has no lookup order to preserve. This is
+                # the explicitly requested repair; projected creation still proved above.
+                continue
+            if before != after:
+                raise NeedsInput(
+                    f"Pruning inherited base {hoisted_symbol!r} changes the valid MRO of {symbol!r}",
+                    NeededInput.PROOF,
+                )
+        return self.source_edits(frozenset())
+
+
 @dataclass(frozen=True, kw_only=True)
 class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
     """Hoist a capability base onto a common ancestor and prune redundant direct
@@ -1279,10 +1390,9 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
                 f"Cannot hoist creation-time direct base {hoisted_symbol!r} onto {target_symbol!r}"
             )
         family_index = snapshot.required_class_family_index
+        descendants = _HoistDescendants(snapshot, target_class, hoisted_class, self)
         if hoisted_symbol in family_index.ancestor_symbols(target_symbol):
-            raise ValueError(
-                f"{target_symbol!r} already inherits {hoisted_symbol!r}"
-            )
+            return descendants.prune_inherited()
         if hoisted_symbol in family_index.descendant_symbols(target_symbol):
             raise ValueError(
                 f"Hoisting {hoisted_symbol!r} onto {target_symbol!r} would create an inheritance cycle"
@@ -1314,56 +1424,8 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
                 f"move {hoisted_class.name!r} below {target_class.name!r} first"
             )
 
-        all_descendants = tuple(sorted(family_index.descendant_symbols(target_symbol)))
-        descendant_target_ids = ClassFamilyTargetSelector.target_ids_for_symbols(
-            snapshot.source_index,
-            family_index,
-            all_descendants,
-        )
-        pruned_targets: list[_PrunedDescendantTarget] = []
-        for desc_target_id in descendant_target_ids:
-            desc_target = snapshot.source_index.target_by_id[desc_target_id]
-            desc_class = ResolvedClassTarget.from_rewrite_target(
-                snapshot,
-                SourceRewriteTarget(
-                    file_path=desc_target.file_path,
-                    qualname=desc_target.qualname,
-                ),
-            )
-            desc_node = desc_class.node
-            desc_symbol = snapshot.source_index.symbol_for_target(desc_target)
-            resolver = snapshot.class_reference_resolver_for_source_path(
-                desc_target.file_path
-            )
-            base_symbols = tuple(
-                resolver.symbol_for_reference(base) or "" for base in desc_node.bases
-            )
-            matching_bases = tuple(
-                base
-                for base, base_symbol in zip(desc_node.bases, base_symbols, strict=True)
-                if base_symbol == hoisted_symbol
-            )
-            if not matching_bases:
-                continue
-            desc_header = ClassHeaderSpanSourceAuthority(
-                desc_node,
-                snapshot.sources_by_file_path[desc_target.file_path],
-            )
-            if not desc_header.can_rewrite:
-                raise ValueError(
-                    f"Descendant class header for {desc_target.qualname!r} is not reconstructible"
-                )
-            pruned_targets.append(
-                _PrunedDescendantTarget(
-                    symbol=desc_symbol,
-                    file_path=desc_target.file_path,
-                    qualname=desc_target.qualname,
-                    node=desc_node,
-                    header=desc_header,
-                    base_symbols=base_symbols,
-                    matching_bases=matching_bases,
-                )
-            )
+        all_descendants = descendants.symbols
+        pruned_targets = descendants.pruned_targets
 
         relocated_symbols = self._prove_and_plan_descendants(
             snapshot,
@@ -1373,41 +1435,7 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
             all_descendant_symbols=all_descendants,
         )
 
-        carrying_symbols = frozenset((target_symbol, *all_descendants))
-        pruned_header_edits: list[NominalSourceEdit] = []
-        removed_base_node_ids_by_file: dict[str, set[int]] = {}
-        removed_root_names_by_file: dict[str, set[str]] = {}
-        for pruned in pruned_targets:
-            for base in pruned.matching_bases:
-                removed_base_node_ids_by_file.setdefault(pruned.file_path, set()).add(
-                    id(base)
-                )
-                removed_root_names_by_file.setdefault(pruned.file_path, set()).update(
-                    ROOT_NAME_PROJECTION.root_names(base)
-                )
-            if pruned.symbol in relocated_symbols:
-                kept_base_items = pruned.relocated_base_items(
-                    hoisted_symbol=hoisted_symbol,
-                    carrying_symbols=carrying_symbols,
-                )
-                desc_rationale = self.rationale_text(
-                    f"Relocate {target_class.name!r} into {hoisted_class.name!r}'s base slot "
-                    f"to preserve MRO precedence after hoisting {hoisted_class.name!r} onto "
-                    f"{target_class.name!r}."
-                )
-            else:
-                kept_base_items = pruned.dropped_base_items(hoisted_symbol)
-                desc_rationale = self.rationale_text(
-                    f"Remove redundant direct base {hoisted_class.name!r} now inherited "
-                    f"through {target_class.name!r}."
-                )
-            pruned_header_edits.extend(
-                pruned.header.source_edits(
-                    pruned.header.with_base_items(kept_base_items),
-                    file_path=pruned.file_path,
-                    rationale=desc_rationale,
-                )
-            )
+        descendant_edits = descendants.source_edits(relocated_symbols)
 
         target_import_edits = (
             ()
@@ -1516,22 +1544,10 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
             )
         )
 
-        import_cleanup_edits = prune_unused_imports_for_removed_nodes(
-            snapshot,
-            removed_root_names_by_file=removed_root_names_by_file,
-            removed_node_ids_by_file=removed_base_node_ids_by_file,
-            skip_files=frozenset((target_class.file_path, hoisted_class.file_path)),
-            rationale_for_name=lambda bound_name: self.rationale_text(
-                f"Remove unused import {bound_name!r} after hoisting "
-                f"{hoisted_class.name!r} onto {target_class.name!r}."
-            ),
-        )
-
         return (
             *target_import_edits,
             *target_header_edits,
-            *pruned_header_edits,
-            *import_cleanup_edits,
+            *descendant_edits,
         )
 
 

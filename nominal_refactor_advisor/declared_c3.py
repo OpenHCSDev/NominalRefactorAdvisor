@@ -26,6 +26,10 @@ BASES_READ_AT_CREATION = frozenset(("typing.Protocol", "typing_extensions.Protoc
 makes a class a protocol only when it is a direct base, whatever the order holds."""
 
 
+class InconsistentDeclaredC3(NeedsInput):
+    """Python refused a declared base order, distinct from missing creation proof."""
+
+
 class DeclaredC3(ABC):
     """The C3 order of every class `ancestor` can read: scanned, installed or native,
     once `creation` proves that creating the class keeps that order."""
@@ -97,7 +101,7 @@ class DeclaredC3(ABC):
                 self.declared(symbol), tuple(self.inert(base) for base in bases)
             )
         except TypeError as refused:
-            raise NeedsInput(
+            raise InconsistentDeclaredC3(
                 f"`{symbol.rpartition('.')[2]}` has no C3 order with bases "
                 + ", ".join(f"`{base.rpartition('.')[2]}`" for base in bases),
                 NeededInput.PROOF,
@@ -127,8 +131,10 @@ class DeclaredC3(ABC):
             return native
         bases = overrides[symbol] if symbol in overrides else self.bases(symbol)
         base_types = tuple(self._inert_with(base, overrides, built) for base in bases)
+        # Cache reuse must not construct an invalid original ancestor that the
+        # overrides have already repaired.
         if symbol not in overrides and all(
-            base_type is self.inert(base)
+            base_type is self.inert_types.get(base)
             for base, base_type in zip(bases, base_types, strict=True)
         ):
             entry = self.inert(symbol)
@@ -138,7 +144,7 @@ class DeclaredC3(ABC):
                     self.declared(symbol), base_types
                 )
             except TypeError as refused:
-                raise NeedsInput(
+                raise InconsistentDeclaredC3(
                     f"`{symbol.rpartition('.')[2]}` has no C3 order with bases "
                     + ", ".join(f"`{base.rpartition('.')[2]}`" for base in bases),
                     NeededInput.PROOF,
@@ -226,4 +232,4 @@ class DeclaredC3(ABC):
         return tuple(restated)
 
 
-__all__ = ("BASES_READ_AT_CREATION", "DeclaredC3")
+__all__ = ("BASES_READ_AT_CREATION", "DeclaredC3", "InconsistentDeclaredC3")

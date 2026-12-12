@@ -64,6 +64,12 @@ Read each operation's configured proof and every resulting diff before applying 
 | Make `if TYPE_CHECKING:` imports real | `nra codemod promote-guarded-import FILE` |
 | Rewrite an expression shape everywhere | `nra codemod replace-pattern 'json.dumps($X)' 'dump($X)'` |
 
+### Already-inherited bases and companion imports
+
+`hoist-base` also handles a target that already inherits the selected base. It leaves that target unchanged and prunes redundant direct bases and unused imports from its scanned descendants. A valid original MRO must remain identical. An inconsistent original C3 order can be repaired only when the projected ancestry and class-creation order are proved; missing declarations or creation evidence still refuse. Removing a redundant base is not permission to change a valid lookup order.
+
+`replace-pattern --add-import` proves projected C3/class creation for classes in the selected modules and their declared descendants before applying. Binding a previously unresolved base can expose an invalid order even when the expression text stays unchanged. A clean text replacement alone does not prove that the resulting class can be created.
+
 ### Select read paths; keep proof coverage separate
 
 Shared codemod `--root` selects source files or directory roots to read (repeatable; default `.`). Automatic context can expand those selections to enclosing package roots; `--no-auto-context` disables that widening. Admission separately includes enclosing repositories as reader inputs, even with `--no-auto-context`; selected paths are not the final reader scope. These controls do not establish the complete set of observers whose behavior must survive. Neither a single-file root nor disabled widening certifies complete observer/member coverage or guarantees lower capacity requirements. Include the context needed by the operation's proof and keep missing evidence OPEN.
