@@ -399,31 +399,43 @@ class MethodPromotionHazard(StrEnum):
     CUSTOM_METHOD_DECORATOR = (
         "custom_method_decorator",
         _has_custom_method_decorator,
+        "prove the decorator's binding and application at both class definitions",
     )
     DIRECT_NAMESPACE_SENSITIVE_METHOD = (
         "direct_namespace_sensitive_method",
         _is_direct_namespace_sensitive,
+        "prove preservation of the directly declared class namespace and generated methods; "
+        "every dunder declaration needs this independently of its body or super() calls",
     )
-    EVALUATED_DEFAULT = ("evaluated_default", _has_evaluated_default)
+    EVALUATED_DEFAULT = (
+        "evaluated_default",
+        _has_evaluated_default,
+        "prove the moved defaults retain their definition-time values and effects",
+    )
     CLASS_LOCAL_ANNOTATION_REFERENCE = (
         "class_local_annotation_reference",
         _has_class_local_annotation_reference,
+        "preserve annotation bindings to the original class namespace",
     )
     ATTACHED_LEADING_COMMENT = (
         "attached_leading_comment",
         _has_attached_leading_comment,
+        "retain the attached source comment with its declaration",
     )
 
     predicate: MethodPromotionHazardPredicate
+    promotion_requirement: str
 
     def __new__(
         cls,
         value: str,
         predicate: MethodPromotionHazardPredicate,
+        promotion_requirement: str,
     ) -> Self:
         member = str.__new__(cls, value)
         member._value_ = value
         member.predicate = predicate
+        member.promotion_requirement = promotion_requirement
         return member
 
     def is_present(self, inspection: MethodPromotionInspection) -> bool:
@@ -435,6 +447,16 @@ class ClassMethodPromotionSafetyProfile:
     """Complete promotion hazards derived from one current method declaration."""
 
     hazards: tuple[ClassScopeDependency | MethodPromotionHazard, ...]
+
+    def failure_at(self, *, qualname: str, file_path: str, line: int) -> str:
+        """Explain present hazards at the original declaration, not another owner."""
+        requirements = "; ".join(
+            f"{hazard.value}: {hazard.promotion_requirement}" for hazard in self.hazards
+        )
+        return (
+            f"Class method {qualname} at {file_path}:{line} "
+            f"needs promotion evidence: {requirements}"
+        )
 
     @classmethod
     def from_method(

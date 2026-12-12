@@ -101,25 +101,35 @@ class ClassScopeDependency(StrEnum):
         lambda nodes: any(
             isinstance(node, ast.Name) and node.id == "super" for node in nodes
         ),
+        "preserve the super binding, current class cell, and receiver/MRO lookup; "
+        "source-level composed ancestry alone is not a runtime certificate",
     )
     CLASS_CELL_REFERENCE = (
         "class_cell_reference",
         lambda nodes: any(
             isinstance(node, ast.Name) and node.id == "__class__" for node in nodes
         ),
+        "preserve class-cell identity and current contents",
     )
-    PRIVATE_NAME_MANGLING = ("private_name_mangling", _has_private_identifiers)
+    PRIVATE_NAME_MANGLING = (
+        "private_name_mangling",
+        _has_private_identifiers,
+        "preserve the identifiers Python compiles under the original class name",
+    )
 
     predicate: Callable[[tuple[ast.AST, ...]], bool]
+    promotion_requirement: str
 
     def __new__(
         cls,
         value: str,
         predicate: Callable[[tuple[ast.AST, ...]], bool],
+        promotion_requirement: str,
     ) -> ClassScopeDependency:
         member = str.__new__(cls, value)
         member._value_ = value
         member.predicate = predicate
+        member.promotion_requirement = promotion_requirement
         return member
 
     @classmethod
