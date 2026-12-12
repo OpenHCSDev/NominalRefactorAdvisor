@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
+import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import ClassVar
+
+
+def _write_progress(progress: HeavyRunProgress) -> None:
+    print(f'nra: {progress.label}: {progress.description}', file=sys.stderr, flush=True)
 
 
 @dataclass(frozen=True)
@@ -11,6 +17,16 @@ class HeavyRunProgress:
     """No phase has been recorded; this is not evidence of queueing or execution."""
 
     label: ClassVar[str] = 'UNKNOWN'
+    _publisher: ClassVar[Callable[[HeavyRunProgress], None]] = _write_progress
+
+    @classmethod
+    def publish_through(cls, publisher: Callable[[HeavyRunProgress], None]) -> None:
+        """Bind this worker's existing progress channel before executing its request."""
+        cls._publisher = publisher
+
+    def publish(self) -> None:
+        """Publish partial progress, without completing or reaping the operation."""
+        HeavyRunProgress._publisher(self)
 
     @property
     def description(self) -> str:
