@@ -41,6 +41,7 @@ from nominal_refactor_advisor.query_records import (
     normalize_subtree_prefixes,
 )
 from nominal_refactor_advisor.query_verbs.base import _BatchTargetQueryVerb
+from nominal_refactor_advisor.query_verbs.stale_members import SourceMemberReadCoverage, StaleReferences
 
 
 @dataclass(frozen=True)
@@ -521,12 +522,12 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         parser.add_argument(
             "--source",
             action="store_true",
-            help="Print the declaration's exact source lines",
+            help="Print exact source and indexed member-read/MRO coverage; unresolved reads stay OPEN",
         )
         parser.add_argument(
             "--all-sources",
             action="store_true",
-            help="Print exact source lines for the root owner AND every override in its polymorphic family",
+            help="Print source and member-read coverage for the root owner AND every shown override",
         )
         parser.add_argument(
             "--receiver",
@@ -655,6 +656,20 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             payload.update(class_evidence.payload())
         if args.source:
             payload["source"] = source_snippet
+        return cls._source_result(
+            StaleReferences(index), args.source, mod_path, sym.start_line, sym.stop_line, lines, payload,
+        )
+
+    @staticmethod
+    def _source_result(
+        inspector: StaleReferences, include_source: bool,
+        path: str, first_line: int, last_line: int,
+        lines: list[str], payload: dict[str, object],
+    ) -> QueryResult:
+        if include_source:
+            coverage = inspector.source_coverage(path, first_line, last_line)
+            lines.extend(coverage.lines())
+            payload["member_read_coverage"] = coverage.to_payload()
         return QueryResult.from_lines(lines, payload)
 
     @staticmethod
@@ -953,7 +968,8 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
 
         override_payloads: list[dict[str, object]] = []
         shown_override_sources = limit.take(overrides)
-        override_source_map: dict[tuple[str, int], str] = {}
+        inspector = StaleReferences(index)
+        override_source_map: dict[tuple[str, int], tuple[str, SourceMemberReadCoverage]] = {}
         if args.all_sources and shown_override_sources:
             for ov_cls, ov_row in shown_override_sources:
                 ov_mod_path = index.module_source_path(ov_cls.owner_module)
@@ -962,11 +978,13 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
                     index, index.module_source_snapshot(ov_cls.owner_module), ov_rel, ov_row[2], True
                 )
                 if ov_snippet:
-                    override_source_map[(ov_cls.fqn, ov_row[2])] = ov_snippet
+                    coverage = inspector.source_coverage(ov_mod_path, ov_row[2], _ov_end)
+                    override_source_map[(ov_cls.fqn, ov_row[2])] = (ov_snippet, coverage)
                     lines.append(
                         f"  override source {ov_cls.fqn}.{ov_row[0]} ({ov_loc}):"
                     )
                     lines.extend(f"  {line}" for line in ov_snippet.splitlines())
+                    lines.extend(coverage.lines())
 
         for ov_cls, ov_row in overrides:
             ov_entry: dict[str, object] = {
@@ -976,9 +994,11 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
                 "line": ov_row[2],
                 "signature": ov_row[3],
             }
-            ov_src = override_source_map.get((ov_cls.fqn, ov_row[2]), "")
-            if ov_src:
+            shown_source = override_source_map.get((ov_cls.fqn, ov_row[2]))
+            if shown_source is not None:
+                ov_src, coverage = shown_source
                 ov_entry["source"] = ov_src
+                ov_entry["member_read_coverage"] = coverage.to_payload()
             override_payloads.append(ov_entry)
 
         def _attr_json(
@@ -1041,7 +1061,9 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             payload["inherited_by"] = requested_cls.fqn
         if include_source:
             payload["source"] = source_snippet
-        return QueryResult.from_lines(lines, payload)
+        return cls._source_result(
+            inspector, include_source, mod_path, m_line, end_line, lines, payload,
+        )
 
     @classmethod
     def _render_external_member_result(
@@ -1228,7 +1250,9 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             payload["inherited_by"] = requested_ext_cls.fqn
         if args.source:
             payload["source"] = source_snippet
-        return QueryResult.from_lines(lines, payload)
+        return cls._source_result(
+            StaleReferences(index), args.source, owner_source_path, m_line, end_line, lines, payload,
+        )
 
     @staticmethod
     def _resolve_mro_member(

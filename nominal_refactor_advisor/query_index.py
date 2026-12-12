@@ -1490,6 +1490,10 @@ class RepositoryQueryIndex:
             return owner_type, ""
         return "", ""
 
+    def resolve_access_receiver(self, site: FieldAccessTuple) -> str:
+        """The recorded receiver, or the answer from the existing deferred-chain resolver."""
+        return site[6] or (self.resolve_receiver_chain(site[7]) if site[7] else "")
+
     def accesses_by_name(
         self, *kinds: type[AccessMode]
     ) -> Mapping[str, tuple[ResolvedFieldAccessTuple, ...]]:
@@ -2452,11 +2456,9 @@ class _MemberAccessMap(Mapping[str, tuple[ResolvedFieldAccessTuple, ...]]):
             for src_path, site in sites:
                 (
                     _fname, lineno, scope, mode, owner_hint, loop_depth,
-                    receiver_type, receiver_chain,
+                    _receiver_type, _receiver_chain,
                 ) = site
-                resolved_receiver = receiver_type or (
-                    self.index.resolve_receiver_chain(receiver_chain) if receiver_chain else ""
-                )
+                resolved_receiver = self.index.resolve_access_receiver(site)
                 resolved.append((
                     src_path, lineno, scope, mode, owner_hint, loop_depth, resolved_receiver,
                 ))

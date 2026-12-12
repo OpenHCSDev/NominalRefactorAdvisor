@@ -14,10 +14,10 @@ nothing, so no read through it is reported.
 from __future__ import annotations
 
 import argparse
-from abc import abstractmethod
+from abc import ABC, abstractmethod
 from collections import defaultdict
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from typing import ClassVar
 
@@ -30,7 +30,7 @@ from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import ReadAccess, WriteAccess
-from nominal_refactor_advisor.query_report_rows import QueryReportRow
+from nominal_refactor_advisor.query_report_rows import CallSiteRow, QueryPayload, QueryReportRow
 from nominal_refactor_advisor.query_verbs.base import SubtreeScopedQueryVerb
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
@@ -188,6 +188,76 @@ class _FamilyMembers:
     def lacks(self, member: str) -> bool:
         return not self.open_ended and member not in self.names
 
+    def read_coverage(self, member: str) -> ReadCoverage:
+        if self.open_ended:
+            return OpenFamilyReadCoverage()
+        if self.lacks(member):
+            return MissingFamilyReadCoverage()
+        return DeclaredFamilyReadCoverage()
+
+
+@dataclass(frozen=True)
+class ReadCoverage(QueryPayload, ABC):
+    """The existing detector's answer, including the reason it cannot give one."""
+
+    verdict: str = field(init=False)
+    explanation: str = field(init=False)
+
+
+class UnresolvedReceiverReadCoverage(ReadCoverage):
+    verdict = "OPEN"
+    explanation = "receiver/MRO unresolved; distinct union arms are not expanded by this index"
+
+
+class OpenFamilyReadCoverage(ReadCoverage):
+    verdict = "OPEN"
+    explanation = "dynamic attributes or unread external ancestry leave family coverage unproved"
+
+
+class MissingFamilyReadCoverage(ReadCoverage):
+    verdict = "UNDECLARED"
+    explanation = "the existing detector finds no member declaration in this receiver family"
+
+
+class DeclaredFamilyReadCoverage(ReadCoverage):
+    verdict = "FAMILY DECLARES"
+    explanation = "some class in the receiver family declares this member; not a runtime lookup proof"
+
+
+@dataclass(frozen=True)
+class MemberReadCoverage(CallSiteRow):
+    """A recorded read and the limits of the existing stale-member detector's answer."""
+
+    member: str
+    receiver: str
+    mro: tuple[str, ...] = field()
+    coverage: ReadCoverage
+
+    def line(self) -> str:
+        receiver = self.receiver or "receiver unresolved"
+        mro = f"; MRO: {', '.join(self.mro)}" if self.mro else ""
+        return f"    [{self.coverage.verdict}] {self.location} {self.expr}: {self.coverage.explanation} ({receiver}{mro})"
+
+
+@dataclass(frozen=True)
+class SourceMemberReadCoverage(QueryPayload):
+    location: str
+    indexed: bool
+    reads: tuple[MemberReadCoverage, ...]
+    scope_note: str = field(init=False, default=(
+        "Ordinary reads in this source span, using indexed receivers and existing family checks; "
+        "no runtime lookup or complete union-arm proof. OPEN is not clean."
+    ))
+
+    def lines(self) -> list[str]:
+        if not self.indexed:
+            return ["  member-read coverage: OPEN (source lies outside the indexed modules)"]
+        return [
+            f"  member-read coverage ({len(self.reads)} ordinary indexed reads):",
+            f"    {self.scope_note}",
+            *(read.line() for read in self.reads),
+        ]
+
 
 class StaleReferences:
     """Every read through a repository class that its family does not declare, and every
@@ -263,6 +333,36 @@ class StaleReferences:
                 return _FamilyMembers(frozenset(), open_ended=True)
             names |= declared
         return _FamilyMembers(frozenset(names), open_ended=bool(names & _DYNAMIC_ATTRIBUTE_HOOKS))
+
+    def source_coverage(
+        self, path: str, first_line: int, last_line: int,
+    ) -> SourceMemberReadCoverage:
+        """Inspect only the recorded reads in the displayed source span, without parsing again."""
+        index = self.index
+        by_path = index.accesses_by_path(ReadAccess)
+        reads: list[MemberReadCoverage] = []
+        for site in by_path.get(path, ()):
+            name, line, scope, _mode, hint, _loop, _receiver, _chain = site
+            if not first_line <= line <= last_line:
+                continue
+            if name.startswith("__") and name.endswith("__"):
+                continue
+            receiver = index.resolve_access_receiver(site)
+            coverage: ReadCoverage = UnresolvedReceiverReadCoverage()
+            mro: tuple[str, ...] = ()
+            if receiver in index.classes_by_fqn:
+                coverage = self.family(receiver).read_coverage(name)
+                mro = index.c3_mro(receiver)
+            reads.append(MemberReadCoverage(
+                location=f"{index.relpath(path)}:{line}", scope=scope,
+                expr=f"{hint}.{name}", member=name, receiver=receiver,
+                mro=mro, coverage=coverage,
+            ))
+        return SourceMemberReadCoverage(
+            location=f"{index.relpath(path)}:{first_line}-{last_line}",
+            indexed=path in index.field_accesses_by_path,
+            reads=tuple(reads),
+        )
 
     def reads(self, within: Collection[str] = ()) -> tuple[StaleMemberRead, ...]:
         """Every stale read, or only those in the source files `within` names."""
