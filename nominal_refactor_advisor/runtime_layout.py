@@ -85,6 +85,14 @@ class RuntimeRef:
     def environment_path(self) -> Path:
         return self.root / self.environment_filename
 
+    @property
+    def artifacts(self) -> Path:
+        return self.root / "artifacts"
+
+    @property
+    def build_source(self) -> Path:
+        return self.artifacts / "source"
+
     @cached_property
     def manifest(self) -> RuntimeManifest:
         return RuntimeManifest.read(self.manifest_path)

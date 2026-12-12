@@ -80,7 +80,7 @@ class RuntimeBuild(RuntimeBuildSettings):
         root = self.layout.runtimes / uuid4().hex
         root.mkdir()
         ref = RuntimeRef(root)
-        artifacts = root / "artifacts"
+        artifacts = ref.artifacts
         artifacts.mkdir()
         repository = artifacts / "repository.git"
         self.run(["git", "clone", "--bare", "--", self.source, repository], cwd=root)
@@ -99,7 +99,7 @@ class RuntimeBuild(RuntimeBuildSettings):
             "git", "--git-dir", repository, "archive", "--format=tar",
             "--output", archive, revision,
         ], cwd=root)
-        source = artifacts / "source"
+        source = ref.build_source
         source.mkdir()
         with tarfile.open(archive) as stream:
             stream.extractall(source, filter="data")
@@ -134,6 +134,9 @@ class RuntimeBuild(RuntimeBuildSettings):
             ref.python, "-I", "-m", "pip", "--isolated", "inspect", "--local",
         ], cwd=root, output=ref.environment_path)
         self.run([
+            ref.python, "-I", "-m", "nominal_refactor_advisor.runtime_dependency_sources",
+        ], cwd=root)
+        self.run([
             ref.python, "-I", "-m", "nominal_refactor_advisor.runtime_probe",
             revision, origin, package_name, wheel_sha256,
         ], cwd=root)
@@ -156,6 +159,9 @@ class RuntimePublication:
             actual_digest = hashlib.file_digest(stream, "sha256").hexdigest()
         if actual_digest != self.ref.manifest.environment_sha256:
             raise ValueError(f"{self.ref.root}: installed environment receipt changed")
+        self.settings.run([
+            self.ref.python, "-I", "-m", "nominal_refactor_advisor.runtime_dependency_sources",
+        ], cwd=self.ref.root)
         self.check_skills()
         for name in self.ref.command_names:
             if not self.ref.script(name).is_file():
