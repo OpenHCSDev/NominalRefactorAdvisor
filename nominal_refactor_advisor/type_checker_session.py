@@ -24,6 +24,7 @@ import stat
 import struct
 import subprocess
 import sys
+import tokenize
 import traceback
 from abc import ABC, abstractmethod
 from collections import Counter, defaultdict
@@ -36,8 +37,13 @@ from pathlib import Path
 from time import perf_counter
 from types import ModuleType
 from typing import TYPE_CHECKING, ClassVar
+from uuid import uuid4
 
 from nominal_refactor_advisor.codemod_progress import CodemodProgress
+from nominal_refactor_advisor.compiler_source_paths import (
+    CompilerNamespacePath,
+    CompilerSourcePaths,
+)
 from nominal_refactor_advisor.ast_annotation_types import (
     AstAnnotationResolver,
     build_ast_resolver_for_files,
@@ -478,6 +484,7 @@ class ExpressionExtractionScope(ABC):
         result: BuildResult,
         options: Options,
         unique_paths: frozenset[str],
+        compiler_sources: CompilerNamespaceSources,
     ) -> Mapping[ReceiverSpan, InferredReceiverType]:
         raise NotImplementedError
 
@@ -565,19 +572,20 @@ class AllBuiltExpressions(ExpressionExtractionScope):
         result: BuildResult,
         options: Options,
         unique_paths: frozenset[str],
+        compiler_sources: CompilerNamespaceSources,
     ) -> Mapping[ReceiverSpan, InferredReceiverType]:
         format_type_bare = importlib.import_module("mypy.messages").format_type_bare
         mypy_types = importlib.import_module("mypy.types")
         subexpressions = importlib.import_module("mypy.server.subexpr").get_subexpressions
         raw: dict[ReceiverSpan, Type] = {}
-        for state in result.graph.values():
-            if state.xpath not in unique_paths or state.tree is None:
+        for original, state in compiler_sources.canonical_states(result.graph).items():
+            if original not in unique_paths or state.tree is None:
                 continue
             for expression in subexpressions(state.tree):
                 found = result.types.get(expression)
                 if found is not None:
                     span = ReceiverSpan(
-                        state.xpath,
+                        original,
                         expression.line,
                         expression.column,
                         expression.end_line,
@@ -653,15 +661,16 @@ class RequestedSpanExpressions(ExpressionExtractionScope):
         result: BuildResult,
         options: Options,
         unique_paths: frozenset[str],
+        compiler_sources: CompilerNamespaceSources,
     ) -> Mapping[ReceiverSpan, InferredReceiverType]:
         format_type_bare = importlib.import_module("mypy.messages").format_type_bare
         mypy_types = importlib.import_module("mypy.types")
         subexpressions = importlib.import_module("mypy.server.subexpr").get_subexpressions
         raw: dict[ReceiverSpan, Type] = {}
-        for state in result.graph.values():
-            if state.xpath not in unique_paths or state.tree is None:
+        for original, state in compiler_sources.canonical_states(result.graph).items():
+            if original not in unique_paths or state.tree is None:
                 continue
-            needed = self.coords_by_file.get(state.xpath)
+            needed = self.coords_by_file.get(original)
             if not needed:
                 continue
             for expression in subexpressions(state.tree):
@@ -675,7 +684,7 @@ class RequestedSpanExpressions(ExpressionExtractionScope):
                     continue
                 found = result.types.get(expression)
                 if found is not None:
-                    span = ReceiverSpan(state.xpath, *coords)
+                    span = ReceiverSpan(original, *coords)
                     raw[span] = found
         return LazyInferredTypes(raw, options, format_type_bare, mypy_types)
 
@@ -693,6 +702,157 @@ def _quiet_mypy() -> Iterator[None]:
             if text := output.getvalue():
                 error.add_note(f"mypy {stream}:\n{text}")
         raise
+
+
+@dataclass
+class CompilerNamespaceSources:
+    """Native compiler views of retained providers, never new source births.
+
+    Only original entries and original native lookup grant importable names.
+    Canonical source names remain a separate receiver-query selection. Virtual
+    addresses stay inside the original native package/typeshed policy roots.
+    """
+
+    paths: CompilerSourcePaths
+    entries: list[BuildSource]
+    filesystem: FileSystemCache
+    mtime: int
+
+    @classmethod
+    def prepared(
+        cls,
+        canonical: Sequence[tuple[str, BuildSource]],
+        entries: Sequence[BuildSource],
+        filesystem: FileSystemCache,
+        options: Options,
+        mtime: int = 1,
+    ) -> CompilerNamespaceSources:
+        build = importlib.import_module("mypy.build")
+        modulefinder = importlib.import_module("mypy.modulefinder")
+        hash_digest = importlib.import_module("mypy.util").hash_digest
+        for original, source in canonical:
+            if source.text is not None:
+                mtime += 1
+                FineGrainedTypeChecker._put_memory_file(
+                    filesystem, hash_digest, original, source.text, mtime,
+                    register_in_dir=not os.path.exists(original),
+                )
+        search = modulefinder.compute_search_paths(
+            list(entries), options, build.default_data_dir(),
+        )
+        finder = modulefinder.FindModuleCache(
+            search, filesystem, options,
+            source_set=build.BuildSourceSet(list(entries)),
+        )
+        roots = frozenset(
+            Path(path)
+            for group in (
+                search.python_path, search.mypy_path,
+                search.package_path, search.typeshed_path,
+            )
+            for path in group
+        )
+        providers = {
+            path for path, _content, _observed
+            in PythonModuleInputs.current().compiler_sources()
+        }
+        providers.update(Path(path) for path, _source in canonical)
+        granted: dict[str, Path] = {}
+        for source in entries:
+            if source.path is None:
+                raise ValueError(f"Compiler entry has no original path: {source.module}")
+            granted[source.module] = Path(source.path)
+        for original in providers:
+            for parent in original.parents:
+                if parent not in roots:
+                    continue
+                relative = original.relative_to(parent)
+                parts = (
+                    relative.parts[:-1]
+                    if original.stem == "__init__"
+                    else (*relative.parts[:-1], original.stem)
+                )
+                if not parts:
+                    continue
+                name = ".".join(parts)
+                found = finder.find_module(name)
+                if isinstance(found, str) and os.path.abspath(found) == str(original):
+                    granted.setdefault(name, original)
+        originals = dict(granted)
+        for original, source in canonical:
+            path = Path(original)
+            if source.module in originals and originals[source.module] != path:
+                raise ValueError(
+                    f"Canonical namespace resolves to another provider: {source.module}"
+                )
+            originals[source.module] = path
+        project = len(set(originals.values())) != len(originals)
+        policy_roots = frozenset(
+            Path(path) for path in (*search.package_path, *search.typeshed_path)
+        )
+        scope = uuid4().hex
+        if project:
+            common = Path(os.path.commonpath([
+                str(path.parent) for path in originals.values()
+            ]))
+        view_roots: dict[Path, Path] = {}
+        namespaces: list[CompilerNamespacePath] = []
+        for name, original in originals.items():
+            address = original
+            if project:
+                policy_root = next(
+                    (parent for parent in original.parents if parent in policy_roots),
+                    common,
+                )
+                root = view_roots.setdefault(
+                    policy_root, policy_root / ".nra-compiler-namespaces" / scope,
+                )
+                parts = name.split(".")
+                address = (
+                    root.joinpath(*parts, original.name)
+                    if original.stem == "__init__"
+                    else root.joinpath(*parts[:-1], parts[-1] + original.suffix)
+                )
+            namespaces.append(CompilerNamespacePath(name, str(original), str(address)))
+        paths = CompilerSourcePaths(
+            tuple(source.module for _path, source in canonical), tuple(namespaces),
+        )
+        if project:
+            for name in granted:
+                path = paths.by_module[name]
+                # Alias native cache observations, including exact retained bytes
+                # and stat/hash values; no decode/re-encode of a provider copy.
+                content = filesystem.read(path.original)
+                observed = filesystem.stat_or_none(path.original)
+                if observed is None:
+                    raise ValueError(f"Compiler provider has no stat: {path.original}")
+                filesystem.read_cache[path.address] = content
+                filesystem.hash_cache[path.address] = filesystem.hash_cache[path.original]
+                filesystem.stat_or_none_cache[path.address] = observed
+                filesystem.isfile_case_cache[path.address] = True
+                filesystem.exists_case_cache[path.address] = True
+                parent = os.path.dirname(path.address)
+                FineGrainedTypeChecker._ensure_virtual_dir(filesystem, parent, mtime)
+                filesystem.listdir_cache[parent].append(os.path.basename(path.address))
+            options.mypy_path = [
+                *(str(root) for root in view_roots.values()),
+                *options.mypy_path, *search.python_path,
+            ]
+        projected = [
+            modulefinder.BuildSource(
+                paths.by_module[source.module].address,
+                source.module, source.text, source.base_dir, source.followed,
+            )
+            for source in entries
+        ]
+        return cls(paths, projected, filesystem, mtime)
+
+    def canonical_states(self, graph: Mapping[str, State]) -> dict[str, State]:
+        for name in self.paths.canonical_names:
+            state = graph.get(name)
+            if state is not None and state.xpath != self.paths.by_module[name].address:
+                raise ValueError(f"Canonical namespace loaded another provider: {name}")
+        return self.paths.canonical_states(graph)
 
 
 class TypeCheckerSession(ABC):
@@ -813,12 +973,16 @@ class TypeCheckerSession(ABC):
         unique, shared = TypeCheckerSession.unique_sources(sources, options)
         scope.configure_options(options, unique)
         build_sources = scope.prepare_sources(unique, sources.parsed_trees())
+        compiler_sources = CompilerNamespaceSources.prepared(
+            unique, build_sources, TypeCheckerSession.compiler_filesystem(), options,
+        )
         CodemodProgress.phase(f"typing receivers: mypy over {len(build_sources)} files")
         started = perf_counter()
         try:
             with _quiet_mypy():
                 result = build.build(
-                    build_sources, options, fscache=TypeCheckerSession.compiler_filesystem(),
+                    compiler_sources.entries, options,
+                    fscache=compiler_sources.filesystem,
                 )
         except errors.CompileError as error:
             return UnavailableTypeChecker(
@@ -833,6 +997,7 @@ class TypeCheckerSession(ABC):
             options,
             frozenset(path for path, _source in unique),
             shared,
+            compiler_sources,
             scope,
             ast_fallback=sources.ast_resolver(),
         )
@@ -920,7 +1085,7 @@ class TypeCheckerSession(ABC):
                 observed.mtime_ns / 1_000_000_000,
                 observed.mtime_ns / 1_000_000_000,
                 observed.mtime_ns / 1_000_000_000,
-            ))
+            ), {"st_mtime_ns": observed.mtime_ns})
             filesystem.isfile_case_cache[name] = True
             filesystem.exists_case_cache[name] = True
             directory_leaves[os.path.dirname(name)].append(os.path.basename(name))
@@ -1243,12 +1408,15 @@ class BuiltTypeChecker(TypeCheckerSession):
         options: Options,
         paths: frozenset[str],
         shared: Mapping[str, str],
+        compiler_sources: CompilerNamespaceSources,
         scope: ExpressionExtractionScope = AllBuiltExpressions(),
         ast_fallback: AstAnnotationResolver | None = None,
     ) -> BuiltTypeChecker:
         """The selected typed expressions of the scanned files, with the classes each is."""
 
-        return cls(scope.extract(result, options, paths), shared, ast_fallback)
+        return cls(
+            scope.extract(result, options, paths, compiler_sources), shared, ast_fallback,
+        )
 
     def receiver_types(
         self, spans: Iterable[ReceiverSpan]
@@ -1701,7 +1869,13 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         mtime: int,
         register_in_dir: bool,
     ) -> None:
-        data = text.encode("utf-8")
+        retained = fscache.read_cache.get(path)
+        if retained is not None:
+            decoded = importlib.import_module("mypy.util").decode_python_encoding(retained)
+            if text == decoded or text == decoded.replace("\r\n", "\n").replace("\r", "\n"):
+                return
+        encoding, _lines = tokenize.detect_encoding(io.BytesIO(text.encode("utf-8")).readline)
+        data = text.encode(encoding)
         fscache.read_cache[path] = data
         fscache.hash_cache[path] = hash_digest(data)
         fscache.read_error_cache.pop(path, None)
@@ -3062,12 +3236,18 @@ class TypeErrors:
         build = importlib.import_module("mypy.build")
         options = TypeErrors.options()
         unique, _shared = TypeCheckerSession.unique_sources(sources, options)
+        compiler_sources = CompilerNamespaceSources.prepared(
+            unique, [source for _path, source in unique],
+            TypeCheckerSession.compiler_filesystem(), options,
+        )
         with _quiet_mypy():
             result = build.build(
-                [source for _path, source in unique], options,
-                fscache=TypeCheckerSession.compiler_filesystem(),
+                compiler_sources.entries, options,
+                fscache=compiler_sources.filesystem,
             )
-        return cls(cls._parse_error_lines(result.errors))
+        return cls(compiler_sources.paths.original_files(
+            cls._parse_error_lines(result.errors)
+        ))
 
     @classmethod
     def in_child(cls, states: Sequence[SourceState]) -> tuple[TypeErrors, ...]:
