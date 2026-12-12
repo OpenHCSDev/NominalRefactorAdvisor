@@ -476,10 +476,10 @@ class MroQueryVerb(_BatchTargetQueryVerb):
 class SymbolQueryVerb(_BatchTargetQueryVerb):
     verb_name = "symbol"
     help_text = (
-        "Declaration, class bases/record fields (constructor requiredness unproved), "
+        "Declaration (including nested functions), class bases/record fields (constructor requiredness unproved), "
         "lexical deps, callers, and optional source"
     )
-    target_help = "Symbol name, bare method/member name, Module.Symbol, or Class.method"
+    target_help = "Symbol name, bare method/member name, or qualified lexical path (including nested functions)"
 
     @classmethod
     def configure_verb_arguments(cls, parser: argparse.ArgumentParser) -> None:
@@ -569,7 +569,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             lines.append(f"  free refs ({len(sym.free_names)}): {shown_deps}{extra}")
 
         scope_note = f" in {', '.join(subtrees)}" if subtrees else ""
-        lines.append(f"  references ({len(refs)} total{scope_note}):")
+        lines.append(f"  indexed references ({len(refs)} total{scope_note}):")
         shown = 0
         for role in ("call", "base", "type_test", "reference"):
             role_refs = by_role.get(role, [])
