@@ -30,8 +30,12 @@ from nominal_refactor_advisor.query_syntax import (
 
 @cache
 def query_runtime_identity() -> tuple[str, str, str]:
-    """Pin environment paths once; mutable launcher aliases are not identities."""
-    return str(Path(sys.executable).resolve()), str(Path(sys.prefix).resolve()), sys.version
+    """Pin the base CPython interpreter once; venv/runtime paths do not change `ast.parse`."""
+    return (
+        str(Path(sys.executable).resolve()),
+        str(Path(sys.base_prefix).resolve()),
+        sys.version,
+    )
 
 
 @dataclass(frozen=True)
