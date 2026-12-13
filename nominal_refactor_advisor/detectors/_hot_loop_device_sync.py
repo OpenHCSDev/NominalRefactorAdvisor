@@ -8,7 +8,7 @@ a `*_tensor`/`*_deferred` sibling exists starves the GPU and pegs CPU (IMPL-13).
 from __future__ import annotations
 
 import ast
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -17,6 +17,7 @@ from nominal_refactor_advisor.ast_projection import (
     ShallowAstNodeProbe,
 )
 from nominal_refactor_advisor.ast_tools import (
+    CollectedFamily,
     CollectedFamilyCacheContext,
     ParsedModule,
     ParsedModuleSet,
@@ -25,6 +26,7 @@ from nominal_refactor_advisor.ast_tools import (
 )
 from nominal_refactor_advisor.detectors._base import (
     DetectorConfig,
+    FocusedCompactScopeContext,
     NonNestedScopeVisitor,
 )
 from nominal_refactor_advisor.detectors._relocation_escapes import (
@@ -252,6 +254,35 @@ class HotLoopDeviceSyncDetector(
 
     module_projection_family = HotLoopDeviceSyncSiteFamily
     supports_focused_report_scope = True
+
+    @classmethod
+    def focused_context_modules_by_family(
+        cls,
+        scope_context: FocusedCompactScopeContext,
+    ) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
+        target_sites = tuple(
+            site
+            for item in scope_context.target_items_by_family.get(
+                HotLoopDeviceSyncSiteFamily, ()
+            )
+            if isinstance(item, ScanModule)
+            for site in item.sites
+        )
+        if not target_sites:
+            return {}
+        needed_groups = frozenset(site.group for site in target_sites if site.group)
+        if not needed_groups:
+            return {HotLoopDeviceSyncSiteFamily: scope_context.target_module_names}
+        req_mods = set(scope_context.target_module_names)
+        for mod_name, source in scope_context.sources_by_mod.items():
+            if (
+                mod_name not in req_mods
+                and "class " in source
+                and any(suffix in source for suffix in _DEFERRED_SUFFIXES)
+                and any(name in source for name in needed_groups)
+            ):
+                req_mods.add(mod_name)
+        return {HotLoopDeviceSyncSiteFamily: frozenset(req_mods)}
 
     def detect_focused_report_scope(
         self,

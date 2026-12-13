@@ -8,17 +8,25 @@ the first time the `try` block fails, silently turning an error boundary into a 
 from __future__ import annotations
 
 import ast
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+import re
 
 from nominal_refactor_advisor.ast_field_decoders import exception_types
 from nominal_refactor_advisor.ast_projection import (
     ExpressionReference,
     ShallowAstNodeProbe,
 )
-from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
-from nominal_refactor_advisor.detectors._base import DetectorConfig
+from nominal_refactor_advisor.ast_tools import (
+    CollectedFamily,
+    ParsedModule,
+    ParsedModuleSet,
+)
+from nominal_refactor_advisor.detectors._base import (
+    DetectorConfig,
+    FocusedCompactScopeContext,
+)
 from nominal_refactor_advisor.detectors._relocation_escapes import (
     GroupMembershipEscapeDetector,
     is_test_module_path,
@@ -250,6 +258,81 @@ class NonExceptionExceptHandlerDetector(
 
     module_projection_family = NonExceptionExceptHandlerSiteFamily
     supports_focused_report_scope = True
+
+    @classmethod
+    def focused_context_modules_by_family(
+        cls,
+        scope_context: FocusedCompactScopeContext,
+    ) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
+        target_sites = tuple(
+            site
+            for item in scope_context.target_items_by_family.get(
+                NonExceptionExceptHandlerSiteFamily, ()
+            )
+            if isinstance(item, ScanModule)
+            for site in item.sites
+        )
+        frontier = {
+            site.group
+            for site in target_sites
+            if site.group not in _BUILTIN_EXCEPTION_NAMES
+        }
+        if not frontier:
+            return {}
+        req_mods = set(scope_context.target_module_names)
+        class_sources = tuple(
+            (mod_name, source)
+            for mod_name, source in scope_context.sources_by_mod.items()
+            if "class " in source
+        )
+        classes_by_leaf: dict[str, list[tuple[str, tuple[str, ...]]]] = {}
+        for indexed in scope_context.class_index.classes_by_symbol.values():
+            classes_by_leaf.setdefault(indexed.simple_name, []).append(
+                (
+                    indexed.module_name,
+                    tuple(
+                        base.rpartition(".")[2] for base in indexed.declared_base_names
+                    ),
+                )
+            )
+        resolved: set[str] = set()
+        while frontier:
+            resolved.update(frontier)
+            next_frontier: set[str] = set()
+            for name in frontier:
+                for mod_name, bases in classes_by_leaf.get(name, ()):
+                    req_mods.add(mod_name)
+                    for base in bases:
+                        if (
+                            base not in resolved
+                            and base not in _BUILTIN_EXCEPTION_NAMES
+                            and base not in _KNOWN_NON_EXCEPTION_BASES
+                        ):
+                            next_frontier.add(base)
+            class_pat = re.compile(
+                r"\bclass\s+(?:"
+                + "|".join(re.escape(name) for name in sorted(frontier))
+                + r")\b(?:\s*\(([^:]*)\))?\s*:"
+            )
+            for mod_name, source in class_sources:
+                if not any(name in source for name in frontier):
+                    continue
+                matched_any = False
+                for match in class_pat.finditer(source):
+                    matched_any = True
+                    bases_text = match.group(1)
+                    if bases_text:
+                        for tok in re.findall(r"[A-Za-z_]\w*", bases_text):
+                            if (
+                                tok not in resolved
+                                and tok not in _BUILTIN_EXCEPTION_NAMES
+                                and tok not in _KNOWN_NON_EXCEPTION_BASES
+                            ):
+                                next_frontier.add(tok)
+                if matched_any:
+                    req_mods.add(mod_name)
+            frontier = next_frontier
+        return {NonExceptionExceptHandlerSiteFamily: frozenset(req_mods)}
 
     def detect_focused_report_scope(
         self,
