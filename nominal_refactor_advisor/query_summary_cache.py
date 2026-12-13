@@ -7,6 +7,7 @@ import pickle
 import sqlite3
 import tempfile
 import time
+import zlib
 from abc import ABC, abstractmethod
 from collections import defaultdict
 from collections.abc import Callable, Sequence
@@ -90,7 +91,10 @@ class _QuerySummarySqliteStore:
     """
 
     DB_FILENAME: ClassVar[str] = "summaries.sqlite3"
+    _COMPRESSED_MAGIC: ClassVar[bytes] = b"NRAZ"
     _CHUNK_SIZE: ClassVar[int] = 500
+    _KEEP_RECENT_DBS: ClassVar[int] = 2
+    _PRUNE_MIN_AGE_SECONDS: ClassVar[float] = 120.0
     _SCHEMA_SQL: ClassVar[str] = (
         "CREATE TABLE IF NOT EXISTS records ("
         "bucket TEXT NOT NULL, "
@@ -101,6 +105,54 @@ class _QuerySummarySqliteStore:
     )
     _conns: ClassVar[dict[tuple[int, Path], sqlite3.Connection]] = {}
     _initialized_dbs: ClassVar[set[tuple[int, Path]]] = set()
+    _pruned_dirs: ClassVar[set[tuple[int, Path]]] = set()
+
+    @classmethod
+    def _db_filename(cls) -> str:
+        revision = query_cache_revision(_summarize_module.__module__)[:16]
+        return f"summaries-{revision}.sqlite3"
+
+    @classmethod
+    def _encode_blob(cls, raw: bytes) -> bytes:
+        return cls._COMPRESSED_MAGIC + zlib.compress(raw, level=1)
+
+    @classmethod
+    def _decode_blob(cls, payload: bytes | memoryview) -> bytes:
+        raw = bytes(payload)
+        if raw.startswith(cls._COMPRESSED_MAGIC):
+            return zlib.decompress(raw[len(cls._COMPRESSED_MAGIC) :])
+        return raw
+
+    @classmethod
+    def _prune_stale_dbs(cls, directory: Path, current_name: str) -> None:
+        prune_key = (os.getpid(), directory)
+        if prune_key in cls._pruned_dirs:
+            return
+        cls._pruned_dirs.add(prune_key)
+        now = time.time()
+        try:
+            candidates: list[tuple[float, Path]] = []
+            legacy = directory / cls.DB_FILENAME
+            if legacy.is_file() and legacy.name != current_name:
+                if now - legacy.stat().st_mtime >= cls._PRUNE_MIN_AGE_SECONDS:
+                    for suffix in ("", "-wal", "-shm"):
+                        Path(f"{legacy}{suffix}").unlink(missing_ok=True)
+            for entry in directory.glob("summaries-*.sqlite3"):
+                if entry.name == current_name:
+                    continue
+                try:
+                    mtime = entry.stat().st_mtime
+                except OSError:
+                    continue
+                candidates.append((mtime, entry))
+            candidates.sort(reverse=True)
+            for mtime, stale in candidates[cls._KEEP_RECENT_DBS - 1 :]:
+                if now - mtime < cls._PRUNE_MIN_AGE_SECONDS:
+                    continue
+                for suffix in ("", "-wal", "-shm"):
+                    Path(f"{stale}{suffix}").unlink(missing_ok=True)
+        except OSError:
+            pass
 
     @classmethod
     def close_all(cls) -> None:
@@ -130,7 +182,7 @@ class _QuerySummarySqliteStore:
                 except sqlite3.Error:
                     return None
             return conn
-        db_path = directory / cls.DB_FILENAME
+        db_path = directory / cls._db_filename()
         if not create and not db_path.is_file():
             return None
         try:
@@ -172,7 +224,7 @@ class _QuerySummarySqliteStore:
                         (bucket, *chunk),
                     )
                     for cache_key, payload in rows:
-                        found[(bucket, cache_key)] = bytes(payload)
+                        found[(bucket, cache_key)] = cls._decode_blob(payload)
         except sqlite3.Error:
             return found
         return found
@@ -189,7 +241,7 @@ class _QuerySummarySqliteStore:
             ).fetchone()
         except sqlite3.Error:
             return None
-        return None if row is None else bytes(row[0])
+        return None if row is None else cls._decode_blob(row[0])
 
     @classmethod
     def store_many(
@@ -197,6 +249,10 @@ class _QuerySummarySqliteStore:
     ) -> bool:
         if not rows:
             return True
+        compressed_rows = [
+            (bucket, cache_key, cls._encode_blob(payload))
+            for bucket, cache_key, payload in rows
+        ]
         for attempt in range(2):
             conn = cls._connect(directory, create=True)
             if conn is None:
@@ -205,9 +261,10 @@ class _QuerySummarySqliteStore:
                 conn.execute("BEGIN IMMEDIATE")
                 conn.executemany(
                     "INSERT OR REPLACE INTO records (bucket, cache_key, payload) VALUES (?, ?, ?)",
-                    rows,
+                    compressed_rows,
                 )
                 conn.execute("COMMIT")
+                cls._prune_stale_dbs(directory, cls._db_filename())
                 return True
             except sqlite3.Error as exc:
                 try:
