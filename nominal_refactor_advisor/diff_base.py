@@ -2256,6 +2256,98 @@ def _newly_orphaned_attribute_read_findings(
                 owners |= lost
         return tuple(sorted(owners))
 
+    builtin_attr_owners: tuple[type[object], ...] = (
+        object,
+        type,
+        dict,
+        list,
+        set,
+        frozenset,
+        tuple,
+        str,
+        bytes,
+        bytearray,
+        int,
+        float,
+        bool,
+        BaseException,
+        Exception,
+    )
+    external_owner_cache: dict[str, bool] = {}
+    repo_external_imports: frozenset[str] | None = None
+
+    def declared_by_imported_external(name: str) -> bool:
+        """Whether a builtin type or an installed/stdlib module imported by the
+        repository declares a class member named `name` (e.g. `argparse.add_argument`)."""
+
+        nonlocal repo_external_imports
+        cached = external_owner_cache.get(name)
+        if cached is not None:
+            return cached
+        if any(hasattr(builtin_type, name) for builtin_type in builtin_attr_owners):
+            external_owner_cache[name] = True
+            return True
+        if repo_external_imports is None:
+            scanned_roots = {m.module_name.split(".")[0] for m in head_modules}
+            imports: set[str] = set()
+            for mod in head_modules:
+                for stmt in mod.module.body:
+                    if isinstance(stmt, ast.Import):
+                        for alias in stmt.names:
+                            top = alias.name.split(".")[0]
+                            if top not in scanned_roots:
+                                imports.add(alias.name)
+                                imports.add(top)
+                    elif (
+                        isinstance(stmt, ast.ImportFrom)
+                        and stmt.level == 0
+                        and stmt.module
+                    ):
+                        top = stmt.module.split(".")[0]
+                        if top not in scanned_roots:
+                            imports.add(stmt.module)
+                            imports.add(top)
+            repo_external_imports = frozenset(imports)
+        found = False
+        for ext_mod in repo_external_imports:
+            source_file = InstalledModule.source_path(ext_mod)
+            if source_file is None or not source_file.is_file():
+                continue
+            try:
+                text = source_file.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            if name not in text:
+                continue
+            parsed = InstalledModule.parsed(ext_mod)
+            if parsed is None:
+                continue
+            if any(
+                (
+                    isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and stmt.name == name
+                )
+                or (
+                    isinstance(stmt, ast.AnnAssign)
+                    and isinstance(stmt.target, ast.Name)
+                    and stmt.target.id == name
+                )
+                or (
+                    isinstance(stmt, ast.Assign)
+                    and any(
+                        isinstance(target, ast.Name) and target.id == name
+                        for target in stmt.targets
+                    )
+                )
+                for node in ast.walk(parsed.module)
+                if isinstance(node, ast.ClassDef)
+                for stmt in node.body
+            ):
+                found = True
+                break
+        external_owner_cache[name] = found
+        return found
+
     findings: list[RefactorFinding] = []
     for name in sorted(deleted_names):
         for path, line, scope, _mode, hint, _loop, receiver in index.accesses_by_name(
@@ -2270,7 +2362,11 @@ def _newly_orphaned_attribute_read_findings(
                     continue
                 receiver_text = f"a receiver typed `{receiver}`"
                 no_owner_text = "no class in that family declares it any more"
-            elif not receiver and name not in declared_anywhere:
+            elif (
+                not receiver
+                and name not in declared_anywhere
+                and not declared_by_imported_external(name)
+            ):
                 owners = tuple(
                     owner for owner, names in deleted_by_class.items() if name in names
                 )
