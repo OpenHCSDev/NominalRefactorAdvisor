@@ -20,6 +20,7 @@ import keyword as keyword_module
 import tokenize
 from abc import ABC, abstractmethod
 from collections import defaultdict
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
 from nominal_refactor_advisor.ast_field_decoders import (
@@ -2214,11 +2215,20 @@ class _AutoRegisterScanState:
         self,
         snapshot: CodemodSourceSnapshot,
         ancestor: OverlapClass,
+        *,
+        keyword_registry_key_params: frozenset[str] = frozenset(),
+        flag_registry_key_exprs: Mapping[str, tuple[OverlapClass, ast.expr]] = {},
     ) -> bool:
         """Apply one ancestor's direct `AutoRegisterMeta` settings; False if disqualified."""
 
         attrs = _AutoRegisterClassAttributes.from_class_node(ancestor.node)
-        return attrs.apply_to(self, snapshot, ancestor)
+        return attrs.apply_to(
+            self,
+            snapshot,
+            ancestor,
+            keyword_registry_key_params=keyword_registry_key_params,
+            flag_registry_key_exprs=flag_registry_key_exprs,
+        )
 
 
 @dataclass
@@ -2243,6 +2253,9 @@ class _AutoRegisterClassAttributes:
         state: _AutoRegisterScanState,
         snapshot: CodemodSourceSnapshot,
         ancestor: OverlapClass,
+        *,
+        keyword_registry_key_params: frozenset[str] = frozenset(),
+        flag_registry_key_exprs: Mapping[str, tuple[OverlapClass, ast.expr]] = {},
     ) -> bool:
         """Apply this ancestor's direct `AutoRegisterMeta` settings to `state`."""
 
@@ -2293,6 +2306,29 @@ class _AutoRegisterClassAttributes:
             if resolved_key is None:
                 return False
             state.record_key(resolved_key)
+
+        # 4. Class creation keywords that an ancestor's `__init_subclass__` binds to `__registry_key__`
+        if state.needs_key() and (keyword_registry_key_params or flag_registry_key_exprs):
+            parsed_mod = snapshot.parsed_module_for_source_path(ancestor.file_path)
+            for kw in ancestor.node.keywords:
+                if kw.arg is None:
+                    continue
+                if kw.arg in keyword_registry_key_params:
+                    resolved_key = resolve_constant_str_expr(snapshot, parsed_mod, kw.value)
+                    if resolved_key is not None:
+                        state.record_key(resolved_key)
+                        break
+                elif (
+                    kw.arg in flag_registry_key_exprs
+                    and isinstance(kw.value, ast.Constant)
+                    and kw.value.value is True
+                ):
+                    owner_ancestor, key_expr = flag_registry_key_exprs[kw.arg]
+                    owner_mod = snapshot.parsed_module_for_source_path(owner_ancestor.file_path)
+                    resolved_key = resolve_constant_str_expr(snapshot, owner_mod, key_expr)
+                    if resolved_key is not None:
+                        state.record_key(resolved_key)
+                        break
 
         return True
 
@@ -2346,6 +2382,71 @@ class _RegistryKeyAttrSlot(_AutoRegisterAttrSlot, name="__registry_key__"):
         target.registry_key = value
 
 
+def _init_subclass_registry_key_bindings(
+    ancestors: Sequence[OverlapClass],
+) -> tuple[frozenset[str], dict[str, tuple[OverlapClass, ast.expr]]]:
+    """Find class creation keywords that an ancestor's `__init_subclass__` assigns
+    to `cls.__registry_key__` (directly, as `cls.__registry_key__ = registry_key`,
+    or under a boolean gate, as `if registry_family: cls.__registry_key__ = ...`)."""
+
+    dynamic_params: set[str] = set()
+    flag_exprs: dict[str, tuple[OverlapClass, ast.expr]] = {}
+    for ancestor in ancestors:
+        hook = next(
+            (
+                stmt
+                for stmt in ancestor.node.body
+                if isinstance(stmt, ast.FunctionDef) and stmt.name == "__init_subclass__"
+            ),
+            None,
+        )
+        if hook is None or not hook.args.args:
+            continue
+        cls_param = hook.args.args[0].arg
+        kw_params = {arg.arg for arg in (*hook.args.args[1:], *hook.args.kwonlyargs)}
+
+        def _scan_body(
+            statements: Sequence[ast.stmt], gate_param: str | None = None
+        ) -> None:
+            for stmt in statements:
+                match stmt:
+                    case ast.Assign(
+                        targets=[
+                            ast.Attribute(
+                                value=ast.Name(id=recv), attr="__registry_key__"
+                            )
+                        ],
+                        value=ast.Name(id=rhs_name),
+                    ) if recv == cls_param and rhs_name in kw_params:
+                        dynamic_params.add(rhs_name)
+                    case ast.Assign(
+                        targets=[
+                            ast.Attribute(
+                                value=ast.Name(id=recv), attr="__registry_key__"
+                            )
+                        ],
+                        value=rhs_expr,
+                    ) if recv == cls_param and gate_param is not None:
+                        flag_exprs.setdefault(gate_param, (ancestor, rhs_expr))
+                    case ast.If(
+                        test=ast.Compare(
+                            left=ast.Name(id=tested),
+                            ops=[ast.IsNot()],
+                            comparators=[ast.Constant(value=None)],
+                        ),
+                        body=branch_body,
+                    ) if tested in kw_params:
+                        _scan_body(branch_body, gate_param)
+                    case ast.If(
+                        test=ast.Name(id=tested),
+                        body=branch_body,
+                    ) if tested in kw_params:
+                        _scan_body(branch_body, tested)
+
+        _scan_body(hook.body)
+    return frozenset(dynamic_params), flag_exprs
+
+
 def _autoregister_skips_unkeyed_intermediate(
     snapshot: CodemodSourceSnapshot,
     parent: OverlapClass,
@@ -2366,16 +2467,22 @@ def _autoregister_skips_unkeyed_intermediate(
         return True
 
     index = snapshot.class_overlap_verdicts.class_index
+    ancestors = tuple(
+        parent if symbol == parent.symbol else OverlapClass.for_symbol(snapshot, symbol)
+        for symbol in order
+        if index.class_for(symbol) is not None
+    )
+    keyword_registry_key_params, flag_registry_key_exprs = (
+        _init_subclass_registry_key_bindings(ancestors)
+    )
     scan_state = _AutoRegisterScanState()
-    for symbol in order:
-        if index.class_for(symbol) is None:
-            continue
-        ancestor = (
-            parent
-            if symbol == parent.symbol
-            else OverlapClass.for_symbol(snapshot, symbol)
-        )
-        if not scan_state.inspect_ancestor(snapshot, ancestor):
+    for ancestor in ancestors:
+        if not scan_state.inspect_ancestor(
+            snapshot,
+            ancestor,
+            keyword_registry_key_params=keyword_registry_key_params,
+            flag_registry_key_exprs=flag_registry_key_exprs,
+        ):
             return False
 
     registry_key = scan_state.resolved_registry_key()
@@ -2383,14 +2490,7 @@ def _autoregister_skips_unkeyed_intermediate(
         return False
     if registry_key in moved_members:
         return False
-    for symbol in order:
-        if index.class_for(symbol) is None:
-            continue
-        ancestor = (
-            parent
-            if symbol == parent.symbol
-            else OverlapClass.for_symbol(snapshot, symbol)
-        )
+    for ancestor in ancestors:
         assignments = _direct_class_assignments(ancestor.node)
         if (value := assignments.get(registry_key)) is not None:
             match value:
@@ -2469,6 +2569,35 @@ def _is_super_init_subclass_call(statement: ast.stmt) -> bool:
             return False
 
 
+def _init_subclass_default_falsy_params(
+    hook: ast.FunctionDef,
+) -> tuple[frozenset[str], frozenset[str]]:
+    """Return `(none_default_params, falsy_default_params)` of `__init_subclass__`
+    that take `None` or `False` when a subclass passes no creation keywords."""
+
+    none_defaults: set[str] = set()
+    falsy_defaults: set[str] = set()
+    pos_args = hook.args.args
+    if hook.args.defaults:
+        for arg, default in zip(
+            pos_args[len(pos_args) - len(hook.args.defaults) :], hook.args.defaults
+        ):
+            if isinstance(default, ast.Constant):
+                if default.value is None:
+                    none_defaults.add(arg.arg)
+                    falsy_defaults.add(arg.arg)
+                elif default.value is False:
+                    falsy_defaults.add(arg.arg)
+    for arg, default in zip(hook.args.kwonlyargs, hook.args.kw_defaults):
+        if isinstance(default, ast.Constant):
+            if default.value is None:
+                none_defaults.add(arg.arg)
+                falsy_defaults.add(arg.arg)
+            elif default.value is False:
+                falsy_defaults.add(arg.arg)
+    return frozenset(none_defaults), frozenset(falsy_defaults)
+
+
 def _init_subclass_skips_indirect_intermediate(
     ancestor_node: ast.ClassDef,
     ancestor_name: str,
@@ -2488,9 +2617,34 @@ def _init_subclass_skips_indirect_intermediate(
     if hook is None:
         return True
     cls_param = hook.args.args[0].arg if hook.args.args else None
+    none_defaults, falsy_defaults = _init_subclass_default_falsy_params(hook)
     for statement in hook.body:
         if _is_super_init_subclass_call(statement):
             continue
+        match statement:
+            case ast.If(
+                test=ast.Compare(
+                    left=ast.Name(id=param),
+                    ops=[ast.IsNot()],
+                    comparators=[ast.Constant(value=None)],
+                ),
+                orelse=[],
+            ) if param in none_defaults:
+                continue
+            case ast.If(
+                test=ast.Compare(
+                    left=ast.Constant(value=None),
+                    ops=[ast.IsNot()],
+                    comparators=[ast.Name(id=param)],
+                ),
+                orelse=[],
+            ) if param in none_defaults:
+                continue
+            case ast.If(
+                test=ast.Name(id=param),
+                orelse=[],
+            ) if param in falsy_defaults:
+                continue
         if is_direct_parent or cls_param is None:
             return False
         match statement:

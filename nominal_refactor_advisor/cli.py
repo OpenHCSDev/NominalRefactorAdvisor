@@ -426,14 +426,15 @@ _CLI_ARGUMENT_SPECS = (
             ),
         ),
         CliArgumentSpec(
-            flags=("--context-root",),
+            flags=("--context-root", "--with"),
             action="append",
             dest="context_roots",
             value_type=Path,
             default=[],
             help=(
-                "Parse and analyze this root for global source context while "
-                "limiting reported findings to the positional paths."
+                "Parse and analyze this root (such as a consumer repository) for "
+                "global source context while limiting reported findings and "
+                "synthesized edits to the positional paths."
             ),
         ),
         CliArgumentSpec(
