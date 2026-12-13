@@ -86,6 +86,7 @@ from nominal_refactor_advisor.ast_tools import (
     SourceModule,
     _walk_nodes,
     collect_family_items,
+    fast_ast_dump,
     statements_without_docstring,
 )
 from nominal_refactor_advisor.class_method_facets import (
@@ -5149,7 +5150,7 @@ class ClassBodyNormalForm:
                 deferred_names.append(deferred)
             else:
                 unresolved_names.append(free_name)
-        syntax = ast.dump(normalized, include_attributes=False)
+        syntax = fast_ast_dump(normalized)
         may_read_class = bool(class_scope_names) or (
             ("__" in syntax or "super" in syntax)
             and reads_class_cell_or_private_name(statement)
@@ -6838,10 +6839,17 @@ class CompactModuleClassProjectionFamily(CollectedFamily[CompactModuleClassProje
                 ),
                 class_methods=class_methods,
                 class_references=_compact_class_references(parsed_module),
-                field_order_summaries=FunctionOrderSummary.of_syntax_index(
-                    parsed_module.module_name,
-                    parsed_module.syntax_index,
-                    module_import_aliases(parsed_module),
+                field_order_summaries=(
+                    FunctionOrderSummary.of_syntax_index(
+                        parsed_module.module_name,
+                        parsed_module.syntax_index,
+                        module_import_aliases(parsed_module),
+                    )
+                    if any(
+                        token in parsed_module.source
+                        for token in ("fields", "astuple", "asdict", "__dataclass_fields__")
+                    )
+                    else ()
                 ),
                 script_scopes=tuple(
                     _compact_script_scope(source)
@@ -6870,10 +6878,17 @@ class ModuleClassOverlapProjection(ParsedModuleFact):
                     for declaration in fields(CompactModuleClassHeader)
                 },
                 class_references=_compact_class_references(parsed_module),
-                field_order_summaries=FunctionOrderSummary.of_syntax_index(
-                    parsed_module.module_name,
-                    parsed_module.syntax_index,
-                    module_import_aliases(parsed_module),
+                field_order_summaries=(
+                    FunctionOrderSummary.of_syntax_index(
+                        parsed_module.module_name,
+                        parsed_module.syntax_index,
+                        module_import_aliases(parsed_module),
+                    )
+                    if any(
+                        token in parsed_module.source
+                        for token in ("fields", "astuple", "asdict", "__dataclass_fields__")
+                    )
+                    else ()
                 ),
                 script_scopes=tuple(
                     _compact_script_scope(source)
@@ -6907,29 +6922,39 @@ def _registry_method_names(
     projection_names: list[str] = []
     lookup_names: list[str] = []
     reverse_lookup_names: list[str] = []
+    ast_type = ast.AST
+    list_type = list
+    attr_type = ast.Attribute
     for raw_method in FunctionDefinition.within(node.body):
         method = cast(ast.FunctionDef | ast.AsyncFunctionDef, raw_method)
         is_classmethod = _is_classmethod(method)
         has_projection_attr = False
         has_cls_registry = False
         stack: list[ast.AST] = [method]
+        stack_pop = stack.pop
+        stack_append = stack.append
         while stack:
-            subnode = stack.pop()
-            if isinstance(subnode, ast.Attribute) and subnode.attr in _REGISTRY_PROJECTION_ATTRS:
+            subnode = stack_pop()
+            sub_type = type(subnode)
+            if sub_type is attr_type and subnode.attr in _REGISTRY_PROJECTION_ATTRS:  # type: ignore[attr-defined]
                 has_projection_attr = True
-                if is_classmethod and RegistryLookupShape.is_cls_registry_attribute(subnode):
+                if is_classmethod and RegistryLookupShape.is_cls_registry_attribute(subnode):  # type: ignore[arg-type]
                     has_cls_registry = True
                     break
                 if not is_classmethod:
                     break
-            for field_name in subnode._fields:
-                child = getattr(subnode, field_name, None)
-                if isinstance(child, ast.AST):
-                    stack.append(child)
-                elif isinstance(child, list):
+            node_dict = subnode.__dict__
+            for field_name in sub_type._fields:
+                child = node_dict.get(field_name)
+                if child is None:
+                    continue
+                child_type = type(child)
+                if child_type is list_type:
                     for item in child:
-                        if isinstance(item, ast.AST):
-                            stack.append(item)
+                        if isinstance(item, ast_type):
+                            stack_append(item)
+                elif isinstance(child, ast_type):
+                    stack_append(child)
         if has_projection_attr:
             projection_names.append(method.name)
         if has_cls_registry:

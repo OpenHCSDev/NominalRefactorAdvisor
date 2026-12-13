@@ -717,6 +717,131 @@ class ScopeBindingCollector(ast.NodeVisitor):
     )
     """Synchronous declarations retained at the AST visitor boundary, not call targets."""
 
+    def visit(self, node: ast.AST) -> None:
+        if type(self) is not ScopeBindingCollector:
+            super().visit(node)
+            return
+        ast_type = ast.AST
+        list_type = list
+        name_type = ast.Name
+        store_type = ast.Store
+        del_type = ast.Del
+        func_type = ast.FunctionDef
+        async_func_type = ast.AsyncFunctionDef
+        class_type = ast.ClassDef
+        type_alias_type = ast.TypeAlias
+        lambda_type = ast.Lambda
+        import_type = ast.Import
+        import_from_type = ast.ImportFrom
+        global_type = ast.Global
+        nonlocal_type = ast.Nonlocal
+        except_type = ast.ExceptHandler
+        match_as_type = ast.MatchAs
+        match_star_type = ast.MatchStar
+        match_mapping_type = ast.MatchMapping
+        comp_types = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+
+        bound_names = self.bound_names
+        binding_nodes = self.binding_nodes
+        global_names = self.global_names
+        nonlocal_names = self.nonlocal_names
+        sync_funcs = self.synchronous_function_nodes
+
+        stack: list[ast.AST] = [node]
+        stack_pop = stack.pop
+        stack_append = stack.append
+        while stack:
+            cur = stack_pop()
+            cur_type = type(cur)
+            if cur_type is name_type:
+                ctx_type = type(cur.ctx)  # type: ignore[attr-defined]
+                if ctx_type is store_type or ctx_type is del_type:
+                    name_id = cur.id  # type: ignore[attr-defined]
+                    bound_names.add(name_id)
+                    binding_nodes.setdefault(name_id, []).append(cur)
+                continue
+            if cur_type is func_type or cur_type is async_func_type:
+                if cur_type is func_type:
+                    sync_funcs.append(cur)  # type: ignore[arg-type]
+                fn_name = cur.name  # type: ignore[attr-defined]
+                bound_names.add(fn_name)
+                binding_nodes.setdefault(fn_name, []).append(cur)
+                for dec in cur.decorator_list:  # type: ignore[attr-defined]
+                    stack_append(dec)
+                stack_append(cur.args)  # type: ignore[attr-defined]
+                returns = cur.returns  # type: ignore[attr-defined]
+                if returns is not None:
+                    stack_append(returns)
+                continue
+            if cur_type is class_type:
+                cls_name = cur.name  # type: ignore[attr-defined]
+                bound_names.add(cls_name)
+                binding_nodes.setdefault(cls_name, []).append(cur)
+                for dec in cur.decorator_list:  # type: ignore[attr-defined]
+                    stack_append(dec)
+                for base in cur.bases:  # type: ignore[attr-defined]
+                    stack_append(base)
+                for kw in cur.keywords:  # type: ignore[attr-defined]
+                    stack_append(kw)
+                continue
+            if cur_type is type_alias_type:
+                alias_name = cur.name.id  # type: ignore[attr-defined]
+                bound_names.add(alias_name)
+                binding_nodes.setdefault(alias_name, []).append(cur)
+                continue
+            if cur_type is lambda_type:
+                stack_append(cur.args)  # type: ignore[attr-defined]
+                continue
+            if cur_type is import_type or cur_type is import_from_type:
+                for imp_name in ImportBoundNameProjection(cur).names():  # type: ignore[arg-type]
+                    bound_names.add(imp_name)
+                    binding_nodes.setdefault(imp_name, []).append(cur)
+                continue
+            if cur_type is global_type:
+                global_names.update(cur.names)  # type: ignore[attr-defined]
+                continue
+            if cur_type is nonlocal_type:
+                nonlocal_names.update(cur.names)  # type: ignore[attr-defined]
+                continue
+            if cur_type is except_type:
+                exc_name = cur.name  # type: ignore[attr-defined]
+                if exc_name:
+                    bound_names.add(exc_name)
+                    binding_nodes.setdefault(exc_name, []).append(cur)
+            elif cur_type is match_as_type:
+                as_name = cur.name  # type: ignore[attr-defined]
+                if as_name:
+                    bound_names.add(as_name)
+                    binding_nodes.setdefault(as_name, []).append(cur)
+            elif cur_type is match_star_type:
+                star_name = cur.name  # type: ignore[attr-defined]
+                if star_name:
+                    bound_names.add(star_name)
+                    binding_nodes.setdefault(star_name, []).append(cur)
+                continue
+            elif cur_type is match_mapping_type:
+                rest_name = cur.rest  # type: ignore[attr-defined]
+                if rest_name:
+                    bound_names.add(rest_name)
+                    binding_nodes.setdefault(rest_name, []).append(cur)
+            elif cur_type in comp_types:
+                _ComprehensionContainingScopeBindingCollector(
+                    bound_names, binding_nodes=binding_nodes
+                ).generic_visit(cur)
+                continue
+            node_dict = cur.__dict__
+            for field_name in cur_type._fields:
+                child = node_dict.get(field_name)
+                if child is None:
+                    continue
+                child_type = type(child)
+                if child_type is list_type:
+                    for item in child:
+                        if isinstance(item, ast_type):
+                            stack_append(item)
+                elif isinstance(child, ast_type):
+                    stack_append(child)
+
     def bind(self, names: Iterable[str], node: ast.AST) -> None:
         for name in names:
             self.bound_names.add(name)
@@ -843,10 +968,108 @@ class LexicalScopeBindingAuthority:
 
     @staticmethod
     def bound_names(nodes: Iterable[ast.AST]) -> frozenset[str]:
-        collector = ScopeBindingCollector()
-        for node in nodes:
-            collector.visit(node)
-        return frozenset(collector.bound_names)
+        ast_type = ast.AST
+        list_type = list
+        name_type = ast.Name
+        store_type = ast.Store
+        del_type = ast.Del
+        func_type = ast.FunctionDef
+        async_func_type = ast.AsyncFunctionDef
+        class_type = ast.ClassDef
+        type_alias_type = ast.TypeAlias
+        lambda_type = ast.Lambda
+        import_type = ast.Import
+        import_from_type = ast.ImportFrom
+        global_type = ast.Global
+        nonlocal_type = ast.Nonlocal
+        except_type = ast.ExceptHandler
+        match_as_type = ast.MatchAs
+        match_star_type = ast.MatchStar
+        match_mapping_type = ast.MatchMapping
+        comp_types = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+
+        bound: set[str] = set()
+        stack: list[ast.AST] = list(nodes)
+        stack_pop = stack.pop
+        stack_append = stack.append
+        while stack:
+            cur = stack_pop()
+            cur_type = type(cur)
+            if cur_type is name_type:
+                ctx_type = type(cur.ctx)  # type: ignore[attr-defined]
+                if ctx_type is store_type or ctx_type is del_type:
+                    bound.add(cur.id)  # type: ignore[attr-defined]
+                continue
+            if cur_type is func_type or cur_type is async_func_type:
+                bound.add(cur.name)  # type: ignore[attr-defined]
+                for dec in cur.decorator_list:  # type: ignore[attr-defined]
+                    stack_append(dec)
+                stack_append(cur.args)  # type: ignore[attr-defined]
+                returns = cur.returns  # type: ignore[attr-defined]
+                if returns is not None:
+                    stack_append(returns)
+                continue
+            if cur_type is class_type:
+                bound.add(cur.name)  # type: ignore[attr-defined]
+                for dec in cur.decorator_list:  # type: ignore[attr-defined]
+                    stack_append(dec)
+                for base in cur.bases:  # type: ignore[attr-defined]
+                    stack_append(base)
+                for kw in cur.keywords:  # type: ignore[attr-defined]
+                    stack_append(kw)
+                continue
+            if cur_type is type_alias_type:
+                bound.add(cur.name.id)  # type: ignore[attr-defined]
+                continue
+            if cur_type is lambda_type:
+                stack_append(cur.args)  # type: ignore[attr-defined]
+                continue
+            if cur_type is import_type:
+                for alias in cur.names:  # type: ignore[attr-defined]
+                    bound.add(alias.asname or alias.name.split(".", 1)[0])
+                continue
+            if cur_type is import_from_type:
+                for alias in cur.names:  # type: ignore[attr-defined]
+                    if alias.name != "*":
+                        bound.add(alias.asname or alias.name)
+                continue
+            if cur_type is global_type or cur_type is nonlocal_type:
+                continue
+            if cur_type is except_type:
+                exc_name = cur.name  # type: ignore[attr-defined]
+                if exc_name:
+                    bound.add(exc_name)
+            elif cur_type is match_as_type:
+                as_name = cur.name  # type: ignore[attr-defined]
+                if as_name:
+                    bound.add(as_name)
+            elif cur_type is match_star_type:
+                star_name = cur.name  # type: ignore[attr-defined]
+                if star_name:
+                    bound.add(star_name)
+                continue
+            elif cur_type is match_mapping_type:
+                rest_name = cur.rest  # type: ignore[attr-defined]
+                if rest_name:
+                    bound.add(rest_name)
+            elif cur_type in comp_types:
+                _ComprehensionContainingScopeBindingCollector(
+                    bound, binding_nodes={}
+                ).generic_visit(cur)
+                continue
+            node_dict = cur.__dict__
+            for field_name in cur_type._fields:
+                child = node_dict.get(field_name)
+                if child is None:
+                    continue
+                child_type = type(child)
+                if child_type is list_type:
+                    for item in child:
+                        if isinstance(item, ast_type):
+                            stack_append(item)
+                elif isinstance(child, ast_type):
+                    stack_append(child)
+        return frozenset(bound)
 
     @classmethod
     def parameter_annotation(

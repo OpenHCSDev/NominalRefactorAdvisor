@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from abc import ABC
 from collections.abc import Callable, Hashable, Mapping, MutableMapping, Sequence
 from dataclasses import fields as dataclass_fields
 from pathlib import Path
@@ -10,7 +9,6 @@ from typing import ClassVar, TypeVar, cast
 
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
-    ParsedModule,
     ParsedModuleSet,
     ScanCache,
 )
@@ -21,6 +19,7 @@ from nominal_refactor_advisor.class_index import (
     CompactModuleClassProjection,
     CompactModuleClassProjectionFamily,
     ModuleClassOverlapProjection,
+    build_compact_class_family_index,
 )
 
 from nominal_refactor_advisor.refactors.class_overlap import (
@@ -74,20 +73,32 @@ def _focused_header_overlap_state(
     focused class-overlap detectors without building `_compact_class_references`."""
 
     module_tuple = tuple(modules)
-    headers = CompactModuleClassHeader.from_modules(module_tuple)
-    light_projections = tuple(
-        CompactModuleClassProjectionFamily._required_module_projection(module)
-        if module.has_family_batch(CompactModuleClassProjectionFamily)
-        else _header_only_projection(header)
-        for module, header in zip(module_tuple, headers)
+    all_warm = all(
+        module.has_family_batch(CompactModuleClassProjectionFamily)
+        for module in module_tuple
     )
-    class_index = CompactClassFamilyIndex.from_modules(module_tuple)
+    if all_warm:
+        light_projections = CompactModuleClassProjectionFamily.collect_modules(modules)
+        class_index = build_compact_class_family_index(light_projections)
+        alias_sources: Sequence[CompactModuleClassProjection | CompactModuleClassHeader] = (
+            light_projections
+        )
+    else:
+        headers = CompactModuleClassHeader.from_modules(module_tuple)
+        light_projections = tuple(
+            CompactModuleClassProjectionFamily._required_module_projection(module)
+            if module.has_family_batch(CompactModuleClassProjectionFamily)
+            else _header_only_projection(header)
+            for module, header in zip(module_tuple, headers)
+        )
+        class_index = CompactClassFamilyIndex.from_modules(module_tuple)
+        alias_sources = headers
     bodies = ClassBodyIndex.from_projections(light_projections)
     aliases_by_target: dict[str, set[str]] = {}
-    for header in headers:
+    for source in alias_sources:
         for local_name, target in (
-            *header.import_aliases,
-            *header.type_checking_import_aliases,
+            *source.import_aliases,
+            *source.type_checking_import_aliases,
         ):
             orig = target.rsplit(".", 1)[-1]
             if local_name != orig:
@@ -102,30 +113,34 @@ def _focused_header_overlap_state(
 
 
 @ScanCache.cached
-def _focused_reportable_candidates(
+def _warm_full_overlap_verdicts(
     modules: ParsedModuleSet,
-    target_symbols: frozenset[str],
-) -> tuple[ClassOverlapCandidate, ...]:
-    """Compute `reportable_candidates_touching(target_symbols)` while hydrating
-    `ModuleClassOverlapProjection` only on modules that can reference the
-    overlapping classes, their lineage, or their dataclass field-order reads."""
+) -> ClassOverlapVerdicts:
+    light_projections, class_index, bodies, _aliases = _focused_header_overlap_state(
+        modules
+    )
+    verdicts = ClassOverlapVerdicts(light_projections, class_index)
+    verdicts.__dict__["bodies"] = bodies
+    return verdicts
+
+
+def _hydrate_overlap_verdicts(
+    modules: ParsedModuleSet,
+    seed_symbols: frozenset[str],
+) -> ClassOverlapVerdicts:
+    """Build `ClassOverlapVerdicts` with `ModuleClassOverlapProjection` hydrated
+    only on modules that can reference `seed_symbols`, their lineage, or their
+    dataclass field-order reads."""
+
+    if all(
+        module.has_family_batch(CompactModuleClassProjectionFamily)
+        for module in modules
+    ):
+        return _warm_full_overlap_verdicts(modules)
 
     light_projections, class_index, bodies, aliases_by_target = (
         _focused_header_overlap_state(modules)
     )
-    overlaps = bodies.overlaps_sharing_with(target_symbols)
-    light_verdicts = ClassOverlapVerdicts(light_projections, class_index)
-    light_verdicts.__dict__["bodies"] = bodies
-    inheritors = light_verdicts._inheritors_pairing_with(target_symbols)
-    if not overlaps and not inheritors:
-        return ()
-
-    seed_symbols: set[str] = set(target_symbols)
-    for overlap in overlaps:
-        seed_symbols.add(overlap.first.symbol)
-        seed_symbols.add(overlap.second.symbol)
-    seed_symbols.update(inheritors)
-
     relevant_symbols: set[str] = set(seed_symbols)
     for sym in tuple(seed_symbols):
         relevant_symbols.update(class_index.ancestor_symbols(sym))
@@ -176,6 +191,34 @@ def _focused_reportable_candidates(
 
     verdicts = ClassOverlapVerdicts(tuple(hydrated), class_index)
     verdicts.__dict__["bodies"] = bodies
+    return verdicts
+
+
+@ScanCache.cached
+def _focused_reportable_candidates(
+    modules: ParsedModuleSet,
+    target_symbols: frozenset[str],
+) -> tuple[ClassOverlapCandidate, ...]:
+    """Compute `reportable_candidates_touching(target_symbols)` while hydrating
+    `ModuleClassOverlapProjection` only on modules that can reference the
+    overlapping classes, their lineage, or their dataclass field-order reads."""
+
+    light_projections, class_index, bodies, _aliases_by_target = (
+        _focused_header_overlap_state(modules)
+    )
+    overlaps = bodies.overlaps_sharing_with(target_symbols)
+    light_verdicts = ClassOverlapVerdicts(light_projections, class_index)
+    light_verdicts.__dict__["bodies"] = bodies
+    inheritors = light_verdicts._inheritors_pairing_with(target_symbols)
+    if not overlaps and not inheritors:
+        return ()
+
+    seed_symbols: set[str] = set(target_symbols)
+    for overlap in overlaps:
+        seed_symbols.add(overlap.first.symbol)
+        seed_symbols.add(overlap.second.symbol)
+    seed_symbols.update(inheritors)
+    verdicts = _hydrate_overlap_verdicts(modules, frozenset(seed_symbols))
     return verdicts.reportable_candidates_touching(target_symbols)
 
 

@@ -4,8 +4,11 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 import ast
+from collections import defaultdict
 from collections.abc import Callable
 from pathlib import Path
+import re
+from typing import ClassVar
 
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
@@ -43,6 +46,7 @@ from nominal_refactor_advisor.product_flow_authority import (
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.detectors._base import (
+    CompactClassRepositoryContext,
     CompactMultiProjectionCandidateDetector,
     CompactProjectionGroups,
     DetectorConfig,
@@ -50,9 +54,35 @@ from nominal_refactor_advisor.detectors._base import (
 )
 
 
+_PRIVATE_CALL_OR_DEF_RE = re.compile(r"(?<![A-Za-z0-9_])_[A-Za-z0-9_]+\s*\(")
+_IDENT_RE = re.compile(r"\b[A-Za-z_]\w*\b")
+
+
+def _private_multi_param_names(module: ParsedModule) -> frozenset[str]:
+    names: set[str] = set()
+    stack: list[ast.stmt] = list(module.module.body)
+    while stack:
+        stmt = stack.pop()
+        match stmt:
+            case ast.FunctionDef(name=fn_name, args=args, body=body) | ast.AsyncFunctionDef(
+                name=fn_name, args=args, body=body
+            ):
+                if (
+                    fn_name.startswith("_")
+                    and not (fn_name.startswith("__") and fn_name.endswith("__"))
+                    and len(args.posonlyargs) + len(args.args) + len(args.kwonlyargs) >= 2
+                ):
+                    names.add(fn_name)
+                stack.extend(body)
+            case ast.ClassDef(body=body):
+                stack.extend(body)
+    return frozenset(names)
+
+
 @ScanCache.cached
 def _focused_product_flow_repository(
     focused_modules: tuple[ParsedModule, ...],
+    all_modules: ParsedModuleSet,
 ) -> CompactProductFlowRepository:
     return CompactProductFlowRepository.from_projection_groups(
         {
@@ -63,12 +93,8 @@ def _focused_product_flow_repository(
                     module, CompactProductFlowModuleProjectionFamily
                 )
             ),
-            CompactModuleClassProjectionFamily: tuple(
-                item
-                for module in focused_modules
-                for item in collect_family_items(
-                    module, CompactModuleClassProjectionFamily
-                )
+            CompactModuleClassProjectionFamily: (
+                CompactModuleClassProjectionFamily.collect_modules(all_modules)
             ),
         }
     )
@@ -85,14 +111,17 @@ class CarrierCollapseCandidateDetector(
         CompactModuleClassProjectionFamily,
     )
     supports_focused_report_scope = True
+    include_return_factories: ClassVar[bool] = False
     compact_shared_group_context_builder = staticmethod(
         CompactProductFlowRepository.from_projection_groups
     )
 
-    @staticmethod
+    @classmethod
     def _focused_product_flow_modules(
+        cls,
         modules: ParsedModuleSet,
         includes_path: Callable[[Path], bool],
+        config: DetectorConfig | None = None,
     ) -> tuple[ParsedModule, ...]:
         mod_by_name = {module.module_name: module for module in modules}
         target_modules = tuple(
@@ -101,63 +130,188 @@ class CarrierCollapseCandidateDetector(
         if not target_modules:
             return ()
         target_names = frozenset(module.module_name for module in target_modules)
-        target_symbols: set[str] = set()
-        for module in target_modules:
-            for node in ast.walk(module.module):
-                if isinstance(node, ast.ClassDef):
-                    has_fields = sum(
-                        1
-                        for stmt in node.body
-                        if isinstance(stmt, ast.AnnAssign)
-                        and isinstance(stmt.target, ast.Name)
-                    ) >= 2 or any(
-                        isinstance(stmt, ast.FunctionDef)
-                        and stmt.name == "__init__"
-                        and len(stmt.args.args) + len(stmt.args.kwonlyargs) >= 3
-                        for stmt in node.body
-                    )
-                    if has_fields:
-                        target_symbols.add(node.name)
-                elif (
-                    isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                    and node.name.startswith("_")
-                    and not (node.name.startswith("__") and node.name.endswith("__"))
-                ):
-                    target_symbols.add(node.name)
 
-        def direct_imports(module: ParsedModule) -> set[str]:
-            imported: set[str] = set()
-            for statement in module.module.body:
-                if isinstance(statement, ast.ImportFrom):
-                    resolved = (
-                        module.module_path_identity.resolve_import_from_module(
-                            imported_module=statement.module,
-                            level=statement.level,
+        # Derive exact candidate product authorities from the scan-cached class
+        # repository context instead of rebuilding a second class index.
+        class_projections = CompactModuleClassProjectionFamily.collect_modules(modules)
+        class_index = CompactClassRepositoryContext.from_projections(
+            class_projections, config or DetectorConfig()
+        ).class_index
+        auth_names_by_mod: dict[str, set[str]] = defaultdict(set)
+        for symbol, resolution in (
+            class_index.product_authority_resolutions_by_symbol.items()
+        ):
+            authority = resolution.authority
+            if authority is None or len(authority.field_names) < 2:
+                continue
+            indexed = class_index.classes_by_symbol.get(symbol)
+            if indexed is not None:
+                auth_names_by_mod[indexed.module_name].add(indexed.simple_name)
+
+        all_auth_simple_names = frozenset(
+            name for names in auth_names_by_mod.values() for name in names
+        )
+        factory_names_by_mod: dict[str, set[str]] = defaultdict(set)
+        if cls.include_return_factories and all_auth_simple_names:
+            for proj in class_projections:
+                for ret in proj.annotated_function_returns:
+                    if ret.return_annotation_expression and any(
+                        tok in all_auth_simple_names
+                        for tok in _IDENT_RE.findall(ret.return_annotation_expression)
+                    ):
+                        factory_names_by_mod[proj.module_name].add(
+                            ret.name.split(".", 1)[0]
                         )
-                    )
-                    if resolved:
-                        imported.add(resolved)
-                        for alias in statement.names:
-                            candidate = f"{resolved}.{alias.name}"
-                            if candidate in mod_by_name:
-                                imported.add(candidate)
-                elif isinstance(statement, ast.Import):
-                    for alias in statement.names:
-                        if alias.name in mod_by_name:
-                            imported.add(alias.name)
-            return imported
+
+        priv_names_by_mod: dict[str, frozenset[str]] = {
+            module.module_name: _private_multi_param_names(module)
+            for module in target_modules
+        }
+
+        def direct_import_bindings(
+            module: ParsedModule,
+        ) -> tuple[set[str], dict[str, set[str]]]:
+            imported_mods: set[str] = set()
+            imported_names: dict[str, set[str]] = defaultdict(set)
+            for statement in module.module.body:
+                match statement:
+                    case ast.ImportFrom(
+                        module=raw_mod, level=level, names=aliases
+                    ):
+                        resolved = (
+                            module.module_path_identity.resolve_import_from_module(
+                                imported_module=raw_mod,
+                                level=level,
+                            )
+                        )
+                        if resolved:
+                            if resolved in mod_by_name:
+                                imported_mods.add(resolved)
+                                for alias in aliases:
+                                    imported_names[resolved].add(alias.name)
+                            for alias in aliases:
+                                candidate = f"{resolved}.{alias.name}"
+                                if candidate in mod_by_name:
+                                    imported_mods.add(candidate)
+                                    imported_names[candidate].add("*")
+                    case ast.Import(names=aliases):
+                        for alias in aliases:
+                            if alias.name in mod_by_name:
+                                imported_mods.add(alias.name)
+                                imported_names[alias.name].add("*")
+            return imported_mods, imported_names
 
         selected_names: set[str] = set(target_names)
         for module in target_modules:
-            selected_names.update(direct_imports(module) & mod_by_name.keys())
-        if target_symbols:
+            down_mods, _down_names = direct_import_bindings(module)
+            for dep in down_mods:
+                if dep in selected_names:
+                    continue
+                if (
+                    auth_names_by_mod.get(dep)
+                    or factory_names_by_mod.get(dep)
+                    or _private_multi_param_names(mod_by_name[dep])
+                ):
+                    selected_names.add(dep)
+
+        for module in modules:
+            if module.module_name in selected_names:
+                continue
+            imported_mods, imported_names = direct_import_bindings(module)
+            touched_targets = imported_mods & target_names
+            if not touched_targets:
+                continue
+            has_priv_syntax: bool | None = None
+            hit = False
+            for target_mod in touched_targets:
+                t_privs = priv_names_by_mod.get(target_mod, frozenset())
+                t_auths = auth_names_by_mod.get(
+                    target_mod, set()
+                ) | factory_names_by_mod.get(target_mod, set())
+                if not t_privs and not t_auths:
+                    continue
+                names = imported_names.get(target_mod, set())
+                if "*" in names:
+                    if any(sym in module.source for sym in t_privs):
+                        hit = True
+                        break
+                    if any(sym in module.source for sym in t_auths):
+                        if has_priv_syntax is None:
+                            has_priv_syntax = bool(
+                                _PRIVATE_CALL_OR_DEF_RE.search(module.source)
+                            )
+                        if has_priv_syntax:
+                            hit = True
+                            break
+                else:
+                    if names & t_privs:
+                        hit = True
+                        break
+                    if names & t_auths:
+                        if has_priv_syntax is None:
+                            has_priv_syntax = bool(
+                                _PRIVATE_CALL_OR_DEF_RE.search(module.source)
+                            )
+                        if has_priv_syntax:
+                            hit = True
+                            break
+            if hit:
+                selected_names.add(module.module_name)
+
+        # Include any module providing a private multi-param callee, authority, or
+        # authority-returning factory imported by the newly added caller modules.
+        added_callers = tuple(selected_names - target_names)
+        for caller_name in added_callers:
+            dep_mods, dep_names = direct_import_bindings(mod_by_name[caller_name])
+            for dep in dep_mods:
+                if dep in selected_names:
+                    continue
+                dep_privs = _private_multi_param_names(mod_by_name[dep])
+                dep_auths = auth_names_by_mod.get(
+                    dep, set()
+                ) | factory_names_by_mod.get(dep, set())
+                names = dep_names.get(dep, set())
+                if (
+                    (names & dep_privs)
+                    or (
+                        "*" in names
+                        and any(
+                            sym in mod_by_name[caller_name].source
+                            for sym in dep_privs
+                        )
+                    )
+                    or (names & dep_auths)
+                    or (
+                        "*" in names
+                        and any(
+                            sym in mod_by_name[caller_name].source
+                            for sym in dep_auths
+                        )
+                    )
+                ):
+                    selected_names.add(dep)
+
+        # Close private-participant callers for any non-target module added above.
+        extra_priv_by_mod = {
+            mod_name: privs
+            for mod_name in selected_names - target_names
+            if (privs := _private_multi_param_names(mod_by_name[mod_name]))
+        }
+        if extra_priv_by_mod:
+            extra_mod_names = frozenset(extra_priv_by_mod)
             for module in modules:
                 if module.module_name in selected_names:
                     continue
-                if (direct_imports(module) & target_names) and any(
-                    symbol in module.source for symbol in target_symbols
-                ):
-                    selected_names.add(module.module_name)
+                imported_mods, imported_names = direct_import_bindings(module)
+                for extra_mod in imported_mods & extra_mod_names:
+                    privs = extra_priv_by_mod[extra_mod]
+                    names = imported_names.get(extra_mod, set())
+                    if (names & privs) or (
+                        "*" in names and any(sym in module.source for sym in privs)
+                    ):
+                        selected_names.add(module.module_name)
+                        break
+
         return tuple(
             module for module in modules if module.module_name in selected_names
         )
@@ -182,14 +336,17 @@ class CarrierCollapseCandidateDetector(
         config: DetectorConfig,
         includes_path: Callable[[Path], bool],
     ) -> list[RefactorFinding]:
-        del config
-        focused_modules = self._focused_product_flow_modules(modules, includes_path)
+        focused_modules = self._focused_product_flow_modules(
+            modules, includes_path, config
+        )
         if not focused_modules:
             return []
-        repository = _focused_product_flow_repository(focused_modules)
+        repository = _focused_product_flow_repository(focused_modules, modules)
         return [
-            self._finding_for_candidate(component)
+            finding
             for component in self._proven_components(repository)
+            for finding in (self._finding_for_candidate(component),)
+            if any(includes_path(Path(loc.file_path)) for loc in finding.evidence)
         ]
 
     def _candidate_items(
@@ -301,6 +458,8 @@ class ClosedParameterConveyorDetector(CarrierCollapseCandidateDetector):
 
 class DeclaredCarrierExpansionDetector(CarrierCollapseCandidateDetector):
     """Expose declaration-typed field expansions proven safe to collapse."""
+
+    include_return_factories = True
 
     finding_spec = high_confidence_certified_spec(
         PatternId.AUTHORITATIVE_CONTEXT,
