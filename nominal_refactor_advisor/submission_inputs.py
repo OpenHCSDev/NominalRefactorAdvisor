@@ -739,6 +739,42 @@ class SubmittedSourceCorpus(PythonModuleInputs):
         for source in self.files:
             yield source.identity.path, source.content, source.stat
 
+    def for_baseline_providers(
+        self,
+        *,
+        overridden_paths: frozenset[str],
+        excluded_paths: frozenset[str],
+        base_bytes_by_path: Mapping[str, bytes],
+        exclude_tests: bool,
+    ) -> SubmittedSourceCorpus:
+        """Project this corpus onto immutable fork-point providers outside `overridden_paths`.
+
+        Drops files that did not exist at the fork point (added/untracked) and non-scanned
+        test files, restores fork-point bytes for modified in-repo providers, and normalizes
+        `mtime_ns` to 1 so working-tree edits or touches never bust `ForkPointKey`.
+        """
+        retained: list[SubmittedModule] = []
+        for module in self.files:
+            path_str = str(module.identity.path)
+            resolved_str = str(module.identity.resolved_path)
+            if path_str in overridden_paths or resolved_str in overridden_paths:
+                continue
+            if path_str in excluded_paths or resolved_str in excluded_paths:
+                continue
+            if exclude_tests and PythonSourcePathPolicy.is_test_path(module.identity.path):
+                continue
+            content = base_bytes_by_path.get(path_str)
+            if content is None:
+                content = base_bytes_by_path.get(resolved_str, module.content)
+            retained.append(
+                SubmittedModule(
+                    module.identity,
+                    content,
+                    FileStat(path=module.stat.path, mtime_ns=1, size=len(content)),
+                )
+            )
+        return SubmittedSourceCorpus(self.root_sources, tuple(retained))
+
     @property
     def roots(self) -> tuple[Path, ...]:
         return tuple(source.root for source in self.root_sources)

@@ -26,6 +26,7 @@ from nominal_refactor_advisor.submission_inputs import (
     _GIT_TOPLEVEL_ARGS,
     DiffInvocation,
     DiffInputSelection,
+    SubmittedSourceCorpus,
     _GitPythonDiffChanges,
     _run_git,
 )
@@ -43,6 +44,7 @@ from nominal_refactor_advisor.ast_tools import (
     ParsedModule,
     ParsedModuleSet,
     ParsedModuleSourceProjection,
+    PythonModuleInputs,
     ScanCache,
     _replace_atomically,
 )
@@ -2607,6 +2609,31 @@ def run_diff_base_analysis(
                 )
                 base_input = DiffSourceInput.captured(base_modules, _module_sources_digest(base_modules))
                 base_preparation_seconds = time.perf_counter() - t_projection
+                base_state = SourceTexts(tuple(base_modules))
+                current_inputs = PythonModuleInputs.current()
+                baseline_inputs: PythonModuleInputs = current_inputs
+                if isinstance(current_inputs, SubmittedSourceCorpus):
+                    overridden_paths = frozenset(
+                        path for path, _name, _text in base_state.state
+                    )
+                    excluded_paths = frozenset(
+                        str((repo_root / rel).resolve())
+                        for rel in (*git_changes.added_since_base, *untracked_paths)
+                    ) | frozenset(
+                        str(repo_root / rel)
+                        for rel in (*git_changes.added_since_base, *untracked_paths)
+                    )
+                    base_bytes_by_path: dict[str, bytes] = {}
+                    for rel, text in submitted.base_sources.items():
+                        encoded = text.encode("utf-8")
+                        base_bytes_by_path[str(repo_root / rel)] = encoded
+                        base_bytes_by_path[str((repo_root / rel).resolve())] = encoded
+                    baseline_inputs = current_inputs.for_baseline_providers(
+                        overridden_paths=overridden_paths,
+                        excluded_paths=excluded_paths,
+                        base_bytes_by_path=base_bytes_by_path,
+                        exclude_tests=not source_policy.include_tests,
+                    )
                 type_findings = type_errors_written(
                     head_modules,
                     base_modules,
@@ -2615,9 +2642,11 @@ def run_diff_base_analysis(
                     ForkPointKey.of(
                         repo_root=str(repo_root),
                         fork_point=base_commit,
-                        base=SourceTexts(tuple(base_modules)),
+                        base=base_state,
                         code=code_identity(),
+                        baseline_inputs=baseline_inputs,
                     ),
+                    baseline_inputs=baseline_inputs,
                 )
                 TypeErrorsReadyProgress(type_findings).publish()
                 t_head_analysis = time.perf_counter()
