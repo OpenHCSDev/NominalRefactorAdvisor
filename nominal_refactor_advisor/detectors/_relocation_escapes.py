@@ -12,7 +12,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections import defaultdict
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path, PurePath
 from typing import ClassVar, Generic
@@ -373,6 +373,12 @@ class MethodDeclarations:
     declared_otherwise: frozenset[str]
     declared_otherwise_by_class: dict[str, frozenset[str]]
     classes_by_alias: dict[tuple[str, str], frozenset[str]]
+    _ancestors_cache: dict[str, frozenset[str]] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+    _mi_contract_cache: dict[tuple[str, str], frozenset[str]] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
     NEUTRAL_BASES: ClassVar[frozenset[str]] = frozenset(
         {object.__name__, ABC.__name__, Generic.__name__}
     )
@@ -385,6 +391,9 @@ class MethodDeclarations:
         return {method: frozenset(names) for method, names in attributes.items()}
 
     def ancestors(self, name: str) -> frozenset[str]:
+        cached = self._ancestors_cache.get(name)
+        if cached is not None:
+            return cached
         seen: set[str] = set()
         pending = [name]
         while pending:
@@ -392,7 +401,17 @@ class MethodDeclarations:
                 if base not in seen:
                     seen.add(base)
                     pending.append(base)
-        return frozenset(seen)
+        result = frozenset(seen)
+        self._ancestors_cache[name] = result
+        return result
+
+    @cached_property
+    def descendants_by_class(self) -> dict[str, tuple[str, ...]]:
+        descendants: dict[str, list[str]] = defaultdict(list)
+        for cls_name in self.bases_by_class:
+            for ancestor in self.ancestors(cls_name):
+                descendants[ancestor].append(cls_name)
+        return {cls_name: tuple(members) for cls_name, members in descendants.items()}
 
     def lineage_is_scanned(self, name: str) -> bool:
         """Whether every ancestor is a class the scan declares: an unscanned base
@@ -415,15 +434,21 @@ class MethodDeclarations:
     def mi_contract_ancestors(self, owner: str, method: str) -> frozenset[str]:
         """Contract ancestors inherited by `owner`, or co-inherited by a scanned descendant via MI."""
 
+        key = (owner, method)
+        cached = self._mi_contract_cache.get(key)
+        if cached is not None:
+            return cached
         direct = self.contract_ancestors(owner, method)
         if direct:
+            self._mi_contract_cache[key] = direct
             return direct
-        return frozenset(
+        result = frozenset(
             ancestor
-            for descendant in self.bases_by_class
-            if owner in self.ancestors(descendant)
+            for descendant in self.descendants_by_class.get(owner, ())
             for ancestor in self.contract_ancestors(descendant, method)
         )
+        self._mi_contract_cache[key] = result
+        return result
 
     def is_repeated(self, attribute: str, method: str, owner: str) -> bool:
         """Whether two or more compatible classes spell this same alias."""

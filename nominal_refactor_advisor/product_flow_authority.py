@@ -58,12 +58,14 @@ from nominal_refactor_advisor.captured_reference import (
 from nominal_refactor_advisor.closed_world import ClosedWorldPremise
 from nominal_refactor_advisor.class_index import (
     ClassMemberAnswersABC,
+    CompactAnnotatedFunctionReturn,
     CompactAnnotatedMethod,
     CompactAnnotatedProperty,
     CompactClassFamilyIndex,
     CompactClassReferenceResolver,
     CompactIndexedClass,
     CompactModuleClassHeader,
+    CompactModuleClassProjection,
     CompactModuleClassProjectionFamily,
     CompactModuleStarImportOrigin,
     CompactProductAuthority,
@@ -2814,6 +2816,8 @@ class CompactProductFlowRepository(ProductFlowRepository):
         target_names: frozenset[str],
         include_return_factories: bool,
         parsed_by_mod: Mapping[str, ParsedModule] | None = None,
+        returns_by_mod: Mapping[str, tuple[CompactAnnotatedFunctionReturn, ...]]
+        | None = None,
     ) -> frozenset[str]:
         """Derive the exact closed module subset that can participate in any
         report-scoped carrier-collapse finding touching `target_names`."""
@@ -2913,6 +2917,16 @@ class CompactProductFlowRepository(ProductFlowRepository):
             if not has_return_hit:
                 factory_cache[mod_name] = frozenset()
                 return frozenset()
+            if returns_by_mod is not None:
+                found_projected = frozenset(
+                    ret.name
+                    for ret in returns_by_mod.get(mod_name, ())
+                    if not all_auth_simple_names.isdisjoint(
+                        _IDENT_RE.findall(ret.return_annotation_expression)
+                    )
+                )
+                factory_cache[mod_name] = found_projected
+                return found_projected
             if parsed_by_mod is not None:
                 parsed = parsed_by_mod.get(mod_name)
                 if parsed is None:
@@ -3118,12 +3132,22 @@ class CompactProductFlowRepository(ProductFlowRepository):
 
         mod_names = frozenset(sources_by_mod)
         bindings_by_mod = cls.import_bindings_from_headers(class_projections, mod_names)
+        returns_by_mod: dict[str, tuple[CompactAnnotatedFunctionReturn, ...]] | None = None
+        if include_return_factories and class_projections and isinstance(
+            class_projections[0], CompactModuleClassProjection
+        ):
+            returns_by_mod = {
+                projection.module_name: projection.annotated_function_returns
+                for projection in class_projections
+                if isinstance(projection, CompactModuleClassProjection)
+            }
         return cls.focused_module_names(
             class_index=class_index,
             bindings_by_mod=bindings_by_mod,
             sources_by_mod=sources_by_mod,
             target_names=target_names,
             include_return_factories=include_return_factories,
+            returns_by_mod=returns_by_mod,
         )
 
     def captured_value(self, value: CompactFlowValue) -> CapturedReferenceResolution:
