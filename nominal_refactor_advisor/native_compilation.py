@@ -2051,27 +2051,25 @@ class NativeCodeObservation:
 
     def observe(self, instruction: dis.Instruction) -> None:
         identity = id(instruction)
-        if identity in self._walk_identities:
+        walk_identities = self._walk_identities
+        if identity in walk_identities:
             return
         if self._boundary is None:
             positions = instruction.positions
-            firstlineno = self.code.co_firstlineno
+            p0, p1, p2, p3 = positions
             if (
-                positions[0] is not None
-                and positions[1] is not None
-                and positions[2] is not None
-                and positions[3] is not None
-                and (
-                    positions[0] != firstlineno
-                    or positions[1] != firstlineno
-                    or positions[2] != 0
-                    or positions[3] != 0
-                )
+                p0 is not None
+                and p1 is not None
+                and p2 is not None
+                and p3 is not None
             ):
-                self._boundary = instruction
-        self._walk_identities.add(identity)
-        self._walk_positions.setdefault(instruction.offset, len(self._walk))
-        self._walk.append(instruction)
+                firstlineno = self.code.co_firstlineno
+                if p0 != firstlineno or p1 != firstlineno or p2 != 0 or p3 != 0:
+                    self._boundary = instruction
+        walk_identities.add(identity)
+        walk = self._walk
+        self._walk_positions.setdefault(instruction.offset, len(walk))
+        walk.append(instruction)
 
     def observe_values(
         self,
@@ -2665,16 +2663,26 @@ class NativeStoreStream:
         instruction no walk can observe, or one that breaks the open window's
         suffix, ends the window without opening another."""
 
+        if instruction.is_jump_target:
+            self.continuation = None
+            return
         operation = self.operations.get(instruction.opcode)
-        if not self.backend.admits(instruction, operation, self.creation_context) or (
-            self.continuation is not None and not self.continuation.continues(instruction)
+        creation_context = self.creation_context
+        if operation is None and (
+            creation_context is None
+            or not self.backend.admits_function_operand(instruction)
         ):
             self.continuation = None
             return
-        if self.continuation is None:
-            self.continuation = self.new_continuation()
+        continuation = self.continuation
+        if continuation is not None and not continuation.continues(instruction):
+            self.continuation = None
+            return
+        if continuation is None:
+            continuation = self.new_continuation()
+            self.continuation = continuation
         try:
-            self.continuation.observe(instruction, operation)
+            continuation.observe(instruction, operation)
         except (ValueError, TypeError):
             self.continuation = None
 
@@ -4640,8 +4648,9 @@ def _fast_cpython_instructions(parent: CodeType) -> list[dis.Instruction]:
     cmp_op = dis.cmp_op
     extended_arg_op = dis.EXTENDED_ARG
     convert_funcs = _FAST_CONVERT_FUNCS
-    instr_make = dis.Instruction._make
-    pos_make = dis.Positions._make
+    instr_cls = dis.Instruction
+    pos_cls = dis.Positions
+    tuple_new = tuple.__new__
     empty_pos = (None, None, None, None)
     out: list[dis.Instruction] = []
     append = out.append
@@ -4658,11 +4667,12 @@ def _fast_cpython_instructions(parent: CodeType) -> list[dis.Instruction]:
         if op == extended_arg_op:
             ext_arg = arg_byte | extended_arg
             extended_arg = ext_arg << 8
-            pos = pos_make(next(pos_iter, empty_pos))
+            pos = tuple_new(pos_cls, next(pos_iter, empty_pos))
             offset += 2
             label = 1 if current_offset in labels else None
             append(
-                instr_make(
+                tuple_new(
+                    instr_cls,
                     (
                         opnames[op],
                         op,
@@ -4676,7 +4686,7 @@ def _fast_cpython_instructions(parent: CodeType) -> list[dis.Instruction]:
                         label,
                         pos,
                         None,
-                    )
+                    ),
                 )
             )
             continue
@@ -4709,7 +4719,7 @@ def _fast_cpython_instructions(parent: CodeType) -> list[dis.Instruction]:
             arg = None
             argval = None
         extended_arg = 0
-        pos = pos_make(next(pos_iter, empty_pos))
+        pos = tuple_new(pos_cls, next(pos_iter, empty_pos))
         caches = cache_sizes[op]
         if caches:
             for _ in range(caches):
@@ -4719,7 +4729,8 @@ def _fast_cpython_instructions(parent: CodeType) -> list[dis.Instruction]:
             offset += 2
         label = 1 if current_offset in labels else None
         append(
-            instr_make(
+            tuple_new(
+                instr_cls,
                 (
                     opnames[op],
                     op,
@@ -4733,7 +4744,7 @@ def _fast_cpython_instructions(parent: CodeType) -> list[dis.Instruction]:
                     label,
                     pos,
                     None,
-                )
+                ),
             )
         )
     return out
