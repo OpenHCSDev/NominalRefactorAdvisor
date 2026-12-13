@@ -4478,34 +4478,36 @@ class SemanticAuthorityBuilder:
             )
 
     def build(self) -> SemanticAuthorityInventory:
-        authorities: list[SemanticAuthority] = []
-        facts: list[SemanticFact] = []
-        for declaration in self.declarations:
-            provider_result = SemanticAuthorityProvider().provide(declaration)
-            if provider_result is None:
-                continue
-            indexed_class = declaration.indexed_class
-            authorities.append(
-                SemanticAuthority(
-                    authority_id=indexed_class.symbol,
-                    kind=provider_result.kind,
-                    name=indexed_class.simple_name,
-                    location=SourceLocation(
-                        indexed_class.file_path,
-                        indexed_class.line,
-                        indexed_class.qualname,
-                    ),
-                    fact_ids=tuple(fact.fact_id for fact in provider_result.facts),
+        with suspend_cyclic_gc():
+            authorities: list[SemanticAuthority] = []
+            facts: list[SemanticFact] = []
+            provider = SemanticAuthorityProvider()
+            for declaration in self.declarations:
+                provider_result = provider.provide(declaration)
+                if provider_result is None:
+                    continue
+                indexed_class = declaration.indexed_class
+                authorities.append(
+                    SemanticAuthority(
+                        authority_id=indexed_class.symbol,
+                        kind=provider_result.kind,
+                        name=indexed_class.simple_name,
+                        location=SourceLocation(
+                            indexed_class.file_path,
+                            indexed_class.line,
+                            indexed_class.qualname,
+                        ),
+                        fact_ids=tuple(fact.fact_id for fact in provider_result.facts),
+                    )
                 )
+                facts.extend(provider_result.facts)
+            return SemanticAuthorityInventory(
+                authorities=sorted_tuple(
+                    authorities,
+                    key=lambda item: item.authority_id,
+                ),
+                facts=sorted_tuple(facts, key=lambda item: item.fact_id),
             )
-            facts.extend(provider_result.facts)
-        return SemanticAuthorityInventory(
-            authorities=sorted_tuple(
-                authorities,
-                key=lambda item: item.authority_id,
-            ),
-            facts=sorted_tuple(facts, key=lambda item: item.fact_id),
-        )
 
 
 @dataclass(frozen=True)
@@ -4532,10 +4534,15 @@ class SemanticAuthorityBuildContext(ABC, Generic[IndexedClassDeclarationT]):
         self,
         indexed_class: IndexedClassDeclarationT,
     ) -> SemanticAuthorityDeclaration:
+        symbol = indexed_class.symbol
         return SemanticAuthorityDeclaration(
             indexed_class=indexed_class,
             supplement=self.supplement_for(indexed_class),
-            class_facts=self.class_facts_for(indexed_class.symbol),
+            _class_facts_loader=(
+                (lambda s=symbol: self.class_facts_for(s))  # type: ignore[misc]
+                if len(self.class_index.descendant_symbols(symbol)) >= 2
+                else None
+            ),
         )
 
     def _cached_aliases_for(
@@ -4648,7 +4655,16 @@ class SemanticAuthorityDeclaration:
 
     indexed_class: ClassDeclaration
     supplement: SemanticClassSupplement | None
-    class_facts: tuple[SemanticFact, ...]
+    _class_facts: tuple[SemanticFact, ...] | None = None
+    _class_facts_loader: Callable[[], tuple[SemanticFact, ...]] | None = None
+
+    @property
+    def class_facts(self) -> tuple[SemanticFact, ...]:
+        if self._class_facts is not None:
+            return self._class_facts
+        if self._class_facts_loader is None:
+            return ()
+        return self._class_facts_loader()
 
     @property
     def is_enum(self) -> bool:
@@ -4664,7 +4680,8 @@ class ClassFamilySemanticAuthorityProvider:
         self,
         declaration: SemanticAuthorityDeclaration,
     ) -> SemanticAuthorityProviderResult | None:
-        if not declaration.class_facts:
+        class_facts = declaration.class_facts
+        if not class_facts:
             return None
         supplement = declaration.supplement
         return SemanticAuthorityProviderResult(
@@ -4674,7 +4691,7 @@ class ClassFamilySemanticAuthorityProvider:
                 or (supplement is not None and supplement.declares_registry_shape)
                 else SemanticAuthorityKind.CLASS_FAMILY
             ),
-            declaration.class_facts,
+            class_facts,
         )
 
 
@@ -4686,11 +4703,9 @@ class DataclassSemanticAuthorityProvider(ClassFamilySemanticAuthorityProvider):
         declaration: SemanticAuthorityDeclaration,
     ) -> SemanticAuthorityProviderResult | None:
         indexed_class = declaration.indexed_class
-        try:
-            dataclass_declaration = indexed_class.dataclass_declaration.require_standard(
-                "a dataclass schema is a standard dataclass"
-            )
-        except NotStandardDataclass:
+        dataclass_declaration = indexed_class.dataclass_declaration
+        runtime_declaration = dataclass_declaration.runtime_declaration
+        if runtime_declaration is None or not runtime_declaration.is_dataclass_decorator:
             return super().provide(declaration)
         facts = tuple(
             SemanticFact.dataclass_field(indexed_class, field.name, field.line)
