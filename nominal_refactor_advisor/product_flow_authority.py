@@ -2824,14 +2824,16 @@ class CompactProductFlowRepository(ProductFlowRepository):
             if cached is not None:
                 return cached
             mod_source = sources_by_mod.get(mod_name, "")
-            if "->" not in mod_source:
+            if "->" not in mod_source or "def " not in mod_source:
                 factory_cache[mod_name] = frozenset()
                 return frozenset()
-            if not any(
-                tok in all_auth_simple_names
-                for match in _RETURN_ANNOTATION_RE.finditer(mod_source)
-                for tok in _IDENT_RE.findall(match.group(0))
-            ):
+            has_return_hit = False
+            for part in mod_source.split("->")[1:]:
+                ret_head = part.split(":", 1)[0]
+                if not all_auth_simple_names.isdisjoint(_IDENT_RE.findall(ret_head)):
+                    has_return_hit = True
+                    break
+            if not has_return_hit:
                 factory_cache[mod_name] = frozenset()
                 return frozenset()
             tree = _module_ast(mod_name)

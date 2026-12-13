@@ -20,6 +20,7 @@ import re
 from typing import ClassVar, Generic, TypeVar
 
 from nominal_refactor_advisor.ast_tools import (
+    CollectedFamily,
     CollectedFamilyCacheContext,
     ParsedModuleSet,
     ScanCache,
@@ -102,6 +103,7 @@ from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.detectors._base import (
     CompactProjectionGroups,
     DetectorConfig,
+    FocusedCompactScopeContext,
 )
 from nominal_refactor_advisor.detectors._restated_facts import (
     EVIDENCED_CONSUMERS,
@@ -1498,6 +1500,55 @@ class IteratedAbsenceWrapperDetector(
     compact_shared_group_context_builder = staticmethod(
         _IteratedAbsenceContext.from_projection_groups
     )
+
+    @classmethod
+    def focused_context_modules_by_family(
+        cls,
+        scope_context: FocusedCompactScopeContext,
+    ) -> dict[type[CollectedFamily], frozenset[str] | None]:
+        local_sites = [
+            site
+            for item in scope_context.target_items_by_family.get(
+                IteratedAbsenceSiteFamily, ()
+            )
+            for site in item.sites  # type: ignore[attr-defined]
+        ]
+        if not local_sites:
+            return {}
+        iter_mods = {
+            mod_name
+            for mod_name, src in scope_context.sources_by_mod.items()
+            if "def __iter__" in src
+        }
+        if not iter_mods:
+            return {}
+        class_index = scope_context.class_index
+        classes = class_index.classes_by_symbol
+        needed_mods: set[str] = set(iter_mods) | set(scope_context.target_module_names)
+        for sym, indexed in classes.items():
+            if indexed.module_name not in iter_mods:
+                continue
+            for anc in class_index.ancestor_symbols(sym):
+                if (anc_cls := classes.get(anc)) is not None:
+                    needed_mods.add(anc_cls.module_name)
+                for desc in class_index.descendant_symbols(anc):
+                    if (desc_cls := classes.get(desc)) is not None:
+                        needed_mods.add(desc_cls.module_name)
+            for desc in class_index.descendant_symbols(sym):
+                if (desc_cls := classes.get(desc)) is not None:
+                    needed_mods.add(desc_cls.module_name)
+        for site in local_sites:
+            callee = site.detail[0] if site.detail else ""
+            if callee:
+                parts = callee.split(".")
+                for i in range(1, len(parts)):
+                    prefix = ".".join(parts[:i])
+                    if prefix in scope_context.sources_by_mod:
+                        needed_mods.add(prefix)
+        return {
+            IteratedAbsenceSiteFamily: scope_context.target_module_names,
+            ZeroOneIterableClassFamily: frozenset(needed_mods),
+        }
 
     def detect_focused_report_scope(
         self,

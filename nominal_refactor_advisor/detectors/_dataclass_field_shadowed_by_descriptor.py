@@ -9,6 +9,7 @@ from pathlib import Path
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import (
+    CollectedFamily,
     ParsedModule,
     ParsedModuleSet,
     collect_family_items,
@@ -21,6 +22,7 @@ from nominal_refactor_advisor.detectors._base import (
     CompactClassIndexMultiProjectionDetector,
     CompactProjectionGroups,
     DetectorConfig,
+    FocusedCompactScopeContext,
     finding_spec_template,
 )
 from nominal_refactor_advisor.models import RefactorFinding
@@ -227,6 +229,46 @@ class DataclassFieldShadowedByDescriptorDetector(CompactClassIndexMultiProjectio
 
     detector_id = "dataclass_field_shadowed_by_descriptor"
     supports_focused_report_scope = True
+
+    @classmethod
+    def focused_context_modules_by_family(
+        cls,
+        scope_context: FocusedCompactScopeContext,
+    ) -> dict[type[CollectedFamily], frozenset[str] | None]:
+        target_bindings = scope_context.target_items_by_family.get(
+            ClassBindingProjectionFamily, ()
+        )
+        target_unbound = {
+            site.class_symbol
+            for mod in target_bindings
+            for site in mod.sites  # type: ignore[attr-defined]
+            if site.unbound_field
+        }
+        target_descriptors = {
+            site.class_symbol
+            for mod in target_bindings
+            for site in mod.sites  # type: ignore[attr-defined]
+            if site.descriptor
+        }
+        if not target_unbound and not target_descriptors:
+            return {}
+        class_index = scope_context.class_index
+        authority = class_index.declared_mro_authority
+        candidate_fields: set[str] = set(target_unbound)
+        for descriptor_cls in target_descriptors:
+            candidate_fields.update(class_index.descendant_symbols(descriptor_cls))
+        if not candidate_fields:
+            return {}
+        needed_symbols: set[str] = set(candidate_fields)
+        for field_cls in candidate_fields:
+            if field_cls in class_index.classes_by_symbol:
+                for ancestor in authority.lookup_prefix(field_cls)[1:]:
+                    needed_symbols.add(ancestor.symbol)
+        return {
+            ClassBindingProjectionFamily: scope_context.module_names_for_symbols(
+                needed_symbols
+            )
+        }
     module_projection_families = (
         ClassBindingProjectionFamily,
         CompactModuleClassProjectionFamily,

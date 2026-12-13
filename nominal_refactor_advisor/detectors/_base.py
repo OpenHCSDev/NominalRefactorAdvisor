@@ -616,8 +616,22 @@ class IssueDetector(
         return False
 
     supports_focused_report_scope: ClassVar[bool] = False
-    scopes_product_flow_to_report_targets: ClassVar[bool] = False
-    product_flow_includes_return_factories: ClassVar[bool] = False
+
+    @classmethod
+    def focused_context_modules_by_family(
+        cls,
+        scope_context: FocusedCompactScopeContext,
+    ) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
+        """Optional per-family closed module subsets for a report-scoped compact scan.
+
+        Return:
+        - `None`: no extra narrowing beyond family-level declarations.
+        - `{}`: detector is provably empty for this report scope (skip detector).
+        - `{family: frozenset(mod_names) | None}`: required context module names per
+          family (`None` keeps all context modules; target modules are always included).
+        """
+        del scope_context
+        return None
 
     @classmethod
     def allows_unfocused_global_shard(cls) -> bool:
@@ -1141,6 +1155,46 @@ def _compact_class_repository_contexts_by_ids() -> dict[
     """Share ``CompactClassRepositoryContext`` across detectors inside a ``ScanCache``."""
 
     return {}
+
+
+@dataclass(frozen=True)
+class FocusedCompactScopeContext:
+    """Shared target projections and class graph for report-scoped compact narrowing."""
+
+    class_index: CompactClassFamilyIndex
+    class_projections: tuple[CompactModuleClassProjection, ...]
+    target_module_names: frozenset[str]
+    target_file_paths: frozenset[str]
+    sources_by_mod: Mapping[str, str]
+    file_path_by_mod: Mapping[str, str]
+    target_items_by_family: Mapping[type[CollectedFamily], tuple[object, ...]]
+    config: DetectorConfig
+    roots: tuple[Path, ...]
+
+    @cached_property
+    def mod_name_by_file_path(self) -> Mapping[str, str]:
+        return {
+            file_path: mod_name
+            for mod_name, file_path in self.file_path_by_mod.items()
+        }
+
+    def module_names_for_file_paths(
+        self, file_paths: Iterable[str]
+    ) -> frozenset[str]:
+        by_path = self.mod_name_by_file_path
+        return frozenset(
+            mod_name
+            for file_path in file_paths
+            if (mod_name := by_path.get(file_path)) is not None
+        )
+
+    def module_names_for_symbols(self, symbols: Iterable[str]) -> frozenset[str]:
+        classes = self.class_index.classes_by_symbol
+        return frozenset(
+            indexed.module_name
+            for sym in symbols
+            if (indexed := classes.get(sym)) is not None
+        )
 
 
 @dataclass(frozen=True)

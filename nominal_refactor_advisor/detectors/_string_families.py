@@ -19,9 +19,11 @@ from nominal_refactor_advisor.detectors._base import (
     CompactMultiModuleProjectionDetectorMixin,
     CompactProjectionGroups,
     DetectorConfig,
+    FocusedCompactScopeContext,
     IssueDetector,
     finding_spec_template,
 )
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteModule
 from nominal_refactor_advisor.models import (
     FindingMetrics,
     ImpactDelta,
@@ -91,6 +93,31 @@ class StringKeyedFamilyDetector(
 
     module_projection_families = (StringKeySiteFamily, DeclaredIdentityFamily)
     supports_focused_report_scope = True
+
+    @classmethod
+    def focused_context_modules_by_family(
+        cls,
+        scope_context: FocusedCompactScopeContext,
+    ) -> dict[type[CollectedFamily], frozenset[str] | None]:
+        local_keys = frozenset(
+            site.key  # type: ignore[attr-defined]
+            for item in scope_context.target_items_by_family.get(
+                StringKeySiteFamily, ()
+            )
+            if isinstance(item, RestatingSiteModule)
+            for site in item.sites
+        )
+        if not local_keys:
+            return {}
+        matching = frozenset(
+            mod_name
+            for mod_name, src in scope_context.sources_by_mod.items()
+            if any(key in src for key in local_keys)
+        )
+        return {
+            StringKeySiteFamily: matching,
+            DeclaredIdentityFamily: None,
+        }
     compact_shared_group_context_builder = staticmethod(
         DeclaredIdentities.from_projection_groups
     )

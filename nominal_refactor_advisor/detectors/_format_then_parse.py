@@ -16,6 +16,7 @@ from pathlib import Path
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import (
+    CollectedFamily,
     ParsedModule,
     ParsedModuleSet,
     PythonSourcePathPolicy,
@@ -32,6 +33,7 @@ from nominal_refactor_advisor.detectors._base import (
     CompactClassIndexMultiProjectionDetector,
     CompactProjectionGroups,
     DetectorConfig,
+    FocusedCompactScopeContext,
     IssueDetector,
     NonNestedScopeVisitor,
     ShallowMethodVisitor,
@@ -318,6 +320,34 @@ class FormatThenParseDetector(
     """Detect `OwnedClass.parse(f"...")` / `.parse("...".join(...))` string roundtrips (BOUND-4)."""
 
     supports_focused_report_scope = True
+
+    @classmethod
+    def focused_context_modules_by_family(
+        cls,
+        scope_context: FocusedCompactScopeContext,
+    ) -> dict[type[CollectedFamily], frozenset[str] | None]:
+        has_target_sites = any(
+            isinstance(item, FormatThenParseModule) and bool(item.sites)
+            for item in scope_context.target_items_by_family.get(
+                FormatThenParseProjectionFamily, ()
+            )
+        )
+        has_target_parse_class = any(
+            indexed.file_path in scope_context.target_file_paths
+            and any(method in _PARSE_METHOD_NAMES for method in indexed.method_names)
+            for indexed in scope_context.class_index.classes_by_symbol.values()
+        )
+        if not has_target_sites and not has_target_parse_class:
+            return {}
+        if not has_target_parse_class:
+            return {FormatThenParseProjectionFamily: scope_context.target_module_names}
+        matching = scope_context.target_module_names | frozenset(
+            mod_name
+            for mod_name, src in scope_context.sources_by_mod.items()
+            if any(token in src for token in _PARSE_CALL_TOKENS)
+        )
+        return {FormatThenParseProjectionFamily: matching}
+
     module_projection_families = (
         FormatThenParseProjectionFamily,
         CompactModuleClassProjectionFamily,

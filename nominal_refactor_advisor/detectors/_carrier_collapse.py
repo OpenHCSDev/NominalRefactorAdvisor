@@ -52,6 +52,7 @@ from nominal_refactor_advisor.detectors._base import (
     CompactMultiProjectionCandidateDetector,
     CompactProjectionGroups,
     DetectorConfig,
+    FocusedCompactScopeContext,
     high_confidence_certified_spec,
 )
 
@@ -97,11 +98,26 @@ class CarrierCollapseCandidateDetector(
         CompactModuleClassProjectionFamily,
     )
     supports_focused_report_scope = True
-    scopes_product_flow_to_report_targets = True
-    product_flow_includes_return_factories: ClassVar[bool] = False
+    include_return_factories: ClassVar[bool] = False
     compact_shared_group_context_builder = staticmethod(
         CompactProductFlowRepository.from_projection_groups
     )
+
+    @classmethod
+    def focused_context_modules_by_family(
+        cls,
+        scope_context: FocusedCompactScopeContext,
+    ) -> dict[type[CollectedFamily], frozenset[str] | None]:
+        focused_names = (
+            CompactProductFlowRepository.focused_module_names_from_class_projections(
+                scope_context.class_projections,
+                scope_context.class_index,
+                scope_context.sources_by_mod,
+                scope_context.target_module_names,
+                include_return_factories=cls.include_return_factories,
+            )
+        )
+        return {CompactProductFlowModuleProjectionFamily: focused_names}
 
     @classmethod
     def _focused_product_flow_modules(
@@ -121,7 +137,7 @@ class CarrierCollapseCandidateDetector(
             bindings_by_mod=_header_import_bindings_by_module(modules),
             sources_by_mod={module.module_name: module.source for module in modules},
             target_names=target_names,
-            include_return_factories=cls.product_flow_includes_return_factories,
+            include_return_factories=cls.include_return_factories,
             parsed_by_mod={module.module_name: module for module in modules},
         )
         return tuple(
@@ -271,7 +287,7 @@ class ClosedParameterConveyorDetector(CarrierCollapseCandidateDetector):
 class DeclaredCarrierExpansionDetector(CarrierCollapseCandidateDetector):
     """Expose declaration-typed field expansions proven safe to collapse."""
 
-    product_flow_includes_return_factories = True
+    include_return_factories = True
 
     finding_spec = high_confidence_certified_spec(
         PatternId.AUTHORITATIVE_CONTEXT,

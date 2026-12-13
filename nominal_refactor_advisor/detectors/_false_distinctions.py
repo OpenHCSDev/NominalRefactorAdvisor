@@ -19,7 +19,10 @@ from nominal_refactor_advisor.class_index import (
     CompactModuleClassProjectionFamily,
     ModuleClassTypingProjection,
 )
-from nominal_refactor_advisor.detectors._base import DetectorConfig
+from nominal_refactor_advisor.detectors._base import (
+    DetectorConfig,
+    FocusedCompactScopeContext,
+)
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.refactors.false_distinctions import (
     CollapseIdenticalArmsOperation,
@@ -150,6 +153,28 @@ class _FocusedNamedSiteDetectorMixin:
     """Focus whole-repo site scans onto modules mentioning locally declared targets."""
 
     supports_focused_report_scope = True
+
+    @classmethod
+    def focused_context_modules_by_family(
+        cls,
+        scope_context: FocusedCompactScopeContext,
+    ) -> dict[type[CollectedFamily], frozenset[str] | None]:
+        site_family = cls.module_projection_families[0]  # type: ignore[attr-defined]
+        local_items = scope_context.target_items_by_family.get(site_family, ())
+        watched = frozenset(
+            site.group
+            for item in local_items
+            for site in item.sites  # type: ignore[attr-defined]
+        )
+        if not watched:
+            return {}
+        matched = frozenset(
+            mod_name
+            for mod_name, src in scope_context.sources_by_mod.items()
+            if mod_name in scope_context.target_module_names
+            or any(name in src for name in watched)
+        )
+        return {site_family: matched}
 
     def detect_focused_report_scope(
         self,

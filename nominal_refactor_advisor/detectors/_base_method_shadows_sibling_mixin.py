@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import (
+    CollectedFamily,
     ParsedModule,
     ParsedModuleSet,
     collect_family_items,
@@ -22,6 +23,7 @@ from nominal_refactor_advisor.detectors._base import (
     CompactClassIndexMultiProjectionDetector,
     CompactProjectionGroups,
     DetectorConfig,
+    FocusedCompactScopeContext,
     IssueDetector,
     ShallowMethodVisitor,
     finding_spec_template,
@@ -348,6 +350,40 @@ class BaseMethodShadowsSiblingMixinDetector(
 
     detector_id = "base_method_shadows_sibling_mixin"
     supports_focused_report_scope = True
+
+    @classmethod
+    def focused_context_modules_by_family(
+        cls,
+        scope_context: FocusedCompactScopeContext,
+    ) -> dict[type[CollectedFamily], frozenset[str] | None]:
+        class_index = scope_context.class_index
+        classes = class_index.classes_by_symbol
+        in_scope_paths = scope_context.target_file_paths
+        authority = class_index.declared_mro_authority
+        needed_symbols: set[str] = set()
+        for sym, indexed in classes.items():
+            if len(indexed.resolved_base_symbols) < 2:
+                continue
+            if indexed.file_path not in in_scope_paths and not any(
+                anc in classes and classes[anc].file_path in in_scope_paths
+                for anc in class_index.ancestor_symbols(sym)
+            ):
+                continue
+            mro_syms = tuple(decl.symbol for decl in authority.lookup_prefix(sym)) or (sym,)
+            if len(mro_syms) < 3:
+                continue
+            if any(
+                anc in classes and classes[anc].file_path in in_scope_paths
+                for anc in mro_syms
+            ):
+                needed_symbols.update(mro_syms)
+        if not needed_symbols:
+            return {}
+        return {
+            ClassMethodStubProjectionFamily: scope_context.module_names_for_symbols(
+                needed_symbols
+            )
+        }
     module_projection_families = (
         ClassMethodStubProjectionFamily,
         CompactModuleClassProjectionFamily,

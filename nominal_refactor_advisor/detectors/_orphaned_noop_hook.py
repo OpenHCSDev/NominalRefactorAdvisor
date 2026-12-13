@@ -113,8 +113,23 @@ def _own_call(node: ast.Call) -> str:
     return ""
 
 
+def _method_definition_items_have_sites_or_calls(
+    items: tuple[object, ...],
+    config: object,
+) -> bool:
+    del config
+    return any(
+        isinstance(item, MethodDefinitionModule) and (bool(item.sites) or bool(item.calls))
+        for item in items
+    )
+
+
 class MethodDefinitionProjectionFamily(ModuleBuiltSiteFamily[MethodDefinitionModule]):
     """Per-module projection of method definitions and the own-class calls into them."""
+
+    report_presence_predicate = staticmethod(
+        _method_definition_items_have_sites_or_calls
+    )
 
     item_type = MethodDefinitionModule
     focused_report_local_only = False
