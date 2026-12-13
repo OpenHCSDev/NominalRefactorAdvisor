@@ -13,19 +13,21 @@ forever (pattern 132, `hand_bumped_revision`).
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from pathlib import Path
 
 from nominal_refactor_advisor.ast_projection import (
     ExpressionReference,
-    ShallowAstNodeProbe,
 )
-from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
+from nominal_refactor_advisor.detectors._base import DetectorConfig
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
 from nominal_refactor_advisor.detectors._restated_facts import (
     RestatedFact,
     SingleFamilyRestatedFactDetector,
     _listed,
 )
+from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relocation_observations import scoped_definitions
@@ -89,6 +91,9 @@ class VolatileCacheFingerprintSiteFamily(RestatingSiteFamily):
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         if is_test_module_path(parsed_module.file_path):
             return
+        source = parsed_module.source
+        if "st_mtime" not in source and "st_ctime" not in source:
+            return
         definitions = scoped_definitions(parsed_module)
         probes: list[tuple[str, str, _VolatileKeyProbe]] = []
         mtime_helpers: dict[str, str] = {}
@@ -127,7 +132,19 @@ class VolatileCacheFingerprintSiteFamily(RestatingSiteFamily):
 class VolatileCacheFingerprintDetector(SingleFamilyRestatedFactDetector):
     """Cache key hashes filesystem `st_mtime*`."""
 
+    supports_focused_report_scope = True
     module_projection_family = VolatileCacheFingerprintSiteFamily
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        target_modules = tuple(module for module in modules if includes_path(module.path))
+        if not target_modules:
+            return []
+        return self.detect(ParsedModuleSet(target_modules), config)
 
     restated = RestatedFact(
         fact="This cache key hashes filesystem mtime (`st_mtime*`): a copy or restore changes it while the content stays (unchanged work recomputed), and `cp -p` or a checkout within one clock tick keeps it while the content changes (stale entries served) (IDEN-7).",

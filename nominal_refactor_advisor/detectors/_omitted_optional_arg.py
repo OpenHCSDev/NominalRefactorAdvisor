@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.ast_tools import (
+    ParsedModule,
+    ParsedModuleSet,
+    collect_family_items,
+)
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactClassReferenceResolver,
+    CompactModuleClassProjection,
     CompactModuleClassProjectionFamily,
 )
 from nominal_refactor_advisor.detectors._base import (
@@ -66,6 +72,12 @@ class CompactOptionalArgCall(RestatingSite):
     excluded_self_attrs: frozenset[str]
     assigned_locals: frozenset[str]
     assigned_self_attrs: frozenset[str]
+
+    def targets_enclosing_class(self) -> bool:
+        if not self.enclosing_class_symbol or len(self.receiver_parts) != 1:
+            return False
+        head = self.receiver_parts[0]
+        return (head == "self" and self.has_self) or (head == "cls" and self.has_cls)
 
 
 @dataclass(frozen=True)
@@ -344,6 +356,8 @@ class _OmittedArgCatalogCollector(ShallowMethodVisitor):
     def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         if not self._class_stack:
             return
+        if not node.decorator_list or not node.args.kwonlyargs:
+            return
         if node.name.startswith("_") or not _is_class_or_static_method(node):
             return
         kw_names = _optional_none_kwonly_names(node)
@@ -358,6 +372,88 @@ class _OmittedArgCatalogCollector(ShallowMethodVisitor):
                     optional_kwonly_names=kw_names,
                 )
             )
+
+
+_COMPOUND_STMT_TYPES: tuple[type[ast.AST], ...] = (
+    ast.If,
+    ast.For,
+    ast.AsyncFor,
+    ast.While,
+    ast.With,
+    ast.AsyncWith,
+    ast.Try,
+    ast.TryStar,
+    ast.Match,
+)
+
+
+def _iter_shallow_class_defs(
+    node: ast.AST, prefix: tuple[str, ...]
+) -> Iterator[tuple[tuple[str, ...], ast.ClassDef]]:
+    """Yield `(qualname_parts, ClassDef)` matching `ShallowMethodVisitor` traversal."""
+
+    for child in ast.iter_child_nodes(node):
+        child_type = type(child)
+        if child_type is ast.ClassDef:
+            assert isinstance(child, ast.ClassDef)
+            next_prefix = (*prefix, child.name)
+            yield (next_prefix, child)
+            yield from _iter_shallow_class_defs(child, next_prefix)
+        elif child_type in _COMPOUND_STMT_TYPES:
+            yield from _iter_shallow_class_defs(child, prefix)
+
+
+def _collect_module_optional_kwarg_methods(
+    parsed_module: ParsedModule,
+) -> list[_OptionalKwargMethod]:
+    """Fast catalog-only pass collecting `@classmethod`/`@staticmethod` optional-None methods."""
+
+    if _is_test_path(parsed_module.file_path):
+        return []
+    source = parsed_module.source
+    if "classmethod" not in source and "staticmethod" not in source:
+        return []
+    if "None" not in source:
+        return []
+    methods: list[_OptionalKwargMethod] = []
+    for qualname_parts, class_node in _iter_shallow_class_defs(parsed_module.module, ()):
+        class_symbol = f"{parsed_module.module_name}.{'.'.join(qualname_parts)}"
+        for item in class_node.body:
+            item_type = type(item)
+            if item_type is ast.FunctionDef or item_type is ast.AsyncFunctionDef:
+                assert isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef)
+                if not item.decorator_list or not item.args.kwonlyargs:
+                    continue
+                if item.name.startswith("_") or not _is_class_or_static_method(item):
+                    continue
+                kw_names = _optional_none_kwonly_names(item)
+                if kw_names:
+                    methods.append(
+                        _OptionalKwargMethod(
+                            owner_symbol=class_symbol,
+                            owner_file_path=parsed_module.file_path,
+                            owner_line=item.lineno,
+                            method_name=item.name,
+                            optional_kwonly_names=kw_names,
+                        )
+                    )
+    return methods
+
+
+def _collect_module_direct_self_attrs(
+    parsed_module: ParsedModule,
+) -> list[tuple[str, frozenset[str]]]:
+    """Collect direct `self.<attr>` declarations for every class in `parsed_module`."""
+
+    return [
+        (
+            f"{parsed_module.module_name}.{'.'.join(qualname_parts)}",
+            _collect_class_self_attrs(class_node),
+        )
+        for qualname_parts, class_node in _iter_shallow_class_defs(
+            parsed_module.module, ()
+        )
+    ]
 
 
 class _OmittedArgFunctionCollector(ShallowMethodVisitor):
@@ -447,6 +543,7 @@ class OmittedOptionalCapabilityArgDetector(
 ):
     """Detect calls to class/static helpers that omit an already-bound `*, param=None` kwarg."""
 
+    supports_focused_report_scope = True
     module_projection_families = (
         OmittedOptionalArgProjectionFamily,
         CompactModuleClassProjectionFamily,
@@ -461,52 +558,34 @@ class OmittedOptionalCapabilityArgDetector(
         (ObservationTag.METHOD_ROLE,),
     )
 
-    def _findings_from_compact_projection_groups_context(
+    def _findings_from_calls(
         self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
+        *,
+        caller_modules: Sequence[OmittedOptionalArgProjectionModule],
+        methods_map: dict[tuple[str, str], _OptionalKwargMethod],
+        direct_self_map: dict[str, frozenset[str]],
+        class_projections: Sequence[CompactModuleClassProjection],
+        class_index: CompactClassFamilyIndex,
+        includes_path: Callable[[Path], bool] | None = None,
     ) -> list[RefactorFinding]:
-        del config
-        class_projections = CompactModuleClassProjectionFamily.modules_in(
-            projections_by_family
-        )
-        class_index = CompactClassFamilyIndex.require(context)
+        if not methods_map:
+            return []
+        method_names = frozenset(name for _owner, name in methods_map)
         class_resolver = CompactClassReferenceResolver.from_index(
             class_projections, class_index
         )
-        arg_modules = OmittedOptionalArgProjectionFamily.modules_in(
-            projections_by_family
-        )
-
-        methods_map: dict[tuple[str, str], _OptionalKwargMethod] = {}
-        direct_self_map: dict[str, frozenset[str]] = {}
-        for mod in arg_modules:
-            for proj in mod.sites:
-                for method in proj.methods:
-                    methods_map[(method.owner_symbol, method.method_name)] = method
-                for cls_sym, attrs in proj.direct_self_attrs:
-                    direct_self_map[cls_sym] = attrs
-        if not methods_map:
-            return []
         catalog = OptionalKwargMethodCatalog(
             methods=methods_map,
             direct_self_attrs=direct_self_map,
         )
-
         owned_self_cache: dict[str, frozenset[str]] = {}
         findings: list[RefactorFinding] = []
-        for mod in arg_modules:
+        for mod in caller_modules:
             for proj in mod.sites:
                 for call in proj.calls:
-                    if (
-                        call.enclosing_class_symbol
-                        and len(call.receiver_parts) == 1
-                        and (
-                            (call.receiver_parts[0] == "self" and call.has_self)
-                            or (call.receiver_parts[0] == "cls" and call.has_cls)
-                        )
-                    ):
+                    if call.method_name not in method_names:
+                        continue
+                    if call.targets_enclosing_class():
                         receiver_symbol = call.enclosing_class_symbol
                     else:
                         resolved = class_resolver.symbol_for(
@@ -520,6 +599,11 @@ class OmittedOptionalCapabilityArgDetector(
                         class_index, receiver_symbol, call.method_name
                     )
                     if not method_info:
+                        continue
+                    if includes_path is not None and not (
+                        includes_path(Path(call.file_path))
+                        or includes_path(Path(method_info.owner_file_path))
+                    ):
                         continue
                     if call.in_init:
                         available_self_attrs = call.bound_init_self_attrs
@@ -571,6 +655,130 @@ class OmittedOptionalCapabilityArgDetector(
                             )
                         )
         return findings
+
+    def _findings_from_compact_projection_groups_context(
+        self,
+        projections_by_family: CompactProjectionGroups,
+        context: object | None,
+        config: DetectorConfig,
+    ) -> list[RefactorFinding]:
+        del config
+        class_projections = CompactModuleClassProjectionFamily.modules_in(
+            projections_by_family
+        )
+        class_index = CompactClassFamilyIndex.require(context)
+        arg_modules = OmittedOptionalArgProjectionFamily.modules_in(
+            projections_by_family
+        )
+        methods_map: dict[tuple[str, str], _OptionalKwargMethod] = {}
+        direct_self_map: dict[str, frozenset[str]] = {}
+        for mod in arg_modules:
+            for proj in mod.sites:
+                for method in proj.methods:
+                    methods_map[(method.owner_symbol, method.method_name)] = method
+                for cls_sym, attrs in proj.direct_self_attrs:
+                    direct_self_map[cls_sym] = attrs
+        return self._findings_from_calls(
+            caller_modules=arg_modules,
+            methods_map=methods_map,
+            direct_self_map=direct_self_map,
+            class_projections=class_projections,
+            class_index=class_index,
+        )
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        target_modules = [module for module in modules if includes_path(module.path)]
+        if not target_modules:
+            return []
+        methods_map: dict[tuple[str, str], _OptionalKwargMethod] = {}
+        for module in modules:
+            for method in _collect_module_optional_kwarg_methods(module):
+                methods_map[(method.owner_symbol, method.method_name)] = method
+        if not methods_map:
+            return []
+
+        target_method_names = {
+            method.method_name
+            for method in methods_map.values()
+            if includes_path(Path(method.owner_file_path))
+        }
+        all_method_names = frozenset(name for _owner, name in methods_map)
+
+        caller_candidates: list[ParsedModule] = []
+        seen_paths: set[str] = set()
+        for module in target_modules:
+            if not _is_test_path(module.file_path) and any(
+                name in module.source for name in all_method_names
+            ):
+                caller_candidates.append(module)
+                seen_paths.add(module.file_path)
+        if target_method_names:
+            for module in modules:
+                if module.file_path in seen_paths or _is_test_path(module.file_path):
+                    continue
+                if any(name in module.source for name in target_method_names):
+                    caller_candidates.append(module)
+                    seen_paths.add(module.file_path)
+        if not caller_candidates:
+            return []
+
+        caller_modules = tuple(
+            projection
+            for module in caller_candidates
+            for projection in collect_family_items(
+                module, OmittedOptionalArgProjectionFamily
+            )
+        )
+        enclosing_classes = {
+            call.enclosing_class_symbol
+            for mod in caller_modules
+            for proj in mod.sites
+            for call in proj.calls
+            if call.method_name in all_method_names and call.enclosing_class_symbol
+        }
+        class_projections = tuple(
+            projection
+            for module in caller_candidates
+            for projection in collect_family_items(
+                module, CompactModuleClassProjectionFamily
+            )
+        )
+        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        direct_self_map: dict[str, frozenset[str]] = {}
+        for mod in caller_modules:
+            for proj in mod.sites:
+                for cls_sym, attrs in proj.direct_self_attrs:
+                    direct_self_map[cls_sym] = attrs
+        if enclosing_classes:
+            needed_self_files: set[str] = set()
+            for cls_sym in enclosing_classes:
+                if cls_sym in class_index.classes_by_symbol:
+                    for anc_sym in class_index.ancestor_symbols(cls_sym):
+                        anc_cls = class_index.classes_by_symbol.get(anc_sym)
+                        if anc_cls is not None and anc_cls.symbol not in direct_self_map:
+                            needed_self_files.add(anc_cls.file_path)
+            if needed_self_files:
+                module_by_file = {module.file_path: module for module in modules}
+                for fp in needed_self_files:
+                    anc_mod = module_by_file.get(fp)
+                    if anc_mod is not None:
+                        for cls_sym, attrs in _collect_module_direct_self_attrs(anc_mod):
+                            direct_self_map[cls_sym] = attrs
+
+        findings = self._findings_from_calls(
+            caller_modules=caller_modules,
+            methods_map=methods_map,
+            direct_self_map=direct_self_map,
+            class_projections=class_projections,
+            class_index=class_index,
+            includes_path=includes_path,
+        )
+        return self._normalize_findings(findings, config)
 
 
 __all__ = (

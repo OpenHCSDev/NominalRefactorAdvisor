@@ -79,6 +79,129 @@ class MarkerNamesModule(ScanModule[RestatingSite, ModuleNameUses]):
     pass
 
 
+_SKIP_READ_WALK_TYPES: tuple[type[ast.AST], ...] = (
+    ast.Load,
+    ast.Store,
+    ast.Del,
+    ast.Pass,
+    ast.Break,
+    ast.Continue,
+    ast.Import,
+    ast.ImportFrom,
+    ast.Global,
+    ast.Nonlocal,
+    ast.Add,
+    ast.Sub,
+    ast.Mult,
+    ast.Div,
+    ast.FloorDiv,
+    ast.Mod,
+    ast.Pow,
+    ast.Eq,
+    ast.NotEq,
+    ast.Lt,
+    ast.LtE,
+    ast.Gt,
+    ast.GtE,
+    ast.Is,
+    ast.IsNot,
+    ast.In,
+    ast.NotIn,
+    ast.And,
+    ast.Or,
+    ast.Not,
+    ast.UAdd,
+    ast.USub,
+    ast.Invert,
+)
+
+
+_STMT_CONTAINER_TYPES: tuple[type[ast.AST], ...] = (
+    ast.If,
+    ast.For,
+    ast.AsyncFor,
+    ast.While,
+    ast.With,
+    ast.AsyncWith,
+    ast.Try,
+    ast.TryStar,
+    ast.Match,
+    ast.FunctionDef,
+    ast.AsyncFunctionDef,
+)
+
+
+def collect_module_class_headers(parsed_module: ParsedModule) -> tuple[ClassHeader, ...]:
+    """Fast statement-only walk collecting every `ClassHeader` in `parsed_module`."""
+
+    if "class " not in parsed_module.source:
+        return ()
+    headers: list[ClassHeader] = []
+    containers = _STMT_CONTAINER_TYPES
+    stack: list[ast.AST] = list(parsed_module.module.body)
+    while stack:
+        node = stack.pop()
+        node_type = type(node)
+        if node_type is ast.ClassDef:
+            assert isinstance(node, ast.ClassDef)
+            headers.append(ClassHeader(node.name, base_names(node)))
+            stack.extend(node.body)
+        elif node_type in containers:
+            stack.extend(ast.iter_child_nodes(node))
+    return tuple(headers)
+
+
+def _collect_module_name_uses(module: ast.Module) -> ModuleNameUses:
+    """Single-pass iterative collection of all class headers and non-base name reads."""
+
+    headers: list[ClassHeader] = []
+    names: set[str] = set()
+    export_list = NamesReadOutsideBases.EXPORT_LIST
+    iter_children = ast.iter_child_nodes
+    skip_types = _SKIP_READ_WALK_TYPES
+    stack: list[ast.AST] = list(module.body)
+    while stack:
+        node = stack.pop()
+        node_type = type(node)
+        if node_type in skip_types:
+            continue
+        if node_type is ast.Name:
+            assert isinstance(node, ast.Name)
+            names.add(node.id)
+            continue
+        if node_type is ast.Attribute:
+            assert isinstance(node, ast.Attribute)
+            names.add(node.attr)
+            stack.append(node.value)
+            continue
+        if node_type is ast.Constant:
+            assert isinstance(node, ast.Constant)
+            value = node.value
+            if type(value) is str and value.isidentifier():
+                names.add(value)
+            continue
+        if node_type is ast.ClassDef:
+            assert isinstance(node, ast.ClassDef)
+            headers.append(ClassHeader(node.name, base_names(node)))
+            stack.extend(node.body)
+            for keyword in node.keywords:
+                stack.append(keyword.value)
+            stack.extend(node.decorator_list)
+            continue
+        if node_type is ast.Assign:
+            assert isinstance(node, ast.Assign)
+            targets = node.targets
+            if len(targets) == 1:
+                first_target = targets[0]
+                if type(first_target) is ast.Name and first_target.id == export_list:
+                    continue
+        stack.extend(iter_children(node))
+    return ModuleNameUses(
+        headers=tuple(headers),
+        read=tuple(sorted(names)),
+    )
+
+
 class MemberlessClassSiteFamily(ScanSiteFamily[RestatingSite, ModuleNameUses]):
     """A module-level class whose body is at most a docstring, written with no
     decorator, no class keyword and at most one plainly named base.
@@ -92,15 +215,7 @@ class MemberlessClassSiteFamily(ScanSiteFamily[RestatingSite, ModuleNameUses]):
 
     @classmethod
     def facts(cls, parsed_module: ParsedModule) -> ModuleNameUses:
-        reads = NamesReadOutsideBases()
-        reads.visit(parsed_module.module)
-        return ModuleNameUses(
-            headers=tuple(
-                ClassHeader(node.name, base_names(node))
-                for _index, node in parsed_module.syntax_index.indexed_nodes_of_type(ast.ClassDef)
-            ),
-            read=tuple(sorted(reads.names)),
-        )
+        return _collect_module_name_uses(parsed_module.module)
 
     @classmethod
     def is_memberless(cls, node: ast.ClassDef) -> bool:
