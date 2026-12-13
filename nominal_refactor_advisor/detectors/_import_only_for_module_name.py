@@ -10,19 +10,26 @@ from __future__ import annotations
 
 import ast
 import sys
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 from nominal_refactor_advisor.ast_projection import (
     ExpressionReference,
     LoadContextProbe,
     ShallowAstNodeProbe,
 )
-from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.ast_tools import (
+    ParsedModule,
+    ParsedModuleSet,
+    collect_family_items,
+)
+from nominal_refactor_advisor.detectors._base import DetectorConfig
 from nominal_refactor_advisor.detectors._relocation_escapes import (
     FileScopedEscapeDetector,
 )
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, _listed
+from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relocation_escape_observations import (
@@ -111,47 +118,66 @@ class _TopLevelImportAndExportScanner(ShallowAstNodeProbe):
             self._all_collector.visit(node.value)
 
 
-class _AttrStepProbe(ShallowAstNodeProbe):
-    """If `parent` is `ast.Attribute` whose `.value` is `child`, capture `parent.attr`."""
+_USAGE_LEAF_SKIP_TYPES: frozenset[type[ast.AST]] = frozenset(
+    (
+        ast.Constant,
+        ast.Load,
+        ast.Store,
+        ast.Del,
+        ast.Import,
+        ast.ImportFrom,
+        ast.alias,
+        ast.Pass,
+        ast.Break,
+        ast.Continue,
+        ast.Global,
+        ast.Nonlocal,
+    )
+)
 
-    def __init__(self, child: ast.AST) -> None:
-        self._child = child
-        self.attr = ""
 
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if node.value is self._child:
-            self.attr = node.attr
+def _scan_module_name_usage(
+    module: ast.Module,
+    candidates: frozenset[str],
+) -> tuple[dict[str, list[tuple[str, ...]]], set[str]]:
+    """Track every runtime read/rebind of candidate imported module bindings top-down."""
 
-
-class _ModuleNameUsageProbe(ast.NodeVisitor):
-    """Track every runtime read/rebind of candidate imported module bindings."""
-
-    def __init__(
-        self,
-        candidates: frozenset[str],
-        parent_map: Mapping[ast.AST, ast.AST],
-    ) -> None:
-        self._candidates = candidates
-        self._parent_map = parent_map
-        self.uses: dict[str, list[tuple[str, ...]]] = {name: [] for name in candidates}
-        self.rebound: set[str] = set()
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if node.id not in self._candidates:
-            return
-        if not LoadContextProbe.is_load_context(node.ctx):
-            self.rebound.add(node.id)
-            return
-        cur: ast.AST = node
-        attrs: list[str] = []
-        while (parent := self._parent_map.get(cur)) is not None:
-            step = _AttrStepProbe(cur)
-            step.visit(parent)
-            if not step.attr:
-                break
-            attrs.append(step.attr)
-            cur = parent
-        self.uses[node.id].append(tuple(attrs))
+    uses: dict[str, list[tuple[str, ...]]] = {name: [] for name in candidates}
+    rebound: set[str] = set()
+    skip_types = _USAGE_LEAF_SKIP_TYPES
+    iter_children = ast.iter_child_nodes
+    stack: list[ast.AST] = list(module.body)
+    while stack:
+        node = stack.pop()
+        node_type = type(node)
+        if node_type in skip_types:
+            continue
+        if node_type is ast.Attribute:
+            assert isinstance(node, ast.Attribute)
+            attrs: list[str] = [node.attr]
+            current: ast.expr = node.value
+            while type(current) is ast.Attribute:
+                attrs.append(current.attr)
+                current = current.value
+            if type(current) is ast.Name and current.id in candidates:
+                if LoadContextProbe.is_load_context(current.ctx):
+                    uses[current.id].append(tuple(reversed(attrs)))
+                else:
+                    rebound.add(current.id)
+                continue
+            if type(current) not in skip_types:
+                stack.append(current)
+            continue
+        if node_type is ast.Name:
+            assert isinstance(node, ast.Name)
+            if node.id in candidates:
+                if LoadContextProbe.is_load_context(node.ctx):
+                    uses[node.id].append(())
+                else:
+                    rebound.add(node.id)
+            continue
+        stack.extend(iter_children(node))
+    return uses, rebound
 
 
 def _is_name_only_binding(
@@ -192,21 +218,20 @@ class ImportOnlyForModuleNameSiteFamily(
         }
         if not candidates:
             return
-        probe = _ModuleNameUsageProbe(
-            frozenset(candidates), parsed_module.syntax_index.parent_by_node
+        uses, rebound = _scan_module_name_usage(
+            parsed_module.module, frozenset(candidates)
         )
-        probe.visit(parsed_module.module)
         eagerly_loaded_modules = set(scanner.from_imported_modules)
         for bound, (_stmt, target_module, is_direct) in scanner.bindings.items():
             if not is_direct:
                 continue
-            read_chains = probe.uses.get(bound, ())
+            read_chains = uses.get(bound, ())
             if not _is_name_only_binding(bound, candidates, read_chains):
                 eagerly_loaded_modules.add(target_module)
         for bound, (stmt, target_module, is_direct_import) in candidates.items():
-            if bound in probe.rebound:
+            if bound in rebound:
                 continue
-            read_chains = probe.uses[bound]
+            read_chains = uses[bound]
             if not read_chains:
                 continue
             if any(
@@ -235,7 +260,35 @@ class ImportOnlyForModuleNameDetector(
 ):
     """Non-stdlib module imported solely to read `.__name__` pulls heavy deps for a string."""
 
+    supports_focused_report_scope = True
     module_projection_family = ImportOnlyForModuleNameSiteFamily
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        target_modules = tuple(
+            module for module in modules if includes_path(module.path)
+        )
+        if not target_modules:
+            return []
+        target_scan_modules = tuple(
+            projection
+            for module in target_modules
+            for projection in collect_family_items(
+                module, ImportOnlyForModuleNameSiteFamily
+            )
+        )
+        if not any(mod.sites for mod in target_scan_modules):
+            return []
+        context = frozenset(module.module_name for module in modules)
+        findings = self.findings_from_sites(
+            (site for mod in target_scan_modules for site in mod.sites),
+            context,
+        )
+        return self._normalize_findings(findings, config)
 
     def joined(
         self,

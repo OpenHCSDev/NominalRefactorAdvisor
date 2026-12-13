@@ -7,7 +7,7 @@ import re
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
-from functools import cached_property, partial
+from functools import cache, cached_property, partial
 from importlib import import_module
 from typing import ClassVar, Self
 
@@ -380,6 +380,32 @@ class ForeignFamilyFilterAuthority(FunctionRewriteAuthority):
         return tuple(sorted(replacements, key=lambda item: item.start_offset))
 
 
+@cache
+def _foreign_families_by_members(
+    families: tuple[type[ForeignFamily], ...],
+) -> dict[frozenset[str], type[ForeignFamily]]:
+    return {family.member_names(): family for family in families}
+
+
+_SKIP_SUBTREE_TYPES: frozenset[type[ast.AST]] = frozenset(
+    (
+        ast.Name,
+        ast.Constant,
+        ast.Load,
+        ast.Store,
+        ast.Del,
+        ast.Import,
+        ast.ImportFrom,
+        ast.alias,
+        ast.Pass,
+        ast.Break,
+        ast.Continue,
+        ast.Global,
+        ast.Nonlocal,
+    )
+)
+
+
 class ForeignFamilyFilterModuleFamily(
     FocusedSiteModuleFamilyMixin, ShapeFamily[ForeignFamilySiteModule]
 ):
@@ -389,30 +415,120 @@ class ForeignFamilyFilterModuleFamily(
 
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[ForeignFamilySiteModule]:
+        source = parsed_module.source
+        if "isinstance" not in source or "for " not in source:
+            return [
+                ForeignFamilySiteModule(
+                    module_name=parsed_module.module_name,
+                    sites=(),
+                )
+            ]
+        families_by_members = _foreign_families_by_members(
+            ForeignFamily.concrete_families()
+        )
+        if not families_by_members:
+            return [
+                ForeignFamilySiteModule(
+                    module_name=parsed_module.module_name,
+                    sites=(),
+                )
+            ]
+        candidates: list[tuple[ast.Call, ast.expr, tuple[FunctionNode, ...]]] = []
+        enclosing: list[FunctionNode] = []
+        skip_types = _SKIP_SUBTREE_TYPES
+        iter_children = ast.iter_child_nodes
+
+        def _walk(node: ast.AST) -> None:
+            node_type = type(node)
+            if node_type in skip_types:
+                return
+            if node_type is ast.FunctionDef or node_type is ast.AsyncFunctionDef:
+                fn_node = node
+                assert isinstance(fn_node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                enclosing.append(fn_node)
+                for child in iter_children(fn_node):
+                    _walk(child)
+                enclosing.pop()
+                return
+            if node_type is ast.comprehension:
+                match node:
+                    case ast.comprehension(
+                        target=ast.Name(id=target_name),
+                        ifs=[ast.Call() as call, *_],
+                    ):
+                        match BuiltinCallName.isinstance_arguments(call):
+                            case (
+                                ast.Name(id=subject),
+                                type_argument,
+                            ) if subject == target_name:
+                                candidates.append(
+                                    (call, type_argument, tuple(reversed(enclosing)))
+                                )
+            elif node_type is ast.For:
+                match node:
+                    case ast.For(
+                        target=ast.Name(id=target_name),
+                        body=[
+                            ast.If(
+                                test=ast.UnaryOp(
+                                    op=ast.Not(), operand=ast.Call() as call
+                                ),
+                                body=[ast.Continue()],
+                                orelse=[],
+                            ),
+                            _,
+                            *_,
+                        ],
+                    ):
+                        match BuiltinCallName.isinstance_arguments(call):
+                            case (
+                                ast.Name(id=subject),
+                                type_argument,
+                            ) if subject == target_name:
+                                candidates.append(
+                                    (call, type_argument, tuple(reversed(enclosing)))
+                                )
+            for child in iter_children(node):
+                _walk(child)
+
+        _walk(parsed_module.module)
+        if not candidates:
+            return [
+                ForeignFamilySiteModule(
+                    module_name=parsed_module.module_name,
+                    sites=(),
+                )
+            ]
+        resolver = TypeArgumentResolver(parsed_module)
+        matched_sites: list[tuple[ast.Call, str]] = []
+        for call, type_argument, ancestors in candidates:
+            tested = resolver.qualified_names(
+                type_argument, resolver.scope_at(ancestors)
+            )
+            family = families_by_members.get(frozenset(tested or ()))
+            if family is not None:
+                matched_sites.append((call, family.import_path()))
+        if not matched_sites:
+            return [
+                ForeignFamilySiteModule(
+                    module_name=parsed_module.module_name,
+                    sites=(),
+                )
+            ]
         index = parsed_module.syntax_index
         node_indices = {
             call: node_index
             for node_index, call in index.indexed_nodes_of_type(ast.Call)
         }
-        resolver = TypeArgumentResolver(parsed_module)
-        families_by_members = {
-            family.member_names(): family
-            for family in ForeignFamily.concrete_families()
-        }
-        shapes = []
-        for site_type in FilterSiteABC.__subclasses__():
-            for site in site_type.in_scope(parsed_module.module):
-                tested = resolver.qualified_names_of_test(site.condition)
-                family = families_by_members.get(frozenset(tested or ()))
-                if family is not None:
-                    shapes.append(
-                        ForeignFamilySiteShape(
-                            file_path=parsed_module.file_path,
-                            lineno=site.condition.lineno,
-                            symbol=index.lexical_symbol(node_indices[site.condition]),
-                            family=family.import_path(),
-                        )
-                    )
+        shapes = [
+            ForeignFamilySiteShape(
+                file_path=parsed_module.file_path,
+                lineno=call.lineno,
+                symbol=index.lexical_symbol(node_indices[call]),
+                family=family_path,
+            )
+            for call, family_path in matched_sites
+        ]
         return [
             ForeignFamilySiteModule(
                 module_name=parsed_module.module_name,

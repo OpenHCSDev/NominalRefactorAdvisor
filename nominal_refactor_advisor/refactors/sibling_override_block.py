@@ -260,32 +260,44 @@ def _chained_blocks_in_method(
     if isinstance(func, ast.AsyncFunctionDef):
         return ()
     body = _strip_docstring(func.body)
-    if len(body) < 3:
+    body_len = len(body)
+    if body_len < 3:
+        return ()
+    candidates: list[tuple[int, str, str, ast.stmt, ast.stmt, ast.expr, ast.expr]] = []
+    for idx in range(body_len - 2):
+        s1, s2 = body[idx], body[idx + 1]
+        v1 = _single_assigned_var(s1)
+        if v1 is None:
+            continue
+        v2 = _single_assigned_var(s2)
+        if v2 is None or v1 == v2:
+            continue
+        rhs1 = _rhs_expr(s1)
+        rhs2 = _rhs_expr(s2)
+        if rhs1 is None or rhs2 is None:
+            continue
+        candidates.append((idx, v1, v2, s1, s2, rhs1, rhs2))
+    if not candidates:
         return ()
     ordered_params = _ordered_method_params(func)
     param_set = frozenset(ordered_params)
+    min_trailing = candidates[0][0] + 2
+    suffix_loads: dict[int, set[str]] = {}
+    running_loads: set[str] = set()
+    for pos in range(body_len - 1, min_trailing - 1, -1):
+        running_loads = running_loads | _load_names(body[pos])
+        suffix_loads[pos] = running_loads
     found: list[_ExtractedBlockCandidate] = []
-    for idx in range(len(body) - 1):
-        s1, s2 = body[idx], body[idx + 1]
-        v1 = _single_assigned_var(s1)
-        v2 = _single_assigned_var(s2)
-        if v1 is None or v2 is None or v1 == v2:
+    for idx, v1, v2, s1, s2, rhs1, rhs2 in candidates:
+        rest_loads = suffix_loads[idx + 2]
+        if v1 in rest_loads or v2 not in rest_loads:
             continue
-        rhs2 = _rhs_expr(s2)
-        if rhs2 is None or not _expr_has_nontrivial_computation(rhs2):
+        if not _expr_has_nontrivial_computation(rhs2):
             continue
         if _stmt_has_disallowed_control_or_super(s1) or _stmt_has_disallowed_control_or_super(s2):
             continue
         loads2 = _load_names(rhs2)
         if v1 not in loads2:
-            continue
-        rest_loads: set[str] = set()
-        for trailing in body[idx + 2 :]:
-            rest_loads.update(_load_names(trailing))
-        if v1 in rest_loads or v2 not in rest_loads:
-            continue
-        rhs1 = _rhs_expr(s1)
-        if rhs1 is None:
             continue
         free_inputs = (_load_names(rhs1) | (loads2 - {v1})) - _BUILTIN_NAMES - mod_globals
         if not free_inputs <= param_set:

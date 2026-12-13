@@ -31,7 +31,11 @@ from nominal_refactor_advisor.detectors._regex_bundle import (
 )
 
 from nominal_refactor_advisor.class_syntax_facets import CompactExactTypeGuard
-from nominal_refactor_advisor.foreign_family import AssignmentStatement
+from nominal_refactor_advisor.declared_family import ForeignAdapter
+from nominal_refactor_advisor.foreign_family import (
+    AssignmentStatement,
+    ForeignFamily,
+)
 from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
@@ -724,16 +728,19 @@ class FormalBoundaryExternalStringRegistryMirrorAuthority:
     ) -> list[RefactorFinding]:
         if len(constants) < _FORMAL_BOUNDARY_LITERAL_REGISTRY_MIN_FIELDS:
             return []
-        constants_by_value = _formal_boundary_python_constants_by_value(constants)
-        values = tuple(sorted(constants_by_value))
         root = _formal_boundary_scan_root_for_paths(
             tuple(constant.file_path for constant in constants)
         )
         if root is None:
             return []
+        external_paths = _formal_boundary_external_file_paths(root)
+        if not external_paths:
+            return []
+        constants_by_value = _formal_boundary_python_constants_by_value(constants)
+        values = tuple(sorted(constants_by_value))
         return [
             finding
-            for path in _formal_boundary_external_file_paths(root)
+            for path in external_paths
             if (
                 finding := cls.finding_for_external_path(
                     detector,
@@ -3451,6 +3458,28 @@ class ForeignFamilySiteDetector(
     """Report, per declared family, the sites its recipe can move onto it."""
 
     finding_message: ClassVar[str]
+    family_root_owner: ClassVar[type[ForeignFamily] | type[ForeignAdapter]] = ForeignAdapter
+
+    @classmethod
+    def applicable_family_roots(cls) -> frozenset[str]:
+        """Top-level package roots declaring concrete families this detector can emit."""
+
+        return frozenset(
+            family.import_path().partition(".")[0]
+            for family in cls.family_root_owner.concrete_families()
+        )
+
+    def _collect_findings(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+    ) -> list[RefactorFinding]:
+        scanned_roots = frozenset(
+            module.module_name.partition(".")[0] for module in modules
+        )
+        if scanned_roots.isdisjoint(type(self).applicable_family_roots()):
+            return []
+        return super()._collect_findings(modules, config)
 
     def _findings_from_compact_projections(
         self,
@@ -3492,6 +3521,7 @@ class ForeignFamilyRoutableFilterDetector(
     """Find filters that restate the classes a declared foreign family owns."""
 
     module_projection_family = ForeignFamilyFilterModuleFamily
+    family_root_owner = ForeignFamily
     finding_message = (
         "{count} filter site(s) in {modules} module(s) test exactly the classes "
         "of `{family}`; each can iterate `.within(...)` on it instead of "

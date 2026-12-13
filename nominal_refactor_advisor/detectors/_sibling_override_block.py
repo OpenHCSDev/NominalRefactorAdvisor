@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import ast
 from collections import defaultdict
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.ast_tools import (
+    ParsedModule,
+    ParsedModuleSet,
+    collect_family_items,
+)
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactIndexedClass,
@@ -131,6 +136,7 @@ class SiblingOverrideBlockProjectionFamily(
 def _find_sibling_override_blocks_from_compact(
     class_index: CompactClassFamilyIndex,
     block_modules: Sequence[CompactMethodBlocksModule],
+    target_symbols: frozenset[str] | None = None,
 ) -> tuple[SiblingOverrideBlockSite, ...]:
     methods_by_symbol: dict[str, dict[str, CompactMethodBlocksSite]] = defaultdict(dict)
     for mod in block_modules:
@@ -146,12 +152,14 @@ def _find_sibling_override_blocks_from_compact(
         tuple[str, str], list[tuple[CompactIndexedClass, CompactMethodBlocksSite]]
     ] = defaultdict(list)
     for sym, methods in sorted(methods_by_symbol.items()):
+        if not any(method_site.blocks for method_site in methods.values()):
+            continue
         indexed = class_index.class_for(sym)
         if not indexed:
             continue
         ancestors = class_index.ancestor_symbols(sym)
         for method_name, method_site in sorted(methods.items()):
-            if method_name.startswith("__"):
+            if not method_site.blocks or method_name.startswith("__"):
                 continue
             for anc_sym in ancestors:
                 if method_name in methods_by_symbol.get(anc_sym, {}):
@@ -162,6 +170,9 @@ def _find_sibling_override_blocks_from_compact(
     for (anc_sym, method_name), members in sorted(groups.items()):
         if len(members) < 2:
             continue
+        if target_symbols is not None and anc_sym not in target_symbols:
+            if not any(indexed.symbol in target_symbols for indexed, _ in members):
+                continue
         anc_class = class_index.class_for(anc_sym)
         if not anc_class:
             continue
@@ -235,6 +246,7 @@ class SiblingOverrideBlockDetector(
 ):
     """Detect >=2 sibling overrides repeating an identical chained 2-statement computation block."""
 
+    supports_focused_report_scope = True
     module_projection_families = (
         SiblingOverrideBlockProjectionFamily,
         CompactModuleClassProjectionFamily,
@@ -251,21 +263,12 @@ class SiblingOverrideBlockDetector(
         (ObservationTag.CLASS_FAMILY,),
     )
 
-    def _findings_from_compact_projection_groups_context(
+    def _findings_from_sites(
         self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
+        sites: Sequence[SiblingOverrideBlockSite],
     ) -> list[RefactorFinding]:
-        del config
-        class_index = CompactClassFamilyIndex.require(context)
-        block_modules = SiblingOverrideBlockProjectionFamily.modules_in(
-            projections_by_family
-        )
         findings: list[RefactorFinding] = []
-        for site in _find_sibling_override_blocks_from_compact(
-            class_index, block_modules
-        ):
+        for site in sites:
             siblings_str = ", ".join(f"`{occ.class_qualname}`" for occ in site.occurrences)
             evidence = (
                 *(
@@ -291,6 +294,92 @@ class SiblingOverrideBlockDetector(
                 )
             )
         return findings
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        target_symbols = frozenset(
+            sym
+            for sym, indexed in class_index.classes_by_symbol.items()
+            if includes_path(Path(indexed.file_path))
+        )
+        if not target_symbols:
+            return []
+        descendants_by_symbol: dict[str, list[str]] = defaultdict(list)
+        for sym in class_index.classes_by_symbol:
+            for anc in class_index.ancestor_symbols(sym):
+                descendants_by_symbol[anc].append(sym)
+        target_block_mods = tuple(
+            projection
+            for module in modules
+            if includes_path(module.path)
+            for projection in collect_family_items(
+                module, SiblingOverrideBlockProjectionFamily
+            )
+        )
+        target_syms_with_blocks: set[str] = set()
+        for mod in target_block_mods:
+            for site in mod.sites:
+                if not site.blocks:
+                    continue
+                site_sym = class_index.symbol_for(
+                    file_path=site.file_path,
+                    qualname=site.class_qualname,
+                )
+                if site_sym:
+                    target_syms_with_blocks.add(site_sym)
+        relevant_ancestors: set[str] = {
+            sym
+            for sym in target_symbols
+            if len(descendants_by_symbol.get(sym, ())) >= 2
+        }
+        for sym in target_syms_with_blocks:
+            relevant_ancestors.update(class_index.ancestor_symbols(sym))
+        if not relevant_ancestors:
+            return []
+        needed_symbols: set[str] = set(relevant_ancestors)
+        for anc in relevant_ancestors:
+            for sub in descendants_by_symbol.get(anc, ()):
+                needed_symbols.add(sub)
+                needed_symbols.update(class_index.ancestor_symbols(sub))
+        needed_files = frozenset(
+            class_index.classes_by_symbol[sym].file_path
+            for sym in needed_symbols
+            if sym in class_index.classes_by_symbol
+        )
+        block_modules = tuple(
+            projection
+            for module in modules
+            if module.file_path in needed_files
+            for projection in collect_family_items(
+                module, SiblingOverrideBlockProjectionFamily
+            )
+        )
+        sites = _find_sibling_override_blocks_from_compact(
+            class_index,
+            block_modules,
+            target_symbols=target_symbols,
+        )
+        return self._normalize_findings(self._findings_from_sites(sites), config)
+
+    def _findings_from_compact_projection_groups_context(
+        self,
+        projections_by_family: CompactProjectionGroups,
+        context: object | None,
+        config: DetectorConfig,
+    ) -> list[RefactorFinding]:
+        del config
+        class_index = CompactClassFamilyIndex.require(context)
+        block_modules = SiblingOverrideBlockProjectionFamily.modules_in(
+            projections_by_family
+        )
+        return self._findings_from_sites(
+            _find_sibling_override_blocks_from_compact(class_index, block_modules)
+        )
 
 
 __all__ = (
