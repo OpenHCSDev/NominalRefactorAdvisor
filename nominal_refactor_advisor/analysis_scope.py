@@ -125,6 +125,12 @@ class AnalysisPathScope:
         repr=False,
         compare=False,
     )
+    _report_path_inclusions_by_path: dict[Path, bool] = field(
+        default_factory=dict,
+        init=False,
+        repr=False,
+        compare=False,
+    )
 
     def __post_init__(self) -> None:
         # A report boundary covering every analysis root is not a focused scan.
@@ -222,8 +228,14 @@ class AnalysisPathScope:
         return cache[file_path]
 
     def includes_report_path(self, file_path: Path) -> bool:
+        cache = self._report_path_inclusions_by_path
+        cached = cache.get(file_path)
+        if cached is not None:
+            return cached
         candidate = PythonModuleInputs.current().normalized_path(file_path)
-        return self.report_selection.includes(candidate)
+        result = self.report_selection.includes(candidate)
+        cache[file_path] = result
+        return result
 
     def focused_context_signature(self, context_signature: str) -> str:
         """Namespace contextual cache entries by their exact checkout-relative report boundary."""

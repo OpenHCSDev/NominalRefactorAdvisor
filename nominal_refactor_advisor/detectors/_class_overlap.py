@@ -9,6 +9,8 @@ from typing import ClassVar, TypeVar, cast
 
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
+    CollectedFamilyCacheContext,
+    ParsedModule,
     ParsedModuleSet,
     ScanCache,
 )
@@ -52,6 +54,20 @@ _HEADER_FIELD_NAMES = tuple(
 _FIELD_ORDER_TOKENS = ("fields(", "astuple", "asdict", "__dataclass_fields__")
 
 
+class ModuleClassOverlapProjectionFamily(
+    CollectedFamily[CompactModuleClassProjection]
+):
+    """Disk-cached overlap-only class projection (header + class refs + field order + scripts)."""
+
+    item_type = CompactModuleClassProjection
+
+    @classmethod
+    def collect(
+        cls, parsed_module: ParsedModule
+    ) -> list[CompactModuleClassProjection]:
+        return [parsed_module.fact(ModuleClassOverlapProjection).projection]
+
+
 def _header_only_projection(
     header: CompactModuleClassHeader,
 ) -> CompactModuleClassProjection:
@@ -72,7 +88,7 @@ def _focused_header_overlap_state(
     """Cached header-only projections, class index, and body index shared across
     focused class-overlap detectors without building `_compact_class_references`."""
 
-    module_tuple = tuple(modules)
+    module_tuple = modules.modules
     all_warm = all(
         module.has_family_batch(CompactModuleClassProjectionFamily)
         for module in module_tuple
@@ -170,10 +186,11 @@ def _hydrate_overlap_verdicts(
             needed_names.add(alias)
 
     needed_name_tuple = tuple(needed_names)
-    hydrated: list[CompactModuleClassProjection] = []
-    for module, light_proj in zip(modules, light_projections):
+    needs_refs_flags: list[bool] = []
+    modules_needing_refs: list[ParsedModule] = []
+    for module in modules:
         if module.has_family_batch(CompactModuleClassProjectionFamily):
-            hydrated.append(light_proj)
+            needs_refs_flags.append(False)
             continue
         source = module.source
         needs_refs = (
@@ -184,8 +201,21 @@ def _hydrate_overlap_verdicts(
                 and any(tok in source for tok in _FIELD_ORDER_TOKENS)
             )
         )
+        needs_refs_flags.append(needs_refs)
         if needs_refs:
-            hydrated.append(module.fact(ModuleClassOverlapProjection).projection)
+            modules_needing_refs.append(module)
+
+    if modules_needing_refs:
+        CollectedFamilyCacheContext.preload_family_batches(
+            modules_needing_refs, ModuleClassOverlapProjectionFamily
+        )
+
+    hydrated: list[CompactModuleClassProjection] = []
+    for module, light_proj, needs_refs in zip(modules, light_projections, needs_refs_flags):
+        if needs_refs:
+            hydrated.append(
+                module.family_batch(ModuleClassOverlapProjectionFamily).items[0]
+            )
         else:
             hydrated.append(light_proj)
 

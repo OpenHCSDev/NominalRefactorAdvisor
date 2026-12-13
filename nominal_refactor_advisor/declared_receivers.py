@@ -33,7 +33,7 @@ import types
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from functools import cache, cached_property
+from functools import cache, cached_property, lru_cache
 from typing import ClassVar
 
 from nominal_refactor_advisor.ast_field_decoders import (
@@ -836,6 +836,14 @@ def _is_installed_external_class(
     )
 
 
+@lru_cache(maxsize=16384)
+def _parse_annotation_expr(source: str) -> ast.expr | None:
+    try:
+        return ast.parse(source, mode="eval").body
+    except SyntaxError:
+        return None
+
+
 @dataclass(frozen=True)
 class DeclaredReceiverTyping:
     """Evaluates receiver paths over the scan's class index and declared returns."""
@@ -850,6 +858,33 @@ class DeclaredReceiverTyping:
     type_aliases_by_module: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
     annotation_aliases_by_module: Mapping[str, Mapping[str, str]] = field(
         default_factory=dict
+    )
+    _type_parameters_cache: dict[str, tuple[str, ...]] = field(
+        default_factory=dict, init=False, repr=False, compare=False, hash=False
+    )
+    _generic_arguments_cache: dict[tuple[str, str], Mapping[str, DeclaredType]] = field(
+        default_factory=dict, init=False, repr=False, compare=False, hash=False
+    )
+    _chased_cache: dict[str, ScannedClassLookup] = field(
+        default_factory=dict, init=False, repr=False, compare=False, hash=False
+    )
+    _function_result_cache: dict[str, DeclaredType] = field(
+        default_factory=dict, init=False, repr=False, compare=False, hash=False
+    )
+    _outside_annotation_cache: dict[tuple[str, str], DeclaredType] = field(
+        default_factory=dict, init=False, repr=False, compare=False, hash=False
+    )
+    _member_read_cache: dict[tuple[str, str, DeclaredInstance], DeclaredType] = field(
+        default_factory=dict, init=False, repr=False, compare=False, hash=False
+    )
+    _class_member_read_cache: dict[tuple[str, str, DeclaredInstance], DeclaredType] = field(
+        default_factory=dict, init=False, repr=False, compare=False, hash=False
+    )
+    _method_call_cache: dict[tuple[str, str, DeclaredInstance], DeclaredType] = field(
+        default_factory=dict, init=False, repr=False, compare=False, hash=False
+    )
+    _awaited_method_call_cache: dict[tuple[str, str, DeclaredInstance], DeclaredType] = field(
+        default_factory=dict, init=False, repr=False, compare=False, hash=False
     )
 
     @classmethod
@@ -942,45 +977,75 @@ class DeclaredReceiverTyping:
     def member_read(
         self, symbol: str, name: str, receiver: DeclaredInstance
     ) -> DeclaredType:
+        key = (symbol, name, receiver)
+        cached = self._member_read_cache.get(key)
+        if cached is not None:
+            return cached
         typing = self.declaring(symbol)
-        return typing.class_index.declared_member(symbol, name).answer(
+        result = typing.class_index.declared_member(symbol, name).answer(
             _InstanceMemberRead(typing, symbol, name, receiver)
         )
+        self._member_read_cache[key] = result
+        return result
 
     def class_member_read(
         self, symbol: str, name: str, receiver: DeclaredInstance
     ) -> DeclaredType:
+        key = (symbol, name, receiver)
+        cached = self._class_member_read_cache.get(key)
+        if cached is not None:
+            return cached
         typing = self.declaring(symbol)
-        return typing.class_index.declared_member(symbol, name).answer(
+        result = typing.class_index.declared_member(symbol, name).answer(
             _MemberRead(typing, symbol, name, receiver)
         )
+        self._class_member_read_cache[key] = result
+        return result
 
     def method_call(
         self, symbol: str, name: str, receiver: DeclaredInstance
     ) -> DeclaredType:
+        key = (symbol, name, receiver)
+        cached = self._method_call_cache.get(key)
+        if cached is not None:
+            return cached
         typing = self.declaring(symbol)
-        return typing.class_index.declared_member(symbol, name).answer(
+        result = typing.class_index.declared_member(symbol, name).answer(
             _MethodCall(typing, symbol, name, receiver)
         )
+        self._method_call_cache[key] = result
+        return result
 
     def awaited_method_call(
         self, symbol: str, name: str, receiver: DeclaredInstance
     ) -> DeclaredType:
+        key = (symbol, name, receiver)
+        cached = self._awaited_method_call_cache.get(key)
+        if cached is not None:
+            return cached
         typing = self.declaring(symbol)
-        return typing.class_index.declared_member(symbol, name).answer(
+        result = typing.class_index.declared_member(symbol, name).answer(
             _AwaitedMethodCall(typing, symbol, name, receiver)
         )
+        self._awaited_method_call_cache[key] = result
+        return result
 
     def function_result(self, function_symbol: str) -> DeclaredType:
+        cached = self._function_result_cache.get(function_symbol)
+        if cached is not None:
+            return cached
         module = function_symbol.rpartition(".")[0]
         declared = self.function_returns.get(function_symbol, ())
         if len(declared) != 1:
-            return UndeclaredType(
+            result: DeclaredType = UndeclaredType(
                 f"`{function_symbol}` declares no single return annotation"
             )
-        return self.annotation_source_type(
-            module, declared[0].return_annotation_expression, OUTSIDE_METHOD
-        )
+        else:
+            result = self.annotation_source_type(
+                module, declared[0].return_annotation_expression, OUTSIDE_METHOD
+            )
+        self._function_result_cache[function_symbol] = result
+        return result
 
     @cached_property
     def type_variables(self) -> frozenset[str]:
@@ -998,12 +1063,18 @@ class DeclaredReceiverTyping:
         its bases' arguments name, in order.
         """
 
+        cached = self._type_parameters_cache.get(symbol)
+        if cached is not None:
+            return cached
         declaration = self.class_index.class_for(symbol)
         if declaration is None:
+            self._type_parameters_cache[symbol] = ()
             return ()
         module = declaration.module_name
         if declaration.type_parameter_names:
-            return tuple(f"{module}.{name}" for name in declaration.type_parameter_names)
+            result = tuple(f"{module}.{name}" for name in declaration.type_parameter_names)
+            self._type_parameters_cache[symbol] = result
+            return result
         named: list[str] = []
         for reference, arguments in zip(
             declaration.base_references, declaration.base_argument_sources, strict=False
@@ -1011,13 +1082,18 @@ class DeclaredReceiverTyping:
             variables = [
                 qualified
                 for argument in arguments
-                if (parts := _reference_parts(ast.parse(argument, mode="eval").body))
+                if (expr := _parse_annotation_expr(argument)) is not None
+                and (parts := _reference_parts(expr))
                 and (qualified := self.qualified(module, parts)) in self.type_variables
             ]
             if reference.qualified_name in GENERIC_DECLARERS:
-                return tuple(variables)
+                result = tuple(variables)
+                self._type_parameters_cache[symbol] = result
+                return result
             named.extend(variable for variable in variables if variable not in named)
-        return tuple(named)
+        result = tuple(named)
+        self._type_parameters_cache[symbol] = result
+        return result
 
     def generic_arguments(self, symbol: str, owner_symbol: str) -> Mapping[str, DeclaredType]:
         """The types `symbol`'s bases bind `owner_symbol`'s type variables to.
@@ -1027,6 +1103,10 @@ class DeclaredReceiverTyping:
         bindings already made below it.
         """
 
+        key = (symbol, owner_symbol)
+        cached = self._generic_arguments_cache.get(key)
+        if cached is not None:
+            return cached
         pending: list[tuple[str, Mapping[str, DeclaredType]]] = [(symbol, {})]
         seen: set[str] = set()
         for _step in range(len(self.class_index.classes_by_symbol) + 1):
@@ -1034,6 +1114,7 @@ class DeclaredReceiverTyping:
                 break
             current, bound = pending.pop(0)
             if current == owner_symbol:
+                self._generic_arguments_cache[key] = bound
                 return bound
             if current in seen:
                 continue
@@ -1059,6 +1140,7 @@ class DeclaredReceiverTyping:
                     }
 
                 self.chased(reference.qualified_name).pend_base(pending, bindings, self)
+        self._generic_arguments_cache[key] = {}
         return {}
 
     def enum_members(self, symbol: str) -> DeclaredType:
@@ -1088,7 +1170,12 @@ class DeclaredReceiverTyping:
         """The class a qualified name binds: the scan's when the scan binds it,
         else the class an installed stub declares by it."""
 
-        return self.bound(qualified).declared_by(self.declarations)
+        cached = self._chased_cache.get(qualified)
+        if cached is not None:
+            return cached
+        result = self.bound(qualified).declared_by(self.declarations)
+        self._chased_cache[qualified] = result
+        return result
 
     def bound(self, qualified: str) -> ScannedClassLookup:
         """The class this typing's own index binds a qualified name to,
@@ -1275,9 +1362,22 @@ class DeclaredReceiverTyping:
     def annotation_source_type(
         self, module_name: str, source: str, scope: AnnotationScope
     ) -> DeclaredType:
-        try:
-            expression = ast.parse(source, mode="eval").body
-        except SyntaxError:
+        if scope is OUTSIDE_METHOD:
+            key = (module_name, source)
+            cached = self._outside_annotation_cache.get(key)
+            if cached is not None:
+                return cached
+            expression = _parse_annotation_expr(source)
+            if expression is None:
+                result: DeclaredType = UndeclaredType(
+                    f"annotation `{source}` does not parse"
+                )
+            else:
+                result = self.annotation_type(module_name, expression, scope)
+            self._outside_annotation_cache[key] = result
+            return result
+        expression = _parse_annotation_expr(source)
+        if expression is None:
             return UndeclaredType(f"annotation `{source}` does not parse")
         return self.annotation_type(module_name, expression, scope)
 

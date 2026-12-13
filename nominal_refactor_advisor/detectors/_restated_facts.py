@@ -31,6 +31,7 @@ from nominal_refactor_advisor.class_index import (
 )
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
+    CollectedFamilyCacheContext,
     ParsedModuleSet,
     collect_family_items,
 )
@@ -2002,6 +2003,9 @@ class PartialPolicyBypassDetector(
 
         # Collect `ReceiverMethodCallSiteFamily` on all modules when an active family
         # touches the target scope so adopters/bypassers across the repo match 100%.
+        CollectedFamilyCacheContext.preload_family_batches(
+            modules.modules, ReceiverMethodCallSiteFamily
+        )
         all_call_modules = tuple(
             item
             for m in modules

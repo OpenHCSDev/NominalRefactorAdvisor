@@ -2039,20 +2039,16 @@ class ManualClassRegistrationDetector(
             qualifying.append(registrations)
         if not qualifying:
             return []
-        class_projections = tuple(
-            proj
-            for module in modules
-            for proj in collect_family_items(module, CompactModuleClassProjectionFamily)
-        )
+        class_headers = CompactModuleClassHeader.from_modules(modules.modules)
         module_names = {
-            proj.file_path: proj.module_name for proj in class_projections
+            header.file_path: header.module_name for header in class_headers
         }
         findings = [
             self._finding_for_candidate(
                 ManualRegistrationGroup(
                     registrations,
                     RegistrationOwners.for_package(
-                        class_projections,
+                        class_headers,
                         module_names.get(registrations[0].file_path, ""),
                         Path(registrations[0].file_path),
                     ),
@@ -2410,7 +2406,7 @@ class LatentImplementationRosterDetector(
         if not target_modules:
             return []
         target_paths = frozenset(m.file_path for m in target_modules)
-        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
         min_descendants = config.min_family_cases
         target_root_auth_sets: list[frozenset[str]] = []
         if any("class " in m.source for m in target_modules):
@@ -2422,22 +2418,21 @@ class LatentImplementationRosterDetector(
                 )
                 if auth_names:
                     target_root_auth_sets.append(auth_names)
-        candidate_modules: list[ParsedModule] = list(target_modules)
-        if target_root_auth_sets:
-            for mod in modules:
-                if mod.file_path in target_paths:
-                    continue
-                src = mod.source
-                if any(
-                    sum(1 for tok in auth_set if tok in src) >= 2
-                    for auth_set in target_root_auth_sets
-                ):
-                    candidate_modules.append(mod)
+        candidate_modules: Sequence[ParsedModule] = (
+            modules.modules if target_root_auth_sets else target_modules
+        )
         rosters = tuple(
             roster
             for mod in candidate_modules
-            for proj in collect_family_items(mod, CompactModuleClassProjectionFamily)
-            for roster in proj.latent_rosters
+            for roster in (
+                (
+                    item
+                    for proj in mod.family_batch(CompactModuleClassProjectionFamily).items
+                    for item in proj.latent_rosters
+                )
+                if mod.has_family_batch(CompactModuleClassProjectionFamily)
+                else LatentRosterObservation.from_module(mod)
+            )
         )
         if not rosters:
             return []
@@ -3026,7 +3021,7 @@ class PredicateSelectedConcreteFamilyDetector(
         if not target_modules:
             return []
         target_paths = frozenset(m.file_path for m in target_modules)
-        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
         candidates: list[PredicateSelectedConcreteFamilyCandidate] = []
         for indexed_class in sorted(
             class_index.classes_by_symbol.values(), key=lambda item: item.symbol
@@ -3130,7 +3125,7 @@ class ParallelMirroredLeafFamilyDetector(
         if not target_modules or all("class " not in m.source for m in target_modules):
             return []
         target_paths = frozenset(m.file_path for m in target_modules)
-        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
         roots = tuple(
             indexed_class
             for indexed_class in class_index.classes_by_symbol.values()
@@ -3243,7 +3238,7 @@ class TypeKeyedBehaviorProjectionDetector(
         if not target_modules or all("class " not in m.source for m in target_modules):
             return []
         target_paths = frozenset(m.file_path for m in target_modules)
-        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
         if not any(
             cls.declares_autoregister_meta
             for cls in class_index.classes_by_symbol.values()
@@ -3519,7 +3514,7 @@ class ExactTypeGuardInheritanceRetreatDetector(
         if not target_modules:
             return []
         target_paths = frozenset(m.file_path for m in target_modules)
-        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
         target_base_names: set[str] = set()
         if any("class " in m.source for m in target_modules):
             for sym, indexed in class_index.classes_by_symbol.items():
