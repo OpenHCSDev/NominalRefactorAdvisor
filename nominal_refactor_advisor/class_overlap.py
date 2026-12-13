@@ -2535,17 +2535,34 @@ class ClassOverlapVerdicts(DeclaredC3):
 
         pairs: set[tuple[str, str]] = set()
         class_index = self.class_index
-        holders_map = self.bodies.holders
         holder_limit = self.bodies.holder_limit
+        symbol_items: list[tuple[str, set[str], list[tuple[str, tuple[ClassBodyDeclarationIdentity, ...]]]]] = []
+        wanted_names: set[str] = set()
+        wanted_identities: set[ClassBodyDeclarationIdentity] = set()
         for symbol in symbols:
             ancestors = class_index.ancestor_symbols(symbol)
             if not ancestors:
                 continue
             family = {symbol, *ancestors, *class_index.descendant_symbols(symbol)}
-            for resolved in self.resolved_declarations(symbol).values():
+            inherited_entries: list[tuple[str, tuple[ClassBodyDeclarationIdentity, ...]]] = []
+            for name, resolved in self.resolved_declarations(symbol).items():
                 if resolved.owner.symbol == symbol:
                     continue
-                for identity in resolved.declaration.identities:
+                identities = resolved.declaration.identities
+                if identities:
+                    inherited_entries.append((name, identities))
+                    wanted_names.add(name)
+                    wanted_identities.update(identities)
+            if inherited_entries:
+                symbol_items.append((symbol, family, inherited_entries))
+        if not symbol_items:
+            return frozenset()
+        holders_map = self.bodies.holders_for_identities(
+            frozenset(wanted_names), frozenset(wanted_identities)
+        )
+        for symbol, family, inherited_entries in symbol_items:
+            for _name, identities in inherited_entries:
+                for identity in identities:
                     holders = holders_map.get(identity, ())
                     if len(holders) > holder_limit:
                         continue
@@ -2564,20 +2581,31 @@ class ClassOverlapVerdicts(DeclaredC3):
         found: dict[str, None] = dict.fromkeys(
             symbol for symbol in symbols if symbol in self.bodies.classes_by_symbol
         )
+        wanted_names: set[str] = set()
+        wanted_identities: list[ClassBodyDeclarationIdentity] = []
         for symbol in tuple(found):
-            for declaration in self.bodies.declarations_of(symbol).values():
-                for identity in declaration.identities:
-                    holders = self.bodies.holders[identity]
-                    if len(holders) > self.bodies.holder_limit:
-                        continue
-                    for owner in holders:
-                        found.update(
-                            dict.fromkeys(
-                                descendant
-                                for descendant in self.class_index.descendant_symbols(owner)
-                                if descendant in self.bodies.classes_by_symbol
-                            )
-                        )
+            for name, declaration in self.bodies.declarations_of(symbol).items():
+                identities = declaration.identities
+                if identities:
+                    wanted_names.add(name)
+                    wanted_identities.extend(identities)
+        if not wanted_identities:
+            return tuple(found)
+        holders_map = self.bodies.holders_for_identities(
+            frozenset(wanted_names), frozenset(wanted_identities)
+        )
+        for identity in wanted_identities:
+            holders = holders_map.get(identity, ())
+            if len(holders) > self.bodies.holder_limit:
+                continue
+            for owner in holders:
+                found.update(
+                    dict.fromkeys(
+                        descendant
+                        for descendant in self.class_index.descendant_symbols(owner)
+                        if descendant in self.bodies.classes_by_symbol
+                    )
+                )
         return tuple(found)
 
     def resolved(self, indexed_class: CompactIndexedClass) -> CompactIndexedClass:

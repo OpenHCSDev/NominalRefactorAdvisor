@@ -46,6 +46,7 @@ from nominal_refactor_advisor.ast_tools import (
     ParsedModule,
     ParsedModuleSet,
     ScanCache,
+    suspend_cyclic_gc,
 )
 from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection
 from nominal_refactor_advisor.class_index import (
@@ -859,6 +860,8 @@ class DeclaredReceiverTyping:
     annotation_aliases_by_module: Mapping[str, Mapping[str, str]] = field(
         default_factory=dict
     )
+    resolve_external_constructors: bool = True
+    allowed_stub_roots: frozenset[str] | None = None
     _type_parameters_cache: dict[str, tuple[str, ...]] = field(
         default_factory=dict, init=False, repr=False, compare=False, hash=False
     )
@@ -886,6 +889,26 @@ class DeclaredReceiverTyping:
     _awaited_method_call_cache: dict[tuple[str, str, DeclaredInstance], DeclaredType] = field(
         default_factory=dict, init=False, repr=False, compare=False, hash=False
     )
+
+    def scanned_instance_typing(
+        self, *, allowed_stub_roots: frozenset[str]
+    ) -> DeclaredReceiverTyping:
+        """Share this typing's indexes while skipping external constructors and
+        unrelated stubs when only scanned instance class symbols are needed."""
+
+        return DeclaredReceiverTyping(
+            class_index=self.class_index,
+            resolver=self.resolver,
+            aliases_by_module=self.aliases_by_module,
+            definitions_by_module=self.definitions_by_module,
+            function_returns=self.function_returns,
+            type_variables_by_module=self.type_variables_by_module,
+            declarations=self.declarations,
+            type_aliases_by_module=self.type_aliases_by_module,
+            annotation_aliases_by_module=self.annotation_aliases_by_module,
+            resolve_external_constructors=False,
+            allowed_stub_roots=allowed_stub_roots,
+        )
 
     @classmethod
     def from_modules(
@@ -1173,7 +1196,15 @@ class DeclaredReceiverTyping:
         cached = self._chased_cache.get(qualified)
         if cached is not None:
             return cached
-        result = self.bound(qualified).declared_by(self.declarations)
+        bound = self.bound(qualified)
+        if (
+            isinstance(bound, UnscannedName)
+            and self.allowed_stub_roots is not None
+            and qualified.partition(".")[0] not in self.allowed_stub_roots
+        ):
+            result: ScannedClassLookup = bound
+        else:
+            result = bound.declared_by(self.declarations)
         self._chased_cache[qualified] = result
         return result
 
@@ -1278,7 +1309,9 @@ class DeclaredReceiverTyping:
         function = self.qualified(module_name, parts)
         if function in self.function_returns:
             return self.function_result(function)
-        if _is_installed_external_class(function, self.scanned_roots):
+        if self.resolve_external_constructors and _is_installed_external_class(
+            function, self.scanned_roots
+        ):
             return DeclaredForeignInstance((function,))
         if len(parts) > 1:
             return self.reference(module_name, parts[:-1]).called(self, parts[-1])
@@ -1694,6 +1727,13 @@ class StubDeclarations:
     shadowed_roots: frozenset[str]
     projections: dict[str, CompactModuleClassProjection] = field(default_factory=dict)
     built: list[DeclaredReceiverTyping] = field(default_factory=list)
+    _chased_cache: dict[str, ScannedClassLookup] = field(default_factory=dict)
+    _unbound_cache: dict[str, DeclaredType] = field(default_factory=dict)
+    _stub_symbols: set[str] = field(default_factory=set)
+    _stub_aliases_by_module: dict[str, dict[str, str]] = field(default_factory=dict)
+    _stub_annotation_aliases_by_module: dict[str, dict[str, str]] = field(
+        default_factory=dict
+    )
 
     def answered(self, qualified: str, answers: StubAnswers[AnswerT]) -> AnswerT:
         """The stub root's answer for a name, unless the scan holds its package."""
@@ -1703,41 +1743,84 @@ class StubDeclarations:
         return self.root.answer(qualified, answers)
 
     def chased(self, qualified: str) -> ScannedClassLookup:
-        return self.answered(qualified, StubChase(self))
+        cached = self._chased_cache.get(qualified)
+        if cached is not None:
+            return cached
+        resolved = self.answered(qualified, StubChase(self))
+        self._chased_cache[qualified] = resolved
+        return resolved
 
     def unbound(self, qualified: str) -> DeclaredType:
         """A name neither the scan nor a stub binds to a class."""
 
-        return self.answered(qualified, StubUnbound())
+        cached = self._unbound_cache.get(qualified)
+        if cached is not None:
+            return cached
+        resolved = self.answered(qualified, StubUnbound())
+        self._unbound_cache[qualified] = resolved
+        return resolved
+
+    def bound_loaded(self, qualified: str) -> ScannedClassLookup:
+        """Resolve `qualified` across loaded stubs without rebuilding full `typing`."""
+
+        spelled = qualified
+        for _hop in range(REEXPORT_HOPS):
+            if qualified in self._stub_symbols:
+                return ScannedClass(qualified)
+            owner, _, name = qualified.rpartition(".")
+            following = self._stub_aliases_by_module.get(owner, {}).get(name)
+            if following is None:
+                following = self._stub_annotation_aliases_by_module.get(owner, {}).get(
+                    name, qualified
+                )
+            if following == qualified:
+                break
+            qualified = following
+        return UnscannedName(spelled)
 
     def load(self, stub: ParsedModule) -> None:
         """Index `stub`, and the stubs its classes' bases live in."""
 
-        pending = [stub]
-        for module in iter(pending):
-            if module.module_name in self.projections:
-                continue
-            projection = stub_projection(module)
-            self.projections[module.module_name] = projection
-            self.built.clear()
-            pending.extend(
-                base_stub
-                for indexed_class in projection.classes
-                for reference in indexed_class.base_references
-                for base_stub in self.answered(reference.qualified_name, StubModules())
-            )
+        if stub.module_name in self.projections:
+            return
+        with suspend_cyclic_gc():
+            pending = [stub]
+            for module in iter(pending):
+                if module.module_name in self.projections:
+                    continue
+                projection = stub_projection(module)
+                self.projections[module.module_name] = projection
+                self.built.clear()
+                for indexed_class in projection.classes:
+                    self._stub_symbols.add(indexed_class.symbol)
+                self._stub_aliases_by_module[projection.module_name] = dict(
+                    projection.import_aliases
+                )
+                self._stub_annotation_aliases_by_module[projection.module_name] = {
+                    **dict(projection.type_checking_import_aliases),
+                    **dict(projection.import_aliases),
+                }
+                pending.extend(
+                    base_stub
+                    for indexed_class in projection.classes
+                    for reference in indexed_class.base_references
+                    for base_stub in self.answered(
+                        reference.qualified_name, StubModules()
+                    )
+                )
 
     @property
     def typing(self) -> DeclaredReceiverTyping:
         """The typing over the stub modules loaded so far, rebuilt when one is added."""
 
         if not self.built:
-            projections = tuple(self.projections.values())
-            self.built.append(
-                DeclaredReceiverTyping.declared_over(
-                    projections, build_compact_class_family_index(projections), self
+            with suspend_cyclic_gc():
+                projections = tuple(self.projections.values())
+                self.built.append(
+                    DeclaredReceiverTyping.declared_over(
+                        projections, build_compact_class_family_index(projections), self
+                    )
                 )
-            )
         return self.built[0]
 
 
@@ -1749,7 +1832,7 @@ class StubChase(StubAnswers[ScannedClassLookup]):
 
     def declared_in(self, stub: ParsedModule, qualified: str) -> ScannedClassLookup:
         self.declarations.load(stub)
-        return self.declarations.typing.bound(qualified)
+        return self.declarations.bound_loaded(qualified)
 
     def undeclared(self, qualified: str) -> ScannedClassLookup:
         return UnscannedName(qualified)
