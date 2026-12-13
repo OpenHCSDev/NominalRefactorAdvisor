@@ -390,6 +390,9 @@ def _relocation_index(projections_by_family: CompactProjectionGroups) -> Relocat
             reads[read.member].append(read)
         for call in module.lambda_calls:
             calls[call.member].append(call)
+    if HiddenImportModuleFamily in projections_by_family:
+        for hidden_mod in HiddenImportModuleFamily.modules_in(projections_by_family):
+            imported[hidden_mod.module_name] = hidden_mod.top_level_imported_modules
     class_index = CompactClassFamilyIndex.from_projection_groups(projections_by_family)
     return RelocationIndex(
         MemberFamilies(
@@ -483,10 +486,90 @@ class RelocationDetector(
     focused_min_sites_per_member: ClassVar[int] = 1
     focused_needs_imported_modules: ClassVar[bool] = False
 
+    @classmethod
     def _focused_consumer_members(
-        self, item: ConsumerShapesModule
+        cls, item: ConsumerShapesModule
     ) -> Iterable[str]:
         return (read.member for read in item.branch_reads)
+
+    @classmethod
+    def _focused_consumer_source_matches(
+        cls, source: str, pattern: re.Pattern[str]
+    ) -> bool:
+        return pattern.search(source) is not None
+
+    @classmethod
+    def focused_context_modules_by_family(
+        cls,
+        scope_context: FocusedCompactScopeContext,
+    ) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
+        site_family = cls.focused_site_family
+        if site_family is None:
+            return None
+        target_sites = tuple(
+            site
+            for item in scope_context.target_items_by_family.get(site_family, ())
+            if isinstance(item, RestatingSiteModule)
+            for site in item.sites
+        )
+        target_cons = tuple(
+            item
+            for item in scope_context.target_items_by_family.get(
+                ConsumerShapeFamily, ()
+            )
+            if isinstance(item, ConsumerShapesModule)
+        )
+        local_site_counts = Counter(site.group for site in target_sites)
+        local_members = frozenset(
+            set(local_site_counts)
+            | {
+                member
+                for item in target_cons
+                for member in cls._focused_consumer_members(item)
+            }
+        )
+        if not local_members:
+            return {}
+        classes = scope_context.class_index.classes_by_symbol
+        by_member: dict[str, list[str]] = defaultdict(list)
+        for symbol, indexed_cls in classes.items():
+            for member in indexed_cls.member_binding_names:
+                if member in local_members:
+                    by_member[member].append(symbol)
+        surviving_members = frozenset(
+            member
+            for member in local_members
+            if max(len(by_member.get(member, ())), local_site_counts.get(member, 0))
+            >= cls.focused_min_sites_per_member
+        )
+        if not surviving_members:
+            return {}
+        declaring_mods = set(scope_context.target_module_names)
+        for member in surviving_members:
+            for sym in by_member.get(member, ()):
+                declaring_cls = classes.get(sym)
+                if declaring_cls is not None:
+                    declaring_mods.add(declaring_cls.module_name)
+        consumer_pattern = re.compile(
+            r"\.\s*(?:"
+            + "|".join(re.escape(member) for member in sorted(surviving_members))
+            + r")\b"
+        )
+        consumer_mods = set(scope_context.target_module_names)
+        for mod_name, source in scope_context.sources_by_mod.items():
+            if mod_name not in consumer_mods and cls._focused_consumer_source_matches(
+                source, consumer_pattern
+            ):
+                consumer_mods.add(mod_name)
+        declaring_frozen = frozenset(declaring_mods)
+        result: dict[type[CollectedFamily], frozenset[str] | None] = {
+            site_family: declaring_frozen,
+            ClassShapeFamily: declaring_frozen,
+            ConsumerShapeFamily: frozenset(consumer_mods),
+        }
+        if cls.focused_needs_imported_modules:
+            result[HiddenImportModuleFamily] = None
+        return result
 
     def _detect_focused_relocation(
         self,
@@ -669,6 +752,7 @@ class ConstantSubtypeAnswerDetector(
         CompactModuleClassProjectionFamily,
         ClassShapeFamily,
         ConsumerShapeFamily,
+        HiddenImportModuleFamily,
     )
     supports_focused_report_scope = True
     focused_site_family = ConstantAnswerSiteFamily
@@ -871,10 +955,17 @@ class LambdaFoldDetector(FamilyMemberRelocationDetector):
     focused_site_family = LambdaFoldSiteFamily
     focused_min_sites_per_member = 2
 
+    @classmethod
     def _focused_consumer_members(
-        self, item: ConsumerShapesModule
+        cls, item: ConsumerShapesModule
     ) -> Iterable[str]:
         return (call.member for call in item.lambda_calls)
+
+    @classmethod
+    def _focused_consumer_source_matches(
+        cls, source: str, pattern: re.Pattern[str]
+    ) -> bool:
+        return "lambda" in source and pattern.search(source) is not None
 
     def detect_focused_report_scope(
         self,
@@ -1044,6 +1135,56 @@ class ZeroOneTupleDetector(
     compact_shared_group_context_builder = staticmethod(
         _ZeroOneOverrideContext.from_projection_groups
     )
+
+    @classmethod
+    def focused_context_modules_by_family(
+        cls,
+        scope_context: FocusedCompactScopeContext,
+    ) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
+        local_sites = tuple(
+            site
+            for item in scope_context.target_items_by_family.get(
+                ZeroOneTupleSiteFamily, ()
+            )
+            if isinstance(item, RestatingSiteModule)
+            for site in item.sites
+        )
+        if not local_sites:
+            return {}
+        class_index = scope_context.class_index
+        classes = class_index.classes_by_symbol
+        mod_by_path = scope_context.mod_name_by_file_path
+        needed_mods = set(scope_context.target_module_names)
+        needed_ext_bases: set[str] = set()
+        for site in local_sites:
+            if "." not in site.symbol:
+                continue
+            module_name = mod_by_path.get(site.file_path)
+            if module_name is None:
+                continue
+            class_qualname, _method_name = site.symbol.rsplit(".", 1)
+            class_symbol = f"{module_name}.{class_qualname}"
+            for ancestor in class_index.ancestor_symbols(class_symbol):
+                anc_cls = classes.get(ancestor)
+                if anc_cls is not None:
+                    needed_mods.add(anc_cls.module_name)
+                for desc in class_index.descendant_symbols(ancestor):
+                    desc_cls = classes.get(desc)
+                    if desc_cls is not None:
+                        needed_mods.add(desc_cls.module_name)
+            class_decl = classes.get(class_symbol)
+            if class_decl is not None:
+                needed_ext_bases.update(
+                    external_base_qualified_names(class_decl, class_index)
+                )
+        if needed_ext_bases:
+            for decl in classes.values():
+                if external_base_qualified_names(decl, class_index) & needed_ext_bases:
+                    needed_mods.add(decl.module_name)
+        return {
+            ZeroOneTupleSiteFamily: scope_context.target_module_names,
+            ClassShapeFamily: frozenset(needed_mods),
+        }
 
     def detect_focused_report_scope(
         self,
@@ -1239,6 +1380,61 @@ class ChurchEncodedDispatchDetector(FamilyMemberRelocationDetector):
         ConsumerShapeFamily,
     )
     supports_focused_report_scope = True
+
+    @classmethod
+    def focused_context_modules_by_family(
+        cls,
+        scope_context: FocusedCompactScopeContext,
+    ) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
+        target_sites = tuple(
+            site
+            for item in scope_context.target_items_by_family.get(
+                ChurchDispatchSiteFamily, ()
+            )
+            if isinstance(item, RestatingSiteModule)
+            for site in item.sites
+        )
+        if not target_sites:
+            return {}
+        class_index = scope_context.class_index
+        classes = class_index.classes_by_symbol
+        needed_mods = set(scope_context.target_module_names)
+        seen_pairs: set[tuple[str, str]] = set()
+        for site in target_sites:
+            class_sym = site.detail[0]
+            member = site.group
+            pair = (class_sym, member)
+            if pair in seen_pairs:
+                continue
+            seen_pairs.add(pair)
+            lineage = (class_sym, *class_index.ancestor_symbols(class_sym))
+            declaring_ancestors = [
+                anc
+                for anc in lineage
+                if anc in classes and member in classes[anc].member_binding_names
+            ]
+            for anc in declaring_ancestors:
+                needed_mods.add(classes[anc].module_name)
+                for desc in class_index.descendant_symbols(anc):
+                    desc_cls = classes.get(desc)
+                    if (
+                        desc_cls is not None
+                        and member in desc_cls.member_binding_names
+                    ):
+                        needed_mods.add(desc_cls.module_name)
+                        for desc_anc in class_index.ancestor_symbols(desc):
+                            desc_anc_cls = classes.get(desc_anc)
+                            if (
+                                desc_anc_cls is not None
+                                and member in desc_anc_cls.member_binding_names
+                            ):
+                                needed_mods.add(desc_anc_cls.module_name)
+        needed_frozen = frozenset(needed_mods)
+        return {
+            ChurchDispatchSiteFamily: needed_frozen,
+            ClassShapeFamily: needed_frozen,
+            ConsumerShapeFamily: frozenset(),
+        }
 
     def detect_focused_report_scope(
         self,
