@@ -29,15 +29,18 @@ import ast
 import inspect
 from collections import defaultdict, deque
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
-from functools import cached_property
+from dataclasses import dataclass, field, replace
 from typing import ClassVar
 
 from nominal_refactor_advisor.ast_projection import (
     ExpressionReference,
     ShallowAstNodeProbe,
 )
-from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.ast_tools import (
+    CollectedFamily,
+    CollectedFamilyCacheContext,
+    ParsedModule,
+)
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.dispatch_receiver import DispatchReceiver
@@ -82,25 +85,6 @@ this few share it: a polymorphic family member (`lineage.seed`, 2 definitions) r
 generic verb (`run`, 104 in personal-model) does not."""
 
 
-@dataclass(frozen=True, eq=False)
-class CanonicalExpression:
-    """Render a captured expression only when its text or text equality is needed."""
-
-    node: ast.expr
-
-    @cached_property
-    def text(self) -> str:
-        return ast.unparse(self.node)
-
-    def __hash__(self) -> int:
-        return hash(self.text)
-
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, CanonicalExpression):
-            return NotImplemented
-        return self.text == other.text
-
-
 @dataclass(frozen=True)
 class Event:
     """One thing a function does, in source order: a call or a write."""
@@ -108,12 +92,8 @@ class Event:
     state_write: ClassVar[bool] = False
 
     line: int
-    expression: CanonicalExpression
+    text: str
     path: tuple[tuple[int, str], ...]
-
-    @property
-    def text(self) -> str:
-        return self.expression.text
 
     def handed_over(self) -> tuple[str, ...]:
         """The expressions this event touches."""
@@ -290,6 +270,7 @@ class _FunctionCollector(ast.NodeVisitor):
         self._current: list[FunctionFacts] = []
         self._loops: list[bool] = []
         self._path: list[tuple[int, str]] = []
+        self._block_id = 0
         self._calls_by_node: dict[ast.expr, CallEvent] = {}
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
@@ -341,7 +322,9 @@ class _FunctionCollector(ast.NodeVisitor):
     def _block(
         self, node: ast.stmt | ast.excepthandler, label: str, body: list[ast.stmt], loop: bool
     ) -> None:
-        self._path.append((id(node), label))
+        del node
+        self._block_id += 1
+        self._path.append((self._block_id, label))
         self._loops.append(loop)
         for statement in body:
             self.visit(statement)
@@ -385,18 +368,19 @@ class _FunctionCollector(ast.NodeVisitor):
             self.visit(item.context_expr)
             if not self._current:
                 continue
+            expr_text = _short(ast.unparse(item.context_expr))
             match self._calls_by_node.get(item.context_expr):
                 case CallEvent() as call:
                     exit_event: Event = CalledContextExitEvent(
-                        node.end_lineno or node.lineno, CanonicalExpression(item.context_expr),
+                        node.end_lineno or node.lineno, expr_text,
                         tuple(self._path), call,
                     )
                 case None:
                     self._current[-1].events.append(ContextBoundaryEvent(
-                        node.lineno, CanonicalExpression(item.context_expr), tuple(self._path),
+                        node.lineno, expr_text, tuple(self._path),
                     ))
                     exit_event = ContextBoundaryEvent(
-                        node.end_lineno or node.lineno, CanonicalExpression(item.context_expr), tuple(self._path),
+                        node.end_lineno or node.lineno, expr_text, tuple(self._path),
                     )
             self._current[-1].mutates |= exit_event.state_write
             exits.append(exit_event)
@@ -425,7 +409,7 @@ class _FunctionCollector(ast.NodeVisitor):
         arguments, has_receiver = _Arguments.of(node)
         call = CallEvent(
             node.lineno,
-            CanonicalExpression(node),
+            _short(ast.unparse(node)),
             tuple(self._path),
             name,
             owner,
@@ -494,13 +478,13 @@ class _WrittenThrough(ShallowAstNodeProbe):
         self.written: tuple[WriteEvent, ...] = ()
 
     def visit_Name(self, node: ast.Name) -> None:
-        self.written = (BindingEvent(self.line, CanonicalExpression(node), self.path),)
+        self.written = (BindingEvent(self.line, node.id, self.path),)
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.written = (WriteEvent(self.line, CanonicalExpression(node), self.path),)
+        self.written = (WriteEvent(self.line, ast.unparse(node), self.path),)
 
     def visit_Subscript(self, node: ast.Subscript) -> None:
-        self.written = (WriteEvent(self.line, CanonicalExpression(node.value), self.path),)
+        self.written = (WriteEvent(self.line, ast.unparse(node.value), self.path),)
 
     def visit_Tuple(self, node: ast.Tuple) -> None:
         self.written = tuple(event for element in node.elts for event in self.of(element, self.line, self.path))
@@ -703,6 +687,32 @@ def collect_functions(modules: Iterable[tuple[str, str, ast.Module]]) -> list[Fu
 _INFERENCE_SOURCE_MARKERS = (*INFERENCE_SCOPES, ".eval(")
 
 
+class MeasurementFunctionFactsFamily(CollectedFamily[FunctionFacts]):
+    """Disk-cached per-module `FunctionFacts` for repeated-measurement call-graph analysis."""
+
+    item_type = FunctionFacts
+    cache_payload_max_bytes = 2 * 1024 * 1024
+
+    @classmethod
+    def collect(cls, parsed_module: ParsedModule) -> list[FunctionFacts]:
+        collector = _FunctionCollector(parsed_module.module_name, parsed_module.module_name)
+        collector.visit(parsed_module.module)
+        return collector.functions
+
+
+def _cached_module_function_facts(modules: Iterable[ParsedModule]) -> list[FunctionFacts]:
+    module_list = list(modules)
+    if not module_list:
+        return []
+    CollectedFamilyCacheContext.preload_family_batches(
+        module_list, MeasurementFunctionFactsFamily
+    )
+    facts: list[FunctionFacts] = []
+    for module in module_list:
+        facts.extend(module.family_batch(MeasurementFunctionFactsFamily).items)
+    return facts
+
+
 def repeated_measurements_written(
     modules: Iterable[tuple[str, ParsedModule]],
     changed: frozenset[str],
@@ -721,18 +731,17 @@ def repeated_measurements_written(
     ]
     if not inference_candidates:
         return ()
-    candidate_facts = collect_functions(
-        (path, module.module_name, module.module) for path, module in inference_candidates
+    candidate_facts = _cached_module_function_facts(
+        module for _, module in inference_candidates
     )
     if not any(facts.measures for facts in candidate_facts):
         return ()
     candidate_paths = frozenset(path for path, _ in inference_candidates)
-    remaining_facts = collect_functions(
-        (path, module.module_name, module.module)
-        for path, module in parsed
-        if path not in candidate_paths
+    remaining_facts = _cached_module_function_facts(
+        module for path, module in parsed if path not in candidate_paths
     )
     graph = MeasurementGraph((*candidate_facts, *remaining_facts))
+    mod_to_rel = {module.module_name: path for path, module in parsed}
     lines = {path: module.source.splitlines() for path, module in parsed if path in changed}
     base_lines = {
         path: frozenset(line.strip() for line in source.splitlines())
@@ -743,9 +752,13 @@ def repeated_measurements_written(
         text = lines[path][line - 1].strip()
         return text not in base_lines.get(path, frozenset())
 
-    return tuple(
-        repeat
-        for repeat in repeated_measurements(graph)
-        if repeat.file in lines
-        and (written(repeat.file, repeat.first.line) or written(repeat.file, repeat.second.line))
-    )
+    results: list[RepeatedMeasurement] = []
+    for repeat in repeated_measurements(graph):
+        rel_path = mod_to_rel.get(repeat.file, repeat.file)
+        if rel_path in lines and (
+            written(rel_path, repeat.first.line) or written(rel_path, repeat.second.line)
+        ):
+            results.append(
+                repeat if repeat.file == rel_path else replace(repeat, file=rel_path)
+            )
+    return tuple(results)
