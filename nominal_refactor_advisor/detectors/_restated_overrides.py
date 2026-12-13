@@ -9,9 +9,11 @@ from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
+    CollectedFamilyCacheContext,
     ParsedModule,
     ParsedModuleSet,
     collect_family_items,
+    suspend_cyclic_gc,
 )
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
@@ -206,46 +208,64 @@ class RestatedOverrideDetector(
         target_modules = tuple(m for m in modules if includes_path(m.path))
         if not target_modules:
             return []
-        target_projs = tuple(
-            item
-            for m in target_modules
-            for item in collect_family_items(m, CompactModuleClassProjectionFamily)
-        )
-        target_classes = tuple(
-            indexed
-            for proj in target_projs
-            for indexed in proj.classes
-            if indexed.base_references
-        )
-        if not target_classes:
-            return []
-        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
-        needed_paths = {indexed.file_path for indexed in target_classes}
-        for indexed in target_classes:
-            for anc in class_index.ancestor_symbols(indexed.symbol):
-                anc_cls = class_index.classes_by_symbol.get(anc)
-                if anc_cls is not None:
-                    needed_paths.add(anc_cls.file_path)
-        relevant_projs = tuple(
-            item
-            for m in modules
-            if m.file_path in needed_paths
-            for item in collect_family_items(m, CompactModuleClassProjectionFamily)
-        )
-        verdicts = ClassOverlapVerdicts(relevant_projs, class_index)
-        candidates = tuple(
-            candidate
-            for indexed in target_classes
-            if (candidate := self._candidate_for_class(verdicts, indexed)) is not None
-        )
-        if not candidates:
-            return []
-        own_dict_items = tuple(
-            item
-            for m in modules
-            if "__dict__" in m.source or "vars(" in m.source
-            for item in collect_family_items(m, OwnDictKeyReadProjectionFamily)
-        )
+        with suspend_cyclic_gc():
+            CollectedFamilyCacheContext.preload_family_batches(
+                target_modules, CompactModuleClassProjectionFamily
+            )
+            target_projs = tuple(
+                item
+                for m in target_modules
+                for item in collect_family_items(m, CompactModuleClassProjectionFamily)
+            )
+            target_classes = tuple(
+                indexed
+                for proj in target_projs
+                for indexed in proj.classes
+                if indexed.base_references
+            )
+            if not target_classes:
+                return []
+            class_index = CompactClassFamilyIndex.from_modules(modules.modules)
+            needed_paths = {indexed.file_path for indexed in target_classes}
+            for indexed in target_classes:
+                for anc in class_index.ancestor_symbols(indexed.symbol):
+                    anc_cls = class_index.classes_by_symbol.get(anc)
+                    if anc_cls is not None:
+                        needed_paths.add(anc_cls.file_path)
+            relevant_modules = tuple(
+                m for m in modules.modules if m.file_path in needed_paths
+            )
+            CollectedFamilyCacheContext.preload_family_batches(
+                relevant_modules, CompactModuleClassProjectionFamily
+            )
+            relevant_projs = tuple(
+                item
+                for m in relevant_modules
+                for item in collect_family_items(m, CompactModuleClassProjectionFamily)
+            )
+            verdicts = ClassOverlapVerdicts(relevant_projs, class_index)
+            candidates = tuple(
+                candidate
+                for indexed in target_classes
+                if (candidate := self._candidate_for_class(verdicts, indexed))
+                is not None
+            )
+            if not candidates:
+                return []
+            own_dict_modules = tuple(
+                m
+                for m in modules.modules
+                if "__dict__" in m.source or "vars(" in m.source
+            )
+            if own_dict_modules:
+                CollectedFamilyCacheContext.preload_family_batches(
+                    own_dict_modules, OwnDictKeyReadProjectionFamily
+                )
+            own_dict_items = tuple(
+                item
+                for m in own_dict_modules
+                for item in collect_family_items(m, OwnDictKeyReadProjectionFamily)
+            )
         filtered = self._filter_candidates(
             {OwnDictKeyReadProjectionFamily: own_dict_items},
             candidates,
