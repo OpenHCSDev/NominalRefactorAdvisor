@@ -32,6 +32,65 @@ from nominal_refactor_advisor.query_report_rows import TextReportRow
 from nominal_refactor_advisor.query_verbs.base import SubtreeScopedQueryVerb
 
 
+_ENUM_BASE_NAMES = frozenset({"Enum", "IntEnum", "StrEnum", "Flag", "IntFlag", "ReprEnum"})
+_TYPED_DICT_BASE_NAMES = frozenset({"TypedDict"})
+_NAMED_TUPLE_BASE_NAMES = frozenset({"NamedTuple"})
+
+
+class _ClassLayout:
+    """Compatibility partition for classes that can legally share one extracted mixin base."""
+
+
+class _AnyLayout(_ClassLayout):
+    """No layout restriction (e.g. `compose-bases`, or plain method mixins on non-special classes)."""
+
+
+class _TypedDictLayout(_ClassLayout):
+    """`TypedDict` subclasses: can only inherit from other `TypedDict` bases."""
+
+
+class _EnumLayout(_ClassLayout):
+    """`Enum` subclasses: can share method mixins, never enum-member bases."""
+
+
+class _FrozenDataclassLayout(_ClassLayout):
+    """`@dataclass(frozen=True)` classes: cannot share a dataclass mixin with mutable dataclasses."""
+
+
+class _MutableDataclassLayout(_ClassLayout):
+    """Mutable `@dataclass` classes: cannot share a dataclass mixin with frozen dataclasses."""
+
+
+class _PlainClassLayout(_ClassLayout):
+    """Ordinary non-dataclass, non-special classes."""
+
+
+def _ancestor_base_short_names(index: RepositoryQueryIndex, record: QueryClassRecord) -> frozenset[str]:
+    names: set[str] = set()
+    for ancestor in index.c3_mro(record.fqn):
+        names.add(ancestor.rsplit(".", 1)[-1])
+        anc_record = index.classes_by_fqn.get(ancestor)
+        if anc_record is None:
+            continue
+        for base in (*anc_record.resolved_bases, *anc_record.raw_bases):
+            names.add(base.rsplit(".", 1)[-1])
+    return frozenset(names)
+
+
+def _is_enum_class(index: RepositoryQueryIndex, record: QueryClassRecord) -> bool:
+    return bool(record.enum_member_values) or bool(
+        _ancestor_base_short_names(index, record) & _ENUM_BASE_NAMES
+    )
+
+
+def _is_typed_dict_class(index: RepositoryQueryIndex, record: QueryClassRecord) -> bool:
+    return bool(_ancestor_base_short_names(index, record) & _TYPED_DICT_BASE_NAMES)
+
+
+def _is_named_tuple_class(index: RepositoryQueryIndex, record: QueryClassRecord) -> bool:
+    return bool(_ancestor_base_short_names(index, record) & _NAMED_TUPLE_BASE_NAMES)
+
+
 @dataclass(frozen=True, order=True)
 class Declaration:
     """One declaration as classes write it: its name, display text, and full-AST digest."""
@@ -39,6 +98,7 @@ class Declaration:
     name: str
     text: str
     digest: str = ""
+    is_method: bool = False
 
 
 class SharedKind(LabelledKind, metaclass=AutoRegisterMeta):
@@ -51,8 +111,18 @@ class SharedKind(LabelledKind, metaclass=AutoRegisterMeta):
         )
 
     @classmethod
+    def layout_bucket(
+        cls, index: RepositoryQueryIndex, record: QueryClassRecord
+    ) -> type[_ClassLayout] | None:
+        """Compatibility bucket for `record`, or `None` if `record` cannot inherit a mixin for this kind."""
+        del index, record
+        return _AnyLayout
+
+    @classmethod
     @abstractmethod
-    def declarations(cls, record: QueryClassRecord) -> Iterator[Declaration]: ...
+    def declarations(
+        cls, index: RepositoryQueryIndex, record: QueryClassRecord
+    ) -> Iterator[Declaration]: ...
 
     @classmethod
     def parse(cls, text: str) -> type[SharedKind]:
@@ -74,20 +144,45 @@ class _MemberDeclarations(SharedKind):
         """What two copies of the member must agree on."""
 
     @classmethod
-    def declarations(cls, record: QueryClassRecord) -> Iterator[Declaration]:
+    def declarations(
+        cls, index: RepositoryQueryIndex, record: QueryClassRecord
+    ) -> Iterator[Declaration]:
+        del index
         bodies = dict(record.method_digests)
         for name, _kind, _line, signature, abstract, is_function in record.members:
             if cls.compares(name, is_function, abstract):
                 digest = bodies.get(name, "")
-                yield Declaration(name, cls.text(signature, digest), digest)
+                yield Declaration(name, cls.text(signature, digest), digest, is_method=is_function)
+
+
+def _field_layout_bucket(
+    index: RepositoryQueryIndex, record: QueryClassRecord
+) -> type[_ClassLayout] | None:
+    if _is_named_tuple_class(index, record):
+        return None
+    if _is_typed_dict_class(index, record):
+        return _TypedDictLayout
+    if _is_enum_class(index, record):
+        return _EnumLayout
+    if record.is_dataclass_class:
+        return _FrozenDataclassLayout if record.is_frozen else _MutableDataclassLayout
+    return _PlainClassLayout
 
 
 class FieldKind(_MemberDeclarations):
     """Class attributes, fields and slots: equal when name, annotation and default are equal.
     Dunder attributes (`__slots__`, registry keys) configure the class itself and are not
-    compared."""
+    compared. Enum members are skipped because Python forbids extending non-empty Enums."""
 
     label = "field"
+
+    @classmethod
+    def layout_bucket(
+        cls, index: RepositoryQueryIndex, record: QueryClassRecord
+    ) -> type[_ClassLayout] | None:
+        bucket = _field_layout_bucket(index, record)
+        return None if bucket is _EnumLayout else bucket
+
     @classmethod
     def compares(cls, name: str, is_function: bool, abstract: bool) -> bool:
         return not is_function and not name.startswith("__")
@@ -96,11 +191,28 @@ class FieldKind(_MemberDeclarations):
     def text(cls, signature: str, body: str) -> str:
         return signature
 
+    @classmethod
+    def declarations(
+        cls, index: RepositoryQueryIndex, record: QueryClassRecord
+    ) -> Iterator[Declaration]:
+        if _is_enum_class(index, record):
+            return
+        yield from super().declarations(index, record)
+
 
 class MethodKind(_MemberDeclarations):
     """Concrete methods: equal when name, decorators, parameters and body are equal."""
 
     label = "method"
+
+    @classmethod
+    def layout_bucket(
+        cls, index: RepositoryQueryIndex, record: QueryClassRecord
+    ) -> type[_ClassLayout] | None:
+        if _is_named_tuple_class(index, record) or _is_typed_dict_class(index, record):
+            return None
+        return _AnyLayout
+
     @classmethod
     def compares(cls, name: str, is_function: bool, abstract: bool) -> bool:
         return is_function and not abstract
@@ -116,9 +228,17 @@ class MemberKind(SharedKind):
     label = "member"
 
     @classmethod
-    def declarations(cls, record: QueryClassRecord) -> Iterator[Declaration]:
-        yield from FieldKind.declarations(record)
-        yield from MethodKind.declarations(record)
+    def layout_bucket(
+        cls, index: RepositoryQueryIndex, record: QueryClassRecord
+    ) -> type[_ClassLayout] | None:
+        return _field_layout_bucket(index, record)
+
+    @classmethod
+    def declarations(
+        cls, index: RepositoryQueryIndex, record: QueryClassRecord
+    ) -> Iterator[Declaration]:
+        yield from FieldKind.declarations(index, record)
+        yield from MethodKind.declarations(index, record)
 
 
 class BaseKind(SharedKind):
@@ -133,7 +253,10 @@ class BaseKind(SharedKind):
         )
 
     @classmethod
-    def declarations(cls, record: QueryClassRecord) -> Iterator[Declaration]:
+    def declarations(
+        cls, index: RepositoryQueryIndex, record: QueryClassRecord
+    ) -> Iterator[Declaration]:
+        del index
         for base in record.resolved_bases:
             yield Declaration(base.rsplit(".", 1)[-1], base)
 
@@ -175,30 +298,48 @@ class SharedDeclarations:
     ) -> None:
         self.index = index
         self.kind = kind
-        self.declared = {record.fqn: frozenset(kind.declarations(record)) for record in classes}
-        holders: dict[Declaration, set[str]] = defaultdict(set)
-        for fqn, declarations in self.declared.items():
-            for declaration in declarations:
-                holders[declaration].add(fqn)
+        self.declared: dict[str, frozenset[Declaration]] = {}
+        self._buckets: dict[type[_ClassLayout], list[str]] = defaultdict(list)
+        for record in classes:
+            bucket = kind.layout_bucket(index, record)
+            if bucket is None:
+                continue
+            self._buckets[bucket].append(record.fqn)
+            self.declared[record.fqn] = frozenset(kind.declarations(index, record))
+        holders: dict[tuple[type[_ClassLayout], Declaration], set[str]] = defaultdict(set)
+        for bucket, fqns in self._buckets.items():
+            for fqn in fqns:
+                for declaration in self.declared[fqn]:
+                    holders[(bucket, declaration)].add(fqn)
+        self._bucket_columns: dict[type[_ClassLayout], list[frozenset[str]]] = defaultdict(list)
+        all_columns: dict[Declaration, set[str]] = defaultdict(set)
+        for (bucket, declaration), holder_fqns in holders.items():
+            if len(holder_fqns) >= 2:
+                frozen = frozenset(holder_fqns)
+                self._bucket_columns[bucket].append(frozen)
+                all_columns[declaration].update(frozen)
         self.columns: Mapping[Declaration, frozenset[str]] = {
-            declaration: frozenset(fqns)
-            for declaration, fqns in holders.items()
-            if len(fqns) >= 2
+            declaration: frozenset(col_fqns) for declaration, col_fqns in all_columns.items()
         }
         self.truncated = False
 
     def extents(self) -> set[frozenset[str]]:
-        """Every set of two or more classes that is exactly the holders of some declarations:
-        the intersections of declaration columns, closed under intersection."""
+        """Every layout-compatible set of two or more classes that is exactly the holders of some
+        declarations: the intersections of declaration columns within each layout bucket."""
 
-        closed: set[frozenset[str]] = set()
-        for column in set(self.columns.values()):
-            new = {column, *(column & extent for extent in closed if len(column & extent) >= 2)}
-            closed |= new
-            if len(closed) > self.max_extents:
-                self.truncated = True
+        all_closed: set[frozenset[str]] = set()
+        for bucket_columns in self._bucket_columns.values():
+            closed: set[frozenset[str]] = set()
+            for column in set(bucket_columns):
+                new = {column, *(column & extent for extent in closed if len(column & extent) >= 2)}
+                closed |= new
+                if len(all_closed) + len(closed) > self.max_extents:
+                    self.truncated = True
+                    break
+            all_closed |= closed
+            if self.truncated:
                 break
-        return closed
+        return all_closed
 
     def blocks(self, min_declarations: int) -> list[SharedBlock]:
         blocks = []
@@ -206,12 +347,19 @@ class SharedDeclarations:
             shared = frozenset.intersection(*(self.declared[fqn] for fqn in extent))
             if len(shared) >= min_declarations:
                 ordered = tuple(sorted(shared))
+                already_declared, covered_names = self._common_owners(extent, ordered)
+                if (
+                    self.kind is not BaseKind
+                    and all(not declaration.is_method for declaration in ordered)
+                    and covered_names >= {declaration.name for declaration in ordered}
+                ):
+                    continue
                 blocks.append(
                     SharedBlock(
                         location=self._location(min(extent)),
                         classes=tuple(sorted(extent)),
                         declarations=ordered,
-                        already_declared=self._common_owners(extent, ordered),
+                        already_declared=already_declared,
                         command=self.kind.next_command(
                             ordered,
                             tuple(self._selector(fqn) for fqn in sorted(extent)),
@@ -229,20 +377,25 @@ class SharedDeclarations:
     def _location(self, fqn: str) -> str:
         return SharedMembersQueryVerb.location(self.index, self.index.classes_by_fqn[fqn])
 
-    def _common_owners(self, extent: frozenset[str], shared: tuple[Declaration, ...]) -> tuple[str, ...]:
+    def _common_owners(
+        self, extent: frozenset[str], shared: tuple[Declaration, ...]
+    ) -> tuple[tuple[str, ...], frozenset[str]]:
         """Ancestors every class in `extent` inherits that already declare a shared name: the
         copies restate an inherited declaration rather than a missing one."""
 
         common = set.intersection(*(set(self.index.c3_mro(fqn)[1:]) for fqn in extent))
         names = {declaration.name for declaration in shared}
-        return tuple(
-            sorted(
-                f"{ancestor} ({', '.join(sorted(names & declared))})"
-                for ancestor in common
-                if (record := self.index.classes_by_fqn.get(ancestor)) is not None
-                if (declared := {member[0] for member in record.members} & names)
-            )
-        )
+        owners: list[str] = []
+        covered: set[str] = set()
+        for ancestor in sorted(common):
+            record = self.index.classes_by_fqn.get(ancestor)
+            if record is None:
+                continue
+            declared = {member[0] for member in record.members} & names
+            if declared:
+                covered |= declared
+                owners.append(f"{ancestor} ({', '.join(sorted(declared))})")
+        return tuple(owners), frozenset(covered)
 
 
 class SharedMembersQueryVerb(SubtreeScopedQueryVerb):
