@@ -319,6 +319,35 @@ class DirectedGraph(Generic[ValueT]):
             if (reachable := self.reachable_from(vertex))
         }
 
+    def closure_parents_from(
+        self, seeds: Iterable[ValueT]
+    ) -> dict[ValueT, ValueT | None]:
+        """Return BFS parent pointers for every seed (mapped to ``None``) and reachable vertex."""
+
+        parents: dict[ValueT, ValueT | None] = {}
+        pending: deque[ValueT] = deque()
+        for seed in seeds:
+            if seed not in parents:
+                parents[seed] = None
+                pending.append(seed)
+        while pending:
+            current = pending.popleft()
+            for neighbor in self.neighbors.get(current, ()):
+                if neighbor not in parents:
+                    parents[neighbor] = current
+                    pending.append(neighbor)
+        return parents
+
+    def closure_order_from(self, seeds: Iterable[ValueT]) -> tuple[ValueT, ...]:
+        """Return every seed and every vertex reachable from it, once, in BFS order."""
+
+        return tuple(self.closure_parents_from(seeds))
+
+    def closure_from(self, seeds: Iterable[ValueT]) -> frozenset[ValueT]:
+        """Return the cycle-safe transitive closure including every seed vertex."""
+
+        return frozenset(self.closure_parents_from(seeds))
+
 
 @dataclass(frozen=True)
 class UndirectedGraph(Generic[ObjectT]):

@@ -17,9 +17,9 @@ from __future__ import annotations
 
 import argparse
 import subprocess
-from collections import defaultdict
 from pathlib import Path
 
+from nominal_refactor_advisor.dependency_invalidation import SourceDependencyGraph
 from nominal_refactor_advisor.git_changes import changed_python_paths
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_verbs.base import SubtreeScopedQueryVerb
@@ -79,20 +79,15 @@ class AffectedQueryVerb(SubtreeScopedQueryVerb):
             for module in index.modules
             if str(Path(module.source_path).resolve()) in changed_paths
         )
-        _upstream, downstream = index.internal_graph(include_local=bool(args.include_local))
-        importers: dict[str, set[str]] = defaultdict(set)
-        for module, users in downstream.items():
-            importers[module] |= set(users)
-            for depth in range(1, module.count(".") + 1):
-                importers[module.rsplit(".", depth)[0]] |= set(users)
-        reached_from: dict[str, str] = {module: "" for module in changed}
-        queue = list(changed)
-        while queue:
-            module = queue.pop(0)
-            for user in sorted(importers.get(module, ())):
-                if user not in reached_from:
-                    reached_from[user] = module
-                    queue.append(user)
+        graph = SourceDependencyGraph.from_query_index(
+            index, include_local_imports=bool(args.include_local)
+        )
+        reached_from: dict[str, str] = {
+            module: ("" if parent is None else parent)
+            for module, parent in graph.reverse_import_graph.closure_parents_from(
+                changed
+            ).items()
+        }
 
         # pytest imports every `conftest.py` above a test file before the file itself.
         affected_conftests = [

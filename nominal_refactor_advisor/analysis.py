@@ -117,6 +117,9 @@ from nominal_refactor_advisor.detectors._base import (
 )
 from nominal_refactor_advisor.detectors._surface import default_detectors
 from nominal_refactor_advisor.deadline import scan_deadline_checkpoint
+from nominal_refactor_advisor.dependency_invalidation import (
+    FamilyProjectionSignatureCache,
+)
 from nominal_refactor_advisor.lean_export import findings_from_lean_export_path
 from nominal_refactor_advisor.models import RefactorFinding, RefactorPlan
 from nominal_refactor_advisor.native_syntax import NativePythonSyntaxIndex
@@ -4581,10 +4584,15 @@ class IncrementalAnalysisCacheResolver:
             tuple[
                 GlobalDetectorAnalysisCacheIdentity,
                 GlobalDetectorAnalysisCacheIdentity | None,
+                GlobalDetectorAnalysisCacheIdentity | None,
             ]
         ] = []
         focused_missing: list[
-            tuple[type[IssueDetector], GlobalDetectorAnalysisCacheIdentity]
+            tuple[
+                type[IssueDetector],
+                GlobalDetectorAnalysisCacheIdentity,
+                GlobalDetectorAnalysisCacheIdentity | None,
+            ]
         ] = []
         unfocused_context_signature = self.global_detector_context_signature
         has_report_filter = (
@@ -4627,17 +4635,34 @@ class IncrementalAnalysisCacheResolver:
                 hit_count += 1
                 findings.extend(cache_lookup.findings)
                 continue
+            projection_identity = self._projection_cache_identity(
+                detector_type,
+                has_report_filter=has_report_filter,
+            )
+            if projection_identity is not None:
+                projection_lookup = self._analysis_cache.load(projection_identity)
+                if projection_lookup.status.is_hit:
+                    hit_count += 1
+                    findings.extend(projection_lookup.findings)
+                    continue
             if has_report_filter and detector_type.supports_focused_report_scope:
-                focused_missing.append((detector_type, identity))
+                focused_missing.append((detector_type, identity, projection_identity))
             else:
                 missing_detector_types.append(detector_type)
-                missing_identities.append((identity, unfocused_identity))
+                missing_identities.append(
+                    (identity, unfocused_identity, projection_identity)
+                )
 
         if missing_detector_types:
             missing_results, skipped_detectors = self._missing_global_detector_findings(
                 tuple(missing_detector_types)
             )
-            for detector_type, (identity, unfocused_identity), detector_findings in zip(
+            self._family_projection_signatures.clear_misses()
+            for (
+                detector_type,
+                (identity, unfocused_identity, projection_identity),
+                detector_findings,
+            ) in zip(
                 missing_detector_types,
                 missing_identities,
                 missing_results,
@@ -4647,17 +4672,43 @@ class IncrementalAnalysisCacheResolver:
                     self._analysis_cache.store(unfocused_identity, detector_findings)
                 else:
                     self._analysis_cache.store(identity, detector_findings)
+                if detector_type not in skipped_detectors:
+                    resolved_projection_identity = (
+                        projection_identity
+                        if projection_identity is not None
+                        else self._projection_cache_identity(
+                            detector_type,
+                            has_report_filter=has_report_filter,
+                        )
+                    )
+                    if resolved_projection_identity is not None:
+                        self._analysis_cache.store(
+                            resolved_projection_identity, detector_findings
+                        )
                 findings.extend(detector_findings)
 
         if focused_missing:
             assert self._report_scope is not None
-            for detector_type, identity in focused_missing:
+            for detector_type, identity, projection_identity in focused_missing:
                 detector_findings = detector_type().detect_focused_report_scope(
                     self._modules,
                     self._config,
                     self._report_scope.includes_report_path,
                 )
+                self._family_projection_signatures.clear_misses()
                 self._analysis_cache.store(identity, detector_findings)
+                resolved_projection_identity = (
+                    projection_identity
+                    if projection_identity is not None
+                    else self._projection_cache_identity(
+                        detector_type,
+                        has_report_filter=has_report_filter,
+                    )
+                )
+                if resolved_projection_identity is not None:
+                    self._analysis_cache.store(
+                        resolved_projection_identity, detector_findings
+                    )
                 findings.extend(detector_findings)
 
         cache_status = AnalysisCacheStatus.from_reused_item_count(hit_count)
@@ -4861,6 +4912,16 @@ class IncrementalAnalysisCacheResolver:
             ):
                 # This proves only the selected report empty, not the full cache shard.
                 continue
+            projection_identity = self._projection_cache_identity(
+                detector_type,
+                has_report_filter=has_report_filter,
+            )
+            if projection_identity is not None:
+                projection_lookup = self._analysis_cache.load(projection_identity)
+                if projection_lookup.status.is_hit:
+                    hit_count += 1
+                    findings.extend(projection_lookup.findings)
+                    continue
             missing_entries.append(
                 _MissingContextualGlobalDetector(
                     detector_type=detector_type,
@@ -4940,12 +5001,26 @@ class IncrementalAnalysisCacheResolver:
         for entry in serial_entries:
             evaluated.append(self._run_serial_contextual_global_entry(entry))
 
-        for identity, detector_identity, detector_findings, was_hit in evaluated:
+        self._family_projection_signatures.clear_misses()
+        for entry, (identity, detector_identity, detector_findings, was_hit) in zip(
+            (*ordered_parallel, *serial_entries) if can_fork else (*parallel_entries, *serial_entries),
+            evaluated,
+            strict=True,
+        ):
             if was_hit:
                 hit_count += 1
             self._analysis_cache.store(identity, detector_findings)
             if detector_identity != identity and not was_hit:
                 self._analysis_cache.store(detector_identity, detector_findings)
+            if not was_hit:
+                resolved_projection_identity = self._projection_cache_identity(
+                    entry.detector_type,
+                    has_report_filter=has_report_filter,
+                )
+                if resolved_projection_identity is not None:
+                    self._analysis_cache.store(
+                        resolved_projection_identity, detector_findings
+                    )
             findings.extend(detector_findings)
 
         cache_status = AnalysisCacheStatus.from_reused_item_count(hit_count)
@@ -4957,6 +5032,41 @@ class IncrementalAnalysisCacheResolver:
 
         scan_deadline_checkpoint("semantic_descent_context_graph")
         return self._semantic_descent_source.graph_for_modules(self._modules)
+
+    @cached_property
+    def _family_projection_signatures(self) -> FamilyProjectionSignatureCache:
+        """Per-resolver memo of CollectedFamily projection digests across modules."""
+
+        return FamilyProjectionSignatureCache(
+            self._modules,
+            self._cache_identity.presentation_roots,
+        )
+
+    def _projection_cache_identity(
+        self,
+        detector_type: type[IssueDetector],
+        *,
+        has_report_filter: bool,
+    ) -> GlobalDetectorAnalysisCacheIdentity | None:
+        """Exact cache identity keyed strictly on `detector_type`'s CollectedFamily inputs."""
+
+        families = detector_type.carry_forward_projection_families(
+            same_report_roots=True
+        )
+        if not families:
+            return None
+        signature = self._family_projection_signatures.context_signature(families)
+        if signature is None:
+            return None
+        if has_report_filter and not detector_type.allows_unfocused_global_shard():
+            assert self._report_scope is not None
+            signature = self._report_scope.focused_context_signature(signature)
+        return GlobalDetectorAnalysisCacheIdentity.from_global_context(
+            self._config,
+            detector_type,
+            signature,
+            self._cache_identity.presentation_roots,
+        )
 
     @cached_property
     def global_detector_context_signature(self) -> str:
