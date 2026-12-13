@@ -12,9 +12,18 @@ import ast
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 
+from pathlib import Path
+
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import ParsedModule, walk_function_body_nodes
+from nominal_refactor_advisor.ast_tools import (
+    ParsedModule,
+    ParsedModuleSet,
+    collect_family_items,
+    walk_function_body_nodes,
+)
+from nominal_refactor_advisor.detectors._base import DetectorConfig
+from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.detectors._restated_facts import (
     RestatedFact,
     SingleFamilyRestatedFactDetector,
@@ -74,153 +83,127 @@ def _callee_class_name(func: ast.expr) -> str:
     return ""
 
 
-class _StringLiteralCheck(ast.NodeVisitor):
-    def __init__(self) -> None:
-        self.is_str = False
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        self.is_str = ast.unparse(node).startswith(("'", '"'))
-
-
 def _is_string_literal(node: ast.AST) -> bool:
-    probe = _StringLiteralCheck()
-    probe.visit(node)
-    return probe.is_str
+    return isinstance(node, ast.Constant) and isinstance(node.value, str)
 
 
-class _SentinelWalkProbe(ast.NodeVisitor):
-    def __init__(self) -> None:
-        self.found = False
+def _fast_expr_source(node: ast.expr) -> str:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        parts: list[str] = [node.attr]
+        cur: ast.expr = node.value
+        while isinstance(cur, ast.Attribute):
+            parts.append(cur.attr)
+            cur = cur.value
+        if isinstance(cur, ast.Name):
+            parts.append(cur.id)
+            parts.reverse()
+            return ".".join(parts)
+    return ast.unparse(node)
 
-    def visit_Name(self, node: ast.Name) -> None:
-        if node.id in _SENTINEL_NAMES:
-            self.found = True
 
-
-class _AttrReceiverProbe(ast.NodeVisitor):
-    def __init__(self) -> None:
-        self.receiver_src = ""
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.receiver_src = ast.unparse(node.value)
+def _contains_sentinel(expr: ast.AST) -> bool:
+    for child in ast.walk(expr):
+        if isinstance(child, ast.Name) and child.id in _SENTINEL_NAMES:
+            return True
+    return False
 
 
 def _extract_require_mapping_key(node: ast.Call) -> tuple[str, bool]:
     if len(node.args) >= 2 and _is_string_literal(node.args[1]):
-        return (ast.unparse(node.args[0]), True)
+        return (_fast_expr_source(node.args[0]), True)
     return ("", False)
 
 
 def _extract_mapping_get(node: ast.Call) -> tuple[str, bool]:
-    if node.args and _is_string_literal(node.args[0]):
-        attr_probe = _AttrReceiverProbe()
-        attr_probe.visit(node.func)
-        if attr_probe.receiver_src:
-            return (attr_probe.receiver_src, False)
+    if node.args and _is_string_literal(node.args[0]) and isinstance(node.func, ast.Attribute):
+        return (_fast_expr_source(node.func.value), False)
     return ("", False)
 
 
-_MAPPING_CALL_EXTRACTORS: dict[str, Callable[[ast.Call], tuple[str, bool]]] = {
-    "_require_mapping_key": _extract_require_mapping_key,
-    "get": _extract_mapping_get,
-}
-
-
-class _MappingSourceProbe(ast.NodeVisitor):
-    """Extract mapping source expression from `m.get('k', ...)`, `m['k']`, or `_require_mapping_key(m, 'k')`."""
-
-    def __init__(self) -> None:
-        self.mapping_src = ""
-        self.uses_sentinel = False
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
-
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        if _is_string_literal(node.slice):
-            self.mapping_src = ast.unparse(node.value)
-
-    def visit_Call(self, node: ast.Call) -> None:
-        leaf = ExpressionReference.decoded(node.func).terminal_name
-        extractor = _MAPPING_CALL_EXTRACTORS.get(leaf or "")
-        if extractor is not None:
-            self.mapping_src, self.uses_sentinel = extractor(node)
-
-
 def _mapping_source_for_expr(expr: ast.expr) -> tuple[str, bool]:
-    sentinel_probe = _SentinelWalkProbe()
-    sentinel_probe.visit(expr)
-    source_probe = _MappingSourceProbe()
-    source_probe.visit(expr)
-    return (source_probe.mapping_src, sentinel_probe.found or source_probe.uses_sentinel)
+    mapping_src = ""
+    uses_sentinel = False
+    if isinstance(expr, ast.Subscript):
+        if _is_string_literal(expr.slice):
+            mapping_src = _fast_expr_source(expr.value)
+    elif isinstance(expr, ast.Call):
+        func = expr.func
+        if isinstance(func, ast.Attribute) and func.attr == "get":
+            mapping_src, uses_sentinel = _extract_mapping_get(expr)
+        elif isinstance(func, ast.Name) and func.id == "_require_mapping_key":
+            mapping_src, uses_sentinel = _extract_require_mapping_key(expr)
+        elif isinstance(func, ast.Attribute) and func.attr == "_require_mapping_key":
+            mapping_src, uses_sentinel = _extract_require_mapping_key(expr)
+    if not uses_sentinel:
+        uses_sentinel = _contains_sentinel(expr)
+    return (mapping_src, uses_sentinel)
 
 
-class _CallValueProbe(ast.NodeVisitor):
-    def __init__(self) -> None:
-        self.calls: list[ast.Call] = []
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
-
-    def visit_Call(self, node: ast.Call) -> None:
-        self.calls.append(node)
-
-
-class _AssignedCallCollector(ast.NodeVisitor):
-    """Collect simple `var = Call(...)` statements from a function body."""
-
-    def __init__(self) -> None:
-        self.items: list[tuple[ast.stmt, str, ast.Call]] = []
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        if len(node.targets) != 1:
-            return
-        name = ExpressionReference.decoded(node.targets[0]).identifier
-        if not name:
-            return
-        call_probe = _CallValueProbe()
-        call_probe.visit(node.value)
-        if call_probe.calls:
-            self.items.append((node, name, call_probe.calls[0]))
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        name = ExpressionReference.decoded(node.target).identifier
-        if not name:
-            return
-        for val in optional_values(node):
-            call_probe = _CallValueProbe()
-            call_probe.visit(val)
-            if call_probe.calls:
-                self.items.append((node, name, call_probe.calls[0]))
+def _collect_assigned_calls_and_usage(
+    body_nodes: Sequence[ast.AST],
+) -> tuple[
+    list[tuple[ast.stmt, str, ast.Call]],
+    dict[str, set[int]],
+    dict[str, set[int]],
+]:
+    assigned: list[tuple[ast.stmt, str, ast.Call]] = []
+    attr_value_ids: dict[str, set[int]] = {}
+    load_ids: dict[str, set[int]] = {}
+    for node in body_nodes:
+        if isinstance(node, ast.Assign):
+            if (
+                len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and isinstance(node.value, ast.Call)
+            ):
+                assigned.append((node, node.targets[0].id, node.value))
+        elif isinstance(node, ast.AnnAssign):
+            if (
+                isinstance(node.target, ast.Name)
+                and node.value is not None
+                and isinstance(node.value, ast.Call)
+            ):
+                assigned.append((node, node.target.id, node.value))
+        elif isinstance(node, ast.Attribute):
+            if isinstance(node.value, ast.Name):
+                attr_value_ids.setdefault(node.value.id, set()).add(id(node.value))
+        elif isinstance(node, ast.Name):
+            if isinstance(node.ctx, ast.Load):
+                load_ids.setdefault(node.id, set()).add(id(node))
+    return assigned, attr_value_ids, load_ids
 
 
-class _LocalUnpackUsageCollector(ast.NodeVisitor):
-    """Record every `Name` load and whether it sits directly as an `Attribute.value`."""
-
-    def __init__(self) -> None:
-        self.attr_value_ids: dict[str, set[int]] = {}
-        self.load_ids: dict[str, set[int]] = {}
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        name = ExpressionReference.decoded(node.value).identifier
-        if name:
-            self.attr_value_ids.setdefault(name, set()).add(id(node.value))
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if is_load_context(node.ctx):
-            self.load_ids.setdefault(node.id, set()).add(id(node))
+def _iter_scoped_functions(
+    stmts: list[ast.stmt],
+    prefix: str,
+) -> Iterator[tuple[str, FunctionNode]]:
+    for stmt in stmts:
+        if isinstance(stmt, ast.ClassDef):
+            cls_prefix = f"{prefix}.{stmt.name}" if prefix else stmt.name
+            yield from _iter_scoped_functions(stmt.body, cls_prefix)
+        elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            fn_symbol = qualified(prefix, stmt.name)
+            yield fn_symbol, stmt
+            yield from _iter_scoped_functions(stmt.body, fn_symbol)
+        elif isinstance(stmt, (ast.If, ast.For, ast.AsyncFor, ast.While)):
+            yield from _iter_scoped_functions(stmt.body, prefix)
+            if stmt.orelse:
+                yield from _iter_scoped_functions(stmt.orelse, prefix)
+        elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+            yield from _iter_scoped_functions(stmt.body, prefix)
+        elif isinstance(stmt, (ast.Try, ast.TryStar)):
+            yield from _iter_scoped_functions(stmt.body, prefix)
+            for handler in stmt.handlers:
+                yield from _iter_scoped_functions(handler.body, prefix)
+            if stmt.orelse:
+                yield from _iter_scoped_functions(stmt.orelse, prefix)
+            if stmt.finalbody:
+                yield from _iter_scoped_functions(stmt.finalbody, prefix)
+        elif isinstance(stmt, ast.Match):
+            for case in stmt.cases:
+                yield from _iter_scoped_functions(case.body, prefix)
 
 
 class InlineWireHandMapSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
@@ -231,22 +214,18 @@ class InlineWireHandMapSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        index = parsed_module.syntax_index
-        functions: list[tuple[int, FunctionNode]] = [
-            *index.indexed_nodes_of_type(ast.FunctionDef),
-            *index.indexed_nodes_of_type(ast.AsyncFunctionDef),
-        ]
-        for fn_index, fn in functions:
+        for fn_symbol, fn in _iter_scoped_functions(
+            parsed_module.module.body, parsed_module.module_name
+        ):
             if _is_decoder_function(fn.name):
                 continue
-            fn_symbol = qualified(index.lexical_symbol(fn_index), fn.name)
             body_nodes = walk_function_body_nodes(fn.body)
-            assigned_collector = _AssignedCallCollector()
-            usage_collector = _LocalUnpackUsageCollector()
-            for node in body_nodes:
-                assigned_collector.visit(node)
-                usage_collector.visit(node)
-            for stmt, var_name, call in assigned_collector.items:
+            assigned_items, attr_value_ids, load_ids_map = _collect_assigned_calls_and_usage(
+                body_nodes
+            )
+            if not assigned_items:
+                continue
+            for stmt, var_name, call in assigned_items:
                 if call.args or not call.keywords:
                     continue
                 callee_name = _callee_class_name(call.func)
@@ -270,8 +249,8 @@ class InlineWireHandMapSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
                         (callee_name, var_name, str(max_keys), "missing-key-sentinel"),
                     )
                     continue
-                attr_ids = usage_collector.attr_value_ids.get(var_name, set())
-                load_ids = usage_collector.load_ids.get(var_name, set())
+                attr_ids = attr_value_ids.get(var_name, set())
+                load_ids = load_ids_map.get(var_name, set())
                 if max_keys >= _MIN_RAW_MAPPING_KEYS and attr_ids and load_ids <= attr_ids:
                     yield cls.site(
                         parsed_module,
@@ -286,6 +265,25 @@ class InlineWireHandMapDetector(SingleFamilyRestatedFactDetector):
     """Inline `WireClass(k=d.get('k', ...), ...)` hand-map bypassing a boundary decoder."""
 
     module_projection_family = InlineWireHandMapSiteFamily
+    supports_focused_report_scope = True
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        del config
+        sites = [
+            site
+            for module in modules
+            if includes_path(module.path)
+            for item in collect_family_items(module, InlineWireHandMapSiteFamily)
+            for site in item.sites
+        ]
+        if not sites:
+            return []
+        return self.findings_from_sites(sites, None)
     restated = RestatedFact(
         fact="The consumer hand-constructs a local wire record from raw mapping `.get(...)`/`['key']` reads (or `_MISSING_KEY`/`_require_mapping_key`) only to unpack its fields immediately, duplicating the record's boundary schema outside its decoder.",
         owner="The owner is the wire record class itself (`.from_wire(...)` / `.from_mapping(...)` / `FieldCodec.decode(...)`), which should decode once at the ingestion boundary.",

@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.ast_tools import (
+    ParsedModule,
+    ParsedModuleSet,
+    collect_family_items,
+)
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactClassReferenceResolver,
@@ -182,6 +187,73 @@ class OwnerDefaultLiteralOverrideDetector(
         OwnerDefaultLiteralOverrideProjectionFamily,
         CompactModuleClassProjectionFamily,
     )
+    supports_focused_report_scope = True
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        del config
+        target_modules = tuple(m for m in modules if includes_path(m.path))
+        if not target_modules:
+            return []
+        local_projs = [
+            item
+            for m in target_modules
+            for item in collect_family_items(m, OwnerDefaultLiteralOverrideProjectionFamily)
+        ]
+        local_calls = [
+            (proj.module_name, call)
+            for item in local_projs
+            for proj in item.sites
+            for call in proj.literal_calls
+        ]
+        local_owner_names = frozenset(
+            default.owner_qualname.rsplit(".", 1)[-1]
+            for item in local_projs
+            for proj in item.sites
+            for default in proj.owner_defaults
+        )
+        if not local_calls and not local_owner_names:
+            return []
+        local_called_names = frozenset(
+            call.func_parts[-1] for _mod_name, call in local_calls if call.func_parts
+        )
+        proj_modules = list(local_projs)
+        needed_tokens = local_owner_names | local_called_names
+        for m in modules:
+            if includes_path(m.path) or _is_test_path(m.file_path):
+                continue
+            source = m.source
+            if any(tok in source for tok in needed_tokens):
+                proj_modules.extend(
+                    collect_family_items(m, OwnerDefaultLiteralOverrideProjectionFamily)
+                )
+        defaults_by_symbol: dict[str, dict[str, OwnerDefaultConstant]] = {}
+        for mod in proj_modules:
+            for proj in mod.sites:
+                for default in proj.owner_defaults:
+                    defaults_by_symbol.setdefault(default.owner_symbol, {})[
+                        default.param_name
+                    ] = default
+        if not defaults_by_symbol:
+            return []
+        class_projections = tuple(
+            item
+            for m in modules
+            for item in collect_family_items(m, CompactModuleClassProjectionFamily)
+        )
+        class_index = CompactClassFamilyIndex.from_projection_groups(
+            {CompactModuleClassProjectionFamily: class_projections}
+        )
+        class_resolver = CompactClassReferenceResolver.from_index(
+            class_projections, class_index
+        )
+        return self._findings_from_defaults_and_modules(
+            defaults_by_symbol, proj_modules, class_resolver
+        )
     finding_spec = finding_spec_template(
         PatternId.OWNER_DEFAULT_LITERAL_OVERRIDE,
         "Call site passes bare scalar literal for owner-defaulted parameter (TIME-7)",
@@ -222,7 +294,16 @@ class OwnerDefaultLiteralOverrideDetector(
 
         if not defaults_by_symbol:
             return []
+        return self._findings_from_defaults_and_modules(
+            defaults_by_symbol, proj_modules, class_resolver
+        )
 
+    def _findings_from_defaults_and_modules(
+        self,
+        defaults_by_symbol: dict[str, dict[str, OwnerDefaultConstant]],
+        proj_modules: Sequence[OwnerDefaultProjectionModule],
+        class_resolver: CompactClassReferenceResolver,
+    ) -> list[RefactorFinding]:
         sites: list[OwnerDefaultLiteralOverrideSite] = []
         for mod in proj_modules:
             for proj in mod.sites:

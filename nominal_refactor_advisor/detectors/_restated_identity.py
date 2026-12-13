@@ -2,8 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from pathlib import Path
+
+from nominal_refactor_advisor.ast_tools import (
+    CollectedFamily,
+    ParsedModuleSet,
+    collect_family_items,
+)
 
 from nominal_refactor_advisor.class_identity_observations import (
     DeclaredIdentities,
@@ -125,6 +132,7 @@ class RestatedIdentityDetector(
     """A string literal that spells a declared class, module, family member or enum value in a position that uses it."""
 
     module_projection_families = (IdentitySpellingFamily, DeclaredIdentityFamily)
+    supports_focused_report_scope = True
     restated = RestatedFact(
         fact="The string spells a declared identity (a class name, a module's dotted name, a family member's distinct spelling, or an enum member's value), a second copy of it that a rename or a same-spelled sibling breaks silently.",
         owner="The owner is the declaration itself: the class object, the imported module, a method the family declares, or the enum member.",
@@ -150,6 +158,63 @@ class RestatedIdentityDetector(
     compact_shared_group_context_builder = staticmethod(
         DeclaredIdentities.from_projection_groups
     )
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        target_modules = tuple(m for m in modules if includes_path(m.path))
+        if not target_modules:
+            return []
+        decl_items = tuple(
+            item
+            for m in modules
+            for item in collect_family_items(m, DeclaredIdentityFamily)
+        )
+        local_decl_strings: set[str] = set()
+        for m in target_modules:
+            local_decl_strings.add(m.module_name)
+            for item in collect_family_items(m, DeclaredIdentityFamily):
+                for cls_decl in item.classes:
+                    local_decl_strings.add(cls_decl.name)
+                    for _attr, val in cls_decl.constants:
+                        local_decl_strings.add(val)
+                    for _attr, val in cls_decl.keywords:
+                        local_decl_strings.add(val)
+                    for val in cls_decl.enumerators:
+                        local_decl_strings.add(val)
+        local_decl_strings.discard("")
+        site_items = [
+            item
+            for m in target_modules
+            for item in collect_family_items(m, IdentitySpellingFamily)
+        ]
+        if local_decl_strings:
+            for m in modules:
+                if includes_path(m.path):
+                    continue
+                source = m.source
+                if any(tok in source for tok in local_decl_strings):
+                    site_items.extend(collect_family_items(m, IdentitySpellingFamily))
+        if not site_items:
+            return []
+        projections_by_family: dict[type[CollectedFamily], Sequence[object]] = {
+            IdentitySpellingFamily: tuple(site_items),
+            DeclaredIdentityFamily: decl_items,
+        }
+        context = DeclaredIdentities.from_projection_groups(projections_by_family)
+        resolved = [
+            found
+            for sm in site_items
+            for site in sm.sites
+            if (found := context.resolve(site)) is not None
+        ]
+        if not resolved:
+            return []
+        del config
+        return super().findings_from_sites(resolved, context.with_carriers(resolved))
 
     def _findings_from_compact_projection_groups_context(
         self,

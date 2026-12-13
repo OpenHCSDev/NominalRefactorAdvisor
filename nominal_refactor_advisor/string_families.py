@@ -386,6 +386,39 @@ class StringKeySiteModule:
     sites: tuple[StringKeySite, ...]
 
 
+def _iter_module_functions(
+    stmts: list[ast.stmt],
+) -> Iterator[ast.FunctionDef | ast.AsyncFunctionDef]:
+    """Yield every FunctionDef/AsyncFunctionDef in `stmts` without walking expressions."""
+
+    stack: list[list[ast.stmt]] = [stmts]
+    while stack:
+        block = stack.pop()
+        for stmt in block:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                yield stmt
+                stack.append(stmt.body)
+            elif isinstance(stmt, ast.ClassDef):
+                stack.append(stmt.body)
+            elif isinstance(stmt, (ast.If, ast.For, ast.AsyncFor, ast.While)):
+                stack.append(stmt.body)
+                if stmt.orelse:
+                    stack.append(stmt.orelse)
+            elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+                stack.append(stmt.body)
+            elif isinstance(stmt, (ast.Try, ast.TryStar)):
+                stack.append(stmt.body)
+                for handler in stmt.handlers:
+                    stack.append(handler.body)
+                if stmt.orelse:
+                    stack.append(stmt.orelse)
+                if stmt.finalbody:
+                    stack.append(stmt.finalbody)
+            elif isinstance(stmt, ast.Match):
+                for case in stmt.cases:
+                    stack.append(case.body)
+
+
 class StringKeySiteFamily(ShapeFamily[StringKeySiteModule]):
     """Every if/elif chain and match statement whose arms select by string literal."""
 
@@ -398,7 +431,7 @@ class StringKeySiteFamily(ShapeFamily[StringKeySiteModule]):
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[StringKeySite]:
         ast_ctx = _StdlibAstModuleContext(parsed_module)
-        for function in FunctionDefinition.within(ast.walk(parsed_module.module)):
+        for function in _iter_module_functions(parsed_module.module.body):
             decoder = function.name in DECODER_NAMES
             nested: set[int] = set()
             init_vars, init_seqs = ast_ctx.initial_scope(function)
