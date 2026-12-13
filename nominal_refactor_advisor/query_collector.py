@@ -14,7 +14,6 @@ from nominal_refactor_advisor.ast_field_decoders import (
     declared_annotations,
     import_modules,
     optional_values,
-    variadic_parameters,
 )
 from nominal_refactor_advisor.ast_projection import AstNodeVisitor, ExpressionReference, ShallowAstNodeProbe
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
@@ -1964,7 +1963,6 @@ class _ReferenceAndFieldCollector(AstNodeVisitor):
             *node.args.posonlyargs,
             *node.args.args,
             *node.args.kwonlyargs,
-            *variadic_parameters(node.args),
         ):
             for annotation in declared_annotations(arg):
                 self.visit(annotation)
@@ -1974,6 +1972,20 @@ class _ReferenceAndFieldCollector(AstNodeVisitor):
                 e_name = self._elem_type_from_annotation(annotation)
                 if e_name:
                     param_elem_types[arg.arg] = e_name
+        if node.args.vararg is not None:
+            for annotation in declared_annotations(node.args.vararg):
+                self.visit(annotation)
+                t_name = self._type_from_annotation(annotation)
+                if t_name:
+                    param_elem_types[node.args.vararg.arg] = t_name
+        if node.args.kwarg is not None:
+            for annotation in declared_annotations(node.args.kwarg):
+                self.visit(annotation)
+                t_name = self._type_from_annotation(annotation)
+                if t_name:
+                    param_elem_types[node.args.kwarg.arg] = (
+                        f"{_MAPPING_VALUE_MARK}{t_name}"
+                    )
         for annotation in declared_annotations(node):
             self.visit(annotation)
             ret_type = self._type_from_annotation(annotation)
