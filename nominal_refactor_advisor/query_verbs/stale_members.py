@@ -29,6 +29,7 @@ from nominal_refactor_advisor.installed_ancestry import (
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
+from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_records import ReadAccess, WriteAccess
 from nominal_refactor_advisor.query_report_rows import CallSiteRow, QueryPayload, QueryReportRow
 from nominal_refactor_advisor.query_verbs.base import SubtreeScopedQueryVerb
@@ -484,28 +485,42 @@ class StaleMembersQueryVerb(SubtreeScopedQueryVerb):
     )
 
     @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        super().configure_parser(parser)
+        ResultLimit.add_argument(
+            parser, default=0, what="Max stale reads/keywords per section"
+        )
+
+    @classmethod
     def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:
         stale = StaleReferences(index)
         reads = [read for read in stale.reads() if cls.in_scope(args, read.location)]
         keywords = [
             keyword for keyword in stale.keywords() if cls.in_scope(args, keyword.location)
         ]
+        limit: ResultLimit = args.limit
+        shown_reads = limit.take(reads)
+        shown_keywords = limit.take(keywords)
         lines = [
             cls.heading(index, args),
             f"  summary: stale_reads={len(reads)} | stale_keywords={len(keywords)}",
             "",
             f"[READS OF UNDECLARED MEMBERS] ({len(reads)}):",
-            *(read.line() for read in reads),
+            *(read.line() for read in shown_reads),
+            *limit.more(len(reads), "  "),
             "",
             f"[KEYWORDS NO CALLEE ACCEPTS] ({len(keywords)}):",
-            *(keyword.line() for keyword in keywords),
+            *(keyword.line() for keyword in shown_keywords),
+            *limit.more(len(keywords), "  "),
         ]
         return QueryResult.from_lines(
             lines,
             {
                 "root": str(index.root),
                 "in_subtrees": list(args.in_subtrees),
-                "stale_reads": [read.to_payload() for read in reads],
-                "stale_keywords": [keyword.to_payload() for keyword in keywords],
+                "stale_reads": [read.to_payload() for read in shown_reads],
+                "stale_reads_total": len(reads),
+                "stale_keywords": [keyword.to_payload() for keyword in shown_keywords],
+                "stale_keywords_total": len(keywords),
             },
         )
