@@ -395,8 +395,9 @@ class _ClassMemberStmtProbe(ShallowAstNodeProbe):
 
 
 def _method_digests(class_node: ast.ClassDef) -> tuple[tuple[str, str], ...]:
-    """Each method's digest over its decorators, parameters and body, its docstring left out:
-    equal digests are one implementation written twice (`nra query shared-members`)."""
+    """Each member's full-AST digest (methods: decorators, parameters and body without docstring;
+    fields/attributes: full annotation and value AST): equal digests are one declaration written
+    twice (`nra query shared-members`)."""
 
     probe = _MethodDigestProbe()
     for stmt in class_node.body:
@@ -414,11 +415,34 @@ class _MethodDigestProbe(ShallowAstNodeProbe):
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self.digests.append((node.name, _implementation_digest(node)))
 
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        attr_name = _bare_name_id(node.target)
+        if attr_name:
+            self.digests.append((attr_name, _field_declaration_digest(node)))
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        digest = _assign_declaration_digest(node.value)
+        for target in node.targets:
+            attr_name = _bare_name_id(target)
+            if attr_name:
+                self.digests.append((attr_name, digest))
+
 
 def _implementation_digest(function: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
     body = function.body[1:] if ast.get_docstring(function) is not None else function.body
     shape = "\n".join(ast.dump(node) for node in (*function.decorator_list, function.args, *body))
     return hashlib.sha256(shape.encode()).hexdigest()[:16]
+
+
+def _field_declaration_digest(node: ast.AnnAssign) -> str:
+    parts = [ast.dump(node.annotation)]
+    for val in optional_values(node):
+        parts.append(ast.dump(val))
+    return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:16]
+
+
+def _assign_declaration_digest(value: ast.expr) -> str:
+    return hashlib.sha256(ast.dump(value).encode()).hexdigest()[:16]
 
 
 def _extract_class_members(class_node: ast.ClassDef) -> tuple[ClassMemberTuple, ...]:
