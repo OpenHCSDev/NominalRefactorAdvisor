@@ -2130,17 +2130,20 @@ ClassProjectionT = TypeVar("ClassProjectionT", bound=CompactModuleClassHeader)
 @dataclass(frozen=True)
 class ModuleClassHeader(ParsedModuleFact):
     """One module's complete class declarations, body facets included. A fact of
-    the parse, like ModuleClassHeaderCore: a goal run's states hand unchanged
-    parses from stage to stage, so each unchanged module is declared once per run
-    instead of once per scan."""
+    the parse backed by `CompactModuleClassHeaderFamily`: warm runs read unchanged
+    modules from the sharded collected-family cache instead of re-walking AST."""
 
     header: CompactModuleClassHeader
 
     @classmethod
     def derive(cls, parsed_module: ParsedModule) -> Self:
-        return cls(
-            CompactModuleClassHeader.declared_in(parsed_module, include_body_facets=True)
+        existing = parsed_module.in_memory_family_batch(
+            CompactModuleClassProjectionFamily
         )
+        if existing is not None and existing.items:
+            return cls(existing.items[0])
+        (header,) = parsed_module.family_batch(CompactModuleClassHeaderFamily).items
+        return cls(header)
 
 
 @dataclass(frozen=True)
@@ -6549,12 +6552,8 @@ def field_declaration_settled_projections(
     return settled_tuple
 
 
-class CompactInstalledClassHeaderFamily(CollectedFamily[CompactModuleClassHeader]):
-    """Lightweight class/import header projection for installed third-party modules.
-
-    Skips method-body AST unparsing and scan-only syntax facets that no caller of
-    `InstalledClassDeclarations` reads.
-    """
+class CompactModuleClassHeaderFamily(CollectedFamily[CompactModuleClassHeader]):
+    """Persist complete per-module class/import header declarations across runs."""
 
     item_type = CompactModuleClassHeader
     cache_payload_max_bytes = 3_000_000
@@ -6564,7 +6563,11 @@ class CompactInstalledClassHeaderFamily(CollectedFamily[CompactModuleClassHeader
         cls,
         parsed_module: ParsedModule,
     ) -> list[CompactModuleClassHeader]:
-        return [CompactModuleClassHeader.from_module(parsed_module)]
+        return [
+            CompactModuleClassHeader.declared_in(
+                parsed_module, include_body_facets=True
+            )
+        ]
 
 
 def _collect_demanded_class_projection_from_ast(
@@ -9311,7 +9314,7 @@ class InstalledClassDeclarations:
     ) -> CompactModuleClassHeader | None:
         found = InstalledModule.family_items(
             module_name,
-            CompactInstalledClassHeaderFamily,
+            CompactModuleClassHeaderFamily,
             repo_root=repo_root,
         )
         if found is None:
@@ -9335,7 +9338,7 @@ class InstalledClassDeclarations:
     ) -> CompactModuleClassHeader | None:
         found = InstalledModule.family_items(
             module_name,
-            CompactInstalledClassHeaderFamily,
+            CompactModuleClassHeaderFamily,
             stub=True,
             repo_root=repo_root,
         )

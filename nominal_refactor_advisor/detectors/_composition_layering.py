@@ -44,15 +44,10 @@ class LayeringViolationCandidate(ModuleNameSite):
 def _layering_projections(
     modules: ParsedModuleSet,
 ) -> tuple[CompositionLayeringModuleFacts, ...]:
-    known = frozenset(module.module_name for module in modules)
     return tuple(
         fact
         for module in modules
-        for fact in (
-            module.family_batch(CompositionLayeringModuleFamily).items
-            if module.has_family_batch(CompositionLayeringModuleFamily)
-            else CompositionLayeringModuleFamily.collect_with_known(module, known)
-        )
+        for fact in module.family_batch(CompositionLayeringModuleFamily).items
     )
 
 
