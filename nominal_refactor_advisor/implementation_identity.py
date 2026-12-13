@@ -7,12 +7,16 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, fields, is_dataclass
 from functools import cache, lru_cache
 import hashlib
+import keyword
 from pathlib import Path
+import re
 import sys
 from types import ModuleType
 from typing import Self, get_args
 
 from nominal_refactor_advisor.scan_cache import ScanCache
+
+_ANNOTATION_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 @dataclass(frozen=True)
@@ -314,12 +318,18 @@ def _annotation_dependencies(
 @lru_cache(maxsize=4096)
 def _annotation_reference_names(annotation: str) -> tuple[str, ...]:
     """Reuse syntax across scans; resolve each name in its own live globals."""
+    if "." not in annotation and "'" not in annotation and '"' not in annotation:
+        return tuple(
+            tok
+            for tok in _ANNOTATION_IDENT_RE.findall(annotation)
+            if not keyword.iskeyword(tok)
+        )
     try:
         annotation_tree = ast.parse(annotation, mode="eval")
     except SyntaxError:
         return ()
-    names = []
-    annotation_stack = [annotation_tree]
+    names: list[str] = []
+    annotation_stack: list[ast.AST] = [annotation_tree]
     while annotation_stack:
         annotation_node = annotation_stack.pop()
         if isinstance(annotation_node, ast.Name):

@@ -1711,14 +1711,14 @@ class FakeStandInDetector(
         )
         if not target_modules:
             return []
-        scope = _ProductionScope.of(modules)
         target_tests = tuple(
             module
             for module in target_modules
-            if module.module_name not in scope.modules_by_name
+            if SiblingTestModules.repository_test(module)
         )
         if not target_tests:
             return []
+        scope = _ProductionScope.of(modules)
         candidates = sorted(
             (
                 candidate

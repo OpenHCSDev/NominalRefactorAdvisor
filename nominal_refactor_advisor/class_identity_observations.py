@@ -511,9 +511,37 @@ class DeclaredIdentityFamily(ShapeFamily[ModuleDeclarations]):
         )
         return cls._installed(module_name, effective_root)
 
+    @staticmethod
+    def _iter_class_defs(body: Sequence[ast.stmt]) -> Iterator[ast.ClassDef]:
+        stack: list[Sequence[ast.stmt]] = [body]
+        while stack:
+            stmts = stack.pop()
+            for stmt in stmts:
+                if isinstance(stmt, ast.ClassDef):
+                    yield stmt
+                    stack.append(stmt.body)
+                elif isinstance(
+                    stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.With, ast.AsyncWith)
+                ):
+                    stack.append(stmt.body)
+                elif isinstance(stmt, (ast.If, ast.For, ast.AsyncFor, ast.While)):
+                    stack.append(stmt.body)
+                    if stmt.orelse:
+                        stack.append(stmt.orelse)
+                elif isinstance(stmt, (ast.Try, ast.TryStar)):
+                    stack.append(stmt.body)
+                    for handler in stmt.handlers:
+                        stack.append(handler.body)
+                    if stmt.orelse:
+                        stack.append(stmt.orelse)
+                    if stmt.finalbody:
+                        stack.append(stmt.finalbody)
+                elif isinstance(stmt, ast.Match):
+                    for case in stmt.cases:
+                        stack.append(case.body)
+
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[ModuleDeclarations]:
-        index = parsed_module.syntax_index
         names = parsed_module.fact(QualifiedNames)
         has_name_attr = cls.NAME in parsed_module.source
         top_level = {
@@ -521,6 +549,11 @@ class DeclaredIdentityFamily(ShapeFamily[ModuleDeclarations]):
             for statement in parsed_module.module.body
             if isinstance(statement, ast.ClassDef)
         }
+        class_nodes = (
+            tuple(cls._iter_class_defs(parsed_module.module.body))
+            if "class " in parsed_module.source
+            else ()
+        )
         return [
             ModuleDeclarations(
                 module_name=parsed_module.module_name,
@@ -532,7 +565,7 @@ class DeclaredIdentityFamily(ShapeFamily[ModuleDeclarations]):
                         id(node) in top_level,
                         check_writes_name=has_name_attr,
                     )
-                    for _node_index, node in index.indexed_nodes_of_type(ast.ClassDef)
+                    for node in class_nodes
                 ),
                 imports=tuple(sorted(names.imports.items())),
                 from_imports=tuple(cls.from_imports(parsed_module)),
@@ -556,7 +589,7 @@ class DeclaredIdentityFamily(ShapeFamily[ModuleDeclarations]):
                         sorted(
                             {
                                 qualified
-                                for node in index.breadth_first_nodes
+                                for node in ast.walk(parsed_module.module)
                                 for receiver in cls.renamed_receivers(node)
                                 if (qualified := names.qualified(receiver))
                             }
