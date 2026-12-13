@@ -8,7 +8,7 @@ import json
 import pickle
 import sys
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import astuple, dataclass
 from functools import cache, cached_property, partial
 from pathlib import Path
@@ -74,8 +74,99 @@ class ModuleCompilationContext(PythonImportNamespace):
 
 
 @dataclass(frozen=True)
-class ModuleSummaryInput(ModuleCompilationContext, QuerySyntaxInput):
-    """Every semantic input to a summary, including the positioned syntax digest."""
+class SummaryInput(ModuleCompilationContext, QuerySyntaxInput):
+    """Shared compilation-input authority for disk-parsed and caller-captured AST summaries."""
+
+    cache_bucket_name: ClassVar[str]
+
+    @abstractmethod
+    def recontext_inputs(
+        self, identity: PythonImportNamespace, repo_roots: frozenset[str]
+    ) -> SummaryInput: ...
+
+    @abstractmethod
+    def recontext_request(
+        self,
+        next_inputs: SummaryInput,
+        summary: ModuleSummary,
+        syntax_bytes_for: Callable[[QuerySyntaxInput], bytes],
+        source_path: str,
+    ) -> PendingModuleSummary: ...
+
+    def cache_records(
+        self, summary: ModuleSummary, syntax: bytes
+    ) -> tuple[tuple[str, str, object], ...]:
+        """Ordered `(bucket, cache_key, payload)` records to publish atomically."""
+        del syntax
+        return ((self.cache_bucket_name, self.cache_key, summary),)
+
+    def verify_compiled(self, summary: ModuleSummary, syntax: bytes) -> None:
+        if summary.inputs != self or summary.source_text.digest != self.source_digest:
+            raise ValueError("Compiled module did not retain its admitted inputs")
+        self.verify_syntax(syntax)
+
+    def verify_syntax(self, syntax: bytes) -> None:
+        if syntax:
+            raise ValueError("Source summary must not carry a syntax certificate")
+
+
+@dataclass(frozen=True)
+class SourceSummaryInput(SummaryInput):
+    """Disk-parsed module summary input: `(source_digest, interpreter)` fixes the AST uniquely."""
+
+    cache_bucket_name = "context-v2"
+
+    @classmethod
+    def from_source(
+        cls,
+        identity: PythonImportNamespace,
+        repo_roots: frozenset[str],
+        *,
+        source_digest: str,
+        producer_revision: str,
+    ) -> SourceSummaryInput:
+        return cls.bind_source(
+            identity, repo_roots, source_digest=source_digest,
+            producer_revision=producer_revision,
+        )()
+
+    def recover_tree(
+        self,
+        source_text: QuerySourceText,
+        syntax_bytes_for: Callable[[QuerySyntaxInput], bytes],
+    ) -> ast.Module:
+        del syntax_bytes_for
+        if source_text.digest != self.source_digest:
+            raise ValueError(f"Source text digest mismatch for {self.import_name}")
+        return source_text.parse(self.import_name)
+
+    def recontext_inputs(
+        self, identity: PythonImportNamespace, repo_roots: frozenset[str]
+    ) -> SourceSummaryInput:
+        return SourceSummaryInput.from_source(
+            identity, repo_roots, source_digest=self.source_digest,
+            producer_revision=self.producer_revision,
+        )
+
+    def recontext_request(
+        self,
+        next_inputs: SummaryInput,
+        summary: ModuleSummary,
+        syntax_bytes_for: Callable[[QuerySyntaxInput], bytes],
+        source_path: str,
+    ) -> PendingModuleSummary:
+        del syntax_bytes_for
+        assert isinstance(next_inputs, SourceSummaryInput)
+        return SourceModuleSummaryRequest(
+            inputs=next_inputs, source_text=summary.source_text, source_path=source_path
+        )
+
+
+@dataclass(frozen=True)
+class ModuleSummaryInput(SummaryInput):
+    """Caller-captured AST summary input, keyed by its exact positioned syntax certificate."""
+
+    cache_bucket_name = "modules-v2"
 
     syntax_digest: str
 
@@ -101,6 +192,55 @@ class ModuleSummaryInput(ModuleCompilationContext, QuerySyntaxInput):
             producer_revision=producer_revision,
         )(syntax_digest=syntax_digest)
 
+    def recover_tree(
+        self,
+        source_text: QuerySourceText,
+        syntax_bytes_for: Callable[[QuerySyntaxInput], bytes],
+    ) -> ast.Module:
+        del source_text
+        raw = syntax_bytes_for(self)
+        if hashlib.sha256(raw).hexdigest() != self.syntax_digest:
+            raise ValueError(f"Syntax certificate digest mismatch for {self.cache_key}")
+        return self.decode_tree(raw)
+
+    def recontext_inputs(
+        self, identity: PythonImportNamespace, repo_roots: frozenset[str]
+    ) -> ModuleSummaryInput:
+        return ModuleSummaryInput.from_digest(
+            identity, self.syntax_digest, repo_roots,
+            source_digest=self.source_digest, producer_revision=self.producer_revision,
+        )
+
+    def recontext_request(
+        self,
+        next_inputs: SummaryInput,
+        summary: ModuleSummary,
+        syntax_bytes_for: Callable[[QuerySyntaxInput], bytes],
+        source_path: str,
+    ) -> PendingModuleSummary:
+        del source_path
+        assert isinstance(next_inputs, ModuleSummaryInput)
+        # Retain the certified original bytes. Re-pickling an equal AST can
+        # change incidental object sharing and manufacture a new identity.
+        return ModuleSummaryRequest(
+            inputs=next_inputs,
+            syntax=syntax_bytes_for(self),
+            source_text=summary.source_text,
+        )
+
+    def cache_records(
+        self, summary: ModuleSummary, syntax: bytes
+    ) -> tuple[tuple[str, str, object], ...]:
+        # Publish the input before any fact payload that may later require it.
+        return (
+            ("syntax-v2", self.cache_key, syntax),
+            *super().cache_records(summary, syntax),
+        )
+
+    def verify_syntax(self, syntax: bytes) -> None:
+        if hashlib.sha256(syntax).hexdigest() != self.syntax_digest:
+            raise ValueError("Compiled module syntax certificate digest mismatch")
+
 
 @dataclass(frozen=True)
 class ModuleSummaryPreparation(ABC):
@@ -110,14 +250,14 @@ class ModuleSummaryPreparation(ABC):
         return ()
 
     @abstractmethod
-    def finish(self, compiled: Mapping[ModuleCompilationContext, ModuleSummary]) -> ModuleSummary: ...
+    def finish(self, compiled: Mapping[SummaryInput, ModuleSummary]) -> ModuleSummary: ...
 
 
 @dataclass(frozen=True)
 class PositionedModuleSummary(ModuleSummaryPreparation, QuerySourceSnapshot):
     """Text and positioned syntax share the compilation's one authenticated input."""
 
-    inputs: ModuleSummaryInput
+    inputs: SummaryInput
     source_text: QuerySourceText
 
     @property
@@ -126,76 +266,49 @@ class PositionedModuleSummary(ModuleSummaryPreparation, QuerySourceSnapshot):
 
 
 @dataclass(frozen=True)
-class PendingModuleSummary(ModuleSummaryPreparation):
+class PendingModuleSummary(PositionedModuleSummary):
     """The independent worker owns any remaining syntax preparation."""
 
     parsed_source_count: ClassVar[int] = 0
 
-    @property
     @abstractmethod
-    def request_key(self) -> ModuleCompilationContext: ...
-
-    @abstractmethod
-    def prepare(self) -> tuple[ModuleSummaryRequest, ast.Module]: ...
-
-    @abstractmethod
-    def inputs_for_digest(self, syntax_digest: str) -> ModuleSummaryInput: ...
+    def prepare(self) -> tuple[SummaryInput, QuerySourceText, bytes, ast.Module]: ...
 
     def pending(self) -> tuple[PendingModuleSummary, ...]:
         return (self,)
 
-    def finish(self, compiled: Mapping[ModuleCompilationContext, ModuleSummary]) -> ModuleSummary:
-        return compiled[self.request_key]
+    def finish(self, compiled: Mapping[SummaryInput, ModuleSummary]) -> ModuleSummary:
+        return compiled[self.inputs]
 
 
 @dataclass(frozen=True)
-class ModuleSummaryRequest(PositionedModuleSummary, PendingModuleSummary):
+class ModuleSummaryRequest(PendingModuleSummary):
+    inputs: ModuleSummaryInput
     syntax: bytes
 
-    @property
-    def request_key(self) -> ModuleCompilationContext:
-        return self.inputs
-
-    def prepare(self) -> tuple[ModuleSummaryRequest, ast.Module]:
-        return self, self.inputs.decode_tree(self.syntax)
-
-    def inputs_for_digest(self, syntax_digest: str) -> ModuleSummaryInput:
-        return self.inputs
+    def prepare(self) -> tuple[ModuleSummaryInput, QuerySourceText, bytes, ast.Module]:
+        return self.inputs, self.source_text, self.syntax, self.inputs.decode_tree(self.syntax)
 
 
 @dataclass(frozen=True)
 class SourceModuleSummaryRequest(PendingModuleSummary):
-    """Exact captured disk text; no file read or retained AST enters the worker."""
+    """Exact captured disk text; no AST pickle leaves the worker."""
 
     parsed_source_count = 1
 
-    context: ModuleCompilationContext
-    source_text: QuerySourceText
+    inputs: SourceSummaryInput
     source_path: str
 
-    @property
-    def request_key(self) -> ModuleCompilationContext:
-        return self.context
-
-    def prepare(self) -> tuple[ModuleSummaryRequest, ast.Module]:
-        tree = self.source_text.parse(self.source_path)
-        syntax = ModuleSummaryInput.syntax_bytes(tree)
-        inputs = self.inputs_for_digest(hashlib.sha256(syntax).hexdigest())
-        if inputs.interpreter != self.context.interpreter:
+    def prepare(self) -> tuple[SourceSummaryInput, QuerySourceText, bytes, ast.Module]:
+        if query_runtime_identity() != self.inputs.interpreter:
             raise ValueError("Worker interpreter differs from admitted source context")
-        return ModuleSummaryRequest(inputs=inputs, source_text=self.source_text, syntax=syntax), tree
-
-    def inputs_for_digest(self, syntax_digest: str) -> ModuleSummaryInput:
-        return ModuleSummaryInput.from_digest(
-            self.context, syntax_digest, self.context.repo_roots,
-            source_digest=self.context.source_digest,
-            producer_revision=self.context.producer_revision,
-        )
+        tree = self.source_text.parse(self.source_path)
+        return self.inputs, self.source_text, b"", tree
 
 
 @dataclass(frozen=True)
 class CompiledModuleSummary:
-    """The worker returns facts with the positioned syntax that produced them."""
+    """The worker returns facts with any caller-captured syntax certificate."""
 
     summary: ModuleSummary
     syntax: bytes
@@ -207,8 +320,8 @@ class ModuleSummary(PositionedModuleSummary):
 
     The owned record constructor retains its declared field schema. Deferring
     only its source metadata avoids another field roster or forwarding facade.
-    The summary authority retains syntax separately for context changes; normal
-    fact readers do not need to load that certificate.
+    Disk-parsed summaries recover syntax from their admitted `source_text` on
+    demand; caller-captured ASTs retain a separate syntax certificate.
     """
 
     record_factory: partial[QueryModuleRecord]
@@ -216,7 +329,7 @@ class ModuleSummary(PositionedModuleSummary):
     field_accesses: tuple[FieldAccessTuple, ...]
     call_sites: tuple[CallSiteTuple, ...]
 
-    def finish(self, compiled: Mapping[ModuleCompilationContext, ModuleSummary]) -> ModuleSummary:
+    def finish(self, compiled: Mapping[SummaryInput, ModuleSummary]) -> ModuleSummary:
         return self
 
     def at_source(self, source_path: str, *, mtime_ns: int, byte_size: int) -> QueryModuleRecord:

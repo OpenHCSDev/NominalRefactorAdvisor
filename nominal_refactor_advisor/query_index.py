@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import gc
 import hashlib
 import os
 import pickle
@@ -40,12 +41,15 @@ from nominal_refactor_advisor.python_module_identity import PythonModulePathIden
 from nominal_refactor_advisor.query_ast import _summarize_module, compile_summary_request
 from nominal_refactor_advisor.query_external import ExternalModuleClasses, ExternalModuleSource
 from nominal_refactor_advisor.query_compilation import (
-    ModuleCompilationContext,
-    SourceModuleSummaryRequest,
+    CompiledModuleSummary,
     ModuleSummary,
     ModuleSummaryInput,
     ModuleSummaryPreparation,
     ModuleSummaryRequest,
+    PendingModuleSummary,
+    SourceModuleSummaryRequest,
+    SourceSummaryInput,
+    SummaryInput,
     query_runtime_identity,
 )
 from nominal_refactor_advisor.query_records import (
@@ -563,15 +567,52 @@ def _tarjan_sccs(
     return sccs
 
 
-def _write_pickle_atomic(path: Path, payload: object) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name, suffix=".tmp", delete=False)
+_ENSURED_SHARD_DIRS: set[Path] = set()
+
+
+def _sharded_cache_path(directory: Path, bucket: str, cache_key: str) -> Path:
+    return directory / bucket / cache_key[:2] / f"{cache_key}.pkl"
+
+
+def _write_pickle_atomic(
+    path: Path, payload: object, ensured_dirs: set[Path] | None = None
+) -> None:
+    parent = path.parent
+    if ensured_dirs is None or parent not in ensured_dirs:
+        parent.mkdir(parents=True, exist_ok=True)
+        if ensured_dirs is not None:
+            ensured_dirs.add(parent)
+    raw = pickle.dumps(payload, protocol=pickle.HIGHEST_PROTOCOL)
+    temporary = tempfile.NamedTemporaryFile(
+        dir=parent, prefix=path.name, suffix=".tmp", delete=False
+    )
+    tmp_path = Path(temporary.name)
     try:
         with temporary:
-            pickle.dump(payload, temporary, protocol=pickle.HIGHEST_PROTOCOL)
-        os.replace(temporary.name, path)
-    finally:
-        Path(temporary.name).unlink(missing_ok=True)
+            temporary.write(raw)
+        os.replace(tmp_path, path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+@dataclass(frozen=True)
+class _WorkerSummaryPublisher:
+    """Compile and atomically publish one summary inside a forked worker."""
+
+    directory: Path
+
+    def __call__(self, request: PendingModuleSummary) -> CompiledModuleSummary:
+        result = compile_summary_request(request)
+        summary = result.summary
+        summary.inputs.verify_compiled(summary, result.syntax)
+        for bucket, cache_key, payload in summary.inputs.cache_records(summary, result.syntax):
+            _write_pickle_atomic(
+                _sharded_cache_path(self.directory, bucket, cache_key),
+                payload,
+                _ENSURED_SHARD_DIRS,
+            )
+        return result
 
 
 class _ModuleSummaries:
@@ -584,36 +625,30 @@ class _ModuleSummaries:
         self._syntax: dict[str, bytes] = {}
         self._trees: dict[str, ast.Module] = {}
 
-    def get(self, inputs: ModuleSummaryInput) -> ModuleSummary | None:
+    def get(self, inputs: SummaryInput) -> ModuleSummary | None:
         return None
 
     def external_classes(self, source: ExternalModuleSource) -> ExternalModuleClasses | None:
-        compiled = source.compile()
-        if compiled is None:
-            return None
-        classes, syntax = compiled
-        self.store_syntax(classes, syntax)
-        return classes
-
-    def store(self, inputs: ModuleSummaryInput, summary: ModuleSummary) -> None:
-        """The nonpersistent authority keeps no disk state."""
+        return source.compile()
 
     def syntax_for(self, inputs: QuerySyntaxInput) -> bytes:
         """Recover the original positioned syntax only when context changes."""
         return self._syntax[inputs.cache_key]
 
-    def store_syntax(self, inputs: QuerySyntaxInput, syntax: bytes) -> None:
-        self._syntax[inputs.cache_key] = syntax
-
-    def decode_tree(self, inputs: QuerySyntaxInput) -> ast.Module:
-        """Recover compilation syntax without retaining every rebuilt module's AST."""
-        return inputs.decode_tree(self.syntax_for(inputs))
-
-    def tree_for(self, inputs: QuerySyntaxInput) -> ast.Module:
+    def tree_for(self, snapshot: QuerySourceSnapshot) -> ast.Module:
         """Retain only syntax explicitly requested for source rendering."""
-        if inputs.cache_key not in self._trees:
-            self._trees[inputs.cache_key] = self.decode_tree(inputs)
-        return self._trees[inputs.cache_key]
+        key = snapshot.syntax_input.cache_key
+        if key not in self._trees:
+            self._trees[key] = snapshot.recover_snapshot_tree(self.syntax_for)
+        return self._trees[key]
+
+    def source_inputs_for(
+        self, identity: PythonModulePathIdentity, roots: frozenset[str], *, source_digest: str
+    ) -> SourceSummaryInput:
+        return SourceSummaryInput.from_source(
+            identity, roots, source_digest=source_digest,
+            producer_revision=query_cache_revision(_summarize_module.__module__),
+        )
 
     def inputs_for(
         self, identity: PythonModulePathIdentity, syntax_digest: str, roots: frozenset[str],
@@ -637,31 +672,47 @@ class _ModuleSummaries:
             inputs=inputs, syntax=syntax, source_text=source_text
         )
 
+    def prepare_all(
+        self, sources: Sequence[_QuerySource], roots: frozenset[str]
+    ) -> tuple[ModuleSummaryPreparation, ...]:
+        return tuple(source.prepare_summary(self, roots) for source in sources)
+
+    def worker_compiler(self) -> Callable[[PendingModuleSummary], CompiledModuleSummary]:
+        return compile_summary_request
+
+    def publish_compiled(self, summary: ModuleSummary, syntax: bytes) -> None:
+        if syntax:
+            self._syntax[summary.inputs.cache_key] = syntax
+
     def complete(
         self, preparations: Sequence[ModuleSummaryPreparation],
     ) -> tuple[ModuleSummary, ...]:
-        """Only misses enter the bounded worker plan; publish once in source order."""
+        """Only misses enter the bounded worker plan; publish in parallel across workers."""
         requests = {
-            request.request_key: request
+            request.inputs: request
             for preparation in preparations
             for request in preparation.pending()
         }
         CliProgress.phase(
             f"Summaries: {len(preparations)} modules; {len(requests)} need compilation"
         )
-        plan = ReceivingAnalysisWorkerPlan(0, len(requests))
-        results = plan.map(compile_summary_request, requests.values())
-        compiled: dict[ModuleCompilationContext, ModuleSummary] = {}
+        if not requests:
+            return tuple(preparation.finish({}) for preparation in preparations)
+        plan = ReceivingAnalysisWorkerPlan(
+            0,
+            len(requests),
+            minimum_auto_work_items=32,
+            max_auto_worker_count=min(6, max(1, len(requests) // 24)),
+        )
+        results = plan.map(self.worker_compiler(), requests.values())
+        compiled: dict[SummaryInput, ModuleSummary] = {}
         for request, result in zip(requests.values(), results, strict=True):
             summary = result.summary
-            digest = hashlib.sha256(result.syntax).hexdigest()
-            if summary.inputs != request.inputs_for_digest(digest) or summary.inputs.syntax_digest != digest:
-                raise ValueError("Compiled module did not retain its admitted inputs")
-            self.store_syntax(summary.inputs, result.syntax)
-            self.store(summary.inputs, summary)
+            request.inputs.verify_compiled(summary, result.syntax)
+            self.publish_compiled(summary, result.syntax)
             self.compiled_count += 1
             self.parsed_count += request.parsed_source_count
-            compiled[request.request_key] = summary
+            compiled[request.inputs] = summary
         return tuple(preparation.finish(compiled) for preparation in preparations)
 
     def report_reads(self) -> None:
@@ -705,24 +756,18 @@ class _CachedModuleSummaries(_ModuleSummaries):
     def report_reads(self) -> None:
         self.read_stats.report()
 
-    def _module_path(self, inputs: ModuleSummaryInput) -> Path:
-        return self.directory / "modules" / f"{inputs.cache_key}.pkl"
+    def _summary_path(self, inputs: SummaryInput) -> Path:
+        return _sharded_cache_path(self.directory, inputs.cache_bucket_name, inputs.cache_key)
 
     def _syntax_path(self, inputs: QuerySyntaxInput) -> Path:
-        return self.directory / "syntax" / f"{inputs.cache_key}.pkl"
+        return _sharded_cache_path(self.directory, "syntax-v2", inputs.cache_key)
 
     def syntax_for(self, inputs: QuerySyntaxInput) -> bytes:
         path = self._syntax_path(inputs)
         raw: object = pickle.loads(path.read_bytes())
         if not isinstance(raw, bytes):
             raise TypeError(f"Invalid syntax certificate at {path}")
-        if hashlib.sha256(raw).hexdigest() != inputs.syntax_digest:
-            raise ValueError(f"Syntax certificate input mismatch at {path}")
         return raw
-
-    def store_syntax(self, inputs: QuerySyntaxInput, syntax: bytes) -> None:
-        # Publish the input before any fact payload that may later require it.
-        _write_pickle_atomic(self._syntax_path(inputs), syntax)
 
     def _read_record[Record](self, path: Path, record_type: type[Record]) -> Record | None:
         started = time.perf_counter()
@@ -737,8 +782,8 @@ class _CachedModuleSummaries(_ModuleSummaries):
         finally:
             self.read_stats.observe(path, started)
 
-    def get(self, inputs: ModuleSummaryInput) -> ModuleSummary | None:
-        path = self._module_path(inputs)
+    def get(self, inputs: SummaryInput) -> ModuleSummary | None:
+        path = self._summary_path(inputs)
         raw = self._read_record(path, ModuleSummary)
         if raw is None:
             return None
@@ -746,11 +791,29 @@ class _CachedModuleSummaries(_ModuleSummaries):
             raise ValueError(f"Module summary input mismatch at {path}")
         if raw.source_text.digest != inputs.source_digest:
             raise ValueError(f"Module summary source mismatch at {path}")
-        self.hit_count += 1
         return raw
 
+    def prepare_all(
+        self, sources: Sequence[_QuerySource], roots: frozenset[str]
+    ) -> tuple[ModuleSummaryPreparation, ...]:
+        gc_was_enabled = gc.isenabled()
+        if gc_was_enabled and len(sources) >= 32:
+            gc.disable()
+        try:
+            return super().prepare_all(sources, roots)
+        finally:
+            if gc_was_enabled:
+                gc.enable()
+
+    def worker_compiler(self) -> Callable[[PendingModuleSummary], CompiledModuleSummary]:
+        return _WorkerSummaryPublisher(self.directory)
+
+    def publish_compiled(self, summary: ModuleSummary, syntax: bytes) -> None:
+        """Workers already published sharded records atomically in parallel."""
+        del summary, syntax
+
     def external_classes(self, source: ExternalModuleSource) -> ExternalModuleClasses | None:
-        path = self.directory / "external" / f"{source.inputs.cache_token}.pkl"
+        path = _sharded_cache_path(self.directory, "external-v2", source.inputs.cache_token)
         raw = self._read_record(path, ExternalModuleClasses)
         if raw is not None:
             if raw.inputs != source.inputs:
@@ -760,11 +823,8 @@ class _CachedModuleSummaries(_ModuleSummaries):
             return raw
         compiled = super().external_classes(source)
         if compiled is not None:
-            _write_pickle_atomic(path, compiled)
+            _write_pickle_atomic(path, compiled, _ENSURED_SHARD_DIRS)
         return compiled
-
-    def store(self, inputs: ModuleSummaryInput, summary: ModuleSummary) -> None:
-        _write_pickle_atomic(self._module_path(inputs), summary)
 
     def _root_path(self, root: Path, include_tests: bool) -> Path:
         identity = (
@@ -772,7 +832,7 @@ class _CachedModuleSummaries(_ModuleSummaries):
             query_cache_revision(_SourceSyntaxStamp.__module__), query_runtime_identity(),
         )
         key = hashlib.sha256(pickle.dumps(identity, protocol=pickle.HIGHEST_PROTOCOL)).hexdigest()
-        return self.directory / "roots" / f"{key}.pkl"
+        return _sharded_cache_path(self.directory, "roots-v2", key)
 
     def root_stamps(self, root: Path, include_tests: bool) -> _RootSyntaxStamps:
         path = self._root_path(root, include_tests)
@@ -786,7 +846,9 @@ class _CachedModuleSummaries(_ModuleSummaries):
 
     def save_root_stamps(self, root: Path, include_tests: bool, stamps: _RootSyntaxStamps) -> None:
         CliProgress.phase(f"Publishing root cache: {root}")
-        _write_pickle_atomic(self._root_path(root, include_tests), stamps)
+        _write_pickle_atomic(
+            self._root_path(root, include_tests), stamps, _ENSURED_SHARD_DIRS
+        )
 
 
 @dataclass(frozen=True)
@@ -845,31 +907,26 @@ class _DiskQuerySource(_QuerySource):
         stat = self.source_stat
         stamp = self.stamps.sources.get(self.source_path)
         if stamp is not None and stamp.matches(stat.st_mtime_ns, stat.st_size):
-            inputs = summaries.inputs_for(
-                self.identity, stamp.syntax_digest, roots, source_digest=stamp.source_digest
+            inputs = summaries.source_inputs_for(
+                self.identity, roots, source_digest=stamp.source_digest
             )
             summary = summaries.get(inputs)
             if summary is not None:
                 return summary
         source_text = QuerySourceText.read(self.identity.path)
-        if stamp is not None and source_text.digest == stamp.source_digest:
-            inputs = summaries.inputs_for(
-                self.identity, stamp.syntax_digest, roots, source_digest=stamp.source_digest,
-            )
-            summary = summaries.get(inputs)
-            if summary is not None:
-                return summary
-        context = ModuleCompilationContext.bind_source(
-            self.identity, roots, source_digest=source_text.digest,
-            producer_revision=query_cache_revision(_summarize_module.__module__),
-        )()
+        inputs = summaries.source_inputs_for(
+            self.identity, roots, source_digest=source_text.digest
+        )
+        summary = summaries.get(inputs)
+        if summary is not None:
+            return summary
         return SourceModuleSummaryRequest(
-            context=context, source_text=source_text, source_path=self.source_path,
+            inputs=inputs, source_text=source_text, source_path=self.source_path,
         )
 
     def bind(self, summary: ModuleSummary) -> _BoundQuerySummary:
         self.stamps.sources[self.source_path] = _SourceSyntaxStamp(
-            self.mtime_ns, self.byte_size, summary.inputs.syntax_digest, summary.inputs.source_digest,
+            self.mtime_ns, self.byte_size, summary.inputs.source_digest,
         )
         return super().bind(summary)
 
@@ -925,19 +982,12 @@ class _RecordedQuerySource(_QuerySource):
         self, summaries: _ModuleSummaries, roots: frozenset[str],
     ) -> ModuleSummaryPreparation:
         if self.summary.inputs.repo_roots == roots:
-            summaries.hit_count += 1
             return self.summary
-        inputs = summaries.inputs_for(
-            self.identity, self.summary.inputs.syntax_digest, roots,
-            source_digest=self.summary.inputs.source_digest,
-        )
+        inputs = self.summary.inputs.recontext_inputs(self.identity, roots)
         summary = summaries.get(inputs)
         if summary is None:
-            syntax = summaries.syntax_for(self.summary.inputs)
-            # Retain the certified original bytes. Re-pickling an equal AST can
-            # change incidental object sharing and manufacture a new identity.
-            return ModuleSummaryRequest(
-                inputs=inputs, syntax=syntax, source_text=self.summary.source_text
+            return self.summary.inputs.recontext_request(
+                inputs, self.summary, summaries.syntax_for, self.source_path
             )
         return summary
 
@@ -1144,7 +1194,10 @@ class RepositoryQueryIndex:
         parsed_before = summaries.parsed_count
         admitted_sources = tuple(sources)
         CliProgress.phase(f"Checking summary cache: {len(admitted_sources)} modules")
-        preparations = tuple(source.prepare_summary(summaries, roots) for source in admitted_sources)
+        preparations = summaries.prepare_all(admitted_sources, roots)
+        summaries.hit_count += sum(
+            1 for preparation in preparations if not preparation.pending()
+        )
         summaries.report_reads()
         compiled = summaries.complete(preparations)
         del preparations
@@ -1587,7 +1640,7 @@ class RepositoryQueryIndex:
 
     def module_source_tree(self, source: QuerySourceSnapshot) -> ast.Module:
         """The original positioned syntax admitted with this particular snapshot."""
-        return self._summary_authority.tree_for(source.syntax_input)
+        return self._summary_authority.tree_for(source)
 
     @cached_property
     def _module_parsed_sources_memo(self) -> dict[str, ParsedModule]:

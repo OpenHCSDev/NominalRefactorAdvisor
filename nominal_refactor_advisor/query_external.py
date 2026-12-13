@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import ast
-import hashlib
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -31,7 +31,6 @@ from nominal_refactor_advisor.query_collector import (
     first_docstring_line,
 )
 from nominal_refactor_advisor.query_compilation import (
-    ModuleSummaryInput,
     query_runtime_identity,
 )
 from nominal_refactor_advisor.query_records import (
@@ -48,7 +47,7 @@ from nominal_refactor_advisor.query_syntax import (
 def parse_external_module_classes(
     identity: PythonModulePathIdentity,
     text: str,
-) -> tuple[dict[str, QueryClassRecord], dict[str, str], bytes] | None:
+) -> tuple[dict[str, QueryClassRecord], dict[str, str]] | None:
     """Extract all external classes and bindings from one captured source snapshot."""
 
     try:
@@ -113,7 +112,7 @@ def parse_external_module_classes(
             enum_member_values=_extract_enum_member_values(stmt, raw_bases),
             member_types=member_type_rows,
         )
-    return cls_map, top_bindings, ModuleSummaryInput.syntax_bytes(tree)
+    return cls_map, top_bindings
 
 
 @dataclass(frozen=True)
@@ -134,7 +133,6 @@ class ExternalModuleClasses(QuerySourceSnapshot, QuerySyntaxInput):
     source_text: QuerySourceText
     classes: dict[str, QueryClassRecord]
     top_bindings: dict[str, str]
-    syntax_digest: str
 
     @property
     def cache_key(self) -> str:
@@ -143,6 +141,16 @@ class ExternalModuleClasses(QuerySourceSnapshot, QuerySyntaxInput):
     @property
     def syntax_input(self) -> QuerySyntaxInput:
         return self
+
+    def recover_tree(
+        self,
+        source_text: QuerySourceText,
+        syntax_bytes_for: Callable[[QuerySyntaxInput], bytes],
+    ) -> ast.Module:
+        del syntax_bytes_for
+        if source_text.digest != self.inputs.source_digest:
+            raise ValueError(f"External source text digest mismatch for {self.inputs.identity.import_name}")
+        return source_text.parse(str(self.inputs.identity.path))
 
 
 @dataclass(frozen=True)
@@ -169,15 +177,9 @@ class ExternalModuleSource:
             interpreter=query_runtime_identity(),
         )
 
-    def compile(self) -> tuple[ExternalModuleClasses, bytes] | None:
+    def compile(self) -> ExternalModuleClasses | None:
         parsed = parse_external_module_classes(self.identity, self.source_text.text)
         if parsed is None:
             return None
-        classes, top_bindings, syntax = parsed
-        return (
-            ExternalModuleClasses(
-                self.inputs, self.source_text, classes, top_bindings,
-                hashlib.sha256(syntax).hexdigest(),
-            ),
-            syntax,
-        )
+        classes, top_bindings = parsed
+        return ExternalModuleClasses(self.inputs, self.source_text, classes, top_bindings)
