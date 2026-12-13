@@ -13,6 +13,7 @@ from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactClassReferenceResolver,
+    CompactModuleClassHeader,
     CompactModuleClassProjectionFamily,
 )
 from nominal_refactor_advisor.detectors._base import (
@@ -282,15 +283,11 @@ class OwnedSingleDispatchDetector(
         )
         if not any(mod.sites for mod in site_modules):
             return []
-        class_projections = CompactModuleClassProjectionFamily.collect_modules(modules)
-        context = CompactClassRepositoryContext.from_projections(
-            class_projections, config
-        )
-        resolver = CompactClassReferenceResolver.from_index(
-            context.projections, context.class_index
-        )
+        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        headers = CompactModuleClassHeader.from_modules(target_modules)
+        resolver = CompactClassReferenceResolver.from_index(headers, class_index)
         candidates = self._candidates_from_sites(
-            site_modules, context.class_index, resolver
+            site_modules, class_index, resolver
         )
         return [self._finding_for_candidate(candidate) for candidate in candidates]
 

@@ -32,6 +32,7 @@ from nominal_refactor_advisor.ast_tools import (
     CompactModuleIdentity,
     ParsedModuleSet,
     PythonSourcePathPolicy,
+    ScanCache,
     SourceModule,
     collect_family_items,
 )
@@ -1241,9 +1242,34 @@ def _target_has_residual_axis_evidence(
     ) or _target_has_closed_axis_branch(projections_by_family, config)
 
 
+@ScanCache.cached
+def _focused_keyed_family_axis_specs(
+    modules: ParsedModuleSet,
+) -> tuple[_KeyedFamilyAxisSpec, ...]:
+    class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+    return _compact_keyed_family_axis_specs_from_index(class_index)
+
+
+def _focused_axis_projections(
+    modules: ParsedModuleSet,
+    specs: tuple[_KeyedFamilyAxisSpec, ...],
+    target_paths: frozenset[str],
+) -> tuple[CompactModuleClassProjection, ...]:
+    axis_tokens = tuple(sorted({spec.key_type_name for spec in specs}))
+    return tuple(
+        proj
+        for mod in modules
+        if mod.file_path in target_paths
+        or any(tok in mod.source for tok in axis_tokens)
+        or "import *" in mod.source
+        for proj in collect_family_items(mod, CompactModuleClassProjectionFamily)
+    )
+
+
 class CompactCrossModuleAxisShadowFamilyCandidateBase(
     CompactClassRepositoryCandidateDetector[CrossModuleAxisShadowFamilyCandidate],
 ):
+    supports_focused_report_scope = True
     compact_report_context_promotion_predicate = staticmethod(
         _target_has_axis_shadow_evidence
     )
@@ -1258,6 +1284,31 @@ class CompactCrossModuleAxisShadowFamilyCandidateBase(
             _compact_keyed_family_axis_specs_from_context(context),
             _compact_manual_selector_axis_specs(context.projections),
         )
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        specs = _focused_keyed_family_axis_specs(modules)
+        if not specs:
+            return []
+        target_paths = frozenset(
+            m.file_path for m in modules if includes_path(m.path)
+        )
+        if not target_paths:
+            return []
+        projs = _focused_axis_projections(modules, specs, target_paths)
+        candidates = tuple(
+            cand
+            for cand in _cross_module_axis_shadow_family_candidates_from_specs(
+                specs,
+                _compact_manual_selector_axis_specs(projs),
+            )
+            if any(loc.file_path in target_paths for loc in cand.evidence)
+        )
+        return self._findings_for_candidates(candidates, config)
 
 
 declare_candidate_rule_detector(
@@ -1293,6 +1344,7 @@ declare_candidate_rule_detector(
 class ResidualClosedAxisBranchingDetector(
     CompactClassRepositoryCandidateDetector[ResidualClosedAxisBranchingCandidate],
 ):
+    supports_focused_report_scope = True
     compact_report_context_promotion_predicate = staticmethod(
         _target_has_residual_axis_evidence
     )
@@ -1324,6 +1376,30 @@ class ResidualClosedAxisBranchingDetector(
             context.projections,
             _compact_keyed_family_axis_specs_from_context(context),
         )
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        specs = _focused_keyed_family_axis_specs(modules)
+        if not specs:
+            return []
+        target_paths = frozenset(
+            m.file_path for m in modules if includes_path(m.path)
+        )
+        if not target_paths:
+            return []
+        projs = _focused_axis_projections(modules, specs, target_paths)
+        candidates = tuple(
+            cand
+            for cand in _residual_closed_axis_branching_candidates_from_compact_specs(
+                projs, specs
+            )
+            if any(loc.file_path in target_paths for loc in cand.evidence)
+        )
+        return self._findings_for_candidates(candidates, config)
 
     def _finding_for_candidate(
         self, residual_candidate: ResidualClosedAxisBranchingCandidate
@@ -1569,6 +1645,7 @@ class ExternalEnumCaseRecoveryDetector(
 ):
     """Find closed enum case semantics recovered outside their declaration."""
 
+    supports_focused_report_scope = True
     compact_report_context_promotion_predicate = staticmethod(
         _target_has_external_enum_case_recovery
     )
@@ -1597,6 +1674,111 @@ class ExternalEnumCaseRecoveryDetector(
     ) -> tuple[ExternalEnumCaseRecoveryCandidate, ...]:
         return _external_enum_case_recovery_candidates(context, config)
 
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        target_modules = tuple(m for m in modules if includes_path(m.path))
+        if not target_modules:
+            return []
+        target_paths = frozenset(m.file_path for m in target_modules)
+        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        enum_classes = unique_direct_enum_classes(class_index)
+        if not enum_classes:
+            return []
+        keyed_axis_names = {
+            spec.key_type_name for spec in _focused_keyed_family_axis_specs(modules)
+        }
+        active_enums = {
+            name: cls
+            for name, cls in enum_classes.items()
+            if name not in keyed_axis_names
+        }
+        if not active_enums:
+            return []
+        candidate_enum_names: set[str] = {
+            name for name, cls in active_enums.items() if cls.file_path in target_paths
+        }
+        all_active_names = tuple(sorted(active_enums))
+        target_projs_by_path: dict[str, tuple[CompactModuleClassProjection, ...]] = {}
+        for mod in target_modules:
+            if PythonSourcePathPolicy.is_test_path(mod.path):
+                continue
+            src = mod.source
+            if not any(name in src for name in all_active_names) and "import *" not in src:
+                continue
+            projs = tuple(collect_family_items(mod, CompactModuleClassProjectionFamily))
+            target_projs_by_path[mod.file_path] = projs
+            for proj in projs:
+                for function in proj.closed_axis_branch_functions:
+                    for enum_name, site in recovered_enum_sites(
+                        class_index, active_enums, function
+                    ).items():
+                        enum_class = active_enums[enum_name]
+                        if not site.case_names:
+                            continue
+                        if (
+                            function.file_path == enum_class.file_path
+                            and function.qualname.startswith(f"{enum_class.qualname}.")
+                        ):
+                            continue
+                        candidate_enum_names.add(enum_name)
+        if not candidate_enum_names:
+            return []
+        active_subset = {name: active_enums[name] for name in candidate_enum_names}
+        subset_names = tuple(sorted(active_subset))
+        sites_by_enum_name: dict[str, list[ExternalEnumCaseRecoverySite]] = defaultdict(
+            list
+        )
+        for mod in modules:
+            if PythonSourcePathPolicy.is_test_path(mod.path):
+                continue
+            src = mod.source
+            if not any(name in src for name in subset_names) and "import *" not in src:
+                continue
+            cached_projs = target_projs_by_path.get(mod.file_path)
+            mod_projs = (
+                cached_projs
+                if cached_projs is not None
+                else tuple(
+                    collect_family_items(mod, CompactModuleClassProjectionFamily)
+                )
+            )
+            for proj in mod_projs:
+                for function in proj.closed_axis_branch_functions:
+                    for enum_name, site in recovered_enum_sites(
+                        class_index, active_subset, function
+                    ).items():
+                        enum_class = active_subset[enum_name]
+                        if not site.case_names:
+                            continue
+                        if (
+                            function.file_path == enum_class.file_path
+                            and function.qualname.startswith(f"{enum_class.qualname}.")
+                        ):
+                            continue
+                        sites_by_enum_name[enum_name].append(site)
+        candidates: list[ExternalEnumCaseRecoveryCandidate] = []
+        for enum_name, sites in sites_by_enum_name.items():
+            case_names = sorted_tuple(
+                {case_name for site in sites for case_name in site.case_names}
+            )
+            if len(case_names) < config.min_string_cases:
+                continue
+            candidate = ExternalEnumCaseRecoveryCandidate(
+                enum_class=active_subset[enum_name],
+                sites=tuple(sites),
+                case_names=case_names,
+            )
+            if any(loc.file_path in target_paths for loc in candidate.evidence):
+                candidates.append(candidate)
+        return self._findings_for_candidates(
+            sorted_tuple(candidates, key=lambda c: c.enum_class.symbol),
+            config,
+        )
+
     def _finding_for_candidate(
         self,
         candidate: ExternalEnumCaseRecoveryCandidate,
@@ -1622,6 +1804,7 @@ class ExternalEnumCaseRecoveryDetector(
 class ParallelKeyedAxisFamilyDetector(
     CompactClassRepositoryCandidateDetector[ParallelKeyedAxisFamilyCandidate],
 ):
+    supports_focused_report_scope = True
     compact_report_context_promotion_predicate = staticmethod(
         _target_has_keyed_family_axis_root
     )
@@ -1654,6 +1837,27 @@ class ParallelKeyedAxisFamilyDetector(
             _compact_keyed_family_axis_specs_from_context(context)
         )
 
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        specs = _focused_keyed_family_axis_specs(modules)
+        if not specs:
+            return []
+        target_paths = frozenset(
+            m.file_path for m in modules if includes_path(m.path)
+        )
+        if not target_paths:
+            return []
+        candidates = tuple(
+            cand
+            for cand in _parallel_keyed_axis_family_candidates_from_specs(specs)
+            if any(loc.file_path in target_paths for loc in cand.evidence)
+        )
+        return self._findings_for_candidates(candidates, config)
+
     def _finding_for_candidate(
         self, family_candidate: ParallelKeyedAxisFamilyCandidate
     ) -> RefactorFinding:
@@ -1675,6 +1879,7 @@ class ParallelKeyedAxisFamilyDetector(
 class ParallelKeyedTableAndFamilyDetector(
     CompactClassRepositoryCandidateDetector[ParallelKeyedTableAndFamilyCandidate],
 ):
+    supports_focused_report_scope = True
     compact_report_context_promotion_predicate = staticmethod(
         _target_has_keyed_table_axis
     )
@@ -1708,6 +1913,30 @@ class ParallelKeyedTableAndFamilyDetector(
             _compact_keyed_table_axis_specs(context.projections),
         )
 
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        specs = _focused_keyed_family_axis_specs(modules)
+        if not specs:
+            return []
+        target_paths = frozenset(
+            m.file_path for m in modules if includes_path(m.path)
+        )
+        if not target_paths:
+            return []
+        projs = _focused_axis_projections(modules, specs, target_paths)
+        candidates = tuple(
+            cand
+            for cand in _parallel_keyed_table_and_family_candidates_from_specs(
+                specs, _compact_keyed_table_axis_specs(projs)
+            )
+            if any(loc.file_path in target_paths for loc in cand.evidence)
+        )
+        return self._findings_for_candidates(candidates, config)
+
     def _finding_for_candidate(
         self, table_candidate: ParallelKeyedTableAndFamilyCandidate
     ) -> RefactorFinding:
@@ -1734,6 +1963,7 @@ class InheritedAutoRegisterConfigBoilerplateDetector(
         CompactClassRepositoryContext.from_projections
     )
     detector_id = "inherited_autoregister_config_boilerplate"
+    supports_focused_report_scope = True
     finding_spec = high_confidence_spec(
         PatternId.AUTO_REGISTER_META,
         "AutoRegister root repeats inherited registry configuration",
@@ -1771,15 +2001,33 @@ class InheritedAutoRegisterConfigBoilerplateDetector(
             CompactClassRepositoryContext.require(context).class_index
         )
 
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        del config
+        target_modules = tuple(m for m in modules if includes_path(m.path))
+        if not target_modules or all("class " not in m.source for m in target_modules):
+            return []
+        target_paths = frozenset(m.file_path for m in target_modules)
+        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        return self._findings_from_class_index(class_index, target_paths=target_paths)
+
     def _findings_from_class_index(
         self,
         class_index: CompactClassFamilyIndex,
+        *,
+        target_paths: frozenset[str] | None = None,
     ) -> list[RefactorFinding]:
         findings: list[RefactorFinding] = []
         for indexed_class in sorted(
             class_index.classes_by_symbol.values(), key=lambda item: item.symbol
         ):
             if not indexed_class.declares_autoregister_meta:
+                continue
+            if target_paths is not None and indexed_class.file_path not in target_paths:
                 continue
             repeated_fields = class_index.assignments_repeated_from_ancestors(
                 indexed_class.symbol,
@@ -1872,6 +2120,7 @@ class AutoRegisterExplicitPriorityOrderingDetector(
     AutoRegisterExplicitPriorityOrderingFindingRecipeSynthesizer,
 ):
     detector_id = "autoregister_explicit_priority_ordering"
+    supports_focused_report_scope = True
     finding_spec = high_confidence_spec(
         PatternId.AUTO_REGISTER_META,
         "AutoRegister family uses explicit priority ordering instead of MRO",
@@ -1888,6 +2137,85 @@ class AutoRegisterExplicitPriorityOrderingDetector(
             ObservationTag.DATAFLOW_ROOT,
         ),
     )
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        del config
+        target_modules = tuple(m for m in modules if includes_path(m.path))
+        if not target_modules or all("class " not in m.source for m in target_modules):
+            return []
+        target_paths = frozenset(m.file_path for m in target_modules)
+        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        candidate_roots: list[
+            tuple[CompactIndexedClass, dict[str, tuple[SourceLocation, ...]], tuple[str, ...]]
+        ] = []
+        for indexed_class in sorted(
+            class_index.classes_by_symbol.values(), key=lambda item: item.symbol
+        ):
+            if not indexed_class.declares_autoregister_meta:
+                continue
+            order_axis_sites = self._order_axis_sites(class_index, indexed_class)
+            order_axis_names = tuple(
+                axis_name for axis_name, locs in order_axis_sites.items() if locs
+            )
+            if not order_axis_names:
+                continue
+            in_scope = indexed_class.file_path in target_paths or any(
+                loc.file_path in target_paths
+                for locs in order_axis_sites.values()
+                for loc in locs
+            )
+            if in_scope:
+                candidate_roots.append(
+                    (indexed_class, order_axis_sites, order_axis_names)
+                )
+        if not candidate_roots:
+            return []
+        sorted_projs = tuple(
+            proj
+            for mod in modules
+            if "sorted(" in mod.source
+            for proj in collect_family_items(mod, CompactModuleClassProjectionFamily)
+        )
+        findings: list[RefactorFinding] = []
+        for indexed_class, order_axis_sites, order_axis_names in candidate_roots:
+            if not self._sorts_registry_by_order_axis(
+                indexed_class.simple_name, sorted_projs, order_axis_names
+            ):
+                continue
+            evidence_sites = tuple(
+                location
+                for locations in order_axis_sites.values()
+                for location in locations
+            )
+            axis_label = _class_order_axis_label(order_axis_names)
+            findings.append(
+                self.build_finding(
+                    (
+                        f"`{indexed_class.simple_name}` orders registered implementations "
+                        f"through explicit class-level {axis_label} values."
+                    ),
+                    (
+                        SourceLocation(
+                            indexed_class.file_path,
+                            indexed_class.line,
+                            indexed_class.simple_name,
+                        ),
+                        *evidence_sites,
+                    ),
+                    metrics=MappingMetrics(
+                        mapping_site_count=len(evidence_sites),
+                        field_count=len(evidence_sites),
+                        mapping_name=indexed_class.simple_name,
+                        field_names=order_axis_names,
+                    ),
+                )
+            )
+        return findings
 
     def _finding_entries_from_class_index(
         self,
@@ -1996,6 +2324,7 @@ def _class_order_axis_label(axis_names: tuple[str, ...]) -> str:
 
 
 class NominalInstanceExplicitOrderingDetector(_CompactClassIndexDetectorBase):
+    supports_focused_report_scope = True
     finding_spec = high_confidence_spec(
         PatternId.SHARED_ALGORITHM_AUTHORITY,
         "Nominal declaration catalog uses explicit ordering instead of MRO",
@@ -2012,6 +2341,65 @@ class NominalInstanceExplicitOrderingDetector(_CompactClassIndexDetectorBase):
             ObservationTag.DATAFLOW_ROOT,
         ),
     )
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        del config
+        target_modules = tuple(m for m in modules if includes_path(m.path))
+        if not target_modules:
+            return []
+        target_paths = frozenset(m.file_path for m in target_modules)
+        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        indexed_classes = tuple(class_index.classes_by_symbol.values())
+        needed_sorted_paths: set[str] = set()
+        for family_root in indexed_classes:
+            if not family_root.is_abstract or family_root.declares_autoregister_meta:
+                continue
+            root_axes = tuple(
+                axis_name
+                for axis_name in family_root.declared_member_lines_by_name
+                if axis_name in _EXPLICIT_CLASS_ORDER_AXIS_NAMES
+            )
+            if not root_axes:
+                continue
+            descendant_names = frozenset(
+                desc.simple_name
+                for sym in class_index.descendant_symbols(family_root.symbol)
+                if (desc := class_index.class_for(sym)) is not None
+            )
+            if len(descendant_names) < 2:
+                continue
+            for axis_name in root_axes:
+                decl_files = {
+                    owner.file_path
+                    for owner in indexed_classes
+                    for construction in owner.direct_value_constructions
+                    if construction.constructor_name in descendant_names
+                    and axis_name in construction.keyword_names
+                }
+                if len(decl_files) == 0:
+                    continue
+                if family_root.file_path in target_paths or (decl_files & target_paths):
+                    needed_sorted_paths.update(decl_files)
+        if not needed_sorted_paths:
+            return []
+        sorted_projs = tuple(
+            proj
+            for mod in modules
+            if mod.file_path in needed_sorted_paths and "sorted(" in mod.source
+            for proj in collect_family_items(mod, CompactModuleClassProjectionFamily)
+        )
+        if not sorted_projs:
+            return []
+        return [
+            finding
+            for finding in self._findings_from_class_index(sorted_projs, class_index)
+            if any(loc.file_path in target_paths for loc in finding.evidence)
+        ]
 
     def _finding_entries_from_class_index(
         self,
@@ -2159,6 +2547,7 @@ class RepeatedKeyedFamilyDetector(
     ],
 ):
     module_projection_family = CompactModuleClassProjectionFamily
+    supports_focused_report_scope = True
     compact_report_context_promotion_predicate = staticmethod(
         _target_has_repeated_keyed_family_root
     )
@@ -2178,6 +2567,44 @@ class RepeatedKeyedFamilyDetector(
             ObservationTag.DATAFLOW_ROOT,
         ),
     )
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        target_modules = tuple(m for m in modules if includes_path(m.path))
+        if not target_modules:
+            return []
+        if not any(
+            "registry_key_attr" in m.source and "_registry" in m.source
+            for m in target_modules
+        ):
+            return []
+        target_paths = frozenset(m.file_path for m in target_modules)
+        roots = tuple(
+            root
+            for mod in modules
+            if "registry_key_attr" in mod.source and "_registry" in mod.source
+            for proj in collect_family_items(mod, CompactModuleClassProjectionFamily)
+            for root in proj.repeated_keyed_family_roots
+        )
+        if not roots:
+            return []
+        candidates = RepeatedKeyedFamilyCandidate.from_roots(
+            roots,
+            scanned_roots=frozenset(
+                mod.module_name.partition(".")[0] for mod in modules
+            ),
+            minimum_root_count=config.min_keyed_family_roots,
+        )
+        focused = tuple(
+            cand
+            for cand in candidates
+            if any(root.file_path in target_paths for root in cand.roots[:8])
+        )
+        return self._findings_for_candidates(focused, config)
 
     @staticmethod
     def _candidates_from_compact_projections(
@@ -2657,6 +3084,51 @@ def _target_has_named_registry_projection_surface(
 CompactKeyedRegistryCandidateT = TypeVar("CompactKeyedRegistryCandidateT")
 
 
+@ScanCache.cached
+def _focused_keyed_registry_state(
+    modules: ParsedModuleSet,
+    min_family_cases: int,
+    min_family_consumers: int,
+) -> tuple[
+    tuple[CompactModuleClassProjection, ...],
+    tuple[KeyedRegistryAxisFact, ...],
+]:
+    class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+    registry_classes = tuple(
+        (indexed_class, binding)
+        for indexed_class in class_index.classes_by_symbol.values()
+        if (binding := indexed_class.keyed_registry_axis_binding) is not None
+    )
+    if not registry_classes:
+        return (), ()
+    tokens: set[str] = set()
+    involved_paths: set[str] = set()
+    for indexed_class, (key_type_name, _attr) in registry_classes:
+        involved_paths.add(indexed_class.file_path)
+        tokens.add(indexed_class.simple_name)
+        tokens.add(key_type_name)
+        for sym in class_index.descendant_symbols(indexed_class.symbol):
+            desc = class_index.class_for(sym)
+            if desc is not None:
+                involved_paths.add(desc.file_path)
+                tokens.add(desc.simple_name)
+    token_tuple = tuple(sorted(tokens))
+    projs = tuple(
+        proj
+        for mod in modules
+        if mod.file_path in involved_paths
+        or any(tok in mod.source for tok in token_tuple)
+        or "import *" in mod.source
+        for proj in collect_family_items(mod, CompactModuleClassProjectionFamily)
+    )
+    cfg = DetectorConfig(
+        min_family_cases=min_family_cases,
+        min_family_consumers=min_family_consumers,
+    )
+    facts = _compact_keyed_registry_axis_facts(projs, cfg, class_index=class_index)
+    return projs, facts
+
+
 class _CompactKeyedRegistryCandidateDetectorBase(
     CompactProjectionCandidateDetector[
         CompactModuleClassProjection,
@@ -2665,9 +3137,46 @@ class _CompactKeyedRegistryCandidateDetectorBase(
     Generic[CompactKeyedRegistryCandidateT],
 ):
     module_projection_family = CompactModuleClassProjectionFamily
+    supports_focused_report_scope = True
     compact_shared_context_builder = staticmethod(
         CompactClassRepositoryContext.from_projections
     )
+
+    @abstractmethod
+    def _candidates_from_focused_registry_state(
+        self,
+        projections: Sequence[CompactModuleClassProjection],
+        facts: tuple[KeyedRegistryAxisFact, ...],
+    ) -> Sequence[CompactKeyedRegistryCandidateT]:
+        raise NotImplementedError
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        projs, facts = _focused_keyed_registry_state(
+            modules,
+            config.min_family_cases,
+            config.min_family_consumers,
+        )
+        if not facts:
+            return []
+        target_paths = frozenset(
+            m.file_path for m in modules if includes_path(m.path)
+        )
+        if not target_paths:
+            return []
+        findings = self._findings_for_candidates(
+            self._candidates_from_focused_registry_state(projs, facts),
+            config,
+        )
+        return [
+            finding
+            for finding in findings
+            if any(loc.file_path in target_paths for loc in finding.evidence)
+        ]
 
 
 class _CompactNonInjectiveTypeRegistryDetectorBase(
@@ -2676,6 +3185,14 @@ class _CompactNonInjectiveTypeRegistryDetectorBase(
     compact_report_context_promotion_predicate = staticmethod(
         _target_has_keyed_registry_axis_root
     )
+
+    def _candidates_from_focused_registry_state(
+        self,
+        projections: Sequence[CompactModuleClassProjection],
+        facts: tuple[KeyedRegistryAxisFact, ...],
+    ) -> Sequence[NonInjectiveTypeRegistryCandidate]:
+        del projections
+        return NonInjectiveTypeRegistryCandidate.from_facts(facts)
 
     def _candidates_from_compact_projections(
         self,
@@ -2706,6 +3223,14 @@ class _CompactInjectiveTypeRegistryDetectorBase(
         _target_has_keyed_registry_axis_root
     )
 
+    def _candidates_from_focused_registry_state(
+        self,
+        projections: Sequence[CompactModuleClassProjection],
+        facts: tuple[KeyedRegistryAxisFact, ...],
+    ) -> Sequence[InjectiveTypeRegistryCandidate]:
+        del projections
+        return InjectiveTypeRegistryCandidate.from_facts(facts)
+
     def _candidates_from_compact_projections(
         self,
         projections: Sequence[CompactModuleClassProjection],
@@ -2734,6 +3259,15 @@ class _CompactRegistryProjectionSurfaceDetectorBase(
     compact_report_context_promotion_predicate = staticmethod(
         _target_has_named_registry_projection_surface
     )
+
+    def _candidates_from_focused_registry_state(
+        self,
+        projections: Sequence[CompactModuleClassProjection],
+        facts: tuple[KeyedRegistryAxisFact, ...],
+    ) -> Sequence[RegistryProjectionSurfaceCandidate]:
+        return _compact_registry_projection_surface_candidates_from_facts(
+            projections, facts
+        )
 
     def _candidates_from_compact_projections(
         self,
@@ -2765,6 +3299,15 @@ class _CompactRegistryProjectionPolicyAuthorityDetectorBase(
     compact_report_context_promotion_predicate = staticmethod(
         _target_has_named_registry_projection_surface
     )
+
+    def _candidates_from_focused_registry_state(
+        self,
+        projections: Sequence[CompactModuleClassProjection],
+        facts: tuple[KeyedRegistryAxisFact, ...],
+    ) -> Sequence[RegistryProjectionPolicyAuthorityCandidate]:
+        return _compact_registry_projection_policy_authority_candidates_from_facts(
+            projections, facts
+        )
 
     def _candidates_from_compact_projections(
         self,

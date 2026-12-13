@@ -5,8 +5,11 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import ParsedModuleSet
-from nominal_refactor_advisor.class_index import CompactModuleClassProjectionFamily
+from nominal_refactor_advisor.ast_tools import ParsedModuleSet, collect_family_items
+from nominal_refactor_advisor.class_index import (
+    CompactClassFamilyIndex,
+    CompactModuleClassProjectionFamily,
+)
 from nominal_refactor_advisor.detectors._base import (
     CandidateFindingRenderer,
     CompactClassRepositoryCandidateDetector,
@@ -60,19 +63,48 @@ class RepeatedLeafMixinDetector(
         config: DetectorConfig,
         includes_path: Callable[[Path], bool],
     ) -> list[RefactorFinding]:
-        class_projections = CompactModuleClassProjectionFamily.collect_modules(modules)
-        context = CompactClassRepositoryContext.from_projections(
-            class_projections, config
-        )
+        del config
+        target_modules = tuple(m for m in modules if includes_path(m.path))
+        if not target_modules or all("class " not in m.source for m in target_modules):
+            return []
+        target_paths = frozenset(m.file_path for m in target_modules)
+        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        discriminated_cache: dict[str, bool] = {}
+
+        def _is_discriminated(name: str) -> bool:
+            cached = discriminated_cache.get(name)
+            if cached is not None:
+                return cached
+            for module in modules:
+                if name not in module.source:
+                    continue
+                for proj in collect_family_items(
+                    module, CompactModuleClassProjectionFamily
+                ):
+                    if any(
+                        ref.role.distinguishes_identity
+                        and ref.reference_parts
+                        and ref.reference_parts[-1] == name
+                        for ref in proj.class_references
+                    ) or any(
+                        guard.type_reference_parts
+                        and guard.type_reference_parts[-1] == name
+                        for guard in proj.exact_type_guards
+                    ):
+                        discriminated_cache[name] = True
+                        return True
+            discriminated_cache[name] = False
+            return False
+
         candidates = tuple(
             candidate
             for candidate in repeated_leaf_mixin_candidates(
-                context.class_index,
-                context.projections,
-                includes_path=includes_path,
+                class_index,
+                target_paths=target_paths,
+                is_discriminated=_is_discriminated,
             )
             if ForgottenCapabilityCandidate.for_pair(
-                context.class_index, candidate.mixin.symbol, candidate.base.symbol
+                class_index, candidate.mixin.symbol, candidate.base.symbol
             )
             is None
         )

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Hashable, Mapping, MutableMapping, Sequence
+from collections.abc import Callable, Hashable, Mapping, MutableMapping, Sequence
+from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModuleSet
 from nominal_refactor_advisor.class_index import (
+    CompactModuleClassHeader,
     CompactModuleClassProjection,
     CompactModuleClassProjectionFamily,
 )
@@ -33,6 +35,37 @@ class FlatModulePackageDestinationDetector(
 
     module_projection_family = CompactModuleClassProjectionFamily
     pure_compact_projection_function = False
+    supports_focused_report_scope = True
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        if not config.package_destination_tables:
+            return []
+        target_paths = frozenset(
+            module.file_path for module in modules if includes_path(module.path)
+        )
+        if not target_paths:
+            return []
+        table = DestinationTable.from_texts(config.package_destination_tables)
+        identities = table.module_headers(
+            tuple(modules),
+            lambda mods: CompactModuleClassHeader.from_modules(tuple(mods)),
+        )
+        return [
+            self.build_finding(
+                f"`{destination.source_path}` belongs in "
+                f"`{destination.destination_path}`, the package its destination "
+                "table declares.",
+                (SourceLocation(destination.source_path, 1, "<module>"),),
+                metrics=destination.metrics(),
+            )
+            for destination in table.destinations(identities)
+            if destination.source_path in target_paths
+        ]
 
     @classmethod
     def carry_forward_projection_families(
