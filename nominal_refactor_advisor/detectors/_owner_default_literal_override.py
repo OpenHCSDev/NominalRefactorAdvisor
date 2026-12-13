@@ -164,6 +164,7 @@ class OwnerDefaultLiteralOverrideProjectionFamily(
     """Per-module compact projection for owner-default literal overrides."""
 
     item_type = OwnerDefaultProjectionModule
+    focused_report_local_only = False
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[OwnerDefaultProjectionSite]:

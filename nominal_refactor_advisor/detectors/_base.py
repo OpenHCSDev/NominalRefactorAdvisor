@@ -616,6 +616,13 @@ class IssueDetector(
         del cls, modules, includes_path
         return None
 
+    @classmethod
+    def report_scope_can_promote(
+        cls, target_modules: ParsedModuleSet, config: DetectorConfig
+    ) -> bool:
+        """Keep full context unless this detector proves its report targets empty."""
+        return True
+
     def detect_focused_report_scope(
         self,
         modules: ParsedModuleSet,
@@ -1226,6 +1233,14 @@ class CompactModuleProjectionDetectorMixin(
         cls,
     ) -> tuple[type[CollectedFamily], ...]:
         return (cls.module_projection_family,)
+
+    @classmethod
+    def report_scope_can_promote(
+        cls, target_modules: ParsedModuleSet, config: DetectorConfig
+    ) -> bool:
+        return cls.compact_report_context_can_promote(
+            cls.compact_module_projection_groups(target_modules), config
+        )
 
     @classmethod
     def compact_report_context_can_promote(

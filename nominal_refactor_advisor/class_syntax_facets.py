@@ -13,6 +13,7 @@ from dataclasses import (
     dataclass,
     field,
 )
+from functools import cached_property
 from heapq import merge
 from typing import (
     ClassVar,
@@ -648,6 +649,50 @@ def _compact_autoregister_reference_projection(
 
 
 @dataclass(frozen=True)
+class ModuleFunctionScopeBindings(ParsedModuleFact):
+    """Demanded module and function bindings, owned by one parsed source snapshot."""
+
+    parsed_module: ParsedModule
+    _function_bound_names: dict[int, frozenset[str]] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+
+    @classmethod
+    def derive(cls, parsed_module: ParsedModule) -> Self:
+        return cls(parsed_module)
+
+    @cached_property
+    def module_bound_names(self) -> frozenset[str]:
+        return LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(
+            self.parsed_module.module.body
+        )
+
+    @cached_property
+    def functions_by_id(
+        self,
+    ) -> dict[int, ast.FunctionDef | ast.AsyncFunctionDef]:
+        return {
+            id(function): function
+            for _qualname, function in self.parsed_module.syntax_index.named_functions
+        }
+
+    def binds_name(self, name: str, function_ids: tuple[int, ...]) -> bool:
+        if name in self.module_bound_names:
+            return True
+        for function_id in function_ids:
+            names = self._function_bound_names.get(function_id)
+            if names is None:
+                function = self.functions_by_id[function_id]
+                names = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(
+                    function.body
+                ) | LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(function)
+                self._function_bound_names[function_id] = names
+            if name in names:
+                return True
+        return False
+
+
+@dataclass(frozen=True)
 class ModuleClassSyntaxFacets(ParsedModuleFact):
     """One module's class syntax facets, autoregister references included."""
 
@@ -690,14 +735,6 @@ def _compact_class_syntax_facets(
         if collect_autoregister
         else {}
     )
-    function_bindings_by_id = {
-        id(function): LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(function.body)
-        | LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(function)
-        for _qualname, function in syntax_index.named_functions
-    }
-    module_binds_type = "type" in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(
-        parsed_module.module.body
-    )
     active_function_ids_by_scope = tuple(
         tuple(
             id(syntax_index.depth_first_nodes[function_index])
@@ -713,14 +750,6 @@ def _compact_class_syntax_facets(
             )
             if builders_by_function_id
             else ()
-        )
-        for active_function_ids in active_function_ids_by_scope
-    )
-    scope_binds_type = tuple(
-        module_binds_type
-        or any(
-            "type" in function_bindings_by_id[function_id]
-            for function_id in active_function_ids
         )
         for active_function_ids in active_function_ids_by_scope
     )
@@ -804,7 +833,9 @@ def _compact_class_syntax_facets(
                 continue
         elif not predicate[2]:
             continue
-        if scope_binds_type[scope_id]:
+        if parsed_module.fact(ModuleFunctionScopeBindings).binds_name(
+            "type", active_function_ids_by_scope[scope_id]
+        ):
             continue
         subject, type_reference, matches_exact_type_when_true, expression = predicate
         reference_node = ClassSymbolResolutionAuthority.reference_node(type_reference)

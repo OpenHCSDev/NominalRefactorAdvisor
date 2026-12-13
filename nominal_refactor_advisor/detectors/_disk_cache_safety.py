@@ -321,6 +321,7 @@ class DiskCacheSafetyProjectionFamily(RestatingSiteFamily[DiskCacheSafetyModule]
     """Single-pass compact projection of disk-cache facts across a repository."""
 
     item_type = DiskCacheSafetyModule
+    focused_report_local_only = False
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[ClassCacheFactSite]:

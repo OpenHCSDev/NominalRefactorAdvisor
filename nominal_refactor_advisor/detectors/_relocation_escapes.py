@@ -17,8 +17,10 @@ from functools import cached_property
 from pathlib import PurePath
 from typing import ClassVar, Generic
 
+from nominal_refactor_advisor.ast_tools import CollectedFamily
 from nominal_refactor_advisor.detectors._base import (
     CompactModuleProjectionDetectorMixin,
+    CompactProjectionGroups,
     DetectorConfig,
 )
 from nominal_refactor_advisor.detectors._restated_facts import (
@@ -81,6 +83,21 @@ class FileScopedEscapeDetector(
     ScanJoinedEscapeDetector[ScanSiteT, ScanFactsT, ContextT],
 ):
     """Scan-joined escape detector grouping findings one per declaring file."""
+
+    @classmethod
+    def has_required_target_projections(
+        cls,
+        families: tuple[type[CollectedFamily], ...],
+        target_projections_by_family: CompactProjectionGroups,
+    ) -> bool:
+        """Every evidence location belongs to a recorded site's declaring file."""
+        del families
+        return any(
+            module.sites
+            for module in cls.module_projection_family.modules_in(
+                target_projections_by_family
+            )
+        )
 
     def restater_of(
         self, site: ScanSiteT, context: ContextT
