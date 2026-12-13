@@ -9,10 +9,15 @@ from __future__ import annotations
 
 import ast
 from collections import defaultdict, deque
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.ast_tools import (
+    ParsedModule,
+    ParsedModuleSet,
+    collect_family_items,
+)
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactModuleClassProjectionFamily,
@@ -470,6 +475,7 @@ class SiblingQueriesDisagreeDetector(CompactClassIndexMultiProjectionDetector):
     """Detect a function reading a query and the filtered sibling of that query."""
 
     detector_id = "sibling_queries_disagree_in_one_function"
+    supports_focused_report_scope = True
     module_projection_families = (
         FunctionCallsProjectionFamily,
         CompactModuleClassProjectionFamily,
@@ -487,6 +493,30 @@ class SiblingQueriesDisagreeDetector(CompactClassIndexMultiProjectionDetector):
         (ObservationTag.CLASS_FAMILY,),
     )
 
+    def _findings_for_modules(
+        self,
+        class_index: CompactClassFamilyIndex,
+        modules: Sequence[FunctionCallsModule],
+        includes_path: Callable[[Path], bool] | None = None,
+    ) -> list[RefactorFinding]:
+        findings: list[RefactorFinding] = []
+        for read in _sibling_reads(class_index, modules):
+            read_sites = read.sites()
+            if includes_path is not None and not any(
+                includes_path(Path(site.file_path)) for site in read_sites
+            ):
+                continue
+            findings.append(
+                self.build_finding(
+                    f"`{read.reader.symbol}` reads `{read.filtered.symbol}` (line "
+                    f"{read.filtered_call.lineno}) and{read.through()} `{read.query.symbol}` (line "
+                    f"{read.query_call.lineno}), the unfiltered query it filters: two answers to one "
+                    "question that disagree on every member the filter drops.",
+                    tuple(site.location for site in read_sites),
+                )
+            )
+        return findings
+
     def _findings_from_compact_projection_groups_context(
         self,
         projections_by_family: CompactProjectionGroups,
@@ -496,13 +526,130 @@ class SiblingQueriesDisagreeDetector(CompactClassIndexMultiProjectionDetector):
         del config
         class_index = CompactClassFamilyIndex.require(context)
         modules = FunctionCallsProjectionFamily.modules_in(projections_by_family)
-        findings: list[RefactorFinding] = []
-        for read in _sibling_reads(class_index, modules):
-            findings.append(self.build_finding(
-                f"`{read.reader.symbol}` reads `{read.filtered.symbol}` (line "
-                f"{read.filtered_call.lineno}) and{read.through()} `{read.query.symbol}` (line "
-                f"{read.query_call.lineno}), the unfiltered query it filters: two answers to one "
-                "question that disagree on every member the filter drops.",
-                tuple(site.location for site in read.sites()),
-            ))
-        return findings
+        return self._findings_for_modules(class_index, modules)
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        target_modules = [module for module in modules if includes_path(module.path)]
+        if not target_modules:
+            return []
+        module_by_file = {module.file_path: module for module in modules}
+        projected_by_file: dict[str, tuple[FunctionCallsModule, ...]] = {}
+        for module in target_modules:
+            projected_by_file[module.file_path] = tuple(
+                collect_family_items(module, FunctionCallsProjectionFamily)
+            )
+        target_projected = tuple(
+            mod for mods in projected_by_file.values() for mod in mods
+        )
+        target_sites = [site for mod in target_projected for site in mod.sites]
+        if not target_sites:
+            return []
+
+        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        authority = class_index.declared_mro_authority
+        known = class_index.classes_by_symbol
+        by_leaf: dict[str, list[str]] = defaultdict(list)
+        for symbol in known:
+            by_leaf[symbol.rpartition(".")[2]].append(symbol)
+        single_by_leaf = {
+            leaf: candidates[0]
+            for leaf, candidates in by_leaf.items()
+            if len(candidates) == 1
+        }
+
+        def _files_for_calls(sites: Sequence[FunctionCallsSite]) -> set[str]:
+            files: set[str] = set()
+            for site in sites:
+                for call in site.calls:
+                    if call.receiver in _OWN_RECEIVERS:
+                        receiver = site.class_symbol
+                    else:
+                        receiver = single_by_leaf.get(call.receiver, "")
+                    if receiver not in known:
+                        continue
+                    for owner in authority.lookup_prefix(receiver):
+                        owner_cls = known.get(owner.symbol)
+                        if owner_cls is not None:
+                            files.add(owner_cls.file_path)
+            return files
+
+        def _ensure_projected(file_paths: set[str]) -> list[FunctionCallsModule]:
+            added: list[FunctionCallsModule] = []
+            for fp in sorted(file_paths):
+                if fp in projected_by_file or fp not in module_by_file:
+                    continue
+                mods = tuple(
+                    collect_family_items(
+                        module_by_file[fp], FunctionCallsProjectionFamily
+                    )
+                )
+                projected_by_file[fp] = mods
+                added.extend(mods)
+            return added
+
+        # Hop 1: providers & potential wrappers called directly by target sites.
+        hop1_files = _files_for_calls(target_sites)
+        hop1_mods = _ensure_projected(hop1_files)
+        hop1_sites = [site for mod in hop1_mods for site in mod.sites]
+
+        # Hop 2: queries called inside hop-1 wrappers.
+        if hop1_sites:
+            _ensure_projected(_files_for_calls(hop1_sites))
+
+        # Check whether any (filtered, query) pair exists in target_modules or hop-1
+        # (the latter handles a target method acting as a wrapper for a hop-1 query).
+        local_and_hop1_sites = [
+            site
+            for mods in projected_by_file.values()
+            for mod in mods
+            for site in mod.sites
+        ]
+        methods_map = {
+            (site.class_symbol, site.name): site
+            for site in local_and_hop1_sites
+            if site.class_symbol
+        }
+        target_files = {module.file_path for module in target_modules}
+        target_called_names = {
+            call.method
+            for site in target_sites
+            if site.class_symbol
+            for call in site.calls
+        }
+        watch_method_names: set[str] = set()
+        for site in local_and_hop1_sites:
+            if not site.subset_of or not site.class_symbol:
+                continue
+            for query_name in site.subset_of:
+                query = methods_map.get((site.class_symbol, query_name))
+                if query is None or query.parameters != site.parameters:
+                    continue
+                if site.file_path in target_files or query.file_path in target_files:
+                    watch_method_names.add(site.name)
+                    watch_method_names.add(query.name)
+                elif query.name in target_called_names:
+                    watch_method_names.add(site.name)
+
+        if watch_method_names:
+            reader_files = {
+                module.file_path
+                for module in modules
+                if module.file_path not in projected_by_file
+                and any(name in module.source for name in watch_method_names)
+            }
+            _ensure_projected(reader_files)
+
+        all_projected = tuple(
+            mod for mods in projected_by_file.values() for mod in mods
+        )
+        findings = self._findings_for_modules(
+            class_index,
+            all_projected,
+            includes_path=includes_path,
+        )
+        return self._normalize_findings(findings, config)

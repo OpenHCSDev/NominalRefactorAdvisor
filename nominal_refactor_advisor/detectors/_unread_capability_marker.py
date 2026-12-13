@@ -4,14 +4,18 @@ from __future__ import annotations
 
 from abc import ABC
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import ClassVar, Generic, Protocol
 
+from nominal_refactor_advisor.ast_tools import ParsedModuleSet, collect_family_items
+from nominal_refactor_advisor.detectors._base import DetectorConfig
 from nominal_refactor_advisor.detectors._relocation_escapes import (
     FileScopedEscapeDetector,
 )
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, _listed
+from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.class_base import (
@@ -24,6 +28,7 @@ from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.unread_marker_observations import (
     MemberlessClassSiteFamily,
     ModuleNameUses,
+    collect_module_class_headers,
 )
 
 
@@ -72,7 +77,57 @@ class UnreadCapabilityMarkerDetector(
 ):
     """A member-less class that other classes inherit and nothing else names."""
 
+    supports_focused_report_scope = True
     module_projection_family = MemberlessClassSiteFamily
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        target_modules = [module for module in modules if includes_path(module.path)]
+        if not target_modules:
+            return []
+        target_sites = tuple(
+            site
+            for module in target_modules
+            for site in MemberlessClassSiteFamily.sites(module)
+        )
+        if not target_sites:
+            return []
+        # Fast header-only precheck across the repo before any expression walks.
+        headers = tuple(
+            header
+            for module in modules
+            for header in collect_module_class_headers(module)
+        )
+        declarations = Counter(header.name for header in headers)
+        inheritors = Counter(base for header in headers for base in header.bases)
+        surviving = [
+            site
+            for site in target_sites
+            if inheritors[site.group] > 0 and declarations[site.group] == 1
+        ]
+        if not surviving:
+            return []
+        all_projected = tuple(
+            projection
+            for module in modules
+            for projection in collect_family_items(module, MemberlessClassSiteFamily)
+        )
+        context = self.joined(all_projected)
+        target_module_names = {module.module_name for module in target_modules}
+        target_projected = tuple(
+            module
+            for module in all_projected
+            if module.module_name in target_module_names
+        )
+        findings = self.findings_from_sites(
+            (site for module in target_projected for site in module.sites),
+            context,
+        )
+        return self._normalize_findings(findings, config)
 
     def joined(self, modules: Sequence[ScanModule[RestatingSite, ModuleNameUses]]) -> ClassNameUses:
         headers = tuple(header for module in modules for header in module.facts.headers)

@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.ast_tools import (
+    ParsedModule,
+    ParsedModuleSet,
+    collect_family_items,
+)
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactClassReferenceResolver,
+    CompactModuleClassProjection,
     CompactModuleClassProjectionFamily,
 )
 from nominal_refactor_advisor.detectors._base import (
@@ -128,6 +134,9 @@ class TypeErasedParameterProjectionFamily(
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[CompactTypeErasedParamSite]:
+        source = parsed_module.source
+        if "assert" not in source or "isinstance" not in source:
+            return
         collector = _TypeErasedParamCollector(parsed_module)
         collector.visit(parsed_module.module)
         yield from collector.sites
@@ -140,6 +149,7 @@ class TypeErasedParameterDetector(
 ):
     """Detect `param: object|Any` parameters immediately narrowed by `assert isinstance(p, OwnClass)`."""
 
+    supports_focused_report_scope = True
     module_projection_families = (
         TypeErasedParameterProjectionFamily,
         CompactModuleClassProjectionFamily,
@@ -154,22 +164,16 @@ class TypeErasedParameterDetector(
         (ObservationTag.BRANCH_DISPATCH,),
     )
 
-    def _findings_from_compact_projection_groups_context(
+    def _findings_from_param_modules(
         self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
+        param_modules: Sequence[CompactTypeErasedParamModule],
+        class_projections: Sequence[CompactModuleClassProjection],
+        class_index: CompactClassFamilyIndex,
     ) -> list[RefactorFinding]:
-        del config
-        class_projections = CompactModuleClassProjectionFamily.modules_in(
-            projections_by_family
-        )
-        class_index = CompactClassFamilyIndex.require(context)
+        if not any(mod.sites for mod in param_modules):
+            return []
         class_resolver = CompactClassReferenceResolver.from_index(
             class_projections, class_index
-        )
-        param_modules = TypeErasedParameterProjectionFamily.modules_in(
-            projections_by_family
         )
         findings: list[RefactorFinding] = []
         for mod in param_modules:
@@ -201,6 +205,57 @@ class TypeErasedParameterDetector(
                     )
                 )
         return findings
+
+    def _findings_from_compact_projection_groups_context(
+        self,
+        projections_by_family: CompactProjectionGroups,
+        context: object | None,
+        config: DetectorConfig,
+    ) -> list[RefactorFinding]:
+        del config
+        param_modules = TypeErasedParameterProjectionFamily.modules_in(
+            projections_by_family
+        )
+        if not any(mod.sites for mod in param_modules):
+            return []
+        class_projections = CompactModuleClassProjectionFamily.modules_in(
+            projections_by_family
+        )
+        class_index = CompactClassFamilyIndex.require(context)
+        return self._findings_from_param_modules(
+            param_modules, class_projections, class_index
+        )
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        target_modules = [module for module in modules if includes_path(module.path)]
+        if not target_modules:
+            return []
+        param_modules = tuple(
+            projection
+            for module in target_modules
+            for projection in collect_family_items(
+                module, TypeErasedParameterProjectionFamily
+            )
+        )
+        if not any(mod.sites for mod in param_modules):
+            return []
+        class_projections = tuple(
+            projection
+            for module in target_modules
+            for projection in collect_family_items(
+                module, CompactModuleClassProjectionFamily
+            )
+        )
+        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        findings = self._findings_from_param_modules(
+            param_modules, class_projections, class_index
+        )
+        return self._normalize_findings(findings, config)
 
 
 __all__ = (
