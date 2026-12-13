@@ -3380,7 +3380,7 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
             (m.family_cache_dir for m in modules if m.family_cache_dir is not None),
             None,
         )
-        with InstalledModule.cached_if_unset(cache_dir):
+        with suspend_cyclic_gc(), InstalledModule.cached_if_unset(cache_dir):
             return build_compact_class_family_index(
                 CompactModuleClassHeader.from_modules(modules)
             )

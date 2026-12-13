@@ -1680,27 +1680,39 @@ class ClassNameOwners:
             or any(name == derived.affix for name, _value in declared.keywords)
         )
 
+    def _derived_roots(self, qualified: str, derived: DerivedSpelling) -> frozenset[str]:
+        cache: dict[tuple[str, DerivedSpelling], frozenset[str]] | None = self.__dict__.get(
+            "_derived_roots_cache"
+        )
+        if cache is None:
+            cache = {}
+            self.__dict__["_derived_roots_cache"] = cache
+        key = (qualified, derived)
+        cached = cache.get(key)
+        if cached is not None:
+            return cached
+        # Guard against cycles while computing recursively.
+        cache[key] = frozenset()
+        roots: set[str] = set()
+        for parent in self.parents(qualified):
+            if self.is_root(parent, derived):
+                roots.add(parent)
+            else:
+                roots.update(self._derived_roots(parent, derived))
+        result = frozenset(roots)
+        cache[key] = result
+        return result
+
     def member_affix(self, qualified: str, derived: DerivedSpelling) -> tuple[str, ...]:
         """The affix of the root the class is a member below: none for a root, a
         class outside the family, or one below two roots."""
 
         if self.is_root(qualified, derived):
             return ()
-        found: dict[str, None] = {}
-        frontier = list(self.parents(qualified))
-        seen = set(frontier)
-        while frontier:
-            current = frontier.pop(0)
-            if self.is_root(current, derived):
-                found[current] = None
-                continue
-            for parent in self.parents(current):
-                if parent not in seen:
-                    seen.add(parent)
-                    frontier.append(parent)
+        found = self._derived_roots(qualified, derived)
         if len(found) != 1:
             return ()
-        ((root, _none),) = found.items()
+        (root,) = found
         return (
             next(
                 (value for name, value in self.classes[root].keywords if name == derived.affix),
