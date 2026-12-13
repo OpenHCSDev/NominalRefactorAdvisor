@@ -1552,6 +1552,33 @@ def _newly_introduced_top_level_cycle_findings(
     )
     if not changed_modules:
         return ()
+    all_module_names = frozenset(module.module_name for module in head_modules)
+    head_by_name = {module.module_name: module for module in head_modules if module.module_name in changed_modules}
+    base_by_name = {module.module_name: module for module in base_modules if module.module_name in changed_modules}
+
+    def _internal_top_level_targets(parsed: ParsedModule | None) -> frozenset[str]:
+        if parsed is None:
+            return frozenset()
+        identity = parsed.module_path_identity
+
+        def _resolve_import(imported_module: str | None, level: int) -> str | None:
+            return identity.resolve_import_from_module(
+                imported_module=imported_module,
+                level=level,
+            )
+
+        return frozenset(
+            edge.target
+            for edge in collect_top_level_import_edges(parsed.module, _resolve_import)
+            if edge.target in all_module_names and edge.target != parsed.module_name
+        )
+
+    if not any(
+        _internal_top_level_targets(head_by_name.get(name))
+        - _internal_top_level_targets(base_by_name.get(name))
+        for name in changed_modules
+    ):
+        return ()
     head_graph = SourceModuleImportGraph.of_modules(head_modules)
     base_graph = SourceModuleImportGraph.of_modules(base_modules)
     new_cycles = head_graph.newly_introduced_cycles_against(
@@ -2118,22 +2145,32 @@ def _newly_written_index_findings(
             collector = _KeywordParameters(module.module_name)
             collector.visit(module.module)
             base_keywords.update(collector.by_function)
+    head_keywords: dict[str, frozenset[str]] = {}
+    for module in head_modules:
+        if module.resolved_file_path in changed:
+            collector = _KeywordParameters(module.module_name)
+            collector.visit(module.module)
+            head_keywords.update(collector.by_function)
     stale = StaleReferences(index)
 
     def absolute(rel_path: str) -> str:
         return str((resolved_root / rel_path).resolve())
 
-    previous_keywords = frozenset(
-        keyword for names in base_keywords.values() for keyword in names
+    removed_keywords = frozenset(
+        keyword
+        for fn, names in base_keywords.items()
+        for keyword in (names - head_keywords.get(fn, frozenset()))
     )
-    # An unchanged source can contribute only a keyword previously accepted by
-    # a changed declaration. Keep those callers, even outside changed files;
-    # the existing resolver still owns every binding/MRO/acceptance decision.
+    # An unchanged source can only develop a newly stale keyword when a changed
+    # declaration removed that keyword parameter.
     keyword_paths = tuple(
         module.source_path
         for module in index.modules
         if (names := module.call_keyword_names)
-        and (module.source_path in changed or not names.isdisjoint(previous_keywords))
+        and (
+            module.source_path in changed
+            or (removed_keywords and not names.isdisjoint(removed_keywords))
+        )
     )
     keywords = tuple(
         stale_keyword

@@ -311,7 +311,9 @@ def spelled_locations_written(
     file is in `changed` and its line's text is absent from that file's base copy. Keys named
     for the repository start with `repository_name` upper-cased, `-` as `_`."""
 
-    sites = [SpelledLocationSites.of(path, module) for path, module in modules]
+    if not changed:
+        return ()
+    all_modules = list(modules)
     base_lines = {
         path: frozenset(line.strip() for line in source.splitlines())
         for path, source in base_sources.items()
@@ -320,13 +322,48 @@ def spelled_locations_written(
     def written(site: TextSite) -> bool:
         return site.path in changed and site.text not in base_lines.get(site.path, frozenset())
 
+    changed_sites = [
+        SpelledLocationSites.of(path, module)
+        for path, module in all_modules
+        if path in changed
+    ]
+    written_locations = frozenset(
+        location
+        for module in changed_sites
+        for (location, _line), site in module.locations.items()
+        if written(site)
+    )
+    written_env_keys = frozenset(
+        use.key
+        for module in changed_sites
+        for use in module.environment
+        if written(use.site)
+    )
+    if not written_locations and not written_env_keys:
+        return ()
+
+    sites = list(changed_sites)
+    for path, module in all_modules:
+        if path in changed:
+            continue
+        source = module.source
+        matches_env = bool(written_env_keys) and any(key in source for key in written_env_keys)
+        matches_loc = bool(written_locations) and any(
+            all(segment in source for segment in location.segments)
+            for location in written_locations
+        )
+        if matches_env or matches_loc:
+            sites.append(SpelledLocationSites.of(path, module))
+
     located: defaultdict[Location, list[TextSite]] = defaultdict(list)
     keyed: defaultdict[str, list[EnvironmentUse]] = defaultdict(list)
-    for module in sites:
-        for (location, _line), site in module.locations.items():
-            located[location].append(site)
-        for use in module.environment:
-            keyed[use.key].append(use)
+    for site_record in sites:
+        for (location, _line), site in site_record.locations.items():
+            if location in written_locations:
+                located[location].append(site)
+        for use in site_record.environment:
+            if use.key in written_env_keys:
+                keyed[use.key].append(use)
     owned_prefix = repository_name.upper().replace("-", "_") + "_" if repository_name else "\0"
     findings: list[DiffGateFinding] = []
     for location, spelled in located.items():
