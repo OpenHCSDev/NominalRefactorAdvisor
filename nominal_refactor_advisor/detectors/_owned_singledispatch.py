@@ -16,6 +16,7 @@ from nominal_refactor_advisor.class_index import (
     CompactModuleClassProjectionFamily,
 )
 from nominal_refactor_advisor.detectors._base import (
+    CompactClassRepositoryContext,
     CompactMultiProjectionCandidateDetector,
     CompactProjectionGroups,
     DetectorConfig,
@@ -265,7 +266,6 @@ class OwnedSingleDispatchDetector(
         config: DetectorConfig,
         includes_path: Callable[[Path], bool],
     ) -> list[RefactorFinding]:
-        del config
         target_modules = tuple(
             module
             for module in modules
@@ -283,9 +283,15 @@ class OwnedSingleDispatchDetector(
         if not any(mod.sites for mod in site_modules):
             return []
         class_projections = CompactModuleClassProjectionFamily.collect_modules(modules)
-        index = CompactClassFamilyIndex.from_modules(modules)
-        resolver = CompactClassReferenceResolver.from_index(class_projections, index)
-        candidates = self._candidates_from_sites(site_modules, index, resolver)
+        context = CompactClassRepositoryContext.from_projections(
+            class_projections, config
+        )
+        resolver = CompactClassReferenceResolver.from_index(
+            context.projections, context.class_index
+        )
+        candidates = self._candidates_from_sites(
+            site_modules, context.class_index, resolver
+        )
         return [self._finding_for_candidate(candidate) for candidate in candidates]
 
     def _candidates_from_compact_projection_groups_context(

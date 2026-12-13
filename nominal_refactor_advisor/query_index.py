@@ -24,8 +24,8 @@ from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.ast_tools import (
     ParsedModule,
-    ParsedModuleSet,
     PythonModuleInputs,
+    SourceModule,
     collect_family_items,
 )
 from nominal_refactor_advisor.cache_paths import default_query_index_cache_dir
@@ -931,8 +931,10 @@ class _DiskQuerySource(_QuerySource):
         return super().bind(summary)
 
 
-class _CapturedQuerySource(_QuerySource):
-    def __init__(self, module: ParsedModule) -> None:
+class _CapturedSourceTextBase(_QuerySource):
+    """Shared identity and size handling for in-memory captured modules."""
+
+    def __init__(self, module: SourceModule | ParsedModule) -> None:
         if not module.path.is_absolute():
             raise ValueError(f"Captured source identity must be absolute: {module.path}")
         # The capture owner already fixed this logical identity. Resolving it
@@ -940,19 +942,48 @@ class _CapturedQuerySource(_QuerySource):
         super().__init__(
             PythonModulePathIdentity(module.path, module.module_name), module.path.as_posix()
         )
-        self.module = module
+        self._source_text = module.source
 
     @property
     def byte_size(self) -> int:
-        return len(self.module.source.encode("utf-8"))
+        return len(self._source_text.encode("utf-8"))
+
+
+class _CapturedQuerySource(_CapturedSourceTextBase):
+    def __init__(self, module: ParsedModule) -> None:
+        super().__init__(module)
+        self.module = module
 
     def prepare_summary(
         self, summaries: _ModuleSummaries, roots: frozenset[str],
     ) -> ModuleSummaryPreparation:
         _inputs, summary = summaries.prepare_tree(
-            self.identity, self.module.module, roots, source_text=QuerySourceText(self.module.source)
+            self.identity, self.module.module, roots, source_text=QuerySourceText(self._source_text)
         )
         return summary
+
+
+class CapturedSourceQuerySource(_CapturedSourceTextBase):
+    """A captured module whose AST is uniquely fixed by its immutable source text.
+
+    `(source_digest, interpreter)` fixes its AST uniquely, so it shares the
+    `SourceSummaryInput` (`context-v2`) cache with disk readers without parsing
+    or pickling AST syntax certificates on warm lookups.
+    """
+
+    def prepare_summary(
+        self, summaries: _ModuleSummaries, roots: frozenset[str],
+    ) -> ModuleSummaryPreparation:
+        source_text = QuerySourceText(self._source_text)
+        inputs = summaries.source_inputs_for(
+            self.identity, roots, source_digest=source_text.digest
+        )
+        summary = summaries.get(inputs)
+        if summary is not None:
+            return summary
+        return SourceModuleSummaryRequest(
+            inputs=inputs, source_text=source_text, source_path=self.source_path,
+        )
 
 
 class _RecordedQuerySource(_QuerySource):
@@ -1084,6 +1115,7 @@ class RepositoryQueryIndex:
         use_cache: bool = True,
         cache_dir: Path | None = None,
         parsed_modules: Sequence[ParsedModule] = (),
+        parsed_source_type: type[_CapturedSourceTextBase] = _CapturedQuerySource,
     ) -> RepositoryQueryIndex:
         """Read the live root; supplied ASTs replace their disk readers before compilation."""
         t0 = time.perf_counter()
@@ -1111,7 +1143,7 @@ class RepositoryQueryIndex:
             )
             sources[source.source_path] = source
         for module in parsed_modules:
-            source = _CapturedQuerySource(module)
+            source = parsed_source_type(module)
             sources[source.source_path] = source
         roots = frozenset(source.identity.import_name.split(".", 1)[0] for source in sources.values())
         index = cls._from_sources(
@@ -1131,20 +1163,25 @@ class RepositoryQueryIndex:
         use_cache: bool = True,
         cache_dir: Path | None = None,
         parsed_modules: Sequence[ParsedModule] = (),
+        parsed_source_type: type[_CapturedSourceTextBase] = _CapturedQuerySource,
     ) -> RepositoryQueryIndex:
         """Use the active source authority, never live-discover over a retained corpus."""
-        def captured(modules: ParsedModuleSet, bases: tuple[Path, ...]) -> RepositoryQueryIndex:
+        def captured(
+            modules: tuple[SourceModule, ...], bases: tuple[Path, ...]
+        ) -> RepositoryQueryIndex:
             return cls.from_reader_snapshot(
-                PythonModuleInputs.current().normalized_path(root), modules.modules,
+                PythonModuleInputs.current().normalized_path(root), modules,
                 include_tests=include_tests, use_cache=use_cache, cache_dir=cache_dir,
-                source_bases=bases,
-            ).with_parsed_modules(parsed_modules)
+                source_bases=bases, overlay_modules=parsed_modules,
+                overlay_source_type=parsed_source_type,
+            )
 
         return PythonModuleInputs.current().query_reader(
             root, PythonSourcePathPolicy(include_tests=include_tests),
             lambda: cls.load(
                 root, include_tests=include_tests, use_cache=use_cache,
                 cache_dir=cache_dir, parsed_modules=parsed_modules,
+                parsed_source_type=parsed_source_type,
             ),
             captured,
         )
@@ -1161,26 +1198,37 @@ class RepositoryQueryIndex:
     def from_reader_snapshot(
         cls,
         root: Path,
-        modules: Sequence[ParsedModule],
+        modules: Sequence[SourceModule | ParsedModule],
         *,
         include_tests: bool = False,
         use_cache: bool = True,
         cache_dir: Path | None = None,
         source_bases: tuple[Path, ...] = (),
+        overlay_modules: Sequence[ParsedModule] = (),
+        overlay_source_type: type[_CapturedSourceTextBase] = _CapturedQuerySource,
     ) -> RepositoryQueryIndex:
-        """Compile the COMPLETE captured reader domain, without source filesystem access.
+        """Compile the COMPLETE captured reader domain in one pass, without source filesystem access.
 
         The capture owner supplies already-absolute logical identities, the full
         filtered primary/context roster, and its known vendored source bases.
-        This is not an overlay onto a live discovery.
+        Overlay modules replace matching paths in place and append new paths in
+        overlay order before the single compilation pass.
         """
         started = time.perf_counter()
         if not root.is_absolute():
             raise ValueError(f"Captured root identity must be absolute: {root}")
-        sources = tuple(_CapturedQuerySource(module) for module in modules)
-        roots = frozenset(source.identity.import_name.split(".", 1)[0] for source in sources)
+        sources: dict[str, _QuerySource] = {}
+        source: _QuerySource
+        for module in modules:
+            source = CapturedSourceQuerySource(module)
+            sources[source.source_path] = source
+        for module in overlay_modules:
+            source = overlay_source_type(module)
+            sources[source.source_path] = source
+        admitted = tuple(sources.values())
+        roots = frozenset(source.identity.import_name.split(".", 1)[0] for source in admitted)
         return cls._from_sources(
-            root, sources, roots, cls._summary_store(use_cache, cache_dir),
+            root, admitted, roots, cls._summary_store(use_cache, cache_dir),
             include_tests=include_tests, started=started, source_bases=source_bases,
         )
 

@@ -590,7 +590,7 @@ class PythonModuleInputs(ABC):
         root: Path,
         policy: PythonSourcePathPolicy,
         live: Callable[[], ReaderT],
-        captured: Callable[[ParsedModuleSet, tuple[Path, ...]], ReaderT],
+        captured: Callable[[tuple[SourceModule, ...], tuple[Path, ...]], ReaderT],
     ) -> ReaderT:
         """The live provider leaves query discovery with its existing owner."""
         return live()
@@ -964,6 +964,19 @@ class ParsedModule(ModulePathRecord):
                 else content_signature
             )
             self._family_batches[key] = CollectedFamilyBatch(items, signature)
+
+    def in_memory_family_batch(
+        self,
+        family: type[CollectedFamily[ShapeItemT]],
+        demand: object | None = None,
+    ) -> CollectedFamilyBatch[ShapeItemT] | None:
+        """Return this parse's already-loaded in-memory batch without touching disk."""
+
+        signature = (
+            "" if demand is None else collected_family_demand_cache_signature(demand)
+        )
+        existing = self._family_batches.get((family, signature))
+        return None if existing is None else cast(CollectedFamilyBatch[ShapeItemT], existing)
 
     def cached_family_batch(
         self,
@@ -2557,15 +2570,17 @@ class _StableDigestPickler(pickle.Pickler):
         if obj_type in self._fast_opaque_types:
             return None
         if obj_type is dict:
+            dict_obj = cast(dict[object, object], obj)
             if (
-                tuple(cast(dict[object, object], obj))
-                in self._known_dataclass_field_tuples
+                len(dict_obj) <= 1
+                or tuple(dict_obj) in self._known_dataclass_field_tuples
             ):
                 return None
             self.has_unordered = True
             return None
         if obj_type is set or obj_type is frozenset:
-            self.has_unordered = True
+            if len(cast(set[object] | frozenset[object], obj)) > 1:
+                self.has_unordered = True
             return None
         if isinstance(obj, (ast.AST, ParsedModule)):
             self.retains_syntax = True

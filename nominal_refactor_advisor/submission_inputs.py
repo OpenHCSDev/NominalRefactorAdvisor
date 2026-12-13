@@ -830,11 +830,12 @@ class SubmittedSourceCorpus(PythonModuleInputs):
         root: Path,
         policy: PythonSourcePathPolicy,
         live: Callable[[], ReaderT],
-        captured: Callable[[ParsedModuleSet, tuple[Path, ...]], ReaderT],
+        captured: Callable[[tuple[SourceModule, ...], tuple[Path, ...]], ReaderT],
     ) -> ReaderT:
         source = self._source_root(lexical_absolute_path(root))
         return captured(
-            self.selected_modules(self.context_roots(lambda: (root,)), policy), source.source_bases,
+            self.selected_source_modules(self.context_roots(lambda: (root,)), policy),
+            source.source_bases,
         )
 
     def paths(self, root: Path, policy: PythonSourcePathPolicy) -> tuple[Path, ...]:
@@ -894,11 +895,9 @@ class SubmittedSourceCorpus(PythonModuleInputs):
             return source.analysis_root
         return root.parent if self.is_file(root) else root
 
-    def selected_modules(
+    def _selected_identities(
         self, roots: Iterable[Path], policy: PythonSourcePathPolicy
-    ) -> ParsedModuleSet:
-        """Project retained root rosters; an explicitly captured root owns its roster."""
-        selected: list[ParsedModule] = []
+    ) -> Iterator[PythonModulePathIdentity]:
         seen: set[Path] = set()
         for selected_root in roots:
             root = lexical_absolute_path(selected_root)
@@ -909,6 +908,23 @@ class SubmittedSourceCorpus(PythonModuleInputs):
                     identity.resolved_path not in seen
                     and policy.allows_file_path(path)
                 ):
-                    selected.append(self._parsed_module(identity))
                     seen.add(identity.resolved_path)
-        return ParsedModuleSet.of(selected)
+                    yield identity
+
+    def selected_source_modules(
+        self, roots: Iterable[Path], policy: PythonSourcePathPolicy
+    ) -> tuple[SourceModule, ...]:
+        """Project retained source texts without parsing ASTs."""
+        return tuple(
+            self._files_by_resolved_path[identity.resolved_path].for_identity(identity)
+            for identity in self._selected_identities(roots, policy)
+        )
+
+    def selected_modules(
+        self, roots: Iterable[Path], policy: PythonSourcePathPolicy
+    ) -> ParsedModuleSet:
+        """Project retained root rosters; an explicitly captured root owns its roster."""
+        return ParsedModuleSet.of(
+            self._parsed_module(identity)
+            for identity in self._selected_identities(roots, policy)
+        )
