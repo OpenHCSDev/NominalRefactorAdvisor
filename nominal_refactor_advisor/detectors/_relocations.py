@@ -24,6 +24,7 @@ from nominal_refactor_advisor.ast_tools import (
     ParsedModuleSet,
     ScanCache,
     collect_family_items,
+    suspend_cyclic_gc,
 )
 
 from nominal_refactor_advisor.class_index import (
@@ -43,7 +44,7 @@ from nominal_refactor_advisor.installed_ancestry import (
 )
 
 from nominal_refactor_advisor.declared_receivers import DeclaredReceiverTyping
-from nominal_refactor_advisor.hidden_imports import top_level_imported_modules
+from nominal_refactor_advisor.hidden_imports import HiddenImportModuleFamily
 from nominal_refactor_advisor.models import (
     ConstantSubtypeAnswerMetrics,
     EmptyFindingMetrics,
@@ -423,10 +424,17 @@ def _class_symbols_by_member_name(
 def _top_level_imported_modules_by_name(
     modules: ParsedModuleSet,
 ) -> dict[str, tuple[str, ...]]:
-    return {
-        parsed_module.module_name: top_level_imported_modules(parsed_module)
-        for parsed_module in modules
-    }
+    with suspend_cyclic_gc():
+        CollectedFamilyCacheContext.preload_family_batches(
+            modules.modules, HiddenImportModuleFamily
+        )
+        result: dict[str, tuple[str, ...]] = {}
+        for parsed_module in modules.modules:
+            items = parsed_module.family_batch(HiddenImportModuleFamily).items
+            result[parsed_module.module_name] = (
+                items[0].top_level_imported_modules if items else ()
+            )
+        return result
 
 
 def _focused_relocation_index(

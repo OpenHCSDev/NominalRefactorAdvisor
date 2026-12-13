@@ -2068,13 +2068,16 @@ class PartialPolicyBypassDetector(
                 tuple[ReceiverMethodCallSite, frozenset[str], dict[str, int]]
             ] = []
             sites_by_symbol: dict[str, list[int]] = defaultdict(list)
+            owner_syms_cache: dict[object, frozenset[str]] = {}
             for mod in all_call_modules:
                 for site in mod.sites:
-                    inst_syms = site.owner.instance_class_symbols(repo_typing)
-                    if not inst_syms:
-                        continue
-                    sym_set = frozenset(inst_syms)
-                    if not (sym_set & active_member_syms):
+                    owner = site.owner
+                    sym_set = owner_syms_cache.get(owner)
+                    if sym_set is None:
+                        inst_syms = owner.instance_class_symbols(repo_typing)
+                        sym_set = frozenset(inst_syms) if inst_syms else frozenset()
+                        owner_syms_cache[owner] = sym_set
+                    if not sym_set or not (sym_set & active_member_syms):
                         continue
                     idx_pos = len(instance_sites)
                     instance_sites.append((site, sym_set, dict(site.called_methods)))
