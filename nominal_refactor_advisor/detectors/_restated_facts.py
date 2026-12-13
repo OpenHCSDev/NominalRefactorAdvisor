@@ -1465,13 +1465,19 @@ class DeadModuleDetector(
         if not target_sites:
             return []
         candidate_names = {site.group for site in target_sites}
-        # Fast pass 1: check top-level `import` / `from ... import` AST statements across
-        # modules (0.005s across 1,000 modules, zero `ModuleReferenceFamily` collection).
+        # Fast pass 1: check top-level `import` / `from ... import` AST statements only
+        # on modules whose source actually mentions a remaining candidate's leaf name.
         remaining = set(candidate_names)
-        for other in modules:
+        leaf_by_name = {name: name.rsplit(".", 1)[-1] for name in remaining}
+        for other in modules.modules:
             if not remaining:
                 break
             other_mod = other.module_name
+            src = other.source
+            if not any(
+                name != other_mod and leaf_by_name[name] in src for name in remaining
+            ):
+                continue
             for stmt in other.module.body:
                 match stmt:
                     case ast.Import(names=aliases):
@@ -1496,23 +1502,30 @@ class DeadModuleDetector(
             return []
         # Fast pass 2: any other module naming/importing remaining candidates via
         # `ModuleReferenceFamily` (catches local imports & string module names).
-        leaf_by_name = {name: name.rsplit(".", 1)[-1] for name in remaining}
-        for other in modules:
-            if not remaining:
-                break
-            src = other.source
-            matching_names = [
-                name
-                for name in remaining
-                if name != other.module_name and leaf_by_name[name] in src
-            ]
-            if not matching_names:
-                continue
-            for facts in collect_family_items(other, ModuleReferenceFamily):
-                reached = frozenset((*facts.imported, *facts.named))
-                for name in matching_names:
-                    if name in reached:
-                        remaining.discard(name)
+        pass2_candidates = [
+            (other, matching_names)
+            for other in modules.modules
+            if (
+                matching_names := [
+                    name
+                    for name in remaining
+                    if name != other.module_name and leaf_by_name[name] in other.source
+                ]
+            )
+        ]
+        if pass2_candidates:
+            with suspend_cyclic_gc():
+                CollectedFamilyCacheContext.preload_family_batches(
+                    tuple(other for other, _ in pass2_candidates), ModuleReferenceFamily
+                )
+                for other, matching_names in pass2_candidates:
+                    if not remaining:
+                        break
+                    for facts in collect_family_items(other, ModuleReferenceFamily):
+                        reached = frozenset((*facts.imported, *facts.named))
+                        for name in matching_names:
+                            if name in reached:
+                                remaining.discard(name)
         if not remaining:
             return []
         all_facts = tuple(

@@ -39,10 +39,12 @@ from nominal_refactor_advisor.foreign_family import (
 from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
+    CollectedFamilyCacheContext,
     CollectedFamilyDemand,
     LITERAL_DISPATCH_CASE_MATCHER,
     ParsedModule,
     ParsedModuleSet,
+    suspend_cyclic_gc,
     SourceModule,
     collect_family_items,
     walk_function_body_nodes,
@@ -1804,12 +1806,17 @@ class RepeatedBuilderCallDetector(
         )
         if not target_builders:
             return []
-        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
-        target_class_projs = tuple(
-            proj
-            for module in target_modules
-            for proj in collect_family_items(module, CompactModuleClassProjectionFamily)
-        )
+        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
+        target_paths = frozenset(m.file_path for m in target_modules)
+        with suspend_cyclic_gc():
+            CollectedFamilyCacheContext.preload_family_batches(
+                target_modules, CompactModuleClassProjectionFamily
+            )
+            target_class_projs = tuple(
+                proj
+                for module in target_modules
+                for proj in collect_family_items(module, CompactModuleClassProjectionFamily)
+            )
         target_resolver = CompactClassReferenceResolver.from_index(
             target_class_projs, class_index
         )
@@ -1833,33 +1840,41 @@ class RepeatedBuilderCallDetector(
         )
         candidate_modules = tuple(
             module
-            for module in modules
-            if includes_path(module.path)
+            for module in modules.modules
+            if module.file_path in target_paths
             or "import *" in module.source
             or any(leaf in module.source for leaf in target_leaves)
         )
-        cand_class_projs = tuple(
-            proj
-            for module in candidate_modules
-            for proj in collect_family_items(module, CompactModuleClassProjectionFamily)
-        )
-        resolver = CompactClassReferenceResolver.from_index(
-            cand_class_projs, class_index
-        )
-        module_name_by_file = {
-            proj.file_path: proj.module_name for proj in cand_class_projs
-        }
-        by_callee: dict[str, list[BuilderCallShape]] = defaultdict(list)
-        all_builders = sorted_tuple(
-            (
-                builder
-                for module in candidate_modules
-                for builder in collect_family_items(
-                    module, RepeatedBuilderCallShapeProjectionFamily
+        with suspend_cyclic_gc():
+            if candidate_modules:
+                CollectedFamilyCacheContext.preload_family_batches(
+                    candidate_modules, CompactModuleClassProjectionFamily
                 )
-            ),
-            key=lambda item: (item.file_path, item.lineno, item.symbol),
-        )
+                CollectedFamilyCacheContext.preload_family_batches(
+                    candidate_modules, RepeatedBuilderCallShapeProjectionFamily
+                )
+            cand_class_projs = tuple(
+                proj
+                for module in candidate_modules
+                for proj in collect_family_items(module, CompactModuleClassProjectionFamily)
+            )
+            resolver = CompactClassReferenceResolver.from_index(
+                cand_class_projs, class_index
+            )
+            module_name_by_file = {
+                proj.file_path: proj.module_name for proj in cand_class_projs
+            }
+            by_callee: dict[str, list[BuilderCallShape]] = defaultdict(list)
+            all_builders = sorted_tuple(
+                (
+                    builder
+                    for module in candidate_modules
+                    for builder in collect_family_items(
+                        module, RepeatedBuilderCallShapeProjectionFamily
+                    )
+                ),
+                key=lambda item: (item.file_path, item.lineno, item.symbol),
+            )
         for builder in all_builders:
             mod_name = module_name_by_file.get(builder.file_path)
             if mod_name is None:

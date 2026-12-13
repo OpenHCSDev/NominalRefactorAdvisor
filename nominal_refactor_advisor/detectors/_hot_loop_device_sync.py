@@ -16,7 +16,13 @@ from nominal_refactor_advisor.ast_projection import (
     ExpressionReference,
     ShallowAstNodeProbe,
 )
-from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
+from nominal_refactor_advisor.ast_tools import (
+    CollectedFamilyCacheContext,
+    ParsedModule,
+    ParsedModuleSet,
+    collect_family_items,
+    suspend_cyclic_gc,
+)
 from nominal_refactor_advisor.detectors._base import (
     DetectorConfig,
     NonNestedScopeVisitor,
@@ -253,26 +259,44 @@ class HotLoopDeviceSyncDetector(
         config: DetectorConfig,
         includes_path: Callable[[Path], bool],
     ) -> list[RefactorFinding]:
-        target_sites = tuple(
-            site
-            for module in modules
-            if includes_path(module.path)
-            for site in HotLoopDeviceSyncSiteFamily.sites(module)
-        )
-        if not target_sites:
+        target_modules = tuple(m for m in modules.modules if includes_path(m.path))
+        if not target_modules:
             return []
-        needed_groups = frozenset(site.group for site in target_sites if site.group)
-        siblings: dict[str, set[str]] = {}
-        if needed_groups:
-            for module in modules:
-                source = module.source
-                if not any(name in source for name in needed_groups):
-                    continue
-                for method_name, sibling_label in HotLoopDeviceSyncSiteFamily.facts(
+        with suspend_cyclic_gc():
+            CollectedFamilyCacheContext.preload_family_batches(
+                target_modules, HotLoopDeviceSyncSiteFamily
+            )
+            target_sites = tuple(
+                site
+                for module in target_modules
+                for mod_rec in collect_family_items(module, HotLoopDeviceSyncSiteFamily)
+                for site in mod_rec.sites
+            )
+            if not target_sites:
+                return []
+            needed_groups = frozenset(site.group for site in target_sites if site.group)
+            siblings: dict[str, set[str]] = {}
+            if needed_groups:
+                sibling_candidates = tuple(
                     module
-                ).sibling_map:
-                    if method_name in needed_groups:
-                        siblings.setdefault(method_name, set()).add(sibling_label)
+                    for module in modules.modules
+                    if "class " in module.source
+                    and any(suffix in module.source for suffix in _DEFERRED_SUFFIXES)
+                    and any(name in module.source for name in needed_groups)
+                )
+                if sibling_candidates:
+                    CollectedFamilyCacheContext.preload_family_batches(
+                        sibling_candidates, HotLoopDeviceSyncSiteFamily
+                    )
+                    for module in sibling_candidates:
+                        for mod_rec in collect_family_items(
+                            module, HotLoopDeviceSyncSiteFamily
+                        ):
+                            for method_name, sibling_label in mod_rec.facts.sibling_map:
+                                if method_name in needed_groups:
+                                    siblings.setdefault(method_name, set()).add(
+                                        sibling_label
+                                    )
         context = {name: tuple(sorted(labels)) for name, labels in siblings.items()}
         findings = self.findings_from_sites(target_sites, context)
         return self._normalize_findings(findings, config)
