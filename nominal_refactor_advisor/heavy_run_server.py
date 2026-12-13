@@ -26,6 +26,7 @@ import gc
 import hashlib
 import logging
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -45,6 +46,8 @@ from zmqruntime.config import ZMQConfig
 from zmqruntime.execution import ExecutionClient, ExecutionServer, ExecutionWaitResult
 from zmqruntime.execution.responses import ExecutionSubmissionResponse
 from zmqruntime.messages import (
+    CancelRequest,
+    CancelResponse,
     EndpointAudience,
     EndpointLaunch,
     EndpointLaunchMismatchError,
@@ -215,6 +218,7 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         self._answers: dict[str, HeavyAnswer] = {}
         self._waiting: dict[str, Future[HeavyAnswer]] = {}
         self._sending = threading.RLock()
+        self._cancel_lock = threading.RLock()
         self._queue_workers: list[threading.Thread] = []
         threading.Thread(
             target=self._receive_answers,
@@ -273,25 +277,37 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         return 0
 
     def _handle_cancel(self, message: dict[str, object]) -> dict[str, object]:
-        # Serialize registration and cancellation, including concurrent repeat cancels.
-        with self._sending:
-            return super()._handle_cancel(message)
+        # Serialize registration and cancellation, including concurrent repeat cancels,
+        # without holding `self._sending` across `waiting.result()` (which would deadlock
+        # against `_receive_answers` if the zygote exits mid-cancel).
+        with self._cancel_lock:
+            response = super()._handle_cancel(message)
+            execution_id = message.get("execution_id")
+            if (
+                response.get("status") == ResponseType.OK.value
+                and isinstance(execution_id, str)
+                and execution_id in self.active_executions
+            ):
+                record = self.active_executions[execution_id]
+                operation = OperationIdentity.parse(record.subject_id)
+                ReceiptJournal.default().change(operation, lambda receipt: receipt.reaped(record))
+            return response
 
     def _interrupt_execution(self, execution_id: str) -> int:
         """Return only after queued removal or active-worker reaping is acknowledged."""
         with self._sending:
             self._answers.pop(execution_id, None)
             waiting = self._waiting.get(execution_id)
-            if waiting is not None:
-                if not self._send_to_zygote(InterruptJob(execution_id)):
-                    raise OtherNraCode(f'Cannot confirm cancellation: zygote {self._zygote_pid} exited')
-                waiting.result()
-            # A not-yet-registered execution cannot register after cancellation:
-            # execute_task checks the lifecycle under this same lock.
-            record = self.active_executions[execution_id]
-            operation = OperationIdentity.parse(record.subject_id)
-            ReceiptJournal.default().change(operation, lambda receipt: receipt.reaped(record))
-            return int(waiting is not None)
+            if waiting is not None and not self._send_to_zygote(InterruptJob(execution_id)):
+                raise OtherNraCode(f'Cannot confirm cancellation: zygote {self._zygote_pid} exited')
+        if waiting is not None:
+            waiting.result()
+        # A not-yet-registered execution cannot register after cancellation:
+        # execute_task checks the lifecycle under `self._cancel_lock`.
+        record = self.active_executions[execution_id]
+        operation = OperationIdentity.parse(record.subject_id)
+        ReceiptJournal.default().change(operation, lambda receipt: receipt.reaped(record))
+        return int(waiting is not None)
 
     def stop(self) -> None:
         with self._sending:
@@ -322,12 +338,14 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
                 reply.deliver(self)
         except (EOFError, OSError):
             gone = OtherNraCode(f"its zygote (PID {zygote_pid}) exited")
+            to_fail: list[Future[HeavyAnswer]] = []
             with self._sending:
                 if self._zygote is conn:
                     self._zygote_dead = True
-                    for waiting in list(self._waiting.values()):
-                        if not waiting.done():
-                            waiting.set_exception(gone)
+                    to_fail = list(self._waiting.values())
+            for waiting in to_fail:
+                if not waiting.done():
+                    waiting.set_exception(gone)
             try:
                 os.waitpid(zygote_pid, os.WNOHANG)
             except ChildProcessError:
@@ -396,7 +414,7 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
             memory_identity,
             heavy.admission_lane,
         )
-        with self._sending:
+        with self._cancel_lock, self._sending:
             if ExecutionStatus(self.active_executions[execution_id].status).is_terminal:
                 return {}
             answer: Future[HeavyAnswer] = Future()
@@ -448,6 +466,7 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
     request: HeavyRequest
     endpoint_root: Path = field(default_factory=lambda: Path(HeavyRunClient.code_root()))
     connect_seconds: ClassVar[float] = 60.0
+    cancel_timeout_ms: ClassVar[int] = 10_000
 
     def __post_init__(self) -> None:
         config = HeavyRunConfig(code=self.request.code)
@@ -527,10 +546,78 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
                 file=sys.stderr,
                 flush=True,
             )
-            waited = ExecutionWaitResult.from_wire(client.execute(request))
+            submitted = client.submit_execution(request)
+            submission = ExecutionSubmissionResponse.from_wire(submitted)
+            if not submission.accepted:
+                waited = ExecutionWaitResult.from_wire(submitted)
+                return HeavyOutcome.from_wait(waited, request, journal)
+            execution_id = submission.require_execution_id("Execution submission")
+            try:
+                with cls._sigterm_as_interrupt():
+                    waited = ExecutionWaitResult.from_wire(client.wait_for_completion(execution_id))
+            except KeyboardInterrupt:
+                return cls._cancel_on_interrupt(client, execution_id, request, journal)
             return HeavyOutcome.from_wait(waited, request, journal)
         finally:
             client.disconnect()
+
+    @staticmethod
+    @contextmanager
+    def _sigterm_as_interrupt() -> Iterator[None]:
+        if threading.current_thread() is not threading.main_thread() or not hasattr(signal, "SIGTERM"):
+            yield
+            return
+        previous = signal.getsignal(signal.SIGTERM)
+
+        def _on_sigterm(_signum: int, _frame: object) -> None:
+            raise KeyboardInterrupt()
+
+        signal.signal(signal.SIGTERM, _on_sigterm)
+        try:
+            yield
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+
+    @classmethod
+    def _cancel_on_interrupt(
+        cls,
+        client: HeavyRunClient,
+        execution_id: str,
+        request: HeavyRequest,
+        journal: ReceiptJournal,
+    ) -> HeavyOutcome:
+        """Cancel the admitted execution on the server so worker + slot + memory are reaped."""
+        on_main = threading.current_thread() is threading.main_thread()
+        prev_int = signal.getsignal(signal.SIGINT) if on_main else None
+        prev_term = (
+            signal.getsignal(signal.SIGTERM)
+            if on_main and hasattr(signal, "SIGTERM")
+            else None
+        )
+        if on_main:
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+            if hasattr(signal, "SIGTERM"):
+                signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        try:
+            try:
+                CancelResponse.from_dict(
+                    client._send_control_request(
+                        CancelRequest(execution_id=execution_id).to_dict(),
+                        timeout_ms=cls.cancel_timeout_ms,
+                    )
+                )
+            except Exception as error:
+                print(
+                    f"nra: cancel request for execution {execution_id} failed: {error}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            return journal.read(request.operation).interrupted_wait(execution_id)
+        finally:
+            if on_main and prev_int is not None:
+                signal.signal(signal.SIGINT, prev_int)
+            if on_main and prev_term is not None and hasattr(signal, "SIGTERM"):
+                signal.signal(signal.SIGTERM, prev_term)
 
 
 @dataclass(frozen=True)

@@ -28,6 +28,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import tokenize
 import traceback
 from abc import ABC, abstractmethod
@@ -3805,6 +3806,9 @@ class TypeErrors:
                 extra_plugins=_deserialized_builtins_plugins(options),
             )
 
+    _FINE_GRAINED_MAX_CHANGED_MODULES: ClassVar[int] = 16
+    _FINE_GRAINED_TIMEOUT_SECONDS: ClassVar[int] = 15
+
     @classmethod
     def _fine_grained_from_baseline(
         cls,
@@ -3817,8 +3821,9 @@ class TypeErrors:
     ) -> TypeErrors | None:
         """Zero-copy fine-grained incremental update against an immutable baseline SQLite DB.
 
-        Returns `None` if mypy declined the cache or hit a blocking syntax error so the
-        caller falls back to `_coarse_incremental_from_baseline`.
+        Returns `None` if the diff adds/removes modules, exceeds the fine-grained module
+        budget, mypy declines the cache, a syntax error blocks update, or `fg.update`
+        exceeds the time budget so the caller falls back to `_coarse_incremental_from_baseline`.
         """
 
         base_by_path = {path: text for path, _module, text in base.state}
@@ -3836,6 +3841,12 @@ class TypeErrors:
         added_mod_ids = frozenset(
             head_mod_by_path[path] for path in changed_paths if path not in base_by_path
         )
+        if (
+            added_mod_ids
+            or removed_paths
+            or len(changed_paths) > cls._FINE_GRAINED_MAX_CHANGED_MODULES
+        ):
+            return None
         mtimes = {
             path: (1 if text == base_by_path.get(path) else 2)
             for path, _module, text in head.state
@@ -3912,8 +3923,38 @@ class TypeErrors:
                     changed_args.append((state.id, state.path))
                     changed_mod_ids.add(state.id)
 
-            with _quiet_mypy():
-                messages = fg.update(changed_args, removed_args)
+            if len(changed_args) > cls._FINE_GRAINED_MAX_CHANGED_MODULES:
+                return None
+
+            class _FineGrainedUpdateTimeout(Exception):
+                pass
+
+            @contextmanager
+            def _bounded_fg_update() -> Iterator[None]:
+                if threading.current_thread() is not threading.main_thread() or not hasattr(signal, "SIGALRM"):
+                    yield
+                    return
+                previous_handler = signal.getsignal(signal.SIGALRM)
+                previous_alarm = signal.alarm(0)
+
+                def _on_alarm(_signum: int, _frame: object) -> None:
+                    raise _FineGrainedUpdateTimeout()
+
+                signal.signal(signal.SIGALRM, _on_alarm)
+                signal.alarm(cls._FINE_GRAINED_TIMEOUT_SECONDS)
+                try:
+                    yield
+                finally:
+                    signal.alarm(0)
+                    signal.signal(signal.SIGALRM, previous_handler)
+                    if previous_alarm:
+                        signal.alarm(previous_alarm)
+
+            try:
+                with _quiet_mypy(), _bounded_fg_update():
+                    messages = fg.update(changed_args, removed_args)
+            except _FineGrainedUpdateTimeout:
+                return None
             if fg.blocking_error is not None:
                 return None
 
@@ -3961,8 +4002,11 @@ class TypeErrors:
                     for mod in partial_dep_mods
                     if fg.graph[mod].path is not None
                 ]
-                with _quiet_mypy():
-                    messages = fg.update(recheck_args, [])
+                try:
+                    with _quiet_mypy(), _bounded_fg_update():
+                        messages = fg.update(recheck_args, [])
+                except _FineGrainedUpdateTimeout:
+                    return None
                 if fg.blocking_error is not None:
                     return None
                 parsed = _filter_silent(
