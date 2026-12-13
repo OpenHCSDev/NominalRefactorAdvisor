@@ -8,6 +8,7 @@ before its errors are published; no baseline AST server stays resident.
 from __future__ import annotations
 
 import hashlib
+import importlib
 import logging
 import os
 import pickle
@@ -24,6 +25,8 @@ from time import monotonic, perf_counter
 from typing import ClassVar
 
 from nominal_refactor_advisor.ast_tools import PythonModuleInputs
+from nominal_refactor_advisor.cache_paths import advisor_cache_layout
+from nominal_refactor_advisor.interpreter import PythonVersion
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.heavy_run_progress import (
     BuildingSeedProgress,
@@ -89,6 +92,114 @@ class ForkPointKey(ForkPointIdentity):
             mypy_options=digest.hexdigest(),
         )
 
+    @property
+    def cache_digest(self) -> str:
+        """Stable 32-hex identifier for the persisted baseline mypy SQLite cache."""
+        mypy_version = importlib.import_module("mypy.version").__version__
+        payload = (
+            self.repo_root,
+            self.fork_point,
+            self.code,
+            str(self.working_directory),
+            self.base_sources,
+            self.mypy_options,
+            PythonVersion.running(),
+            mypy_version,
+        )
+        return hashlib.blake2s(pickle.dumps(payload), digest_size=16).hexdigest()
+
+
+@dataclass(frozen=True)
+class StoredForkPointBaseline:
+    """An immutable persisted baseline SQLite cache and its exact baseline errors."""
+
+    key: ForkPointKey
+    base_errors: TypeErrors
+    db_path: Path
+
+    def head_errors(self, head: SourceState, base: SourceState) -> TypeErrors:
+        """Build `head` incrementally against `db_path`, rebuilding if evicted on disk."""
+        db_path = self.db_path
+        if not db_path.is_file():
+            db_path = ForkPointBaselineCache.for_key(self.key).ensure_in_child(base).db_path
+        return TypeErrors.in_child_incremental(
+            head, base, db_path, namespace_scope=self.key.cache_digest,
+        )
+
+
+@dataclass(frozen=True)
+class ForkPointBaselineCache:
+    """Persistent disk cache of immutable `ForkPointKey` baseline errors and SQLite mypy DB."""
+
+    key: ForkPointKey
+    root: Path
+
+    @classmethod
+    def for_key(cls, key: ForkPointKey) -> ForkPointBaselineCache:
+        return cls(key=key, root=advisor_cache_layout.type_baseline_cache_dir())
+
+    @property
+    def digest(self) -> str:
+        return self.key.cache_digest
+
+    @property
+    def db_path(self) -> Path:
+        return self.root / self.digest[:2] / f"{self.digest}.db"
+
+    @property
+    def errors_path(self) -> Path:
+        return self.root / self.digest[:2] / f"{self.digest}.errors.pickle"
+
+    def load(self) -> StoredForkPointBaseline | None:
+        if not self.db_path.is_file() or not self.errors_path.is_file():
+            return None
+        try:
+            saved_key, by_file = pickle.loads(self.errors_path.read_bytes())
+        except (OSError, EOFError, ValueError, pickle.UnpicklingError):
+            self.errors_path.unlink(missing_ok=True)
+            self.db_path.unlink(missing_ok=True)
+            return None
+        if saved_key != self.key:
+            return None
+        try:
+            os.utime(self.db_path)
+            os.utime(self.errors_path)
+        except OSError:
+            pass
+        return StoredForkPointBaseline(self.key, TypeErrors(by_file), self.db_path)
+
+    def ensure_in_process(self, base: SourceState) -> StoredForkPointBaseline:
+        """Load the persisted baseline or build it in-process (for dedicated seed children)."""
+        cached = self.load()
+        if cached is not None:
+            return cached
+        base_errors = TypeErrors.build_baseline_cache(
+            base, self.db_path, namespace_scope=self.digest,
+        )
+        self._write_errors(base_errors)
+        return StoredForkPointBaseline(self.key, base_errors, self.db_path)
+
+    def ensure_in_child(self, base: SourceState) -> StoredForkPointBaseline:
+        """Load the persisted baseline or build it in an isolated child process."""
+        cached = self.load()
+        if cached is not None:
+            return cached
+        base_errors = TypeErrors.in_child_baseline(
+            base, self.db_path, namespace_scope=self.digest,
+        )
+        self._write_errors(base_errors)
+        return StoredForkPointBaseline(self.key, base_errors, self.db_path)
+
+    def _write_errors(self, base_errors: TypeErrors) -> None:
+        self.errors_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.errors_path.with_name(f".{self.errors_path.name}.{os.getpid()}.tmp")
+        try:
+            tmp.write_bytes(pickle.dumps((self.key, dict(base_errors.by_file))))
+            os.replace(tmp, self.errors_path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+
 
 @dataclass(frozen=True)
 class ForkPointSeed:
@@ -110,6 +221,7 @@ class _SeedOutcome(ABC):
 @dataclass(frozen=True)
 class _SeedReady(_SeedOutcome):
     base_errors: TypeErrors
+    baseline_db: Path
     built_seconds: float
 
     def apply(self, seeding: SeedingWarmBuild) -> ForkPointBuild:
@@ -120,7 +232,7 @@ class _SeedReady(_SeedOutcome):
             self.built_seconds,
             perf_counter() - seeding.started,
         )
-        return ReadyWarmBuild(seeding.key, self.base_errors)
+        return ReadyWarmBuild(seeding.key, self.base_errors, self.baseline_db)
 
 
 @dataclass(frozen=True)
@@ -144,26 +256,18 @@ def _say(message: str) -> None:
     logger.info("type errors: %s", message)
 
 
-def _cold(head: SourceState, base: SourceState) -> tuple[TypeErrors, TypeErrors]:
-    head_errors, base_errors = TypeErrors.in_child((head, base))
-    return head_errors, base_errors
-
-
-def _cold_head(head: SourceState) -> TypeErrors:
-    (head_errors,) = TypeErrors.in_child((head,))
-    return head_errors
-
-
 def _serve_warm_child(seed: ForkPointSeed, ready_writer: Connection) -> None:
-    """Build baseline errors once; the caller exits immediately after this reply."""
+    """Build or load the baseline SQLite cache once; the caller exits immediately after."""
 
     signal.signal(signal.SIGTERM, lambda _sig, _frame: os._exit(0))
     try:
         os.chdir(seed.key.working_directory)
         started = perf_counter()
         with seed.inputs.activated(), ScanCache.isolated_scope():
-            base_errors = TypeErrors.of(seed.base)
-        ready_writer.send(_SeedReady(base_errors, perf_counter() - started))
+            stored = ForkPointBaselineCache.for_key(seed.key).ensure_in_process(seed.base)
+        ready_writer.send(
+            _SeedReady(stored.base_errors, stored.db_path, perf_counter() - started)
+        )
     except BaseException:  # noqa: BLE001
         ready_writer.send(_SeedFailed(traceback.format_exc()))
     finally:
@@ -207,12 +311,14 @@ class ForkPointBuild(ABC):
 
 
 class NeverWarm(ForkPointBuild):
-    """Outside the zygote: build both source states fresh and retain nothing."""
+    """Outside the zygote: reuse or populate the disk baseline cache and build head incrementally."""
 
     def compared(
         self, key: ForkPointKey, head: SourceState, base: SourceState
     ) -> tuple[TypeErrors, TypeErrors, ForkPointSeed | None]:
-        return (*_cold(head, base), None)
+        stored = ForkPointBaselineCache.for_key(key).ensure_in_child(base)
+        head_errors = stored.head_errors(head, base)
+        return head_errors, stored.base_errors, None
 
 
 class FailedWarmBuild(ForkPointBuild):
@@ -324,11 +430,19 @@ class SeedingWarmBuild(ForkPointBuild):
 
 
 class ReadyWarmBuild(ForkPointBuild):
-    """Immutable baseline diagnostics; the compiler child has already been reaped."""
+    """Immutable baseline diagnostics and persisted SQLite mypy cache; seed child reaped."""
 
-    def __init__(self, key: ForkPointKey, base_errors: TypeErrors) -> None:
+    def __init__(
+        self,
+        key: ForkPointKey,
+        base_errors: TypeErrors,
+        baseline_db: Path | None = None,
+    ) -> None:
         self.key = key
         self.base_errors = base_errors
+        self.baseline_db = (
+            ForkPointBaselineCache.for_key(key).db_path if baseline_db is None else baseline_db
+        )
 
     def progress(self, key: ForkPointKey) -> HeavyRunProgress:
         return ReadySeedProgress(self.key.fork_point)
@@ -343,9 +457,10 @@ class ReadyWarmBuild(ForkPointBuild):
         if key != self.key:
             raise ValueError(f"Baseline key mismatch: requested {key}, held {self.key}")
         started = perf_counter()
-        head_errors = _cold_head(head)
+        baseline = StoredForkPointBaseline(self.key, self.base_errors, self.baseline_db)
+        head_errors = baseline.head_errors(head, base)
         _say(
-            f"fresh head against cached baseline errors of fork point "
+            f"incremental head against cached baseline of fork point "
             f"{key.fork_point[:8]} in {perf_counter() - started:.2f} s"
         )
         return head_errors, self.base_errors, None

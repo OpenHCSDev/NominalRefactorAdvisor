@@ -196,6 +196,7 @@ class AdvisorCacheLayout:
     analysis_entry_name: str = "analysis"
     semantic_descent_entry_name: str = "semantic_descent"
     query_index_entry_name: str = "query-index"
+    type_baseline_entry_name: str = "mypy-baselines"
     shared_entry_name: str = "shared"
     """Every checkout's entries live here together: they are keyed by content
     and checkout-relative paths, so a new worktree reads what another paid for."""
@@ -223,6 +224,9 @@ class AdvisorCacheLayout:
 
     def query_index_cache_dir(self) -> Path:
         return self.persistent_cache_base() / self.query_index_entry_name
+
+    def type_baseline_cache_dir(self) -> Path:
+        return self.persistent_cache_base() / self.type_baseline_entry_name
 
     def analysis_sibling(self, parse_cache_dir: Path) -> Path:
         if parse_cache_dir.name == self.ast_parse_entry_name:
