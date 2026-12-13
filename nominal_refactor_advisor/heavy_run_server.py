@@ -37,6 +37,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from functools import wraps
 from importlib import import_module
+from multiprocessing.connection import Connection
 from pathlib import Path
 from typing import ClassVar, Self
 
@@ -207,13 +208,40 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         self._zygote_pid, self._zygote = start_zygote(
             _run_in_this_process, HeavyAnswer.failed, self._warm_zygote
         )
+        self._zygote_dead = False
+        self._stopping = False
         super().__init__(config=HeavyRunConfig())
         self._last_finished = time.monotonic()
         self._answers: dict[str, HeavyAnswer] = {}
         self._waiting: dict[str, Future[HeavyAnswer]] = {}
         self._sending = threading.RLock()
         self._queue_workers: list[threading.Thread] = []
-        threading.Thread(target=self._receive_answers, daemon=True).start()
+        threading.Thread(
+            target=self._receive_answers,
+            args=(self._zygote, self._zygote_pid),
+            daemon=True,
+        ).start()
+
+    def _respawn_zygote_locked(self) -> None:
+        """Replace a dead zygote with a fresh warm one while holding `self._sending`."""
+        old_pid, old_conn = self._zygote_pid, self._zygote
+        try:
+            old_conn.close()
+        except OSError:
+            pass
+        try:
+            os.waitpid(old_pid, os.WNOHANG)
+        except ChildProcessError:
+            pass
+        self._zygote_pid, self._zygote = start_zygote(
+            _run_in_this_process, HeavyAnswer.failed, self._warm_zygote
+        )
+        self._zygote_dead = False
+        threading.Thread(
+            target=self._receive_answers,
+            args=(self._zygote, self._zygote_pid),
+            daemon=True,
+        ).start()
 
     @classmethod
     def _warm_zygote(cls) -> None:
@@ -266,6 +294,8 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
             return int(waiting is not None)
 
     def stop(self) -> None:
+        with self._sending:
+            self._stopping = True
         super().stop()
         self._send_to_zygote(StopZygote())
         try:
@@ -275,23 +305,33 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         with self._sending:
             self._zygote.close()
 
-    def _receive_answers(self) -> None:
-        """Hand each answer the zygote sends to the thread waiting for it; when the zygote is
-        gone, fail every waiting job and shut the server down so the next client spawns a fresh
-        server and zygote."""
+    def _receive_answers(
+        self,
+        conn: Connection,
+        zygote_pid: int,
+    ) -> None:
+        """Hand each answer the zygote sends to the thread waiting for it; when the zygote
+        exits unexpectedly, fail only the jobs waiting on that dead zygote and mark it for
+        respawn on the next request instead of permanently bricking the server."""
 
         try:
             while True:
-                reply: ZygoteReply[HeavyAnswer] = self._zygote.recv()
+                reply: ZygoteReply[HeavyAnswer] = conn.recv()
                 if not isinstance(reply, ZygoteReply):
                     raise TypeError(f'Expected a zygote reply, got {type(reply).__name__}')
                 reply.deliver(self)
         except (EOFError, OSError):
-            gone = OtherNraCode(f"its zygote (PID {self._zygote_pid}) exited")
-            for waiting in list(self._waiting.values()):
-                if not waiting.done():
-                    waiting.set_exception(gone)
-            self.request_shutdown()
+            gone = OtherNraCode(f"its zygote (PID {zygote_pid}) exited")
+            with self._sending:
+                if self._zygote is conn:
+                    self._zygote_dead = True
+                    for waiting in list(self._waiting.values()):
+                        if not waiting.done():
+                            waiting.set_exception(gone)
+            try:
+                os.waitpid(zygote_pid, os.WNOHANG)
+            except ChildProcessError:
+                pass
 
     def job_completed(self, job_id: str, answer: HeavyAnswer) -> None:
         waiting = self._waiting.pop(job_id, None)
@@ -349,20 +389,25 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         memory_identity = heavy.memory_workload_identity(
             lambda: admitted_receipt.inputs,
         )
+        job: RunJob[HeavyRequest, HeavyAnswer] = RunJob(
+            execution_id,
+            heavy.resource_directory,
+            heavy,
+            memory_identity,
+            heavy.admission_lane,
+        )
         with self._sending:
             if ExecutionStatus(self.active_executions[execution_id].status).is_terminal:
                 return {}
             answer: Future[HeavyAnswer] = Future()
             self._waiting[execution_id] = answer
-            if not self._send_to_zygote(RunJob(
-                execution_id,
-                heavy.resource_directory,
-                heavy,
-                memory_identity,
-                heavy.admission_lane,
-            )):
-                self._waiting.pop(execution_id, None)
-                raise OtherNraCode(f"its zygote (PID {self._zygote_pid}) exited")
+            if self._zygote_dead:
+                self._respawn_zygote_locked()
+            if not self._send_to_zygote(job):
+                self._respawn_zygote_locked()
+                if not self._send_to_zygote(job):
+                    self._waiting.pop(execution_id, None)
+                    raise OtherNraCode(f"its zygote (PID {self._zygote_pid}) exited")
         try:
             resolved = answer.result()
         except BaseException:

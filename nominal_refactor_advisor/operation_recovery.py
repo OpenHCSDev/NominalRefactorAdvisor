@@ -11,6 +11,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
 from pathlib import Path
+from typing import ClassVar
 
 from zmqruntime.execution.responses import WireResponse
 from zmqruntime.messages import (
@@ -81,6 +82,8 @@ class OriginalOperationClient(HeavyRunClient):
             )
         return self.original_record(response, execution_id)
 
+    _endpoint_scan_timeout_ms: ClassVar[int] = 2_000
+
     @classmethod
     @contextmanager
     def at_original_endpoint(
@@ -89,8 +92,15 @@ class OriginalOperationClient(HeavyRunClient):
         # Old requests retain the endpoint fingerprint but not the original launch root.
         # One read of that endpoint supplies the root; cwd and the source archive do not.
         config = HeavyRunConfig(code=request.code)
+        if not config.socket_root().exists():
+            raise ConnectionError(
+                f'The original endpoint for operation {request.operation.hex} has no readable launch root; '
+                'its outcome remains UNKNOWN and no server will be started'
+            )
         endpoints: list[PongResponse] = cls.scan_servers(
-            (config.default_port,), config=config, timeout_ms=deadline.remaining_milliseconds(),
+            (config.default_port,),
+            config=config,
+            timeout_ms=min(deadline.remaining_milliseconds(), cls._endpoint_scan_timeout_ms),
         )
         if len(endpoints) != 1 or endpoints[0].launch is None:
             raise ConnectionError(
