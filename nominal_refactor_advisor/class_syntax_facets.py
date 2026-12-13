@@ -545,6 +545,38 @@ class _BranchReferenceTally(ABC):
         )
 
 
+def _attribute_chain_parts(node: ast.Attribute) -> tuple[str, ...] | None:
+    """Fast `a.b.c` chain extractor for an `ast.Attribute` matching `ExpressionReference.decoded`."""
+
+    val = node.value
+    val_type = type(val)
+    if val_type is ast.Name:
+        return (val.id, node.attr)  # type: ignore[attr-defined]
+    if val_type is not ast.Attribute and val_type is not ast.Subscript:
+        return None
+    parts: list[str] = [node.attr]
+    cur: ast.expr = val
+    while True:
+        cur_type = type(cur)
+        if cur_type is ast.Attribute:
+            parts.append(cur.attr)  # type: ignore[attr-defined]
+            cur = cur.value  # type: ignore[attr-defined]
+        elif cur_type is ast.Subscript:
+            cur = cur.value  # type: ignore[attr-defined]
+        else:
+            break
+    if type(cur) is not ast.Name:
+        return None
+    parts.append(cur.id)  # type: ignore[attr-defined]
+    parts.reverse()
+    return tuple(parts)
+
+
+_TALLY_SKIP_LEAF_TYPES: frozenset[type[ast.AST]] = frozenset(
+    (ast.Name, ast.Constant, ast.Load, ast.Store, ast.Del)
+)
+
+
 class _EnumMemberBranchTally(_BranchReferenceTally):
     """``Key.CASE`` references, keyed by the chain's penultimate name.
 
@@ -555,14 +587,71 @@ class _EnumMemberBranchTally(_BranchReferenceTally):
 
     fact_type = CompactClosedAxisBranchFact
 
-    def referenced_nodes(self, branch_node: ast.AST) -> Iterator[ast.AST]:
-        for node in ast.walk(branch_node):
-            match node:
-                case ast.Compare(left=left, comparators=comparators):
-                    for operand in (left, *comparators):
-                        yield from ast.walk(operand)
-                case ast.MatchValue(value=value):
-                    yield from ast.walk(value)
+    def add(
+        self,
+        function_id: int,
+        branch: Iterable[ast.AST],
+        receiver: str | None,
+    ) -> None:
+        del receiver
+        names_by_key: dict[str, set[str]] = defaultdict(set)
+        compare_type = ast.Compare
+        match_value_type = ast.MatchValue
+        attr_type = ast.Attribute
+        skip_types = _TALLY_SKIP_LEAF_TYPES
+        list_type = list
+        ast_type = ast.AST
+
+        def _collect_attrs(root: ast.AST) -> None:
+            sub_stack: list[ast.AST] = [root]
+            sub_pop = sub_stack.pop
+            sub_append = sub_stack.append
+            while sub_stack:
+                cur = sub_pop()
+                cur_type = type(cur)
+                if cur_type in skip_types:
+                    continue
+                if cur_type is attr_type:
+                    parts = _attribute_chain_parts(cur)  # type: ignore[arg-type]
+                    if parts is not None:
+                        names_by_key[parts[-2]].add(f"{parts[-2]}.{parts[-1]}")
+                node_dict = cur.__dict__
+                for field_name in cur_type._fields:
+                    child = node_dict.get(field_name)
+                    if type(child) is list_type:
+                        for item in child:
+                            if isinstance(item, ast_type) and type(item) not in skip_types:
+                                sub_append(item)
+                    elif isinstance(child, ast_type) and type(child) not in skip_types:
+                        sub_append(child)
+
+        stack: list[ast.AST] = list(branch)
+        pop = stack.pop
+        append = stack.append
+        while stack:
+            cur = pop()
+            cur_type = type(cur)
+            if cur_type in skip_types:
+                continue
+            if cur_type is compare_type:
+                _collect_attrs(cur.left)  # type: ignore[attr-defined]
+                for operand in cur.comparators:  # type: ignore[attr-defined]
+                    _collect_attrs(operand)
+            elif cur_type is match_value_type:
+                _collect_attrs(cur.value)  # type: ignore[attr-defined]
+            node_dict = cur.__dict__
+            for field_name in cur_type._fields:
+                child = node_dict.get(field_name)
+                if type(child) is list_type:
+                    for item in child:
+                        if isinstance(item, ast_type) and type(item) not in skip_types:
+                            append(item)
+                elif isinstance(child, ast_type) and type(child) not in skip_types:
+                    append(child)
+
+        for key, names in names_by_key.items():
+            self.site_counts[function_id][key] += 1
+            self.names[function_id][key].update(names)
 
     def reference(
         self, parts: tuple[str, ...], receiver: str | None
@@ -576,6 +665,45 @@ class _ReceiverFieldBranchTally(_BranchReferenceTally):
     """``receiver.field.attribute`` reads, keyed by the receiver's field."""
 
     fact_type = CompactReceiverFieldBranchRead
+
+    def add(
+        self,
+        function_id: int,
+        branch: Iterable[ast.AST],
+        receiver: str | None,
+    ) -> None:
+        if receiver is None:
+            return
+        names_by_key: dict[str, set[str]] = defaultdict(set)
+        attr_type = ast.Attribute
+        name_type = ast.Name
+        skip_types = _TALLY_SKIP_LEAF_TYPES
+        list_type = list
+        ast_type = ast.AST
+        stack: list[ast.AST] = list(branch)
+        pop = stack.pop
+        append = stack.append
+        while stack:
+            cur = pop()
+            cur_type = type(cur)
+            if cur_type in skip_types:
+                continue
+            if cur_type is attr_type:
+                parts = _attribute_chain_parts(cur)  # type: ignore[arg-type]
+                if parts is not None and len(parts) == 3 and parts[0] == receiver:
+                    names_by_key[parts[1]].add(parts[2])
+            node_dict = cur.__dict__
+            for field_name in cur_type._fields:
+                child = node_dict.get(field_name)
+                if type(child) is list_type:
+                    for item in child:
+                        if isinstance(item, ast_type) and type(item) not in skip_types:
+                            append(item)
+                elif isinstance(child, ast_type) and type(child) not in skip_types:
+                    append(child)
+        for key, names in names_by_key.items():
+            self.site_counts[function_id][key] += 1
+            self.names[function_id][key].update(names)
 
     def reference(
         self, parts: tuple[str, ...], receiver: str | None
