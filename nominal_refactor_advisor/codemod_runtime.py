@@ -47,6 +47,7 @@ from typing import (
 from nominal_refactor_advisor.codemod_call_binding import ChangedCallBindingProof
 from nominal_refactor_advisor.codemod_composed_imports import composed_import_report
 from nominal_refactor_advisor.worker_plan import DetectorAnalysisWorkerPlan
+from nominal_refactor_advisor.codemod_progress import CodemodProgress
 from nominal_refactor_advisor.type_checker_session import DeferredTypeChecker, SourceTexts, TypeErrors
 from nominal_refactor_advisor.implementation_identity import AnswerFreeDeclaration
 from nominal_refactor_advisor.module_node_index import (
@@ -2031,7 +2032,15 @@ class CodemodPlanSequence(SourceRewriteBatchContainer, CodemodPlanRoot):
     ) -> CodemodPlanSequenceSimulation:
         active_snapshot = snapshot
         stage_reports: list[CodemodPlanSequenceStageReport] = []
-        for document in self.documents:
+        total_stages = len(self.documents)
+        for stage_index, document in enumerate(self.documents, start=1):
+            if total_stages > 1:
+                stage_label = (
+                    document.recipes[0].recipe_id
+                    if document.recipes
+                    else f"stage-{stage_index}"
+                )
+                CodemodProgress.phase(f"stage {stage_index}/{total_stages}: {stage_label}")
             before_snapshot = active_snapshot
             stage = document.simulate(
                 before_snapshot,

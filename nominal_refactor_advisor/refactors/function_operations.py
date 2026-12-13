@@ -9,7 +9,7 @@ from abc import (
     ABC,
     abstractmethod,
 )
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
@@ -568,19 +568,93 @@ class _Forwarder(ABC):
     def inlined(self, use: ast.expr, receiver: ast.expr, file_path: str) -> str: ...
 
 
+def _is_single_classmethod_decorator(
+    decorators: Sequence[ast.expr],
+) -> bool:
+    return (
+        len(decorators) == 1
+        and isinstance(decorators[0], ast.Name)
+        and decorators[0].id == "classmethod"
+    )
+
+
+def _forwards_to_classmethod(
+    snapshot: CodemodSourceSnapshot,
+    source_class: ResolvedClassTarget,
+    call: ast.Call,
+    cls_param: str,
+) -> bool:
+    """Return True when `call` is `cls.<target>(...)` and `<target>` is a `@classmethod`
+    on `source_class` or any scanned ancestor in its MRO."""
+
+    if not (
+        isinstance(call.func, ast.Attribute)
+        and isinstance(call.func.value, ast.Name)
+        and call.func.value.id == cls_param
+    ):
+        return False
+    target_attr = call.func.attr
+    compact_index = snapshot.compact_class_index
+    module_name = snapshot.module_import_graph.module_name_for_file_path(
+        source_class.file_path
+    )
+    if not module_name:
+        return False
+    class_symbol = f"{module_name}.{source_class.qualname}"
+    lineage = (class_symbol, *compact_index.ancestor_symbols(class_symbol))
+    for sym in lineage:
+        indexed = compact_index.class_for(sym)
+        if indexed is None:
+            continue
+        parsed = snapshot.parsed_module_for_source_path(indexed.file_path)
+        class_node = next(
+            (
+                node
+                for node in ast.walk(parsed.module)
+                if isinstance(node, ast.ClassDef)
+                and node.name == indexed.simple_name
+                and node.lineno == indexed.line
+            ),
+            None,
+        )
+        if class_node is None:
+            continue
+        for stmt in class_node.body:
+            if (
+                isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and stmt.name == target_attr
+            ):
+                return any(
+                    isinstance(dec, ast.Name) and dec.id == "classmethod"
+                    for dec in stmt.decorator_list
+                )
+    return False
+
+
 @dataclass(frozen=True)
 class _ForwarderBody(_Forwarder):
     """A method whose whole body is one call built from its own parameters, after
     any imports that bind what it calls. An async forwarder awaits that call, so
-    its callers' `await` reaches the forwarded call itself."""
+    its callers' `await` reaches the forwarded call itself. Plain `@classmethod`
+    forwarders are supported when forwarding to another `@classmethod` on the
+    family or called on a class receiver."""
 
     method: ast.FunctionDef | ast.AsyncFunctionDef
     call: ast.Call
     returns: bool
     imports: tuple[ast.Import | ast.ImportFrom, ...] = ()
+    is_classmethod: bool = False
+    forwards_to_classmethod: bool = False
 
     @classmethod
-    def of(cls, method: ast.FunctionDef | ast.AsyncFunctionDef, qualname: str) -> _ForwarderBody:
+    def of(
+        cls,
+        method: ast.FunctionDef | ast.AsyncFunctionDef,
+        qualname: str,
+        *,
+        snapshot: CodemodSourceSnapshot | None = None,
+        source_class: ResolvedClassTarget | None = None,
+    ) -> _ForwarderBody:
         body = [
             statement
             for statement in method.body
@@ -594,8 +668,9 @@ class _ForwarderBody(_Forwarder):
             statement for statement in body if isinstance(statement, (ast.Import, ast.ImportFrom))
         )
         arguments = method.args
+        is_classmethod = _is_single_classmethod_decorator(method.decorator_list)
         if (
-            method.decorator_list
+            (method.decorator_list and not is_classmethod)
             or arguments.vararg
             or arguments.kwarg
             or arguments.posonlyargs
@@ -616,7 +691,22 @@ class _ForwarderBody(_Forwarder):
                 f"{qualname!r} is not a plain one-call forwarder",
                 NeededInput.OPERATION,
             )
-        return cls(method, value, isinstance(statement, ast.Return), imports)
+        to_classmethod = (
+            is_classmethod
+            and snapshot is not None
+            and source_class is not None
+            and _forwards_to_classmethod(
+                snapshot, source_class, value, arguments.args[0].arg
+            )
+        )
+        return cls(
+            method,
+            value,
+            isinstance(statement, ast.Return),
+            imports,
+            is_classmethod=is_classmethod,
+            forwards_to_classmethod=to_classmethod,
+        )
 
     @property
     def free_names(self) -> frozenset[str]:
@@ -1003,8 +1093,22 @@ class InlineForwarderOperation(RepositorySourceReprovedOperation):
         forwarder: _Forwarder = (
             _PropertyForwarderBody.of(method, qualname)
             or _MethodAttributeAliasBody.of(method)
-            or _ForwarderBody.of(method, qualname)
+            or _ForwarderBody.of(
+                method,
+                qualname,
+                snapshot=snapshot,
+                source_class=source_class,
+            )
         )
+        if (
+            isinstance(forwarder, _ForwarderBody)
+            and forwarder.is_classmethod
+            and not forwarder.forwards_to_classmethod
+        ):
+            raise NeedsInput(
+                f"{qualname!r} is a @classmethod forwarder whose target is not a proved @classmethod on the family",
+                NeededInput.OPERATION,
+            )
         answered = forwarder.answered_type(snapshot, source_class, method)
         answered.require_sole_dispatch("inlining it")
         _MethodNameStrings.require_none(answered)
