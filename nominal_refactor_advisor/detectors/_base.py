@@ -546,20 +546,32 @@ class DetectorConfig(SemanticRecord):
 class DetectorCacheGranularity(StrEnum):
     """Detector-output cache granularity supported by a detector contract."""
 
-    GLOBAL = "global", True
-    PER_MODULE = "per_module", False
-    CONTEXTUAL_MODULE = "contextual_module", True
-    CONTEXTUAL_GLOBAL = "contextual_global", True
+    _is_repository_global: bool
 
-    def __new__(cls, value: str, retains_repository_context: bool) -> Self:
+    GLOBAL = "global", True, True
+    PER_MODULE = "per_module", False, False
+    CONTEXTUAL_MODULE = "contextual_module", True, False
+    CONTEXTUAL_GLOBAL = "contextual_global", True, True
+
+    def __new__(
+        cls,
+        value: str,
+        retains_repository_context: bool,
+        is_repository_global: bool,
+    ) -> Self:
         member = str.__new__(cls, value)
         member._value_ = value
         member._retains_repository_context = retains_repository_context
+        member._is_repository_global = is_repository_global
         return member
 
     @property
     def retains_repository_context(self) -> bool:
         return self._retains_repository_context
+
+    @property
+    def is_repository_global(self) -> bool:
+        return self._is_repository_global
 
     def select_detector_types(
         self,
@@ -604,6 +616,24 @@ class IssueDetector(
         return False
 
     supports_focused_report_scope: ClassVar[bool] = False
+
+    @classmethod
+    def allows_unfocused_global_shard(cls) -> bool:
+        """Whether this detector's unfiltered findings are identical across report scopes."""
+        return not cls.supports_focused_report_scope and not any(
+            family.focused_report_local_only
+            for family in cls.compact_projection_families()
+        )
+
+    @classmethod
+    def carry_forward_projection_families(
+        cls,
+        *,
+        same_report_roots: bool,
+    ) -> tuple[type[CollectedFamily], ...]:
+        """Compact projection families whose invariance proves head findings equal base findings."""
+        del same_report_roots
+        return ()
 
     @classmethod
     def focused_prewarm_plan(
@@ -1233,6 +1263,18 @@ class CompactModuleProjectionDetectorMixin(
         cls,
     ) -> tuple[type[CollectedFamily], ...]:
         return (cls.module_projection_family,)
+
+    @classmethod
+    def carry_forward_projection_families(
+        cls,
+        *,
+        same_report_roots: bool,
+    ) -> tuple[type[CollectedFamily], ...]:
+        if not cls.cache_granularity.is_repository_global:
+            return ()
+        if same_report_roots or cls.allows_unfocused_global_shard():
+            return cls.compact_projection_families()
+        return ()
 
     @classmethod
     def report_scope_can_promote(

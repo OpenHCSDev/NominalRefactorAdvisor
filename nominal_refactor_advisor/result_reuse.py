@@ -22,6 +22,7 @@ from abc import ABC, abstractmethod
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future
+from dataclasses import dataclass
 from typing import ClassVar, cast
 
 
@@ -122,12 +123,33 @@ class KeptResults(ResultMemo):
             self._trim_locked()
 
 
+@dataclass(frozen=True)
+class ProducedReuse:
+    """Entries newly computed by one child worker across every result memo."""
+
+    reports: tuple[tuple[ReuseKey[object], object], ...] = ()
+    baselines: tuple[tuple[ReuseKey[object], object], ...] = ()
+
+    def absorb(self) -> None:
+        ResultReuse.reports.absorb(self.reports)
+        ResultReuse.baselines.absorb(self.baselines)
+
+
 class ResultReuse:
     """What this process keeps between heavy runs: nothing, until the heavy-run zygote declares
-    itself (`keep`) and keeps a few recent gate reports."""
+    itself (`keep`) and keeps recent gate reports and merge-base baseline findings."""
 
     reports: ClassVar[ResultMemo] = ForgottenResults()
+    baselines: ClassVar[ResultMemo] = ForgottenResults()
 
     @classmethod
-    def keep(cls, *, reports: int) -> None:
+    def keep(cls, *, reports: int, baselines: int = 16) -> None:
         cls.reports = KeptResults(reports)
+        cls.baselines = KeptResults(baselines)
+
+    @classmethod
+    def produced(cls) -> ProducedReuse:
+        return ProducedReuse(
+            reports=cls.reports.produced(),
+            baselines=cls.baselines.produced(),
+        )

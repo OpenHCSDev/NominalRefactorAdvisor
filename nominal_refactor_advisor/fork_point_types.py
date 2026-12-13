@@ -45,12 +45,18 @@ _WARM_IDLE_SECONDS = 120.0
 
 
 @dataclass(frozen=True)
-class ForkPointIdentity:
+class CommitCodeIdentity:
+    """The fork-point commit and NRA code identifying a worktree-independent lineage."""
+
+    fork_point: str
+    code: str
+
+
+@dataclass(frozen=True)
+class ForkPointIdentity(CommitCodeIdentity):
     """The checkout, fork-point commit and NRA code identifying a diff lineage."""
 
     repo_root: str
-    fork_point: str
-    code: str
 
 
 @dataclass(frozen=True)

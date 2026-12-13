@@ -33,6 +33,15 @@ class FlatModulePackageDestinationDetector(
 
     module_projection_family = CompactModuleClassProjectionFamily
     pure_compact_projection_function = False
+
+    @classmethod
+    def carry_forward_projection_families(
+        cls,
+        *,
+        same_report_roots: bool,
+    ) -> tuple[type[CollectedFamily], ...]:
+        del same_report_roots
+        return ()
     finding_spec = high_confidence_certified_spec(
         PatternId.FLAT_MODULE_WITH_DECLARED_PACKAGE,
         "A flat module belongs in the package its destination table declares",

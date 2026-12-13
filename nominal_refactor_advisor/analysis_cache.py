@@ -1036,11 +1036,13 @@ class AnalysisCacheIdentity(AnalysisOrchestrationContext):
         *,
         report_roots: tuple[Path, ...] = (),
         detector_types: tuple[type[IssueDetector], ...] | None = None,
+        storage: AnalysisCacheStorage | None = None,
     ) -> AnalysisCacheIdentity:
         return cls(
             config=config,
             detector_registry=DetectorRegistrySignature.current(
-                detector_types=detector_types
+                detector_types=detector_types,
+                storage=storage,
             ),
             python_version=PythonVersion.running(),
             roots=semantic_root_labels(roots),
