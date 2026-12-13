@@ -126,6 +126,7 @@ from nominal_refactor_advisor.restated_fact_observations import (
     ForwardingFacadeSiteFamily,
     ForeignAbsenceSite,
     ForeignAbsenceSiteFamily,
+    ForeignAbsenceSiteModule,
     LegacyMarkerSiteFamily,
     ModuleReferenceFacts,
     ModuleReferenceFamily,
@@ -1180,6 +1181,26 @@ class ForeignAbsenceProbeDetector(
     compact_class_projection_fact = ModuleClassTypingProjection
     compact_analysis_priority = 2
     pure_compact_projection_function = False
+    _ast_decoder_classes_id: int = -1
+    _ast_decoder_present: bool = False
+
+    @classmethod
+    def focused_context_modules_by_family(
+        cls,
+        scope_context: FocusedCompactScopeContext,
+    ) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
+        has_target_sites = any(
+            isinstance(item, ForeignAbsenceSiteModule) and bool(item.sites)
+            for item in scope_context.target_items_by_family.get(
+                ForeignAbsenceSiteFamily, ()
+            )
+        )
+        if not has_target_sites:
+            return {}
+        return {
+            ForeignAbsenceSiteFamily: scope_context.target_module_names,
+            ModuleReferenceFamily: None,
+        }
 
     @classmethod
     def carry_forward_projection_families(
@@ -1295,10 +1316,14 @@ class ForeignAbsenceProbeDetector(
 
         field_name = site.detail[0]
         scope = context.classes.enclosing_scope(site.file_path, site.symbol)
-        repo_declares_ast_decoders = any(
-            decl.simple_name == OptionalAstFieldDecoder.__name__
-            for decl in context.classes.by_symbol.values()
-        )
+        classes_id = id(context.classes)
+        if self._ast_decoder_classes_id != classes_id:
+            self._ast_decoder_classes_id = classes_id
+            self._ast_decoder_present = any(
+                decl.simple_name == OptionalAstFieldDecoder.__name__
+                for decl in context.classes.by_symbol.values()
+            )
+        repo_declares_ast_decoders = self._ast_decoder_present
         return site.owner.resolved_in(context).is_foreign_scanned_owner(
             context.classes,
             scope,
