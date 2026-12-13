@@ -46,6 +46,7 @@ from typing import ClassVar, Generic, TypeVar
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
+    CollectedFamilyCacheContext,
     ParsedModule,
     ParsedModuleSet,
 )
@@ -1203,15 +1204,14 @@ def single_family_projection_digest(
     without serial whole-repo collection on cold caches.
     """
 
-    missing: list[tuple[int, ParsedModule]] = []
-    signatures: list[str | None] = []
-    for index, module in enumerate(modules):
-        sig = _module_family_content_signature(module, family)
-        signatures.append(sig)
-        if sig is None:
-            missing.append((index, module))
-            if len(missing) > compute_missing_max:
-                return None
+    loaded = CollectedFamilyCacheContext.load_content_signatures_batch(
+        modules,
+        family,
+        compute_missing_max=compute_missing_max,
+    )
+    if loaded is None:
+        return None
+    signatures, missing = loaded
     for index, module in missing:
         computed = module.family_batch(family).content_signature
         if computed is None:
