@@ -16,7 +16,7 @@ from nominal_refactor_advisor.ast_tools import (
     ScanCache,
     suspend_cyclic_gc,
 )
-from nominal_refactor_advisor.class_body import ClassBodyIndex
+from nominal_refactor_advisor.class_body import ClassBodyIndex, ClassBodyOverlap
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactModuleClassHeader,
@@ -257,6 +257,29 @@ def _focused_reportable_candidates(
         return ()
 
     floor_declarations = REPORTED.declarations
+    floor_weight = REPORTED.weight
+
+    def _passes_header_ladder_floor(overlap: ClassBodyOverlap) -> bool:
+        first_cls = light_verdicts.resolved(overlap.first)
+        second_cls = light_verdicts.resolved(overlap.second)
+        members = frozenset(
+            (*first_cls.direct_enum_member_names, *second_cls.direct_enum_member_names)
+        )
+        axis = light_verdicts.family_axis_names(first_cls, second_cls, overlap)
+        extractable = tuple(
+            shared
+            for shared in overlap.shared
+            if shared.name not in members and shared.name not in axis
+        )
+        if sum(shared.kind.shared_receipt.weight for shared in extractable) < floor_weight:
+            return False
+        if (
+            not (not members and (overlap.first_is_contained or overlap.second_is_contained))
+            and len(extractable) < floor_declarations
+        ):
+            return False
+        return True
+
     surviving_overlaps = tuple(
         overlap
         for overlap in overlaps
@@ -267,6 +290,7 @@ def _focused_reportable_candidates(
         )
         and overlap.second.symbol not in class_index.ancestor_symbols(overlap.first.symbol)
         and overlap.first.symbol not in class_index.ancestor_symbols(overlap.second.symbol)
+        and _passes_header_ladder_floor(overlap)
     )
     inheriting_pairs = light_verdicts._inheriting_pairs_of(inheritors)
     surviving_inheriting_pairs: list[tuple[str, str]] = []
@@ -319,6 +343,7 @@ def _focused_reportable_candidates(
                 or len(inherited_overlap.shared) >= floor_declarations
             )
             and not light_verdicts._restated_through_an_ancestor(inherited_overlap)
+            and _passes_header_ladder_floor(inherited_overlap)
         ):
             surviving_inheriting_pairs.append((first, second))
             surviving_inheriting_overlaps.append(inherited_overlap)

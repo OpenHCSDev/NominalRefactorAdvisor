@@ -1324,12 +1324,7 @@ class ProductFlowRepository(
         self,
     ) -> dict[str, CompactProductAuthority]:
         """Declaration-proved product candidates before runtime obligations are applied."""
-        return {
-            symbol: authority
-            for symbol, resolution in self.class_index.product_authority_resolutions_by_symbol.items()
-            if (authority := resolution.authority) is not None
-            and len(authority.field_names) >= 2
-        }
+        return dict(self.class_index.declared_product_authorities_by_symbol)
 
     def _receiver_mutation_resolution(
         self,
@@ -2774,12 +2769,7 @@ class CompactProductFlowRepository(ProductFlowRepository):
         if not target_names:
             return frozenset()
         auth_names_by_mod: dict[str, set[str]] = defaultdict(set)
-        for symbol, resolution in (
-            class_index.product_authority_resolutions_by_symbol.items()
-        ):
-            authority = resolution.authority
-            if authority is None or len(authority.field_names) < 2:
-                continue
+        for symbol in class_index.declared_product_authorities_by_symbol:
             indexed = class_index.classes_by_symbol.get(symbol)
             if indexed is not None:
                 auth_names_by_mod[indexed.module_name].add(indexed.simple_name)

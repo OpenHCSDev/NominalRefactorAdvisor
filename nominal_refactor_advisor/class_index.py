@@ -3814,6 +3814,37 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
             for class_symbol, indexed_class in self.classes_by_symbol.items()
         }
 
+    @cached_property
+    def declared_product_authorities_by_symbol(
+        self,
+    ) -> dict[str, CompactProductAuthority]:
+        """Declaration-proved dataclass products with at least two effective fields,
+        skipping non-dataclasses and failing or single-field leaf declarations."""
+
+        composer = _ProductLineageComposer(self.classes_by_symbol)
+        authorities: dict[str, CompactProductAuthority] = {}
+        for class_symbol, indexed_class in self.classes_by_symbol.items():
+            declaration = indexed_class.dataclass_declaration
+            if not isinstance(declaration, CompactDataclassDeclaration):
+                continue
+            if declaration.failures:
+                continue
+            direct_base_count = indexed_class.direct_base_count
+            if (
+                direct_base_count > 1
+                or not indexed_class.base_references_are_complete
+                or not indexed_class.product_base_bindings_are_exact
+                or len(indexed_class.resolved_base_symbols) != direct_base_count
+            ):
+                continue
+            if direct_base_count == 0 and len(declaration.fields) < 2:
+                continue
+            resolution = composer.resolve(class_symbol, indexed_class, declaration)
+            authority = resolution.authority
+            if authority is not None and len(authority.field_names) >= 2:
+                authorities[class_symbol] = authority
+        return authorities
+
     def construction_parameters(self, symbol: str) -> tuple[str, ...]:
         """The positional parameters a call `symbol(...)` binds, in order: those
         of the `__init__` the first dataclass along its declared MRO generates.
