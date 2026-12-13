@@ -29,6 +29,7 @@ import ast
 import builtins
 import importlib
 import importlib.util
+import sys
 import types
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -43,9 +44,12 @@ from nominal_refactor_advisor.ast_field_decoders import (
 from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import (
     AstParentIndex,
+    CollectedFamily,
+    CollectedFamilyCacheContext,
     ParsedModule,
     ParsedModuleSet,
     ScanCache,
+    collect_family_items,
     suspend_cyclic_gc,
 )
 from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection
@@ -1561,26 +1565,37 @@ class DeclaredReceiverTyping:
         )
 
 
-@ScanCache.cached
-def _declared_receiver_typing_from_modules(
-    modules: ParsedModuleSet,
-) -> DeclaredReceiverTyping:
-    module_tuple = tuple(modules)
-    class_index = CompactClassFamilyIndex.from_modules(module_tuple)
-    headers = CompactModuleClassHeader.from_modules(module_tuple)
-    returns: dict[str, list[CompactAnnotatedFunctionReturn]] = {}
-    definitions_by_module: dict[str, frozenset[str]] = {}
-    type_variables_by_module: dict[str, tuple[str, ...]] = {}
-    type_aliases_by_module: dict[str, Mapping[str, str]] = {}
-    for parsed_module in modules:
-        mod_name = parsed_module.module_name
-        body = parsed_module.module.body
+@dataclass(frozen=True, slots=True)
+class ModuleReceiverTypingSummary:
+    """Disk-cached top-level declarations read by `DeclaredReceiverTyping.from_modules`."""
+
+    module_name: str
+    top_level_names: tuple[str, ...]
+    annotated_function_returns: tuple[CompactAnnotatedFunctionReturn, ...]
+    type_variable_names: tuple[str, ...]
+    type_aliases: tuple[tuple[str, str], ...]
+
+
+class ModuleReceiverTypingSummaryFamily(
+    CollectedFamily[ModuleReceiverTypingSummary]
+):
+    """Per-module top-level receiver-typing summary cached in `entries-v2.sqlite3`."""
+
+    item_type = ModuleReceiverTypingSummary
+    focused_report_local_only = False
+    cache_payload_max_bytes = CompactModuleClassProjectionFamily.cache_payload_max_bytes
+
+    @classmethod
+    def collect(
+        cls, parsed_module: ParsedModule
+    ) -> list[ModuleReceiverTypingSummary]:
         top_level_names: list[str] = []
-        for node in body:
+        returns: list[CompactAnnotatedFunctionReturn] = []
+        for node in parsed_module.module.body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 top_level_names.append(node.name)
                 for ret_ann in declared_annotations(node):
-                    returns.setdefault(f"{mod_name}.{node.name}", []).append(
+                    returns.append(
                         CompactAnnotatedFunctionReturn(
                             node.name,
                             node.lineno,
@@ -1590,11 +1605,43 @@ def _declared_receiver_typing_from_modules(
                     )
             elif isinstance(node, ast.ClassDef):
                 top_level_names.append(node.name)
-        definitions_by_module[mod_name] = frozenset(top_level_names)
-        type_variables_by_module[mod_name] = _module_type_variable_names(parsed_module)
-        aliases = _module_type_aliases(parsed_module)
-        if aliases:
-            type_aliases_by_module[mod_name] = dict(aliases)
+        return [
+            ModuleReceiverTypingSummary(
+                module_name=parsed_module.module_name,
+                top_level_names=tuple(top_level_names),
+                annotated_function_returns=tuple(returns),
+                type_variable_names=_module_type_variable_names(parsed_module),
+                type_aliases=_module_type_aliases(parsed_module),
+            )
+        ]
+
+
+@ScanCache.cached
+def _declared_receiver_typing_from_modules(
+    modules: ParsedModuleSet,
+) -> DeclaredReceiverTyping:
+    module_tuple = modules.modules
+    class_index = CompactClassFamilyIndex.from_modules(module_tuple)
+    headers = CompactModuleClassHeader.from_modules(module_tuple)
+    returns: dict[str, list[CompactAnnotatedFunctionReturn]] = {}
+    definitions_by_module: dict[str, frozenset[str]] = {}
+    type_variables_by_module: dict[str, tuple[str, ...]] = {}
+    type_aliases_by_module: dict[str, Mapping[str, str]] = {}
+    with suspend_cyclic_gc():
+        CollectedFamilyCacheContext.preload_family_batches(
+            module_tuple, ModuleReceiverTypingSummaryFamily
+        )
+        for parsed_module in module_tuple:
+            summary = collect_family_items(
+                parsed_module, ModuleReceiverTypingSummaryFamily
+            )[0]
+            mod_name = summary.module_name
+            definitions_by_module[mod_name] = frozenset(summary.top_level_names)
+            for ret in summary.annotated_function_returns:
+                returns.setdefault(f"{mod_name}.{ret.name}", []).append(ret)
+            type_variables_by_module[mod_name] = summary.type_variable_names
+            if summary.type_aliases:
+                type_aliases_by_module[mod_name] = dict(summary.type_aliases)
     return DeclaredReceiverTyping(
         class_index=class_index,
         resolver=CompactClassReferenceResolver.from_index(headers, class_index),
@@ -1872,11 +1919,39 @@ class StubModules(StubAnswers[tuple[ParsedModule, ...]]):
         return ()
 
 
+class StubClassProjectionFamily(
+    CollectedFamily[CompactModuleClassProjection]
+):
+    """Disk-cached typeshed stub projection keyed by Python version and platform."""
+
+    item_type = CompactModuleClassProjection
+    cache_payload_max_bytes = CompactModuleClassProjectionFamily.cache_payload_max_bytes
+
+    @classmethod
+    def collect(
+        cls, parsed_module: ParsedModule
+    ) -> list[CompactModuleClassProjection]:
+        return [CompactModuleClassProjectionFamily.collect_stub(parsed_module)]
+
+
+_STUB_DEMAND_SIGNATURE = (
+    f"py{sys.version_info[0]}.{sys.version_info[1]}:{sys.platform}"
+)
+
+
 @cache
 def stub_projection(stub: ParsedModule) -> CompactModuleClassProjection:
-    """A stub module's class declarations, projected once per process."""
+    """A stub module's class declarations, projected once per process and cached on disk."""
 
-    return CompactModuleClassProjectionFamily.collect_stub(stub)
+    cache_ctx = stub.collected_family_cache
+    cached = cache_ctx.load_items(StubClassProjectionFamily, _STUB_DEMAND_SIGNATURE)
+    if cached:
+        return cached[0]
+    projection = CompactModuleClassProjectionFamily.collect_stub(stub)
+    cache_ctx.store_items(
+        StubClassProjectionFamily, (projection,), _STUB_DEMAND_SIGNATURE
+    )
+    return projection
 
 
 REEXPORT_HOPS = 8

@@ -23,9 +23,10 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import cache, cached_property
 from pathlib import Path
-from typing import Generic, TypeVar
+from typing import Generic, TypeVar, cast
 
 from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.cache_paths import default_parse_cache_dir
 from nominal_refactor_advisor.source_identity import STUB_SUFFIX
 
 PACKAGE_STUB = "__init__"
@@ -60,6 +61,20 @@ class StubRoot(ABC):
 
 
 @dataclass(frozen=True)
+class DecodedStubModule(ParsedModule):
+    """A typeshed stub module whose interpreter-filtered AST parses lazily on `.module` read."""
+
+    def __getattr__(self, name: str) -> object:
+        if name == "module":
+            tree = RunningInterpreterBranches().visit(
+                ast.parse(self.source, str(self.path))
+            )
+            self.__dict__["module"] = tree
+            return tree
+        return super().__getattr__(name)
+
+
+@dataclass(frozen=True)
 class InstalledStubRoot(StubRoot):
     directory: Path
 
@@ -85,12 +100,19 @@ class InstalledStubRoot(StubRoot):
 
     @cache
     def decoded(self, module_name: str) -> ParsedModule:
-        """The stub module, its branches resolved for the running interpreter."""
+        """The stub module, its branches resolved lazily for the running interpreter."""
 
         path = self.stub_paths[module_name]
         source = path.read_text(encoding="utf-8")
-        module = RunningInterpreterBranches().visit(ast.parse(source, str(path)))
-        return ParsedModule(path=path, module_name=module_name, module=module, source=source)
+        stub = DecodedStubModule(
+            path=path,
+            module_name=module_name,
+            module=cast(ast.Module, None),
+            source=source,
+            family_cache_dir=default_parse_cache_dir() / "collected-family-v2",
+        )
+        stub.__dict__.pop("module", None)
+        return stub
 
 
 @dataclass(frozen=True)
