@@ -7,6 +7,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from dataclasses import dataclass
 from itertools import islice
+import keyword as keyword_module
 from typing import ClassVar, TypeVar
 
 from nominal_refactor_advisor.ast_projection import (
@@ -39,6 +40,7 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceSpanDeletion,
     SourceSpanEdit,
     SourceTextGeometry,
+    SourceTextSpanReplacement,
 )
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.class_mro import NativeMroBase
@@ -47,7 +49,7 @@ from nominal_refactor_advisor.refactors.class_base import (
     BASES_READ_AT_CREATION,
     ClassAuthorityReferenceProof,
 )
-from nominal_refactor_advisor.refactors.member_rename import declares
+from nominal_refactor_advisor.refactors.member_rename import RenamedMember, declares
 from nominal_refactor_advisor.refactors.import_pruning import (
     prune_imports_for_removed_statements,
 )
@@ -298,15 +300,58 @@ class _WinnerReads:
         return f"{member!r} (resolved through the MRO: {self.resolving(member)[0]})"
 
 
+def _parse_replace_members(
+    specs: tuple[str, ...],
+    drop_member_set: frozenset[str],
+) -> tuple[tuple[str, str], ...]:
+    """Parse and validate `old:new` member replacement specs."""
+
+    pairs: list[tuple[str, str]] = []
+    seen_old: set[str] = set()
+    for raw in specs:
+        if ":" not in raw:
+            raise ValueError(
+                f"Invalid replace_members entry {raw!r}: expected `old:new`"
+            )
+        old_name, new_name = (part.strip() for part in raw.split(":", 1))
+        for name in (old_name, new_name):
+            if not name.isidentifier() or keyword_module.iskeyword(name):
+                raise ValueError(
+                    f"Invalid replace_members entry {raw!r}: {name!r} is not a Python identifier"
+                )
+            if name.startswith("__"):
+                raise ValueError(
+                    f"Invalid replace_members entry {raw!r}: {name!r} is a dunder or mangled name"
+                )
+        if old_name == new_name:
+            raise ValueError(
+                f"Invalid replace_members entry {raw!r}: use --drop-method {old_name!r} when old and new names match"
+            )
+        if old_name in seen_old:
+            raise ValueError(
+                f"Duplicate replace_members source name {old_name!r}"
+            )
+        if old_name in drop_member_set:
+            raise ValueError(
+                f"Member {old_name!r} cannot be in both drop_members and replace_members"
+            )
+        seen_old.add(old_name)
+        pairs.append((old_name, new_name))
+    return tuple(pairs)
+
+
 @dataclass(frozen=True, kw_only=True)
 class AdoptMixinOperation(RepositorySourceReprovedOperation):
     """Add a shared mixin/capability base to multiple target classes, wire imports,
-    drop specified redundant overrides, and prune newly-unused imports atomically."""
+    drop or replace specified redundant overrides, and prune newly-unused imports atomically."""
 
     adopters: tuple[SourceRewriteTarget, ...] = codemod_payload_field(
         PayloadRecordArrayValueCodec(SourceRewriteTarget)
     )
     drop_members: tuple[str, ...] = codemod_payload_field(
+        StringArrayPayloadValueCodec(), default=()
+    )
+    replace_members: tuple[str, ...] = codemod_payload_field(
         StringArrayPayloadValueCodec(), default=()
     )
 
@@ -331,6 +376,7 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
         mixin_symbol: str,
         adopters: tuple[tuple[ResolvedClassTarget, str, frozenset[str]], ...],
         drop_members: frozenset[str],
+        replaced_old_members: frozenset[str] = frozenset(),
     ) -> dict[str, type[MixinPlacement]]:
         """Each adopter's mixin placement: the first one under which C3 holds for
         the adopter and its descendants, every member the mixin's MRO declares
@@ -366,7 +412,7 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
                 except (NeedsInput, ValueError) as refused:
                     refusals.append(f"{placement.label}: {refused}")
                     continue
-                kept_members = own_members - drop_members
+                kept_members = own_members - drop_members - replaced_old_members
                 moved = tuple(
                     member
                     for member in sorted(offered | drop_members)
@@ -440,6 +486,11 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
                 f"Cannot adopt creation-time direct base {mixin_symbol!r}"
             )
         drop_member_names = tuple(dict.fromkeys(self.drop_members))
+        drop_member_set = frozenset(drop_member_names)
+        replace_pairs = _parse_replace_members(
+            tuple(dict.fromkeys(self.replace_members)), drop_member_set
+        )
+        replaced_old_names = frozenset(old for old, _new in replace_pairs)
         for member_name in drop_member_names:
             if not _mixin_provides_member(
                 snapshot, mixin_class, mixin_symbol, member_name
@@ -447,6 +498,14 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
                 raise ValueError(
                     f"Cannot drop member {member_name!r}: mixin {mixin_symbol!r} "
                     "does not declare or inherit it"
+                )
+        for old_name, new_name in replace_pairs:
+            if not _mixin_provides_member(
+                snapshot, mixin_class, mixin_symbol, new_name
+            ):
+                raise ValueError(
+                    f"Cannot replace {old_name!r} with {new_name!r}: mixin "
+                    f"{mixin_symbol!r} does not declare or inherit {new_name!r}"
                 )
 
         family_index = snapshot.required_class_family_index
@@ -489,7 +548,8 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
                 for adopter, sym, already in adopter_classes
                 if not already
             ),
-            drop_members=frozenset(drop_member_names),
+            drop_members=drop_member_set,
+            replaced_old_members=replaced_old_names,
         )
 
         import_edits: list[NominalSourceEdit] = []
@@ -497,7 +557,81 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
         member_edits: list[NominalSourceEdit] = []
         wired_import_files: set[str] = set()
         removed_statements: list[tuple[str, ast.AST]] = []
-        drop_member_set = frozenset(drop_member_names)
+        removed_statement_spans: dict[str, list[tuple[int, int]]] = {}
+        removable_member_names = drop_member_set | replaced_old_names
+        adopter_keys = frozenset(
+            (adopter.file_path, adopter.qualname) for adopter, _, _ in adopter_classes
+        )
+        caller_spans: dict[tuple[str, int, int], str] = {}
+        geometries: dict[str, SourceTextGeometry] = {}
+
+        def _geometry(file_path: str) -> SourceTextGeometry:
+            geom = geometries.get(file_path)
+            if geom is None:
+                geom = SourceTextGeometry(snapshot.sources_by_file_path[file_path])
+                geometries[file_path] = geom
+            return geom
+
+        if replace_pairs:
+            RenamedMember.note_receiver_typing()
+            for adopter_class, adopter_symbol, _already in adopter_classes:
+                stmt_by_name = {
+                    name: stmt
+                    for stmt in adopter_class.node.body
+                    if (name := _ClassBodyMemberNameProbe.member_name_of(stmt)) is not None
+                }
+                for old_name, new_name in replace_pairs:
+                    declaration = stmt_by_name.get(old_name)
+                    if not isinstance(
+                        declaration,
+                        (ast.FunctionDef, ast.AsyncFunctionDef, ast.AnnAssign, ast.Assign),
+                    ):
+                        continue
+                    if new_name in stmt_by_name and new_name not in drop_member_set:
+                        raise NeedsInput(
+                            f"Cannot replace {adopter_symbol}.{old_name} with {new_name!r}: "
+                            f"{adopter_class.qualname!r} already declares {new_name!r}",
+                            NeededInput.SOURCE_CHANGE,
+                        )
+                    renamed = RenamedMember(
+                        snapshot, adopter_class, declaration, old_name, new_name
+                    )
+                    unadopted = tuple(
+                        f"{fp}:{body.name}"
+                        for fp, body in renamed.declaring_bodies
+                        if (fp, body.name) not in adopter_keys
+                    )
+                    if unadopted:
+                        raise NeedsInput(
+                            f"Replacing {adopter_symbol}.{old_name} -> {new_name!r} needs "
+                            "every subclass declaring it in --targets: "
+                            + ", ".join(unadopted),
+                            NeededInput.SOURCE_CHANGE,
+                        )
+                    NeedsInput.every(
+                        renamed.require_dispatch_inside_family,
+                        renamed.require_no_name_strings,
+                    )
+                    try:
+                        uses = renamed.answering_calls()
+                    except ValueError as error:
+                        raise NeedsInput(
+                            f"Replacing {adopter_symbol}.{old_name} -> {new_name!r} needs {error}",
+                            NeededInput.SOURCE_CHANGE,
+                        ) from error
+                    for use in uses:
+                        end = _geometry(use.file_path).required_node_offsets(
+                            use.attribute
+                        )[1]
+                        key = (use.file_path, end - len(old_name), end)
+                        existing = caller_spans.get(key)
+                        if existing is not None and existing != new_name:
+                            raise NeedsInput(
+                                f"Conflicting replacements at {use.file_path}:{key[1]}..{key[2]}: "
+                                f"{existing!r} vs {new_name!r}",
+                                NeededInput.SOURCE_CHANGE,
+                            )
+                        caller_spans[key] = new_name
 
         for adopter_class, adopter_symbol, already_inherits in adopter_classes:
             adopter_source = snapshot.sources_by_file_path[adopter_class.file_path]
@@ -558,20 +692,24 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
                     )
                 )
 
-            if not drop_member_set:
+            if not removable_member_names:
                 continue
             matched_stmts = tuple(
                 stmt
                 for stmt in adopter_class.node.body
-                if _ClassBodyMemberNameProbe.member_name_of(stmt) in drop_member_set
+                if _ClassBodyMemberNameProbe.member_name_of(stmt) in removable_member_names
             )
             if not matched_stmts:
                 continue
             leaves_empty_body = len(matched_stmts) == len(adopter_class.node.body)
-            geometry = SourceTextGeometry(adopter_source)
+            geometry = _geometry(adopter_class.file_path)
             source_lines = tuple(adopter_source.splitlines(keepends=True))
             for idx, stmt in enumerate(matched_stmts):
                 removed_statements.append((adopter_class.file_path, stmt))
+                stmt_offsets = geometry.required_node_offsets(stmt)
+                removed_statement_spans.setdefault(adopter_class.file_path, []).append(
+                    stmt_offsets
+                )
                 member_name = _ClassBodyMemberNameProbe.member_name_of(stmt) or ""
                 rationale = self.rationale_text(
                     f"Drop redundant {adopter_class.qualname}.{member_name} "
@@ -599,6 +737,34 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
                         )
                     )
 
+        caller_edits: list[NominalSourceEdit] = []
+        if caller_spans:
+            replacements_by_file: dict[str, list[SourceTextSpanReplacement]] = {}
+            for (file_path, start, end), new_name in sorted(caller_spans.items()):
+                if any(
+                    rem_start <= start and end <= rem_end
+                    for rem_start, rem_end in removed_statement_spans.get(file_path, ())
+                ):
+                    continue
+                replacements_by_file.setdefault(file_path, []).append(
+                    SourceTextSpanReplacement.from_offsets(
+                        start_offset=start,
+                        end_offset=end,
+                        replacement_source=new_name,
+                    )
+                )
+            replace_rationale = self.rationale_text(
+                f"Rewrite callers to inherited member(s) on {mixin_class.name!r}."
+            )
+            for file_path, file_replacements in sorted(replacements_by_file.items()):
+                caller_edits.extend(
+                    _geometry(file_path).physical_edits(
+                        file_path=file_path,
+                        replacements=file_replacements,
+                        rationale=replace_rationale,
+                    )
+                )
+
         import_cleanup_edits = prune_imports_for_removed_statements(
             snapshot,
             removed_statements,
@@ -612,6 +778,7 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
             *import_edits,
             *header_edits,
             *member_edits,
+            *caller_edits,
             *import_cleanup_edits,
         )
         if not all_edits:

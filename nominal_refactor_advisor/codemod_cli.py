@@ -880,11 +880,13 @@ def adopt_mixin_operation(
     target_specs: Iterable[str],
     *,
     drop_methods: Iterable[str] = (),
+    replace_methods: Iterable[str] = (),
     snapshot: CodemodSourceSnapshot | None = None,
     rationale: str = "",
 ) -> AdoptMixinOperation:
     """Build an atomic operation adding a shared mixin base across target classes,
-    wiring imports, dropping redundant overrides, and pruning dead imports."""
+    wiring imports, dropping redundant overrides, replacing renamed methods onto
+    base-provided members, and pruning dead imports."""
 
     resolved_targets = tuple(
         _resolve_class_spec(spec, snapshot) for spec in target_specs
@@ -895,6 +897,7 @@ def adopt_mixin_operation(
         target=_resolve_class_spec(base_spec, snapshot),
         adopters=resolved_targets,
         drop_members=tuple(dict.fromkeys(drop_methods)),
+        replace_members=tuple(dict.fromkeys(replace_methods)),
         rationale=rationale,
     )
 
@@ -904,6 +907,7 @@ def adopt_mixin(
     target_specs: Iterable[str],
     *,
     drop_methods: Iterable[str] = (),
+    replace_methods: Iterable[str] = (),
     paths: str | Path | Iterable[str | Path] = ".",
     apply: bool = False,
     include_tests: bool = True,
@@ -912,7 +916,7 @@ def adopt_mixin(
     exclude_paths: Iterable[str | Path] = (),
     snapshot: CodemodSourceSnapshot | None = None,
 ) -> CodemodExecutionResult:
-    """Adopt a shared mixin across target classes, drop redundant overrides, and prune dead imports."""
+    """Adopt a shared mixin across target classes, drop or replace redundant overrides, and prune dead imports."""
 
     resolved_snapshot = (
         snapshot
@@ -930,7 +934,8 @@ def adopt_mixin(
             base_spec,
             target_specs,
             drop_methods=drop_methods,
-                snapshot=resolved_snapshot,
+            replace_methods=replace_methods,
+            snapshot=resolved_snapshot,
         ),
         apply=apply,
         snapshot=resolved_snapshot,
@@ -1681,6 +1686,7 @@ class AdoptMixinCodemodVerb(AdoptMixinArguments, CodemodCliVerb):
                 args.base,
                 raw_targets,
                 drop_methods=_split_symbol_list(args.drop_methods),
+                replace_methods=_split_symbol_list(args.replace_methods),
                 snapshot=snapshot,
             ),
         )

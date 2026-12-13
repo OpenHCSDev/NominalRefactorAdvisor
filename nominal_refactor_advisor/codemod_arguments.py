@@ -119,6 +119,7 @@ class AdoptMixinArguments(CodemodArguments):
         parser.add_argument("--base", required=True, help="Mixin base class as `path/to/file.py:Mixin` or `pkg.mod:Mixin`")
         parser.add_argument("--targets", nargs="+", action="extend", required=True, help="Target class(es) adopting the mixin (`file.py:ClassA` or `pkg.mod:ClassA`)")
         parser.add_argument("--drop-method", "--drop-member", dest="drop_methods", action="append", default=[], help="Repeatable/comma-separated redundant method or attribute name(s) to delete from adopters")
+        parser.add_argument("--replace-method", "--replace-member", dest="replace_methods", action="append", default=[], help="Repeatable/comma-separated `old:new` replacements: drop `old` on adopters and rewrite proved callers to `new` inherited from `--base`")
 
 
 class ExtractMixinArguments(CodemodArguments):
