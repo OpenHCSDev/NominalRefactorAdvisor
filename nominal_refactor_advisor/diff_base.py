@@ -780,6 +780,8 @@ def _build_touched_family_contexts(
         if (rel_path := rel_by_file_path.get(decl.file_path)) is not None
     ]
     touched_decls.sort(key=lambda item: (item[1].file_path, item[1].line, item[0]))
+    repeated_methods_by_base: dict[str, tuple[str, ...]] = {}
+    sibling_count_by_base: dict[str, int] = {}
     for sym, decl, rel_path in touched_decls:
         is_whole = rel_path in whole_files
         changed_lines = changed_lines_by_file.get(rel_path, frozenset())
@@ -801,24 +803,33 @@ def _build_touched_family_contexts(
         sibling_count = 0
         repeated_methods: tuple[str, ...] = ()
         if primary_base_cls is not None:
+            primary_base_sym = primary_base_cls.symbol
             primary_base_name = primary_base_cls.qualname
-            sibling_count = sum(
-                1
-                for desc in class_index.descendant_symbols(primary_base_cls.symbol)
-                if desc in class_index.classes_by_symbol
-                and not class_index.classes_by_symbol[desc].is_abstract
-                and not PythonSourcePathPolicy.is_test_path(
-                    Path(class_index.classes_by_symbol[desc].file_path)
+            cached_count = sibling_count_by_base.get(primary_base_sym)
+            if cached_count is None:
+                cached_count = sum(
+                    1
+                    for desc in class_index.descendant_symbols(primary_base_sym)
+                    if desc in class_index.classes_by_symbol
+                    and not class_index.classes_by_symbol[desc].is_abstract
+                    and not PythonSourcePathPolicy.is_test_path(
+                        Path(class_index.classes_by_symbol[desc].file_path)
+                    )
                 )
-            )
-            repeated_methods = tuple(
-                f"{name} ({count}, {status})"
-                for name, count, status in repeated_sibling_methods_for_base(
-                    primary_base_cls.symbol,
-                    class_index,
-                    min_siblings=2,
-                )[:8]
-            )
+                sibling_count_by_base[primary_base_sym] = cached_count
+            sibling_count = cached_count
+            cached_methods = repeated_methods_by_base.get(primary_base_sym)
+            if cached_methods is None:
+                cached_methods = tuple(
+                    f"{name} ({count}, {status})"
+                    for name, count, status in repeated_sibling_methods_for_base(
+                        primary_base_sym,
+                        class_index,
+                        min_siblings=2,
+                    )[:8]
+                )
+                repeated_methods_by_base[primary_base_sym] = cached_methods
+            repeated_methods = cached_methods
         unrooted_peers = tuple(
             f"{peer.qualname} ({', '.join(shared[:3])})"
             for peer, shared in find_parallel_unrooted_peers(decl, class_index)[:4]

@@ -55,6 +55,9 @@ class InstalledModule:
     _family_cache_dir: ClassVar[ContextVar[Path | None]] = ContextVar(
         "installed_module_family_cache_dir", default=None
     )
+    _family_cache_dir_explicit: ClassVar[ContextVar[bool]] = ContextVar(
+        "installed_module_family_cache_dir_explicit", default=False
+    )
     _repo_root: ClassVar[ContextVar[Path | None]] = ContextVar(
         "installed_module_repo_root", default=None
     )
@@ -66,12 +69,21 @@ class InstalledModule:
     ] = {}
 
     @classmethod
+    def _default_family_cache_dir(cls) -> Path | None:
+        return ParseCacheDirectory(
+            parse_cache_dir=advisor_cache_layout.parse_cache_dir(),
+            use_parse_cache=True,
+        ).collected_family_cache_dir
+
+    @classmethod
     def current_repo_root(cls) -> Path | None:
         return cls._repo_root.get()
 
     @classmethod
     def current_family_cache_dir(cls) -> Path | None:
-        return cls._family_cache_dir.get()
+        if cls._family_cache_dir_explicit.get():
+            return cls._family_cache_dir.get()
+        return cls._default_family_cache_dir()
 
     @classmethod
     @contextmanager
@@ -84,11 +96,13 @@ class InstalledModule:
         """Keep installed modules' collected families in this cache while a scan of `scanned` runs."""
 
         cache_token = cls._family_cache_dir.set(family_cache_dir)
+        explicit_token = cls._family_cache_dir_explicit.set(True)
         root_token = cls._repo_root.set(DeclaredRoot.enclosing_repo_root(scanned))
         try:
             yield
         finally:
             cls._repo_root.reset(root_token)
+            cls._family_cache_dir_explicit.reset(explicit_token)
             cls._family_cache_dir.reset(cache_token)
 
     @classmethod
@@ -122,7 +136,7 @@ class InstalledModule:
     ) -> Iterator[None]:
         """Use `family_cache_dir` (and the repository enclosing `scanned`) for external modules when unset."""
 
-        set_cache = cls._family_cache_dir.get() is None and family_cache_dir is not None
+        set_cache = not cls._family_cache_dir_explicit.get()
         repo_root = (
             DeclaredRoot.enclosing_repo_root(scanned)
             if scanned is not None and cls._repo_root.get() is None
@@ -133,12 +147,15 @@ class InstalledModule:
             yield
             return
         cache_token = cls._family_cache_dir.set(family_cache_dir) if set_cache else None
+        explicit_token = cls._family_cache_dir_explicit.set(True) if set_cache else None
         root_token = cls._repo_root.set(repo_root) if set_root else None
         try:
             yield
         finally:
             if root_token is not None:
                 cls._repo_root.reset(root_token)
+            if explicit_token is not None:
+                cls._family_cache_dir_explicit.reset(explicit_token)
             if cache_token is not None:
                 cls._family_cache_dir.reset(cache_token)
 
@@ -330,7 +347,7 @@ class InstalledModule:
         or they are collected from the parsed source and stored there."""
 
         effective_root = repo_root if repo_root is not None else cls._repo_root.get()
-        cache_dir = cls._family_cache_dir.get()
+        cache_dir = cls.current_family_cache_dir()
         cache_key = (
             module_name,
             cast(type[CollectedFamily[object]], family),

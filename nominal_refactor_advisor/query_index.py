@@ -680,29 +680,37 @@ class RepositoryQueryIndex(_QueryIndexScope):
         for module in parsed_modules:
             overlaid_by_path[module.path.as_posix()] = module
             overlaid_by_path[module.resolved_file_path] = module
-        for path in discovered_paths:
-            overlaid = overlaid_by_path.get(str(path))
-            if overlaid is not None:
-                source = parsed_source_type(overlaid)
-            else:
-                source = _DiskQuerySource(
-                    PythonModulePathIdentity.from_path(path, import_roots.get(path, import_root)),
-                    stamps,
-                )
-            sources[source.source_path] = source
-        for module in parsed_modules:
-            source = parsed_source_type(module)
-            if source.source_path not in sources:
+        with suspend_cyclic_gc():
+            resolved_import_roots: dict[tuple[Path, Path], Path] = {}
+            for path in discovered_paths:
+                overlaid = overlaid_by_path.get(str(path))
+                if overlaid is not None:
+                    source = parsed_source_type(overlaid)
+                else:
+                    base_root = import_roots.get(path, import_root)
+                    dir_key = (path.parent, base_root)
+                    resolved_root_dir = resolved_import_roots.get(dir_key)
+                    if resolved_root_dir is None:
+                        resolved_root_dir = PythonModulePathIdentity.import_root(path, base_root)
+                        resolved_import_roots[dir_key] = resolved_root_dir
+                    source = _DiskQuerySource(
+                        PythonModulePathIdentity.from_import_root(path, resolved_root_dir),
+                        stamps,
+                    )
                 sources[source.source_path] = source
-        roots = frozenset(source.identity.import_name.split(".", 1)[0] for source in sources.values())
-        index = cls._from_sources(
-            resolved_root, tuple(sources.values()), roots, summaries,
-            include_tests=include_tests, started=t0, source_bases=bases,
-        )
-        stamps.sources = {path: stamp for path, stamp in stamps.sources.items() if path in sources}
-        if stamps.sources != stamps_before:
-            summaries.save_root_stamps(resolved_root, include_tests, stamps)
-        return index
+            for module in parsed_modules:
+                source = parsed_source_type(module)
+                if source.source_path not in sources:
+                    sources[source.source_path] = source
+            roots = frozenset(source.identity.import_name.split(".", 1)[0] for source in sources.values())
+            index = cls._from_sources(
+                resolved_root, tuple(sources.values()), roots, summaries,
+                include_tests=include_tests, started=t0, source_bases=bases,
+            )
+            stamps.sources = {path: stamp for path, stamp in stamps.sources.items() if path in sources}
+            if stamps.sources != stamps_before:
+                summaries.save_root_stamps(resolved_root, include_tests, stamps)
+            return index
 
     @classmethod
     def from_inputs(
