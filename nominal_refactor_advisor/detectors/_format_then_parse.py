@@ -298,6 +298,7 @@ class FormatThenParseProjectionFamily(RestatingSiteFamily[FormatThenParseModule]
     """Per-module compact projection for `BOUND-4` format-then-parse sites."""
 
     item_type = FormatThenParseModule
+    focused_report_local_only = False
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[FormatThenParseSite]:

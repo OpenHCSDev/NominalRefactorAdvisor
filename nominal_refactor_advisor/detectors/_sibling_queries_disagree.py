@@ -272,6 +272,7 @@ class FunctionCallsProjectionFamily(RestatingSiteFamily[FunctionCallsModule]):
     """Per-module projection of every function's method calls and filtered siblings."""
 
     item_type = FunctionCallsModule
+    focused_report_local_only = False
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[FunctionCallsSite]:

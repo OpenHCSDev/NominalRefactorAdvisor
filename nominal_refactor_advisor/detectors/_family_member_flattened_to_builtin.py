@@ -266,6 +266,7 @@ class FlatteningProjectionFamily(ModuleBuiltSiteFamily[FlatteningModule]):
     """Per-module projection of family literals, typed attributes and builtin coercions."""
 
     item_type = FlatteningModule
+    focused_report_local_only = False
 
     @classmethod
     def build_module(

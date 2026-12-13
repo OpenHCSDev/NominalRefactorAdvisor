@@ -83,7 +83,6 @@ from nominal_refactor_advisor.ast_tools import (
     CLASS_OBSERVATION_PROJECTION,
     CollectedFamily,
     ContextHelperShapeSpec,
-    FocusedSiteModuleFamilyMixin,
     FunctionObservationSpec,
     ParsedModule,
     RegisteredSpecCollectedFamily,
@@ -2176,9 +2175,7 @@ def type_test_shapes(parsed_module: ParsedModule) -> Iterator[TypeTestShape]:
             )
 
 
-class TypeTestModuleFamily(
-    FocusedSiteModuleFamilyMixin, ShapeFamily[TypeTestModule]
-):
+class TypeTestModuleFamily(ShapeFamily[TypeTestModule]):
     item_type = TypeTestModule
 
     @classmethod

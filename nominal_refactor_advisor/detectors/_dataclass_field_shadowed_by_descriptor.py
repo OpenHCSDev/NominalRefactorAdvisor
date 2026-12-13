@@ -122,6 +122,7 @@ class ClassBindingProjectionFamily(NestedClassSiteFamily[ClassBindingModule]):
     """Per-module projection of class-body bindings and the runtime binding each leaves."""
 
     item_type = ClassBindingModule
+    focused_report_local_only = False
 
     @classmethod
     def class_sites(

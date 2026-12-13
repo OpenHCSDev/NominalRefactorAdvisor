@@ -178,6 +178,7 @@ class SeveredCooperativeSuperProjectionFamily(
     """Per-module compact projection of class methods for cooperative `super()` analysis."""
 
     item_type = CompactMethodSuperModule
+    focused_report_local_only = False
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[CompactMethodSuperSite]:

@@ -4185,6 +4185,7 @@ class IdentitySpellingFamily(RestatingSiteFamily[RestatingSiteModule]):
     """Literals in positions where a string can stand for a declared identity."""
 
     item_type = RestatingSiteModule
+    focused_report_local_only = False
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:

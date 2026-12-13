@@ -149,6 +149,7 @@ class ClassMethodStubProjectionFamily(RestatingSiteFamily[ClassMethodStubModule]
     """Per-module compact projection of class method stub flags."""
 
     item_type = ClassMethodStubModule
+    focused_report_local_only = False
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[ClassMethodStubSite]:
