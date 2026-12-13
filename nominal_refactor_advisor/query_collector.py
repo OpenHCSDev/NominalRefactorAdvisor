@@ -367,6 +367,11 @@ class _CallCalleeTypeProbe(ShallowAstNodeProbe):
             self.result = self._collector._local_return_types.get(node.id, ("", ""))[0]
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
+        if node.attr == "__new__" and self._call_node.args:
+            allocated = self._collector._infer_expr_type(self._call_node.args[0])
+            if allocated:
+                self.result = allocated
+                return
         owner_type = self._collector._infer_expr_type(node.value)
         if owner_type:
             member_val = self._collector._lookup_local_class_member_call_val(
@@ -1986,11 +1991,15 @@ class _ReferenceAndFieldCollector(AstNodeVisitor):
         ).local_names
         self._loop_depth = 0
         positional = (*node.args.posonlyargs, *node.args.args)
-        bound = self._in_class_body() and "staticmethod" not in _decorator_tails(node)
+        bound = self._in_class_body() and (
+            node.name == "__new__" or "staticmethod" not in _decorator_tails(node)
+        )
         self._receiver_stack.append(positional[0].arg if bound and positional else "")
         self._class_receiver_stack.append(
             positional[0].arg
-            if bound and positional and "classmethod" in _decorator_tails(node)
+            if bound
+            and positional
+            and (node.name == "__new__" or "classmethod" in _decorator_tails(node))
             else ""
         )
         self._scope_stack.append(node.name)
