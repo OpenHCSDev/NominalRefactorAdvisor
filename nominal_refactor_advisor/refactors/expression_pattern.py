@@ -592,6 +592,25 @@ class _DeadDeletes:
         )
 
 
+def _imported_binding_names(import_source: str) -> tuple[frozenset[str], bool]:
+    """Return `(bound_names, is_star)` introduced by an import statement."""
+
+    parsed = ast.parse(import_source)
+    names: set[str] = set()
+    is_star = False
+    for stmt in parsed.body:
+        if isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                names.add(alias.asname or alias.name.split(".", 1)[0])
+        elif isinstance(stmt, ast.ImportFrom):
+            for alias in stmt.names:
+                if alias.name == "*":
+                    is_star = True
+                else:
+                    names.add(alias.asname or alias.name)
+    return frozenset(names), is_star
+
+
 @dataclass(frozen=True, kw_only=True)
 class ReplaceExpressionPatternOperation(RepositorySourceReprovedOperation):
     """Structurally match a Python expression template (`$X` metavariables) across selected
@@ -621,20 +640,29 @@ class ReplaceExpressionPatternOperation(RepositorySourceReprovedOperation):
         self, simulation: CodemodPlanDocumentSimulation
     ) -> tuple[CodemodOperationPreflightReport, ...]:
         if self.add_import is not None:
-            snapshot = simulation.required_after_snapshot
-            selected_names = frozenset(
-                parsed.module_name for parsed in self._selected_modules(snapshot)
+            edited_paths = frozenset(
+                edit.file_path for edit in simulation.edit_batch.physical_edits
             )
-            verdicts = snapshot.class_overlap_verdicts
-            family_index = snapshot.required_class_family_index
-            affected = {
-                descendant
-                for symbol, indexed in verdicts.bodies.classes_by_symbol.items()
-                if indexed.module_name in selected_names
-                for descendant in (symbol, *family_index.descendant_symbols(symbol))
-            }
-            for symbol in sorted(affected):
-                verdicts.linearized(symbol)
+            if edited_paths:
+                added_names, is_star = _imported_binding_names(self.add_import)
+                snapshot = simulation.required_after_snapshot
+                verdicts = snapshot.class_overlap_verdicts
+                family_index = snapshot.required_class_family_index
+                affected = {
+                    descendant
+                    for symbol, indexed in verdicts.bodies.classes_by_symbol.items()
+                    if indexed.file_path in edited_paths
+                    and (
+                        is_star
+                        or any(
+                            base.split(".", 1)[0] in added_names
+                            for base in indexed.declared_base_names
+                        )
+                    )
+                    for descendant in (symbol, *family_index.descendant_symbols(symbol))
+                }
+                for symbol in sorted(affected):
+                    verdicts.linearized(symbol)
         return super().reproved_simulation_reports(simulation)
 
     def _selected_modules(
