@@ -199,11 +199,20 @@ class RestatedIdentityDetector(
                 token_pattern = re.compile(
                     "|".join(re.escape(tok) for tok in sorted(quoted_tokens, key=len, reverse=True))
                 )
-                for m in modules:
-                    if includes_path(m.path):
-                        continue
-                    if token_pattern.search(m.source) is not None:
-                        site_items.extend(collect_family_items(m, IdentitySpellingFamily))
+                matching_site_mods = [
+                    m
+                    for m in modules
+                    if not includes_path(m.path)
+                    and token_pattern.search(m.source) is not None
+                ]
+                if matching_site_mods:
+                    CollectedFamilyCacheContext.preload_family_batches(
+                        matching_site_mods, IdentitySpellingFamily
+                    )
+                    for m in matching_site_mods:
+                        site_items.extend(
+                            collect_family_items(m, IdentitySpellingFamily)
+                        )
             if not site_items:
                 return []
             CollectedFamilyCacheContext.preload_family_batches(

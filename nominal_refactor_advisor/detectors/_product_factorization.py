@@ -82,9 +82,7 @@ class ManualProductEnumerationDetector(
             if pass2_seed:
                 overlap_hydrate_seed = frozenset(
                     sym
-                    for candidate in light_verdicts.candidates
-                    if candidate.owner.symbol in pass2_seed
-                    or any(s in pass2_seed for s in candidate.restating_symbols)
+                    for candidate in light_verdicts.candidates_touching(pass2_seed)
                     for sym in (candidate.owner.symbol, *candidate.restating_symbols)
                 )
                 if overlap_hydrate_seed:

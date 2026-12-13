@@ -837,6 +837,8 @@ def _parse_source_module(
     )
     if semantic_hash is None:
         semantic_hash = store.load_one(source_signature)
+    if semantic_hash is not None:
+        return source_module.lazy_parsed_module(semantic_hash=semantic_hash)
     module = ast.parse(source, filename=str(path))
     semantic_hash_required = context.use_parse_cache or source_semantic_hash is not None
     if semantic_hash is None and semantic_hash_required:
@@ -876,10 +878,19 @@ class ParsedModule(ModulePathRecord):
     Its path and module name identify it; the repr leaves out the syntax tree
     and source text, whose size grows with the module."""
 
-    module: ast.Module = field(repr=False)
+    module: ast.Module = field(repr=False, compare=False)
     source: str = field(repr=False)
     semantic_hash: str | None = None
     family_cache_dir: Path | None = None
+
+    def __getattr__(self, name: str) -> object:
+        if name == "module":
+            tree = ast.parse(self.source, filename=str(self.path))
+            self.__dict__["module"] = tree
+            return tree
+        raise AttributeError(
+            f"{type(self).__name__!r} object has no attribute {name!r}"
+        )
 
     @cached_property
     def native_compilation(self) -> NativePythonCompilation:
@@ -933,6 +944,8 @@ class ParsedModule(ModulePathRecord):
     def has_star_import(self) -> bool:
         """Whether this module contains any `from ... import *` statement, computed once."""
 
+        if "*" not in self.source or "import" not in self.source:
+            return False
         return any(
             isinstance(statement, ast.ImportFrom) and any(alias.name == "*" for alias in statement.names)
             for statement in ast.walk(self.module)
@@ -1277,6 +1290,20 @@ class SourceModule(ModulePathRecord):
             semantic_hash=semantic_hash,
             family_cache_dir=self.family_cache_dir,
         ).retain_module_identity(self.module_path_identity)
+
+    def lazy_parsed_module(self, *, semantic_hash: str) -> ParsedModule:
+        """Build a `ParsedModule` for cached source, deferring `ast.parse` until `.module` is read."""
+
+        parsed = ParsedModule(
+            path=self.path,
+            module_name=self.module_name,
+            module=cast(ast.Module, None),
+            source=self.source,
+            semantic_hash=semantic_hash,
+            family_cache_dir=self.family_cache_dir,
+        ).retain_module_identity(self.module_path_identity)
+        parsed.__dict__.pop("module", None)
+        return parsed
 
     def parse(self) -> ParsedModule:
         """Parse this exact in-memory source into its nominal module record."""
@@ -4154,12 +4181,19 @@ def _parse_module_roots(
         for source_module, source_signature in source_entries:
             scan_deadline_checkpoint("parse_python_module")
             semantic_hash = cached_hashes.get(source_signature)
-            module = ast.parse(source_module.source, filename=str(source_module.path))
-            if semantic_hash is None and root_parser.use_parse_cache:
-                semantic_hash = semantic_python_source_hash(source_module.source)
-                cached_hashes[source_signature] = semantic_hash
-                missing_hashes.append((source_signature, semantic_hash))
-            parsed = source_module.parsed_module(module, semantic_hash=semantic_hash)
+            if semantic_hash is not None:
+                parsed = source_module.lazy_parsed_module(semantic_hash=semantic_hash)
+            else:
+                module = ast.parse(
+                    source_module.source, filename=str(source_module.path)
+                )
+                if root_parser.use_parse_cache:
+                    semantic_hash = semantic_python_source_hash(source_module.source)
+                    cached_hashes[source_signature] = semantic_hash
+                    missing_hashes.append((source_signature, semantic_hash))
+                parsed = source_module.parsed_module(
+                    module, semantic_hash=semantic_hash
+                )
             parsed.__dict__["source_signature"] = source_signature
             modules.append(parsed)
         store.store_many(missing_hashes)

@@ -34,6 +34,7 @@ from nominal_refactor_advisor.ast_tools import (
     CollectedFamilyCacheContext,
     ParsedModuleSet,
     collect_family_items,
+    suspend_cyclic_gc,
 )
 from nominal_refactor_advisor.declared_receivers import DeclaredReceiverTyping
 from nominal_refactor_advisor.probe_owner import (
@@ -1960,13 +1961,27 @@ class PartialPolicyBypassDetector(
             return []
 
         typing = DeclaredReceiverTyping.from_modules(modules, index)
+        container_stub_roots = frozenset(
+            ("builtins", "typing", "typing_extensions", "collections")
+        )
+        candidate_ext_roots = frozenset(
+            ref.resolved_parts[0]
+            for _r, _f, lin, _pms in candidate_families
+            for sym in lin
+            if sym in scanned
+            for ref in scanned[sym].base_references
+            if ref.resolved_parts
+        )
+        target_typing = typing.scanned_instance_typing(
+            allowed_stub_roots=container_stub_roots | candidate_ext_roots
+        )
 
         target_site_records: list[
             tuple[ReceiverMethodCallSite, frozenset[str], frozenset[str]]
         ] = []
         for mod in target_call_modules:
             for site in mod.sites:
-                inst_syms = site.owner.instance_class_symbols(typing)
+                inst_syms = site.owner.instance_class_symbols(target_typing)
                 if inst_syms:
                     target_site_records.append(
                         (
@@ -2001,39 +2016,54 @@ class PartialPolicyBypassDetector(
         if not active_families:
             return []
 
+        active_ext_roots = frozenset(
+            ref.resolved_parts[0]
+            for _r, _f, lin, _pms in active_families
+            for sym in lin
+            if sym in scanned
+            for ref in scanned[sym].base_references
+            if ref.resolved_parts
+        )
+        repo_typing = typing.scanned_instance_typing(
+            allowed_stub_roots=container_stub_roots | active_ext_roots
+        )
+
         # Collect `ReceiverMethodCallSiteFamily` on all modules when an active family
         # touches the target scope so adopters/bypassers across the repo match 100%.
-        CollectedFamilyCacheContext.preload_family_batches(
-            modules.modules, ReceiverMethodCallSiteFamily
-        )
-        all_call_modules = tuple(
-            item
-            for m in modules
-            for item in collect_family_items(m, ReceiverMethodCallSiteFamily)
-        )
-        self_calls_by_class: dict[str, dict[str, frozenset[str]]] = {}
-        for mod in all_call_modules:
-            for profile in mod.class_self_calls:
-                self_calls_by_class[profile.class_symbol] = {
-                    m: frozenset(calls) for m, calls in profile.method_self_calls
-                }
-        active_member_syms = frozenset(
-            sym for _root, family, _lin, _pms in active_families for sym in family
-        )
-        instance_sites: list[tuple[ReceiverMethodCallSite, frozenset[str], dict[str, int]]] = []
-        sites_by_symbol: dict[str, list[int]] = defaultdict(list)
-        for mod in all_call_modules:
-            for site in mod.sites:
-                inst_syms = site.owner.instance_class_symbols(typing)
-                if not inst_syms:
-                    continue
-                sym_set = frozenset(inst_syms)
-                if not (sym_set & active_member_syms):
-                    continue
-                idx_pos = len(instance_sites)
-                instance_sites.append((site, sym_set, dict(site.called_methods)))
-                for sym in sym_set:
-                    sites_by_symbol[sym].append(idx_pos)
+        with suspend_cyclic_gc():
+            CollectedFamilyCacheContext.preload_family_batches(
+                modules.modules, ReceiverMethodCallSiteFamily
+            )
+            all_call_modules = tuple(
+                item
+                for m in modules
+                for item in collect_family_items(m, ReceiverMethodCallSiteFamily)
+            )
+            self_calls_by_class: dict[str, dict[str, frozenset[str]]] = {}
+            for mod in all_call_modules:
+                for profile in mod.class_self_calls:
+                    self_calls_by_class[profile.class_symbol] = {
+                        m: frozenset(calls) for m, calls in profile.method_self_calls
+                    }
+            active_member_syms = frozenset(
+                sym for _root, family, _lin, _pms in active_families for sym in family
+            )
+            instance_sites: list[
+                tuple[ReceiverMethodCallSite, frozenset[str], dict[str, int]]
+            ] = []
+            sites_by_symbol: dict[str, list[int]] = defaultdict(list)
+            for mod in all_call_modules:
+                for site in mod.sites:
+                    inst_syms = site.owner.instance_class_symbols(repo_typing)
+                    if not inst_syms:
+                        continue
+                    sym_set = frozenset(inst_syms)
+                    if not (sym_set & active_member_syms):
+                        continue
+                    idx_pos = len(instance_sites)
+                    instance_sites.append((site, sym_set, dict(site.called_methods)))
+                    for sym in sym_set:
+                        sites_by_symbol[sym].append(idx_pos)
         if not instance_sites:
             return []
 

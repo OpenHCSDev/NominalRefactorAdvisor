@@ -19,6 +19,7 @@ from functools import cached_property
 from itertools import combinations
 from typing import NamedTuple
 
+from nominal_refactor_advisor.ast_tools import suspend_cyclic_gc
 from nominal_refactor_advisor.class_index import (
     ClassBodyDeclarationDigest,
     ClassBodyDeclarationKind,
@@ -527,12 +528,69 @@ class ClassBodyIndex:
 
     @cached_property
     def holders(self) -> Mapping[ClassBodyDeclarationIdentity, tuple[str, ...]]:
-        holders: dict[ClassBodyDeclarationIdentity, list[str]] = defaultdict(list)
-        for symbol, declarations in self.declarations_by_symbol.items():
-            for declaration in declarations.values():
-                for identity in declaration.identities:
-                    holders[identity].append(symbol)
-        return {identity: tuple(symbols) for identity, symbols in holders.items()}
+        with suspend_cyclic_gc():
+            holders: dict[ClassBodyDeclarationIdentity, list[str]] = defaultdict(list)
+            for symbol, declarations in self.declarations_by_symbol.items():
+                for declaration in declarations.values():
+                    for identity in declaration.identities:
+                        holders[identity].append(symbol)
+            return {identity: tuple(symbols) for identity, symbols in holders.items()}
+
+    def holders_for_identities(
+        self,
+        wanted_names: frozenset[str],
+        wanted_identities: frozenset[ClassBodyDeclarationIdentity],
+    ) -> Mapping[ClassBodyDeclarationIdentity, tuple[str, ...]]:
+        """Exact holder tuples for `wanted_identities` without building full
+        `declarations_by_symbol` across every class when `holders` is uncached."""
+
+        if "holders" in self.__dict__:
+            return self.holders
+        if not wanted_identities or not wanted_names:
+            return {}
+        with suspend_cyclic_gc():
+            cache = (
+                _static_class_declarations_cache()
+                if ScanCache.active() is not None
+                else None
+            )
+            lazy = self.__dict__.get("_lazy_declarations_by_symbol")
+            found: dict[ClassBodyDeclarationIdentity, list[str]] = defaultdict(list)
+            for symbol, indexed_class in self.classes_by_symbol.items():
+                if lazy is not None and symbol in lazy:
+                    for name, declaration in lazy[symbol].items():
+                        if name not in wanted_names:
+                            continue
+                        for identity in declaration.identities:
+                            if identity in wanted_identities:
+                                found[identity].append(symbol)
+                    continue
+                if cache is not None:
+                    cached = cache.get(id(indexed_class))
+                    if cached is not None and cached[0] is indexed_class:
+                        for name, declaration in cached[1].items():
+                            if name not in wanted_names:
+                                continue
+                            for identity in declaration.identities:
+                                if identity in wanted_identities:
+                                    found[identity].append(symbol)
+                        continue
+                matching: dict[str, ClassBodyDeclarationDigest] = {}
+                for raw_decl in indexed_class.body_declarations:
+                    if raw_decl.name in wanted_names:
+                        matching[raw_decl.name] = raw_decl
+                if not matching:
+                    continue
+                module_name = indexed_class.module_name
+                for raw_decl in matching.values():
+                    if raw_decl.deferred or raw_decl.field_declaration.depends_on_repository:
+                        decl = self._declaration(module_name, raw_decl)
+                    else:
+                        decl = _static_declaration(raw_decl)
+                    for identity in decl.identities:
+                        if identity in wanted_identities:
+                            found[identity].append(symbol)
+            return {identity: tuple(symbols) for identity, symbols in found.items()}
 
     @cached_property
     def unpaired_declarations(self) -> tuple[ClassBodyDeclarationIdentity, ...]:
@@ -564,13 +622,23 @@ class ClassBodyIndex:
         classes' own declarations, theirs included."""
 
         classes = self.classes_by_symbol
-        holders = self.holders
+        target_names: set[str] = set()
+        target_identities: list[ClassBodyDeclarationIdentity] = []
+        for symbol in symbols:
+            if symbol not in classes:
+                continue
+            for name, declaration in self.declarations_of(symbol).items():
+                identities = declaration.identities
+                if identities:
+                    target_names.add(name)
+                    target_identities.extend(identities)
+        if not target_identities:
+            return ()
+        holders = self.holders_for_identities(
+            frozenset(target_names), frozenset(target_identities)
+        )
         return self._overlaps_of(
-            holders[identity]
-            for symbol in symbols
-            if symbol in classes
-            for declaration in self.declarations_of(symbol).values()
-            for identity in declaration.identities
+            holders.get(identity, ()) for identity in target_identities
         )
 
     def _overlaps_of(

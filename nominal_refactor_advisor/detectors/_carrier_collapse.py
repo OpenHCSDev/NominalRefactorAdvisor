@@ -17,6 +17,7 @@ from nominal_refactor_advisor.ast_tools import (
     ParsedModuleSet,
     ScanCache,
     collect_family_items,
+    suspend_cyclic_gc,
 )
 from nominal_refactor_advisor.carrier_collapse import ClosedCarrierCollapseComponent
 from nominal_refactor_advisor.carrier_expansion import DeclaredCarrierExpansionBuilder
@@ -88,19 +89,20 @@ def _focused_product_flow_repository(
     focused_modules: tuple[ParsedModule, ...],
     all_modules: ParsedModuleSet,
 ) -> CompactProductFlowRepository:
-    CollectedFamilyCacheContext.preload_family_batches(
-        focused_modules, CompactProductFlowModuleProjectionFamily
-    )
-    return CompactProductFlowRepository(
-        product_projections=tuple(
-            item
-            for module in focused_modules
-            for item in collect_family_items(
-                module, CompactProductFlowModuleProjectionFamily
-            )
-        ),
-        class_projections=CompactModuleClassHeader.from_modules(all_modules.modules),
-    )
+    with suspend_cyclic_gc():
+        CollectedFamilyCacheContext.preload_family_batches(
+            focused_modules, CompactProductFlowModuleProjectionFamily
+        )
+        return CompactProductFlowRepository(
+            product_projections=tuple(
+                item
+                for module in focused_modules
+                for item in collect_family_items(
+                    module, CompactProductFlowModuleProjectionFamily
+                )
+            ),
+            class_projections=CompactModuleClassHeader.from_modules(all_modules.modules),
+        )
 
 
 @ScanCache.cached
@@ -185,11 +187,18 @@ class CarrierCollapseCandidateDetector(
         )
         factory_names_by_mod: dict[str, set[str]] = defaultdict(set)
         if cls.include_return_factories and all_auth_simple_names:
-            auth_pattern = re.compile(
-                "|".join(re.escape(name) for name in sorted(all_auth_simple_names))
-            )
             for mod in modules:
-                if "->" not in mod.source or auth_pattern.search(mod.source) is None:
+                if "->" not in mod.source:
+                    continue
+                if all_auth_simple_names.isdisjoint(_IDENT_RE.findall(mod.source)):
+                    continue
+                has_return_hit = False
+                for part in mod.source.split("->")[1:]:
+                    ret_head = part.split(":", 1)[0]
+                    if not all_auth_simple_names.isdisjoint(_IDENT_RE.findall(ret_head)):
+                        has_return_hit = True
+                        break
+                if not has_return_hit:
                     continue
                 for stmt in mod.module.body:
                     if (

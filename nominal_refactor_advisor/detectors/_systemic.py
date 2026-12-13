@@ -3689,7 +3689,7 @@ class ImplicitSelfContractMixinDetector(
         config: DetectorConfig,
         includes_path: Callable[[Path], bool],
     ) -> list[RefactorFinding]:
-        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
         classes = class_index.classes_by_symbol
         in_scope_syms = {
             sym for sym, c in classes.items() if includes_path(Path(c.file_path))
@@ -3720,14 +3720,9 @@ class ImplicitSelfContractMixinDetector(
         )
         if not remaining_items:
             return []
-        class_projs = tuple(
-            item
-            for m in modules
-            for item in collect_family_items(m, CompactModuleClassProjectionFamily)
-        )
         candidates = _compact_implicit_self_contract_mixin_candidates(
             remaining_items,
-            class_projs,
+            (),
             config,
             class_index=class_index,
         )
