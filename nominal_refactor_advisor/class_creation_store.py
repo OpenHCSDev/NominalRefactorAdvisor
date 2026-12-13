@@ -25,7 +25,7 @@ a store NRA cannot read is not claimed.
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import ClassVar, TypeAlias
 
@@ -212,6 +212,28 @@ class CreatedClassStore:
             else self._bindings_of(hook, self._receiver(hook), frozenset(), depth=0, seen=set())
         )
 
+    def instance_new_computes(self) -> bool:
+        """Whether `__new__` binds a computed (non-literal) attribute name on the allocated instance."""
+
+        new = self.methods.get("__new__")
+        if new is None:
+            return False
+        allocated = self._aliases(new, self._allocated_by_new(new))
+        if not allocated:
+            return False
+        for node in ast.walk(new):
+            match node:
+                case ast.Call(
+                    func=ast.Name(id="setattr" | "delattr")
+                    | ast.Attribute(
+                        value=ast.Name(id="object"),
+                        attr="__setattr__" | "__delattr__",
+                    ),
+                    args=[ast.Name(id=owner), attr_arg, *_],
+                ) if owner in allocated and _literal(attr_arg) is None:
+                    return True
+        return False
+
     def _bindings_of(
         self,
         function: FunctionNode,
@@ -373,7 +395,10 @@ class CreatedClassStore:
             passed[start : start + 3] == triple for start in range(len(passed))
         )
 
-    def _created_by_new(self, function: FunctionNode) -> frozenset[str]:
+    @staticmethod
+    def _assigned_from_new_calls(
+        function: FunctionNode, matches_call: Callable[[ast.Call], bool]
+    ) -> frozenset[str]:
         names: set[str] = set()
         for node in ast.walk(function):
             value = unwrap_cast(getattr(node, "value", None))
@@ -381,7 +406,7 @@ class CreatedClassStore:
                 isinstance(value, ast.Call)
                 and isinstance(value.func, ast.Attribute)
                 and value.func.attr == "__new__"
-                and self._forwards_creation(function, value)
+                and matches_call(value)
             ):
                 continue
             match node:
@@ -394,6 +419,23 @@ class CreatedClassStore:
                 ):
                     names.add(name)
         return frozenset(names)
+
+    def _created_by_new(self, function: FunctionNode) -> frozenset[str]:
+        return self._assigned_from_new_calls(
+            function, lambda call: self._forwards_creation(function, call)
+        )
+
+    def _allocated_by_new(self, function: FunctionNode) -> frozenset[str]:
+        parameters = _parameters(function)
+        if not parameters:
+            return frozenset()
+        cls_param = parameters[0]
+        return self._assigned_from_new_calls(
+            function,
+            lambda call: bool(call.args)
+            and isinstance(call.args[0], ast.Name)
+            and call.args[0].id == cls_param,
+        )
 
     @staticmethod
     def _aliases(function: FunctionNode, tracked: frozenset[str]) -> frozenset[str]:

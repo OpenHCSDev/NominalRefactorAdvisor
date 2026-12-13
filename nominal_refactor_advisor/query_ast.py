@@ -1266,9 +1266,12 @@ def _summarize_module(
                     family_key_spec=_extract_family_key_spec(cls_node),
                     enum_member_values=_extract_enum_member_values(cls_node, raw_bases),
                     member_types=collector.class_member_type_rows(fqn),
-                    subclass_hook_computes=CreatedClassStore.of_module_callees(cls_node, callees)
-                    .subclass_hook_bindings()
-                    .computed,
+                    subclass_hook_computes=(
+                        (creation_store := CreatedClassStore.of_module_callees(cls_node, callees))
+                        .subclass_hook_bindings()
+                        .computed
+                        or creation_store.instance_new_computes()
+                    ),
                     method_digests=_method_digests(cls_node),
                 )
             )
