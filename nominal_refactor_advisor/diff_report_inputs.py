@@ -110,7 +110,19 @@ class DiffCaptureProvenance(DataclassJsonReport):
 
 
 @dataclass(frozen=True, kw_only=True)
-class DiffReportContext(SubmittedDiffSelectionFields, _DiscoveredDiffScope):
+class AnalysisTargetFields:
+    """Analysis roots and detector configuration shared across cached diff keys."""
+
+    analysis_roots: tuple[str, ...]
+    config: DetectorConfig
+
+
+@dataclass(frozen=True, kw_only=True)
+class DiffReportContext(
+    SubmittedDiffSelectionFields,
+    _DiscoveredDiffScope,
+    AnalysisTargetFields,
+):
     """Actual invocation, source/report boundaries and config shared with reuse identity.
 
     Untracked paths are the captured Git roster; head/base files are submitted report
@@ -118,9 +130,7 @@ class DiffReportContext(SubmittedDiffSelectionFields, _DiscoveredDiffScope):
     """
 
     environment: ReportEnvironment
-    analysis_roots: tuple[str, ...]
     submitted_git_ref: SubmittedGitRef
-    config: DetectorConfig
 
     @json_report_property()
     def selected_untracked_paths(self) -> tuple[str, ...]:

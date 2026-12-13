@@ -1009,6 +1009,15 @@ class ForeignAbsenceProbeDetector(
     pure_compact_projection_function = False
 
     @classmethod
+    def carry_forward_projection_families(
+        cls,
+        *,
+        same_report_roots: bool,
+    ) -> tuple[type[CollectedFamily], ...]:
+        del same_report_roots
+        return ()
+
+    @classmethod
     def prefers_in_process_execution(cls) -> bool:
         return True
 

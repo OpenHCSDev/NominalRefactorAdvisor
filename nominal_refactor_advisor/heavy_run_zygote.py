@@ -60,7 +60,7 @@ from nominal_refactor_advisor.fork_point_types import (
     WarmBuildPool,
     WarmBuildSlot,
 )
-from nominal_refactor_advisor.result_reuse import ResultReuse, ReuseKey
+from nominal_refactor_advisor.result_reuse import ProducedReuse, ResultReuse
 from nominal_refactor_advisor.type_checker_session import SourceState, TextState, TypeErrors
 from nominal_refactor_advisor.worker_plan import ProcessTreeMemory, WorkerMemoryBudget, WorkerMemoryCost
 
@@ -493,11 +493,11 @@ class ReportedProgress[Answer](WorkerEvent[Answer]):
 @dataclass(frozen=True)
 class CompletedWork[Answer](WorkerEvent[Answer]):
     answer: Answer
-    produced: tuple[tuple[ReuseKey[object], object], ...]
+    produced: ProducedReuse
 
     def apply[Request](self, zygote: Zygote[Request, Answer], running: RunningJob[Request]) -> None:
         zygote._reap(running)
-        ResultReuse.reports.absorb(self.produced)
+        self.produced.absorb()
         zygote.server.send(FinishedJob(running.job.job_id, self.answer))
 
 
@@ -692,7 +692,7 @@ class Zygote[Request, Answer]:
                 )
                 WorkerMemoryBudget.admit(grant.peak_kib)
                 answer = self.run(job.request)
-                sender.send(CompletedWork(answer, ResultReuse.reports.produced()))
+                sender.send(CompletedWork(answer, ResultReuse.produced()))
             except BaseException:
                 traceback.print_exc()
                 os._exit(1)

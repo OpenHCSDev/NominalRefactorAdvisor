@@ -198,6 +198,7 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
     _server_type = "nra-heavy-run"
     idle_seconds: ClassVar[float] = 180.0
     kept_reports: ClassVar[int] = 8
+    kept_baselines: ClassVar[int] = 16
     queue_threads: ClassVar[int] = 8
 
     def __init__(self) -> None:
@@ -219,7 +220,7 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         """Warm the CLI imports and result reuse in the zygote once before it forks workers."""
         import_module(".cli", __package__)
         IssueDetector.registered_detector_types()
-        ResultReuse.keep(reports=cls.kept_reports)
+        ResultReuse.keep(reports=cls.kept_reports, baselines=cls.kept_baselines)
         gc.collect()
         gc.freeze()
 

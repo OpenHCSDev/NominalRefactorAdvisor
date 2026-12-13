@@ -3932,12 +3932,14 @@ class ModuleSnapshotAnalysisCacheIdentity(AnalysisModuleCacheIdentityPolicy):
         source_paths: tuple[Path, ...],
     ) -> CachedAnalysisResult:
         del source_policy, source_paths
+        analysis_cache = AnalysisFindingCache(analysis_cache_dir)
         snapshot_identity = AnalysisCacheIdentity.from_modules(
             roots,
             tuple(modules),
             config,
+            storage=analysis_cache.storage(),
         )
-        lookup = AnalysisFindingCache(analysis_cache_dir).load(snapshot_identity)
+        lookup = analysis_cache.load(snapshot_identity)
         return PersistedAnalysisResult(
             list(lookup.findings),
             lookup.status,
@@ -3994,6 +3996,8 @@ class AnalysisCacheResolutionAuthority(
         semantic_descent_source: SemanticDescentGraphAnalysisSource,
         report_scope: AnalysisPathScope | None,
         cache_identity_policy: type[AnalysisModuleCacheIdentityPolicy] = DiskBackedAnalysisCacheIdentity,
+        carried_detector_findings: Mapping[str, tuple[RefactorFinding, ...]] | None = None,
+        prefetched_identity: AnalysisCacheIdentity | None = None,
     ) -> None:
         self._roots = roots
         self._modules = modules
@@ -4006,6 +4010,10 @@ class AnalysisCacheResolutionAuthority(
         self._semantic_descent_source = semantic_descent_source
         self._report_scope = report_scope
         self._cache_identity_policy = cache_identity_policy
+        self._carried_detector_findings = (
+            {} if carried_detector_findings is None else carried_detector_findings
+        )
+        self._prefetched_identity = prefetched_identity
 
     @property
     def cache_result(self) -> CachedAnalysisResult:
@@ -4018,21 +4026,33 @@ class AnalysisCacheResolutionAuthority(
             )
         return self._cache_result
 
+    def _incremental_resolver(
+        self,
+        *,
+        cache_identity: AnalysisCacheIdentity,
+        analysis_cache: AnalysisFindingCache,
+    ) -> IncrementalAnalysisCacheResolver:
+        return IncrementalAnalysisCacheResolver(
+            cache_identity=cache_identity,
+            modules=self._modules,
+            config=self._config,
+            analysis_cache=analysis_cache,
+            analysis_workers=self._analysis_workers,
+            semantic_descent_source=self._semantic_descent_source,
+            report_scope=self._report_scope,
+            carried_detector_findings=self._carried_detector_findings,
+        )
+
     def analyze_without_persistence(self) -> CachedAnalysisResult:
         if self._report_scope is not None and self._report_scope.has_report_filter:
-            result = IncrementalAnalysisCacheResolver(
+            result = self._incremental_resolver(
                 cache_identity=AnalysisCacheIdentity.from_modules(
                     self._roots,
                     tuple(self._modules),
                     self._config,
                     report_roots=self._report_scope.report_roots,
                 ),
-                modules=self._modules,
-                config=self._config,
                 analysis_cache=AnalysisFindingCache(None),
-                analysis_workers=self._analysis_workers,
-                semantic_descent_source=self._semantic_descent_source,
-                report_scope=self._report_scope,
             ).result()
             return UnpersistedAnalysisResult(result.findings)
         return UnpersistedAnalysisResult(
@@ -4049,11 +4069,20 @@ class AnalysisCacheResolutionAuthority(
         report_roots = (
             () if self._report_scope is None else self._report_scope.report_roots
         )
-        semantic_cache_identity = AnalysisCacheIdentity.from_modules(
-            self._roots,
-            tuple(self._modules),
-            self._config,
-            report_roots=report_roots,
+        has_report_filter = (
+            self._report_scope is not None and self._report_scope.has_report_filter
+        )
+        existing_identity = self._prefetched_identity
+        semantic_cache_identity = (
+            existing_identity
+            if has_report_filter and existing_identity is not None
+            else AnalysisCacheIdentity.from_modules(
+                self._roots,
+                tuple(self._modules),
+                self._config,
+                report_roots=report_roots,
+                storage=analysis_cache.storage(),
+            )
         )
         cache_identity = self._cache_identity_policy.miss_cache_identity(
             roots=self._roots,
@@ -4064,11 +4093,11 @@ class AnalysisCacheResolutionAuthority(
             report_roots=report_roots,
             semantic_cache_identity=semantic_cache_identity,
         )
-        if self._report_scope is not None and self._report_scope.has_report_filter:
-            unscoped_semantic_identity = AnalysisCacheIdentity.from_modules(
-                self._roots,
-                tuple(self._modules),
-                self._config,
+        if has_report_filter:
+            assert self._report_scope is not None
+            unscoped_semantic_identity = replace(
+                semantic_cache_identity,
+                report_filter_roots=(),
             )
             unscoped_cache_lookup = analysis_cache.load(unscoped_semantic_identity)
             if unscoped_cache_lookup.status.is_hit:
@@ -4086,14 +4115,9 @@ class AnalysisCacheResolutionAuthority(
                     Hit,
                     cache_identity=cache_identity,
                 )
-            incremental_result = IncrementalAnalysisCacheResolver(
+            incremental_result = self._incremental_resolver(
                 cache_identity=semantic_cache_identity,
-                modules=self._modules,
-                config=self._config,
                 analysis_cache=analysis_cache,
-                analysis_workers=self._analysis_workers,
-                semantic_descent_source=self._semantic_descent_source,
-                report_scope=self._report_scope,
             ).result()
             findings = incremental_result.findings
             self._cache_identity_policy.store_aggregate_findings(
@@ -4302,6 +4326,7 @@ class IncrementalAnalysisCacheResolver:
         analysis_workers: int,
         semantic_descent_source: SemanticDescentGraphAnalysisSource,
         report_scope: AnalysisPathScope | None = None,
+        carried_detector_findings: Mapping[str, tuple[RefactorFinding, ...]] | None = None,
     ) -> None:
         self._cache_identity = cache_identity
         self._modules = modules
@@ -4310,6 +4335,9 @@ class IncrementalAnalysisCacheResolver:
         self._analysis_workers = analysis_workers
         self._semantic_descent_source = semantic_descent_source
         self._report_scope = report_scope
+        self._carried_detector_findings = (
+            {} if carried_detector_findings is None else carried_detector_findings
+        )
         self._detector_types = config.selected_detector_types(
             default_detector_types_for_analysis()
         )
@@ -4549,25 +4577,50 @@ class IncrementalAnalysisCacheResolver:
         findings: list[RefactorFinding] = []
         hit_count = 0
         missing_detector_types: list[type[IssueDetector]] = []
-        missing_identities: list[GlobalDetectorAnalysisCacheIdentity] = []
+        missing_identities: list[
+            tuple[
+                GlobalDetectorAnalysisCacheIdentity,
+                GlobalDetectorAnalysisCacheIdentity | None,
+            ]
+        ] = []
         focused_missing: list[
             tuple[type[IssueDetector], GlobalDetectorAnalysisCacheIdentity]
         ] = []
-        context_signature = self.global_detector_context_signature
+        unfocused_context_signature = self.global_detector_context_signature
         has_report_filter = (
             self._report_scope is not None and self._report_scope.has_report_filter
         )
+        context_signature = unfocused_context_signature
         if has_report_filter:
             assert self._report_scope is not None
             context_signature = self._report_scope.focused_context_signature(
-                context_signature
+                unfocused_context_signature
             )
+        presentation_roots = self._cache_identity.presentation_roots
         for detector_type in detector_types:
+            det_id = detector_type.effective_detector_id()
+            if det_id is not None and det_id in self._carried_detector_findings:
+                hit_count += 1
+                findings.extend(self._carried_detector_findings[det_id])
+                continue
+            unfocused_identity: GlobalDetectorAnalysisCacheIdentity | None = None
+            if has_report_filter and detector_type.allows_unfocused_global_shard():
+                unfocused_identity = GlobalDetectorAnalysisCacheIdentity.from_global_context(
+                    self._config,
+                    detector_type,
+                    unfocused_context_signature,
+                    presentation_roots,
+                )
+                unfocused_lookup = self._analysis_cache.load(unfocused_identity)
+                if unfocused_lookup.status.is_hit:
+                    hit_count += 1
+                    findings.extend(unfocused_lookup.findings)
+                    continue
             identity = GlobalDetectorAnalysisCacheIdentity.from_global_context(
                 self._config,
                 detector_type,
                 context_signature,
-                self._cache_identity.presentation_roots,
+                presentation_roots,
             )
             cache_lookup = self._analysis_cache.load(identity)
             if cache_lookup.status.is_hit:
@@ -4578,15 +4631,22 @@ class IncrementalAnalysisCacheResolver:
                 focused_missing.append((detector_type, identity))
             else:
                 missing_detector_types.append(detector_type)
-                missing_identities.append(identity)
+                missing_identities.append((identity, unfocused_identity))
 
         if missing_detector_types:
-            for identity, detector_findings in zip(
+            missing_results, skipped_detectors = self._missing_global_detector_findings(
+                tuple(missing_detector_types)
+            )
+            for detector_type, (identity, unfocused_identity), detector_findings in zip(
+                missing_detector_types,
                 missing_identities,
-                self._missing_global_detector_findings(tuple(missing_detector_types)),
+                missing_results,
                 strict=True,
             ):
-                self._analysis_cache.store(identity, detector_findings)
+                if unfocused_identity is not None and detector_type not in skipped_detectors:
+                    self._analysis_cache.store(unfocused_identity, detector_findings)
+                else:
+                    self._analysis_cache.store(identity, detector_findings)
                 findings.extend(detector_findings)
 
         if focused_missing:
@@ -4606,14 +4666,15 @@ class IncrementalAnalysisCacheResolver:
     def _missing_global_detector_findings(
         self,
         missing_detector_types: tuple[type[IssueDetector], ...],
-    ) -> list[list[RefactorFinding]]:
-        return DetectorTypeShardRunner.from_modules(
+    ) -> tuple[list[list[RefactorFinding]], frozenset[type[IssueDetector]]]:
+        runner = DetectorTypeShardRunner.from_modules(
             modules=self._modules,
             config=self._config,
             detector_types=missing_detector_types,
             analysis_workers=self._analysis_workers,
             report_scope=self._report_scope,
-        ).findings_by_detector()
+        )
+        return runner.findings_by_detector(), runner.worker_state.skipped_detectors
 
     def _prewarm_missing_contextual_global_detectors(
         self,
@@ -4753,6 +4814,11 @@ class IncrementalAnalysisCacheResolver:
         local_modules = self._local_detector_modules()
         missing_entries: list[_MissingContextualGlobalDetector] = []
         for detector_type in detector_types:
+            det_id = detector_type.effective_detector_id()
+            if det_id is not None and det_id in self._carried_detector_findings:
+                hit_count += 1
+                findings.extend(self._carried_detector_findings[det_id])
+                continue
             scan_deadline_checkpoint(
                 detector_type.scan_stage("contextual_global_cache_lookup")
             )
@@ -4914,25 +4980,27 @@ def analyze_modules_with_cache(
     semantic_descent_source: SemanticDescentGraphAnalysisSource | None = None,
     report_scope: AnalysisPathScope | None = None,
     cache_identity_policy: type[AnalysisModuleCacheIdentityPolicy] = DiskBackedAnalysisCacheIdentity,
+    carried_detector_findings: Mapping[str, tuple[RefactorFinding, ...]] | None = None,
 ) -> CachedAnalysisResult:
     """Run detector analysis with a persistent finding cache when configured."""
 
     config = config or DetectorConfig()
     source_paths = tuple(module.path for module in modules)
+    prefetched_identity: AnalysisCacheIdentity | None = None
     if report_scope is not None and report_scope.has_report_filter:
-        focused_cache_identity = AnalysisCacheIdentity.from_modules(
+        focused_cache = AnalysisFindingCache(analysis_cache_dir)
+        prefetched_identity = AnalysisCacheIdentity.from_modules(
             roots,
             tuple(modules),
             config,
             report_roots=report_scope.report_roots,
+            storage=focused_cache.storage(),
         )
-        focused_cache_lookup = AnalysisFindingCache(analysis_cache_dir).load(
-            focused_cache_identity
-        )
+        focused_cache_lookup = focused_cache.load(prefetched_identity)
         cache_result: CachedAnalysisResult = PersistedAnalysisResult(
             list(focused_cache_lookup.findings),
             focused_cache_lookup.status,
-            cache_identity=focused_cache_identity,
+            cache_identity=prefetched_identity,
         )
     else:
         cache_result = cache_identity_policy.load_unfocused_cache(
@@ -4957,6 +5025,8 @@ def analyze_modules_with_cache(
         ),
         report_scope=report_scope,
         cache_identity_policy=cache_identity_policy,
+        carried_detector_findings=carried_detector_findings,
+        prefetched_identity=prefetched_identity,
     )
     return cache_result.cache_status.resolve(authority)
 

@@ -9,7 +9,10 @@ from functools import cached_property
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import PythonModuleInputs
-from nominal_refactor_advisor.cache_checkout import lexical_absolute_path
+from nominal_refactor_advisor.cache_checkout import (
+    checkout_relative_path,
+    lexical_absolute_path,
+)
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.source_identity import PACKAGE_INIT_FILE_NAME
 
@@ -223,12 +226,13 @@ class AnalysisPathScope:
         return self.report_selection.includes(candidate)
 
     def focused_context_signature(self, context_signature: str) -> str:
-        """Namespace contextual cache entries by their exact report boundary."""
+        """Namespace contextual cache entries by their exact checkout-relative report boundary."""
 
-        return (
-            f"{context_signature}:report_roots="
-            f"{tuple(str(root) for root in self.resolved_report_roots)!r}"
+        relative_roots = tuple(
+            checkout_relative_path(root, self.analysis_roots)
+            for root in self.report_roots
         )
+        return f"{context_signature}:report_roots={relative_roots!r}"
 
 @dataclass(frozen=True, kw_only=True)
 class SubmittedAnalysisPathScope(AnalysisPathScope, InvocationScope):
