@@ -102,14 +102,31 @@ class ForkPointKey(ForkPointIdentity):
         )
 
     @property
-    def cache_digest(self) -> str:
-        """Stable 32-hex identifier for the persisted baseline mypy SQLite cache."""
+    def lineage_scope(self) -> str:
+        """Repo/compiler-scoped virtual namespace shared across fork-point commits."""
         mypy_version = importlib.import_module("mypy.version").__version__
         payload = (
-            "fg-v1",
+            "fg-lineage-v2",
+            self.repo_root,
+            str(self.working_directory),
+            self.mypy_options,
+            PythonVersion.running(),
+            mypy_version,
+        )
+        return hashlib.blake2s(pickle.dumps(payload), digest_size=16).hexdigest()
+
+    @property
+    def cache_digest(self) -> str:
+        """Stable 32-hex identifier for the persisted baseline mypy SQLite cache.
+
+        Independent of NRA's own `code` fingerprint so NRA updates never invalidate
+        persisted repository baseline caches whose mypy inputs are unchanged.
+        """
+        mypy_version = importlib.import_module("mypy.version").__version__
+        payload = (
+            "fg-v2",
             self.repo_root,
             self.fork_point,
-            self.code,
             str(self.working_directory),
             self.base_sources,
             self.mypy_options,
@@ -146,7 +163,7 @@ class StoredForkPointBaseline:
                 db_path = ForkPointBaselineCache.for_key(self.key).ensure_in_child(base).db_path
         return TypeErrors.in_child_incremental(
             head, base, db_path,
-            namespace_scope=self.key.cache_digest,
+            namespace_scope=self.key.lineage_scope,
             base_errors=self.base_errors,
         )
 
@@ -174,6 +191,29 @@ class ForkPointBaselineCache:
     def errors_path(self) -> Path:
         return self.root / self.digest[:2] / f"{self.digest}.errors.pickle"
 
+    @property
+    def seed_link_path(self) -> Path:
+        return self.root / "seeds" / f"{self.key.lineage_scope}.db"
+
+    def _resolve_seed_db(self) -> Path | None:
+        link = self.seed_link_path
+        try:
+            resolved = link.resolve(strict=True)
+        except OSError:
+            return None
+        return resolved if resolved.is_file() else None
+
+    def _update_seed_link(self) -> None:
+        link = self.seed_link_path
+        link.parent.mkdir(parents=True, exist_ok=True)
+        tmp = link.with_name(f".{link.name}.{os.getpid()}.tmp")
+        try:
+            tmp.unlink(missing_ok=True)
+            os.symlink(self.db_path, tmp)
+            os.replace(tmp, link)
+        except OSError:
+            tmp.unlink(missing_ok=True)
+
     def load(self) -> StoredForkPointBaseline | None:
         if not self.db_path.is_file() or not self.errors_path.is_file():
             return None
@@ -183,7 +223,7 @@ class ForkPointBaselineCache:
             self.errors_path.unlink(missing_ok=True)
             self.db_path.unlink(missing_ok=True)
             return None
-        if saved_key != self.key:
+        if not isinstance(saved_key, ForkPointKey) or saved_key.cache_digest != self.digest:
             return None
         try:
             os.utime(self.db_path)
@@ -198,9 +238,13 @@ class ForkPointBaselineCache:
         if cached is not None:
             return cached
         base_errors = TypeErrors.build_baseline_cache(
-            base, self.db_path, namespace_scope=self.digest,
+            base,
+            self.db_path,
+            namespace_scope=self.key.lineage_scope,
+            seed_db=self._resolve_seed_db(),
         )
         self._write_errors(base_errors)
+        self._update_seed_link()
         return StoredForkPointBaseline(self.key, base_errors, self.db_path)
 
     def ensure_in_child(self, base: SourceState) -> StoredForkPointBaseline:
@@ -209,9 +253,13 @@ class ForkPointBaselineCache:
         if cached is not None:
             return cached
         base_errors = TypeErrors.in_child_baseline(
-            base, self.db_path, namespace_scope=self.digest,
+            base,
+            self.db_path,
+            namespace_scope=self.key.lineage_scope,
+            seed_db=self._resolve_seed_db(),
         )
         self._write_errors(base_errors)
+        self._update_seed_link()
         return StoredForkPointBaseline(self.key, base_errors, self.db_path)
 
     def _write_errors(self, base_errors: TypeErrors) -> None:
