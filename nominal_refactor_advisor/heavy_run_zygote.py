@@ -551,20 +551,33 @@ class BrokeredWarmBuild[Answer](ForkPointBuild):
         return reply
 
     def compared(
-        self, key: ForkPointKey, head: SourceState, base: SourceState,
+        self,
+        key: ForkPointKey,
+        head: SourceState,
+        base: SourceState,
+        *,
+        baseline_inputs: PythonModuleInputs | None = None,
     ) -> tuple[TypeErrors, TypeErrors, ForkPointSeed | None]:
         # One owned channel has no request-id multiplexing: replies cannot cross callers.
         with self._exchange:
             self.channel.send(LookupWarmBuild[Answer](key))
             reply = self._receive_build()
             try:
+                seed_inputs = (
+                    PythonModuleInputs.current()
+                    if baseline_inputs is None
+                    else baseline_inputs
+                )
+
                 def send_seed() -> ForkPointBuild:
                     self.channel.send(RequestedWarmBuild[Answer](ForkPointSeed(
-                        key, TextState(base.state), PythonModuleInputs.current(),
+                        key, TextState(base.state), seed_inputs,
                     )))
                     return self._receive_build()
 
-                return reply.resolve_brokered(key, head, base, send_seed)
+                return reply.resolve_brokered(
+                    key, head, base, send_seed, baseline_inputs=baseline_inputs
+                )
             finally:
                 self.channel.send(ReleasedWarmBuild[Answer](key))
 
