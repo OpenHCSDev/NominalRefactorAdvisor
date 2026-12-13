@@ -16,8 +16,13 @@ from collections import defaultdict
 from collections.abc import Callable, Hashable, Iterable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
+import hashlib
+import importlib
+import os
 from pathlib import Path
+import pickle
 import re
+import sys
 from typing import ClassVar, Generic, TypeVar, cast
 
 from nominal_refactor_advisor.refactors.target_deletion import (
@@ -38,8 +43,10 @@ from nominal_refactor_advisor.ast_tools import (
     collect_family_items,
     suspend_cyclic_gc,
 )
+from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.declared_receivers import DeclaredReceiverTyping
 from nominal_refactor_advisor.probe_owner import (
+    InferredReceiverType,
     ProbeOwnerContext,
     ReceiverSpan,
     ScannedClasses,
@@ -1137,13 +1144,89 @@ class ProbeOwnerQuery:
         )
 
 
+def _probe_owner_span_cache_key(
+    file_paths: frozenset[str],
+    spans: tuple[ReceiverSpan, ...],
+) -> str | None:
+    """Exact content-addressed key over span coordinates + every closure file's bytes."""
+    hasher = hashlib.blake2s(digest_size=16)
+    mypy_version = getattr(
+        importlib.import_module("mypy.version"), "__version__", "unknown"
+    )
+    hasher.update(
+        f"probe-owner-spans-v1|{sys.version_info[0]}.{sys.version_info[1]}|{mypy_version}|".encode(
+            "utf-8"
+        )
+    )
+    for span in sorted(
+        spans,
+        key=lambda item: (
+            item.file_path,
+            item.line,
+            item.column,
+            item.end_line,
+            item.end_column,
+        ),
+    ):
+        hasher.update(
+            f"S:{span.file_path}:{span.line}:{span.column}:{span.end_line}:{span.end_column}\n".encode(
+                "utf-8"
+            )
+        )
+    for file_path in sorted(file_paths):
+        try:
+            raw = Path(file_path).read_bytes()
+        except OSError:
+            return None
+        file_digest = hashlib.blake2s(raw, digest_size=16).hexdigest()
+        hasher.update(f"F:{file_path}:{file_digest}\n".encode("utf-8"))
+    return hasher.hexdigest()
+
+
 def _probe_owner_context_from_files(
     projections_by_family: CompactProjectionGroups,
 ) -> ProbeOwnerContext:
     """The compact roots path holds projections, not parsed text: it types the files it read."""
 
     query = ProbeOwnerQuery.of(projections_by_family)
-    return query.answered(SourceFiles(query.file_paths))
+    if not query.spans:
+        return ProbeOwnerContext(query.classes, {}, query.typing)
+    cache_key = _probe_owner_span_cache_key(query.file_paths, query.spans)
+    cache_path: Path | None = None
+    if cache_key is not None:
+        cache_dir = advisor_cache_layout.type_baseline_cache_dir() / "probe-owner-spans-v1"
+        cache_path = cache_dir / f"{cache_key}.pkl"
+        if cache_path.is_file():
+            try:
+                loaded = pickle.loads(cache_path.read_bytes())
+                if isinstance(loaded, dict):
+                    cached_answers = cast(
+                        dict[ReceiverSpan, InferredReceiverType], loaded
+                    )
+                    return ProbeOwnerContext(
+                        query.classes,
+                        {
+                            span: answer.owner(query.classes)
+                            for span, answer in cached_answers.items()
+                        },
+                        query.typing,
+                    )
+            except (OSError, pickle.PickleError, EOFError, AttributeError, ValueError):
+                pass
+    answers = dict(TypeCheckerSession.answers(SourceFiles(query.file_paths), query.spans))
+    if cache_path is not None:
+        try:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            staged = cache_path.with_suffix(f".{os.getpid()}.tmp")
+            staged.write_bytes(pickle.dumps(answers, protocol=pickle.HIGHEST_PROTOCOL))
+            staged.replace(cache_path)
+        except (OSError, pickle.PickleError):
+            pass
+    return ProbeOwnerContext(
+        query.classes,
+        {span: answer.owner(query.classes) for span, answer in answers.items()},
+        query.typing,
+    )
 
 
 def _has_optional_ast_field_decoder(qualified_name: str, field_name: str) -> bool:

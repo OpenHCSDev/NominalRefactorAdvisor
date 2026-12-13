@@ -15,6 +15,7 @@ import pickle
 import resource
 import selectors
 import signal
+import struct
 import sys
 import traceback
 from typing import ClassVar, Self, TypeVar, cast
@@ -87,6 +88,19 @@ class ParentBatchAllocation:
         return 1
 
 
+def _claim_work_chunk(work_r: int) -> int | None:
+    """Atomically claim the next 4-byte work-chunk index from a shared pipe."""
+    raw = os.read(work_r, 4)
+    if not raw:
+        return None
+    while len(raw) < 4:
+        piece = os.read(work_r, 4 - len(raw))
+        if not piece:
+            return None
+        raw += piece
+    return cast(int, struct.unpack("<I", raw)[0])
+
+
 def _fork_map_batches(
     items: Sequence[WorkItemT],
     worker_count: int,
@@ -95,19 +109,44 @@ def _fork_map_batches(
     parent_batch_count: int = ParentBatchAllocation().parent_batch_count,
     memory_cost: WorkerMemoryCost | None = None,
 ) -> list[WorkResultT]:
-    """Distribute batches between the parent and its admitted forked children."""
+    """Distribute work dynamically between the parent and its admitted forked children."""
 
     w = min(worker_count, len(items))
     if w <= 1:
         single_results = run_batch(tuple(items))
         flush_family_sqlite_stores()
         return single_results
-    batches = tuple(tuple(items[offset::w]) for offset in range(w))
+    chunks: tuple[tuple[WorkItemT, ...], ...]
+    if len(items) <= w:
+        chunks = tuple((item,) for item in items)
+        chunk_size = 1
+    else:
+        chunk_size = 1 if len(items) <= 1024 else max(1, (len(items) + 511) // 512)
+        chunks = tuple(
+            tuple(items[start : start + chunk_size])
+            for start in range(0, len(items), chunk_size)
+        )
+    work_r, work_w = os.pipe()
+    try:
+        os.write(work_w, b"".join(struct.pack("<I", idx) for idx in range(len(chunks))))
+    finally:
+        os.close(work_w)
+    work_r_open = True
+
+    def _run_dynamic() -> list[tuple[int, list[WorkResultT]]]:
+        claimed: list[tuple[int, list[WorkResultT]]] = []
+        while True:
+            chunk_idx = _claim_work_chunk(work_r)
+            if chunk_idx is None:
+                break
+            claimed.append((chunk_idx, run_batch(chunks[chunk_idx])))
+        return claimed
+
     froze_here = gc.isenabled() and gc.get_freeze_count() == 0
     if froze_here:
         gc.freeze()
     children: dict[int, tuple[int, int, bytearray]] = {}
-    results_by_offset: list[list[WorkResultT] | None] = [None] * w
+    chunk_results: list[tuple[int, list[WorkResultT]]] = []
     try:
         sys.stdout.flush()
         sys.stderr.flush()
@@ -123,9 +162,10 @@ def _fork_map_batches(
                     ScanCache.initialize_worker()
                 try:
                     try:
-                        payload = pickle.dumps((True, run_batch(batches[offset])))
+                        payload = pickle.dumps((True, _run_dynamic()))
                     except BaseException:  # noqa: BLE001
                         payload = pickle.dumps((False, traceback.format_exc()))
+                    os.close(work_r)
                     flush_family_sqlite_stores()
                     with os.fdopen(writer, "wb") as out:
                         out.write(payload)
@@ -136,8 +176,10 @@ def _fork_map_batches(
             os.close(writer)
             children[reader] = (offset, pid, bytearray())
 
-        for offset, batch in enumerate(batches[:parent_batch_count]):
-            results_by_offset[offset] = run_batch(batch)
+        if parent_batch_count > 0:
+            chunk_results.extend(_run_dynamic())
+        os.close(work_r)
+        work_r_open = False
         flush_family_sqlite_stores()
 
         with selectors.DefaultSelector() as selector:
@@ -146,7 +188,7 @@ def _fork_map_batches(
             while children:
                 for sel_key, _ in selector.select():
                     fd = sel_key.fd
-                    offset, pid, buf = children[fd]
+                    _offset, pid, buf = children[fd]
                     chunk = os.read(fd, 1 << 20)
                     if chunk:
                         buf += chunk
@@ -162,7 +204,7 @@ def _fork_map_batches(
                     ok, value = pickle.loads(bytes(buf))
                     if not ok:
                         raise RuntimeError(f"forked analysis worker failed:\n{value}")
-                    results_by_offset[offset] = value
+                    chunk_results.extend(value)
     except BaseException:
         for fd, (_offset, pid, _buf) in list(children.items()):
             try:
@@ -179,14 +221,19 @@ def _fork_map_batches(
                 pass
         raise
     finally:
+        if work_r_open:
+            try:
+                os.close(work_r)
+            except OSError:
+                pass
         if froze_here:
             gc.unfreeze()
 
     (memory_cost if memory_cost is not None else WorkerMemoryCost.here()).remember()
     ordered: list[WorkResultT] = [cast(WorkResultT, None)] * len(items)
-    for offset, batch_results in enumerate(results_by_offset):
-        assert batch_results is not None
-        ordered[offset::w] = batch_results
+    for chunk_idx, batch_results in chunk_results:
+        start = chunk_idx * chunk_size
+        ordered[start : start + len(batch_results)] = batch_results
     return ordered
 
 
