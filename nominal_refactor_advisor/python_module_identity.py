@@ -193,7 +193,8 @@ class PythonModulePathIdentity(PythonImportNamespace, SourceFileIdentity):
     def declared_resolved_path(self) -> Path:
         """The file the module name places under its import root, resolved."""
 
-        return (self.declared_import_root / self.declared_source_relative_path).resolve()
+        _ = self.declared_import_root
+        return self.resolved_path
 
     @property
     def is_importable(self) -> bool:

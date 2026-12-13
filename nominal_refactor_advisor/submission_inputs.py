@@ -7,10 +7,13 @@ must not accidentally admit a hidden directory selected by another root.
 
 from __future__ import annotations
 
+import hashlib
+import os
 import subprocess
 import re
 import stat
 from abc import ABC, abstractmethod
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
 from collections import defaultdict
@@ -35,7 +38,11 @@ from nominal_refactor_advisor.cache_checkout import lexical_absolute_path
 from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_field_metadata, json_report_property
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
-from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy, SourceRoot
+from nominal_refactor_advisor.source_identity import (
+    PACKAGE_INIT_FILE_NAME,
+    PythonSourcePathPolicy,
+    SourceRoot,
+)
 
 
 @dataclass(frozen=True)
@@ -333,6 +340,47 @@ def _discover_diff_scope(
     return _DiscoveredDiffScope(head_files=head_files, base_files=base_files)
 
 
+def _git_show_batch(
+    repo_root: Path,
+    base_commit: str,
+    rel_paths: Sequence[str],
+) -> dict[str, str]:
+    """Read exact UTF-8 blob contents at `base_commit` in one `git cat-file --batch` call."""
+    if not rel_paths:
+        return {}
+    specs = "".join(f"{base_commit}:{path}\n" for path in rel_paths).encode("utf-8")
+    completed = subprocess.run(
+        ("git", "-C", str(repo_root), "cat-file", "--batch"),
+        input=specs,
+        capture_output=True,
+        check=False,
+    )
+    if completed.returncode != 0:
+        detail = (completed.stderr.strip() or completed.stdout.strip()).decode("utf-8", errors="replace")
+        raise RuntimeError(
+            f"git cat-file --batch failed (exit {completed.returncode}): {detail}"
+        )
+    raw = memoryview(completed.stdout)
+    offset = 0
+    sources: dict[str, str] = {}
+    for path in rel_paths:
+        newline = completed.stdout.find(b"\n", offset)
+        if newline < 0:
+            raise RuntimeError(f"git cat-file --batch truncated before {base_commit}:{path}")
+        header = bytes(raw[offset:newline]).decode("utf-8")
+        offset = newline + 1
+        parts = header.split(" ")
+        if len(parts) != 3 or parts[1] != "blob":
+            raise RuntimeError(f"git show {base_commit}:{path} failed: {header}")
+        size = int(parts[2])
+        end = offset + size
+        if end > len(raw):
+            raise RuntimeError(f"git cat-file --batch truncated body for {base_commit}:{path}")
+        sources[path] = bytes(raw[offset:end]).decode("utf-8")
+        offset = end + 1
+    return sources
+
+
 def _existing_at_ref(
     repo_root: Path,
     base_commit: str,
@@ -452,10 +500,8 @@ class SubmittedDiffInputs(DiffInputSelection, SubmittedDiffSelectionFields):
             ))
 
         lines, whole = _git_changed_lines_by_file(root, base, scope.changed_files, untracked)
-        sources = {
-            path: _run_git(root, ('show', f'{base}:{path}'))
-            for path in sorted({*changes.restore_from_base, *scope.base_files})
-        }
+        base_paths = tuple(sorted({*changes.restore_from_base, *scope.base_files}))
+        sources = _git_show_batch(root, base, base_paths)
         return cls(
             invocation=invocation, submitted_ref=ref, source_policy=policy,
             changes=changes, untracked_paths=untracked, diff_scope=scope,
@@ -497,7 +543,15 @@ class SubmittedModule:
 
     @classmethod
     def capture(cls, identity: PythonModulePathIdentity) -> SubmittedModule:
-        return cls(identity, identity.path.read_bytes(), PythonModuleInputs.current().file_stat(identity.path))
+        with identity.path.open("rb") as stream:
+            content = stream.read()
+            status = os.fstat(stream.fileno())
+        file_stat = FileStat(
+            path=str(identity.path.absolute()),
+            mtime_ns=status.st_mtime_ns,
+            size=status.st_size,
+        )
+        return cls(identity, content, file_stat)
 
     @cached_property
     def source_module(self) -> SourceModule:
@@ -531,6 +585,56 @@ class SubmittedSourceRoot(SourceRoot):
         admitted = SourceRoot.admit(root)
         return cls(
             admitted.root, admitted.resolved_root, admitted.mode, identities, source_bases,
+        )
+
+    @classmethod
+    def capture_from_enclosing(
+        cls,
+        root: Path,
+        *,
+        source_bases: tuple[Path, ...],
+        enclosing: SubmittedSourceRoot,
+    ) -> SubmittedSourceRoot | None:
+        """Project a non-hidden, non-symlinked subroot from an already-captured enclosing root."""
+        try:
+            relative = root.relative_to(enclosing.root)
+        except ValueError:
+            return None
+        if not relative.parts or any(part.startswith(".") for part in relative.parts):
+            return None
+        admitted = SourceRoot.admit(root)
+        if admitted.resolved_root != enclosing.resolved_root / relative:
+            return None
+        raw: tuple[PythonModulePathIdentity, ...]
+        if root in enclosing._identities_by_path:
+            raw = (enclosing._identities_by_path[root],)
+        elif root in enclosing._identities_by_directory:
+            raw = enclosing._identities_by_directory[root]
+        else:
+            raw = ()
+        analysis_root = root.parent if stat.S_ISREG(admitted.mode) else root
+        identities_list: list[PythonModulePathIdentity] = []
+        package_dirs: dict[Path, bool] = {}
+        for ident in raw:
+            parent_dir = ident.path.parent
+            is_pkg = package_dirs.get(parent_dir)
+            if is_pkg is None:
+                is_pkg = (parent_dir / PACKAGE_INIT_FILE_NAME).is_file()
+                package_dirs[parent_dir] = is_pkg
+            if is_pkg:
+                identities_list.append(ident)
+            else:
+                recomputed = PythonModulePathIdentity.from_path(ident.path, analysis_root)
+                recomputed.resolved_path
+                recomputed.declared_import_root
+                recomputed.declared_resolved_path
+                identities_list.append(recomputed)
+        return cls(
+            admitted.root,
+            admitted.resolved_root,
+            admitted.mode,
+            tuple(identities_list),
+            source_bases,
         )
 
     @property
@@ -571,6 +675,7 @@ class SubmittedInputReceipt:
     roots: tuple[Path, ...]
     module_count: int
     source_bytes: int
+    workload_digest: str = ""
 
 
 @dataclass(frozen=True)
@@ -596,16 +701,39 @@ class SubmittedSourceCorpus(PythonModuleInputs):
         }
         for base in tuple(base for values in bases.values() for base in values):
             bases.setdefault(base, ())
-        root_sources = tuple(
-            SubmittedSourceRoot.capture(root, source_bases=source_bases)
-            for root, source_bases in bases.items()
-        )
-        files: dict[Path, SubmittedModule] = {}
+        captured_by_root: dict[Path, SubmittedSourceRoot] = {}
+        directory_roots: list[SubmittedSourceRoot] = []
+        for root, source_bases in sorted(bases.items(), key=lambda item: len(item[0].parts)):
+            projected: SubmittedSourceRoot | None = None
+            for enclosing in directory_roots:
+                projected = SubmittedSourceRoot.capture_from_enclosing(
+                    root, source_bases=source_bases, enclosing=enclosing,
+                )
+                if projected is not None:
+                    break
+            captured_root = (
+                projected
+                if projected is not None
+                else SubmittedSourceRoot.capture(root, source_bases=source_bases)
+            )
+            captured_by_root[root] = captured_root
+            if stat.S_ISDIR(captured_root.mode):
+                directory_roots.append(captured_root)
+        root_sources = tuple(captured_by_root[root] for root in bases)
+        unique_identities: list[PythonModulePathIdentity] = []
+        seen_resolved: set[Path] = set()
         for root_source in root_sources:
             for identity in root_source.identities:
-                if identity.resolved_path not in files:
-                    files[identity.resolved_path] = SubmittedModule.capture(identity)
-        return cls(root_sources, tuple(files.values()))
+                if identity.resolved_path not in seen_resolved:
+                    seen_resolved.add(identity.resolved_path)
+                    unique_identities.append(identity)
+        if len(unique_identities) >= 16:
+            workers = min(16, max(4, os.cpu_count() or 4))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                captured_files = tuple(pool.map(SubmittedModule.capture, unique_identities))
+        else:
+            captured_files = tuple(SubmittedModule.capture(identity) for identity in unique_identities)
+        return cls(root_sources, captured_files)
 
     def compiler_sources(self) -> Iterator[tuple[Path, bytes, FileStat]]:
         for source in self.files:
@@ -615,9 +743,36 @@ class SubmittedSourceCorpus(PythonModuleInputs):
     def roots(self) -> tuple[Path, ...]:
         return tuple(source.root for source in self.root_sources)
 
+    @cached_property
+    def workload_digest(self) -> str:
+        """Fast deterministic fingerprint of retained roots and module bytes."""
+        digest = hashlib.sha256(b"nra-corpus-workload-v2\0")
+        for root_source in self.root_sources:
+            digest.update(
+                f"R\0{root_source.root}\0{root_source.resolved_root}\0{root_source.mode}\0"
+                f"{len(root_source.source_bases)}\0{len(root_source.identities)}\n".encode("utf-8")
+            )
+            for base in root_source.source_bases:
+                digest.update(f"B\0{base}\n".encode("utf-8"))
+            for identity in root_source.identities:
+                digest.update(f"I\0{identity.path}\0{identity.import_name}\n".encode("utf-8"))
+        for module in self.files:
+            digest.update(
+                f"M\0{module.identity.path}\0{module.identity.import_name}\0"
+                f"{module.stat.path}\0{module.stat.mtime_ns}\0{module.stat.size}\0"
+                f"{len(module.content)}\n".encode("utf-8")
+            )
+            digest.update(hashlib.sha256(module.content).digest())
+        return digest.hexdigest()
+
     @property
     def receipt(self) -> SubmittedInputReceipt:
-        return SubmittedInputReceipt(self.roots, len(self.files), sum(len(file.content) for file in self.files))
+        return SubmittedInputReceipt(
+            self.roots,
+            len(self.files),
+            sum(len(file.content) for file in self.files),
+            self.workload_digest,
+        )
 
     @cached_property
     def _files_by_resolved_path(self) -> dict[Path, SubmittedModule]:

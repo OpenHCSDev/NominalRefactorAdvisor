@@ -300,6 +300,22 @@ class ForkPointBuild(ABC):
     ) -> ForkPointBuild:
         return self
 
+    def start_seeding(
+        self, close_in_child: Sequence[Connection] = ()
+    ) -> ForkPointBuild:
+        return self
+
+    def resolve_brokered(
+        self,
+        key: ForkPointKey,
+        head: SourceState,
+        base: SourceState,
+        request_seed: Callable[[], ForkPointBuild],
+    ) -> tuple[TypeErrors, TypeErrors, ForkPointSeed | None]:
+        """Use this build directly; a miss reply overrides to supply the seed once."""
+        del request_seed
+        return self.compared(key, head, base)
+
     def append_waitable(self, waitables: list[Connection]) -> None:
         """Append the seed's readiness pipe while serving."""
 
@@ -354,6 +370,36 @@ class NoWarmBuild(ForkPointBuild):
         self, seed: ForkPointSeed, close_in_child: Sequence[Connection] = ()
     ) -> ForkPointBuild:
         return SeedingWarmBuild.start(seed, close_in_child)
+
+
+class PendingWarmBuild(NoWarmBuild):
+    """Holds the seed payload only until the seed child forks, then releases it."""
+
+    def __init__(self, seed: ForkPointSeed) -> None:
+        self.seed = seed
+
+    def start_seeding(
+        self, close_in_child: Sequence[Connection] = ()
+    ) -> ForkPointBuild:
+        return self.seeded_for(self.seed, close_in_child)
+
+
+class WarmBuildSeedRequired(ForkPointBuild):
+    """Zygote reply indicating neither memory nor disk cache holds this fork point yet."""
+
+    def compared(
+        self, key: ForkPointKey, head: SourceState, base: SourceState
+    ) -> tuple[TypeErrors, TypeErrors, ForkPointSeed | None]:
+        raise RuntimeError("A seed-required reply must supply its seed before comparison")
+
+    def resolve_brokered(
+        self,
+        key: ForkPointKey,
+        head: SourceState,
+        base: SourceState,
+        request_seed: Callable[[], ForkPointBuild],
+    ) -> tuple[TypeErrors, TypeErrors, ForkPointSeed | None]:
+        return request_seed().compared(key, head, base)
 
 
 class SeedingWarmBuild(ForkPointBuild):
@@ -470,7 +516,7 @@ class ReadyWarmBuild(ForkPointBuild):
 class WarmBuildSlot:
     """One keyed baseline and its active borrowers; no eviction while borrowed."""
 
-    seed: ForkPointSeed
+    key: ForkPointKey
     build: ForkPointBuild = field(default_factory=NoWarmBuild)
     users: dict[int, Connection] = field(default_factory=dict)
     waiting: set[int] = field(default_factory=set)
@@ -500,7 +546,7 @@ class WarmBuildSlot:
         return tuple(disconnected)
 
     def start(self, close_in_child: Sequence[Connection]) -> None:
-        self.build = self.build.seeded_for(self.seed, close_in_child)
+        self.build = self.build.start_seeding(close_in_child)
 
     def advance(self) -> None:
         self.build = self.build.advance_ready()
@@ -512,10 +558,24 @@ class WarmBuildPool:
 
     slots: dict[ForkPointKey, WarmBuildSlot] = field(default_factory=dict)
 
+    def lookup(
+        self, key: ForkPointKey, pid: int, channel: Connection
+    ) -> WarmBuildSlot | None:
+        """Attach to an existing in-memory slot or persisted disk baseline without sending seed bytes."""
+        slot = self.slots.get(key)
+        if slot is None:
+            stored = ForkPointBaselineCache.for_key(key).load()
+            if stored is None:
+                return None
+            slot = WarmBuildSlot(key, ReadyWarmBuild(key, stored.base_errors, stored.db_path))
+            self.slots[key] = slot
+        slot.request(pid, channel)
+        return slot
+
     def request(self, seed: ForkPointSeed, pid: int, channel: Connection) -> WarmBuildSlot:
         slot = self.slots.get(seed.key)
         if slot is None:
-            slot = WarmBuildSlot(seed)
+            slot = WarmBuildSlot(seed.key, PendingWarmBuild(seed))
             self.slots[seed.key] = slot
         slot.request(pid, channel)
         return slot
@@ -539,7 +599,7 @@ class WarmBuildPool:
             return False
         before_drop(slot)
         slot.build = slot.build.dropped("idle baseline released for memory admission")
-        del self.slots[slot.seed.key]
+        del self.slots[slot.key]
         return True
 
     def close(self) -> None:

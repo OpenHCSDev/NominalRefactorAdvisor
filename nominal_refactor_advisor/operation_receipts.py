@@ -400,9 +400,12 @@ class ReceiptJournal:
         directory = self.directory(operation)
         with (directory / 'lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            receipt = transition(self.read(operation))
+            current = self.read(operation)
+            receipt = transition(current)
             if receipt.request.operation != operation:
                 raise ValueError('A receipt transition changed its operation identity')
+            if receipt == current:
+                return current
             self._write(directory, receipt)
             return receipt
 
@@ -412,7 +415,7 @@ class ReceiptJournal:
     @staticmethod
     def _write_artifact(directory: Path, name: str, value: object) -> None:
         with tempfile.NamedTemporaryFile(dir=directory, prefix=f'.{name}-', delete=False) as output:
-            pickle.dump(value, output)
+            pickle.dump(value, output, protocol=pickle.HIGHEST_PROTOCOL)
             output.flush()
             os.fsync(output.fileno())
             pending = Path(output.name)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
+import pickle
 import sys
 import io
 import traceback
@@ -26,7 +27,11 @@ from nominal_refactor_advisor.exit_status import ExitStatus
 from nominal_refactor_advisor.heavy_run_reservations import AdmissionLane, HeavyAuditLane
 from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.declared_root import DeclaredRoot
-from nominal_refactor_advisor.submission_inputs import SubmittedDiffInputs, SubmittedSourceCorpus
+from nominal_refactor_advisor.submission_inputs import (
+    SubmittedDiffInputs,
+    SubmittedInputReceipt,
+    SubmittedSourceCorpus,
+)
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
 from nominal_refactor_advisor.sdk_environment import SdkEnvironment
 
@@ -79,9 +84,9 @@ class HeavyRequest(AdmittedInLane, ABC):
         raise NotImplementedError
 
     def memory_workload_identity(
-        self, corpus: Callable[[], SubmittedSourceCorpus],
+        self, inputs: Callable[[], SubmittedInputReceipt],
     ) -> str | None:
-        """Unsupported domains never load the retained corpus for admission."""
+        """Unsupported domains never load the retained receipt for admission."""
         return None
 
     def invoke(self) -> int:
@@ -149,31 +154,27 @@ class AnalysisRequest(CapturedSourceRequest):
             return self.execution_options.invoke()
 
     def memory_workload_identity(
-        self, corpus: Callable[[], SubmittedSourceCorpus],
+        self, inputs: Callable[[], SubmittedInputReceipt],
     ) -> str | None:
         domain = self.execution_options.memory_workload_identity()
         if not domain:
             return None
-        return self._captured_memory_identity(domain, corpus())
+        return self._captured_memory_identity(domain, inputs())
 
     def _captured_memory_identity(
-        self, domain: str, corpus: SubmittedSourceCorpus,
+        self, domain: str, inputs: SubmittedInputReceipt,
     ) -> str:
-        """Fingerprint retained inputs, without visiting the live filesystem."""
+        """Fingerprint retained inputs from their receipt, without loading source bytes."""
         request_inputs = tuple(
             (item.name, getattr(self, item.name))
             for item in fields(self)
             if item.name != 'operation'
         )
-        digest = hashlib.sha256(b'nra-memory-workload-v1\0')
-        digest.update(generate_python_source(Assignment('inputs', (
-            domain, request_inputs, corpus.root_sources,
-        ))).encode())
-        for module in corpus.files:
-            digest.update(generate_python_source(Assignment('module', (
-                module.identity, module.stat, len(module.content),
-            ))).encode())
-            digest.update(hashlib.sha256(module.content).digest())
+        digest = hashlib.sha256(b'nra-memory-workload-v2\0')
+        digest.update(pickle.dumps(
+            (domain, request_inputs, inputs),
+            protocol=pickle.HIGHEST_PROTOCOL,
+        ))
         return digest.hexdigest()
 
     @property

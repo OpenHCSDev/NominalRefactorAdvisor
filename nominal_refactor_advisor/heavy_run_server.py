@@ -338,14 +338,16 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
 
     def execute_task(self, execution_id: str, request: ExecuteRequest) -> dict[str, object]:
         heavy = HeavyRequest.from_source(request.pipeline_code)
-        ReceiptJournal.default().change(heavy.operation, lambda receipt: receipt.admitted(execution_id))
+        admitted_receipt = ReceiptJournal.default().change(
+            heavy.operation, lambda receipt: receipt.admitted(execution_id),
+        )
         if heavy.code != code_identity():
             raise OtherNraCode(
                 "it imported NRA code whose files have changed since it started; "
                 "it answers when it next starts"
             )
         memory_identity = heavy.memory_workload_identity(
-            lambda: ReceiptJournal.default().read_inputs(heavy.operation),
+            lambda: admitted_receipt.inputs,
         )
         with self._sending:
             if ExecutionStatus(self.active_executions[execution_id].status).is_terminal:
