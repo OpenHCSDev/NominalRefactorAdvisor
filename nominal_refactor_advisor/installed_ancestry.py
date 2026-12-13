@@ -12,11 +12,13 @@ from functools import lru_cache
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
 from nominal_refactor_advisor.class_index import (
     CompactIndexedClass,
     CompactRepositoryPublicExposureIndex,
     InstalledClassDeclarations,
 )
+from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.role_suffixes import NameDispatchConvention
 
 _TRIVIAL_EXTERNAL_BASE_SIMPLE_NAMES = frozenset(
@@ -75,10 +77,63 @@ class _ClassAtLine(ast.NodeVisitor):
         self.generic_visit(node)
 
 
+@dataclass(frozen=True)
+class InstalledClassSelfAttributes:
+    """The `self.<name>` attributes assigned inside one installed class."""
+
+    simple_name: str
+    line: int
+    end_line: int
+    names: frozenset[str]
+
+
+class _ModuleClassSelfAttributes(ast.NodeVisitor):
+    """Collect `self.<name>` writes for every class in one module in a single pass."""
+
+    def __init__(self) -> None:
+        self.items: list[InstalledClassSelfAttributes] = []
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        writes = _SelfAttributeWrites()
+        writes.visit(node)
+        self.items.append(
+            InstalledClassSelfAttributes(
+                simple_name=node.name,
+                line=node.lineno,
+                end_line=node.end_lineno or node.lineno,
+                names=frozenset(writes.names),
+            )
+        )
+        self.generic_visit(node)
+
+
+class InstalledClassSelfAttributesFamily(CollectedFamily[InstalledClassSelfAttributes]):
+    """Disk-cached per-class `self.<name>` writes for an installed module."""
+
+    item_type = InstalledClassSelfAttributes
+
+    @classmethod
+    def collect(cls, parsed_module: ParsedModule) -> list[InstalledClassSelfAttributes]:
+        collector = _ModuleClassSelfAttributes()
+        collector.visit(parsed_module.module)
+        return collector.items
+
+
 def instance_attribute_names(declaration: CompactIndexedClass) -> frozenset[str]:
     """The attributes an installed class's methods assign on `self`, read from its source.
     A source that cannot be read or parsed contributes none: its other members still count."""
 
+    cached_items = InstalledModule.family_items(
+        declaration.module_name, InstalledClassSelfAttributesFamily
+    )
+    if cached_items is not None:
+        matched: InstalledClassSelfAttributes | None = None
+        for item in cached_items:
+            if item.simple_name == declaration.simple_name and item.line <= declaration.line <= item.end_line:
+                matched = item
+        if matched is not None:
+            return matched.names
+        return frozenset()
     try:
         module = _installed_module(declaration.file_path)
     except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
