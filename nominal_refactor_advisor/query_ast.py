@@ -671,15 +671,20 @@ class _DeclarationFreeNames:
         return self._declarations[node]
 
 
+_STMT_CONTAINER_FIELDS = frozenset({"body", "orelse", "finalbody", "handlers", "cases"})
+
+
 class _NestedImportCollector(AstNodeVisitor):
     def __init__(self, recorder: _ImportStatementCollector) -> None:
         self._recorder = recorder
 
     def generic_visit(self, node: ast.AST) -> None:
-        # Import statements cannot occur inside an expression. Descend through
-        # statement containers, not every call/annotation/operator in their bodies.
-        if not isinstance(node, ast.expr):
-            super().generic_visit(node)
+        # Import statements only occur inside statement containers (Module/stmt/handler/case
+        # body, orelse, finalbody, handlers, cases), never inside expressions.
+        for field_name, value in ast.iter_fields(node):
+            if field_name in _STMT_CONTAINER_FIELDS:
+                for child in value:
+                    self.visit(child)
 
     def visit_Import(self, node: ast.Import) -> None:
         self._recorder.record_import(node, top_level=False)
@@ -1007,27 +1012,43 @@ class _LexicalSymbolProbe(ShallowAstNodeProbe):
             cls_free = self._declaration_free_names.for_node(cls_stmt)
             if guard_free_names:
                 cls_free = tuple(sorted({*cls_free, *guard_free_names}))
-            self._symbols.append(
-                QuerySymbolRecord(
-                    fqn=f"{self._module_name}.{qual}",
-                    owner_module=self._module_name,
-                    local_qualname=qual,
-                    line_span=(cls_stmt.lineno, _node_end_line(cls_stmt)),
-                    doc_summary=first_docstring_line(cls_stmt),
-                    decorator_names=tuple(
-                        _decorator_label(d) for d in cls_stmt.decorator_list
-                    ),
-                    free_names=cls_free,
-                    decl_kind=ClassDecl.label,
-                    call_sig=sig,
-                    registered_owner="",
-                )
+            self._append_symbol(
+                cls_stmt,
+                qual,
+                free_names=cls_free,
+                decl_kind=ClassDecl.label,
+                call_sig=sig,
             )
         nested = _ClassDefListProbe()
         for child in cls_stmt.body:
             nested.visit(child)
         for child_cls in nested.class_defs:
             self._collect_class_symbols(child_cls, qual)
+
+    def _append_symbol(
+        self,
+        stmt: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
+        qual: str,
+        *,
+        free_names: tuple[str, ...],
+        decl_kind: str,
+        call_sig: str,
+        registered_owner: str = "",
+    ) -> None:
+        self._symbols.append(
+            QuerySymbolRecord(
+                fqn=f"{self._module_name}.{qual}",
+                owner_module=self._module_name,
+                local_qualname=qual,
+                line_span=(stmt.lineno, _node_end_line(stmt)),
+                doc_summary=first_docstring_line(stmt),
+                decorator_names=tuple(_decorator_label(d) for d in stmt.decorator_list),
+                free_names=free_names,
+                decl_kind=decl_kind,
+                call_sig=call_sig,
+                registered_owner=registered_owner,
+            )
+        )
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self._collect_class_symbols(node, "", self._guard_free_names)
@@ -1049,21 +1070,13 @@ class _LexicalSymbolProbe(ShallowAstNodeProbe):
         self._seen.add(qual)
         kind_probe = _AsyncFnPrefixProbe()
         kind_probe.visit(stmt)
-        self._symbols.append(
-            QuerySymbolRecord(
-                fqn=f"{self._module_name}.{qual}",
-                owner_module=self._module_name,
-                local_qualname=qual,
-                line_span=(stmt.lineno, _node_end_line(stmt)),
-                doc_summary=first_docstring_line(stmt),
-                decorator_names=tuple(
-                    _decorator_label(d) for d in stmt.decorator_list
-                ),
-                free_names=self._free_names,
-                decl_kind=kind_probe.decl_kind,
-                call_sig=_function_signature(stmt),
-                registered_owner=reg_owner,
-            )
+        self._append_symbol(
+            stmt,
+            qual,
+            free_names=self._free_names,
+            decl_kind=kind_probe.decl_kind,
+            call_sig=_function_signature(stmt),
+            registered_owner=reg_owner,
         )
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
@@ -1194,6 +1207,67 @@ def compile_summary_request(request: PendingModuleSummary) -> CompiledModuleSumm
     return CompiledModuleSummary(summary=summary, syntax=syntax)
 
 
+def _build_class_record(
+    cls_node: ast.ClassDef,
+    *,
+    module_name: str,
+    qual: str,
+    top_bindings: Mapping[str, str],
+    local_top_level: frozenset[str],
+    free_names: tuple[str, ...],
+    member_types: tuple[tuple[str, str, str], ...],
+    include_full_dataclass_flags: bool = True,
+    subclass_hook_computes: bool = False,
+    method_digests: tuple[tuple[str, str], ...] = (),
+) -> QueryClassRecord:
+    raw_bases, resolved_bases = _class_bases_with_pep695_generic(
+        cls_node,
+        tuple(_expr_label(b) for b in cls_node.bases),
+        tuple(
+            _resolve_expr_to_symbol(b, top_bindings, module_name, local_top_level)
+            for b in cls_node.bases
+        ),
+    )
+    is_dc = False
+    is_frozen = False
+    kw_only = False
+    for dec in cls_node.decorator_list:
+        dc, frz, kwo = _dataclass_decorator_flags(dec)
+        if dc:
+            is_dc = True
+            if include_full_dataclass_flags:
+                is_frozen = is_frozen or frz
+                kw_only = kw_only or kwo
+    members = _extract_class_members(cls_node)
+    dc_fields, dc_factories = _extract_dataclass_fields(cls_node) if is_dc else ((), ())
+    is_abs = any(m[4] for m in members) or any(
+        b.rsplit(".", 1)[-1] == "ABC" for b in raw_bases
+    )
+    return QueryClassRecord(
+        fqn=f"{module_name}.{qual}",
+        owner_module=module_name,
+        local_qualname=qual,
+        line_span=(cls_node.lineno, _node_end_line(cls_node)),
+        doc_summary=first_docstring_line(cls_node),
+        decorator_names=tuple(_decorator_label(d) for d in cls_node.decorator_list),
+        free_names=free_names,
+        short_name=cls_node.name,
+        raw_bases=raw_bases,
+        resolved_bases=resolved_bases,
+        dataclass_flags=(is_dc, is_frozen, kw_only),
+        is_nominal_family=_is_nominal_family_class(cls_node, raw_bases),
+        is_abstract=is_abs,
+        members=members,
+        dataclass_fields=dc_fields,
+        default_factories=dc_factories if include_full_dataclass_flags else (),
+        family_key_spec=_extract_family_key_spec(cls_node),
+        enum_member_values=_extract_enum_member_values(cls_node, raw_bases),
+        member_types=member_types,
+        subclass_hook_computes=subclass_hook_computes,
+        method_digests=method_digests,
+    )
+
+
 def _summarize_module(
     inputs: SummaryInput, tree: ast.Module, source_text: QuerySourceText,
 ) -> ModuleSummary:
@@ -1240,56 +1314,18 @@ def _summarize_module(
         for cls_node in cls_probe.class_defs:
             qual = f"{prefix}.{cls_node.name}" if prefix else cls_node.name
             fqn = f"{module_name}.{qual}"
-            raw_bases, resolved_bases = _class_bases_with_pep695_generic(
-                cls_node,
-                tuple(_expr_label(b) for b in cls_node.bases),
-                tuple(
-                    _resolve_expr_to_symbol(b, top_bindings, module_name, local_top_level)
-                    for b in cls_node.bases
-                ),
-            )
-            is_dc = False
-            is_frozen = False
-            kw_only = False
-            for dec in cls_node.decorator_list:
-                dc, frz, kwo = _dataclass_decorator_flags(dec)
-                if dc:
-                    is_dc = True
-                    is_frozen = is_frozen or frz
-                    kw_only = kw_only or kwo
-            members = _extract_class_members(cls_node)
-            dc_fields, dc_factories = _extract_dataclass_fields(cls_node) if is_dc else ((), ())
-            is_abs = any(m[4] for m in members) or any(
-                b.rsplit(".", 1)[-1] == "ABC" for b in raw_bases
-            )
-            free_names = free_name_facts.for_node(cls_node)
+            creation_store = CreatedClassStore.of_module_callees(cls_node, callees)
             classes.append(
-                QueryClassRecord(
-                    fqn=fqn,
-                    owner_module=module_name,
-                    local_qualname=qual,
-                    line_span=(cls_node.lineno, _node_end_line(cls_node)),
-                    doc_summary=first_docstring_line(cls_node),
-                    decorator_names=tuple(
-                        _decorator_label(d) for d in cls_node.decorator_list
-                    ),
-                    free_names=free_names,
-                    short_name=cls_node.name,
-                    raw_bases=raw_bases,
-                    resolved_bases=resolved_bases,
-                    dataclass_flags=(is_dc, is_frozen, kw_only),
-                    is_nominal_family=_is_nominal_family_class(cls_node, raw_bases),
-                    is_abstract=is_abs,
-                    members=members,
-                    dataclass_fields=dc_fields,
-                    default_factories=dc_factories,
-                    family_key_spec=_extract_family_key_spec(cls_node),
-                    enum_member_values=_extract_enum_member_values(cls_node, raw_bases),
+                _build_class_record(
+                    cls_node,
+                    module_name=module_name,
+                    qual=qual,
+                    top_bindings=top_bindings,
+                    local_top_level=local_top_level,
+                    free_names=free_name_facts.for_node(cls_node),
                     member_types=collector.class_member_type_rows(fqn),
                     subclass_hook_computes=(
-                        (creation_store := CreatedClassStore.of_module_callees(cls_node, callees))
-                        .subclass_hook_bindings()
-                        .computed
+                        creation_store.subclass_hook_bindings().computed
                         or creation_store.instance_new_computes()
                     ),
                     method_digests=_method_digests(cls_node),
