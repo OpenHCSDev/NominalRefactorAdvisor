@@ -3912,7 +3912,7 @@ class TypeErrors:
             )
 
     _FINE_GRAINED_MAX_CHANGED_MODULES: ClassVar[int] = 64
-    _FINE_GRAINED_TIMEOUT_SECONDS: ClassVar[int] = 15
+    _FINE_GRAINED_TIMEOUT_SECONDS: ClassVar[int] = 30
 
     @staticmethod
     def _run_fine_grained_update(
@@ -3920,14 +3920,15 @@ class TypeErrors:
         changed_modules: list[tuple[str, str]],
         removed_modules: list[tuple[str, str]],
     ) -> list[str]:
-        """Run `FineGrainedBuildManager.update` without spinning on skipped stdlib skeletons.
+        """Run `FineGrainedBuildManager.update` without re-checking untouched baseline errors.
 
-        Mypy's `update()` reprocesses `previous_targets_with_errors` once `changed_modules`
-        empties. When reprocessing triggers a stdlib/sensitive cache-skeleton module (such
-        as `typing`), `propagate_changes_using_dependencies` re-enqueues it, `update_module`
-        immediately returns `[]` without loading the skeleton, and the `while True` loop
-        spins forever until timeout. Filtering out the exact modules `update_module` skips
-        as no-ops preserves every non-stdlib update and terminates cleanly.
+        Mypy's stock `update()` reprocesses every target in `previous_targets_with_errors`
+        once `changed_modules` empties — which on repos with thousands of pre-existing
+        baseline errors (e.g. `personal-model`: 2,920) burns 10-26s re-checking untouched
+        files (and could spin forever on skipped stdlib cache skeletons like `typing`).
+        Because `_fine_grained_from_baseline` merges into `base_errors`, we collect each
+        `update_one` step's messages directly, skip stdlib/sensitive no-ops, and re-verify
+        only modules that recorded errors before a later step updated another module.
         """
         update_mod = importlib.import_module("mypy.server.update")
         util_mod = importlib.import_module("mypy.util")
@@ -3962,7 +3963,22 @@ class TypeErrors:
             blocking_error = fg.blocking_error[0]
             fg.blocking_error = None
 
-        while True:
+        msgs_by_file: dict[str, list[str]] = {}
+        step_index = 0
+        last_id = ""
+        errored_targets_by_mod: dict[str, tuple[int, set[str]]] = {}
+
+        def _record_step(next_id: str, next_path: str, step_msgs: list[str]) -> bool:
+            msgs_by_file.pop(next_path, None)
+            step_by_file: dict[str, list[str]] = {}
+            for msg in step_msgs:
+                fpath = msg.split(":", 1)[0]
+                step_by_file.setdefault(fpath, []).append(msg)
+            for fpath, flines in step_by_file.items():
+                msgs_by_file[fpath] = flines
+            return next_path in step_by_file
+
+        while pending:
             pending, (next_id, next_path), blocker_messages = fg.update_one(
                 pending, initial_set, removed_set, blocking_error, False,
             )
@@ -3970,24 +3986,53 @@ class TypeErrors:
                 fg.blocking_error = (next_id, next_path)
                 fg.stale = pending
                 messages: list[str] = blocker_messages
-                break
-            pending = _drop_skipped(pending)
-            if not pending:
-                requeued = update_mod.propagate_changes_using_dependencies(
-                    fg.manager,
-                    fg.graph,
-                    fg.deps,
-                    set(),
-                    {next_id},
-                    fg.previous_targets_with_errors,
-                    fg.processed_targets,
+                messages = update_mod.sort_messages_preserving_file_order(
+                    messages, fg.previous_messages,
                 )
-                pending = _drop_skipped(update_mod.dedupe_modules(requeued))
-                if not pending:
-                    fg.previous_targets_with_errors = fg.manager.errors.targets()
-                    messages = fg.manager.errors.new_messages()
-                    break
+                fg.previous_messages = messages.copy()
+                return messages
+            step_index += 1
+            last_id = next_id
+            step_targets = set(fg.manager.errors.targets())
+            if _record_step(next_id, next_path, fg.manager.errors.new_messages()):
+                errored_targets_by_mod[next_id] = (step_index, step_targets)
+            else:
+                errored_targets_by_mod.pop(next_id, None)
+            pending = _drop_skipped(pending)
 
+        # If a multi-file edit updated module A before module B (which defines a symbol A
+        # uses), A's earlier step could record a transient error that B resolved. Re-check
+        # only those earlier-errored targets via mypy's target propagator (never touching
+        # unrelated pre-existing baseline errors from base.db).
+        earlier_targets: set[str] = set()
+        earlier_paths: set[str] = set()
+        for mid, (err_step, targets) in errored_targets_by_mod.items():
+            if err_step < step_index and mid in initial_set and mid not in removed_set:
+                earlier_targets.update(targets)
+                state = fg.graph.get(mid)
+                if state is not None and state.path is not None:
+                    earlier_paths.add(state.path)
+        if earlier_targets:
+            fg.manager.errors.reset()
+            update_mod.propagate_changes_using_dependencies(
+                fg.manager,
+                fg.graph,
+                fg.deps,
+                set(),
+                {last_id} if last_id else set(),
+                earlier_targets,
+                [],
+            )
+            for path in earlier_paths:
+                msgs_by_file.pop(path, None)
+            rechecked_by_file: dict[str, list[str]] = {}
+            for msg in fg.manager.errors.new_messages():
+                fpath = msg.split(":", 1)[0]
+                rechecked_by_file.setdefault(fpath, []).append(msg)
+            for fpath, flines in rechecked_by_file.items():
+                msgs_by_file[fpath] = flines
+
+        messages = [line for flines in msgs_by_file.values() for line in flines]
         messages = update_mod.sort_messages_preserving_file_order(
             messages, fg.previous_messages,
         )
