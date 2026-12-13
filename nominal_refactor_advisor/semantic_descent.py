@@ -4779,8 +4779,10 @@ class CompactSemanticModuleProjectionFamily(
         cls,
         parsed_module: ParsedModule,
     ) -> tuple[SemanticClassSupplement, ...]:
-        """Derive context-only supplements from the shared module event index."""
+        """Derive context-only supplements from the module's class definitions."""
 
+        if "class " not in parsed_module.source:
+            return ()
         indexed_class_nodes = iter_class_definitions(
             list(parsed_module.module.body)
         )
@@ -4789,22 +4791,39 @@ class CompactSemanticModuleProjectionFamily(
         constructed_type_names_by_class_id: dict[int, set[str]] = {}
         for _qualname, class_node in indexed_class_nodes:
             class_id = id(class_node)
+            names: set[str] | None = None
             for statement in class_node.body:
                 if not isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     continue
                 for node in ast.walk(statement):
                     if not isinstance(node, ast.Call):
                         continue
-                    type_names = (
-                        PresentationAuthorityConstructionCollector.construction_type_names(
-                            node
-                        )
-                    )
-                    if type_names:
-                        constructed_type_names_by_class_id.setdefault(
-                            class_id,
-                            set(),
-                        ).update(type_names)
+                    func = node.func
+                    if isinstance(func, ast.Name):
+                        if names is None:
+                            names = set()
+                        names.add(func.id)
+                    elif isinstance(func, ast.Attribute):
+                        last = func.attr
+                        prev: str | None = None
+                        cur: ast.expr = func.value
+                        if isinstance(cur, ast.Name):
+                            prev = cur.id
+                        elif isinstance(cur, ast.Attribute):
+                            prev = cur.attr
+                            cur = cur.value
+                            while isinstance(cur, ast.Attribute):
+                                cur = cur.value
+                            if not isinstance(cur, ast.Name):
+                                continue
+                        else:
+                            continue
+                        if names is None:
+                            names = set()
+                        names.add(last)
+                        names.add(prev)
+            if names:
+                constructed_type_names_by_class_id[class_id] = names
 
         return tuple(
             supplement

@@ -37,6 +37,7 @@ from nominal_refactor_advisor.ast_tools import (
 )
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
+    CompactModuleClassHeader,
     CompactModuleClassProjectionFamily,
 )
 from nominal_refactor_advisor.models import (
@@ -140,17 +141,14 @@ def _focused_semantic_descent_bundle(
             )
         )
     )
+    class_headers = CompactModuleClassHeader.from_modules(modules.modules)
     class_index = CompactClassFamilyIndex.from_modules(modules.modules)
     projections_by_family: CompactProjectionGroups = {
         CompactSemanticModuleProjectionFamily: semantic_projections,
-        CompactModuleClassProjectionFamily: tuple(
-            item
-            for module in modules
-            for item in collect_family_items(module, CompactModuleClassProjectionFamily)
-        ),
     }
-    repository = CompactSemanticDescentRepository.from_projection_groups(
-        projections_by_family,
+    repository = CompactSemanticDescentRepository.from_projections(
+        semantic_projections,
+        class_headers,  # type: ignore[arg-type]
         class_index=class_index,
     )
     return projections_by_family, repository
