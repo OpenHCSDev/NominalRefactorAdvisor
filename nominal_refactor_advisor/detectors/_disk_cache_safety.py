@@ -21,11 +21,12 @@ from __future__ import annotations
 
 import ast
 from collections import defaultdict
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactIndexedClass,
@@ -34,6 +35,7 @@ from nominal_refactor_advisor.class_index import (
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.detectors._base import (
     CompactClassIndexMultiProjectionDetector,
+    CompactClassRepositoryContext,
     CompactProjectionGroups,
     DetectorConfig,
     IssueDetector,
@@ -220,25 +222,31 @@ class _MethodCacheBodyScanner(ast.NodeVisitor):
             )
 
     def visit_Call(self, node: ast.Call) -> None:
-        ref = ExpressionReference.decoded(node.func)
-        chain = ref.attribute_chain
-        terminal = ref.terminal_name or ""
-        if ref.identifier in _DISK_IO_CALL_NAMES:
-            self.disk_io_ops.add(ref.identifier)
-        elif chain and len(chain) >= 2:
-            head = chain[0]
-            attr = chain[-1]
-            if attr in _DISK_IO_CALL_ATTRS:
-                if attr in _RECEIVER_GATED_DISK_IO_ATTRS:
-                    if head in _DISK_IO_RECEIVERS:
-                        self.disk_io_ops.add(f"{head}.{attr}")
-                else:
-                    self.disk_io_ops.add(".".join(chain[-2:]))
-            delete_handler = _DELETE_ATTR_HANDLERS.get(attr)
-            if delete_handler is not None:
-                delete_handler(self, node, chain)
-        elif terminal in _DISK_IO_CALL_NAMES:
-            self.disk_io_ops.add(terminal)
+        match node.func:
+            case ast.Name(id=name):
+                if name in _DISK_IO_CALL_NAMES:
+                    self.disk_io_ops.add(name)
+            case ast.Attribute(attr=attr) if (
+                attr in _DISK_IO_CALL_ATTRS
+                or attr in _DELETE_ATTR_HANDLERS
+                or attr in _DISK_IO_CALL_NAMES
+            ):
+                ref = ExpressionReference.decoded(node.func)
+                chain = ref.attribute_chain
+                terminal = ref.terminal_name or ""
+                if chain and len(chain) >= 2:
+                    head = chain[0]
+                    if attr in _DISK_IO_CALL_ATTRS:
+                        if attr in _RECEIVER_GATED_DISK_IO_ATTRS:
+                            if head in _DISK_IO_RECEIVERS:
+                                self.disk_io_ops.add(f"{head}.{attr}")
+                        else:
+                            self.disk_io_ops.add(".".join(chain[-2:]))
+                    delete_handler = _DELETE_ATTR_HANDLERS.get(attr)
+                    if delete_handler is not None:
+                        delete_handler(self, node, chain)
+                elif terminal in _DISK_IO_CALL_NAMES:
+                    self.disk_io_ops.add(terminal)
         self.generic_visit(node)
 
 
@@ -463,6 +471,171 @@ class _DiskCacheSafetyDetectorBase(
         DiskCacheSafetyProjectionFamily,
         CompactModuleClassProjectionFamily,
     )
+    supports_focused_report_scope = True
+
+    def _needs_repo_wide_orphan_leaf_facts(
+        self,
+        hierarchy: _RepoDiskCacheHierarchy,
+        includes_path: Callable[[Path], bool],
+    ) -> bool:
+        del hierarchy, includes_path
+        return False
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        class_projections = CompactModuleClassProjectionFamily.collect_modules(modules)
+        repo_context = CompactClassRepositoryContext.from_projections(
+            class_projections, config
+        )
+
+        def _build_focused_cache_state() -> tuple[
+            dict[str, tuple[str, ...]],
+            tuple[str, ...],
+            dict[str, ParsedModule],
+            set[str],
+            dict[str, ClassCacheFactSite],
+        ]:
+            class_index = repo_context.class_index
+            classes = class_index.classes_by_symbol
+            concrete_subs: dict[str, list[str]] = defaultdict(list)
+            for symbol, indexed in classes.items():
+                if indexed.is_abstract or is_test_module_path(indexed.file_path):
+                    continue
+                for ancestor in class_index.ancestor_symbols(symbol):
+                    if ancestor in classes:
+                        concrete_subs[ancestor].append(symbol)
+            concrete_subclasses_by_base = {
+                base: tuple(sorted(subs)) for base, subs in concrete_subs.items()
+            }
+            modules_by_path = {module.file_path: module for module in modules}
+            loaded_paths: set[str] = set()
+            facts_by_symbol: dict[str, ClassCacheFactSite] = {}
+
+            def _load_module(file_path: str) -> None:
+                if file_path in loaded_paths:
+                    return
+                loaded_paths.add(file_path)
+                module = modules_by_path.get(file_path)
+                if module is None:
+                    return
+                batch = module.in_memory_family_batch(DiskCacheSafetyProjectionFamily)
+                if batch is not None and batch.items:
+                    sites: Sequence[ClassCacheFactSite] = batch.items[0].sites
+                else:
+                    sites = tuple(DiskCacheSafetyProjectionFamily.sites(module))
+                for site in sites:
+                    facts_by_symbol[site.class_symbol] = site
+
+            persistence_roots_list: list[str] = []
+            for base, subs in sorted(concrete_subclasses_by_base.items()):
+                if len(subs) < _MIN_EVICTION_ROOT_SUBCLASSES:
+                    continue
+                indexed = classes[base]
+                if not indexed.simple_name.endswith("Cache"):
+                    continue
+                declared_methods = frozenset(indexed.method_names) | frozenset(
+                    indexed.abstract_method_names
+                )
+                if declared_methods & _DISK_CACHE_PROTOCOL_METHODS:
+                    persistence_roots_list.append(base)
+                    continue
+                _load_module(indexed.file_path)
+                base_fact = facts_by_symbol.get(base)
+                if base_fact and (base_fact.disk_io_ops or base_fact.delete_ops):
+                    persistence_roots_list.append(base)
+                    continue
+                if declared_methods and len(subs) >= _MIN_ORPHAN_ROOT_SUBCLASSES:
+                    io_sub_count = 0
+                    for sub in subs:
+                        _load_module(classes[sub].file_path)
+                        sub_fact = facts_by_symbol.get(sub)
+                        if sub_fact and sub_fact.disk_io_ops:
+                            io_sub_count += 1
+                            if io_sub_count >= _MIN_ORPHAN_ROOT_SUBCLASSES:
+                                persistence_roots_list.append(base)
+                                break
+            return (
+                concrete_subclasses_by_base,
+                tuple(persistence_roots_list),
+                modules_by_path,
+                loaded_paths,
+                facts_by_symbol,
+            )
+
+        (
+            concrete_subclasses_by_base,
+            persistence_roots,
+            modules_by_path,
+            loaded_paths,
+            facts_by_symbol,
+        ) = repo_context.cached(
+            ("disk_cache_safety_focused", id(modules)),
+            _build_focused_cache_state,
+        )
+        class_index = repo_context.class_index
+        classes = class_index.classes_by_symbol
+
+        def _ensure_module_facts(file_path: str) -> None:
+            if file_path in loaded_paths:
+                return
+            loaded_paths.add(file_path)
+            module = modules_by_path.get(file_path)
+            if module is None:
+                return
+            batch = module.in_memory_family_batch(DiskCacheSafetyProjectionFamily)
+            if batch is not None and batch.items:
+                sites: Sequence[ClassCacheFactSite] = batch.items[0].sites
+            else:
+                sites = tuple(DiskCacheSafetyProjectionFamily.sites(module))
+            for site in sites:
+                facts_by_symbol[site.class_symbol] = site
+
+        target_paths = frozenset(
+            module.file_path for module in modules if includes_path(module.path)
+        )
+        for path_str in target_paths:
+            _ensure_module_facts(path_str)
+
+        hierarchy = _RepoDiskCacheHierarchy(
+            facts_by_symbol=facts_by_symbol,
+            concrete_subclasses_by_base=concrete_subclasses_by_base,
+            disk_persistence_roots=persistence_roots,
+            class_index=class_index,
+        )
+        if self._needs_repo_wide_orphan_leaf_facts(hierarchy, includes_path):
+            for symbol, indexed in classes.items():
+                if (
+                    not indexed.is_abstract
+                    and not is_test_module_path(indexed.file_path)
+                    and _has_cache_class_suffix(indexed.simple_name)
+                    and hierarchy.is_concrete_leaf(symbol)
+                    and not hierarchy.inherits_any_root(symbol, persistence_roots)
+                ):
+                    _ensure_module_facts(indexed.file_path)
+
+        return [
+            finding
+            for summary, evidence, class_count in self._finding_specs_from_cache_hierarchy(
+                hierarchy
+            )
+            if any(includes_path(Path(loc.file_path)) for loc in evidence)
+            for finding in (
+                self.build_finding(
+                    summary,
+                    evidence,
+                    FindingBuildContext(
+                        metrics=HierarchyCandidateMetrics(
+                            duplicate_group_count=1,
+                            class_count=class_count,
+                        ),
+                    ),
+                ),
+            )
+        ]
 
     def _findings_from_compact_projection_groups_context(
         self,
@@ -569,6 +742,17 @@ class SecondaryCacheEvictionDetector(_DiskCacheSafetyDetectorBase):
 
 class OrphanDiskCacheDetector(_DiskCacheSafetyDetectorBase):
     """Concrete `*Cache`/`*CachePolicy`/`*CacheStore` doing disk I/O without inheriting the disk-cache root."""
+
+    def _needs_repo_wide_orphan_leaf_facts(
+        self,
+        hierarchy: _RepoDiskCacheHierarchy,
+        includes_path: Callable[[Path], bool],
+    ) -> bool:
+        roots = hierarchy.maximal_roots(_MIN_ORPHAN_ROOT_SUBCLASSES)
+        if not roots:
+            return False
+        primary_root = hierarchy.class_index.classes_by_symbol[roots[0]]
+        return includes_path(Path(primary_root.file_path))
 
     finding_spec = finding_spec_template(
         PatternId.ORPHAN_DISK_CACHE,

@@ -126,6 +126,7 @@ class DefinitionNames:
 class NumberedDefinitionSite(RestatingSite, ABC):
     """A definition whose name ends in a counter: `group` is the name without it."""
 
+    is_class_site: ClassVar[bool] = False
     module_name: str
 
     @abstractmethod
@@ -145,6 +146,8 @@ class NumberedClassSite(NumberedDefinitionSite):
     name was taken, unless this class derives from it: `Stage2(Stage)` is a
     member of the family `Stage` names, numbered by its domain.
     """
+
+    is_class_site: ClassVar[bool] = True
 
     def restater(self) -> tuple[str, str, str]:
         return ("", "", self.group)
@@ -272,6 +275,16 @@ class SingleSiteFamilySite(RestatingSite):
 
         return (self.group, *self.detail, *self.asked)
 
+    def record_focused_needs(
+        self,
+        needed_confined: set[str],
+        needed_attr_counts: set[str],
+    ) -> None:
+        """Record which cross-module name/attribute facts this site needs for admission."""
+
+        del needed_attr_counts
+        needed_confined.update(self.confined_names)
+
     def admitted_by(
         self,
         modules_by_name: dict[str, frozenset[str]],
@@ -327,6 +340,14 @@ class OptionalWrapperFamilySite(SingleSiteFamilySite):
     interface methods are read at most twice across the entire repository."""
 
     MAX_REPO_INTERFACE_READS: ClassVar[int] = 2
+
+    def record_focused_needs(
+        self,
+        needed_confined: set[str],
+        needed_attr_counts: set[str],
+    ) -> None:
+        del needed_confined
+        needed_attr_counts.update(self.asked)
 
     def admitted_by(
         self,
@@ -566,31 +587,19 @@ class _ModuleUseCollector(ast.NodeVisitor):
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
         self.named.add(node.attr)
-        load_probe = _LoadCtxCheck()
-        load_probe.visit(node.ctx)
-        if load_probe.is_load:
-            self.attr_counts[node.attr] += 1
+        match node.ctx:
+            case ast.Load():
+                self.attr_counts[node.attr] += 1
         self.generic_visit(node)
-
-
-class _LoadCtxCheck(ast.NodeVisitor):
-    def __init__(self) -> None:
-        self.is_load = False
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
-
-    def visit_Load(self, node: ast.Load) -> None:
-        del node
-        self.is_load = True
 
 
 def is_load_context(ctx: ast.expr_context) -> bool:
     """Whether an AST expression context node is `ast.Load`."""
 
-    probe = _LoadCtxCheck()
-    probe.visit(ctx)
-    return probe.is_load
+    match ctx:
+        case ast.Load():
+            return True
+    return False
 
 
 def _is_dunder(name: str) -> bool:
@@ -822,6 +831,61 @@ class _CoercedReceiverAttrProbe(ast.NodeVisitor):
                 self.via_str = True
 
 
+def _iter_class_defs(body: list[ast.stmt]) -> Iterator[ast.ClassDef]:
+    """Yield every `ClassDef` in statement bodies without descending into expressions."""
+
+    stack: list[ast.stmt] = list(reversed(body))
+    while stack:
+        stmt = stack.pop()
+        match stmt:
+            case ast.ClassDef(body=nested):
+                yield stmt
+                stack.extend(reversed(nested))
+            case ast.FunctionDef(body=nested) | ast.AsyncFunctionDef(body=nested) | ast.With(body=nested) | ast.AsyncWith(body=nested):
+                stack.extend(reversed(nested))
+            case ast.If(body=nested, orelse=orelse) | ast.For(body=nested, orelse=orelse) | ast.AsyncFor(body=nested, orelse=orelse) | ast.While(body=nested, orelse=orelse):
+                if orelse:
+                    stack.extend(reversed(orelse))
+                stack.extend(reversed(nested))
+            case ast.Try(body=nested, handlers=handlers, orelse=orelse, finalbody=finalbody) | ast.TryStar(body=nested, handlers=handlers, orelse=orelse, finalbody=finalbody):
+                if finalbody:
+                    stack.extend(reversed(finalbody))
+                if orelse:
+                    stack.extend(reversed(orelse))
+                for handler in reversed(handlers):
+                    stack.extend(reversed(handler.body))
+                stack.extend(reversed(nested))
+            case ast.Match(cases=cases):
+                for case in reversed(cases):
+                    stack.extend(reversed(case.body))
+
+
+def _decorator_disallows_alias(decorator: ast.expr) -> bool:
+    """Return True when a method decorator is a call or `staticmethod`."""
+
+    match decorator:
+        case ast.Call():
+            return True
+        case ast.Name(id=name):
+            return name == staticmethod.__name__
+        case ast.Attribute(attr=name, value=cur):
+            if name == staticmethod.__name__:
+                return True
+            while True:
+                match cur:
+                    case ast.Attribute(value=inner):
+                        cur = inner
+                    case ast.Name():
+                        return False
+                    case _:
+                        break
+    decorator_text = ast.unparse(decorator)
+    return (
+        "(" in decorator_text
+        or decorator_text.rsplit(".", 1)[-1] == staticmethod.__name__
+    )
+
+
 class AttributeAliasSiteFamily(ScanSiteFamily[RestatingSite, tuple[ClassMethods, ...]]):
     """A method whose whole body returns one public attribute of its own receiver,
     bare or through `str(...)`, under a different public name.
@@ -836,7 +900,8 @@ class AttributeAliasSiteFamily(ScanSiteFamily[RestatingSite, tuple[ClassMethods,
 
     @classmethod
     def facts(cls, parsed_module: ParsedModule) -> tuple[ClassMethods, ...]:
-        index = parsed_module.syntax_index
+        if "class " not in parsed_module.source:
+            return ()
         return tuple(
             ClassMethods(
                 name=owner.name,
@@ -850,13 +915,14 @@ class AttributeAliasSiteFamily(ScanSiteFamily[RestatingSite, tuple[ClassMethods,
                     )
                 ),
             )
-            for _index, owner in index.indexed_nodes_of_type(ast.ClassDef)
+            for owner in _iter_class_defs(parsed_module.module.body)
         )
 
     @staticmethod
     def methods(parsed_module: ParsedModule) -> Iterator[tuple[ast.ClassDef, FunctionNode]]:
-        index = parsed_module.syntax_index
-        for _index, owner in index.indexed_nodes_of_type(ast.ClassDef):
+        if "class " not in parsed_module.source:
+            return
+        for owner in _iter_class_defs(parsed_module.module.body):
             for statement in owner.body:
                 if isinstance(statement, FunctionNode):
                     yield owner, statement
@@ -872,22 +938,31 @@ class AttributeAliasSiteFamily(ScanSiteFamily[RestatingSite, tuple[ClassMethods,
     def aliased_attribute(
         cls, method: FunctionNode, owner: ast.ClassDef
     ) -> str | None:
-        for decorator in method.decorator_list:
-            decorator_text = ast.unparse(decorator)
-            if (
-                "(" in decorator_text
-                or decorator_text.rsplit(".", 1)[-1] == staticmethod.__name__
-            ):
-                return None
         match method.args.args, statements_after_docstring(method.body):
             case [ast.arg(arg=receiver), *_], [ast.Return(value=ast.expr() as value)]:
-                probe = _CoercedReceiverAttrProbe(receiver, cls.TEXT_COERCION)
-                probe.visit(value)
-                if not probe.attr_name:
+                cur: ast.expr = value
+                via_str = False
+                while True:
+                    match cur:
+                        case ast.Attribute(value=ast.Name(id=recv), attr=attr_name) if (
+                            recv == receiver
+                        ):
+                            break
+                        case ast.Call(
+                            func=ast.Name(id=fn),
+                            args=[inner],
+                            keywords=[],
+                        ) if fn == cls.TEXT_COERCION:
+                            via_str = True
+                            cur = inner
+                        case _:
+                            return None
+                for decorator in method.decorator_list:
+                    if _decorator_disallows_alias(decorator):
+                        return None
+                if via_str and attr_name in cls._declared_non_str_attributes(owner):
                     return None
-                if probe.via_str and probe.attr_name in cls._declared_non_str_attributes(owner):
-                    return None
-                return probe.attr_name
+                return attr_name
         return None
 
     @classmethod

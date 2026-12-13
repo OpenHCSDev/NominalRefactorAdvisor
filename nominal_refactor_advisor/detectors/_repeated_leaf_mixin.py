@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from pathlib import Path
+
+from nominal_refactor_advisor.ast_tools import ParsedModuleSet
+from nominal_refactor_advisor.class_index import CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.detectors._base import (
     CandidateFindingRenderer,
     CompactClassRepositoryCandidateDetector,
@@ -9,6 +14,7 @@ from nominal_refactor_advisor.detectors._base import (
     DetectorConfig,
     finding_spec_template,
 )
+from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.forgotten_capability import (
     ForgottenCapabilityCandidate,
@@ -41,11 +47,36 @@ class RepeatedLeafMixinDetector(
             ObservationTag.CLASS_FAMILY,
         ),
     )
+    supports_focused_report_scope = True
     finding_renderer = CandidateFindingRenderer(
         summary=lambda candidate: candidate.summary(),
         evidence=lambda candidate: candidate.evidence,
         metrics=lambda candidate: candidate.metrics(),
     )
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        class_projections = CompactModuleClassProjectionFamily.collect_modules(modules)
+        context = CompactClassRepositoryContext.from_projections(
+            class_projections, config
+        )
+        candidates = tuple(
+            candidate
+            for candidate in repeated_leaf_mixin_candidates(
+                context.class_index,
+                context.projections,
+                includes_path=includes_path,
+            )
+            if ForgottenCapabilityCandidate.for_pair(
+                context.class_index, candidate.mixin.symbol, candidate.base.symbol
+            )
+            is None
+        )
+        return [self._finding_for_candidate(candidate) for candidate in candidates]
 
     def _candidates_from_compact_context(
         self,
