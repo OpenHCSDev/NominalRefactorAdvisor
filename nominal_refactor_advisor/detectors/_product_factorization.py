@@ -6,6 +6,10 @@ from collections.abc import Callable
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet
+from nominal_refactor_advisor.class_index import (
+    CompactModuleClassProjectionFamily,
+    ModuleClassOverlapProjection,
+)
 from nominal_refactor_advisor.detectors._base import (
     CandidateFindingRenderer,
     CompactClassRepositoryContext,
@@ -14,7 +18,7 @@ from nominal_refactor_advisor.detectors._base import (
 )
 from nominal_refactor_advisor.detectors._class_overlap import (
     FocusedClassOverlapDetectorBase,
-    _focused_class_overlap_verdicts,
+    _focused_header_overlap_state,
 )
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
@@ -64,7 +68,19 @@ class ManualProductEnumerationDetector(
         target_symbols = self._focused_target_symbols(modules, includes_path)
         if not target_symbols:
             return []
-        _context, verdicts = _focused_class_overlap_verdicts(modules, config)
+        _light_projections, _class_index, bodies, _aliases = (
+            _focused_header_overlap_state(modules)
+        )
+        if not bodies.overlaps_sharing_with(target_symbols):
+            return []
+        projections = tuple(
+            CompactModuleClassProjectionFamily._required_module_projection(module)
+            if module.has_family_batch(CompactModuleClassProjectionFamily)
+            else module.fact(ModuleClassOverlapProjection).projection
+            for module in modules
+        )
+        context = CompactClassRepositoryContext.from_projections(projections, config)
+        verdicts = self._verdicts_for_compact_context(context)
         candidates = tuple(
             candidate
             for candidate in product_factorization_candidates(verdicts)
