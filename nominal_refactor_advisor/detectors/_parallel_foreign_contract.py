@@ -90,6 +90,7 @@ class ClassContractProjectionFamily(NestedClassSiteFamily[ClassContractModule]):
     """Per-module class contracts; read alike from scanned and installed source."""
 
     item_type = ClassContractModule
+    focused_report_local_only = False
 
     @classmethod
     def build_module(
@@ -200,14 +201,24 @@ def _parallel_contracts(
         for site in module.sites
     }
     authority = class_index.declared_mro_authority
+    abstract_by_imported: dict[str, tuple[ClassContractSite, ...]] = {}
     for module in contract_modules:
+        if not module.sites:
+            continue
         foreign_by_name: dict[str, list[ClassContractSite]] = {}
         for imported in module.imported_modules:
             if imported in scanned:
                 continue
-            for foreign in _foreign_classes(imported):
-                if foreign.abstract:
-                    foreign_by_name.setdefault(foreign.name, []).append(foreign)
+            abstract_foreign = abstract_by_imported.get(imported)
+            if abstract_foreign is None:
+                abstract_foreign = tuple(
+                    foreign for foreign in _foreign_classes(imported) if foreign.abstract
+                )
+                abstract_by_imported[imported] = abstract_foreign
+            for foreign in abstract_foreign:
+                foreign_by_name.setdefault(foreign.name, []).append(foreign)
+        if not foreign_by_name:
+            continue
         for site in module.sites:
             if site.name not in foreign_by_name:
                 continue

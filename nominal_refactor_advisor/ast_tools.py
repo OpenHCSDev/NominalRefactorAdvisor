@@ -2374,6 +2374,8 @@ class CollectedFamily(
     ) -> CollectedFamilyDemand | None:
         """Derive context demand from complete report-target family items."""
 
+        if cls.focused_report_local_only:
+            return CollectedFamilyPresenceDemand(include_context=False)
         if cls.report_presence_predicate is not None:
             return CollectedFamilyPresenceDemand(
                 include_context=cls.report_presence_predicate(target_items, config)
@@ -3531,6 +3533,173 @@ class CollectedFamilyCacheContext(ModulePathRecord):
                         backfill.append((token, raw_bytes))
                 if backfill:
                     _FamilyEntryStore.record_many(cache_dir, backfill)
+
+    @staticmethod
+    def _legacy_shard_dirs(cache_dir: Path) -> frozenset[str]:
+        try:
+            return frozenset(
+                entry.name
+                for entry in os.scandir(cache_dir)
+                if len(entry.name) == 2 and entry.is_dir()
+            )
+        except OSError:
+            return frozenset()
+
+    @staticmethod
+    def _group_entries_by_cache_dir(
+        entries: Sequence[
+            tuple[CollectedFamilyCacheContext, type[CollectedFamily[object]], str]
+        ],
+    ) -> dict[
+        Path,
+        list[
+            tuple[
+                int,
+                CollectedFamilyCacheContext,
+                type[CollectedFamily[object]],
+                CollectedFamilyCacheIdentity,
+                str,
+            ]
+        ],
+    ]:
+        by_dir: dict[
+            Path,
+            list[
+                tuple[
+                    int,
+                    CollectedFamilyCacheContext,
+                    type[CollectedFamily[object]],
+                    CollectedFamilyCacheIdentity,
+                    str,
+                ]
+            ],
+        ] = {}
+        for idx, (cache, family, demand_signature) in enumerate(entries):
+            cache_dir = cache.family_cache_dir
+            if cache_dir is None:
+                continue
+            identity = cache.identity(family, demand_signature)
+            by_dir.setdefault(cache_dir, []).append(
+                (idx, cache, family, identity, identity.cache_token)
+            )
+        return by_dir
+
+    @classmethod
+    def existing_entries_for_contexts(
+        cls,
+        entries: Sequence[
+            tuple[CollectedFamilyCacheContext, type[CollectedFamily[object]], str]
+        ],
+    ) -> set[int]:
+        """Batch-check cache existence for `(context, family, demand_signature)` entries."""
+
+        existing: set[int] = set()
+        for cache_dir, dir_entries in cls._group_entries_by_cache_dir(entries).items():
+            sqlite_hits = _FamilyEntryStore.existing_tokens(
+                cache_dir, [token for _idx, _c, _f, _id, token in dir_entries]
+            )
+            shard_dirs: frozenset[str] | None = None
+            for idx, _cache, _family, identity, token in dir_entries:
+                if token in sqlite_hits:
+                    existing.add(idx)
+                    continue
+                if shard_dirs is None:
+                    shard_dirs = cls._legacy_shard_dirs(cache_dir)
+                if not shard_dirs or token[:2] not in shard_dirs:
+                    continue
+                cache_path = _collected_family_cache_path(cache_dir, identity)
+                try:
+                    if (
+                        cache_path.is_file()
+                        and cache_path.stat().st_size > cls.SIGNATURE_BYTES
+                    ):
+                        existing.add(idx)
+                except OSError:
+                    continue
+        return existing
+
+    @classmethod
+    def load_batches_for_contexts(
+        cls,
+        entries: Sequence[
+            tuple[CollectedFamilyCacheContext, type[CollectedFamily[object]], str]
+        ],
+    ) -> dict[int, CollectedFamilyBatch[object]]:
+        """Batch-load cached family batches for `(context, family, demand_signature)` entries."""
+
+        loaded: dict[int, CollectedFamilyBatch[object]] = {}
+        by_dir = cls._group_entries_by_cache_dir(entries)
+        if not by_dir:
+            return loaded
+        with suspend_cyclic_gc():
+            for cache_dir, dir_entries in by_dir.items():
+                hits = _FamilyEntryStore.lookup_many(
+                    cache_dir, [token for _idx, _c, _f, _id, token in dir_entries]
+                )
+                shard_dirs: frozenset[str] | None = None
+                backfill: list[tuple[str, bytes]] = []
+                for idx, cache, family, identity, token in dir_entries:
+                    raw_bytes = hits.get(token)
+                    from_legacy = False
+                    if raw_bytes is None:
+                        if shard_dirs is None:
+                            shard_dirs = cls._legacy_shard_dirs(cache_dir)
+                        if not shard_dirs or token[:2] not in shard_dirs:
+                            continue
+                        try:
+                            raw_bytes = _collected_family_cache_path(
+                                cache_dir, identity
+                            ).read_bytes()
+                        except OSError:
+                            continue
+                        from_legacy = True
+                    batch = cache._decode_raw_batch(raw_bytes, family, identity)
+                    if batch is None:
+                        continue
+                    loaded[idx] = batch
+                    if from_legacy:
+                        backfill.append((token, raw_bytes))
+                if backfill:
+                    _FamilyEntryStore.record_many(cache_dir, backfill)
+        return loaded
+
+    @classmethod
+    def load_signatures_for_contexts(
+        cls,
+        entries: Sequence[
+            tuple[CollectedFamilyCacheContext, type[CollectedFamily[object]], str]
+        ],
+    ) -> dict[int, str]:
+        """Batch-load cached content signatures for `(context, family, demand_signature)` entries."""
+
+        loaded: dict[int, str] = {}
+        for cache_dir, dir_entries in cls._group_entries_by_cache_dir(entries).items():
+            hits = _FamilySignatureIndex.lookup_many(
+                cache_dir, [token for _idx, _c, _f, _id, token in dir_entries]
+            )
+            shard_dirs: frozenset[str] | None = None
+            backfill: list[tuple[str, str]] = []
+            for idx, cache, _family, identity, token in dir_entries:
+                sig = hits.get(token)
+                if sig is not None:
+                    loaded[idx] = sig
+                    continue
+                if shard_dirs is None:
+                    shard_dirs = cls._legacy_shard_dirs(cache_dir)
+                if not shard_dirs or token[:2] not in shard_dirs:
+                    continue
+                try:
+                    sig = cache.read_signature(
+                        _collected_family_cache_path(cache_dir, identity)
+                    )
+                except OSError:
+                    sig = None
+                if sig is not None:
+                    loaded[idx] = sig
+                    backfill.append((token, sig))
+            if backfill:
+                _FamilySignatureIndex.record_many(cache_dir, backfill)
+        return loaded
 
     def load_items(
         self,

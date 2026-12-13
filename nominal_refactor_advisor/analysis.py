@@ -46,6 +46,7 @@ from nominal_refactor_advisor.analysis_cache import (
     GlobalDetectorAnalysisCacheIdentity,
     GlobalModuleContextSignature,
     PerModuleAnalysisCacheFamilyIdentity,
+    PerModuleDetectorBundleLookup,
     PerModuleDetectorFindingBundle,
     SourceFileSignatureCache,
 )
@@ -1404,6 +1405,7 @@ class CompactProjectionBuildRequest:
     family_demands: tuple[tuple[type[CollectedFamily], object], ...] = ()
     family_demand_signatures: tuple[tuple[type[CollectedFamily], str], ...] = ()
     bundle_families: tuple[type[CollectedFamily], ...] = ()
+    return_items: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1637,14 +1639,25 @@ def build_compact_projection_shard(
     cache_bundle_complete = bool(
         request.bundle_families
         and not request.family_demands
+        and not request.return_items
         and source.bundle_is_complete(request.bundle_families)
     )
+    if request.return_items:
+        returned_batches: tuple[CompactFamilyProjectionReceipt, ...] = tuple(
+            projection_batches
+        )
+    elif cache_bundle_complete:
+        returned_batches = tuple(batch.receipt for batch in projection_batches)
+    elif source.family_cache_dir is not None:
+        returned_batches = tuple(
+            batch.receipt if batch.content_signature is not None else batch
+            for batch in projection_batches
+        )
+    else:
+        returned_batches = tuple(projection_batches)
     return CompactProjectionBuildResult(
         path=source.path,
-        projection_batches=(
-            tuple(batch.receipt for batch in projection_batches)
-            if cache_bundle_complete else tuple(projection_batches)
-        ),
+        projection_batches=returned_batches,
         cache_bundle_complete=cache_bundle_complete,
         local_findings=local_findings,
         local_analysis_seconds=local_analysis_seconds,
@@ -1789,6 +1802,18 @@ class BoundedCompactProjectionManifest:
             )
         return sequence
 
+    def _context_excluded(
+        self,
+        source: CompactProjectionCacheSource,
+        family: type[CollectedFamily],
+    ) -> bool:
+        demand = self.family_demands.get(family)
+        return (
+            demand is not None
+            and not family.report_demand_includes_context(demand)
+            and self._is_context_demand_source(source)
+        )
+
     def _source_family_items(
         self,
         source: CompactProjectionCacheSource,
@@ -1796,9 +1821,17 @@ class BoundedCompactProjectionManifest:
         *,
         derive_content_identity: bool,
     ) -> tuple[object, ...]:
+        source_key = family, source.resolved_path_text
+        if self._context_excluded(source, family):
+            if derive_content_identity:
+                empty_sig = collected_family_items_content_signature(())
+                if self._source_projection_signatures.get(source_key) != empty_sig:
+                    self._projection_signatures_by_family.pop(family, None)
+                self._source_projection_signatures[source_key] = empty_sig
+            self._materialized_source_counts[source_key] = 0
+            return ()
         demand = self.family_demands.get(family)
         is_context_demand = demand is not None and self._is_context_demand_source(source)
-        source_key = family, source.resolved_path_text
         source_projections = self.runtime_projections.get(source_key)
         demanded_cache_hit = False
         if source_projections is None and is_context_demand:
@@ -2030,31 +2063,86 @@ class BoundedCompactProjectionManifest:
         if existing is not None:
             return existing
         demand = self.family_demands.get(family)
-        source_signatures: list[str] = []
+        demand_includes_context = (
+            demand is None or family.report_demand_includes_context(demand)
+        )
+        demand_sig = self._demand_signature(family) if demand is not None else ""
         empty_signature = collected_family_items_content_signature(())
-        for source in self.sources:
+        resolved_signatures: list[str | None] = [None] * len(self.sources)
+        pending_base: list[
+            tuple[int, CompactProjectionCacheSource, bool]
+        ] = []
+        pending_demand: list[
+            tuple[int, CompactProjectionCacheSource]
+        ] = []
+        for idx, source in enumerate(self.sources):
             key = family, source.resolved_path_text
             signature = self._source_projection_signatures.get(key)
             if signature is None:
+                is_context_demand = demand is not None and self._is_context_demand_source(source)
+                if is_context_demand and not demand_includes_context:
+                    self._source_projection_signatures[key] = empty_signature
+                    resolved_signatures[idx] = empty_signature
+                    continue
                 signature = self._indexed_content_signature(source, family)
-            is_context_demand = demand is not None and self._is_context_demand_source(source)
-            if signature is None:
+                if signature is not None:
+                    self._record_content_signature(source, family, signature)
+                    resolved_signatures[idx] = signature
+                    continue
                 if is_context_demand and demand is not None:
-                    signature = demand.load_context_signature(
-                        source,
-                        family,
-                        empty_signature,
-                        self._demand_signature(family),
-                    )
+                    pending_demand.append((idx, source))
                 else:
-                    signature = source.load_content_signature(family)
-            if signature is None:
-                return None
-            self._record_content_signature(source, family, signature)
-            source_signatures.append(signature)
+                    pending_base.append((idx, source, False))
+            else:
+                resolved_signatures[idx] = signature
+        if pending_demand:
+            demand_hits = CollectedFamilyCacheContext.load_signatures_for_contexts(
+                [
+                    (source, family, demand_sig)
+                    for _idx, source in pending_demand
+                ]
+            )
+            for req_idx, (src_idx, source) in enumerate(pending_demand):
+                hit = demand_hits.get(req_idx)
+                if hit is not None:
+                    self._record_content_signature(source, family, hit)
+                    resolved_signatures[src_idx] = hit
+                else:
+                    pending_base.append((src_idx, source, True))
+        if pending_base:
+            base_hits = CollectedFamilyCacheContext.load_signatures_for_contexts(
+                [
+                    (source, family, "")
+                    for _idx, source, _is_ctx in pending_base
+                ]
+            )
+            for req_idx, (src_idx, source, is_ctx) in enumerate(pending_base):
+                hit = base_hits.get(req_idx)
+                if hit is None:
+                    return None
+                if is_ctx and demand is not None:
+                    resolved: str | None
+                    if hit == empty_signature:
+                        resolved = empty_signature
+                    else:
+                        resolved = demand.load_context_signature(
+                            source,
+                            family,
+                            empty_signature,
+                            demand_sig,
+                        )
+                        if resolved is None:
+                            return None
+                    self._record_content_signature(source, family, resolved)
+                    resolved_signatures[src_idx] = resolved
+                else:
+                    self._record_content_signature(source, family, hit)
+                    resolved_signatures[src_idx] = hit
+        if any(sig is None for sig in resolved_signatures):
+            return None
         combined = self._combined_projection_signature(
             family,
-            tuple(source_signatures),
+            cast(tuple[str, ...], tuple(resolved_signatures)),
         )
         self._projection_signatures_by_family[family] = combined
         return combined
@@ -2361,12 +2449,91 @@ class DeferredCompactProjectionFamily(DeferredBatchSequence[object]):
         self.family = family
         self.derive_content_identity = derive_content_identity
         self.sources = tuple(manifest.sources)
+        self._batch_preloaded = False
+        self._preloaded_items: dict[int, tuple[tuple[object, ...], bool, str | None]] = {}
 
     @property
     def batch_count(self) -> int:
         return len(self.sources)
 
+    def _preload_once(self) -> None:
+        if self._batch_preloaded:
+            return
+        self._batch_preloaded = True
+        manifest = self.manifest
+        family = self.family
+        demand = manifest.family_demands.get(family)
+        demand_includes_context = (
+            demand is None or family.report_demand_includes_context(demand)
+        )
+        demand_sig = manifest._demand_signature(family) if demand is not None else ""
+        demand_reqs: list[tuple[int, CompactProjectionCacheSource]] = []
+        base_reqs: list[tuple[int, CompactProjectionCacheSource]] = []
+        for idx, source in enumerate(self.sources):
+            source_key = family, source.resolved_path_text
+            if source_key in manifest.runtime_projections:
+                continue
+            is_context_demand = demand is not None and manifest._is_context_demand_source(source)
+            if is_context_demand and not demand_includes_context:
+                continue
+            if is_context_demand:
+                demand_reqs.append((idx, source))
+            else:
+                base_reqs.append((idx, source))
+        if demand_reqs:
+            hits = CollectedFamilyCacheContext.load_batches_for_contexts(
+                [(source, family, demand_sig) for _idx, source in demand_reqs]
+            )
+            for req_idx, (src_idx, source) in enumerate(demand_reqs):
+                batch = hits.get(req_idx)
+                if batch is not None:
+                    self._preloaded_items[src_idx] = (
+                        batch.items,
+                        True,
+                        batch.content_signature,
+                    )
+                else:
+                    base_reqs.append((src_idx, source))
+        if base_reqs:
+            hits = CollectedFamilyCacheContext.load_batches_for_contexts(
+                [(source, family, "") for _idx, source in base_reqs]
+            )
+            for req_idx, (src_idx, _source) in enumerate(base_reqs):
+                batch = hits.get(req_idx)
+                if batch is not None:
+                    self._preloaded_items[src_idx] = (
+                        batch.items,
+                        False,
+                        batch.content_signature,
+                    )
+
     def _load_batch(self, index: int) -> tuple[object, ...]:
+        self._preload_once()
+        preloaded = self._preloaded_items.pop(index, None)
+        if preloaded is not None:
+            raw_items, demanded_cache_hit, cached_sig = preloaded
+            source = self.sources[index]
+            manifest = self.manifest
+            family = self.family
+            demand = manifest.family_demands.get(family)
+            is_context_demand = demand is not None and manifest._is_context_demand_source(source)
+            items = (
+                family.project_cached_demand(raw_items, demand)
+                if is_context_demand and not demanded_cache_hit
+                else raw_items
+            )
+            source_key = family, source.resolved_path_text
+            if self.derive_content_identity:
+                source_signature = manifest._source_projection_signatures.get(source_key)
+                if source_signature is None and (not is_context_demand or demanded_cache_hit):
+                    source_signature = cached_sig
+                if source_signature is None:
+                    source_signature = manifest._indexed_content_signature(source, family)
+                if source_signature is None:
+                    source_signature = source.items_content_signature(items)
+                manifest._record_content_signature(source, family, source_signature)
+            manifest._materialized_source_counts[source_key] = len(items)
+            return items
         return self.manifest._source_family_items(
             self.sources[index],
             self.family,
@@ -2705,18 +2872,156 @@ def analyze_compact_roots_with_cache(
             else ()
         ),
     )
+    local_findings: list[RefactorFinding] = []
+    local_analysis_seconds = 0.0
+    local_cache_hit_count = 0
+    per_module_detector_types = partition.detector_types_for(
+        DetectorCacheGranularity.PER_MODULE
+    )
+    detector_bundle_plan = PerModuleDetectorBundlePlan.from_detector_types(
+        per_module_detector_types
+    )
+    local_identity_by_path: dict[Path, PerModuleAnalysisCacheFamilyIdentity] = {}
+    local_cached_findings_by_path: dict[
+        Path,
+        tuple[tuple[RefactorFinding, ...] | None, ...],
+    ] = {}
+    local_source_paths = tuple(
+        path for path in source_paths
+        if not aggregate_lookup.status.is_hit
+        and (
+            report_scope is None
+            or not report_scope.has_report_filter
+            or report_scope.includes_report_path(path)
+        )
+    )
+    local_source_path_set = frozenset(
+        PythonModuleInputs.current().normalized_path(path) for path in local_source_paths
+    )
+    if (
+        source_signature_cache is not None
+        and aggregate_lookup.status.can_reuse_findings
+        and per_module_detector_types
+    ):
+        pending_signatures = source_signature_cache.pending_semantic_hashes(local_source_paths)
+        signature_plan = DetectorAnalysisWorkerPlan(
+            requested_worker_count=parse_workers,
+            work_item_count=len(pending_signatures),
+            minimum_auto_work_items=2,
+        )
+        for pending_sig in signature_plan.map(
+            CachedSourceFileSignature.with_semantic_hash, pending_signatures,
+        ):
+            source_signature_cache.record_semantic_hash(pending_sig)
+
+    def _prepare_source_and_local_lookup(
+        parser: PythonModuleRootParser,
+        root: Path,
+        path: Path,
+        normalized_path: Path,
+        include_local_findings: bool,
+    ) -> tuple[
+        CompactProjectionCacheSource,
+        tuple[type[IssueDetector], ...],
+        PerModuleAnalysisCacheFamilyIdentity | None,
+        PerModuleDetectorBundleLookup | None,
+    ]:
+        nonlocal local_cache_hit_count
+        source: str | None = None
+        source_signature = source_signature_by_path.get(normalized_path)
+        if source_signature is None:
+            source = parser.inputs.read_text(path)
+            source_signature = python_source_cache_signature(source)
+        module_identity = parser.inputs.identity(path, root)
+        local_identity = None
+        local_cache_lookup = None
+        local_semantic_hash = None
+        local_analysis_required = bool(
+            include_local_findings and per_module_detector_types
+        )
+        if local_analysis_required and aggregate_lookup.status.can_reuse_findings:
+            if source_signature_cache is not None:
+                local_semantic_hash = source_signature_cache.semantic_source_hash(
+                    path,
+                    source=source,
+                )
+            else:
+                if source is None:
+                    source = parser.inputs.read_text(path)
+                local_semantic_hash = semantic_python_source_hash(source)
+            local_identity = PerModuleAnalysisCacheFamilyIdentity.from_source(
+                path=path,
+                module_name=module_identity.import_name,
+                semantic_hash=local_semantic_hash,
+                config=config,
+                presentation_roots=roots,
+            )
+            local_cache_lookup = analysis_cache.load_per_module_detector_bundles(
+                local_identity,
+                detector_bundle_plan.detector_registries,
+            )
+            for cached_findings in local_cache_lookup.findings_by_bundle:
+                if cached_findings is not None:
+                    local_cache_hit_count += 1
+                    local_findings.extend(cached_findings)
+        projection_source = CompactProjectionCacheSource(
+            path=path,
+            module_name=module_identity.import_name,
+            source_signature=source_signature,
+            family_cache_dir=parser.collected_family_cache_dir,
+            source=source if source is not None else parser.inputs.read_text(path),
+            module_identity=module_identity,
+            cache_dir=cache_dir,
+            use_parse_cache=use_parse_cache,
+            source_semantic_hash=(
+                PythonSourceSemanticHash(
+                    source_signature,
+                    local_semantic_hash,
+                )
+                if local_semantic_hash is not None
+                else None
+            ),
+        )
+        local_detector_types = (
+            per_module_detector_types if local_analysis_required else ()
+        )
+        if local_cache_lookup is not None:
+            local_detector_types = detector_bundle_plan.missing_detector_types(
+                local_cache_lookup.findings_by_bundle
+            )
+        return (
+            projection_source,
+            local_detector_types,
+            local_identity,
+            local_cache_lookup,
+        )
+
+    def _local_wall_share(
+        wall_seconds: float, results: Sequence[CompactProjectionBuildResult]
+    ) -> float:
+        worker_total = sum(result.total_seconds for result in results)
+        if not worker_total:
+            return 0.0
+        worker_local = sum(result.local_analysis_seconds for result in results)
+        return wall_seconds * worker_local / worker_total
+
+    source_path_set = {PythonModuleInputs.current().normalized_path(path) for path in source_paths}
+    prebuilt_target_sources: dict[Path, CompactProjectionCacheSource] = {}
     report_family_demands: dict[type[CollectedFamily], CollectedFamilyDemand] = {}
     demand_families = projection_manifest.projection_families
     if demand_families and report_scope is not None and report_scope.has_report_filter:
-        StructuralProgress(
-            f"Collecting target-scope projections ({len(demand_families)} families)"
-        ).publish()
         target_families = projection_manifest.projection_families
         target_items_by_family: dict[type[CollectedFamily], list[object]] = {
             family: [] for family in target_families
         }
+        target_entries: list[
+            tuple[
+                Path,
+                CompactProjectionCacheSource,
+                tuple[type[IssueDetector], ...],
+            ]
+        ] = []
         demanded_target_paths: set[Path] = set()
-        source_path_set = {PythonModuleInputs.current().normalized_path(path) for path in source_paths}
         for root in roots:
             parser = PythonModuleRootParser.for_root(
                 root,
@@ -2724,20 +3029,133 @@ def analyze_compact_roots_with_cache(
                 use_parse_cache=use_parse_cache,
                 source_policy=active_source_policy,
             )
-            target_paths = tuple(
-                path
-                for path in parser.inputs.paths(root, active_source_policy)
-                if PythonModuleInputs.current().normalized_path(path) in source_path_set
-                and PythonModuleInputs.current().normalized_path(path) not in demanded_target_paths
-                and report_scope.includes_report_path(path)
-            )
-            demanded_target_paths.update(PythonModuleInputs.current().normalized_path(path) for path in target_paths)
-            for module in parser.parsed_source_paths(target_paths):
-                for family in target_families:
-                    target_items_by_family[family].extend(
-                        collect_family_items(module, family)
+            for path in parser.inputs.paths(root, active_source_policy):
+                normalized_path = parser.inputs.normalized_path(path)
+                if (
+                    normalized_path not in source_path_set
+                    or normalized_path in demanded_target_paths
+                    or not report_scope.includes_report_path(path)
+                ):
+                    continue
+                demanded_target_paths.add(normalized_path)
+                (
+                    target_source,
+                    target_local_detectors,
+                    target_local_identity,
+                    target_local_lookup,
+                ) = _prepare_source_and_local_lookup(
+                    parser,
+                    root,
+                    path,
+                    normalized_path,
+                    normalized_path in local_source_path_set,
+                )
+                prebuilt_target_sources[normalized_path] = target_source
+                if target_local_identity is not None and target_local_detectors:
+                    if target_local_lookup is None:
+                        raise RuntimeError("local cache lookup disappeared")
+                    local_identity_by_path[normalized_path] = target_local_identity
+                    local_cached_findings_by_path[normalized_path] = (
+                        target_local_lookup.findings_by_bundle
                     )
-                del module
+                target_entries.append(
+                    (normalized_path, target_source, target_local_detectors)
+                )
+        StructuralProgress(
+            f"Collecting target-scope projections ({len(target_entries)} target modules, {len(target_families)} families)"
+        ).publish()
+        cache_query_entries: list[
+            tuple[CollectedFamilyCacheContext, type[CollectedFamily[object]], str]
+        ] = [
+            (target_source, cast(type[CollectedFamily[object]], family), "")
+            for _norm, target_source, _loc in target_entries
+            for family in target_families
+        ]
+        cached_target_batches = CollectedFamilyCacheContext.load_batches_for_contexts(
+            cache_query_entries
+        )
+        target_build_requests: list[CompactProjectionBuildRequest] = []
+        target_source_by_path: dict[Path, CompactProjectionCacheSource] = {}
+        num_target_families = len(target_families)
+        for entry_idx, (normalized_path, target_source, target_local_detectors) in enumerate(
+            target_entries
+        ):
+            target_source_by_path[normalized_path] = target_source
+            missing_target_families: list[type[CollectedFamily]] = []
+            base_offset = entry_idx * num_target_families
+            for fam_idx, family in enumerate(target_families):
+                cached_batch = cached_target_batches.get(base_offset + fam_idx)
+                if cached_batch is not None:
+                    target_items_by_family[family].extend(cached_batch.items)
+                    projection_manifest.runtime_projections[
+                        family, target_source.resolved_path_text
+                    ] = cached_batch.items
+                    if cached_batch.content_signature is not None:
+                        projection_manifest._record_content_signature(
+                            target_source, family, cached_batch.content_signature
+                        )
+                else:
+                    missing_target_families.append(family)
+            if missing_target_families or target_local_detectors:
+                target_build_requests.append(
+                    CompactProjectionBuildRequest(
+                        source=target_source,
+                        missing_families=tuple(missing_target_families),
+                        config=config,
+                        local_detector_types=target_local_detectors,
+                        return_items=True,
+                    )
+                )
+        if target_build_requests:
+            target_build_started = perf_counter()
+            target_worker_plan = DetectorAnalysisWorkerPlan(
+                requested_worker_count=parse_workers,
+                work_item_count=len(target_build_requests),
+                minimum_auto_work_items=2,
+            )
+            ordered_target_requests = sorted(
+                target_build_requests,
+                key=lambda request: (
+                    -PythonModuleInputs.current().file_stat(request.source.path).size,
+                    str(request.source.path),
+                ),
+            )
+            target_precomputed_schemas = {
+                family: CollectedFamilySchemaIdentity.from_family(family)
+                for family in target_families
+            }
+            with CollectedFamilySchemaIdentity.with_worker_schemas(
+                target_precomputed_schemas
+            ):
+                target_build_results = target_worker_plan.map(
+                    build_compact_projection_shard,
+                    ordered_target_requests,
+                )
+            local_analysis_seconds += _local_wall_share(
+                perf_counter() - target_build_started,
+                target_build_results,
+            )
+            for result in target_build_results:
+                normalized_path = PythonModuleInputs.current().normalized_path(result.path)
+                target_source = target_source_by_path[normalized_path]
+                local_identity = local_identity_by_path.get(normalized_path)
+                module_findings = list(result.local_findings)
+                local_findings.extend(module_findings)
+                if local_identity is not None:
+                    cached_findings_by_bundle = local_cached_findings_by_path[
+                        normalized_path
+                    ]
+                    analysis_cache.store_per_module_detector_bundles(
+                        local_identity,
+                        detector_bundle_plan.merged_finding_bundles(
+                            cached_findings_by_bundle,
+                            module_findings,
+                        ),
+                    )
+                for batch in result.projection_batches:
+                    batch.add_to(projection_manifest, target_source)
+                    if isinstance(batch, CompactFamilyProjectionBatch):
+                        target_items_by_family[batch.family].extend(batch.items)
         target_projections_by_family = {
             family: tuple(items) for family, items in target_items_by_family.items()
         }
@@ -2776,6 +3194,28 @@ def analyze_compact_roots_with_cache(
                 or target_findings_by_detector.get(detector_type)
             ]
             projection_manifest.detector_types = tuple(missing_global_detector_types)
+            empty_local_families = frozenset(
+                family
+                for family in projection_manifest.projection_families
+                if family.focused_report_local_only
+                and not family.has_focused_report_targets(
+                    target_projections_by_family[family]
+                )
+            )
+            if empty_local_families:
+                missing_global_detector_types = [
+                    detector_type
+                    for detector_type in missing_global_detector_types
+                    if not any(
+                        family in empty_local_families
+                        for family in cast(
+                            type[CompactModuleProjectionDetectorMixin], detector_type
+                        ).compact_projection_families()
+                    )
+                ]
+                projection_manifest.detector_types = tuple(
+                    missing_global_detector_types
+                )
             demand_families = projection_manifest.projection_families
         for family in demand_families:
             demand = family.report_demand(
@@ -2812,47 +3252,25 @@ def analyze_compact_roots_with_cache(
             )
     projection_manifest.family_demands = report_family_demands
     projection_manifest.report_scope = report_scope
-    local_findings: list[RefactorFinding] = []
-    local_analysis_seconds = 0.0
-    local_cache_hit_count = 0
+    context_excluded_families = frozenset(
+        family
+        for family, demand in report_family_demands.items()
+        if not family.report_demand_includes_context(demand)
+    )
+    active_context_families = tuple(
+        family
+        for family in projection_manifest.projection_families
+        if family not in context_excluded_families
+    )
     build_requests: list[CompactProjectionBuildRequest] = []
-    per_module_detector_types = partition.detector_types_for(
-        DetectorCacheGranularity.PER_MODULE
-    )
-    detector_bundle_plan = PerModuleDetectorBundlePlan.from_detector_types(
-        per_module_detector_types
-    )
-    local_identity_by_path: dict[Path, PerModuleAnalysisCacheFamilyIdentity] = {}
-    local_cached_findings_by_path: dict[
-        Path,
-        tuple[tuple[RefactorFinding, ...] | None, ...],
-    ] = {}
-    local_source_paths = tuple(
-        path for path in source_paths
-        if not aggregate_lookup.status.is_hit
-        and (
-            report_scope is None
-            or not report_scope.has_report_filter
-            or report_scope.includes_report_path(path)
-        )
-    )
-    local_source_path_set = frozenset(PythonModuleInputs.current().normalized_path(path) for path in local_source_paths)
-    if (
-        source_signature_cache is not None
-        and aggregate_lookup.status.can_reuse_findings
-        and per_module_detector_types
-    ):
-        pending_signatures = source_signature_cache.pending_semantic_hashes(local_source_paths)
-        signature_plan = DetectorAnalysisWorkerPlan(
-            requested_worker_count=parse_workers,
-            work_item_count=len(pending_signatures),
-            minimum_auto_work_items=2,
-        )
-        for signature in signature_plan.map(
-            CachedSourceFileSignature.with_semantic_hash, pending_signatures,
-        ):
-            source_signature_cache.record_semantic_hash(signature)
-    source_path_set = {PythonModuleInputs.current().normalized_path(path) for path in source_paths}
+    pending_existence_sources: list[
+        tuple[
+            CompactProjectionCacheSource,
+            tuple[type[CollectedFamily], ...],
+            tuple[type[IssueDetector], ...],
+            bool,
+        ]
+    ] = []
     streamed_paths: set[Path] = set()
     for root in roots:
         parser = PythonModuleRootParser.for_root(
@@ -2869,94 +3287,115 @@ def analyze_compact_roots_with_cache(
             ):
                 continue
             streamed_paths.add(normalized_path)
+            prebuilt_source = prebuilt_target_sources.get(normalized_path)
+            if prebuilt_source is not None:
+                if projection_manifest.projection_families:
+                    projection_manifest.add_source(prebuilt_source)
+                continue
             include_local_findings = normalized_path in local_source_path_set
+            candidate_families = (
+                projection_manifest.projection_families
+                if include_local_findings
+                else active_context_families
+            )
             if (
                 not projection_manifest.projection_families
                 and not include_local_findings
             ):
                 continue
-            source: str | None = None
-            source_signature = source_signature_by_path.get(normalized_path)
-            if source_signature is None:
-                source = parser.inputs.read_text(path)
-                source_signature = python_source_cache_signature(source)
-            module_identity = parser.inputs.identity(path, root)
-            local_identity = None
-            local_cache_lookup = None
-            local_semantic_hash = None
-            local_analysis_required = bool(
-                include_local_findings and per_module_detector_types
-            )
-            if local_analysis_required and aggregate_lookup.status.can_reuse_findings:
-                if source_signature_cache is not None:
-                    local_semantic_hash = source_signature_cache.semantic_source_hash(
-                        path,
-                        source=source,
-                    )
-                else:
-                    if source is None:
-                        source = parser.inputs.read_text(path)
-                    local_semantic_hash = semantic_python_source_hash(source)
-                local_identity = PerModuleAnalysisCacheFamilyIdentity.from_source(
-                    path=path,
-                    module_name=module_identity.import_name,
-                    semantic_hash=local_semantic_hash,
-                    config=config,
-                    presentation_roots=roots,
-                )
-                local_cache_lookup = analysis_cache.load_per_module_detector_bundles(
-                    local_identity,
-                    detector_bundle_plan.detector_registries,
-                )
-                for cached_findings in local_cache_lookup.findings_by_bundle:
-                    if cached_findings is not None:
-                        local_cache_hit_count += 1
-                        local_findings.extend(cached_findings)
-
-            projection_source = CompactProjectionCacheSource(
-                path=path,
-                module_name=module_identity.import_name,
-                source_signature=source_signature,
-                family_cache_dir=parser.collected_family_cache_dir,
-                source=source if source is not None else parser.inputs.read_text(path),
-                module_identity=module_identity,
-                cache_dir=cache_dir,
-                use_parse_cache=use_parse_cache,
-                source_semantic_hash=(
-                    PythonSourceSemanticHash(
-                        source_signature,
-                        local_semantic_hash,
-                    )
-                    if local_semantic_hash is not None
-                    else None
-                ),
+            (
+                projection_source,
+                local_detector_types,
+                local_identity,
+                local_cache_lookup,
+            ) = _prepare_source_and_local_lookup(
+                parser,
+                root,
+                path,
+                normalized_path,
+                include_local_findings,
             )
             if projection_manifest.projection_families:
                 projection_manifest.add_source(projection_source)
-
-            missing_families: tuple[type[CollectedFamily], ...] = ()
-            if projection_manifest.projection_families:
-                missing_families = projection_manifest.cache_missing_families(
-                    projection_source
-                )
-
-            local_detector_types = (
-                per_module_detector_types if local_analysis_required else ()
-            )
-            if local_cache_lookup is not None:
-                local_detector_types = detector_bundle_plan.missing_detector_types(
-                    local_cache_lookup.findings_by_bundle
-                )
-            if not missing_families and not local_detector_types:
+            if not candidate_families and not local_detector_types:
                 continue
             if local_identity is not None and local_detector_types:
                 if local_cache_lookup is None:
                     raise RuntimeError("local cache lookup disappeared")
-                normalized_local_path = PythonModuleInputs.current().normalized_path(path)
-                local_identity_by_path[normalized_local_path] = local_identity
-                local_cached_findings_by_path[normalized_local_path] = (
+                local_identity_by_path[normalized_path] = local_identity
+                local_cached_findings_by_path[normalized_path] = (
                     local_cache_lookup.findings_by_bundle
                 )
+            pending_existence_sources.append(
+                (
+                    projection_source,
+                    candidate_families,
+                    local_detector_types,
+                    include_local_findings,
+                )
+            )
+
+    if pending_existence_sources:
+        existence_entries: list[
+            tuple[CollectedFamilyCacheContext, type[CollectedFamily[object]], str]
+        ] = []
+        source_family_entry_indices: list[list[tuple[int, int | None]]] = []
+        for (
+            projection_source,
+            candidate_families,
+            _local_detectors,
+            include_local_findings,
+        ) in pending_existence_sources:
+            family_indices: list[tuple[int, int | None]] = []
+            for family in candidate_families:
+                demand_sig = (
+                    ""
+                    if include_local_findings or family not in report_family_demands
+                    else projection_manifest._demand_signature(family)
+                )
+                primary_idx = len(existence_entries)
+                existence_entries.append(
+                    (
+                        projection_source,
+                        cast(type[CollectedFamily[object]], family),
+                        demand_sig,
+                    )
+                )
+                base_idx: int | None = None
+                if demand_sig:
+                    base_idx = len(existence_entries)
+                    existence_entries.append(
+                        (
+                            projection_source,
+                            cast(type[CollectedFamily[object]], family),
+                            "",
+                        )
+                    )
+                family_indices.append((primary_idx, base_idx))
+            source_family_entry_indices.append(family_indices)
+        existing_indices = (
+            CollectedFamilyCacheContext.existing_entries_for_contexts(existence_entries)
+            if existence_entries
+            else set()
+        )
+        for (
+            projection_source,
+            candidate_families,
+            local_detector_types,
+            include_local_findings,
+        ), family_indices in zip(
+            pending_existence_sources, source_family_entry_indices, strict=True
+        ):
+            missing_families = tuple(
+                family
+                for family, (primary_idx, base_idx) in zip(
+                    candidate_families, family_indices, strict=True
+                )
+                if primary_idx not in existing_indices
+                and (base_idx is None or base_idx not in existing_indices)
+            )
+            if not missing_families and not local_detector_types:
+                continue
             build_requests.append(
                 CompactProjectionBuildRequest(
                     source=projection_source,
@@ -2981,7 +3420,11 @@ def analyze_compact_roots_with_cache(
                             if family in report_family_demands
                         )
                     ),
-                    bundle_families=projection_manifest.projection_families,
+                    bundle_families=(
+                        projection_manifest.projection_families
+                        if include_local_findings
+                        else active_context_families
+                    ),
                 )
             )
 
@@ -2989,41 +3432,36 @@ def analyze_compact_roots_with_cache(
         source_signature_cache.store_if_dirty()
 
     build_results: list[CompactProjectionBuildResult] = []
-    build_started = perf_counter()
-    worker_plan = DetectorAnalysisWorkerPlan(
-        requested_worker_count=parse_workers,
-        work_item_count=len(build_requests),
-        minimum_auto_work_items=2,
-    )
-    ordered_build_requests = sorted(
-        build_requests,
-        key=lambda request: (
-            -PythonModuleInputs.current().file_stat(request.source.path).size,
-            str(request.source.path),
-        ),
-    )
-    scan_deadline_checkpoint("compact_projection_build")
     if build_requests:
-        StructuralProgress(
-            f"Building compact projections for {len(build_requests)}/{len(projection_manifest.sources) or len(build_requests)} modules"
-        ).publish()
-    precomputed_schemas = {
-        family: CollectedFamilySchemaIdentity.from_family(family)
-        for family in projection_manifest.projection_families
-    }
-    with CollectedFamilySchemaIdentity.with_worker_schemas(precomputed_schemas):
-        build_results = worker_plan.map(
-            build_compact_projection_shard,
-            ordered_build_requests,
+        build_started = perf_counter()
+        worker_plan = DetectorAnalysisWorkerPlan(
+            requested_worker_count=parse_workers,
+            work_item_count=len(build_requests),
+            minimum_auto_work_items=2,
         )
-    build_wall_seconds = perf_counter() - build_started
-    worker_total_seconds = sum(result.total_seconds for result in build_results)
-    worker_local_seconds = sum(
-        result.local_analysis_seconds for result in build_results
-    )
-    if worker_total_seconds:
-        local_analysis_seconds = (
-            build_wall_seconds * worker_local_seconds / worker_total_seconds
+        ordered_build_requests = sorted(
+            build_requests,
+            key=lambda request: (
+                -PythonModuleInputs.current().file_stat(request.source.path).size,
+                str(request.source.path),
+            ),
+        )
+        scan_deadline_checkpoint("compact_projection_build")
+        StructuralProgress(
+            f"Building compact projections for {len(build_requests)}/{len(projection_manifest.sources) or len(build_requests)} modules ({len(active_context_families)} context families)"
+        ).publish()
+        precomputed_schemas = {
+            family: CollectedFamilySchemaIdentity.from_family(family)
+            for family in projection_manifest.projection_families
+        }
+        with CollectedFamilySchemaIdentity.with_worker_schemas(precomputed_schemas):
+            build_results = worker_plan.map(
+                build_compact_projection_shard,
+                ordered_build_requests,
+            )
+        local_analysis_seconds += _local_wall_share(
+            perf_counter() - build_started,
+            build_results,
         )
 
     source_by_path = {
@@ -3046,8 +3484,6 @@ def analyze_compact_roots_with_cache(
             )
         for batch in result.projection_batches:
             batch.add_to(projection_manifest, projection_source)
-        if not result.cache_bundle_complete:
-            projection_manifest.cache_bundle_is_complete(projection_source)
     gc.collect()
     preparation_seconds = perf_counter() - started - local_analysis_seconds
     join_started = perf_counter()

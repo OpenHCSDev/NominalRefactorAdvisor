@@ -2719,6 +2719,7 @@ class ReceiverMethodCallSiteFamily(RestatingSiteFamily[ReceiverMethodCallModule]
     alongside each class's `self.<method>()` delegation graph."""
 
     item_type = ReceiverMethodCallModule
+    focused_report_local_only = False
     cache_payload_max_bytes = 500_000
 
     @classmethod

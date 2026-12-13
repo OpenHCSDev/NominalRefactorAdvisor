@@ -117,6 +117,7 @@ class MethodDefinitionProjectionFamily(ModuleBuiltSiteFamily[MethodDefinitionMod
     """Per-module projection of method definitions and the own-class calls into them."""
 
     item_type = MethodDefinitionModule
+    focused_report_local_only = False
 
     @classmethod
     def build_module(

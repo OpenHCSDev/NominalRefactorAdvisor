@@ -10,7 +10,7 @@ from contextvars import ContextVar
 from functools import lru_cache
 from importlib.machinery import PathFinder
 from pathlib import Path
-from typing import ClassVar, TypeVar
+from typing import ClassVar, TypeVar, cast
 
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
@@ -55,6 +55,12 @@ class InstalledModule:
     _repo_root: ClassVar[ContextVar[Path | None]] = ContextVar(
         "installed_module_repo_root", default=None
     )
+    _family_items_cache: ClassVar[
+        dict[
+            tuple[str, type[CollectedFamily[object]], bool, Path | None, Path | None],
+            tuple[object, ...] | None,
+        ]
+    ] = {}
 
     @classmethod
     def current_repo_root(cls) -> Path | None:
@@ -316,24 +322,38 @@ class InstalledModule:
         or they are collected from the parsed source and stored there."""
 
         effective_root = repo_root if repo_root is not None else cls._repo_root.get()
+        cache_dir = cls._family_cache_dir.get()
+        cache_key = (
+            module_name,
+            cast(type[CollectedFamily[object]], family),
+            stub,
+            effective_root,
+            cache_dir,
+        )
+        if cache_key in cls._family_items_cache:
+            return cast(tuple[ItemT, ...] | None, cls._family_items_cache[cache_key])
         located = cls.located_source(module_name, stub, repo_root=effective_root)
         if located is None:
+            cls._family_items_cache[cache_key] = None
             return None
         path, source = located
         context = CollectedFamilyCacheContext.from_source(
             path=path,
             module_name=module_name,
             source=source,
-            family_cache_dir=cls._family_cache_dir.get(),
+            family_cache_dir=cache_dir,
         )
         cached = context.load_items(family)
         if cached is not None:
+            cls._family_items_cache[cache_key] = cast(tuple[object, ...], cached)
             return cached
         parsed = cls.parse_located(path, module_name, source)
         if parsed is None:
+            cls._family_items_cache[cache_key] = None
             return None
         items = tuple(family.collect(parsed))
         context.store_items(family, items)
+        cls._family_items_cache[cache_key] = cast(tuple[object, ...], items)
         return items
 
     @staticmethod
@@ -364,3 +384,4 @@ class InstalledModule:
         cls._repo_venv_site_packages.cache_clear()
         cls._located_source.cache_clear()
         cls._parsed.cache_clear()
+        cls._family_items_cache.clear()

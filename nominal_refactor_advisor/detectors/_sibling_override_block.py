@@ -125,6 +125,7 @@ class SiblingOverrideBlockProjectionFamily(
     """Per-module compact projection for repeated chained blocks across sibling overrides."""
 
     item_type = CompactMethodBlocksModule
+    focused_report_local_only = False
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[CompactMethodBlocksSite]:
