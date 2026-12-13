@@ -329,6 +329,80 @@ def with_sibling_uses(
     return result.extended(lines, **extra_payload)
 
 
+def with_sibling_field_uses(
+    result: QueryResult,
+    index: RepositoryQueryIndex,
+    siblings: Sequence[RepositoryQueryIndex],
+    field_names: Sequence[str],
+    *,
+    receiver: str = "",
+) -> QueryResult:
+    """Append each sibling repository's reads/writes of `field_names` (optionally scoped to `receiver`)."""
+
+    if not siblings:
+        return result
+    if receiver:
+        tokens = tuple(f"{receiver}.{field_name}" for field_name in field_names)
+        return with_sibling_uses(result, index, siblings, tokens)
+    lines: list[str] = []
+    payload: list[dict[str, object]] = []
+    untyped_payload: list[dict[str, object]] = []
+    preview_cap = 20
+    for sibling in siblings:
+        typed_uses: list[SiblingUse] = []
+        untyped_uses: list[SiblingUse] = []
+        for field_name in field_names:
+            for src_path, line, scope, mode, owner_hint, _depth, recv in (
+                sibling.accesses_by_name(UseAccess).get(field_name, ())
+            ):
+                use = SiblingUse(
+                    location=f"{sibling.relpath(src_path)}:{line}",
+                    repo=sibling.root.name,
+                    target=field_name,
+                    kind=f"{'typed' if recv else 'untyped'} {mode}",
+                    scope=scope,
+                    expr=f"{owner_hint}.{field_name}" + (f"  [{recv}]" if recv else ""),
+                )
+                if recv:
+                    typed_uses.append(use)
+                else:
+                    untyped_uses.append(use)
+        typed_sorted = tuple(
+            sorted(set(typed_uses), key=lambda row: (row.target, row.location, row.kind))
+        )
+        untyped_sorted = tuple(
+            sorted(set(untyped_uses), key=lambda row: (row.target, row.location, row.kind))
+        )
+        lines.append("")
+        untyped_note = (
+            f"; untyped name-only: {len(untyped_sorted)}" if untyped_sorted else ""
+        )
+        lines.append(
+            f"SIBLING FIELD USES in {sibling.root} ({len(typed_sorted)} typed{untyped_note}) of "
+            f"{', '.join(field_names)}:"
+        )
+        lines.extend(use.line_text() for use in typed_sorted[:preview_cap])
+        if len(typed_sorted) > preview_cap:
+            lines.append(f"    ... (+{len(typed_sorted) - preview_cap} more typed field uses)")
+        if untyped_sorted:
+            lines.append(
+                f"  untyped / name-only attribute refs ({len(untyped_sorted)}; receiver type unresolved):"
+            )
+            lines.extend(use.line_text() for use in untyped_sorted[:preview_cap])
+            if len(untyped_sorted) > preview_cap:
+                lines.append(
+                    f"    ... (+{len(untyped_sorted) - preview_cap} more untyped name-only refs)"
+                )
+        payload.extend({**use.to_payload(), "root": str(sibling.root)} for use in typed_sorted)
+        untyped_payload.extend(
+            {**use.to_payload(), "root": str(sibling.root)} for use in untyped_sorted
+        )
+    extra_payload: dict[str, object] = {"sibling_uses": payload}
+    if untyped_payload:
+        extra_payload["sibling_untyped_uses"] = untyped_payload
+    return result.extended(lines, **extra_payload)
+
+
 def load_sibling_indexes(
     roots: Sequence[str],
     *,

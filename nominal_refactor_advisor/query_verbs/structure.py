@@ -23,6 +23,7 @@ from nominal_refactor_advisor.codemod_arguments import (
     ReplacePatternArguments,
 )
 from nominal_refactor_advisor.query_ast import member_source_span
+from nominal_refactor_advisor.query_cross_repo import with_sibling_field_uses
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_report_rows import TextReportRow
 from nominal_refactor_advisor.query_index import (
@@ -1544,6 +1545,21 @@ class FieldQueryVerb(_BatchTargetQueryVerb):
             help="Only show accesses inside for/async for/while/comprehension loops",
         )
         ResultLimit.add_argument(parser, default=30, what="Max sites per category (declare/write/read)")
+
+    @classmethod
+    def execute_for_siblings(
+        cls,
+        index: RepositoryQueryIndex,
+        args: argparse.Namespace,
+        siblings: Sequence[RepositoryQueryIndex],
+    ) -> QueryResult:
+        return with_sibling_field_uses(
+            cls.execute(index, args),
+            index,
+            siblings,
+            cls.target_tokens(args),
+            receiver=str(args.receiver or ""),
+        )
 
     @classmethod
     def execute_one(
