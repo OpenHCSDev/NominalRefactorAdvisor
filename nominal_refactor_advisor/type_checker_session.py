@@ -63,6 +63,7 @@ from nominal_refactor_advisor.ast_tools import (
     FileStat,
     ParsedModule,
     ParsedModuleFact,
+    suspend_cyclic_gc,
     PythonModuleInputs,
     SourceModule,
 )
@@ -3734,7 +3735,7 @@ class TypeErrors:
             TypeCheckerSession.compiler_filesystem(), effective_options,
             cache_policy=cache_policy,
         )
-        with _quiet_mypy():
+        with suspend_cyclic_gc(), _quiet_mypy():
             result = build.build(
                 compiler_sources.entries, effective_options,
                 fscache=compiler_sources.filesystem,
@@ -3821,7 +3822,7 @@ class TypeErrors:
         with tempfile.TemporaryDirectory(prefix="nra-mypy-head-") as head_dir:
             options = TypeErrors.options()
             options.cache_dir = head_dir
-            options.cache_fine_grained = True
+            options.cache_fine_grained = False
             target_db = Path(head_dir) / _mypy_cache_db_relative_path(options)
             target_db.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(baseline_db, target_db)
@@ -3839,7 +3840,7 @@ class TypeErrors:
                 extra_plugins=_deserialized_builtins_plugins(options),
             )
 
-    _FINE_GRAINED_MAX_CHANGED_MODULES: ClassVar[int] = 16
+    _FINE_GRAINED_MAX_CHANGED_MODULES: ClassVar[int] = 64
     _FINE_GRAINED_TIMEOUT_SECONDS: ClassVar[int] = 15
 
     @classmethod
@@ -3908,7 +3909,7 @@ class TypeErrors:
                 TypeCheckerSession.compiler_filesystem(), options,
                 cache_policy=policy,
             )
-            with _quiet_mypy():
+            with suspend_cyclic_gc(), _quiet_mypy():
                 result = build.build(
                     compiler_sources.entries, options,
                     fscache=compiler_sources.filesystem,
@@ -3981,7 +3982,7 @@ class TypeErrors:
                         signal.alarm(previous_alarm)
 
             try:
-                with _quiet_mypy(), _bounded_fg_update():
+                with suspend_cyclic_gc(), _quiet_mypy(), _bounded_fg_update():
                     messages = fg.update(changed_args, removed_args)
             except _FineGrainedUpdateTimeout:
                 return None
@@ -4033,7 +4034,7 @@ class TypeErrors:
                     if fg.graph[mod].path is not None
                 ]
                 try:
-                    with _quiet_mypy(), _bounded_fg_update():
+                    with suspend_cyclic_gc(), _quiet_mypy(), _bounded_fg_update():
                         messages = fg.update(recheck_args, [])
                 except _FineGrainedUpdateTimeout:
                     return None
