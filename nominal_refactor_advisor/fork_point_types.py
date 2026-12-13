@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from multiprocessing import Pipe
 from multiprocessing.connection import Connection
 from pathlib import Path
-from time import monotonic, perf_counter
+from time import monotonic, perf_counter, time as wall_time
 from typing import ClassVar
 
 from nominal_refactor_advisor.ast_tools import PythonModuleInputs
@@ -203,6 +203,9 @@ class ForkPointBaselineCache:
             return None
         return resolved if resolved.is_file() else None
 
+    _KEEP_RECENT_NON_SEED_DBS: ClassVar[int] = 8
+    _PRUNE_MIN_AGE_SECONDS: ClassVar[float] = 120.0
+
     def _update_seed_link(self) -> None:
         link = self.seed_link_path
         link.parent.mkdir(parents=True, exist_ok=True)
@@ -213,6 +216,45 @@ class ForkPointBaselineCache:
             os.replace(tmp, link)
         except OSError:
             tmp.unlink(missing_ok=True)
+        self._prune_stale_baselines()
+
+    def _prune_stale_baselines(self) -> None:
+        """Keep every active seed DB plus the newest non-seed baselines; remove older stale DBs."""
+        now = wall_time()
+        try:
+            active_seeds: set[Path] = {self.db_path.resolve()}
+            seeds_dir = self.root / "seeds"
+            if seeds_dir.is_dir():
+                for seed_link in seeds_dir.glob("*.db"):
+                    try:
+                        active_seeds.add(seed_link.resolve(strict=True))
+                    except OSError:
+                        pass
+            non_seed_candidates: list[tuple[float, Path]] = []
+            for db_file in self.root.glob("*/*.db"):
+                if db_file.parent.name == "seeds":
+                    continue
+                try:
+                    resolved = db_file.resolve()
+                    if resolved in active_seeds:
+                        continue
+                    mtime = db_file.stat().st_mtime
+                except OSError:
+                    continue
+                non_seed_candidates.append((mtime, db_file))
+            non_seed_candidates.sort(reverse=True)
+            for mtime, stale_db in non_seed_candidates[self._KEEP_RECENT_NON_SEED_DBS :]:
+                if now - mtime < self._PRUNE_MIN_AGE_SECONDS:
+                    continue
+                for target in (
+                    stale_db,
+                    Path(f"{stale_db}-wal"),
+                    Path(f"{stale_db}-shm"),
+                    stale_db.with_suffix(".errors.pickle"),
+                ):
+                    target.unlink(missing_ok=True)
+        except OSError:
+            pass
 
     def load(self) -> StoredForkPointBaseline | None:
         if not self.db_path.is_file() or not self.errors_path.is_file():
