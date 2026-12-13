@@ -3631,6 +3631,77 @@ _TYPE_ERRORS_BASELINE_CHILD = (
 )
 
 
+class PendingTypeErrorsChild:
+    """An isolated mypy diagnostic child running concurrently with structural analysis.
+
+    Uses unlinked temporary files for stdin/stdout/stderr so large pickled payloads
+    never block on OS pipe buffers and the parent stays single-threaded (fork-safe).
+    """
+
+    def __init__(self, script: str, payload: bytes, label: str) -> None:
+        self._label = label
+        self._finished = False
+        stdin_file = tempfile.TemporaryFile()
+        stdin_file.write(payload)
+        stdin_file.seek(0)
+        self._stdout_file = tempfile.TemporaryFile()
+        self._stderr_file = tempfile.TemporaryFile()
+        try:
+            self._proc = subprocess.Popen(
+                ChildSearchPath.this_package().isolated_argv(script),
+                stdin=stdin_file,
+                stdout=self._stdout_file,
+                stderr=self._stderr_file,
+                env=ChildSearchPath.this_package().environment(),
+            )
+        except BaseException:
+            self._stdout_file.close()
+            self._stderr_file.close()
+            raise
+        finally:
+            stdin_file.close()
+
+    def wait_bytes(self) -> bytes:
+        if self._finished:
+            raise RuntimeError(f"the {self._label} child was already collected")
+        self._finished = True
+        try:
+            rc = self._proc.wait()
+            self._stdout_file.seek(0)
+            stdout = self._stdout_file.read()
+            if rc != 0:
+                self._stderr_file.seek(0)
+                stderr = self._stderr_file.read()
+                raise RuntimeError(
+                    f"the {self._label} child process failed:\n"
+                    + stderr.decode(errors="replace")[-2000:]
+                )
+            return stdout
+        finally:
+            self._stdout_file.close()
+            self._stderr_file.close()
+
+    def wait_errors(self) -> TypeErrors:
+        found: dict[str, tuple[str, ...]] = pickle.loads(self.wait_bytes())
+        return TypeErrors(found)
+
+    def terminate(self) -> None:
+        if self._finished:
+            return
+        self._finished = True
+        try:
+            if self._proc.poll() is None:
+                self._proc.terminate()
+                try:
+                    self._proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    self._proc.kill()
+                    self._proc.wait()
+        finally:
+            self._stdout_file.close()
+            self._stderr_file.close()
+
+
 def _run_type_errors_child(script: str, payload: bytes, label: str) -> bytes:
     """Execute one isolated mypy diagnostic child and return its pickled stdout."""
     child = subprocess.run(
@@ -4209,6 +4280,30 @@ class TypeErrors:
         )
         found: dict[str, tuple[str, ...]] = pickle.loads(stdout)
         return cls(found)
+
+    @classmethod
+    def start_child_incremental(
+        cls,
+        head: SourceState,
+        base: SourceState,
+        baseline_db: Path,
+        *,
+        namespace_scope: str,
+        base_errors: TypeErrors | None = None,
+    ) -> PendingTypeErrorsChild | TypeErrors:
+        """Launch an incremental head build in an isolated child without blocking."""
+
+        cls.require_available()
+        if base_errors is not None and head.state == base.state:
+            return base_errors
+        request = pickle.dumps((
+            head.state, base.state, str(baseline_db), namespace_scope,
+            None if base_errors is None else dict(base_errors.by_file),
+            PythonModuleInputs.current(),
+        ))
+        return PendingTypeErrorsChild(
+            _TYPE_ERRORS_INCREMENTAL_CHILD, request, "incremental type-error build's",
+        )
 
     @classmethod
     def in_child_incremental(

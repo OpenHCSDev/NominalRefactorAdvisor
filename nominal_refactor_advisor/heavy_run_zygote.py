@@ -57,6 +57,7 @@ from nominal_refactor_advisor.fork_point_types import (
     ForkPointKey,
     ForkPointSeed,
     ForkPointTypes,
+    PendingTypeComparison,
     WarmBuildPool,
     WarmBuildSeedRequired,
     WarmBuildSlot,
@@ -549,6 +550,42 @@ class BrokeredWarmBuild[Answer](ForkPointBuild):
         if not isinstance(reply, ForkPointBuild):
             raise TypeError(f'Expected a fork-point build, got {type(reply).__name__}')
         return reply
+
+    def start_compared(
+        self,
+        key: ForkPointKey,
+        head: SourceState,
+        base: SourceState,
+        *,
+        baseline_inputs: PythonModuleInputs | None = None,
+        on_finish: Callable[[], None] | None = None,
+    ) -> PendingTypeComparison:
+        def _release() -> None:
+            with self._exchange:
+                self.channel.send(ReleasedWarmBuild[Answer](key))
+            if on_finish is not None:
+                on_finish()
+
+        with self._exchange:
+            self.channel.send(LookupWarmBuild[Answer](key))
+            reply = self._receive_build()
+            if reply.needs_seed:
+                seed_inputs = (
+                    PythonModuleInputs.current()
+                    if baseline_inputs is None
+                    else baseline_inputs
+                )
+                self.channel.send(RequestedWarmBuild[Answer](ForkPointSeed(
+                    key, TextState(base.state), seed_inputs,
+                )))
+                reply = self._receive_build()
+        try:
+            return reply.start_compared(
+                key, head, base, baseline_inputs=baseline_inputs, on_finish=_release,
+            )
+        except BaseException:
+            _release()
+            raise
 
     def compared(
         self,
