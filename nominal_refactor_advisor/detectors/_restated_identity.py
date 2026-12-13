@@ -10,6 +10,7 @@ from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
     ParsedModuleSet,
     collect_family_items,
+    suspend_cyclic_gc,
 )
 
 from nominal_refactor_advisor.class_identity_observations import (
@@ -169,42 +170,43 @@ class RestatedIdentityDetector(
         if not target_modules:
             return []
         local_decl_strings: set[str] = set()
-        for m in target_modules:
-            local_decl_strings.add(m.module_name)
-            for item in collect_family_items(m, DeclaredIdentityFamily):
-                for cls_decl in item.classes:
-                    local_decl_strings.add(cls_decl.name)
-                    for _attr, val in cls_decl.constants:
-                        local_decl_strings.add(val)
-                    for _attr, val in cls_decl.keywords:
-                        local_decl_strings.add(val)
-                    for val in cls_decl.enumerators:
-                        local_decl_strings.add(val)
-        local_decl_strings.discard("")
-        site_items = [
-            item
-            for m in target_modules
-            for item in collect_family_items(m, IdentitySpellingFamily)
-        ]
-        if local_decl_strings:
-            quoted_tokens = tuple(
-                q
-                for tok in local_decl_strings
-                for q in (f'"{tok}"', f"'{tok}'")
+        with suspend_cyclic_gc():
+            for m in target_modules:
+                local_decl_strings.add(m.module_name)
+                for item in collect_family_items(m, DeclaredIdentityFamily):
+                    for cls_decl in item.classes:
+                        local_decl_strings.add(cls_decl.name)
+                        for _attr, val in cls_decl.constants:
+                            local_decl_strings.add(val)
+                        for _attr, val in cls_decl.keywords:
+                            local_decl_strings.add(val)
+                        for val in cls_decl.enumerators:
+                            local_decl_strings.add(val)
+            local_decl_strings.discard("")
+            site_items = [
+                item
+                for m in target_modules
+                for item in collect_family_items(m, IdentitySpellingFamily)
+            ]
+            if local_decl_strings:
+                quoted_tokens = tuple(
+                    q
+                    for tok in local_decl_strings
+                    for q in (f'"{tok}"', f"'{tok}'")
+                )
+                for m in modules:
+                    if includes_path(m.path):
+                        continue
+                    source = m.source
+                    if any(tok in source for tok in quoted_tokens):
+                        site_items.extend(collect_family_items(m, IdentitySpellingFamily))
+            if not site_items:
+                return []
+            decl_items = tuple(
+                item
+                for m in modules
+                for item in collect_family_items(m, DeclaredIdentityFamily)
             )
-            for m in modules:
-                if includes_path(m.path):
-                    continue
-                source = m.source
-                if any(tok in source for tok in quoted_tokens):
-                    site_items.extend(collect_family_items(m, IdentitySpellingFamily))
-        if not site_items:
-            return []
-        decl_items = tuple(
-            item
-            for m in modules
-            for item in collect_family_items(m, DeclaredIdentityFamily)
-        )
         projections_by_family: dict[type[CollectedFamily], Sequence[object]] = {
             IdentitySpellingFamily: tuple(site_items),
             DeclaredIdentityFamily: decl_items,

@@ -158,7 +158,7 @@ class _NameBindingsNodeProbe(ShallowAstNodeProbe):
 
     def visit_Name(self, node: ast.Name) -> None:
         self.named.add(node.id)
-        if not LoadContextProbe.is_load_context(node.ctx):
+        if not isinstance(node.ctx, ast.Load):
             self.counts[node.id] += 1
             self.non_from_bound.add(node.id)
 
@@ -292,10 +292,27 @@ class NameBindings(ParsedModuleFact):
     @classmethod
     def derive(cls, parsed_module: ParsedModule) -> NameBindings:
         qualified_names = parsed_module.fact(QualifiedNames)
-        nodes = parsed_module.syntax_index.breadth_first_nodes
         probe = _NameBindingsNodeProbe(qualified_names)
-        for node in nodes:
-            probe.visit(node)
+        stack: list[ast.AST] = [parsed_module.module]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, ast.Name):
+                probe.visit_Name(node)
+            elif isinstance(node, ast.arg):
+                probe.visit_arg(node)
+            elif isinstance(node, ast.ImportFrom):
+                probe.visit_ImportFrom(node)
+            elif isinstance(node, ast.Import):
+                probe.visit_Import(node)
+            elif isinstance(node, ast.ClassDef):
+                probe.visit_ClassDef(node)
+            elif isinstance(node, ast.FunctionDef):
+                probe.visit_FunctionDef(node)
+            elif isinstance(node, ast.AsyncFunctionDef):
+                probe.visit_AsyncFunctionDef(node)
+            elif isinstance(node, ast.AnnAssign):
+                probe.visit_AnnAssign(node)
+            stack.extend(ast.iter_child_nodes(node))
         counts = probe.counts
         imports = module_import_aliases(parsed_module)
         found: dict[str, tuple[int, str]] = {}
@@ -617,19 +634,39 @@ class DeclaredIdentityFamily(ShapeFamily[ModuleDeclarations]):
     ) -> Iterator[tuple[str, tuple[str, ...]]]:
         """Each module an import statement names, with the names a `from` takes from it."""
 
-        for node in parsed_module.syntax_index.breadth_first_nodes:
-            match node:
-                case ast.Import(names=aliases):
-                    for alias in aliases:
+        stack: list[Sequence[ast.stmt]] = [parsed_module.module.body]
+        while stack:
+            for stmt in stack.pop():
+                if isinstance(stmt, ast.Import):
+                    for alias in stmt.names:
                         yield alias.name, ()
-                case ast.ImportFrom(module=imported, level=level, names=aliases):
+                elif isinstance(stmt, ast.ImportFrom):
                     module = (
                         parsed_module.module_path_identity.resolve_import_from_module(
-                            imported_module=imported, level=level
+                            imported_module=stmt.module, level=stmt.level
                         )
                     )
                     if module is not None:
-                        yield module, tuple(alias.name for alias in aliases)
+                        yield module, tuple(alias.name for alias in stmt.names)
+                elif isinstance(
+                    stmt, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.With, ast.AsyncWith)
+                ):
+                    stack.append(stmt.body)
+                elif isinstance(stmt, (ast.If, ast.For, ast.AsyncFor, ast.While)):
+                    stack.append(stmt.body)
+                    if stmt.orelse:
+                        stack.append(stmt.orelse)
+                elif isinstance(stmt, (ast.Try, ast.TryStar)):
+                    stack.append(stmt.body)
+                    for handler in stmt.handlers:
+                        stack.append(handler.body)
+                    if stmt.orelse:
+                        stack.append(stmt.orelse)
+                    if stmt.finalbody:
+                        stack.append(stmt.finalbody)
+                elif isinstance(stmt, ast.Match):
+                    for case in stmt.cases:
+                        stack.append(case.body)
 
     NAME = "__name__"
     STAR = "*"

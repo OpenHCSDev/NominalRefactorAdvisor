@@ -17,6 +17,7 @@ from nominal_refactor_advisor.ast_tools import (
     ParsedModule,
     ParsedModuleSet,
     collect_family_items,
+    suspend_cyclic_gc,
 )
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
@@ -454,7 +455,7 @@ class FamilyMemberFlattenedToBuiltinDetector(CompactClassIndexMultiProjectionDet
         if not target_coercions and not target_literals:
             return []
 
-        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
         classes = class_index.classes_by_symbol
         target_paths = frozenset(m.file_path for m in target_modules)
 
@@ -524,21 +525,46 @@ class FamilyMemberFlattenedToBuiltinDetector(CompactClassIndexMultiProjectionDet
         if not target_coercions and not collapsing_attrs:
             return []
 
-        # Collect class-body-only facts (zero function-body AST walks) for all
-        # non-target modules declaring classes, plus full projections only for
-        # target modules and modules mentioning collapsing_attrs.
+        # Collect coercions first for target modules and non-target modules with
+        # attribute-access syntax for collapsing_attrs (`.attr`), then collect
+        # class-body-only facts only for non-target modules mentioning active attrs/fields.
         class_modules_list: list[FlatteningModule] = list(target_flattening)
         coercion_modules_list: list[FlatteningModule] = list(target_flattening)
-        for module in modules:
-            if module.file_path in target_paths:
-                continue
-            source = module.source
-            if collapsing_attrs and any(attr in source for attr in collapsing_attrs):
-                full_items = collect_family_items(module, FlatteningProjectionFamily)
-                class_modules_list.extend(full_items)
-                coercion_modules_list.extend(full_items)
-            elif "class " in source:
-                class_modules_list.append(_class_only(module))
+        coercion_paths: set[str] = set(target_paths)
+        collapsing_dot_tokens = tuple(f".{attr}" for attr in collapsing_attrs)
+        with suspend_cyclic_gc():
+            if collapsing_dot_tokens:
+                for module in modules:
+                    if module.file_path in target_paths:
+                        continue
+                    source = module.source
+                    if any(tok in source for tok in collapsing_dot_tokens):
+                        full_items = collect_family_items(module, FlatteningProjectionFamily)
+                        class_modules_list.extend(full_items)
+                        coercion_modules_list.extend(full_items)
+                        coercion_paths.add(module.file_path)
+            needed_class_tokens = tuple(
+                {
+                    coercion.attr
+                    for mod in coercion_modules_list
+                    for coercion in mod.coercions
+                }
+                | {
+                    coercion.receiver_field
+                    for mod in coercion_modules_list
+                    for coercion in mod.coercions
+                    if not coercion.receiver_class and coercion.receiver_field
+                }
+            )
+            if needed_class_tokens:
+                for module in modules:
+                    if module.file_path in coercion_paths:
+                        continue
+                    source = module.source
+                    if "class " in source and any(
+                        tok in source for tok in needed_class_tokens
+                    ):
+                        class_modules_list.append(_class_only(module))
 
         findings = [
             finding
