@@ -379,6 +379,17 @@ class StaleReferences:
             reads=tuple(reads),
         )
 
+    def _build_read(
+        self, path: str, line: int, scope: str, hint: str, name: str, receiver: str
+    ) -> StaleMemberRead:
+        return StaleMemberRead(
+            location=f"{self.index.relpath(path)}:{line}",
+            scope=scope,
+            expression=f"{hint}.{name}",
+            member=name,
+            receiver=receiver,
+        )
+
     def reads(self, within: Collection[str] = ()) -> tuple[StaleMemberRead, ...]:
         """Every stale read, or only those in the source files `within` names."""
 
@@ -396,15 +407,7 @@ class StaleReferences:
                     if receiver not in index.classes_by_fqn:
                         continue
                     if self.family(receiver).lacks(name):
-                        found.append(
-                            StaleMemberRead(
-                                location=f"{index.relpath(path)}:{line}",
-                                scope=scope,
-                                expression=f"{hint}.{name}",
-                                member=name,
-                                receiver=receiver,
-                            )
-                        )
+                        found.append(self._build_read(path, line, scope, hint, name, receiver))
             return tuple(sorted(found, key=lambda read: read.location))
         for name, sites in index.accesses_by_name(ReadAccess).items():
             if name.startswith("__") and name.endswith("__"):
@@ -413,15 +416,7 @@ class StaleReferences:
                 if receiver not in index.classes_by_fqn:
                     continue
                 if self.family(receiver).lacks(name):
-                    found.append(
-                        StaleMemberRead(
-                            location=f"{index.relpath(path)}:{line}",
-                            scope=scope,
-                            expression=f"{hint}.{name}",
-                            member=name,
-                            receiver=receiver,
-                        )
-                    )
+                    found.append(self._build_read(path, line, scope, hint, name, receiver))
         return tuple(sorted(found, key=lambda read: read.location))
 
     def _accepted_keywords(self, func_fqn: str, receiver: str) -> frozenset[str] | None:

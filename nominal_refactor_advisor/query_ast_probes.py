@@ -562,7 +562,7 @@ class _FirstUseIndex(_ModuleSyntaxProbe):
 
     def label(self, node: ast.expr) -> str:
         if node not in self._labels:
-            self._labels[node] = node.id if isinstance(node, ast.Name) else ast.unparse(node)
+            self._labels[node] = _bare_name_id(node) or ast.unparse(node)
         return self._labels[node]
 
     def _syntax_weight(self, node: ast.AST) -> int:
@@ -600,7 +600,7 @@ class _FirstUseIndex(_ModuleSyntaxProbe):
         if wanted is None:
             return
         labels: set[str] | None
-        if isinstance(node, ast.Name):
+        if _bare_name_id(node):
             # Parsed names differ in spelling/context, never in subtree size.
             labels = next(iter(wanted.values()))
         else:
@@ -645,7 +645,7 @@ class _FirstUseIndex(_ModuleSyntaxProbe):
             if offset < len(positions) and positions[offset] < end:
                 rank, member, literal = self._uses[bound][positions[offset]]
                 return member, literal, rank == 0
-        return "", False, not isinstance(target, ast.Name)
+        return "", False, not _bare_name_id(target)
 
 
 def _self_call(node: ast.expr, leading: str) -> str:

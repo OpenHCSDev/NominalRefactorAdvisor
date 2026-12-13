@@ -11,27 +11,16 @@ from pathlib import Path
 from nominal_refactor_advisor.cache_tokens import ReprCacheTokenMixin
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.query_ast import (
-    _class_bases_with_pep695_generic,
+    _build_class_record,
     _ClassDefListProbe,
-    _dataclass_decorator_flags,
-    _decorator_label,
-    _expr_label,
-    _extract_class_members,
-    _extract_dataclass_fields,
-    _extract_enum_member_values,
-    _extract_family_key_spec,
-    _is_nominal_family_class,
-    _node_end_line,
-    _resolve_expr_to_symbol,
     _TopLevelImportStatementCollector,
 )
-from nominal_refactor_advisor.query_ast_probes import _FirstUseIndex
 from nominal_refactor_advisor.query_collector import (
     _ClassBodyPrecollectProbe,
     _ReferenceAndFieldCollector,
-    first_docstring_line,
 )
 from nominal_refactor_advisor.query_compilation import (
+    ModuleCompilationStamp,
     query_runtime_identity,
 )
 from nominal_refactor_advisor.query_records import (
@@ -64,29 +53,11 @@ def parse_external_module_classes(
         cls_probe.visit(stmt)
     class_defs = cls_probe.class_defs
     local_names = frozenset(cls_node.name for cls_node in class_defs)
-    collector = _ReferenceAndFieldCollector(
-        module_name=module_name,
-        top_bindings=top_bindings,
-        local_top_level=local_names,
-        local_class_names=local_names,
-        first_uses=_FirstUseIndex.of(tree),
+    collector = _ReferenceAndFieldCollector.for_external(
+        module_name, top_bindings, local_names, tree
     )
     cls_map: dict[str, QueryClassRecord] = {}
     for stmt in class_defs:
-        raw_bases, resolved_bases = _class_bases_with_pep695_generic(
-            stmt,
-            tuple(_expr_label(b) for b in stmt.bases),
-            tuple(
-                _resolve_expr_to_symbol(b, top_bindings, module_name, local_names)
-                for b in stmt.bases
-            ),
-        )
-        members = _extract_class_members(stmt)
-        is_dc = any(_dataclass_decorator_flags(d)[0] for d in stmt.decorator_list)
-        dc_fields, _external_factories = _extract_dataclass_fields(stmt) if is_dc else ((), ())
-        is_abs = any(m[4] for m in members) or any(
-            b.rsplit(".", 1)[-1] == "ABC" for b in raw_bases
-        )
         member_types: dict[str, tuple[str, str]] = {}
         precollect = _ClassBodyPrecollectProbe(collector, member_types)
         for body_stmt in stmt.body:
@@ -96,37 +67,24 @@ def parse_external_module_classes(
             for name, (val_t, elem_t) in sorted(member_types.items())
             if val_t or elem_t
         )
-        cls_map[stmt.name] = QueryClassRecord(
-            fqn=f"{module_name}.{stmt.name}",
-            owner_module=module_name,
-            local_qualname=stmt.name,
-            line_span=(stmt.lineno, _node_end_line(stmt)),
-            doc_summary=first_docstring_line(stmt),
-            decorator_names=tuple(_decorator_label(d) for d in stmt.decorator_list),
+        cls_map[stmt.name] = _build_class_record(
+            stmt,
+            module_name=module_name,
+            qual=stmt.name,
+            top_bindings=top_bindings,
+            local_top_level=local_names,
             free_names=(),
-            short_name=stmt.name,
-            raw_bases=raw_bases,
-            resolved_bases=resolved_bases,
-            dataclass_flags=(is_dc, False, False),
-            is_nominal_family=_is_nominal_family_class(stmt, raw_bases),
-            is_abstract=is_abs,
-            members=members,
-            dataclass_fields=dc_fields,
-            family_key_spec=_extract_family_key_spec(stmt),
-            enum_member_values=_extract_enum_member_values(stmt, raw_bases),
             member_types=member_type_rows,
+            include_full_dataclass_flags=False,
         )
     return cls_map, top_bindings
 
 
 @dataclass(frozen=True)
-class ExternalModuleInput(ReprCacheTokenMixin):
+class ExternalModuleInput(ReprCacheTokenMixin, ModuleCompilationStamp):
     """Every input to external class extraction, independent of its consumers."""
 
     identity: PythonModulePathIdentity
-    source_digest: str
-    producer_revision: str
-    interpreter: tuple[str, str, str]
 
 
 @dataclass(frozen=True)

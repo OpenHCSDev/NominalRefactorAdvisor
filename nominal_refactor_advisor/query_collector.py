@@ -1046,6 +1046,22 @@ class _NestedFunctionDeclaration:
 class _ReferenceAndFieldCollector(AstNodeVisitor):
     """Single-pass AST collector for cross-module refs, typed field accesses, calls, rosters, and argv builders."""
 
+    @classmethod
+    def for_external(
+        cls,
+        module_name: str,
+        top_bindings: Mapping[str, str],
+        local_names: frozenset[str],
+        tree: ast.Module,
+    ) -> _ReferenceAndFieldCollector:
+        return cls(
+            module_name=module_name,
+            top_bindings=top_bindings,
+            local_top_level=local_names,
+            local_class_names=local_names,
+            first_uses=_FirstUseIndex.of(tree),
+        )
+
     def __init__(
         self,
         *,

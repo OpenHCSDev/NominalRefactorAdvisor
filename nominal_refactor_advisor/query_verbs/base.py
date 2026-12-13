@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import argparse
-from abc import ABC, abstractmethod
+from abc import abstractmethod
 from collections.abc import Sequence
 from pathlib import Path
 from typing import ClassVar
@@ -18,7 +18,7 @@ from nominal_refactor_advisor.query_records import (
 from nominal_refactor_advisor.query_root import QueryRoot
 
 
-class QueryVerb(CommandExamples, ABC, metaclass=AutoRegisterMeta):
+class QueryVerb(CommandExamples, metaclass=AutoRegisterMeta):
     """Nominal family of interactive `nra query` subcommands.
 
     The registry imports every module of the `query_verbs` package on its first read, so a
@@ -187,10 +187,13 @@ class _BatchTargetQueryVerb(SubtreeScoped):
 
     @classmethod
     def require_implicit_root_targets(cls, targets: tuple[str, ...]) -> None:
-        files = tuple(target for target in targets if Path(target).is_file())
-        if files:
+        file_targets: list[str] = []
+        for target in targets:
+            if Path(target).is_file():
+                file_targets.append(target)
+        if file_targets:
             raise ValueError(
-                f"Positional file target(s) {files!r} do not select a query root; "
+                f"Positional file target(s) {tuple(file_targets)!r} do not select a query root; "
                 "pass a file root explicitly with --root FILE (or --root . to retain all targets)"
             )
 
@@ -265,9 +268,11 @@ class _OptionalTargetQueryVerb(SubtreeScoped):
     @classmethod
     def _split_target_and_root(cls, args: argparse.Namespace) -> tuple[str, Path]:
         raw_target = str(args.target or "").strip()
-        if args.root_override is None and args.root is None and raw_target and Path(raw_target).is_dir():
+        if QueryRoot.has_root(args.root, args.root_override):
+            return raw_target, QueryRoot.resolve(args.root, args.root_override)
+        if raw_target and Path(raw_target).is_dir():
             return "", QueryRoot.resolve(raw_target, None)
-        return raw_target, QueryRoot.resolve(args.root, args.root_override)
+        return raw_target, QueryRoot.resolve(None, None)
 
     @classmethod
     def resolve_root(cls, args: argparse.Namespace) -> Path:

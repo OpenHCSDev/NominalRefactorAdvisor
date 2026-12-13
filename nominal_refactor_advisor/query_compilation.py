@@ -35,15 +35,21 @@ def query_runtime_identity() -> tuple[str, str, str]:
 
 
 @dataclass(frozen=True)
-class ModuleCompilationContext(PythonImportNamespace):
+class ModuleCompilationStamp:
+    """Authenticated source digest and runtime environment shared by compilation inputs."""
+
+    source_digest: str
+    producer_revision: str
+    interpreter: tuple[str, str, str]
+
+
+@dataclass(frozen=True)
+class ModuleCompilationContext(PythonImportNamespace, ModuleCompilationStamp):
     """Authenticated source and environment, before positioned syntax is prepared."""
 
     import_name: str
     relative_import_package: str
     repository_roots: tuple[str, ...]
-    source_digest: str
-    producer_revision: str
-    interpreter: tuple[str, str, str]
 
     @property
     def package_name(self) -> str:

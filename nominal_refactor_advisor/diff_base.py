@@ -17,6 +17,7 @@ import time
 from typing import ClassVar
 
 
+from nominal_refactor_advisor.query_summary_cache import CapturedSourceQuerySource
 from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope
 from nominal_refactor_advisor.heavy_run_messages import code_identity
@@ -90,7 +91,6 @@ from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.query_ast import _extract_class_members
 from nominal_refactor_advisor.query_index import (
-    CapturedSourceQuerySource,
     QueryIndexIdentity,
     RepositoryQueryIndex,
 )

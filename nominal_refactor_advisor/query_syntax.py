@@ -41,6 +41,16 @@ class QuerySourceText:
         return tuple(f"{line:5d} | {self.lines[line - 1]}" for line in range(start + 1, stop + 1))
 
 
+def decode_pickle_record[Record](
+    raw_bytes: bytes, record_type: type[Record], source_label: object
+) -> Record:
+    """Decode one pickled cache payload and verify its declared runtime type once."""
+    raw: object = pickle.loads(raw_bytes)
+    if not isinstance(raw, record_type):
+        raise TypeError(f"Invalid {record_type.__name__} at {source_label}")
+    return raw
+
+
 class QuerySyntaxInput(ABC):
     """An authenticated location for one original positioned syntax payload."""
 
@@ -58,10 +68,7 @@ class QuerySyntaxInput(ABC):
 
     def decode_tree(self, syntax: bytes) -> ast.Module:
         """Decode one positioned syntax certificate without retaining its AST."""
-        tree: object = pickle.loads(syntax)
-        if not isinstance(tree, ast.Module):
-            raise TypeError(f"Invalid captured syntax for {self.cache_key}")
-        return tree
+        return decode_pickle_record(syntax, ast.Module, self.cache_key)
 
 
 class QuerySourceSnapshot(ABC):

@@ -13,9 +13,25 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from nominal_refactor_advisor.ast_projection import AstNodeVisitor
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import UseAccess
 from nominal_refactor_advisor.query_report_rows import CallSiteRow
+
+
+class _CallLineCollector(AstNodeVisitor):
+    def __init__(self) -> None:
+        self.by_line: dict[int, list[ast.Call]] = {}
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self.by_line.setdefault(node.lineno, []).append(node)
+        self.generic_visit(node)
+
+
+def _collect_calls_by_line(tree: ast.Module) -> dict[int, list[ast.Call]]:
+    collector = _CallLineCollector()
+    collector.visit(tree)
+    return collector.by_line
 
 
 @dataclass(frozen=True)
@@ -143,6 +159,24 @@ class SiblingUses:
         rows = list(self._untyped_receiver_rows())
         return tuple(sorted(set(rows), key=lambda row: (row.target, row.location, row.kind)))
 
+    def _row(
+        self,
+        *,
+        location: str,
+        target: ForeignTarget,
+        kind: str,
+        scope: str,
+        expr: str,
+    ) -> SiblingUse:
+        return SiblingUse(
+            location=location,
+            repo=self.repo,
+            target=target.label,
+            kind=kind,
+            scope=scope,
+            expr=expr,
+        )
+
     def _subclass_rows(self) -> Iterable[SiblingUse]:
         for target in self.targets:
             if target.member:
@@ -150,10 +184,9 @@ class SiblingUses:
             for cls_rec in self.sibling.classes_by_fqn.values():
                 if any(target.names_family_member(base) for base in cls_rec.resolved_bases):
                     path = self.sibling.module_source_path(cls_rec.owner_module)
-                    yield SiblingUse(
+                    yield self._row(
                         location=f"{self.sibling.relpath(path)}:{cls_rec.start_line}",
-                        repo=self.repo,
-                        target=target.label,
+                        target=target,
                         kind="subclass",
                         scope=cls_rec.owner_module,
                         expr=cls_rec.local_qualname,
@@ -167,10 +200,9 @@ class SiblingUses:
                     continue
                 for target in self.targets:
                     if target.names_target(ref_target):
-                        yield SiblingUse(
+                        yield self._row(
                             location=f"{rel_path}:{line}",
-                            repo=self.repo,
-                            target=target.label,
+                            target=target,
                             kind=role,
                             scope=scope,
                             expr=expr,
@@ -189,10 +221,9 @@ class SiblingUses:
                     target.names_family_member(fqn)
                     for fqn in (receiver, *self.sibling.c3_mro(receiver))
                 ):
-                    yield SiblingUse(
+                    yield self._row(
                         location=f"{self.sibling.relpath(src_path)}:{line}",
-                        repo=self.repo,
-                        target=target.label,
+                        target=target,
                         kind=f"typed {mode}",
                         scope=scope,
                         expr=f"{owner_hint}.{target.member}",
@@ -216,10 +247,9 @@ class SiblingUses:
                 mro = self.sibling.c3_mro(enclosing_cls_fqn)
                 for target in matching_targets:
                     if any(target.names_family_member(fqn) for fqn in mro):
-                        yield SiblingUse(
+                        yield self._row(
                             location=f"{rel_path}:{line}",
-                            repo=self.repo,
-                            target=target.label,
+                            target=target,
                             kind="super call",
                             scope=scope,
                             expr=f"super().{member}(...)",
@@ -234,15 +264,13 @@ class SiblingUses:
             ):
                 if receiver:
                     continue
-                yield SiblingUse(
+                yield self._row(
                     location=f"{self.sibling.relpath(src_path)}:{line}",
-                    repo=self.repo,
-                    target=target.label,
+                    target=target,
                     kind=f"untyped {mode}",
                     scope=scope,
                     expr=f"{owner_hint}.{target.member}",
                 )
-
 
     def _keyword_rows(self) -> Iterable[SiblingUse]:
         """`Declaration(member=...)` constructions: the call index keeps no keywords, so only
@@ -251,7 +279,7 @@ class SiblingUses:
         member_targets = tuple(target for target in self.targets if target.member)
         if not member_targets:
             return
-        trees: dict[str, ast.Module] = {}
+        calls_by_file: dict[str, dict[int, list[ast.Call]]] = {}
         for src_path, refs in self.sibling.references_by_path.items():
             for ref_target, line, scope, role, _expr in refs:
                 if role != "call":
@@ -259,23 +287,20 @@ class SiblingUses:
                 for target in member_targets:
                     if not target.names_declaration(ref_target):
                         continue
-                    if src_path not in trees:
-                        trees[src_path] = ast.parse(Path(src_path).read_text(encoding="utf-8"))
-                    for node in ast.walk(trees[src_path]):
-                        match node:
-                            case ast.Call(lineno=call_line, keywords=keywords) if (
-                                call_line == line
-                            ):
-                                for keyword in keywords:
-                                    if keyword.arg == target.member:
-                                        yield SiblingUse(
-                                            location=f"{self.sibling.relpath(src_path)}:{line}",
-                                            repo=self.repo,
-                                            target=target.label,
-                                            kind="keyword argument",
-                                            scope=scope,
-                                            expr=f"{ast.unparse(node.func)}({keyword.arg}=...)",
-                                        )
+                    if src_path not in calls_by_file:
+                        calls_by_file[src_path] = _collect_calls_by_line(
+                            ast.parse(Path(src_path).read_text(encoding="utf-8"))
+                        )
+                    for call_node in calls_by_file[src_path].get(line, ()):
+                        for keyword in call_node.keywords:
+                            if keyword.arg == target.member:
+                                yield self._row(
+                                    location=f"{self.sibling.relpath(src_path)}:{line}",
+                                    target=target,
+                                    kind="keyword argument",
+                                    scope=scope,
+                                    expr=f"{ast.unparse(call_node.func)}({keyword.arg}=...)",
+                                )
 
 
 def with_sibling_uses(

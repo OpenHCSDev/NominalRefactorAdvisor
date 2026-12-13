@@ -10,12 +10,13 @@ class _RootOption(argparse.Action):
         self, parser: argparse.ArgumentParser, namespace: argparse.Namespace,
         values: object, option_string: str | None = None,
     ) -> None:
-        if not isinstance(values, str) or not values:
+        text = "" if values is None else str(values)
+        if not text:
             raise argparse.ArgumentError(self, 'a repository root must be a path')
         previous = getattr(namespace, self.dest, None)
-        if previous is not None and Path(previous).resolve() != Path(values).resolve():
-            raise argparse.ArgumentError(self, f'conflicting repository roots: {previous!r} and {values!r}')
-        setattr(namespace, self.dest, values)
+        if previous is not None and Path(previous).resolve() != Path(text).resolve():
+            raise argparse.ArgumentError(self, f'conflicting repository roots: {previous!r} and {text!r}')
+        setattr(namespace, self.dest, text)
 
 
 class QueryRoot:
@@ -35,17 +36,31 @@ class QueryRoot:
         parser.add_argument('root', nargs='?', default=None, metavar='ROOT', help='Repository root (default: .)')
 
     @staticmethod
-    def _agree(first: str | None, second: str | None) -> str | None:
-        if first == '' or second == '':
-            raise ValueError('A repository root must be a nonempty path')
-        if first is not None and second is not None and Path(first).resolve() != Path(second).resolve():
-            raise ValueError(f'Conflicting repository roots: {first!r} and {second!r}')
-        return second if second is not None else first
+    def has_root(*roots: str | None) -> bool:
+        return any(root is not None for root in roots)
+
+    @staticmethod
+    def _merge_roots(*roots: str | None) -> str | None:
+        present: list[str] = []
+        for root in roots:
+            if root is None:
+                continue
+            if not root:
+                raise ValueError('A repository root must be a nonempty path')
+            present.append(root)
+        if not present:
+            return None
+        chosen = present[0]
+        chosen_resolved = Path(chosen).resolve()
+        for other in present[1:]:
+            if Path(other).resolve() != chosen_resolved:
+                raise ValueError(f'Conflicting repository roots: {chosen!r} and {other!r}')
+        return present[-1]
 
     @classmethod
     def normalize(cls, args: argparse.Namespace) -> None:
-        args.root_override = cls._agree(args.root_before_verb, args.root_override)
+        args.root_override = cls._merge_roots(args.root_before_verb, args.root_override)
 
     @classmethod
     def resolve(cls, positional: str | None, explicit: str | None) -> Path:
-        return Path(cls._agree(positional, explicit) or '.')
+        return Path(cls._merge_roots(positional, explicit) or '.')
