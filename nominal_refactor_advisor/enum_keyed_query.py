@@ -183,6 +183,11 @@ class EnumKeyedDerivedMapFacadeComponentBuilder:
     def can_contain_facade(module: ParsedModule) -> bool:
         """Return whether one AST can contain the complete facade relation."""
 
+        source = module.source
+        if "dict[" not in source or ".items(" not in source:
+            return False
+        if "classmethod" not in source:
+            return False
         index = module.syntax_index
         possible_map_method_names = frozenset(
             node.name

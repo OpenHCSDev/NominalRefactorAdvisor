@@ -9,6 +9,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from enum import Enum, StrEnum
+from pathlib import Path
 from typing import ClassVar
 
 from metaclass_registry import AutoRegisterMeta
@@ -26,7 +27,9 @@ from nominal_refactor_advisor.ast_projection import (
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
     ParsedModule,
+    ParsedModuleSet,
     SourceModule,
+    collect_family_items,
     walk_function_body_nodes,
 )
 from nominal_refactor_advisor.refactors.finding_recipes import (
@@ -1571,6 +1574,48 @@ class EnvironmentBooleanAuthorityDriftDetector(
     """Detect local environment flag semantics outside a declared authority."""
 
     module_projection_family = _EnvironmentBooleanModuleProjectionFamily
+    supports_focused_report_scope = True
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        target_modules = tuple(m for m in modules if includes_path(m.path))
+        if not target_modules:
+            return []
+        target_projections = tuple(
+            proj
+            for module in target_modules
+            for proj in collect_family_items(
+                module, _EnvironmentBooleanModuleProjectionFamily
+            )
+        )
+        has_targets = any(
+            proj.parser_sites or proj.authorities or proj.wrapper_facts
+            for proj in target_projections
+        )
+        if not has_targets:
+            return []
+        has_target_authority = any(proj.authorities for proj in target_projections)
+        env_tokens = ("environ", "getenv")
+        collected: list[_EnvironmentBooleanModuleProjection] = list(target_projections)
+        for module in modules:
+            if includes_path(module.path):
+                continue
+            source = module.source
+            if not has_target_authority and not any(tok in source for tok in env_tokens):
+                continue
+            collected.extend(
+                collect_family_items(module, _EnvironmentBooleanModuleProjectionFamily)
+            )
+        findings = [
+            finding
+            for finding in self._findings_from_compact_projections(collected, config)
+            if any(includes_path(Path(loc.file_path)) for loc in finding.evidence)
+        ]
+        return self._normalize_findings(findings, config)
 
     finding_spec = high_confidence_spec(
         PatternId.AUTHORITATIVE_CONTEXT,

@@ -8,21 +8,26 @@ a `*_tensor`/`*_deferred` sibling exists starves the GPU and pegs CPU (IMPL-13).
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 from nominal_refactor_advisor.ast_projection import (
     ExpressionReference,
     ShallowAstNodeProbe,
 )
-from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.detectors._base import NonNestedScopeVisitor
+from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
+from nominal_refactor_advisor.detectors._base import (
+    DetectorConfig,
+    NonNestedScopeVisitor,
+)
 from nominal_refactor_advisor.detectors._relocation_escapes import (
     FileScopedEscapeDetector,
     is_test_module_path,
 )
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, _listed
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relocation_escape_observations import (
@@ -240,6 +245,37 @@ class HotLoopDeviceSyncDetector(
     """Training/step loop stalls the accelerator with an unguarded per-step host sync."""
 
     module_projection_family = HotLoopDeviceSyncSiteFamily
+    supports_focused_report_scope = True
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        target_sites = tuple(
+            site
+            for module in modules
+            if includes_path(module.path)
+            for site in HotLoopDeviceSyncSiteFamily.sites(module)
+        )
+        if not target_sites:
+            return []
+        needed_groups = frozenset(site.group for site in target_sites if site.group)
+        siblings: dict[str, set[str]] = {}
+        if needed_groups:
+            for module in modules:
+                source = module.source
+                if not any(name in source for name in needed_groups):
+                    continue
+                for method_name, sibling_label in HotLoopDeviceSyncSiteFamily.facts(
+                    module
+                ).sibling_map:
+                    if method_name in needed_groups:
+                        siblings.setdefault(method_name, set()).add(sibling_label)
+        context = {name: tuple(sorted(labels)) for name, labels in siblings.items()}
+        findings = self.findings_from_sites(target_sites, context)
+        return self._normalize_findings(findings, config)
 
     def joined(
         self, modules: Sequence[ScanModule[RestatingSite, SyncSiblingFacts]]

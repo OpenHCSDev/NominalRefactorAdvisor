@@ -8,20 +8,23 @@ targets silently turns the policy scope into a no-op (`IMPL-10`).
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 from nominal_refactor_advisor.ast_projection import (
     ExpressionReference,
     ShallowAstNodeProbe,
 )
-from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
+from nominal_refactor_advisor.detectors._base import DetectorConfig
 from nominal_refactor_advisor.detectors._relocation_escapes import (
     GroupMembershipEscapeDetector,
     is_test_module_path,
 )
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, _listed
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relocation_escape_observations import (
@@ -118,6 +121,9 @@ class EmptyLiteralTargetCallSiteFamily(
 
     @classmethod
     def facts(cls, parsed_module: ParsedModule) -> TargetContextFacts:
+        source = parsed_module.source
+        if "class " not in source and "with " not in source:
+            return TargetContextFacts(frozenset(), frozenset())
         visitor = _TargetContextVisitor()
         visitor.visit(parsed_module.module)
         return TargetContextFacts(frozenset(visitor.declared), frozenset(visitor.nonempty))
@@ -125,6 +131,8 @@ class EmptyLiteralTargetCallSiteFamily(
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         if is_test_module_path(parsed_module.file_path):
+            return
+        if "with " not in parsed_module.source:
             return
         visitor = _TargetContextVisitor()
         visitor.visit(parsed_module.module)
@@ -144,6 +152,36 @@ class EmptyLiteralTargetCallDetector(
     """Context-manager method called with empty `()`/`[]` where sibling callers pass targets."""
 
     module_projection_family = EmptyLiteralTargetCallSiteFamily
+    supports_focused_report_scope = True
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        target_sites = tuple(
+            site
+            for module in modules
+            if includes_path(module.path)
+            for site in EmptyLiteralTargetCallSiteFamily.sites(module)
+        )
+        if not target_sites:
+            return []
+        target_methods = frozenset(site.group for site in target_sites)
+        declared: set[str] = set()
+        nonempty: set[str] = set()
+        for module in modules:
+            source = module.source
+            if not any(name in source for name in target_methods):
+                continue
+            facts = EmptyLiteralTargetCallSiteFamily.facts(module)
+            declared.update(facts.declared_methods & target_methods)
+            nonempty.update(facts.nonempty_first_arg_methods & target_methods)
+            if declared >= target_methods and nonempty >= target_methods:
+                break
+        findings = self.findings_from_sites(target_sites, frozenset(declared & nonempty))
+        return self._normalize_findings(findings, config)
 
     def joined(
         self, modules: Sequence[ScanModule[RestatingSite, TargetContextFacts]]

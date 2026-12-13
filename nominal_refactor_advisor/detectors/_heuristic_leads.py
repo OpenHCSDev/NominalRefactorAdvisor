@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ast
+import builtins
 import inspect
+import re
 import sys
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -20,7 +22,9 @@ from nominal_refactor_advisor.ast_tools import (
     ModuleSyntaxIndex,
     ParsedModule,
     ParsedModuleSet,
+    collect_family_items,
 )
+from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.class_index import (
     CompactModuleClassProjectionFamily,
     module_import_aliases,
@@ -309,6 +313,9 @@ class RepeatedLiteralRosterLeadDetector(
         return findings
 
 
+_EXPRESSION_KEY_TOKEN_RE = re.compile(r"(?:attr|id)='([^']+)'")
+
+
 class RepeatedModuleExpressionLeadDetector(
     RequireAnyTargetProjectionMixin,
     RepeatedModuleExpressionFindingRecipeSynthesizer,
@@ -317,6 +324,7 @@ class RepeatedModuleExpressionLeadDetector(
     """Find one module-attribute expression written out across modules."""
 
     module_projection_family = ModuleExpressionShapeFamily
+    supports_focused_report_scope = True
     finding_spec = finding_spec_template(
         PatternId.SOURCE_BACKED_MODULE_EXPRESSION_LEAD,
         "Repeated module expression duplicates one owned value across sites",
@@ -326,6 +334,51 @@ class RepeatedModuleExpressionLeadDetector(
         (CapabilityTag.PROVENANCE,),
         (ObservationTag.PARTIAL_VIEW,),
     )
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        target_shapes = [
+            shape
+            for module in modules
+            if includes_path(module.path)
+            for shape in CANDIDATE_COLLECTION_AUTHORITY.typed_family_items(
+                module, ModuleExpressionShapeFamily, ModuleExpressionShape
+            )
+        ]
+        if not target_shapes:
+            return []
+        target_keys = frozenset(shape.expression_key for shape in target_shapes)
+        token_groups = tuple(
+            tuple(dict.fromkeys(_EXPRESSION_KEY_TOKEN_RE.findall(key)))
+            for key in target_keys
+        )
+        grouped: dict[str, list[ModuleExpressionShape]] = defaultdict(list)
+        for shape in target_shapes:
+            grouped[shape.expression_key].append(shape)
+        for module in modules:
+            if includes_path(module.path):
+                continue
+            source = module.source
+            if not any(
+                tokens and all(token in source for token in tokens)
+                for tokens in token_groups
+            ):
+                continue
+            for shape in CANDIDATE_COLLECTION_AUTHORITY.typed_family_items(
+                module, ModuleExpressionShapeFamily, ModuleExpressionShape
+            ):
+                if shape.expression_key in target_keys:
+                    grouped[shape.expression_key].append(shape)
+        findings = [
+            finding
+            for shapes in grouped.values()
+            if (finding := self._finding_from_group(tuple(shapes), config)) is not None
+        ]
+        return self._normalize_findings(findings, config)
 
     def _collect_shapes(
         self, modules: ParsedModuleSet, config: DetectorConfig
@@ -398,6 +451,98 @@ class ForeignTypeSwitchDetector(
         TypeTestModuleFamily,
         CompactModuleClassProjectionFamily,
     )
+    supports_focused_report_scope = True
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        target_modules = tuple(m for m in modules if includes_path(m.path))
+        if not target_modules:
+            return []
+        scope = DeclaredClassScope(tuple(m.module_name for m in modules))
+        repo_roots = {
+            root
+            for module in modules
+            if (root := DeclaredRoot.enclosing_repo_root(module.path)) is not None
+        }
+        owner_is_repo_local: dict[str, bool] = {}
+
+        def _is_external_owner(owner: str) -> bool:
+            if not owner:
+                return False
+            cached = owner_is_repo_local.get(owner)
+            if cached is None:
+                cached = any(
+                    DeclaredRoot.module_file(root, owner) is not None
+                    for root in repo_roots
+                )
+                owner_is_repo_local[owner] = cached
+            return not cached
+
+        groups: dict[str, list[TypeTestShape]] = defaultdict(list)
+        for module in target_modules:
+            for item in collect_family_items(module, TypeTestModuleFamily):
+                for shape in item.sites:
+                    if len(shape.owners) == 1 and shape.is_foreign_to(scope):
+                        (owner,) = shape.owners
+                        if _is_external_owner(owner):
+                            groups[owner].append(shape)
+        if not groups:
+            return []
+        target_owners = frozenset(groups)
+        builtins_owner = builtins.__name__
+        needs_builtins = builtins_owner in target_owners
+        owner_tokens = sorted(
+            {
+                owner.partition(".")[0]
+                for owner in target_owners
+                if owner != builtins_owner
+            }
+        )
+        owner_pattern = (
+            re.compile(
+                r"\b(?:" + "|".join(re.escape(tok) for tok in owner_tokens) + r")\b"
+            )
+            if owner_tokens
+            else None
+        )
+        type_test_tokens = (
+            BuiltinCallName.ISINSTANCE.value,
+            BuiltinCallName.ISSUBCLASS.value,
+            f"{BuiltinCallName.TYPE.value}(",
+            "match ",
+        )
+        for module in modules:
+            if includes_path(module.path):
+                continue
+            source = module.source
+            if not any(tok in source for tok in type_test_tokens):
+                continue
+            if not needs_builtins and (
+                owner_pattern is None or owner_pattern.search(source) is None
+            ):
+                continue
+            for item in collect_family_items(module, TypeTestModuleFamily):
+                for shape in item.sites:
+                    if len(shape.owners) == 1 and shape.is_foreign_to(scope):
+                        (owner,) = shape.owners
+                        if owner in target_owners:
+                            groups[owner].append(shape)
+        findings: list[RefactorFinding] = []
+        for owner, shapes in groups.items():
+            relations = ForeignClassRelations.from_type_sets(
+                shape.type_names for shape in shapes
+            )
+            for cohort in relations.groups(tuple(shapes)):
+                finding = self._finding_from_group(owner, cohort, relations, config)
+                if finding is not None and any(
+                    includes_path(Path(loc.file_path)) for loc in finding.evidence
+                ):
+                    findings.append(finding)
+        return self._normalize_findings(findings, config)
 
     finding_spec = finding_spec_template(
         PatternId.FOREIGN_TYPE_SWITCH_LEAD,

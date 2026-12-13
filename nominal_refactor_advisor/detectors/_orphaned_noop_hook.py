@@ -10,11 +10,16 @@ from __future__ import annotations
 
 import ast
 from collections import defaultdict
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.ast_tools import (
+    ParsedModule,
+    ParsedModuleSet,
+    collect_family_items,
+)
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactModuleClassProjectionFamily,
@@ -212,6 +217,7 @@ class OrphanedNoOpHookDetector(CompactClassIndexMultiProjectionDetector):
     """Detect a call into a no-op hook method that no class in the scan overrides."""
 
     detector_id = "orphaned_noop_hook"
+    supports_focused_report_scope = True
     module_projection_families = (
         MethodDefinitionProjectionFamily,
         CompactModuleClassProjectionFamily,
@@ -229,6 +235,18 @@ class OrphanedNoOpHookDetector(CompactClassIndexMultiProjectionDetector):
         (ObservationTag.CLASS_FAMILY,),
     )
 
+    def _findings_from_orphans(
+        self, orphans: Iterable[OrphanedHookCall]
+    ) -> list[RefactorFinding]:
+        return [
+            self.build_finding(
+                f"`{orphan.call.symbol}` calls `{orphan.hook.symbol}`, a no-op that no class in "
+                "the scan overrides, so the call always gets the empty answer.",
+                (orphan.call.location, orphan.hook.location),
+            )
+            for orphan in orphans
+        ]
+
     def _findings_from_compact_projection_groups_context(
         self,
         projections_by_family: CompactProjectionGroups,
@@ -238,11 +256,62 @@ class OrphanedNoOpHookDetector(CompactClassIndexMultiProjectionDetector):
         del config
         class_index = CompactClassFamilyIndex.require(context)
         modules = MethodDefinitionProjectionFamily.modules_in(projections_by_family)
-        return [
-            self.build_finding(
-                f"`{orphan.call.symbol}` calls `{orphan.hook.symbol}`, a no-op that no class in "
-                "the scan overrides, so the call always gets the empty answer.",
-                (orphan.call.location, orphan.hook.location),
-            )
-            for orphan in _orphaned_calls(class_index, modules)
+        return self._findings_from_orphans(_orphaned_calls(class_index, modules))
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        target_modules = tuple(m for m in modules if includes_path(m.path))
+        if not target_modules or all("class " not in m.source for m in target_modules):
+            return []
+        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        classes = class_index.classes_by_symbol
+        target_symbols = {
+            sym
+            for sym, indexed in classes.items()
+            if includes_path(Path(indexed.file_path))
+        }
+        if not target_symbols:
+            return []
+        family_symbols: set[str] = set(target_symbols)
+        for sym in target_symbols:
+            family_symbols.update(class_index.ancestor_symbols(sym))
+            family_symbols.update(class_index.descendant_symbols(sym))
+        family_paths = {
+            classes[sym].file_path for sym in family_symbols if sym in classes
+        }
+        family_method_mods = [
+            item
+            for module in modules
+            if module.file_path in family_paths
+            for item in collect_family_items(module, MethodDefinitionProjectionFamily)
         ]
+        local_orphans = [
+            orphan
+            for orphan in _orphaned_calls(class_index, family_method_mods)
+            if includes_path(Path(orphan.call.file_path))
+            or includes_path(Path(orphan.hook.file_path))
+        ]
+        if not local_orphans:
+            return []
+        candidate_names = frozenset(orphan.hook.name for orphan in local_orphans)
+        externally_defined: set[str] = set()
+        for module in modules:
+            if module.file_path in family_paths or "class " not in module.source:
+                continue
+            source = module.source
+            if not any(name in source for name in candidate_names):
+                continue
+            for item in collect_family_items(module, MethodDefinitionProjectionFamily):
+                for site in item.sites:
+                    if site.name in candidate_names:
+                        externally_defined.add(site.name)
+        surviving = [
+            orphan
+            for orphan in local_orphans
+            if orphan.hook.name not in externally_defined
+        ]
+        return self._normalize_findings(self._findings_from_orphans(surviving), config)
