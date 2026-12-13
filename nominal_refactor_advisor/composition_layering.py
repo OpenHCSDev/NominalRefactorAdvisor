@@ -157,6 +157,44 @@ class CompactInitAssignment:
     call: CompactCallSpec
 
 
+def _walk_function_statements(
+    body: Sequence[ast.stmt],
+) -> Iterator[ast.stmt]:
+    """Iterate statement nodes in a function body without walking expressions."""
+
+    stack: list[Sequence[ast.stmt]] = [body]
+    while stack:
+        stmts = stack.pop()
+        for stmt in stmts:
+            yield stmt
+            if isinstance(
+                stmt,
+                (
+                    ast.FunctionDef,
+                    ast.AsyncFunctionDef,
+                    ast.ClassDef,
+                    ast.With,
+                    ast.AsyncWith,
+                ),
+            ):
+                stack.append(stmt.body)
+            elif isinstance(stmt, (ast.If, ast.For, ast.AsyncFor, ast.While)):
+                stack.append(stmt.body)
+                if stmt.orelse:
+                    stack.append(stmt.orelse)
+            elif isinstance(stmt, (ast.Try, ast.TryStar)):
+                stack.append(stmt.body)
+                if stmt.orelse:
+                    stack.append(stmt.orelse)
+                if stmt.finalbody:
+                    stack.append(stmt.finalbody)
+                for handler in stmt.handlers:
+                    stack.append(handler.body)
+            elif isinstance(stmt, ast.Match):
+                for case in stmt.cases:
+                    stack.append(case.body)
+
+
 @dataclass(frozen=True)
 class CompactMethodSpec:
     """The service-building structure of one method in a top-level class."""
@@ -169,29 +207,28 @@ class CompactMethodSpec:
     @classmethod
     def from_function(cls, statement: ast.FunctionDef) -> CompactMethodSpec:
         init_assignments: list[CompactInitAssignment] = []
-        if statement.name == "__init__":
-            for assignment in ast.walk(statement):
-                if (
-                    isinstance(assignment, ast.Assign)
-                    and len(assignment.targets) == 1
-                    and isinstance(target := assignment.targets[0], ast.Attribute)
-                    and isinstance(target.value, ast.Name)
-                    and target.value.id == "self"
-                ):
-                    call = CompactCallSpec.from_expr(assignment.value)
-                    if call is not None:
-                        init_assignments.append(
-                            CompactInitAssignment(attr=target.attr, call=call)
-                        )
+        returns: list[ast.expr] = []
+        is_init = statement.name == "__init__"
+        for node in _walk_function_statements(statement.body):
+            if (
+                is_init
+                and isinstance(node, ast.Assign)
+                and len(node.targets) == 1
+                and isinstance(target := node.targets[0], ast.Attribute)
+                and isinstance(target.value, ast.Name)
+                and target.value.id == "self"
+            ):
+                call = CompactCallSpec.from_expr(node.value)
+                if call is not None:
+                    init_assignments.append(
+                        CompactInitAssignment(attr=target.attr, call=call)
+                    )
+            elif isinstance(node, ast.Return) and node.value:
+                returns.append(node.value)
         is_accessor = any(
             isinstance(decorator, ast.Name) and decorator.id in SERVICE_ACCESSORS
             for decorator in statement.decorator_list
         )
-        returns = [
-            node.value
-            for node in ast.walk(statement)
-            if isinstance(node, ast.Return) and node.value
-        ]
         returned_call = (
             CompactCallSpec.from_expr(returns[0]) if len(returns) == 1 else None
         )
@@ -299,6 +336,26 @@ class CompositionLayeringModuleFamily(ShapeFamily[CompositionLayeringModuleFacts
         cls,
         parsed_module: ParsedModule,
     ) -> list[CompositionLayeringModuleFacts]:
+        return cls.collect_with_known(parsed_module, None)
+
+    @classmethod
+    def collect_with_known(
+        cls,
+        parsed_module: ParsedModule,
+        known: frozenset[str] | None,
+    ) -> list[CompositionLayeringModuleFacts]:
+        if not DeclaredRoot.composition_roots_for(parsed_module.path):
+            return [
+                CompositionLayeringModuleFacts(
+                    file_path=parsed_module.file_path,
+                    module_name=parsed_module.module_name,
+                    top_level_import_targets=(),
+                    declared=(),
+                    imported=(),
+                    classes=(),
+                    read_sites=(),
+                )
+            ]
         declared_lines: dict[str, int] = {}
         imported_bindings: dict[str, tuple[str, str | None]] = {}
         class_nodes: dict[str, ast.ClassDef] = {}
@@ -330,7 +387,7 @@ class CompositionLayeringModuleFamily(ShapeFamily[CompositionLayeringModuleFacts
                     top_level_import_targets.extend(
                         raw_import_targets(parsed_module, statement)
                     )
-                    source = (
+                    source_mod = (
                         parsed_module.module_path_identity.resolve_import_from_module(
                             imported_module=statement.module,
                             level=statement.level,
@@ -338,7 +395,7 @@ class CompositionLayeringModuleFamily(ShapeFamily[CompositionLayeringModuleFacts
                     )
                     for alias in statement.names:
                         imported_bindings[alias.asname or alias.name] = (
-                            source or "",
+                            source_mod or "",
                             alias.name,
                         )
                 case ast.Import():
@@ -353,10 +410,19 @@ class CompositionLayeringModuleFamily(ShapeFamily[CompositionLayeringModuleFacts
             (statement, ImportedBinding.of(parsed_module, statement))
             for statement in top_level_import_froms
         ]
+        source = parsed_module.source
         module_aliases = frozenset(
             binding.bound
             for _statement, bindings in top_bindings
             for binding in bindings
+            if f"{binding.bound}." in source
+            and (
+                known is None
+                or (
+                    binding.member is not None
+                    and f"{binding.module}.{binding.member}" in known
+                )
+            )
         )
         module_attr_reads = _pure_attribute_reads(parsed_module.module, module_aliases)
 

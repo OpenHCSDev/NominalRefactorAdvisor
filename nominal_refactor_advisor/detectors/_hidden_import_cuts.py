@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
+from nominal_refactor_advisor.ast_tools import ParsedModuleSet, ScanCache
 from nominal_refactor_advisor.detectors._base import (
     DetectorConfig,
     finding_spec_template,
@@ -11,7 +14,10 @@ from nominal_refactor_advisor.detectors._base import (
 from nominal_refactor_advisor.detectors._hidden_imports import (
     CompactHiddenImportCandidateDetector,
 )
-from nominal_refactor_advisor.hidden_imports import CompactHiddenImportPlan
+from nominal_refactor_advisor.hidden_imports import (
+    CompactHiddenImportPlan,
+    HiddenImportModuleFamily,
+)
 from nominal_refactor_advisor.import_cycle_cuts import CycleCutEdge
 from nominal_refactor_advisor.models import (
     HiddenImportCycleMetrics,
@@ -36,6 +42,18 @@ class HiddenImportCycleCandidate:
     cut_edges: tuple[CycleCutEdge, ...] = ()
 
 
+@ScanCache.cached
+def _focused_hidden_import_plan(
+    modules: ParsedModuleSet,
+) -> CompactHiddenImportPlan:
+    projections = tuple(
+        fact
+        for module in modules
+        for fact in module.family_batch(HiddenImportModuleFamily).items
+    )
+    return CompactHiddenImportPlan.from_projections(projections)
+
+
 class HiddenImportCycleDetector(
     HiddenImportCutFindingRecipeSynthesizer,
     CompactHiddenImportCandidateDetector[HiddenImportCycleCandidate],
@@ -43,6 +61,7 @@ class HiddenImportCycleDetector(
     """A module other modules can import only by hiding it, because it loads them."""
 
     candidate_type = HiddenImportCycleCandidate
+    supports_focused_report_scope = True
     finding_spec = finding_spec_template(
         PatternId.HIDDEN_IMPORT_CYCLE,
         "A hub's declarations sit above the modules that read them",
@@ -52,6 +71,41 @@ class HiddenImportCycleDetector(
         (CapabilityTag.PROVENANCE,),
         (ObservationTag.PARTIAL_VIEW,),
     )
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        del config
+        target_modules = frozenset(
+            module.module_name for module in modules if includes_path(module.path)
+        )
+        if not target_modules:
+            return []
+        context = _focused_hidden_import_plan(modules)
+        candidates = tuple(
+            HiddenImportCycleCandidate(
+                hub,
+                context.paths_by_module[hub],
+                readers,
+                tuple(
+                    SourceLocation(
+                        context.paths_by_module[reader],
+                        context.hub_reader_lines.get((hub, reader), 1),
+                        reader,
+                    )
+                    for reader in readers
+                    if reader in context.paths_by_module
+                ),
+                context.hub_cut_edges.get(hub, ()),
+            )
+            for hub, readers in sorted(context.hub_readers.items())
+            if hub in context.paths_by_module
+            and (hub in target_modules or not target_modules.isdisjoint(readers))
+        )
+        return [self._finding_for_candidate(candidate) for candidate in candidates]
 
     def _candidates_from_compact_context(
         self,

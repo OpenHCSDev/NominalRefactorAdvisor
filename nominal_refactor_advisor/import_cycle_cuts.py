@@ -518,9 +518,66 @@ def rank_backpath_cut_edges(
     dist_from_src = _bfs_distances(sources, adj, between)
     dist_to_dst = _bfs_distances(targets, rev_adj, between)
 
+    between_list = sorted(between)
+    idx_of = {mod: idx for idx, mod in enumerate(between_list)}
+    n_between = len(between_list)
+    adj_mask = [0] * n_between
+    for u_idx, u in enumerate(between_list):
+        mask = 0
+        for v in adj.get(u, ()):
+            v_idx = idx_of.get(v)
+            if v_idx is not None:
+                mask |= 1 << v_idx
+        adj_mask[u_idx] = mask
+
+    src_mask = 0
+    for s in sources:
+        s_idx = idx_of.get(s)
+        if s_idx is not None:
+            src_mask |= 1 << s_idx
+    target_mask = 0
+    for t in targets:
+        t_idx = idx_of.get(t)
+        if t_idx is not None:
+            target_mask |= 1 << t_idx
+    n_targets = len(targets)
+    base_unreachable = n_targets - target_mask.bit_count()
+
+    # Any edge outside a BFS spanning forest rooted at `sources` cannot disconnect
+    # any node in `between` from `sources`, so `disconnected == base_unreachable`.
+    tree_edges: set[tuple[int, int]] = set()
+    visited_tree = src_mask
+    frontier_tree = src_mask
+    while frontier_tree:
+        next_frontier = 0
+        rem = frontier_tree
+        while rem:
+            lsb = rem & -rem
+            u_idx = lsb.bit_length() - 1
+            rem ^= lsb
+            new_nbrs = adj_mask[u_idx] & ~visited_tree
+            if not new_nbrs:
+                continue
+            visited_tree |= new_nbrs
+            next_frontier |= new_nbrs
+            nrem = new_nbrs
+            while nrem:
+                nlsb = nrem & -nrem
+                tree_edges.add((u_idx, nlsb.bit_length() - 1))
+                nrem ^= nlsb
+        frontier_tree = next_frontier
+
     ranked: list[tuple[tuple[int, int, int, int, int, str, int, str], CycleCutEdge]] = []
-    for u in sorted(between):
-        for v in sorted(adj.get(u, ()) & between):
+    for u_idx, u in enumerate(between_list):
+        u_mask = adj_mask[u_idx]
+        if not u_mask:
+            continue
+        rem_v = u_mask
+        while rem_v:
+            lsb_v = rem_v & -rem_v
+            v_idx = lsb_v.bit_length() - 1
+            rem_v ^= lsb_v
+            v = between_list[v_idx]
             statements = edge_imports.get((u, v), ())
             if not statements:
                 continue
@@ -536,9 +593,27 @@ def rank_backpath_cut_edges(
                 type_aliases_by_module.get(v, frozenset()),
                 marker_classes_by_module.get(v, frozenset()),
             )
-            remaining = _reachable_without_edge(sources, adj, between, u, v)
-            disconnected = len(targets - remaining)
-            cuts_all = disconnected == len(targets)
+            if (u_idx, v_idx) not in tree_edges:
+                disconnected = base_unreachable
+            else:
+                visited = src_mask
+                frontier = src_mask
+                blocked_v_bit = 1 << v_idx
+                while frontier and (visited & target_mask) != target_mask:
+                    next_frontier = 0
+                    rem = frontier
+                    while rem:
+                        lsb = rem & -rem
+                        cur = lsb.bit_length() - 1
+                        rem ^= lsb
+                        nbrs = adj_mask[cur]
+                        if cur == u_idx:
+                            nbrs &= ~blocked_v_bit
+                        next_frontier |= nbrs & ~visited
+                    visited |= next_frontier
+                    frontier = next_frontier
+                disconnected = base_unreachable + (target_mask & ~visited).bit_count()
+            cuts_all = disconnected == n_targets
             path_len = (
                 dist_from_src[u] + 1 + dist_to_dst[v]
                 if u in dist_from_src and v in dist_to_dst
@@ -589,9 +664,30 @@ def rank_scc_cut_edges(
     if len(between) < 2:
         return ()
 
+    between_list = sorted(between)
+    idx_of = {mod: idx for idx, mod in enumerate(between_list)}
+    n_between = len(between_list)
+    adj_mask = [0] * n_between
+    for u_idx, u in enumerate(between_list):
+        mask = 0
+        for v in adj.get(u, ()):
+            v_idx = idx_of.get(v)
+            if v_idx is not None:
+                mask |= 1 << v_idx
+        adj_mask[u_idx] = mask
+
     ranked: list[tuple[tuple[int, int, int, str, int, str], CycleCutEdge]] = []
-    for u in sorted(between):
-        for v in sorted(adj.get(u, ()) & between):
+    for u_idx, u in enumerate(between_list):
+        u_mask = adj_mask[u_idx]
+        if not u_mask:
+            continue
+        u_bit = 1 << u_idx
+        rem_v = u_mask
+        while rem_v:
+            lsb_v = rem_v & -rem_v
+            v_idx = lsb_v.bit_length() - 1
+            rem_v ^= lsb_v
+            v = between_list[v_idx]
             statements = edge_imports.get((u, v), ())
             if not statements:
                 continue
@@ -607,7 +703,23 @@ def rank_scc_cut_edges(
                 type_aliases_by_module.get(v, frozenset()),
                 marker_classes_by_module.get(v, frozenset()),
             )
-            splits_scc = v not in _reachable_without_edge((u,), adj, between, u, v)
+            visited = u_bit
+            frontier = u_bit
+            v_bit = 1 << v_idx
+            while frontier and not (visited & v_bit):
+                next_frontier = 0
+                rem = frontier
+                while rem:
+                    lsb = rem & -rem
+                    cur = lsb.bit_length() - 1
+                    rem ^= lsb
+                    nbrs = adj_mask[cur]
+                    if cur == u_idx:
+                        nbrs &= ~v_bit
+                    next_frontier |= nbrs & ~visited
+                visited |= next_frontier
+                frontier = next_frontier
+            splits_scc = not (visited & v_bit)
             edge = CycleCutEdge(
                 source=u,
                 target=v,
