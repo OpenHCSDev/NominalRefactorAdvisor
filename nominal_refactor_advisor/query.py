@@ -138,8 +138,13 @@ def execute_query_with_index(
     empty_scope = _scope_matching_nothing(index, verb_cls.scoped_subtrees(args))
     if empty_scope is not None:
         return empty_scope
-    result = with_sibling_uses(
-        verb_cls.execute(index, args), index, siblings, verb_cls.target_tokens(args)
+    direct = verb_cls.execute_for_siblings(index, args, siblings) if siblings else None
+    result = (
+        direct
+        if direct is not None
+        else with_sibling_uses(
+            verb_cls.execute(index, args), index, siblings, verb_cls.target_tokens(args)
+        )
     )
     read = [index.coverage, *(sibling.coverage for sibling in siblings)]
     return result.extended(

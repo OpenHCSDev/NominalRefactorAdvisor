@@ -73,6 +73,17 @@ class QueryVerb(CommandExamples, ABC, metaclass=AutoRegisterMeta):
         `--in`; a verb without it declares why, so no verb is unscoped by omission."""
 
     @classmethod
+    def execute_for_siblings(
+        cls,
+        index: RepositoryQueryIndex,
+        args: argparse.Namespace,
+        siblings: Sequence[RepositoryQueryIndex],
+    ) -> QueryResult | None:
+        """Override in verbs that consume `--with` sibling indexes directly instead of appending generic sibling uses."""
+        del index, args, siblings
+        return None
+
+    @classmethod
     @abstractmethod
     def execute(
         cls,

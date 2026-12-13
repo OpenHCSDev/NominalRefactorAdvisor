@@ -496,8 +496,10 @@ class _OtherTypedReceiver(_ReceiverClassification):
         excluded_counter[0] += 1
 
 
-def _c3_merge(sequences: list[list[str]]) -> tuple[str, ...] | None:
-    """Standard C3 linearization merge; returns None on inconsistent hierarchy."""
+def _c3_merge_checked(
+    sequences: list[list[str]],
+) -> tuple[tuple[str, ...] | None, tuple[str, ...]]:
+    """Standard C3 linearization merge; returns `(mro, ())` or `(None, stuck_heads)`."""
 
     result: list[str] = []
     seqs = [list(s) for s in sequences if s]
@@ -509,7 +511,8 @@ def _c3_merge(sequences: list[list[str]]) -> tuple[str, ...] | None:
                 chosen = candidate
                 break
         if not chosen:
-            return None
+            stuck = tuple(dict.fromkeys(seq[0] for seq in seqs))
+            return None, stuck
         result.append(chosen)
         next_seqs: list[list[str]] = []
         for seq in seqs:
@@ -520,7 +523,14 @@ def _c3_merge(sequences: list[list[str]]) -> tuple[str, ...] | None:
             else:
                 next_seqs.append(seq)
         seqs = next_seqs
-    return tuple(result)
+    return tuple(result), ()
+
+
+def _c3_merge(sequences: list[list[str]]) -> tuple[str, ...] | None:
+    """Standard C3 linearization merge; returns None on inconsistent hierarchy."""
+
+    merged, _stuck = _c3_merge_checked(sequences)
+    return merged
 
 
 def _tarjan_sccs(
@@ -616,12 +626,35 @@ class _QuerySummarySqliteStore:
         ") WITHOUT ROWID"
     )
     _conns: ClassVar[dict[tuple[int, Path], sqlite3.Connection]] = {}
+    _initialized_dbs: ClassVar[set[tuple[int, Path]]] = set()
+
+    @classmethod
+    def close_all(cls) -> None:
+        """Close cached connections in this process before `fork()` so children never inherit WAL FDs."""
+        pid = os.getpid()
+        for key in tuple(cls._conns):
+            if key[0] != pid:
+                continue
+            conn = cls._conns.pop(key)
+            cls._initialized_dbs.discard(key)
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
 
     @classmethod
     def _connect(cls, directory: Path, *, create: bool) -> sqlite3.Connection | None:
         key = (os.getpid(), directory)
         conn = cls._conns.get(key)
         if conn is not None:
+            if create and key not in cls._initialized_dbs:
+                try:
+                    conn.execute("PRAGMA journal_mode=WAL")
+                    conn.execute("PRAGMA synchronous=NORMAL")
+                    conn.execute(cls._SCHEMA_SQL)
+                    cls._initialized_dbs.add(key)
+                except sqlite3.Error:
+                    return None
             return conn
         db_path = directory / cls.DB_FILENAME
         if not create and not db_path.is_file():
@@ -635,6 +668,7 @@ class _QuerySummarySqliteStore:
                 conn.execute("PRAGMA journal_mode=WAL")
                 conn.execute("PRAGMA synchronous=NORMAL")
                 conn.execute(cls._SCHEMA_SQL)
+                cls._initialized_dbs.add(key)
             cls._conns[key] = conn
             return conn
         except (sqlite3.Error, OSError):
@@ -686,24 +720,42 @@ class _QuerySummarySqliteStore:
     @classmethod
     def store_many(
         cls, directory: Path, rows: Sequence[tuple[str, str, bytes]]
-    ) -> None:
+    ) -> bool:
         if not rows:
-            return
-        conn = cls._connect(directory, create=True)
-        if conn is None:
-            return
-        try:
-            conn.execute("BEGIN IMMEDIATE")
-            conn.executemany(
-                "INSERT OR REPLACE INTO records (bucket, cache_key, payload) VALUES (?, ?, ?)",
-                rows,
-            )
-            conn.execute("COMMIT")
-        except sqlite3.Error:
+            return True
+        for attempt in range(2):
+            conn = cls._connect(directory, create=True)
+            if conn is None:
+                return False
             try:
-                conn.execute("ROLLBACK")
-            except sqlite3.Error:
-                pass
+                conn.execute("BEGIN IMMEDIATE")
+                conn.executemany(
+                    "INSERT OR REPLACE INTO records (bucket, cache_key, payload) VALUES (?, ?, ?)",
+                    rows,
+                )
+                conn.execute("COMMIT")
+                return True
+            except sqlite3.Error as exc:
+                try:
+                    conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+                if attempt == 0:
+                    # Reopen connection cleanly on transient WAL/lock failure before retrying once.
+                    key = (os.getpid(), directory)
+                    stale = cls._conns.pop(key, None)
+                    cls._initialized_dbs.discard(key)
+                    if stale is not None:
+                        try:
+                            stale.close()
+                        except sqlite3.Error:
+                            pass
+                    continue
+                CliProgress.phase(
+                    f"Warning: summary SQLite write failed for {len(rows)} record(s): {exc}"
+                )
+                return False
+        return False
 
 
 class _ModuleSummaries:
@@ -775,6 +827,9 @@ class _ModuleSummaries:
         if syntax:
             self._syntax[summary.inputs.cache_key] = syntax
 
+    def before_parallel_compile(self) -> None:
+        """Hook before forking worker processes for independent module compilation."""
+
     def flush_published(self) -> None:
         """Persist any staged compiled records."""
 
@@ -792,6 +847,7 @@ class _ModuleSummaries:
         )
         if not requests:
             return tuple(preparation.finish({}) for preparation in preparations)
+        self.before_parallel_compile()
         plan = ReceivingAnalysisWorkerPlan(
             0,
             len(requests),
@@ -848,8 +904,12 @@ class _CachedModuleSummaries(_ModuleSummaries):
         self.directory = directory
         self.read_stats = _CacheReadStats()
         self._prefetched_blobs: dict[tuple[str, str], bytes] | None = None
+        self._prefetched_keys: frozenset[tuple[str, str]] | None = None
         self._backfill_rows: list[tuple[str, str, bytes]] = []
         self._pending_store_rows: list[tuple[str, str, bytes]] = []
+
+    def before_parallel_compile(self) -> None:
+        _QuerySummarySqliteStore.close_all()
 
     def report_reads(self) -> None:
         self.read_stats.report()
@@ -889,7 +949,11 @@ class _CachedModuleSummaries(_ModuleSummaries):
         key = (bucket, cache_key)
         path = _sharded_cache_path(self.directory, bucket, cache_key)
         try:
-            if self._prefetched_blobs is not None:
+            if (
+                self._prefetched_blobs is not None
+                and self._prefetched_keys is not None
+                and key in self._prefetched_keys
+            ):
                 blob = self._prefetched_blobs.get(key)
             else:
                 blob = _QuerySummarySqliteStore.load_one(self.directory, bucket, cache_key)
@@ -929,11 +993,13 @@ class _CachedModuleSummaries(_ModuleSummaries):
                 seen_keys.add(key)
                 prefetch_keys.append(key)
         self._prefetched_blobs = _QuerySummarySqliteStore.load_many(self.directory, prefetch_keys)
+        self._prefetched_keys = frozenset(seen_keys)
         self._backfill_rows = []
         try:
             return super().prepare_all(sources, roots)
         finally:
             self._prefetched_blobs = None
+            self._prefetched_keys = None
             if self._backfill_rows:
                 _QuerySummarySqliteStore.store_many(self.directory, self._backfill_rows)
                 self._backfill_rows = []
@@ -1056,16 +1122,22 @@ class _DiskQuerySource(_QuerySource):
     def byte_size(self) -> int:
         return self.source_stat.st_size
 
+    @cached_property
+    def _disk_source_text(self) -> QuerySourceText:
+        return QuerySourceText.read(self.identity.path)
+
     def prefetched_inputs(
         self, summaries: _ModuleSummaries, roots: frozenset[str],
     ) -> SummaryInput | None:
         stat = self.source_stat
         stamp = self.stamps.sources.get(self.source_path)
         if stamp is not None and stamp.matches(stat.st_mtime_ns, stat.st_size):
-            return summaries.source_inputs_for(
-                self.identity, roots, source_digest=stamp.source_digest
-            )
-        return None
+            digest = stamp.source_digest
+        else:
+            digest = self._disk_source_text.digest
+        return summaries.source_inputs_for(
+            self.identity, roots, source_digest=digest
+        )
 
     def prepare_summary(
         self, summaries: _ModuleSummaries, roots: frozenset[str],
@@ -1079,7 +1151,7 @@ class _DiskQuerySource(_QuerySource):
             summary = summaries.get(inputs)
             if summary is not None:
                 return summary
-        source_text = QuerySourceText.read(self.identity.path)
+        source_text = self._disk_source_text
         inputs = summaries.source_inputs_for(
             self.identity, roots, source_digest=source_text.digest
         )
@@ -1300,6 +1372,7 @@ class RepositoryQueryIndex:
         CliProgress.phase(f"Loading sources and cache: {resolved_root}")
         summaries = cls._summary_store(use_cache, cache_dir)
         stamps = summaries.root_stamps(resolved_root, include_tests)
+        stamps_before = dict(stamps.sources)
         bases = cls.vendored_import_bases(resolved_root)
         policy = PythonSourcePathPolicy(include_tests=include_tests)
         import_roots = {
@@ -1338,7 +1411,8 @@ class RepositoryQueryIndex:
             include_tests=include_tests, started=t0, source_bases=bases,
         )
         stamps.sources = {path: stamp for path, stamp in stamps.sources.items() if path in sources}
-        summaries.save_root_stamps(resolved_root, include_tests, stamps)
+        if stamps.sources != stamps_before:
+            summaries.save_root_stamps(resolved_root, include_tests, stamps)
         return index
 
     @classmethod
@@ -2213,10 +2287,21 @@ class RepositoryQueryIndex:
     def _all_subclasses_memo(self) -> dict[str, tuple[QueryClassRecord, ...]]:
         return {}
 
+    @cached_property
+    def _mro_conflicts_memo(self) -> dict[str, str]:
+        return {}
+
+    def mro_conflict(self, fqn: str) -> str | None:
+        """Exact C3 MRO conflict message if `fqn` (or an indexed ancestor) cannot linearize in CPython."""
+
+        self.c3_mro(fqn)
+        return self._mro_conflicts_memo.get(fqn)
+
     def c3_mro(self, fqn: str) -> tuple[str, ...]:
         """Compute static C3 MRO for one indexed class."""
 
         memo = self._mro_memo
+        conflicts = self._mro_conflicts_memo
         cached = memo.get(fqn)
         if cached is not None:
             return cached
@@ -2229,21 +2314,33 @@ class RepositoryQueryIndex:
                 return (cur,)
             cls_rec = self.classes_by_fqn.get(cur)
             if not cls_rec:
+                if cur in ("typing.Protocol", "typing_extensions.Protocol"):
+                    return (cur, "typing.Generic")
                 return (cur,)
             visiting.add(cur)
             base_keys: list[str] = []
             for raw, resolved in zip(cls_rec.raw_bases, cls_rec.resolved_bases):
                 resolved_target = self._resolve_class_fqn(resolved)
-                base_keys.append(resolved_target if resolved_target else raw)
+                base_keys.append(resolved_target if resolved_target else (resolved or raw))
             out: tuple[str, ...]
             if not base_keys:
                 out = (cur,)
             else:
                 parent_mros = [list(_linearize(b)) for b in base_keys]
-                merged = _c3_merge([*parent_mros, list(base_keys)])
-                if merged:
+                ancestor_conflict = next(
+                    (f"{b}: {conflicts[b]}" for b in base_keys if b in conflicts),
+                    None,
+                )
+                merged, stuck = _c3_merge_checked([*parent_mros, list(base_keys)])
+                if merged is not None:
                     out = (cur, *merged)
+                    if ancestor_conflict is not None:
+                        conflicts[cur] = f"inherited MRO conflict from {ancestor_conflict}"
                 else:
+                    stuck_labels = ", ".join(item.rsplit(".", 1)[-1] for item in stuck)
+                    conflicts[cur] = (
+                        f"Cannot create a consistent method resolution order (MRO) for bases {stuck_labels}"
+                    )
                     seen: set[str] = {cur}
                     fallback: list[str] = [cur]
                     for pm in parent_mros:

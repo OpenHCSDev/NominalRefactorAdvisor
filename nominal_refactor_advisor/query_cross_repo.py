@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
@@ -24,20 +24,51 @@ class ForeignTarget:
 
     declaration_fqn: str
     member: str
+    family_fqns: frozenset[str] = field(default_factory=frozenset)
+    _family_pkg_names: frozenset[tuple[str, str]] = field(
+        init=False, repr=False, compare=False, hash=False
+    )
+
+    def __post_init__(self) -> None:
+        all_fqns = self.family_fqns or frozenset((self.declaration_fqn,))
+        object.__setattr__(
+            self,
+            "_family_pkg_names",
+            frozenset(
+                (fqn.split(".", 1)[0], fqn.rsplit(".", 1)[-1])
+                for fqn in all_fqns
+            ),
+        )
+
+    @classmethod
+    def for_class(
+        cls,
+        index: RepositoryQueryIndex,
+        class_fqn: str,
+        member: str = "",
+    ) -> ForeignTarget:
+        family = frozenset(
+            (class_fqn, *(sub.fqn for sub in index.all_subclasses(class_fqn)))
+        )
+        return cls(class_fqn, member, family_fqns=family)
 
     @classmethod
     def resolve(cls, index: RepositoryQueryIndex, token: str) -> ForeignTarget | None:
         classes = index.find_classes(token)
         if len(classes) == 1:
-            return cls(classes[0].fqn, "")
-        symbols = index.find_symbols(token)
-        if len(symbols) == 1:
-            return cls(symbols[0].fqn, "")
-        head, _, member = token.rpartition(".")
-        if head:
+            return cls.for_class(index, classes[0].fqn)
+        head, sep, member = token.rpartition(".")
+        if sep and head:
             owners = index.find_classes(head)
             if len(owners) == 1:
-                return cls(owners[0].fqn, member)
+                return cls.for_class(index, owners[0].fqn, member)
+        symbols = index.find_symbols(token)
+        if len(symbols) == 1:
+            sym_fqn = symbols[0].fqn
+            owner_fqn, sym_sep, sym_member = sym_fqn.rpartition(".")
+            if sym_sep and owner_fqn in index.classes_by_fqn:
+                return cls.for_class(index, owner_fqn, sym_member)
+            return cls(sym_fqn, "")
         return None
 
     @property
@@ -56,11 +87,23 @@ class ForeignTarget:
             and foreign_fqn.rsplit(".", 1)[-1] == own_name
         )
 
+    def names_family_member(self, foreign_fqn: str) -> bool:
+        """Whether `foreign_fqn` names this class or any primary-repo subclass (exact or re-exported)."""
+
+        if foreign_fqn in self.family_fqns or foreign_fqn == self.declaration_fqn:
+            return True
+        if "." not in foreign_fqn:
+            return False
+        return (
+            foreign_fqn.split(".", 1)[0],
+            foreign_fqn.rsplit(".", 1)[-1],
+        ) in self._family_pkg_names
+
     def names_target(self, foreign_fqn: str) -> bool:
         if not self.member:
             return self.names_declaration(foreign_fqn)
-        owner, _, member = foreign_fqn.rpartition(".")
-        return member == self.member and self.names_declaration(owner)
+        owner, sep, member = foreign_fqn.rpartition(".")
+        return bool(sep) and member == self.member and self.names_family_member(owner)
 
 
 @dataclass(frozen=True)
@@ -91,8 +134,13 @@ class SiblingUses:
             *self._subclass_rows(),
             *self._reference_rows(),
             *self._typed_receiver_rows(),
+            *self._super_call_rows(),
             *self._keyword_rows(),
         ]
+        return tuple(sorted(set(rows), key=lambda row: (row.target, row.location, row.kind)))
+
+    def untyped_rows(self) -> tuple[SiblingUse, ...]:
+        rows = list(self._untyped_receiver_rows())
         return tuple(sorted(set(rows), key=lambda row: (row.target, row.location, row.kind)))
 
     def _subclass_rows(self) -> Iterable[SiblingUse]:
@@ -100,7 +148,7 @@ class SiblingUses:
             if target.member:
                 continue
             for cls_rec in self.sibling.classes_by_fqn.values():
-                if any(target.names_declaration(base) for base in cls_rec.resolved_bases):
+                if any(target.names_family_member(base) for base in cls_rec.resolved_bases):
                     path = self.sibling.module_source_path(cls_rec.owner_module)
                     yield SiblingUse(
                         location=f"{self.sibling.relpath(path)}:{cls_rec.start_line}",
@@ -138,7 +186,7 @@ class SiblingUses:
                 if not receiver:
                     continue
                 if any(
-                    target.names_declaration(fqn)
+                    target.names_family_member(fqn)
                     for fqn in (receiver, *self.sibling.c3_mro(receiver))
                 ):
                     yield SiblingUse(
@@ -149,6 +197,51 @@ class SiblingUses:
                         scope=scope,
                         expr=f"{owner_hint}.{target.member}",
                     )
+
+    def _super_call_rows(self) -> Iterable[SiblingUse]:
+        member_targets = tuple(target for target in self.targets if target.member)
+        if not member_targets:
+            return
+        targets_by_member: dict[str, list[ForeignTarget]] = {}
+        for target in member_targets:
+            targets_by_member.setdefault(target.member, []).append(target)
+        for mod in self.sibling.modules:
+            if not mod.super_calls:
+                continue
+            rel_path = self.sibling.relpath(mod.source_path)
+            for scope, line, enclosing_cls_fqn, member in mod.super_calls:
+                matching_targets = targets_by_member.get(member)
+                if not matching_targets:
+                    continue
+                mro = self.sibling.c3_mro(enclosing_cls_fqn)
+                for target in matching_targets:
+                    if any(target.names_family_member(fqn) for fqn in mro):
+                        yield SiblingUse(
+                            location=f"{rel_path}:{line}",
+                            repo=self.repo,
+                            target=target.label,
+                            kind="super call",
+                            scope=scope,
+                            expr=f"super().{member}(...)",
+                        )
+
+    def _untyped_receiver_rows(self) -> Iterable[SiblingUse]:
+        for target in self.targets:
+            if not target.member:
+                continue
+            for src_path, line, scope, mode, owner_hint, _depth, receiver in (
+                self.sibling.accesses_by_name(UseAccess).get(target.member, ())
+            ):
+                if receiver:
+                    continue
+                yield SiblingUse(
+                    location=f"{self.sibling.relpath(src_path)}:{line}",
+                    repo=self.repo,
+                    target=target.label,
+                    kind=f"untyped {mode}",
+                    scope=scope,
+                    expr=f"{owner_hint}.{target.member}",
+                )
 
 
     def _keyword_rows(self) -> Iterable[SiblingUse]:
@@ -202,16 +295,38 @@ def with_sibling_uses(
     )
     lines: list[str] = []
     payload: list[dict[str, object]] = []
+    untyped_payload: list[dict[str, object]] = []
+    untyped_preview_cap = 15
     for sibling in siblings:
-        uses = SiblingUses(sibling, targets).rows()
+        finder = SiblingUses(sibling, targets)
+        uses = finder.rows()
+        untyped = finder.untyped_rows()
         lines.append("")
+        untyped_note = (
+            f"; untyped name-only: {len(untyped)}" if untyped else ""
+        )
         lines.append(
-            f"SIBLING USES in {sibling.root} ({len(uses)}) of "
+            f"SIBLING USES in {sibling.root} ({len(uses)} typed/direct{untyped_note}) of "
             f"{', '.join(target.label for target in targets) or 'no resolved target'}:"
         )
         lines.extend(use.line_text() for use in uses)
+        if untyped:
+            lines.append(
+                f"  untyped / name-only attribute refs ({len(untyped)}; receiver type unresolved):"
+            )
+            lines.extend(use.line_text() for use in untyped[:untyped_preview_cap])
+            if len(untyped) > untyped_preview_cap:
+                lines.append(
+                    f"    ... (+{len(untyped) - untyped_preview_cap} more untyped name-only refs)"
+                )
         payload.extend({**use.to_payload(), "root": str(sibling.root)} for use in uses)
-    return result.extended(lines, sibling_uses=payload)
+        untyped_payload.extend(
+            {**use.to_payload(), "root": str(sibling.root)} for use in untyped
+        )
+    extra_payload: dict[str, object] = {"sibling_uses": payload}
+    if untyped_payload:
+        extra_payload["sibling_untyped_uses"] = untyped_payload
+    return result.extended(lines, **extra_payload)
 
 
 def load_sibling_indexes(
