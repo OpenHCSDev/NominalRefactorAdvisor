@@ -13,6 +13,7 @@ import ast
 from bisect import bisect_left, bisect_right
 import fcntl
 import gc
+import hashlib
 import importlib
 import importlib.util
 import io
@@ -65,6 +66,7 @@ from nominal_refactor_advisor.ast_tools import (
     SourceModule,
 )
 from nominal_refactor_advisor.audit.checkers import CheckerSite
+from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.module_node_index import (
     ModuleImportFromTargets,
@@ -635,6 +637,34 @@ class RequestedSpanExpressions(ExpressionExtractionScope):
         for path, source in unique:
             if path in self.file_paths:
                 options.per_module_options[source.module] = {"check_untyped_defs": True}
+        if unique:
+            try:
+                common = os.path.commonpath([str(Path(path).parent) for path, _ in unique])
+            except ValueError:
+                common = str(Path(unique[0][0]).parent)
+            mypy_version = getattr(
+                importlib.import_module("mypy.version"), "__version__", "unknown"
+            )
+            root_key = hashlib.blake2s(
+                f"{common}|{sys.version_info[0]}.{sys.version_info[1]}|{mypy_version}".encode(
+                    "utf-8"
+                ),
+                digest_size=8,
+            ).hexdigest()
+            span_cache_dir = (
+                advisor_cache_layout.type_baseline_cache_dir()
+                / "span-cache-v1"
+                / root_key
+            )
+            try:
+                span_cache_dir.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                return
+            options.incremental = True
+            options.sqlite_cache = True
+            options.sqlite_num_shards = 1
+            options.fixed_format_cache = True
+            options.cache_dir = str(span_cache_dir)
 
     def prepare_sources(
         self,
@@ -643,8 +673,15 @@ class RequestedSpanExpressions(ExpressionExtractionScope):
     ) -> list[BuildSource]:
         build_source = importlib.import_module("mypy.modulefinder").BuildSource
         trees = parsed_trees or {}
+        eval_nonce = uuid4().hex
         prepared: list[BuildSource] = []
         for path, source in unique:
+            if path not in self.file_paths:
+                # Non-span dependency modules keep their unmodified text so mypy
+                # loads them directly from the incremental SQLite cache with zero
+                # per-file AST re-parsing.
+                prepared.append(source)
+                continue
             raw = source.text
             if raw is None:
                 try:
@@ -655,11 +692,11 @@ class RequestedSpanExpressions(ExpressionExtractionScope):
             elided = _elide_unrequested_annotated_bodies(
                 raw, self.line_ranges_by_file.get(path, ()), trees.get(path)
             )
-            prepared.append(
-                source
-                if elided is raw
-                else build_source(source.path, source.module, text=elided)
-            )
+            # Trailing comment changes `source_hash` (so mypy always type-checks
+            # span files and populates `result.types`) without shifting any line
+            # numbers or altering the module's cached `interface_hash`.
+            tagged = f"{elided}\n# __nra_span_eval__:{eval_nonce}\n"
+            prepared.append(build_source(source.path, source.module, text=tagged))
         return prepared
 
     def extract(
@@ -1125,10 +1162,20 @@ class TypeCheckerSession(ABC):
         started = perf_counter()
         try:
             with _quiet_mypy():
-                result = build.build(
-                    compiler_sources.entries, options,
-                    fscache=compiler_sources.filesystem,
-                )
+                try:
+                    result = build.build(
+                        compiler_sources.entries, options,
+                        fscache=compiler_sources.filesystem,
+                    )
+                except sqlite3.OperationalError:
+                    if not options.incremental:
+                        raise
+                    options.incremental = False
+                    options.cache_dir = os.devnull
+                    result = build.build(
+                        compiler_sources.entries, options,
+                        fscache=compiler_sources.filesystem,
+                    )
         except errors.CompileError as error:
             return UnavailableTypeChecker(
                 "the mypy build failed: " + "\n".join(error.messages)[-500:]
