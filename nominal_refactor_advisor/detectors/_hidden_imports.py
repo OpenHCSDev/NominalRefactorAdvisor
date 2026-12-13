@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
+
+from nominal_refactor_advisor.ast_tools import ParsedModuleSet, ScanCache
 
 from nominal_refactor_advisor.detectors._base import (
     CompactContextCandidateDetector,
@@ -67,6 +70,18 @@ class HiddenImportCandidate:
     unpromotable: int
 
 
+@ScanCache.cached
+def _focused_hidden_import_plan(
+    modules: ParsedModuleSet,
+) -> CompactHiddenImportPlan:
+    projections = tuple(
+        fact
+        for module in modules
+        for fact in module.family_batch(HiddenImportModuleFamily).items
+    )
+    return CompactHiddenImportPlan.from_projections(projections)
+
+
 class HiddenImportDetector(
     HiddenImportFindingRecipeSynthesizer,
     CompactHiddenImportCandidateDetector[HiddenImportCandidate],
@@ -74,6 +89,7 @@ class HiddenImportDetector(
     """A module whose guarded or function-local imports close no load-time cycle."""
 
     candidate_type = HiddenImportCandidate
+    supports_focused_report_scope = True
     finding_spec = finding_spec_template(
         PatternId.HIDDEN_IMPORT,
         "A module hides imports that close no cycle",
@@ -83,6 +99,39 @@ class HiddenImportDetector(
         (CapabilityTag.PROVENANCE,),
         (ObservationTag.PARTIAL_VIEW,),
     )
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        del config
+        target_modules = tuple(m for m in modules if includes_path(m.path))
+        if not target_modules:
+            return []
+        has_target_hidden = any(
+            fact.hidden
+            for module in target_modules
+            for fact in module.family_batch(HiddenImportModuleFamily).items
+        )
+        if not has_target_hidden:
+            return []
+        target_names = frozenset(m.module_name for m in target_modules)
+        context = _focused_hidden_import_plan(modules)
+        candidates = tuple(
+            HiddenImportCandidate(
+                summary.file_path,
+                summary.module_name,
+                summary.first_accepted_line,
+                summary.accepted_count,
+                summary.cycle_reaching,
+                summary.unpromotable_count,
+            )
+            for summary in context.module_summaries
+            if summary.module_name in target_names
+        )
+        return [self._finding_for_candidate(candidate) for candidate in candidates]
 
     def _candidates_from_compact_context(
         self,

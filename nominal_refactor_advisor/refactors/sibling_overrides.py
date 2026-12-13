@@ -794,6 +794,58 @@ def sibling_override_candidates(
     return _merge_nearest_sibling_candidates(index, candidates_by_declaring)
 
 
+def focused_sibling_override_candidates(
+    verdicts: ClassOverlapVerdicts,
+    target_symbols: frozenset[str],
+) -> tuple[SiblingOverrideCandidate, ...]:
+    """Compute `sibling_override_candidates` touching `target_symbols` without scanning unrelated families."""
+
+    index, bodies = verdicts.class_index, verdicts.bodies
+    target_declarers = frozenset(
+        ancestor
+        for sym in target_symbols
+        if sym in bodies.declarations_by_symbol
+        for ancestor in index.ancestor_symbols(sym)
+        if ancestor in bodies.declarations_by_symbol
+    )
+    if not target_declarers:
+        return ()
+    relevant_descendants: set[str] = set()
+    for decl in target_declarers:
+        relevant_descendants.update(index.descendant_symbols(decl))
+    overriding_by_decl: defaultdict[str, defaultdict[str, list[Override]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
+    for sym in relevant_descendants:
+        if sym not in bodies.declarations_by_symbol:
+            continue
+        for ancestor, name, ov in _symbol_overrides(verdicts, sym):
+            if ancestor in target_declarers:
+                overriding_by_decl[ancestor][name].append(ov)
+    candidates_by_declaring: dict[
+        str, tuple[tuple[tuple[str, frozenset[str]], SiblingOverrideCandidate], ...]
+    ] = {}
+    for declaring, by_name in overriding_by_decl.items():
+        filtered_by_name = {
+            name: overrides
+            for name, overrides in by_name.items()
+            if len(overrides) >= 2
+            and any(ov.symbol in target_symbols for ov in overrides)
+        }
+        if not filtered_by_name:
+            continue
+        entries = _candidates_for_declaring(verdicts, declaring, filtered_by_name)
+        if entries:
+            candidates_by_declaring[declaring] = entries
+    if not candidates_by_declaring:
+        return ()
+    return tuple(
+        candidate
+        for candidate in _merge_nearest_sibling_candidates(index, candidates_by_declaring)
+        if any(indexed.symbol in target_symbols for indexed, _line in candidate.answering)
+    )
+
+
 def _is_property_statement(statement: ast.stmt) -> bool:
     if not isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
         return False
