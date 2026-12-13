@@ -1306,8 +1306,33 @@ class RepositoryQueryIndex:
         return {}
 
     @cached_property
+    def _own_member_types_memo(self) -> dict[str, tuple[tuple[str, str, str], ...]]:
+        return {}
+
+    @cached_property
     def _receiver_chain_memo(self) -> dict[str, str]:
         return {}
+
+    def _own_member_types(self, cls_fqn: str) -> tuple[tuple[str, str, str], ...]:
+        memo = self._own_member_types_memo
+        cached = memo.get(cls_fqn)
+        if cached is not None:
+            return cached
+        anc_cls = self.classes_by_fqn.get(cls_fqn)
+        if anc_cls is None or not anc_cls.member_types:
+            memo[cls_fqn] = ()
+            return ()
+        class_body = {member[0] for member in anc_cls.members if not member[5]}
+        resolved = tuple(
+            (
+                member_name,
+                self.descriptor_value_type(val_t) if member_name in class_body else val_t,
+                elem_t,
+            )
+            for member_name, val_t, elem_t in anc_cls.member_types
+        )
+        memo[cls_fqn] = resolved
+        return resolved
 
     def class_member_types(self, cls_fqn: str) -> Mapping[str, tuple[str, str]]:
         """MRO-resolved `{member_name: (value_type_fqn, elem_type_fqn)}` for `cls_fqn`."""
@@ -1319,13 +1344,7 @@ class RepositoryQueryIndex:
         merged: dict[str, tuple[str, str]] = {}
         memo[cls_fqn] = merged
         for anc_fqn in reversed(self.c3_mro(cls_fqn)):
-            anc_cls = self.classes_by_fqn.get(anc_fqn)
-            if anc_cls is None:
-                continue
-            class_body = {member[0] for member in anc_cls.members if not member[5]}
-            for member_name, val_t, elem_t in anc_cls.member_types:
-                if member_name in class_body:
-                    val_t = self.descriptor_value_type(val_t)
+            for member_name, val_t, elem_t in self._own_member_types(anc_fqn):
                 prev_val, prev_elem = merged.get(member_name, ("", ""))
                 merged[member_name] = (val_t or prev_val, elem_t or prev_elem)
         return merged
@@ -1454,23 +1473,6 @@ class RepositoryQueryIndex:
         cls_fqn = (self._resolve_class_fqn(owner_type) if owner_type else None) or ""
         return (self._declaring_method(cls_fqn, member) if cls_fqn else "", cls_fqn, True)
 
-    def _called_param(
-        self, owner_key: str, member: str, slot: str, params: Mapping[str, str]
-    ) -> str:
-        """`func#param` the argument in `slot` binds, or empty when the callee is unknown."""
-
-        func_fqn, _receiver, through_instance = self.callee(owner_key, member, params)
-        signature = self._param_signatures.get(func_fqn)
-        if signature is None:
-            return ""
-        positional, via_instance, via_class, untyped = signature
-        if slot.startswith("kw="):
-            name = slot[3:]
-        else:
-            position = int(slot) + (via_instance if through_instance else via_class)
-            name = positional[position] if position < len(positional) else ""
-        return f"{func_fqn}#{name}" if name in untyped else ""
-
     @cached_property
     def inferred_param_types(self) -> dict[str, str]:
         """`func#param` -> the one class every call site passes for an unannotated parameter.
@@ -1485,14 +1487,105 @@ class RepositoryQueryIndex:
             mod for mod in self.modules
             if not PythonSourcePathPolicy.is_test_path(Path(mod.source_path))
         )
+        param_sigs = self._param_signatures
+        empty_params: dict[str, str] = {}
+        static_callee_cache: dict[tuple[str, str], tuple[str, str, bool]] = {}
+        static_arg_cache: dict[str, str] = {}
+
+        def _param_for_callee(
+            func_fqn: str, through_instance: bool, slot: str,
+        ) -> str:
+            signature = param_sigs.get(func_fqn)
+            if signature is None:
+                return ""
+            positional, via_instance, via_class, untyped = signature
+            if slot.startswith("kw="):
+                name = slot[3:]
+            else:
+                position = int(slot) + (via_instance if through_instance else via_class)
+                name = positional[position] if position < len(positional) else ""
+            return f"{func_fqn}#{name}" if name in untyped else ""
+
+        def _resolve_static_arg(arg_key: str) -> str:
+            resolved = static_arg_cache.get(arg_key)
+            if resolved is None:
+                resolved = self._resolve_chain(arg_key, empty_params.get)
+                static_arg_cache[arg_key] = resolved
+            return resolved
+
+        base_votes: dict[str, set[str]] = defaultdict(set)
+        dynamic_arg_sites: list[tuple[str, str]] = []
+        dynamic_owner_sites: list[tuple[str, str, str, str]] = []
+
+        for mod in callers:
+            for owner_key, member, slot, arg_key in mod.call_args:
+                if owner_key.startswith("@P:"):
+                    dynamic_owner_sites.append((owner_key, member, slot, arg_key))
+                    continue
+                callee_key = (owner_key, member)
+                callee_info = static_callee_cache.get(callee_key)
+                if callee_info is None:
+                    callee_info = self.callee(owner_key, member, empty_params)
+                    static_callee_cache[callee_key] = callee_info
+                param = _param_for_callee(callee_info[0], callee_info[2], slot)
+                if not param:
+                    continue
+                if arg_key.startswith("@P:"):
+                    dynamic_arg_sites.append((param, arg_key))
+                else:
+                    base_votes[param].add(_resolve_static_arg(arg_key))
+
+        permanently_disqualified = frozenset(
+            param
+            for param, types in base_votes.items()
+            if len(types) != 1 or "" in types
+        )
+        surviving_base = {
+            param: next(iter(types))
+            for param, types in base_votes.items()
+            if param not in permanently_disqualified
+        }
+        dynamic_arg_sites = [
+            item for item in dynamic_arg_sites if item[0] not in permanently_disqualified
+        ]
+
         params: dict[str, str] = {}
         for _round in range(4):
-            votes: dict[str, set[str]] = defaultdict(set)
-            for mod in callers:
-                for owner_key, member, slot, arg_key in mod.call_args:
-                    param = self._called_param(owner_key, member, slot, params)
-                    if param:
-                        votes[param].add(self._resolve_chain(arg_key, params.get))
+            votes: dict[str, set[str]] = {
+                param: {arg_type} for param, arg_type in surviving_base.items()
+            }
+            round_arg_cache: dict[str, str] = {}
+            for param, arg_key in dynamic_arg_sites:
+                existing = votes.get(param)
+                if existing is not None and (len(existing) > 1 or "" in existing):
+                    continue
+                resolved = round_arg_cache.get(arg_key)
+                if resolved is None:
+                    resolved = self._resolve_chain(arg_key, params.get)
+                    round_arg_cache[arg_key] = resolved
+                votes.setdefault(param, set()).add(resolved)
+            if params and dynamic_owner_sites:
+                round_callee_cache: dict[tuple[str, str], tuple[str, str, bool]] = {}
+                for owner_key, member, slot, arg_key in dynamic_owner_sites:
+                    callee_key = (owner_key, member)
+                    callee_info = round_callee_cache.get(callee_key)
+                    if callee_info is None:
+                        callee_info = self.callee(owner_key, member, params)
+                        round_callee_cache[callee_key] = callee_info
+                    param = _param_for_callee(callee_info[0], callee_info[2], slot)
+                    if not param or param in permanently_disqualified:
+                        continue
+                    existing = votes.get(param)
+                    if existing is not None and (len(existing) > 1 or "" in existing):
+                        continue
+                    if arg_key.startswith("@P:"):
+                        resolved = round_arg_cache.get(arg_key)
+                        if resolved is None:
+                            resolved = self._resolve_chain(arg_key, params.get)
+                            round_arg_cache[arg_key] = resolved
+                    else:
+                        resolved = _resolve_static_arg(arg_key)
+                    votes.setdefault(param, set()).add(resolved)
             settled = {
                 param: next(iter(types))
                 for param, types in votes.items()
@@ -1610,11 +1703,7 @@ class RepositoryQueryIndex:
         """Source path -> its recorded accesses of `kinds`, receivers as recorded."""
         memo = self._accesses_by_path_memo
         if kinds not in memo:
-            memo[kinds] = {
-                path: kept
-                for path, sites in self.field_accesses_by_path.items()
-                if (kept := tuple(site for site in sites if AccessMode.admits(site[3], kinds)))
-            }
+            memo[kinds] = _ModePathAccessMap(self, kinds)
         return memo[kinds]
 
     @cached_property
@@ -2566,6 +2655,13 @@ class _MemberAccessMap(Mapping[str, tuple[ResolvedFieldAccessTuple, ...]]):
             self._resolved[name] = tuple(resolved)
         return self._resolved[name]
 
+    def __contains__(self, name: object) -> bool:
+        return (
+            isinstance(name, str)
+            and name in self.index._recorded_accesses_by_name
+            and bool(self._recorded(name))
+        )
+
     def __iter__(self) -> Iterator[str]:
         return iter(self._names)
 
@@ -2573,12 +2669,67 @@ class _MemberAccessMap(Mapping[str, tuple[ResolvedFieldAccessTuple, ...]]):
         return len(self._names)
 
 
+def _admitted_access_labels(kinds: tuple[type[AccessMode], ...]) -> frozenset[str]:
+    return frozenset(
+        label for label, cls in AccessMode.__registry__.items() if issubclass(cls, kinds)
+    )
+
+
 class _ModeMemberAccessMap(_MemberAccessMap):
     def __init__(self, index: RepositoryQueryIndex, kinds: tuple[type[AccessMode], ...]) -> None:
         super().__init__(index)
         self.kinds = kinds
+        self._allowed_labels = _admitted_access_labels(kinds)
 
     def _select(
         self, sites: tuple[_RecordedFieldAccess, ...],
     ) -> tuple[_RecordedFieldAccess, ...]:
-        return tuple(site for site in sites if AccessMode.admits(site[1][3], self.kinds))
+        allowed = self._allowed_labels
+        return tuple(site for site in sites if site[1][3] in allowed)
+
+
+class _ModePathAccessMap(Mapping[str, tuple[FieldAccessTuple, ...]]):
+    """Lazily filter recorded accesses per source path by `AccessMode` kinds."""
+
+    def __init__(self, index: RepositoryQueryIndex, kinds: tuple[type[AccessMode], ...]) -> None:
+        self.index = index
+        self.kinds = kinds
+        self._allowed_labels = _admitted_access_labels(kinds)
+        self._selected: dict[str, tuple[FieldAccessTuple, ...]] = {}
+
+    def _for_path(self, path: str) -> tuple[FieldAccessTuple, ...]:
+        if path not in self._selected:
+            allowed = self._allowed_labels
+            self._selected[path] = tuple(
+                site
+                for site in self.index.field_accesses_by_path[path]
+                if site[3] in allowed
+            )
+        return self._selected[path]
+
+    @cached_property
+    def _paths(self) -> tuple[str, ...]:
+        return tuple(
+            path for path in self.index.field_accesses_by_path if self._for_path(path)
+        )
+
+    def __contains__(self, path: object) -> bool:
+        return (
+            isinstance(path, str)
+            and path in self.index.field_accesses_by_path
+            and bool(self._for_path(path))
+        )
+
+    def __getitem__(self, path: str) -> tuple[FieldAccessTuple, ...]:
+        if path not in self.index.field_accesses_by_path:
+            raise KeyError(path)
+        sites = self._for_path(path)
+        if not sites:
+            raise KeyError(path)
+        return sites
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._paths)
+
+    def __len__(self) -> int:
+        return len(self._paths)

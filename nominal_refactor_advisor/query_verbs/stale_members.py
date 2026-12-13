@@ -370,13 +370,32 @@ class StaleReferences:
         index = self.index
         files = frozenset(within)
         found: list[StaleMemberRead] = []
+        if files:
+            by_path = index.accesses_by_path(ReadAccess)
+            for path in sorted(files):
+                for site in by_path.get(path, ()):
+                    name, line, scope, _mode, hint, _loop, _receiver, _chain = site
+                    if name.startswith("__") and name.endswith("__"):
+                        continue
+                    receiver = index.resolve_access_receiver(site)
+                    if receiver not in index.classes_by_fqn:
+                        continue
+                    if self.family(receiver).lacks(name):
+                        found.append(
+                            StaleMemberRead(
+                                location=f"{index.relpath(path)}:{line}",
+                                scope=scope,
+                                expression=f"{hint}.{name}",
+                                member=name,
+                                receiver=receiver,
+                            )
+                        )
+            return tuple(sorted(found, key=lambda read: read.location))
         for name, sites in index.accesses_by_name(ReadAccess).items():
             if name.startswith("__") and name.endswith("__"):
                 continue
             for path, line, scope, _mode, hint, _loop, receiver in sites:
                 if receiver not in index.classes_by_fqn:
-                    continue
-                if files and path not in files:
                     continue
                 if self.family(receiver).lacks(name):
                     found.append(
