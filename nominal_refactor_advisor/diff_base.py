@@ -1807,6 +1807,85 @@ class _CallTargetCollector(ast.NodeVisitor):
         self.generic_visit(node)
 
 
+class _ModuleDiffGateContextFacts(ast.NodeVisitor):
+    """Lightweight context scan collecting only needed attr/name refs and target domain factories,
+    without calling `ast.dump` or `_CallTargetCollector` on every function in the repository."""
+
+    def __init__(
+        self,
+        parsed: ParsedModule,
+        *,
+        needed_refs: frozenset[str],
+        needed_domain_names: frozenset[str],
+    ) -> None:
+        self._module = parsed
+        self._needed_refs = needed_refs
+        self._needed_domain_names = needed_domain_names
+        self._class_stack: list[tuple[str, bool, list[str]]] = []
+        self._scope_stack: list[str] = []
+        self.domain_factories: dict[str, tuple[str, str, int, tuple[str, ...]]] = {}
+        self.refs_by_name: dict[str, set[str]] = defaultdict(set)
+
+    def _current_scope(self) -> str:
+        if not self._scope_stack:
+            return self._module.module_name
+        return f"{self._module.module_name}.{'.'.join(self._scope_stack)}"
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        is_target_domain = (
+            node.name in self._needed_domain_names
+            and not node.name.startswith("_")
+            and _is_dataclass_or_family_class(node)
+        )
+        cls_factories: list[str] = []
+        self._class_stack.append((node.name, is_target_domain, cls_factories))
+        self._scope_stack.append(node.name)
+        qualname = ".".join(name for name, _, _ in self._class_stack)
+        cls_symbol = f"{self._module.module_name}.{qualname}"
+        for child in node.body:
+            if is_target_domain and isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                dec_names = frozenset(
+                    ExpressionReference.decoded(dec).called_name for dec in child.decorator_list
+                )
+                if _is_public_concrete_method(child, dec_names) and "classmethod" in dec_names:
+                    cls_factories.append(child.name)
+            if self._needed_refs or isinstance(child, ast.ClassDef):
+                self.visit(child)
+        if is_target_domain and len(cls_factories) >= 2:
+            self.domain_factories[cls_symbol] = (
+                node.name,
+                self._module.file_path,
+                node.lineno,
+                tuple(sorted(cls_factories)),
+            )
+        self._scope_stack.pop()
+        self._class_stack.pop()
+
+    def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        if not self._needed_refs:
+            return
+        self._scope_stack.append(node.name)
+        for child in node.body:
+            self.visit(child)
+        self._scope_stack.pop()
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._visit_function(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._visit_function(node)
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if node.attr in self._needed_refs:
+            self.refs_by_name[node.attr].add(self._current_scope())
+        self.generic_visit(node)
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if node.id in self._needed_refs:
+            self.refs_by_name[node.id].add(self._current_scope())
+        self.generic_visit(node)
+
+
 def _newly_introduced_adoption_and_factory_findings(
     head_modules: ParsedModuleSet,
     base_modules: ParsedModuleSet,
@@ -1886,42 +1965,11 @@ def _newly_introduced_adoption_and_factory_findings(
     if not new_cap_methods and not new_producers:
         return (), ()
 
-    needed_method_names = frozenset(method_name for _cls, method_name in new_cap_methods)
-    needed_return_names = frozenset(
-        ret_name
-        for value in new_producers.values()
-        for ret_name in value[4]
-    )
-    head_domain_factories: dict[str, tuple[str, str, int, tuple[str, ...]]] = {}
-    refs_by_name: dict[str, set[str]] = defaultdict(set)
-    for parsed in head_modules:
-        source = parsed.source
-        scan_refs = any(name in source for name in needed_method_names)
-        scan_domains = "class " in source and any(
-            name in source for name in needed_return_names
-        )
-        if not scan_refs and not scan_domains:
-            continue
-        collector = _ModuleDiffGateFacts(parsed)
-        collector.visit(parsed.module)
-        if scan_refs:
-            for ref_scope, ref_name in collector.attr_and_name_refs:
-                if ref_name in needed_method_names:
-                    refs_by_name[ref_name].add(ref_scope)
-        if scan_domains:
-            head_domain_factories.update(collector.domain_factories)
-
-    findings: list[RefactorFinding] = []
-    unverified_zero_callers: list[UnverifiedZeroCallerCandidate] = []
     class_index = class_index_holder.index()
-
-    # 1. Newly introduced 0-caller capability methods (suitcases).
-    for (cls_symbol, method_name), (file_path, lineno, qualname, _body_fp) in sorted(
-        new_cap_methods.items()
-    ):
-        # Skip a method the family dispatches: an override of an ancestor's, or a hook a
-        # descendant overrides (`Stage3cConfidencePolicy.from_attempt_hiddens`, reached through
-        # `cls.member_named(...)`, which names no member at the call).
+    # Filter out capability methods that override an ancestor or are overridden by a
+    # descendant before scanning the repository for external callers.
+    filtered_cap_methods: dict[tuple[str, str], tuple[str, int, str, str]] = {}
+    for (cls_symbol, method_name), value in new_cap_methods.items():
         family = (
             *class_index.ancestor_symbols(cls_symbol),
             *class_index.descendant_symbols(cls_symbol),
@@ -1932,6 +1980,51 @@ def _newly_introduced_adoption_and_factory_findings(
             if relative in class_index.classes_by_symbol
         ):
             continue
+        filtered_cap_methods[(cls_symbol, method_name)] = value
+    new_cap_methods = filtered_cap_methods
+    if not new_cap_methods and not new_producers:
+        return (), ()
+
+    needed_method_names = frozenset(method_name for _cls, method_name in new_cap_methods)
+    needed_return_names = frozenset(
+        ret_name
+        for value in new_producers.values()
+        for ret_name in value[4]
+    )
+    domain_candidate_paths: set[str] = set()
+    if needed_return_names:
+        for cls_record in class_index.classes_by_symbol.values():
+            if cls_record.symbol.rsplit(".", 1)[-1] in needed_return_names:
+                domain_candidate_paths.add(str(Path(cls_record.file_path).resolve()))
+    head_domain_factories: dict[str, tuple[str, str, int, tuple[str, ...]]] = {}
+    refs_by_name: dict[str, set[str]] = defaultdict(set)
+    for parsed in head_modules:
+        source = parsed.source
+        scan_refs = bool(needed_method_names) and any(
+            name in source for name in needed_method_names
+        )
+        scan_domains = parsed.resolved_file_path in domain_candidate_paths
+        if not scan_refs and not scan_domains:
+            continue
+        ctx_collector = _ModuleDiffGateContextFacts(
+            parsed,
+            needed_refs=needed_method_names if scan_refs else frozenset(),
+            needed_domain_names=needed_return_names if scan_domains else frozenset(),
+        )
+        ctx_collector.visit(parsed.module)
+        if scan_refs:
+            for ref_name, scopes in ctx_collector.refs_by_name.items():
+                refs_by_name[ref_name].update(scopes)
+        if scan_domains:
+            head_domain_factories.update(ctx_collector.domain_factories)
+
+    findings: list[RefactorFinding] = []
+    unverified_zero_callers: list[UnverifiedZeroCallerCandidate] = []
+
+    # 1. Newly introduced 0-caller capability methods (suitcases).
+    for (cls_symbol, method_name), (file_path, lineno, qualname, _body_fp) in sorted(
+        new_cap_methods.items()
+    ):
         own_prefix = f"{cls_symbol}."
         own_method_scope = f"{cls_symbol}.{method_name}"
         all_refs = refs_by_name.get(method_name, ())

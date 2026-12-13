@@ -280,6 +280,7 @@ class StaleReferences:
         self.index = index
         self._unscanned = CompactRepositoryPublicExposureIndex(())
         self._external: dict[str, InstalledAncestry | None] = {}
+        self._static_families: dict[str, tuple[frozenset[str], _FamilyMembers]] = {}
         self._families: dict[str, _FamilyMembers] = {}
 
     @cached_property
@@ -302,32 +303,31 @@ class StaleReferences:
                 nested[parent].add(leaf)
         return {cls: frozenset(names) for cls, names in nested.items()}
 
-    def _own_names(self, cls: str) -> frozenset[str]:
+    def _own_static_names(self, cls: str) -> frozenset[str]:
         record = self.index.classes_by_fqn[cls]
         return frozenset(
             (
                 *(member[0] for member in record.members),
                 *(field[0] for field in record.dataclass_fields),
-                *self._assigned.get(cls, ()),
                 *self._nested.get(cls, ()),
             )
         )
 
-    def family(self, receiver: str) -> _FamilyMembers:
-        if receiver not in self._families:
-            self._families[receiver] = self._family(receiver)
-        return self._families[receiver]
-
-    def _family(self, receiver: str) -> _FamilyMembers:
+    def _static_family(self, receiver: str) -> tuple[frozenset[str], _FamilyMembers]:
+        cached = self._static_families.get(receiver)
+        if cached is not None:
+            return cached
         index = self.index
         related = {
             ancestor
             for cls in (receiver, *(record.fqn for record in index.all_subclasses(receiver)))
             for ancestor in index.c3_mro(cls)
         }
-        scanned = related & index.classes_by_fqn.keys()
+        scanned = frozenset(related & index.classes_by_fqn.keys())
         if any(index.gains_members_outside_body(cls) for cls in scanned):
-            return _FamilyMembers(frozenset(), open_ended=True)
+            entry = (scanned, _FamilyMembers(frozenset(), open_ended=True))
+            self._static_families[receiver] = entry
+            return entry
         external = {
             base
             for cls in scanned
@@ -336,19 +336,50 @@ class StaleReferences:
         }
         names: set[str] = {
             *_TYPE_OBJECT_MEMBERS,
-            *(name for cls in scanned for name in self._own_names(cls)),
+            *(name for cls in scanned for name in self._own_static_names(cls)),
         }
         for cls in external:
             ancestry = installed_external_ancestry(cls, self._unscanned, self._external)
             if ancestry is None:
-                return _FamilyMembers(frozenset(), open_ended=True)
+                entry = (scanned, _FamilyMembers(frozenset(), open_ended=True))
+                self._static_families[receiver] = entry
+                return entry
             names |= ancestry.member_names
             if any(
                 ancestor.rsplit(".", 1)[-1] in _ABC_BASE_SIMPLE_NAMES
                 for ancestor in ancestry.qualified_names
             ):
                 names |= _ABC_META_MEMBERS
-        return _FamilyMembers(frozenset(names), open_ended=bool(names & _DYNAMIC_ATTRIBUTE_HOOKS))
+        entry = (
+            scanned,
+            _FamilyMembers(frozenset(names), open_ended=bool(names & _DYNAMIC_ATTRIBUTE_HOOKS)),
+        )
+        self._static_families[receiver] = entry
+        return entry
+
+    def family(self, receiver: str) -> _FamilyMembers:
+        if receiver not in self._families:
+            self._families[receiver] = self._family(receiver)
+        return self._families[receiver]
+
+    def _family(self, receiver: str) -> _FamilyMembers:
+        scanned, static = self._static_family(receiver)
+        if static.open_ended:
+            return static
+        assigned_names = {
+            name for cls in scanned for name in self._assigned.get(cls, ())
+        }
+        if not assigned_names:
+            return static
+        merged = static.names | assigned_names
+        return _FamilyMembers(merged, open_ended=bool(merged & _DYNAMIC_ATTRIBUTE_HOOKS))
+
+    def _family_lacks(self, receiver: str, name: str) -> bool:
+        """Check static declarations first; only build repo-wide `_assigned` on a static miss."""
+        _scanned, static = self._static_family(receiver)
+        if not static.lacks(name):
+            return False
+        return self.family(receiver).lacks(name)
 
     def source_coverage(
         self, path: str, first_line: int, last_line: int,
@@ -407,7 +438,7 @@ class StaleReferences:
                     receiver = index.resolve_access_receiver(site)
                     if receiver not in index.classes_by_fqn:
                         continue
-                    if self.family(receiver).lacks(name):
+                    if self._family_lacks(receiver, name):
                         found.append(self._build_read(path, line, scope, hint, name, receiver))
             return tuple(sorted(found, key=lambda read: read.location))
         for name, sites in index.accesses_by_name(ReadAccess).items():
