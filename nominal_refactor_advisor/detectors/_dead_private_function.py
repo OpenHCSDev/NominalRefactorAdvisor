@@ -9,17 +9,19 @@ dead code carried across refactors (TIME-6).
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
-from nominal_refactor_advisor.ast_projection import LoadContextProbe
-from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
+from nominal_refactor_advisor.detectors._base import DetectorConfig
 from nominal_refactor_advisor.detectors._relocation_escapes import (
     FileScopedEscapeDetector,
     is_test_module_path,
 )
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, _listed
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.target_deletion import (
@@ -30,7 +32,6 @@ from nominal_refactor_advisor.relocation_escape_observations import (
     ScanSiteFamily,
 )
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from nominal_refactor_advisor.value_expression import CompactValueExpression
 
 
 @dataclass(frozen=True)
@@ -47,8 +48,10 @@ class _PrivateNameReferenceProbe(ast.NodeVisitor):
         self.names: set[str] = set()
 
     def visit_Name(self, node: ast.Name) -> None:
-        if node.id.startswith("_") and LoadContextProbe.is_load_context(node.ctx):
-            self.names.add(node.id)
+        if node.id.startswith("_"):
+            match node.ctx:
+                case ast.Load():
+                    self.names.add(node.id)
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
         if node.attr.startswith("_"):
@@ -61,9 +64,9 @@ class _PrivateNameReferenceProbe(ast.NodeVisitor):
                 self.names.add(alias.name)
 
     def visit_Constant(self, node: ast.Constant) -> None:
-        text = CompactValueExpression.project(node).constant_string
-        if text is not None and text.startswith("_"):
-            self.names.add(text)
+        match node.value:
+            case str() as text if text.startswith("_"):
+                self.names.add(text)
 
 
 class DeadPrivateFunctionSiteFamily(
@@ -101,6 +104,53 @@ class DeadPrivateFunctionDetector(
     """Undecorated top-level private function with zero references across the scan."""
 
     module_projection_family = DeadPrivateFunctionSiteFamily
+    supports_focused_report_scope = True
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        del config
+        target_modules = tuple(
+            module for module in modules if includes_path(module.path)
+        )
+        target_sites = [
+            site
+            for module in target_modules
+            for site in DeadPrivateFunctionSiteFamily.sites(module)
+        ]
+        if not target_sites:
+            return []
+        remaining = {site.group for site in target_sites}
+        referenced: set[str] = set()
+        target_paths = frozenset(module.path for module in target_modules)
+        ordered_modules = (
+            *target_modules,
+            *(module for module in modules if module.path not in target_paths),
+        )
+        for module in ordered_modules:
+            source = module.source
+            if (
+                not any(name in source for name in remaining)
+                and "\\x" not in source
+                and "\\u" not in source
+                and "\\N{" not in source
+            ):
+                continue
+            batch = module.in_memory_family_batch(DeadPrivateFunctionSiteFamily)
+            if batch is not None and batch.items:
+                names = batch.items[0].facts.names
+            else:
+                names = DeadPrivateFunctionSiteFamily.facts(module).names
+            hit = remaining & names
+            if hit:
+                referenced.update(hit)
+                remaining.difference_update(hit)
+                if not remaining:
+                    return []
+        return self.findings_from_sites(target_sites, frozenset(referenced))
 
     def joined(
         self, modules: Sequence[ScanModule[RestatingSite, PrivateNameReads]]

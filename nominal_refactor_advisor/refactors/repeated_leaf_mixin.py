@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import ast
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import ClassVar
 
 from nominal_refactor_advisor.ast_tools import PythonSourcePathPolicy
@@ -498,12 +499,24 @@ def _deduplicate_co_inherited_bases(
 def repeated_leaf_mixin_candidates(
     class_index: CompactClassFamilyIndex,
     projections: Iterable[CompactModuleClassProjection],
+    *,
+    includes_path: Callable[[Path], bool] | None = None,
 ) -> tuple[RepeatedLeafMixinCandidate, ...]:
     """Collect all sound repeated-leaf-mixin hoisting candidates (Signals B1 and B2)."""
 
     classes = class_index.classes_by_symbol
     discriminated = _identity_discriminated_names(projections)
     results: list[RepeatedLeafMixinCandidate] = []
+    path_hits: dict[str, bool] = {}
+
+    def _in_scope(file_path: str) -> bool:
+        if includes_path is None:
+            return True
+        cached = path_hits.get(file_path)
+        if cached is None:
+            cached = includes_path(Path(file_path))
+            path_hits[file_path] = cached
+        return cached
 
     for mixin_sym, mixin_cls in sorted(classes.items()):
         if not _is_hoistable_mixin(mixin_cls):
@@ -528,6 +541,18 @@ def repeated_leaf_mixin_candidates(
                 ):
                     continue
                 by_base[base_sym].append(sub_sym)
+        if not by_base:
+            continue
+        if includes_path is not None and not (
+            _in_scope(mixin_cls.file_path)
+            or any(_in_scope(classes[base_sym].file_path) for base_sym in by_base)
+            or any(
+                _in_scope(classes[sub_sym].file_path)
+                for subs in by_base.values()
+                for sub_sym in subs
+            )
+        ):
+            continue
 
         b1_entries: list[tuple[str, tuple[str, ...], bool]] = []
         single_leaf_entries: list[tuple[str, tuple[str, ...], bool]] = []
@@ -555,6 +580,8 @@ def repeated_leaf_mixin_candidates(
             if len(base_children) < 2:
                 continue
             all_covered = len(covered) >= 2 and set(base_children).issubset(set(covered))
+            if not all_covered and not is_pure_const:
+                continue
             if _shares_domain_ancestor(class_index, mixin_sym, base_sym):
                 continue
             if _has_lineage_member_conflict(
@@ -595,6 +622,12 @@ def repeated_leaf_mixin_candidates(
         cross_family_count = len(kept_all)
         for base_sym, covered, all_cov in kept_all:
             base_cls = classes[base_sym]
+            if includes_path is not None and not (
+                _in_scope(mixin_cls.file_path)
+                or _in_scope(base_cls.file_path)
+                or any(_in_scope(classes[sub].file_path) for sub in covered)
+            ):
+                continue
             total_children = len(
                 tuple(
                     child

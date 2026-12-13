@@ -10,14 +10,15 @@ factorings; each finding carries the prescription.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+import ast
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import cached_property
-from pathlib import PurePath
+from pathlib import Path, PurePath
 from typing import ClassVar, Generic
 
-from nominal_refactor_advisor.ast_tools import CollectedFamily
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModuleSet
 from nominal_refactor_advisor.detectors._base import (
     CompactModuleProjectionDetectorMixin,
     CompactProjectionGroups,
@@ -49,6 +50,8 @@ from nominal_refactor_advisor.relocation_escape_observations import (
     SingleSiteFamilySite,
     SingleSiteFamilySiteFamily,
     SingleSiteModuleUses,
+    _iter_class_defs,
+    base_names,
 )
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
@@ -130,6 +133,79 @@ class NumberedSiblingDetector(
     """A definition named as an existing one plus a counter, and not its member."""
 
     module_projection_family = NumberedDefinitionSiteFamily
+    supports_focused_report_scope = True
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        del config
+        target_modules = tuple(
+            module for module in modules if includes_path(module.path)
+        )
+        target_sites = [
+            site
+            for module in target_modules
+            for site in NumberedDefinitionSiteFamily.sites(module)
+        ]
+        if not target_sites:
+            return []
+        target_class_stems = frozenset(
+            site.group for site in target_sites if site.is_class_site
+        )
+        function_names_by_module = {
+            module.module_name: frozenset(
+                NumberedDefinitionSiteFamily.facts(module).function_names
+            )
+            for module in target_modules
+        }
+        class_names: set[str] = set()
+        all_sites: list[NumberedDefinitionSite] = list(target_sites)
+        if target_class_stems:
+            target_paths = frozenset(module.path for module in target_modules)
+            for module in modules:
+                if "class " not in module.source:
+                    continue
+                if not any(stem in module.source for stem in target_class_stems):
+                    continue
+                batch = module.in_memory_family_batch(NumberedDefinitionSiteFamily)
+                if batch is not None and batch.items:
+                    mod_rec = batch.items[0]
+                    class_names.update(
+                        name
+                        for name in mod_rec.facts.class_names
+                        if name in target_class_stems
+                    )
+                    if module.path not in target_paths:
+                        all_sites.extend(
+                            site
+                            for site in mod_rec.sites
+                            if site.is_class_site
+                            and site.group in target_class_stems
+                        )
+                else:
+                    facts = NumberedDefinitionSiteFamily.facts(module)
+                    class_names.update(
+                        name for name in facts.class_names if name in target_class_stems
+                    )
+                    if module.path not in target_paths:
+                        all_sites.extend(
+                            site
+                            for site in NumberedDefinitionSiteFamily.sites(module)
+                            if site.is_class_site
+                            and site.group in target_class_stems
+                        )
+        context = DefinitionNames(
+            class_names=frozenset(class_names),
+            function_names_by_module=function_names_by_module,
+        )
+        return [
+            finding
+            for finding in self.findings_from_sites(all_sites, context)
+            if any(includes_path(Path(loc.file_path)) for loc in finding.evidence)
+        ]
 
     def joined(
         self, modules: Sequence[ScanModule[NumberedDefinitionSite, ModuleDefinitionNames]]
@@ -194,6 +270,52 @@ class SingleSiteFamilyDetector(
     """A class family built and queried at 1–2 sites (direct, registry-backed, or `from_optional` wrapper)."""
 
     module_projection_family = SingleSiteFamilySiteFamily
+    supports_focused_report_scope = True
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        del config
+        target_sites = [
+            site
+            for module in modules
+            if includes_path(module.path) and "class " in module.source
+            for site in SingleSiteFamilySiteFamily.sites(module)
+        ]
+        if not target_sites:
+            return []
+        needed_confined: set[str] = set()
+        needed_attr_counts: set[str] = set()
+        for site in target_sites:
+            site.record_focused_needs(needed_confined, needed_attr_counts)
+        needed_all = frozenset(needed_confined | needed_attr_counts)
+        modules_by_name: dict[str, set[str]] = defaultdict(set)
+        attr_reads_by_name: dict[str, int] = defaultdict(int)
+        for module in modules:
+            source = module.source
+            if not any(name in source for name in needed_all):
+                continue
+            batch = module.in_memory_family_batch(SingleSiteFamilySiteFamily)
+            if batch is not None and batch.items:
+                uses = batch.items[0].facts
+            else:
+                uses = SingleSiteFamilySiteFamily.facts(module)
+            if needed_confined:
+                for name in uses.named:
+                    if name in needed_confined:
+                        modules_by_name[name].add(module.module_name)
+            if needed_attr_counts:
+                for attr, count in uses.attr_read_counts:
+                    if attr in needed_attr_counts:
+                        attr_reads_by_name[attr] += count
+        context = NamedElsewhere(
+            {name: frozenset(named_in) for name, named_in in modules_by_name.items()},
+            dict(attr_reads_by_name),
+        )
+        return self.findings_from_sites(target_sites, context)
 
     def joined(
         self, modules: Sequence[ScanModule[SingleSiteFamilySite, SingleSiteModuleUses]]
@@ -331,6 +453,100 @@ class AttributeAliasMethodDetector(
     anywhere in the scan."""
 
     module_projection_family = AttributeAliasSiteFamily
+    supports_focused_report_scope = True
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        del config
+        target_sites = [
+            site
+            for module in modules
+            if includes_path(module.path)
+            and "class " in module.source
+            and "return" in module.source
+            for site in AttributeAliasSiteFamily.sites(module)
+        ]
+        if not target_sites:
+            return []
+        target_methods = frozenset(site.group for site in target_sites)
+        bases: dict[str, set[str]] = defaultdict(set)
+        declared_otherwise: set[str] = set()
+        declared_otherwise_by_class: dict[str, set[str]] = defaultdict(set)
+        classes_by_alias: dict[tuple[str, str], set[str]] = defaultdict(set)
+        all_sites: list[RestatingSite] = []
+        for module in modules:
+            source = module.source
+            if "class " not in source:
+                continue
+            batch = module.in_memory_family_batch(AttributeAliasSiteFamily)
+            if batch is not None and batch.items:
+                mod_rec = batch.items[0]
+                for declared in mod_rec.facts:
+                    bases[declared.name].update(declared.bases)
+                    for name in declared.declared_otherwise:
+                        if name in target_methods:
+                            declared_otherwise.add(name)
+                            declared_otherwise_by_class[declared.name].add(name)
+                for site in mod_rec.sites:
+                    if site.group in target_methods:
+                        attribute, owner_name = site.detail
+                        classes_by_alias[(attribute, site.group)].add(owner_name)
+                        all_sites.append(site)
+                continue
+            has_target_method_name = any(name in source for name in target_methods)
+            for owner in _iter_class_defs(module.module.body):
+                bases[owner.name].update(base_names(owner))
+                if not has_target_method_name:
+                    continue
+                for statement in owner.body:
+                    match statement:
+                        case ast.FunctionDef() | ast.AsyncFunctionDef():
+                            pass
+                        case _:
+                            continue
+                    method_name = statement.name
+                    if method_name not in target_methods:
+                        continue
+                    aliased = AttributeAliasSiteFamily.aliased_attribute(
+                        statement, owner
+                    )
+                    if aliased is None:
+                        declared_otherwise.add(method_name)
+                        declared_otherwise_by_class[owner.name].add(method_name)
+                        continue
+                    if (
+                        aliased != method_name
+                        and AttributeAliasSiteFamily.is_public(aliased)
+                        and AttributeAliasSiteFamily.is_public(method_name)
+                    ):
+                        classes_by_alias[(aliased, method_name)].add(owner.name)
+                        all_sites.append(
+                            AttributeAliasSiteFamily.site(
+                                module,
+                                statement,
+                                f"{owner.name}.{method_name}",
+                                method_name,
+                                (aliased, owner.name),
+                            )
+                        )
+        context = MethodDeclarations(
+            {name: frozenset(names) for name, names in bases.items()},
+            frozenset(declared_otherwise),
+            {
+                name: frozenset(names)
+                for name, names in declared_otherwise_by_class.items()
+            },
+            {alias: frozenset(names) for alias, names in classes_by_alias.items()},
+        )
+        return [
+            finding
+            for finding in self.findings_from_sites(all_sites, context)
+            if any(includes_path(Path(loc.file_path)) for loc in finding.evidence)
+        ]
 
     def joined(
         self, modules: Sequence[ScanModule[RestatingSite, tuple[ClassMethods, ...]]]

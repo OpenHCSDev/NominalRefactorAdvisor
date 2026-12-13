@@ -8,20 +8,23 @@ the first time the `try` block fails, silently turning an error boundary into a 
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 from nominal_refactor_advisor.ast_field_decoders import exception_types
 from nominal_refactor_advisor.ast_projection import (
     ExpressionReference,
     ShallowAstNodeProbe,
 )
-from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
+from nominal_refactor_advisor.detectors._base import DetectorConfig
 from nominal_refactor_advisor.detectors._relocation_escapes import (
     GroupMembershipEscapeDetector,
     is_test_module_path,
 )
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, _listed
+from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relocation_escape_observations import (
@@ -122,31 +125,64 @@ class _CaughtNamesProbe(ShallowAstNodeProbe):
         return tuple(probe.names)
 
 
-class _ClassBasesVisitor(ast.NodeVisitor):
-    """Collect `(class_name, direct_base_leaf_names)` for every class in a module."""
+def _iter_statements(body: Sequence[ast.stmt]) -> Iterator[ast.stmt]:
+    """Walk compound statement bodies without descending into expression subtrees."""
 
-    def __init__(self) -> None:
-        self.entries: list[tuple[str, tuple[str, ...]]] = []
+    stack: list[ast.stmt] = list(reversed(body))
+    while stack:
+        stmt = stack.pop()
+        yield stmt
+        match stmt:
+            case ast.FunctionDef(body=nested) | ast.AsyncFunctionDef(body=nested) | ast.ClassDef(body=nested) | ast.With(body=nested) | ast.AsyncWith(body=nested):
+                stack.extend(reversed(nested))
+            case ast.If(body=nested, orelse=orelse) | ast.For(body=nested, orelse=orelse) | ast.AsyncFor(body=nested, orelse=orelse) | ast.While(body=nested, orelse=orelse):
+                if orelse:
+                    stack.extend(reversed(orelse))
+                stack.extend(reversed(nested))
+            case ast.Try(body=nested, handlers=handlers, orelse=orelse, finalbody=finalbody) | ast.TryStar(body=nested, handlers=handlers, orelse=orelse, finalbody=finalbody):
+                if finalbody:
+                    stack.extend(reversed(finalbody))
+                if orelse:
+                    stack.extend(reversed(orelse))
+                for handler in reversed(handlers):
+                    stack.extend(reversed(handler.body))
+                stack.extend(reversed(nested))
+            case ast.Match(cases=cases):
+                for case in reversed(cases):
+                    stack.extend(reversed(case.body))
 
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        bases = tuple(
-            leaf for base in node.bases if (leaf := _BaseLeafProbe.leaf_of(base))
-        )
-        self.entries.append((node.name, bases))
-        self.generic_visit(node)
+
+def _class_bases_in_module(
+    parsed_module: ParsedModule,
+    names: frozenset[str] | None = None,
+) -> list[tuple[str, tuple[str, ...]]]:
+    entries: list[tuple[str, tuple[str, ...]]] = []
+    for stmt in _iter_statements(parsed_module.module.body):
+        match stmt:
+            case ast.ClassDef(name=cls_name, bases=cls_bases) if (
+                names is None or cls_name in names
+            ):
+                bases = tuple(
+                    leaf
+                    for base in cls_bases
+                    if (leaf := _BaseLeafProbe.leaf_of(base))
+                )
+                entries.append((cls_name, bases))
+    return entries
 
 
-class _ExceptHandlerVisitor(ast.NodeVisitor):
-    """Collect `(handler, caught_name)` pairs across a module."""
-
-    def __init__(self) -> None:
-        self.handlers: list[tuple[ast.ExceptHandler, str]] = []
-
-    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
-        for exc_expr in exception_types(node):
-            for name in _CaughtNamesProbe.names_of(exc_expr):
-                self.handlers.append((node, name))
-        self.generic_visit(node)
+def _except_handlers_in_module(
+    parsed_module: ParsedModule,
+) -> list[tuple[ast.ExceptHandler, str]]:
+    handlers: list[tuple[ast.ExceptHandler, str]] = []
+    for stmt in _iter_statements(parsed_module.module.body):
+        match stmt:
+            case ast.Try(handlers=try_handlers) | ast.TryStar(handlers=try_handlers):
+                for handler in try_handlers:
+                    for exc_expr in exception_types(handler):
+                        for name in _CaughtNamesProbe.names_of(exc_expr):
+                            handlers.append((handler, name))
+    return handlers
 
 
 def _provably_non_exception_class_names(
@@ -192,17 +228,18 @@ class NonExceptionExceptHandlerSiteFamily(
 
     @classmethod
     def facts(cls, parsed_module: ParsedModule) -> ClassBaseHierarchyFacts:
-        visitor = _ClassBasesVisitor()
-        visitor.visit(parsed_module.module)
-        return ClassBaseHierarchyFacts(tuple(visitor.entries))
+        if "class " not in parsed_module.source:
+            return ClassBaseHierarchyFacts(())
+        return ClassBaseHierarchyFacts(tuple(_class_bases_in_module(parsed_module)))
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        if is_test_module_path(parsed_module.file_path):
+        if (
+            is_test_module_path(parsed_module.file_path)
+            or "except" not in parsed_module.source
+        ):
             return
-        visitor = _ExceptHandlerVisitor()
-        visitor.visit(parsed_module.module)
-        for handler, name in visitor.handlers:
+        for handler, name in _except_handlers_in_module(parsed_module):
             yield cls.site(parsed_module, handler, name, name, (name,))
 
 
@@ -212,6 +249,54 @@ class NonExceptionExceptHandlerDetector(
     """`except` handler catches a scanned class that does not inherit `BaseException`."""
 
     module_projection_family = NonExceptionExceptHandlerSiteFamily
+    supports_focused_report_scope = True
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        del config
+        target_sites = [
+            site
+            for module in modules
+            if includes_path(module.path)
+            for site in NonExceptionExceptHandlerSiteFamily.sites(module)
+        ]
+        frontier = {
+            site.group
+            for site in target_sites
+            if site.group not in _BUILTIN_EXCEPTION_NAMES
+        }
+        if not frontier:
+            return []
+        class_modules = tuple(
+            module for module in modules if "class " in module.source
+        )
+        all_defs: dict[str, list[tuple[str, ...]]] = {}
+        resolved: set[str] = set()
+        while frontier:
+            resolved.update(frontier)
+            frontier_frozen = frozenset(frontier)
+            next_frontier: set[str] = set()
+            for module in class_modules:
+                source = module.source
+                if not any(name in source for name in frontier_frozen):
+                    continue
+                for cls_name, bases in _class_bases_in_module(module, frontier_frozen):
+                    all_defs.setdefault(cls_name, []).append(bases)
+                    for base in bases:
+                        if (
+                            base not in resolved
+                            and base not in _BUILTIN_EXCEPTION_NAMES
+                            and base not in _KNOWN_NON_EXCEPTION_BASES
+                        ):
+                            next_frontier.add(base)
+            frontier = next_frontier
+        return self.findings_from_sites(
+            target_sites, _provably_non_exception_class_names(all_defs)
+        )
 
     def joined(
         self, modules: Sequence[ScanModule[RestatingSite, ClassBaseHierarchyFacts]]
