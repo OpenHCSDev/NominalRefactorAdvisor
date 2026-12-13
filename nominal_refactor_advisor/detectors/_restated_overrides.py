@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
+from pathlib import Path
 
-from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.ast_tools import (
+    ParsedModule,
+    ParsedModuleSet,
+    collect_family_items,
+)
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactIndexedClass,
@@ -16,7 +20,6 @@ from nominal_refactor_advisor.class_index import (
 )
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
 from nominal_refactor_advisor.detectors._base import (
-    CallAttributeProbe,
     CompactClassRepositoryContext,
     CompactMultiProjectionCandidateDetector,
     CompactProjectionGroups,
@@ -71,53 +74,18 @@ class OwnDictKeyReadModule(RestatingSiteModule):
     sites: tuple[OwnDictKeyReadSite, ...]
 
 
-class _ConstantStringKeyProbe(ast.NodeVisitor):
-    """Extract a constant identifier string key from an AST expression without type-switching."""
-
-    def __init__(self) -> None:
-        self.key = ""
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        rendered = ast.unparse(node)
-        if rendered.startswith(("'", '"')):
-            text = str(node.value)
-            if text.isidentifier():
-                self.key = text
+def _constant_string_key(expr: ast.expr) -> str:
+    if isinstance(expr, ast.Constant) and isinstance(expr.value, str) and expr.value.isidentifier():
+        return expr.value
+    return ""
 
 
-class _IsOwnNamespaceExprProbe(ast.NodeVisitor):
-    """True when an expression is `<x>.__dict__` or `vars(<x>)`."""
-
-    def __init__(self) -> None:
-        self.is_own_namespace = False
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.is_own_namespace = node.attr == "__dict__"
-
-    def visit_Call(self, node: ast.Call) -> None:
-        self.is_own_namespace = ExpressionReference.decoded(node.func).identifier == "vars"
-
-
-class _MembershipOpProbe(ast.NodeVisitor):
-    """True for `in` / `not in` comparison operators."""
-
-    def __init__(self) -> None:
-        self.is_membership = False
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
-
-    def visit_In(self, node: ast.In) -> None:
-        self.is_membership = True
-
-    def visit_NotIn(self, node: ast.NotIn) -> None:
-        self.is_membership = True
+def _is_own_namespace_expr(expr: ast.expr) -> bool:
+    if isinstance(expr, ast.Attribute):
+        return expr.attr == "__dict__"
+    if isinstance(expr, ast.Call):
+        return isinstance(expr.func, ast.Name) and expr.func.id == "vars"
+    return False
 
 
 class _OwnDictKeyReadCollector(ast.NodeVisitor):
@@ -128,40 +96,33 @@ class _OwnDictKeyReadCollector(ast.NodeVisitor):
         self.keys: dict[str, int] = {}
 
     def _record_key_expr(self, expr: ast.expr, lineno: int) -> None:
-        probe = _ConstantStringKeyProbe()
-        probe.visit(expr)
-        if probe.key and probe.key not in self.keys:
-            self.keys[probe.key] = lineno
-
-    @staticmethod
-    def _is_own_namespace(expr: ast.expr) -> bool:
-        probe = _IsOwnNamespaceExprProbe()
-        probe.visit(expr)
-        return probe.is_own_namespace
+        key = _constant_string_key(expr)
+        if key and key not in self.keys:
+            self.keys[key] = lineno
 
     def visit_Call(self, node: ast.Call) -> None:
-        if node.args:
-            attr_probe = CallAttributeProbe()
-            attr_probe.visit(node.func)
-            if (
-                attr_probe.attr in {"get", "pop"}
-                and attr_probe.receiver
-                and self._is_own_namespace(attr_probe.receiver)
-            ):
-                self._record_key_expr(node.args[0], node.lineno)
+        if (
+            node.args
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in {"get", "pop"}
+            and _is_own_namespace_expr(node.func.value)
+        ):
+            self._record_key_expr(node.args[0], node.lineno)
         self.generic_visit(node)
 
     def visit_Subscript(self, node: ast.Subscript) -> None:
-        if self._is_own_namespace(node.value):
+        if _is_own_namespace_expr(node.value):
             self._record_key_expr(node.slice, node.lineno)
         self.generic_visit(node)
 
     def visit_Compare(self, node: ast.Compare) -> None:
-        if len(node.ops) == 1 and len(node.comparators) == 1:
-            op_probe = _MembershipOpProbe()
-            op_probe.visit(node.ops[0])
-            if op_probe.is_membership and self._is_own_namespace(node.comparators[0]):
-                self._record_key_expr(node.left, node.lineno)
+        if (
+            len(node.ops) == 1
+            and len(node.comparators) == 1
+            and isinstance(node.ops[0], (ast.In, ast.NotIn))
+            and _is_own_namespace_expr(node.comparators[0])
+        ):
+            self._record_key_expr(node.left, node.lineno)
         self.generic_visit(node)
 
 
@@ -220,6 +181,64 @@ class RestatedOverrideDetector(
         (CapabilityTag.MRO_ORDERING,),
         (ObservationTag.CLASS_FAMILY,),
     )
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        target_modules = tuple(m for m in modules if includes_path(m.path))
+        if not target_modules:
+            return []
+        target_projs = tuple(
+            item
+            for m in target_modules
+            for item in collect_family_items(m, CompactModuleClassProjectionFamily)
+        )
+        target_classes = tuple(
+            indexed
+            for proj in target_projs
+            for indexed in proj.classes
+            if indexed.base_references
+        )
+        if not target_classes:
+            return []
+        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        needed_paths = {indexed.file_path for indexed in target_classes}
+        for indexed in target_classes:
+            for anc in class_index.ancestor_symbols(indexed.symbol):
+                anc_cls = class_index.classes_by_symbol.get(anc)
+                if anc_cls is not None:
+                    needed_paths.add(anc_cls.file_path)
+        relevant_projs = tuple(
+            item
+            for m in modules
+            if m.file_path in needed_paths
+            for item in collect_family_items(m, CompactModuleClassProjectionFamily)
+        )
+        verdicts = ClassOverlapVerdicts(relevant_projs, class_index)
+        candidates = tuple(
+            candidate
+            for indexed in target_classes
+            if (candidate := self._candidate_for_class(verdicts, indexed)) is not None
+        )
+        if not candidates:
+            return []
+        own_dict_items = tuple(
+            item
+            for m in modules
+            if "__dict__" in m.source or "vars(" in m.source
+            for item in collect_family_items(m, OwnDictKeyReadProjectionFamily)
+        )
+        filtered = self._filter_candidates(
+            {OwnDictKeyReadProjectionFamily: own_dict_items},
+            candidates,
+        )
+        return self._normalize_findings(
+            self._findings_for_candidates(filtered, config),
+            config,
+        )
 
     def _candidates_from_compact_projection_groups_context(
         self,

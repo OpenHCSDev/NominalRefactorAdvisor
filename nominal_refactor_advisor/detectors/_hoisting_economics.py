@@ -18,14 +18,16 @@ from __future__ import annotations
 
 import ast
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import (
     ParsedModule,
+    ParsedModuleSet,
     PythonSourcePathPolicy,
+    collect_family_items,
 )
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
@@ -205,19 +207,54 @@ def _mro_has_behavior(
 
 def partial_sibling_capability_candidates(
     class_index: CompactClassFamilyIndex,
+    *,
+    includes_path: Callable[[Path], bool] | None = None,
 ) -> tuple[PartialSiblingCapabilityCandidate, ...]:
     """Find under-hoisted behavior-bearing capabilities attached via MI on partial majorities."""
 
     classes = class_index.classes_by_symbol
+    unique_paths = {c.file_path for c in classes.values()}
+    in_scope_paths: frozenset[str] | None = None
+    relevant_bases: set[str] | None = None
+    relevant_syms: set[str] | None = None
+    if includes_path is not None:
+        in_scope_paths = frozenset(p for p in unique_paths if includes_path(Path(p)))
+        if not in_scope_paths:
+            return ()
+        in_scope_syms = {sym for sym, c in classes.items() if c.file_path in in_scope_paths}
+        if not in_scope_syms:
+            return ()
+        touching_nodes = set(in_scope_syms)
+        for sym in in_scope_syms:
+            touching_nodes.update(class_index.descendant_symbols(sym))
+        relevant_bases = set(touching_nodes)
+        for sym in touching_nodes:
+            relevant_bases.update(class_index.ancestor_symbols(sym))
+        relevant_syms = set(relevant_bases)
+        for base_sym in tuple(relevant_bases):
+            for desc_sym in class_index.descendant_symbols(base_sym):
+                relevant_syms.add(desc_sym)
+                decl = classes.get(desc_sym)
+                if decl is not None:
+                    for b in decl.resolved_base_symbols:
+                        if b in classes and b not in relevant_syms:
+                            relevant_syms.add(b)
+                            relevant_syms.update(class_index.descendant_symbols(b))
+                            relevant_syms.update(class_index.ancestor_symbols(b))
+
+    test_paths = frozenset(
+        p for p in unique_paths if PythonSourcePathPolicy.is_test_path(Path(p))
+    )
     authority = ClassMroAuthority(classes, DeclaredBases())
+    sym_universe = relevant_syms if relevant_syms is not None else classes.keys()
     mros: dict[str, tuple[str, ...]] = {
         sym: tuple(decl.symbol for decl in authority.lookup_prefix(sym)) or (sym,)
-        for sym in classes
+        for sym in sym_universe
     }
     mro_sets: dict[str, frozenset[str]] = {
         sym: frozenset(mro) for sym, mro in mros.items()
     }
-    descendants: dict[str, set[str]] = {sym: set() for sym in classes}
+    descendants: dict[str, set[str]] = {sym: set() for sym in sym_universe}
     for sub, mro in mros.items():
         for anc in mro[1:]:
             if anc in descendants:
@@ -228,24 +265,52 @@ def partial_sibling_capability_candidates(
         for sym, desc in descendants.items()
         if not desc
         and not classes[sym].is_abstract
-        and not PythonSourcePathPolicy.is_test_path(Path(classes[sym].file_path))
+        and classes[sym].file_path not in test_paths
     )
-    behavior_bearing: dict[str, bool] = {
-        sym: _mro_has_behavior(sym, mros, classes) for sym in classes
-    }
-    method_bearing: dict[str, bool] = {
-        sym: _mro_has_methods(sym, mros, classes) for sym in classes
-    }
+    behavior_bearing: dict[str, bool] = {}
+    method_bearing: dict[str, bool] = {}
+
+    def _has_behavior(sym: str) -> bool:
+        val = behavior_bearing.get(sym)
+        if val is None:
+            val = _mro_has_behavior(sym, mros, classes)
+            behavior_bearing[sym] = val
+        return val
+
+    def _has_methods(sym: str) -> bool:
+        val = method_bearing.get(sym)
+        if val is None:
+            val = _mro_has_methods(sym, mros, classes)
+            method_bearing[sym] = val
+        return val
 
     raw_hits: list[
         tuple[str, str, frozenset[str], frozenset[str], frozenset[str]]
     ] = []
-    for base_sym, desc in sorted(descendants.items()):
+    base_iter = (
+        sorted(relevant_bases)
+        if relevant_bases is not None
+        else sorted(descendants.keys())
+    )
+    for base_sym in base_iter:
+        desc = descendants[base_sym]
         base_decl = classes[base_sym]
         if not _is_public_top_level_class(base_decl):
             continue
         base_leaves = desc & concrete_leaves
         if len(base_leaves) < _MIN_BASE_LEAVES:
+            continue
+        if in_scope_paths is not None and not (
+            base_decl.file_path in in_scope_paths
+            or any(
+                classes[leaf].file_path in in_scope_paths
+                or any(
+                    b in classes and classes[b].file_path in in_scope_paths
+                    for b in classes[leaf].resolved_base_symbols
+                )
+                for leaf in base_leaves
+            )
+        ):
             continue
         base_mro = mro_sets[base_sym]
         attach_by_mixin: dict[str, set[str]] = defaultdict(set)
@@ -259,7 +324,7 @@ def partial_sibling_capability_candidates(
                     continue
                 if not _is_public_top_level_class(classes[mixin_sym]):
                     continue
-                if not behavior_bearing[mixin_sym]:
+                if not _has_behavior(mixin_sym):
                     continue
                 mixin_mro = mro_sets[mixin_sym]
                 if base_sym in mixin_mro:
@@ -425,6 +490,24 @@ class PartialSiblingCapabilityInheritanceDetector(
         compression_certificate=lambda candidate: candidate.compression_certificate,
     )
 
+    supports_focused_report_scope = True
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        candidates = tuple(
+            candidate
+            for candidate in partial_sibling_capability_candidates(
+                class_index, includes_path=includes_path
+            )
+            if any(includes_path(Path(loc.file_path)) for loc in candidate.evidence)
+        )
+        return self._findings_for_candidates(candidates, config)
+
     def _candidates_from_compact_context(
         self,
         context: CompactClassRepositoryContext,
@@ -458,6 +541,24 @@ class ForgottenCapabilityMixinDetector(
         evidence=lambda candidate: candidate.evidence,
         compression_certificate=lambda candidate: candidate.compression_certificate,
     )
+
+    supports_focused_report_scope = True
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        candidates = tuple(
+            candidate
+            for candidate in forgotten_capability_candidates(
+                class_index, includes_path=includes_path
+            )
+            if any(includes_path(Path(loc.file_path)) for loc in candidate.evidence)
+        )
+        return self._findings_for_candidates(candidates, config)
 
     def _candidates_from_compact_context(
         self,
@@ -623,6 +724,40 @@ class SubclassImportSuitcaseDetector(
         SubclassImportSuitcaseSiteFamily,
         CompactModuleClassProjectionFamily,
     )
+    supports_focused_report_scope = True
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        del config
+        local_modules = tuple(
+            item
+            for m in modules
+            if includes_path(m.path)
+            for item in collect_family_items(m, SubclassImportSuitcaseSiteFamily)
+            if item.sites
+        )
+        if not local_modules:
+            return []
+        class_projections = tuple(
+            item
+            for m in modules
+            for item in collect_family_items(m, CompactModuleClassProjectionFamily)
+        )
+        class_index = CompactClassFamilyIndex.from_projection_groups(
+            {CompactModuleClassProjectionFamily: class_projections}
+        )
+        return self._findings_from_compact_projection_groups_context(
+            {
+                SubclassImportSuitcaseSiteFamily: local_modules,
+                CompactModuleClassProjectionFamily: class_projections,
+            },
+            class_index,
+            DetectorConfig(),
+        )
     finding_spec = finding_spec_template(
         PatternId.SUBCLASS_IMPORT_SUITCASE,
         "Hand-maintained `_ = (SubA, SubB, ...)` suitcase pins family subclasses for registration (MEMB-1)",
