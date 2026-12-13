@@ -96,6 +96,9 @@ from nominal_refactor_advisor.refactors.class_base import (
     DeleteUnusedBaseOperation,
     HoistSharedBaseOperation,
 )
+from nominal_refactor_advisor.refactors.restated_bases import (
+    DropRestatedBasesOperation,
+)
 from nominal_refactor_advisor.refactors.expression_pattern import (
     ReplaceExpressionPatternOperation,
 )
@@ -996,6 +999,48 @@ def hoist_shared_base(
     )
 
 
+def drop_restated_bases_operation(
+    target_path: str | Path,
+    target_class: str,
+    *,
+    rationale: str = "",
+) -> DropRestatedBasesOperation:
+    """Build an atomic operation dropping redundant bases already supplied by another base
+    while preserving the class, its decorators, and its class keywords."""
+
+    return DropRestatedBasesOperation(
+        target=_qualified_rewrite_target(target_path, target_class),
+        rationale=rationale,
+    )
+
+
+def drop_restated_bases(
+    target_path: str | Path,
+    target_class: str,
+    *,
+    paths: str | Path | Iterable[str | Path] = ".",
+    apply: bool = False,
+    include_tests: bool = True,
+    auto_context: bool = True,
+    context_roots: Iterable[str | Path] = (),
+    exclude_paths: Iterable[str | Path] = (),
+    snapshot: CodemodSourceSnapshot | None = None,
+) -> CodemodExecutionResult:
+    """Drop redundant bases already supplied by another base while keeping class keywords,
+    then prune obsolete imports."""
+
+    return run_codemod(
+        drop_restated_bases_operation(target_path, target_class),
+        paths=paths,
+        apply=apply,
+        include_tests=include_tests,
+        auto_context=auto_context,
+        context_roots=context_roots,
+        exclude_paths=exclude_paths,
+        snapshot=snapshot,
+    )
+
+
 def delete_unused_base_operation(
     target_path: str | Path,
     target_class: str,
@@ -1072,14 +1117,26 @@ def rename_top_level_operation(
 
 def promote_guarded_import_operations(
     source_path: str | Path,
-    snapshot: CodemodSourceSnapshot,
+    snapshot: CodemodSourceSnapshot | Path | str | None = None,
 ) -> tuple[PromoteGuardedImportOperation, ...]:
     """One promotion per module the file's `if TYPE_CHECKING:` guards import from."""
 
     resolved = _resolved_posix(source_path)
+    if snapshot is None:
+        resolved_snapshot = snapshot_from_paths(source_path)
+    elif isinstance(snapshot, (str, Path)):
+        resolved_snapshot = snapshot_from_paths(snapshot)
+    else:
+        resolved_snapshot = snapshot
+    module_node = resolved_snapshot.module_nodes_by_file_path.get(resolved)
+    if module_node is None:
+        raise NeedsInput(
+            f"{resolved} is not in the loaded source snapshot",
+            NeededInput.SOURCE_CHANGE,
+        )
     names_by_module: dict[str, list[str]] = {}
     for statement in ImportFromStatement.within(
-        ModuleImportScope.TYPE_CHECKING.import_statements(snapshot.module_nodes_by_file_path[resolved])
+        ModuleImportScope.TYPE_CHECKING.import_statements(module_node)
     ):
         module = ImportFromModuleName.from_node(cast(ast.ImportFrom, statement)).source
         names_by_module.setdefault(module, []).extend(alias.name for alias in statement.names)
@@ -1828,6 +1885,23 @@ class RenameCodemodVerb(CodemodCliVerb):
         snapshot: CodemodSourceSnapshot,
     ) -> tuple[RefactorRecipeOperation, ...]:
         return (rename_top_level_operation(args.target_file, args.name, args.new_name, snapshot=snapshot),)
+
+
+class DropRestatedBasesCodemodVerb(SingleOperationCodemodVerb):
+    verb_name = "drop-restated-bases"
+    help_text = (
+        "Drop bases already supplied by another base of the class (preserving decorators "
+        "and class keywords like registry_key=...) and prune obsolete imports"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target_file", help="Python file declaring the class")
+        parser.add_argument("target_class", help="Class name whose redundant bases to drop")
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return drop_restated_bases_operation(args.target_file, args.target_class)
 
 
 class PromoteGuardedImportCodemodVerb(CodemodCliVerb):

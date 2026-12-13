@@ -2244,6 +2244,47 @@ def _base_reference_index_slot() -> list[_ReferenceIndexBaseline | None]:
     return [None]
 
 
+_MANIFEST_PYTHON_NAME_RE = re.compile(
+    r"^\s*(?:-\s*)?python_name\s*:\s*['\"]?"
+    r"([A-Za-z_][A-Za-z0-9_.]*(?::[A-Za-z_][A-Za-z0-9_.]*)?)"
+    r"['\"]?\s*(?:#.*)?$",
+    re.MULTILINE,
+)
+
+
+def _manifest_entry_point_targets(
+    pyproject: Path, name: str, target: str
+) -> tuple[tuple[str, str], ...]:
+    """Expand YAML plugin manifests declared in `[project.entry-points.*]`
+    (such as `napari.manifest` / `npe2` `pkg:napari.yaml`) into their declared
+    `python_name:` module targets."""
+
+    pkg, colon, attr = target.partition("[")[0].strip().partition(":")
+    attr_name = attr.strip()
+    if not colon or not attr_name.lower().endswith((".yaml", ".yml")):
+        return ()
+    pkg_parts = tuple(part for part in pkg.strip().split(".") if part)
+    if not pkg_parts:
+        return ()
+    pkg_rel = Path(*pkg_parts)
+    manifest_path = next(
+        (
+            candidate
+            for base in (pyproject.parent, pyproject.parent / "src")
+            if (candidate := base / pkg_rel / attr_name).is_file()
+        ),
+        None,
+    )
+    if manifest_path is None:
+        return ()
+    try:
+        manifest_text = manifest_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return ()
+    targets = tuple(dict.fromkeys(_MANIFEST_PYTHON_NAME_RE.findall(manifest_text)))
+    return tuple((f"{name} ({attr_name})", entry_target) for entry_target in targets)
+
+
 @dataclass(frozen=True)
 class ProjectEntryPoints:
     """Module names a project declares as entry points in its pyproject.toml."""
@@ -2281,21 +2322,20 @@ class ProjectEntryPoints:
     @classmethod
     def declared_targets(cls, pyproject: Path) -> tuple[tuple[str, str], ...]:
         """`(name, "module:attr")` for every `[project.scripts]`, `[project.gui-scripts]`
-        and `[project.entry-points.<group>]` entry `pyproject` declares."""
+        and `[project.entry-points.<group>]` entry `pyproject` declares, including
+        `python_name:` commands inside referenced YAML plugin manifests."""
 
         project = tomllib.loads(pyproject.read_text()).get("project", {})
-        return (
-            *(
-                (name, target)
-                for table in cls.SCRIPT_TABLES
-                for name, target in project.get(table, {}).items()
-            ),
-            *(
-                (name, target)
-                for group in project.get("entry-points", {}).values()
-                for name, target in group.items()
-            ),
-        )
+        targets: list[tuple[str, str]] = [
+            (name, target)
+            for table in cls.SCRIPT_TABLES
+            for name, target in project.get(table, {}).items()
+        ]
+        for group in project.get("entry-points", {}).values():
+            for name, target in group.items():
+                targets.append((name, target))
+                targets.extend(_manifest_entry_point_targets(pyproject, name, target))
+        return tuple(targets)
 
 
 @dataclass(frozen=True)

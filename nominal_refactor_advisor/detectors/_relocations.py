@@ -29,7 +29,17 @@ from nominal_refactor_advisor.ast_tools import (
 from nominal_refactor_advisor.class_index import (
     NATIVE_METACLASS_BASES,
     CompactClassFamilyIndex,
+    CompactModuleClassHeader,
     CompactModuleClassProjectionFamily,
+    CompactRepositoryPublicExposureIndex,
+)
+from nominal_refactor_advisor.detectors._sibling_family_duplication import (
+    external_base_qualified_names,
+)
+from nominal_refactor_advisor.installed_ancestry import (
+    InstalledAncestry,
+    external_method_declares_plural_return,
+    installed_external_ancestry,
 )
 
 from nominal_refactor_advisor.declared_receivers import DeclaredReceiverTyping
@@ -915,6 +925,14 @@ class _ZeroOneOverrideContext:
     index: CompactClassFamilyIndex
     shapes_by_symbol: dict[str, ClassShape]
     module_name_by_file_path: dict[str, str]
+    siblings_by_external_base: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    unscanned: CompactRepositoryPublicExposureIndex = field(
+        default_factory=lambda: CompactRepositoryPublicExposureIndex(())
+    )
+
+    @cached_property
+    def _ext_ancestry_cache(self) -> dict[str, InstalledAncestry | None]:
+        return {}
 
     @classmethod
     def from_projection_groups(
@@ -931,10 +949,16 @@ class _ZeroOneOverrideContext:
             projection.file_path: projection.module_name
             for projection in projections
         }
+        by_ext: dict[str, list[str]] = defaultdict(list)
+        for sym, decl in index.classes_by_symbol.items():
+            for ext_base in external_base_qualified_names(decl, index):
+                by_ext[ext_base].append(sym)
         return cls(
             index=index,
             shapes_by_symbol=shapes_by_symbol,
             module_name_by_file_path=module_name_by_file_path,
+            siblings_by_external_base={k: tuple(v) for k, v in by_ext.items()},
+            unscanned=CompactRepositoryPublicExposureIndex(tuple(projections)),
         )
 
     def overrides_plural_contract(self, site: RestatingSite) -> bool:
@@ -953,19 +977,45 @@ class _ZeroOneOverrideContext:
             if (shape := self.shapes_by_symbol.get(ancestor)) is not None
             and method_name in shape.declared
         )
-        if not declaring_ancestors:
+        if declaring_ancestors:
+            family_symbols = set(declaring_ancestors)
+            for ancestor in declaring_ancestors:
+                family_symbols.update(self.index.descendant_symbols(ancestor))
+            for member_symbol in family_symbols:
+                shape = self.shapes_by_symbol.get(member_symbol)
+                if (
+                    shape is not None
+                    and method_name in shape.computed
+                    and method_name not in shape.zero_one_methods
+                ):
+                    return True
+        class_decl = self.index.classes_by_symbol.get(class_symbol)
+        if class_decl is None:
             return False
-        family_symbols = set(declaring_ancestors)
-        for ancestor in declaring_ancestors:
-            family_symbols.update(self.index.descendant_symbols(ancestor))
-        for member_symbol in family_symbols:
-            shape = self.shapes_by_symbol.get(member_symbol)
-            if (
-                shape is not None
-                and method_name in shape.computed
-                and method_name not in shape.zero_one_methods
-            ):
-                return True
+        for ext_base in external_base_qualified_names(class_decl, self.index):
+            ancestry = installed_external_ancestry(
+                ext_base, self.unscanned, self._ext_ancestry_cache
+            )
+            if ancestry is not None:
+                if (
+                    method_name not in ancestry.member_names
+                    and not ancestry.dispatches(method_name)
+                ):
+                    continue
+                if external_method_declares_plural_return(
+                    ext_base, method_name, self.unscanned
+                ):
+                    return True
+            for sibling_symbol in self.siblings_by_external_base.get(ext_base, ()):
+                if sibling_symbol == class_symbol:
+                    continue
+                shape = self.shapes_by_symbol.get(sibling_symbol)
+                if (
+                    shape is not None
+                    and method_name in shape.computed
+                    and method_name not in shape.zero_one_methods
+                ):
+                    return True
         return False
 
 
@@ -1002,8 +1052,9 @@ class ZeroOneTupleDetector(
         if not local_sites:
             return []
         module_name_by_file_path = {m.file_path: m.module_name for m in target_modules}
-        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
         needed_paths: set[str] = set()
+        needed_ext_bases: set[str] = set()
         for site in local_sites:
             if "." not in site.symbol:
                 continue
@@ -1020,6 +1071,22 @@ class ZeroOneTupleDetector(
                     desc_cls = class_index.classes_by_symbol.get(desc)
                     if desc_cls is not None:
                         needed_paths.add(desc_cls.file_path)
+            class_decl = class_index.classes_by_symbol.get(class_symbol)
+            if class_decl is not None:
+                needed_ext_bases.update(
+                    external_base_qualified_names(class_decl, class_index)
+                )
+        siblings_by_external_base: dict[str, tuple[str, ...]] = {}
+        if needed_ext_bases:
+            by_ext: dict[str, list[str]] = defaultdict(list)
+            for sym, decl in class_index.classes_by_symbol.items():
+                shared = external_base_qualified_names(decl, class_index) & needed_ext_bases
+                if not shared:
+                    continue
+                for ext_base in shared:
+                    by_ext[ext_base].append(sym)
+                needed_paths.add(decl.file_path)
+            siblings_by_external_base = {k: tuple(v) for k, v in by_ext.items()}
         shapes_by_symbol = (
             {
                 shape.symbol: shape
@@ -1031,10 +1098,15 @@ class ZeroOneTupleDetector(
             if needed_paths
             else {}
         )
+        unscanned = CompactRepositoryPublicExposureIndex(
+            CompactModuleClassHeader.from_modules(modules.modules)
+        )
         context = _ZeroOneOverrideContext(
             index=class_index,
             shapes_by_symbol=shapes_by_symbol,
             module_name_by_file_path=module_name_by_file_path,
+            siblings_by_external_base=siblings_by_external_base,
+            unscanned=unscanned,
         )
         return self.findings_from_sites(local_sites, context)
     restated = RestatedFact(

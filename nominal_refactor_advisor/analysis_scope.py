@@ -119,18 +119,6 @@ class AnalysisPathScope:
     analysis_roots: tuple[Path, ...]
     report_roots: tuple[Path, ...] = ()
     report_selection: ReportRootSelection = field(init=False, repr=False)
-    _report_path_inclusions_by_file_path: dict[str, bool] = field(
-        default_factory=dict,
-        init=False,
-        repr=False,
-        compare=False,
-    )
-    _report_path_inclusions_by_path: dict[Path, bool] = field(
-        default_factory=dict,
-        init=False,
-        repr=False,
-        compare=False,
-    )
 
     def __post_init__(self) -> None:
         # A report boundary covering every analysis root is not a focused scan.
@@ -236,6 +224,14 @@ class AnalysisPathScope:
     @cached_property
     def resolved_report_roots(self) -> tuple[Path, ...]:
         return tuple(root.path for root in self.report_selection.roots)
+
+    @cached_property
+    def _report_path_inclusions_by_file_path(self) -> dict[str, bool]:
+        return {}
+
+    @cached_property
+    def _report_path_inclusions_by_path(self) -> dict[Path, bool]:
+        return {}
 
     def includes_report_file_path(self, file_path: str) -> bool:
         cache = self._report_path_inclusions_by_file_path

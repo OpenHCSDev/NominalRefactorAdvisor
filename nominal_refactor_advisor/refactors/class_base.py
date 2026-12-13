@@ -1711,12 +1711,14 @@ class DeleteUnusedBaseOperation(RepositorySourceReprovedOperation):
             )
         if target_node.decorator_list or target_node.keywords:
             raise NeedsInput(
-                f"`{target_class.qualname}` declares decorators or class keywords and is not a plain marker base",
+                f"`{target_class.qualname}` declares decorators or class keywords and is not a plain marker base "
+                f"(to drop a redundant base from its header while keeping the class and its keywords, use `drop_restated_bases_operation`)",
                 NeededInput.PROOF,
             )
         if not _is_memberless_class_node(target_node):
             raise NeedsInput(
-                f"`{target_class.qualname}` declares members and is not an empty marker base",
+                f"`{target_class.qualname}` declares members and is not an empty marker base "
+                f"(to drop a redundant base from its header while keeping the class, use `drop_restated_bases_operation`)",
                 NeededInput.PROOF,
             )
         overlap_index = snapshot.overlap_class_index
