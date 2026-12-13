@@ -24,6 +24,7 @@ from nominal_refactor_advisor.ast_tools import (
     collect_family_items,
     suspend_cyclic_gc,
 )
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
 from nominal_refactor_advisor.detectors._base import (
     CompactModuleProjectionDetectorMixin,
     CompactProjectionGroups,
@@ -524,8 +525,25 @@ class AttributeAliasMethodDetector(
             if not target_sites:
                 return []
             target_methods = frozenset(site.group for site in target_sites)
+            method_modules = [
+                module
+                for module in modules.modules
+                if "class " in module.source
+                and any(name in module.source for name in target_methods)
+            ]
+            method_paths = frozenset(module.file_path for module in method_modules)
+            class_index = CompactClassFamilyIndex.from_modules(modules.modules)
+            needed_paths: set[str] = set(method_paths)
+            for sym, indexed in class_index.classes_by_symbol.items():
+                if indexed.file_path in method_paths:
+                    for anc in class_index.ancestor_symbols(sym):
+                        anc_cls = class_index.classes_by_symbol.get(anc)
+                        if anc_cls is not None:
+                            needed_paths.add(anc_cls.file_path)
             class_modules = tuple(
-                module for module in modules.modules if "class " in module.source
+                module
+                for module in modules.modules
+                if module.file_path in needed_paths and "class " in module.source
             )
             CollectedFamilyCacheContext.preload_family_batches(
                 class_modules, AttributeAliasSiteFamily
