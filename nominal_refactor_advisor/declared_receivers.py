@@ -44,7 +44,8 @@ from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import (
     AstParentIndex,
     ParsedModule,
-    collect_family_items,
+    ParsedModuleSet,
+    ScanCache,
 )
 from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection
 from nominal_refactor_advisor.class_index import (
@@ -55,11 +56,14 @@ from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactClassReferenceResolver,
     CompactIndexedClass,
+    CompactModuleClassHeader,
     CompactModuleClassProjection,
     CompactModuleClassProjectionFamily,
     CompactRepositoryPublicExposureIndex,
     CompactUnannotatedCallable,
     InstalledClassDeclarations,
+    _module_type_aliases,
+    _module_type_variable_names,
     native_identity,
     build_compact_class_family_index,
 )
@@ -849,6 +853,17 @@ class DeclaredReceiverTyping:
     )
 
     @classmethod
+    def from_modules(
+        cls,
+        modules: ParsedModuleSet,
+        class_index: CompactClassFamilyIndex | None = None,
+    ) -> DeclaredReceiverTyping:
+        """Scan-cached typing built from lightweight `CompactModuleClassHeader` + top-level AST
+        declarations without collecting whole-repo `CompactModuleClassProjectionFamily`."""
+        del class_index
+        return _declared_receiver_typing_from_modules(modules)
+
+    @classmethod
     def from_projections(
         cls,
         projections: Sequence[CompactModuleClassProjection],
@@ -1411,6 +1426,66 @@ class DeclaredReceiverTyping:
                 )
             )
         )
+
+
+@ScanCache.cached
+def _declared_receiver_typing_from_modules(
+    modules: ParsedModuleSet,
+) -> DeclaredReceiverTyping:
+    module_tuple = tuple(modules)
+    class_index = CompactClassFamilyIndex.from_modules(module_tuple)
+    headers = CompactModuleClassHeader.from_modules(module_tuple)
+    returns: dict[str, list[CompactAnnotatedFunctionReturn]] = {}
+    definitions_by_module: dict[str, frozenset[str]] = {}
+    type_variables_by_module: dict[str, tuple[str, ...]] = {}
+    type_aliases_by_module: dict[str, Mapping[str, str]] = {}
+    for parsed_module in modules:
+        mod_name = parsed_module.module_name
+        body = parsed_module.module.body
+        top_level_names: list[str] = []
+        for node in body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                top_level_names.append(node.name)
+                for ret_ann in declared_annotations(node):
+                    returns.setdefault(f"{mod_name}.{node.name}", []).append(
+                        CompactAnnotatedFunctionReturn(
+                            node.name,
+                            node.lineno,
+                            ast.unparse(ret_ann),
+                            is_async=isinstance(node, ast.AsyncFunctionDef),
+                        )
+                    )
+            elif isinstance(node, ast.ClassDef):
+                top_level_names.append(node.name)
+        definitions_by_module[mod_name] = frozenset(top_level_names)
+        type_variables_by_module[mod_name] = _module_type_variable_names(parsed_module)
+        aliases = _module_type_aliases(parsed_module)
+        if aliases:
+            type_aliases_by_module[mod_name] = dict(aliases)
+    return DeclaredReceiverTyping(
+        class_index=class_index,
+        resolver=CompactClassReferenceResolver.from_index(headers, class_index),
+        aliases_by_module={
+            header.module_name: dict(header.import_aliases) for header in headers
+        },
+        definitions_by_module=definitions_by_module,
+        function_returns={name: tuple(found) for name, found in returns.items()},
+        type_variables_by_module=type_variables_by_module,
+        declarations=StubDeclarations(
+            installed_stub_root(),
+            frozenset(
+                header.module_name.partition(".")[0] for header in headers
+            ),
+        ),
+        type_aliases_by_module=type_aliases_by_module,
+        annotation_aliases_by_module={
+            header.module_name: {
+                **dict(header.type_checking_import_aliases),
+                **dict(header.import_aliases),
+            }
+            for header in headers
+        },
+    )
 
 
 class ScannedClassLookup(ABC):

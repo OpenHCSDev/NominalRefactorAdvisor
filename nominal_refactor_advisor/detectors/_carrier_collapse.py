@@ -19,7 +19,11 @@ from nominal_refactor_advisor.ast_tools import (
 )
 from nominal_refactor_advisor.carrier_collapse import ClosedCarrierCollapseComponent
 from nominal_refactor_advisor.carrier_expansion import DeclaredCarrierExpansionBuilder
-from nominal_refactor_advisor.class_index import CompactModuleClassProjectionFamily
+from nominal_refactor_advisor.class_index import (
+    CompactClassFamilyIndex,
+    CompactModuleClassHeader,
+    CompactModuleClassProjectionFamily,
+)
 from nominal_refactor_advisor.refactors.carrier_collapse import (
     CarrierCollapseFindingRecipeSynthesizer,
     CarrierCollapseOperationABC,
@@ -46,7 +50,6 @@ from nominal_refactor_advisor.product_flow_authority import (
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.detectors._base import (
-    CompactClassRepositoryContext,
     CompactMultiProjectionCandidateDetector,
     CompactProjectionGroups,
     DetectorConfig,
@@ -84,19 +87,15 @@ def _focused_product_flow_repository(
     focused_modules: tuple[ParsedModule, ...],
     all_modules: ParsedModuleSet,
 ) -> CompactProductFlowRepository:
-    return CompactProductFlowRepository.from_projection_groups(
-        {
-            CompactProductFlowModuleProjectionFamily: tuple(
-                item
-                for module in focused_modules
-                for item in collect_family_items(
-                    module, CompactProductFlowModuleProjectionFamily
-                )
-            ),
-            CompactModuleClassProjectionFamily: (
-                CompactModuleClassProjectionFamily.collect_modules(all_modules)
-            ),
-        }
+    return CompactProductFlowRepository(
+        product_projections=tuple(
+            item
+            for module in focused_modules
+            for item in collect_family_items(
+                module, CompactProductFlowModuleProjectionFamily
+            )
+        ),
+        class_projections=CompactModuleClassHeader.from_modules(tuple(all_modules)),
     )
 
 
@@ -132,11 +131,9 @@ class CarrierCollapseCandidateDetector(
         target_names = frozenset(module.module_name for module in target_modules)
 
         # Derive exact candidate product authorities from the scan-cached class
-        # repository context instead of rebuilding a second class index.
-        class_projections = CompactModuleClassProjectionFamily.collect_modules(modules)
-        class_index = CompactClassRepositoryContext.from_projections(
-            class_projections, config or DetectorConfig()
-        ).class_index
+        # family index without forcing whole-repo `CompactModuleClassProjectionFamily`.
+        del config
+        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
         auth_names_by_mod: dict[str, set[str]] = defaultdict(set)
         for symbol, resolution in (
             class_index.product_authority_resolutions_by_symbol.items()
@@ -153,15 +150,44 @@ class CarrierCollapseCandidateDetector(
         )
         factory_names_by_mod: dict[str, set[str]] = defaultdict(set)
         if cls.include_return_factories and all_auth_simple_names:
-            for proj in class_projections:
-                for ret in proj.annotated_function_returns:
-                    if ret.return_annotation_expression and any(
-                        tok in all_auth_simple_names
-                        for tok in _IDENT_RE.findall(ret.return_annotation_expression)
+            for mod in modules:
+                for stmt in mod.module.body:
+                    if (
+                        isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
+                        and stmt.returns is not None
                     ):
-                        factory_names_by_mod[proj.module_name].add(
-                            ret.name.split(".", 1)[0]
-                        )
+                        stack: list[ast.AST] = [stmt.returns]
+                        matched = False
+                        while stack:
+                            cur = stack.pop()
+                            cur_type = type(cur)
+                            if cur_type is ast.Name and cur.id in all_auth_simple_names:  # type: ignore[attr-defined]
+                                matched = True
+                                break
+                            if cur_type is ast.Attribute and cur.attr in all_auth_simple_names:  # type: ignore[attr-defined]
+                                matched = True
+                                break
+                            if (
+                                cur_type is ast.Constant
+                                and isinstance(cur.value, str)  # type: ignore[attr-defined]
+                                and any(
+                                    tok in all_auth_simple_names
+                                    for tok in _IDENT_RE.findall(cur.value)  # type: ignore[attr-defined]
+                                )
+                            ):
+                                matched = True
+                                break
+                            node_dict = cur.__dict__
+                            for field_name in cur_type._fields:
+                                child = node_dict.get(field_name)
+                                if isinstance(child, list):
+                                    for item in child:
+                                        if isinstance(item, ast.AST):
+                                            stack.append(item)
+                                elif isinstance(child, ast.AST):
+                                    stack.append(child)
+                        if matched:
+                            factory_names_by_mod[mod.module_name].add(stmt.name)
 
         priv_names_by_mod: dict[str, frozenset[str]] = {
             module.module_name: _private_multi_param_names(module)

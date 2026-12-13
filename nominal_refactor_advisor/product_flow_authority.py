@@ -59,7 +59,6 @@ from nominal_refactor_advisor.class_index import (
     CompactClassReferenceResolver,
     CompactIndexedClass,
     CompactModuleClassHeader,
-    CompactModuleClassProjection,
     CompactModuleClassProjectionFamily,
     CompactModuleStarImportOrigin,
     CompactProductAuthority,
@@ -2686,7 +2685,7 @@ class CompactProductFlowRepository(ProductFlowRepository):
     """Persistable declaration queries without an inferred runtime activation."""
 
     product_projections: Sequence[CompactProductFlowModuleProjection]
-    class_projections: Sequence[CompactModuleClassProjection]
+    class_projections: Sequence[CompactModuleClassHeader]
 
     def captured_value(self, value: CompactFlowValue) -> CapturedReferenceResolution:
         return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_EFFECTS)

@@ -19,14 +19,17 @@ from nominal_refactor_advisor.ast_projection import (
     ExpressionReference,
     ShallowAstNodeProbe,
 )
+from nominal_refactor_advisor.ast_tools import ParsedModuleSet
 from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.class_index import (
+    CompactModuleClassHeader,
     CompactModuleClassProjection,
     InstalledClassDeclarations,
     ModuleImportBindings,
     ModuleNominalBindingAuthority,
     NominalReferences,
     ModuleNominalBindingSnapshot,
+    _module_type_aliases,
     module_import_names,
 )
 from nominal_refactor_advisor.declared_family import DECLARED_NAME
@@ -1447,6 +1450,46 @@ def resolve_declared_union_type_aliases(
         local_symbols_by_module[module_name] = frozenset(local_names)
         for name, expr_source in projection.type_aliases:
             alias_sources[f"{module_name}.{name}"] = (module_name, expr_source)
+    return _resolve_declared_union_type_aliases_from_tables(
+        alias_sources, imports_by_module, local_symbols_by_module
+    )
+
+
+def resolve_declared_union_type_aliases_from_modules(
+    modules: ParsedModuleSet,
+) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """Resolve scanned module-level union `TypeAlias` declarations directly from
+    lightweight `CompactModuleClassHeader` + top-level AST aliases without
+    collecting whole-repo `CompactModuleClassProjectionFamily`."""
+
+    headers = CompactModuleClassHeader.from_modules(tuple(modules))
+    alias_sources: dict[str, tuple[str, str]] = {}
+    imports_by_module: dict[str, dict[str, str]] = {}
+    local_symbols_by_module: dict[str, frozenset[str]] = {}
+    for parsed_module, header in zip(modules, headers, strict=True):
+        module_name = header.module_name
+        imports_by_module[module_name] = {
+            **dict(header.type_checking_import_aliases),
+            **dict(header.import_aliases),
+        }
+        type_aliases = _module_type_aliases(parsed_module)
+        if not type_aliases:
+            continue
+        local_names = {cls.simple_name for cls in header.classes}
+        local_names.update(name for name, _expr in type_aliases)
+        local_symbols_by_module[module_name] = frozenset(local_names)
+        for name, expr_source in type_aliases:
+            alias_sources[f"{module_name}.{name}"] = (module_name, expr_source)
+    return _resolve_declared_union_type_aliases_from_tables(
+        alias_sources, imports_by_module, local_symbols_by_module
+    )
+
+
+def _resolve_declared_union_type_aliases_from_tables(
+    alias_sources: dict[str, tuple[str, str]],
+    imports_by_module: dict[str, dict[str, str]],
+    local_symbols_by_module: dict[str, frozenset[str]],
+) -> tuple[tuple[str, tuple[str, ...]], ...]:
     if not alias_sources:
         return ()
 

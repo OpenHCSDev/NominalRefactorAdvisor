@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import ast
 from collections import defaultdict
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,7 +32,12 @@ from nominal_refactor_advisor.ast_projection import (
     ExpressionReference,
     ShallowAstNodeProbe,
 )
-from nominal_refactor_advisor.ast_tools import ParsedModule, PythonSourcePathPolicy
+from nominal_refactor_advisor.ast_tools import (
+    ParsedModule,
+    ParsedModuleSet,
+    PythonSourcePathPolicy,
+    collect_family_items,
+)
 from nominal_refactor_advisor.class_index import (
     CompactCallableMemberDeclaration,
     CompactClassFamilyIndex,
@@ -502,6 +507,26 @@ class SiblingMethodDuplicationDetector(
         summary=lambda candidate: candidate.summary(),
         evidence=lambda candidate: candidate.evidence,
     )
+    supports_focused_report_scope = True
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        del config
+        target_paths = frozenset(
+            module.file_path for module in modules if includes_path(module.path)
+        )
+        if not target_paths:
+            return []
+        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        return [
+            self._finding_for_candidate(candidate)
+            for candidate in _collect_sibling_method_duplication_candidates(class_index)
+            if any(loc.file_path in target_paths for loc in candidate.evidence)
+        ]
 
     def _candidates_from_compact_context(
         self,
@@ -642,6 +667,7 @@ class ParallelUnrootedFamilyDetector(
         CompactModuleClassProjectionFamily,
         BoundedByteCacheStateSiteFamily,
     )
+    supports_focused_report_scope = True
     finding_spec = finding_spec_template(
         PatternId.PARALLEL_UNROOTED_FAMILY,
         "Parallel unrooted MRO-1 classes repeat a role suffix or bounded-byte cache state",
@@ -657,46 +683,97 @@ class ParallelUnrootedFamilyDetector(
         (ObservationTag.MRO_HIERARCHY, ObservationTag.METHOD_ROLE),
     )
 
-    def _findings_from_compact_projection_groups_context(
+    def detect_focused_report_scope(
         self,
-        projection_groups: CompactProjectionGroups,
-        context: object,
+        modules: ParsedModuleSet,
         config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
     ) -> list[RefactorFinding]:
         del config
-        class_index = CompactClassFamilyIndex.require(context)
-        bounded_modules = BoundedByteCacheStateSiteFamily.modules_in(projection_groups)
-        bounded_symbols = frozenset(
-            site.group
-            for module_proj in bounded_modules
-            for site in module_proj.sites
+        target_paths = frozenset(
+            module.file_path for module in modules if includes_path(module.path)
         )
-
-        # Group 1: unrooted bounded-byte cache classes across >= 2 modules.
-        unrooted_bounded = [
-            class_index.classes_by_symbol[sym]
-            for sym in sorted(bounded_symbols)
-            if sym in class_index.classes_by_symbol
-            and _is_unrooted_concrete_class(
-                class_index.classes_by_symbol[sym], class_index
-            )
+        if not target_paths:
+            return []
+        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        target_unrooted = [
+            decl
+            for decl in class_index.classes_by_symbol.values()
+            if decl.file_path in target_paths
+            and _is_unrooted_concrete_class(decl, class_index)
         ]
-        bounded_module_count = len({cls.module_name for cls in unrooted_bounded})
+        if not target_unrooted:
+            return []
+        target_suffixes = frozenset(
+            suffix
+            for decl in target_unrooted
+            if (suffix := trailing_role_suffix(decl.simple_name)) is not None
+        )
+        target_bounded_sites = [
+            site
+            for module in modules
+            if module.file_path in target_paths
+            and "bytes" in module.source.lower()
+            for item in collect_family_items(module, BoundedByteCacheStateSiteFamily)
+            for site in item.sites
+        ]
         bounded_peer_map: dict[str, tuple[CompactIndexedClass, ...]] = {}
-        if bounded_module_count >= 2:
-            for cls in unrooted_bounded:
-                peers = tuple(
-                    other
-                    for other in unrooted_bounded
-                    if other.symbol != cls.symbol
-                    and other.module_name != cls.module_name
+        if target_bounded_sites:
+            bounded_symbols = frozenset(
+                site.group
+                for module in modules
+                if "bytes" in module.source.lower()
+                for item in collect_family_items(module, BoundedByteCacheStateSiteFamily)
+                for site in item.sites
+            )
+            unrooted_bounded = [
+                class_index.classes_by_symbol[sym]
+                for sym in sorted(bounded_symbols)
+                if sym in class_index.classes_by_symbol
+                and _is_unrooted_concrete_class(
+                    class_index.classes_by_symbol[sym], class_index
                 )
-                if peers:
-                    bounded_peer_map[cls.symbol] = peers
+            ]
+            if len({cls.module_name for cls in unrooted_bounded}) >= 2:
+                for cls in unrooted_bounded:
+                    peers = tuple(
+                        other
+                        for other in unrooted_bounded
+                        if other.symbol != cls.symbol
+                        and other.module_name != cls.module_name
+                    )
+                    if peers:
+                        bounded_peer_map[cls.symbol] = peers
+        return [
+            finding
+            for finding in self._findings_from_index_and_bounded(
+                class_index,
+                bounded_peer_map,
+                candidate_symbols=frozenset(
+                    sym
+                    for sym, decl in class_index.classes_by_symbol.items()
+                    if sym in bounded_peer_map
+                    or decl.file_path in target_paths
+                    or (
+                        target_suffixes
+                        and trailing_role_suffix(decl.simple_name) in target_suffixes
+                    )
+                ),
+            )
+            if any(loc.file_path in target_paths for loc in finding.evidence)
+        ]
 
-        # Group 2: unrooted same-suffix classes with >= 2 shared non-dunder methods.
+    def _findings_from_index_and_bounded(
+        self,
+        class_index: CompactClassFamilyIndex,
+        bounded_peer_map: dict[str, tuple[CompactIndexedClass, ...]],
+        *,
+        candidate_symbols: frozenset[str] | None = None,
+    ) -> list[RefactorFinding]:
         findings: list[RefactorFinding] = []
         for sym, decl in sorted(class_index.classes_by_symbol.items()):
+            if candidate_symbols is not None and sym not in candidate_symbols:
+                continue
             bounded_peers = bounded_peer_map.get(sym, ())
             suffix_peers = find_parallel_unrooted_peers(decl, class_index)
             if not bounded_peers and not suffix_peers:
@@ -736,6 +813,46 @@ class ParallelUnrootedFamilyDetector(
                 )
             findings.append(self.build_finding(summary, evidence))
         return findings
+
+    def _findings_from_compact_projection_groups_context(
+        self,
+        projection_groups: CompactProjectionGroups,
+        context: object,
+        config: DetectorConfig,
+    ) -> list[RefactorFinding]:
+        del config
+        class_index = CompactClassFamilyIndex.require(context)
+        bounded_modules = BoundedByteCacheStateSiteFamily.modules_in(projection_groups)
+        bounded_symbols = frozenset(
+            site.group
+            for module_proj in bounded_modules
+            for site in module_proj.sites
+        )
+
+        # Group 1: unrooted bounded-byte cache classes across >= 2 modules.
+        unrooted_bounded = [
+            class_index.classes_by_symbol[sym]
+            for sym in sorted(bounded_symbols)
+            if sym in class_index.classes_by_symbol
+            and _is_unrooted_concrete_class(
+                class_index.classes_by_symbol[sym], class_index
+            )
+        ]
+        bounded_module_count = len({cls.module_name for cls in unrooted_bounded})
+        bounded_peer_map: dict[str, tuple[CompactIndexedClass, ...]] = {}
+        if bounded_module_count >= 2:
+            for cls in unrooted_bounded:
+                peers = tuple(
+                    other
+                    for other in unrooted_bounded
+                    if other.symbol != cls.symbol
+                    and other.module_name != cls.module_name
+                )
+                if peers:
+                    bounded_peer_map[cls.symbol] = peers
+
+        # Group 2: unrooted same-suffix classes with >= 2 shared non-dunder methods.
+        return self._findings_from_index_and_bounded(class_index, bounded_peer_map)
 
 
 # ---------------------------------------------------------------------------
@@ -951,6 +1068,7 @@ class RepeatedOomRetryLoopDetector(
     """Flag hand-rolled OOM backoff/retry loops duplicated across >= 2 modules."""
 
     module_projection_family = OomRetryLoopSiteFamily
+    supports_focused_report_scope = True
     finding_spec = finding_spec_template(
         PatternId.REPEATED_OOM_RETRY_LOOP,
         "Repeated hand-rolled OOM backoff / retry handler",
@@ -968,6 +1086,37 @@ class RepeatedOomRetryLoopDetector(
         summary=lambda candidate: candidate.summary(),
         evidence=lambda candidate: candidate.evidence,
     )
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        target_modules = tuple(m for m in modules if includes_path(m.path))
+        if not target_modules:
+            return []
+        target_paths = frozenset(m.file_path for m in target_modules)
+        target_sites = [
+            site
+            for m in target_modules
+            for item in collect_family_items(m, OomRetryLoopSiteFamily)
+            for site in item.sites
+        ]
+        if not target_sites:
+            return []
+        projections = tuple(
+            item
+            for m in modules
+            for item in collect_family_items(m, OomRetryLoopSiteFamily)
+        )
+        return [
+            self._finding_for_candidate(candidate)
+            for candidate in self._candidates_from_compact_projections(
+                projections, config
+            )
+            if any(loc.file_path in target_paths for loc in candidate.evidence)
+        ]
 
     def _candidates_from_compact_projections(
         self,
