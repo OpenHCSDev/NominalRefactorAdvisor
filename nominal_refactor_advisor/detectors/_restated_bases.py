@@ -2,17 +2,27 @@
 
 from __future__ import annotations
 
+import ast
+from abc import abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass, replace
+from functools import partial
+from pathlib import Path
 
+from nominal_refactor_advisor.ast_tools import ParsedModuleSet
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactIndexedClass,
     CompactModuleClassProjection,
+    CompactModuleClassProjectionFamily,
 )
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
 from nominal_refactor_advisor.detectors._base import (
     CompactClassRepositoryCandidateDetector,
     CompactClassRepositoryContext,
+    CompactModuleProjectionDetectorMixin,
+    CompactProjectionGroups,
+    CrossModuleCandidateDetector,
     DetectorConfig,
     finding_spec_template,
 )
@@ -52,7 +62,72 @@ class RestatedBaseCandidate:
         return (SourceLocation(self.indexed.file_path, self.indexed.line, self.indexed.qualname),)
 
 
+class ClassRestatementDetector[
+    CompactProjectionItemT,
+    RestatementCandidateT: RestatedBaseCandidate,
+](
+    CompactModuleProjectionDetectorMixin[CompactProjectionItemT],
+    CrossModuleCandidateDetector[RestatementCandidateT],
+):
+    """Class-anchored evidence, with full repository lookup and suppression context."""
+
+    supports_focused_report_scope = True
+
+    @staticmethod
+    def _verdicts(context: CompactClassRepositoryContext) -> ClassOverlapVerdicts:
+        return context.cached(
+            ClassOverlapVerdicts,
+            lambda: ClassOverlapVerdicts(tuple(context.projections), context.class_index),
+        )
+
+    @abstractmethod
+    def _candidate_for_class(
+        self, verdicts: ClassOverlapVerdicts, indexed: CompactIndexedClass
+    ) -> RestatementCandidateT | None:
+        """Evaluate one original class against the complete repository."""
+        raise NotImplementedError
+
+    def _filter_candidates(
+        self,
+        projections_by_family: CompactProjectionGroups,
+        candidates: tuple[RestatementCandidateT, ...],
+    ) -> tuple[RestatementCandidateT, ...]:
+        return candidates
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        if not any(
+            includes_path(module.path)
+            and module.syntax_index.node_indices_by_type.get(ast.ClassDef)
+            for module in modules
+        ):
+            return []
+        groups = type(self).compact_module_projection_groups(modules)
+        context = CompactClassRepositoryContext.from_projections(
+            CompactModuleClassProjectionFamily.modules_in(groups), config
+        )
+        verdicts = self._verdicts(context)
+        candidates = tuple(
+            candidate
+            for indexed in context.class_index.classes_by_symbol.values()
+            if includes_path(Path(indexed.file_path))
+            if (candidate := self._candidate_for_class(verdicts, indexed)) is not None
+        )
+        # Focused results never enter either shared full-repository incremental slot.
+        return self._normalize_findings(
+            self._findings_for_candidates(
+                self._filter_candidates(groups, candidates), config
+            ),
+            config,
+        )
+
+
 class RestatedBaseDetector(
+    ClassRestatementDetector[CompactModuleClassProjection, RestatedBaseCandidate],
     CompactClassRepositoryCandidateDetector[RestatedBaseCandidate],
     RestatedBaseFindingRecipeSynthesizer,
 ):
@@ -68,36 +143,36 @@ class RestatedBaseDetector(
         (ObservationTag.CLASS_FAMILY,),
     )
 
+    def _candidate_for_class(
+        self, verdicts: ClassOverlapVerdicts, indexed: CompactIndexedClass
+    ) -> RestatedBaseCandidate | None:
+        if len(indexed.base_references) < 2 or len(indexed.base_argument_sources) != len(
+            indexed.base_references
+        ):
+            return None
+        try:
+            restated = verdicts.restated_bases(
+                indexed.symbol,
+                tuple(not arguments for arguments in indexed.base_argument_sources),
+            )
+            if not restated:
+                return None
+            listed = verdicts.bases(indexed.symbol)
+        except NeedsInput:
+            return None
+        return RestatedBaseCandidate(
+            indexed,
+            tuple((listed[index], supplier) for index, supplier in restated),
+        )
+
     def _candidates_from_compact_context(
         self,
         context: CompactClassRepositoryContext,
         config: DetectorConfig,
     ) -> tuple[RestatedBaseCandidate, ...]:
         del config
-        verdicts = context.cached(
-            ClassOverlapVerdicts,
-            lambda: ClassOverlapVerdicts(tuple(context.projections), context.class_index),
-        )
-
-        def _candidate_for(indexed: CompactIndexedClass) -> RestatedBaseCandidate | None:
-            if len(indexed.base_references) < 2 or len(indexed.base_argument_sources) != len(
-                indexed.base_references
-            ):
-                return None
-            try:
-                restated = verdicts.restated_bases(
-                    indexed.symbol,
-                    tuple(not arguments for arguments in indexed.base_argument_sources),
-                )
-                if not restated:
-                    return None
-                listed = verdicts.bases(indexed.symbol)
-            except NeedsInput:
-                return None
-            return RestatedBaseCandidate(
-                indexed,
-                tuple((listed[index], supplier) for index, supplier in restated),
-            )
+        verdicts = self._verdicts(context)
+        _candidate_for = partial(self._candidate_for_class, verdicts)
 
         if ScanCache.active() is not None:
             slot = _base_restated_base_slot()
@@ -211,4 +286,4 @@ class RestatedBaseDetector(
         )
 
 
-__all__ = ("RestatedBaseCandidate", "RestatedBaseDetector")
+__all__ = ("ClassRestatementDetector", "RestatedBaseCandidate", "RestatedBaseDetector")

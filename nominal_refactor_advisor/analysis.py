@@ -413,6 +413,26 @@ class DetectorAnalysisWorkerState(DetectorWorkerContext):
         skipped_detectors: frozenset[type[IssueDetector]] = frozenset()
         active_compact_detectors = compact_detectors
         if local_modules is not None:
+            target_projections_by_family: CompactProjectionGroups = {
+                family: tuple(
+                    projection
+                    for module in local_modules
+                    for projection in collect_family_items(module, family)
+                )
+                for family in all_families
+            }
+            skipped_detectors = frozenset(
+                detector_type
+                for detector_type in compact_detectors
+                if not detector_type.compact_report_context_can_promote(
+                    target_projections_by_family, config
+                )
+            )
+            active_compact_detectors = tuple(
+                detector_type
+                for detector_type in compact_detectors
+                if detector_type not in skipped_detectors
+            )
             local_only_families = tuple(
                 family for family in all_families if family.focused_report_local_only
             )
@@ -420,11 +440,7 @@ class DetectorAnalysisWorkerState(DetectorWorkerContext):
                 with suspend_cyclic_gc():
                     for family in local_only_families:
                         projections_by_family[family] = _PreparedProjectionSequence(
-                            tuple(
-                                projection
-                                for module in local_modules
-                                for projection in collect_family_items(module, family)
-                            )
+                            tuple(target_projections_by_family[family])
                         )
                 empty_local_families = frozenset(
                     family
@@ -434,9 +450,9 @@ class DetectorAnalysisWorkerState(DetectorWorkerContext):
                     )
                 )
                 if empty_local_families:
-                    skipped_detectors = frozenset(
+                    skipped_detectors |= frozenset(
                         detector_type
-                        for detector_type in compact_detectors
+                        for detector_type in active_compact_detectors
                         if any(
                             family in empty_local_families
                             for family in detector_type.compact_projection_families()
@@ -444,7 +460,7 @@ class DetectorAnalysisWorkerState(DetectorWorkerContext):
                     )
                     active_compact_detectors = tuple(
                         detector_type
-                        for detector_type in compact_detectors
+                        for detector_type in active_compact_detectors
                         if detector_type not in skipped_detectors
                     )
         families = tuple(
@@ -4734,6 +4750,7 @@ class IncrementalAnalysisCacheResolver:
         has_report_filter = (
             self._report_scope is not None and self._report_scope.has_report_filter
         )
+        local_modules = self._local_detector_modules()
         missing_entries: list[_MissingContextualGlobalDetector] = []
         for detector_type in detector_types:
             scan_deadline_checkpoint(
@@ -4772,6 +4789,11 @@ class IncrementalAnalysisCacheResolver:
             if cache_lookup.status.is_hit:
                 hit_count += 1
                 findings.extend(cache_lookup.findings)
+                continue
+            if has_report_filter and not detector_type.report_scope_can_promote(
+                local_modules, self._config
+            ):
+                # This proves only the selected report empty, not the full cache shard.
                 continue
             missing_entries.append(
                 _MissingContextualGlobalDetector(

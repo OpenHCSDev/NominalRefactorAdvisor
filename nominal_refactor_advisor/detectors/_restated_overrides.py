@@ -23,7 +23,10 @@ from nominal_refactor_advisor.detectors._base import (
     DetectorConfig,
     finding_spec_template,
 )
-from nominal_refactor_advisor.detectors._restated_bases import RestatedBaseCandidate
+from nominal_refactor_advisor.detectors._restated_bases import (
+    ClassRestatementDetector,
+    RestatedBaseCandidate,
+)
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
@@ -166,6 +169,7 @@ class OwnDictKeyReadProjectionFamily(RestatingSiteFamily[OwnDictKeyReadModule]):
     """Per-module compact projection of constant keys probed directly on `.__dict__` / `vars(...)`."""
 
     item_type = OwnDictKeyReadModule
+    focused_report_local_only = False
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[OwnDictKeyReadSite]:
@@ -193,6 +197,7 @@ def _compact_class_repo_context_from_groups(
 
 
 class RestatedOverrideDetector(
+    ClassRestatementDetector[object, RestatedOverrideCandidate],
     CompactMultiProjectionCandidateDetector[RestatedOverrideCandidate],
     RestatedOverrideFindingRecipeSynthesizer,
 ):
@@ -223,17 +228,26 @@ class RestatedOverrideDetector(
         config: DetectorConfig,
     ) -> tuple[RestatedOverrideCandidate, ...]:
         repo_context = CompactClassRepositoryContext.require(context)
+        return self._filter_candidates(
+            projections_by_family,
+            self._candidates_from_compact_context(repo_context, config),
+        )
+
+    def _filter_candidates(
+        self,
+        projections_by_family: CompactProjectionGroups,
+        candidates: tuple[RestatedOverrideCandidate, ...],
+    ) -> tuple[RestatedOverrideCandidate, ...]:
         own_dict_modules = OwnDictKeyReadProjectionFamily.modules_in(
             projections_by_family
         )
         own_dict_keys = frozenset(
             site.group for mod in own_dict_modules for site in mod.sites
         )
-        raw_candidates = self._candidates_from_compact_context(repo_context, config)
         if not own_dict_keys:
-            return raw_candidates
+            return candidates
         filtered: list[RestatedOverrideCandidate] = []
-        for candidate in raw_candidates:
+        for candidate in candidates:
             kept = tuple(
                 (name, inherited)
                 for name, inherited in candidate.restated
@@ -243,16 +257,19 @@ class RestatedOverrideDetector(
                 filtered.append(replace(candidate, restated=kept))
         return tuple(filtered)
 
+    def _candidate_for_class(
+        self, verdicts: ClassOverlapVerdicts, indexed: CompactIndexedClass
+    ) -> RestatedOverrideCandidate | None:
+        restated = inherited_restatements(verdicts, indexed.symbol)
+        return RestatedOverrideCandidate(indexed, restated) if restated else None
+
     def _candidates_from_compact_context(
         self,
         context: CompactClassRepositoryContext,
         config: DetectorConfig,
     ) -> tuple[RestatedOverrideCandidate, ...]:
         del config
-        verdicts = context.cached(
-            ClassOverlapVerdicts,
-            lambda: ClassOverlapVerdicts(tuple(context.projections), context.class_index),
-        )
+        verdicts = self._verdicts(context)
         if ScanCache.active() is not None:
             slot = _base_restated_override_slot()
             base_entry = slot[0]
@@ -333,8 +350,8 @@ class RestatedOverrideDetector(
                         indexed = classes.get(sym)
                         if indexed is None:
                             continue
-                        if restated := inherited_restatements(verdicts, sym):
-                            by_symbol[sym] = RestatedOverrideCandidate(indexed, restated)
+                        if candidate := self._candidate_for_class(verdicts, indexed):
+                            by_symbol[sym] = candidate
                     return tuple(
                         sorted(
                             by_symbol.values(),
@@ -346,9 +363,9 @@ class RestatedOverrideDetector(
                     )
 
         by_symbol_full = {
-            indexed.symbol: RestatedOverrideCandidate(indexed, restated)
+            indexed.symbol: candidate
             for indexed in context.class_index.classes_by_symbol.values()
-            if (restated := inherited_restatements(verdicts, indexed.symbol))
+            if (candidate := self._candidate_for_class(verdicts, indexed)) is not None
         }
         if ScanCache.active() is not None:
             slot = _base_restated_override_slot()

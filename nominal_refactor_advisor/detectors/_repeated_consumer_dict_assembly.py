@@ -430,6 +430,7 @@ class ConsumerDictAssemblyFamily(RestatingSiteFamily[ConsumerDictAssemblyModule]
     """Per-module projection collecting consumer raw-extraction + dict-assembly sites."""
 
     item_type = ConsumerDictAssemblyModule
+    focused_report_local_only = False
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[ConsumerDictAssemblySite]:
