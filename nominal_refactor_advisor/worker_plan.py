@@ -99,7 +99,9 @@ def _fork_map_batches(
 
     w = min(worker_count, len(items))
     if w <= 1:
-        return run_batch(tuple(items))
+        single_results = run_batch(tuple(items))
+        flush_family_sqlite_stores()
+        return single_results
     batches = tuple(tuple(items[offset::w]) for offset in range(w))
     froze_here = gc.isenabled() and gc.get_freeze_count() == 0
     if froze_here:
@@ -124,9 +126,9 @@ def _fork_map_batches(
                         payload = pickle.dumps((True, run_batch(batches[offset])))
                     except BaseException:  # noqa: BLE001
                         payload = pickle.dumps((False, traceback.format_exc()))
+                    flush_family_sqlite_stores()
                     with os.fdopen(writer, "wb") as out:
                         out.write(payload)
-                    flush_family_sqlite_stores()
                     sys.stdout.flush()
                     sys.stderr.flush()
                 finally:
@@ -136,6 +138,7 @@ def _fork_map_batches(
 
         for offset, batch in enumerate(batches[:parent_batch_count]):
             results_by_offset[offset] = run_batch(batch)
+        flush_family_sqlite_stores()
 
         with selectors.DefaultSelector() as selector:
             for fd in children:

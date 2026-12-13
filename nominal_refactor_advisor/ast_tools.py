@@ -2574,6 +2574,7 @@ class _FamilySqliteStore[ValueT]:
     _CHUNK_SIZE: ClassVar[int] = 900
     _FLUSH_THRESHOLD: ClassVar[int] = 4096
     _conns: ClassVar[dict[tuple[int, Path, str], sqlite3.Connection]] = {}
+    _initialized: ClassVar[set[tuple[int, Path, str]]] = set()
     _pending: ClassVar[dict[tuple[int, Path, str], dict[str, object]]] = {}
     _stores_by_filename: ClassVar[dict[str, type[_FamilySqliteStore[object]]]] = {}
 
@@ -2586,12 +2587,31 @@ class _FamilySqliteStore[ValueT]:
             )
 
     @classmethod
+    def _ensure_schema(
+        cls,
+        conn: sqlite3.Connection,
+        key: tuple[int, Path, str],
+    ) -> None:
+        mode_row = conn.execute("PRAGMA journal_mode").fetchone()
+        if mode_row is None or str(mode_row[0]).lower() != "wal":
+            conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA wal_autocheckpoint=4000")
+        conn.execute(cls._SCHEMA_SQL)
+        cls._initialized.add(key)
+
+    @classmethod
     def _connect(
         cls, cache_dir: Path, *, create: bool
     ) -> sqlite3.Connection | None:
         key = (os.getpid(), cache_dir, cls.DB_FILENAME)
         conn = cls._conns.get(key)
         if conn is not None:
+            if create and key not in cls._initialized:
+                try:
+                    cls._ensure_schema(conn, key)
+                except (sqlite3.Error, OSError):
+                    return None
             return conn
         db_path = cache_dir / cls.DB_FILENAME
         existed = db_path.is_file()
@@ -2603,12 +2623,7 @@ class _FamilySqliteStore[ValueT]:
             conn = sqlite3.connect(str(db_path), timeout=15.0, isolation_level=None)
             conn.execute("PRAGMA busy_timeout=15000")
             if create:
-                mode_row = conn.execute("PRAGMA journal_mode").fetchone()
-                if mode_row is None or str(mode_row[0]).lower() != "wal":
-                    conn.execute("PRAGMA journal_mode=WAL")
-                conn.execute("PRAGMA synchronous=NORMAL")
-                conn.execute("PRAGMA wal_autocheckpoint=4000")
-                conn.execute(cls._SCHEMA_SQL)
+                cls._ensure_schema(conn, key)
             cls._conns[key] = conn
             return conn
         except (sqlite3.Error, OSError):
@@ -2784,6 +2799,8 @@ def _discard_inherited_family_sqlite_state() -> None:
         _FamilySqliteStore._pending.pop(key, None)
     for key in [k for k in _FamilySqliteStore._conns if k[0] != pid]:
         _FamilySqliteStore._conns.pop(key, None)
+    for key in [k for k in _FamilySqliteStore._initialized if k[0] != pid]:
+        _FamilySqliteStore._initialized.discard(key)
 
 
 atexit.register(flush_family_sqlite_stores)
