@@ -8,9 +8,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import (
+    CollectedFamilyCacheContext,
     ParsedModule,
     ParsedModuleSet,
     collect_family_items,
+    suspend_cyclic_gc,
 )
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
@@ -95,6 +97,20 @@ class OmittedOptionalArgProjectionModule(RestatingSiteModule):
     """Compact module projection for omitted optional capability arguments."""
 
     sites: tuple[OmittedOptionalArgProjectionSite, ...]
+
+
+@dataclass(frozen=True)
+class OptionalKwargMethodCatalogSite(RestatingSite):
+    """Per-module compact payload carrying only optional-kwarg method declarations."""
+
+    methods: tuple[_OptionalKwargMethod, ...]
+
+
+@dataclass(frozen=True)
+class OptionalKwargMethodCatalogModule(RestatingSiteModule):
+    """Compact module projection for optional-kwarg method declarations."""
+
+    sites: tuple[OptionalKwargMethodCatalogSite, ...]
 
 
 class _SelfAttrTargetProbe(ast.NodeVisitor):
@@ -537,6 +553,30 @@ class OmittedOptionalArgProjectionFamily(
             )
 
 
+class OptionalKwargMethodCatalogFamily(
+    RestatingSiteFamily[OptionalKwargMethodCatalogModule]
+):
+    """Disk-cached catalog of `@classmethod`/`@staticmethod` optional-None methods."""
+
+    item_type = OptionalKwargMethodCatalogModule
+    focused_report_local_only = False
+
+    @classmethod
+    def sites(
+        cls, parsed_module: ParsedModule
+    ) -> Iterator[OptionalKwargMethodCatalogSite]:
+        methods = _collect_module_optional_kwarg_methods(parsed_module)
+        if methods:
+            yield OptionalKwargMethodCatalogSite(
+                file_path=parsed_module.file_path,
+                lineno=1,
+                symbol=parsed_module.module_name,
+                group=parsed_module.module_name,
+                detail=(),
+                methods=tuple(methods),
+            )
+
+
 class OmittedOptionalCapabilityArgDetector(
     OmittedOptionalArgFindingRecipeSynthesizer,
     CompactClassIndexMultiProjectionDetector,
@@ -693,20 +733,39 @@ class OmittedOptionalCapabilityArgDetector(
         config: DetectorConfig,
         includes_path: Callable[[Path], bool],
     ) -> list[RefactorFinding]:
-        target_modules = [module for module in modules if includes_path(module.path)]
+        target_modules = [module for module in modules.modules if includes_path(module.path)]
         if not target_modules:
             return []
+        target_paths = frozenset(module.file_path for module in target_modules)
+        catalog_candidates = tuple(
+            module
+            for module in modules.modules
+            if not _is_test_path(module.file_path)
+            and ("classmethod" in module.source or "staticmethod" in module.source)
+            and "None" in module.source
+        )
         methods_map: dict[tuple[str, str], _OptionalKwargMethod] = {}
-        for module in modules:
-            for method in _collect_module_optional_kwarg_methods(module):
-                methods_map[(method.owner_symbol, method.method_name)] = method
+        if catalog_candidates:
+            with suspend_cyclic_gc():
+                CollectedFamilyCacheContext.preload_family_batches(
+                    catalog_candidates, OptionalKwargMethodCatalogFamily
+                )
+                for module in catalog_candidates:
+                    for mod_proj in collect_family_items(
+                        module, OptionalKwargMethodCatalogFamily
+                    ):
+                        for site in mod_proj.sites:
+                            for method in site.methods:
+                                methods_map[(method.owner_symbol, method.method_name)] = (
+                                    method
+                                )
         if not methods_map:
             return []
 
         target_method_names = {
             method.method_name
             for method in methods_map.values()
-            if includes_path(Path(method.owner_file_path))
+            if method.owner_file_path in target_paths
         }
         all_method_names = frozenset(name for _owner, name in methods_map)
 
@@ -728,28 +787,51 @@ class OmittedOptionalCapabilityArgDetector(
         if not caller_candidates:
             return []
 
-        caller_modules = tuple(
-            projection
-            for module in caller_candidates
-            for projection in collect_family_items(
-                module, OmittedOptionalArgProjectionFamily
+        with suspend_cyclic_gc():
+            CollectedFamilyCacheContext.preload_family_batches(
+                caller_candidates, OmittedOptionalArgProjectionFamily
             )
-        )
-        enclosing_classes = {
-            call.enclosing_class_symbol
-            for mod in caller_modules
-            for proj in mod.sites
-            for call in proj.calls
-            if call.method_name in all_method_names and call.enclosing_class_symbol
-        }
-        class_projections = tuple(
-            projection
-            for module in caller_candidates
-            for projection in collect_family_items(
-                module, CompactModuleClassProjectionFamily
+            caller_modules = tuple(
+                projection
+                for module in caller_candidates
+                for projection in collect_family_items(
+                    module, OmittedOptionalArgProjectionFamily
+                )
             )
-        )
-        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+            has_matching_call = False
+            enclosing_classes: set[str] = set()
+            need_resolver_paths: set[str] = set()
+            for mod in caller_modules:
+                for proj in mod.sites:
+                    for call in proj.calls:
+                        if call.method_name not in all_method_names:
+                            continue
+                        has_matching_call = True
+                        if call.enclosing_class_symbol:
+                            enclosing_classes.add(call.enclosing_class_symbol)
+                        if not call.targets_enclosing_class():
+                            need_resolver_paths.add(proj.file_path)
+            if not has_matching_call:
+                return []
+            if need_resolver_paths:
+                resolver_mods = tuple(
+                    module
+                    for module in caller_candidates
+                    if module.file_path in need_resolver_paths
+                )
+                CollectedFamilyCacheContext.preload_family_batches(
+                    resolver_mods, CompactModuleClassProjectionFamily
+                )
+                class_projections = tuple(
+                    projection
+                    for module in resolver_mods
+                    for projection in collect_family_items(
+                        module, CompactModuleClassProjectionFamily
+                    )
+                )
+            else:
+                class_projections = ()
+            class_index = CompactClassFamilyIndex.from_modules(modules.modules)
         direct_self_map: dict[str, frozenset[str]] = {}
         for mod in caller_modules:
             for proj in mod.sites:

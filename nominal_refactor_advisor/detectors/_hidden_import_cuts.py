@@ -6,7 +6,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import ParsedModuleSet, ScanCache
+from nominal_refactor_advisor.ast_tools import (
+    CollectedFamilyCacheContext,
+    ParsedModuleSet,
+    ScanCache,
+    suspend_cyclic_gc,
+)
 from nominal_refactor_advisor.detectors._base import (
     DetectorConfig,
     finding_spec_template,
@@ -46,12 +51,16 @@ class HiddenImportCycleCandidate:
 def _focused_hidden_import_plan(
     modules: ParsedModuleSet,
 ) -> CompactHiddenImportPlan:
-    projections = tuple(
-        fact
-        for module in modules
-        for fact in module.family_batch(HiddenImportModuleFamily).items
-    )
-    return CompactHiddenImportPlan.from_projections(projections)
+    with suspend_cyclic_gc():
+        CollectedFamilyCacheContext.preload_family_batches(
+            modules.modules, HiddenImportModuleFamily
+        )
+        projections = tuple(
+            fact
+            for module in modules.modules
+            for fact in module.family_batch(HiddenImportModuleFamily).items
+        )
+        return CompactHiddenImportPlan.from_projections(projections)
 
 
 class HiddenImportCycleDetector(

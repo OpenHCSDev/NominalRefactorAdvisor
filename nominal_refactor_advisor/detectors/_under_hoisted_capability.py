@@ -14,7 +14,12 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import ParsedModuleSet, collect_family_items
+from nominal_refactor_advisor.ast_tools import (
+    CollectedFamilyCacheContext,
+    ParsedModuleSet,
+    collect_family_items,
+    suspend_cyclic_gc,
+)
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactClassReferenceResolver,
@@ -447,12 +452,23 @@ class UnderHoistedCapabilityDetector(
                 for sym in owners
                 if sym in class_index.classes_by_symbol
             }
-            return tuple(
-                proj
+            needed_mods = tuple(
+                mod
                 for fp in sorted(needed_files)
                 if (mod := module_by_path.get(fp)) is not None
-                for proj in collect_family_items(mod, CompactModuleClassProjectionFamily)
             )
+            with suspend_cyclic_gc():
+                if needed_mods:
+                    CollectedFamilyCacheContext.preload_family_batches(
+                        needed_mods, CompactModuleClassProjectionFamily
+                    )
+                return tuple(
+                    proj
+                    for mod in needed_mods
+                    for proj in collect_family_items(
+                        mod, CompactModuleClassProjectionFamily
+                    )
+                )
 
         candidates = _under_hoisted_capability_candidates_for_index(
             class_index,

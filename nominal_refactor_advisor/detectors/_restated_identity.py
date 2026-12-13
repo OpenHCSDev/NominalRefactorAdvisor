@@ -191,19 +191,16 @@ class RestatedIdentityDetector(
                 for item in collect_family_items(m, IdentitySpellingFamily)
             ]
             if local_decl_strings:
-                quoted_tokens = tuple(
-                    q
-                    for tok in local_decl_strings
-                    for q in (f'"{tok}"', f"'{tok}'")
-                )
-                token_pattern = re.compile(
-                    "|".join(re.escape(tok) for tok in sorted(quoted_tokens, key=len, reverse=True))
-                )
+                target_paths = frozenset(m.file_path for m in target_modules)
+                quoted_literal_re = re.compile(r"""(?:'([^'\n\\]+)'|"([^"\n\\]+)")""")
                 matching_site_mods = [
                     m
-                    for m in modules
-                    if not includes_path(m.path)
-                    and token_pattern.search(m.source) is not None
+                    for m in modules.modules
+                    if m.file_path not in target_paths
+                    and any(
+                        (match.group(1) or match.group(2)) in local_decl_strings
+                        for match in quoted_literal_re.finditer(m.source)
+                    )
                 ]
                 if matching_site_mods:
                     CollectedFamilyCacheContext.preload_family_batches(

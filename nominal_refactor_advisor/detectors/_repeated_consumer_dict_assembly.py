@@ -18,10 +18,12 @@ from pathlib import Path
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import (
+    CollectedFamilyCacheContext,
     ParsedModule,
     ParsedModuleSet,
     PythonSourcePathPolicy,
     collect_family_items,
+    suspend_cyclic_gc,
 )
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
@@ -580,10 +582,9 @@ class RepeatedConsumerDictAssemblyDetector(
     def _findings_from_modules(
         self,
         modules: Sequence[ConsumerDictAssemblyModule],
-        class_projections: Sequence[CompactModuleClassProjection],
+        typing: DeclaredReceiverTyping,
         context: CompactClassFamilyIndex,
     ) -> list[RefactorFinding]:
-        typing = DeclaredReceiverTyping.from_projections(class_projections, context)
         scanned = context.classes_by_symbol
 
         grouped: dict[
@@ -675,7 +676,8 @@ class RepeatedConsumerDictAssemblyDetector(
         del config
         projections = CompactModuleClassProjectionFamily.modules_in(projections_by_family)
         modules = ConsumerDictAssemblyFamily.modules_in(projections_by_family)
-        return self._findings_from_modules(modules, projections, context)
+        typing = DeclaredReceiverTyping.from_projections(projections, context)
+        return self._findings_from_modules(modules, typing, context)
 
     def detect_focused_report_scope(
         self,
@@ -696,11 +698,12 @@ class RepeatedConsumerDictAssemblyDetector(
         if not target_sites and not has_target_classes:
             return []
 
-        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        target_paths = frozenset(m.file_path for m in target_modules)
+        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
         target_roots = {
             sym
             for sym, indexed in class_index.classes_by_symbol.items()
-            if includes_path(Path(indexed.file_path))
+            if indexed.file_path in target_paths
             and _owning_family_root(sym, class_index) == sym
         }
         if not target_sites and not target_roots:
@@ -731,20 +734,24 @@ class RepeatedConsumerDictAssemblyDetector(
         if not needs_full_scan and not target_methods:
             return []
 
-        if needs_full_scan:
+        with suspend_cyclic_gc():
+            if needs_full_scan:
+                scan_modules = modules.modules
+            else:
+                call_tokens = tuple(f".{method}(" for method in target_methods)
+                scan_modules = tuple(
+                    module
+                    for module in modules.modules
+                    if module.file_path in target_paths
+                    or any(token in module.source for token in call_tokens)
+                )
+            if scan_modules:
+                CollectedFamilyCacheContext.preload_family_batches(
+                    scan_modules, ConsumerDictAssemblyFamily
+                )
             candidate_modules = tuple(
                 item
-                for module in modules
-                for item in collect_family_items(module, ConsumerDictAssemblyFamily)
-                if item.sites
-            )
-        else:
-            call_tokens = tuple(f".{method}(" for method in target_methods)
-            candidate_modules = tuple(
-                item
-                for module in modules
-                if includes_path(module.path)
-                or any(token in module.source for token in call_tokens)
+                for module in scan_modules
                 for item in collect_family_items(module, ConsumerDictAssemblyFamily)
                 if item.sites
             )
@@ -764,21 +771,18 @@ class RepeatedConsumerDictAssemblyDetector(
         if not any(
             len(fns) >= _MIN_CONSUMER_FUNCTIONS
             and len(schema_mods[key]) >= _MIN_CONSUMER_MODULES
+            and (bool(target_roots) or bool(schema_mods[key] & target_paths))
             for key, fns in schema_fns.items()
         ):
             return []
 
-        class_projections = tuple(
-            proj
-            for module in modules
-            for proj in collect_family_items(module, CompactModuleClassProjectionFamily)
-        )
+        typing = DeclaredReceiverTyping.from_modules(modules, class_index)
         findings = [
             finding
             for finding in self._findings_from_modules(
-                candidate_modules, class_projections, class_index
+                candidate_modules, typing, class_index
             )
-            if any(includes_path(Path(loc.file_path)) for loc in finding.evidence)
+            if any(loc.file_path in target_paths for loc in finding.evidence)
         ]
         return self._normalize_findings(findings, config)
 
