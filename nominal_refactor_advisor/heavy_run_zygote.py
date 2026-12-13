@@ -569,23 +569,26 @@ class BrokeredWarmBuild[Answer](ForkPointBuild):
         with self._exchange:
             self.channel.send(LookupWarmBuild[Answer](key))
             reply = self._receive_build()
-            if reply.needs_seed:
-                seed_inputs = (
-                    PythonModuleInputs.current()
-                    if baseline_inputs is None
-                    else baseline_inputs
-                )
+            seed_inputs = (
+                PythonModuleInputs.current()
+                if baseline_inputs is None
+                else baseline_inputs
+            )
+
+            def send_seed() -> ForkPointBuild:
                 self.channel.send(RequestedWarmBuild[Answer](ForkPointSeed(
                     key, TextState(base.state), seed_inputs,
                 )))
-                reply = self._receive_build()
-        try:
-            return reply.start_compared(
-                key, head, base, baseline_inputs=baseline_inputs, on_finish=_release,
-            )
-        except BaseException:
-            _release()
-            raise
+                return self._receive_build()
+
+            try:
+                return reply.resolve_brokered_start(
+                    key, head, base, send_seed,
+                    baseline_inputs=baseline_inputs, on_finish=_release,
+                )
+            except BaseException:
+                _release()
+                raise
 
     def compared(
         self,

@@ -561,6 +561,22 @@ class ForkPointBuild(ABC):
         del request_seed
         return self.compared(key, head, base, baseline_inputs=baseline_inputs)
 
+    def resolve_brokered_start(
+        self,
+        key: ForkPointKey,
+        head: SourceState,
+        base: SourceState,
+        request_seed: Callable[[], ForkPointBuild],
+        *,
+        baseline_inputs: PythonModuleInputs | None = None,
+        on_finish: Callable[[], None] | None = None,
+    ) -> PendingTypeComparison:
+        """Start this build directly; a miss reply overrides to supply the seed once."""
+        del request_seed
+        return self.start_compared(
+            key, head, base, baseline_inputs=baseline_inputs, on_finish=on_finish,
+        )
+
     def append_waitable(self, waitables: list[Connection]) -> None:
         """Append the seed's readiness pipe while serving."""
 
@@ -692,6 +708,8 @@ class PendingWarmBuild(NoWarmBuild):
 class WarmBuildSeedRequired(ForkPointBuild):
     """Zygote reply indicating neither memory nor disk cache holds this fork point yet."""
 
+    needs_seed = True
+
     def compared(
         self,
         key: ForkPointKey,
@@ -713,6 +731,20 @@ class WarmBuildSeedRequired(ForkPointBuild):
         baseline_inputs: PythonModuleInputs | None = None,
     ) -> tuple[TypeErrors, TypeErrors, ForkPointSeed | None]:
         return request_seed().compared(key, head, base, baseline_inputs=baseline_inputs)
+
+    def resolve_brokered_start(
+        self,
+        key: ForkPointKey,
+        head: SourceState,
+        base: SourceState,
+        request_seed: Callable[[], ForkPointBuild],
+        *,
+        baseline_inputs: PythonModuleInputs | None = None,
+        on_finish: Callable[[], None] | None = None,
+    ) -> PendingTypeComparison:
+        return request_seed().start_compared(
+            key, head, base, baseline_inputs=baseline_inputs, on_finish=on_finish,
+        )
 
 
 class SeedingWarmBuild(ForkPointBuild):
