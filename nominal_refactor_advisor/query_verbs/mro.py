@@ -69,26 +69,16 @@ class MroQueryVerb(_BatchTargetQueryVerb):
         for children in children_by_parent.values():
             children.sort(key=lambda item: item.fqn)
 
-        desc_counts: dict[str, int] = {}
-
-        def _count_descendants(fqn: str) -> int:
-            cached = desc_counts.get(fqn)
-            if cached is not None:
-                return cached
-            total = 0
-            for child in children_by_parent.get(fqn, ()):
-                total += 1 + _count_descendants(child.fqn)
-            desc_counts[fqn] = total
-            return total
-
-        for sub in subclasses:
-            _count_descendants(sub.fqn)
+        real_desc_counts: dict[str, int] = {
+            sub.fqn: len(index.all_subclasses(sub.fqn))
+            for sub in subclasses
+        }
 
         rich_specs = sorted(
             (
-                (child.short_name, desc_counts[child.fqn])
+                (child.short_name, real_desc_counts[child.fqn])
                 for child in children_by_parent.get(root_fqn, ())
-                if desc_counts[child.fqn] >= 2
+                if real_desc_counts[child.fqn] >= 2
             ),
             key=lambda kv: (-kv[1], kv[0]),
         )
@@ -98,7 +88,7 @@ class MroQueryVerb(_BatchTargetQueryVerb):
 
         def _walk(parent_fqn: str, depth: int) -> None:
             for child in children_by_parent.get(parent_fqn, ()):
-                child_desc = desc_counts[child.fqn]
+                child_desc = real_desc_counts[child.fqn]
                 bypasses: tuple[str, ...] = ()
                 if depth == 0 and child_desc == 0:
                     if not child.is_abstract and rich_spec_labels:
