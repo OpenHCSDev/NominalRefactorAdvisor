@@ -16,7 +16,7 @@ from nominal_refactor_advisor.query_records import (
     QueryModuleRecord,
     QuerySymbolRecord,
 )
-from nominal_refactor_advisor.query_verbs.base import UnscopedQueryVerb
+from nominal_refactor_advisor.query_verbs.base import _FileTargetQueryVerb
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,15 +83,13 @@ class ModuleDeclarationGraph:
         return tuple(symbol.fqn for symbol in self.symbols.values() if symbol.declares(ClassDecl))
 
 
-class SliceQueryVerb(UnscopedQueryVerb):
+class SliceQueryVerb(_FileTargetQueryVerb):
     verb_name = "slice"
     help_text = "Intra-module declaration SCCs & extractable closures for monolith carving"
-    unscoped_because = "One module's own declarations: the module is the whole scope."
+    target_help = "Dotted module name or file path"
 
     @classmethod
-    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("target", help="Dotted module name or file path")
-        cls.add_root_argument(parser)
+    def configure_verb_arguments(cls, parser: argparse.ArgumentParser) -> None:
         parser.add_argument(
             "--min-lines",
             type=int,
@@ -105,18 +103,19 @@ class SliceQueryVerb(UnscopedQueryVerb):
         )
 
     @classmethod
-    def execute(
+    def execute_one(
         cls,
         index: RepositoryQueryIndex,
+        target: str,
         args: argparse.Namespace,
     ) -> QueryResult:
-        mod = index.find_module(args.target)
+        mod = index.find_module(target)
         if not mod:
             return QueryResult.not_found(
                 "module",
-                args.target,
+                target,
                 index.root,
-                suggestions=index.suggest_modules(args.target),
+                suggestions=index.suggest_modules(target),
             )
 
         graph = ModuleDeclarationGraph.of(mod)
