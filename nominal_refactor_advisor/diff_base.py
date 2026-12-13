@@ -68,7 +68,10 @@ from nominal_refactor_advisor.diff_report_inputs import (
 from nominal_refactor_advisor.result_reuse import ResultReuse, ReuseKey
 from nominal_refactor_advisor.finding_fix import FixAnchor
 from nominal_refactor_advisor.fork_point_types import ForkPointIdentity, ForkPointKey
-from nominal_refactor_advisor.new_type_errors import TypeErrorsReadyProgress, type_errors_written
+from nominal_refactor_advisor.new_type_errors import (
+    TypeErrorsReadyProgress,
+    start_type_errors_written,
+)
 from nominal_refactor_advisor.type_checker_session import SourceTexts
 from nominal_refactor_advisor.remembered_facts import remembered_facts_written
 from nominal_refactor_advisor.spelled_locations import spelled_locations_written
@@ -2850,7 +2853,7 @@ def run_diff_base_analysis(
                         base_bytes_by_path=base_bytes_by_path,
                         exclude_tests=not source_policy.include_tests,
                     )
-                type_findings = type_errors_written(
+                pending_type_errors = start_type_errors_written(
                     head_modules,
                     base_modules,
                     repo_root,
@@ -2864,96 +2867,101 @@ def run_diff_base_analysis(
                     ),
                     baseline_inputs=baseline_inputs,
                 )
-                TypeErrorsReadyProgress(type_findings).publish()
-                t_head_analysis = time.perf_counter()
+                try:
+                    t_head_analysis = time.perf_counter()
 
-                head_findings_raw: tuple[RefactorFinding, ...] = ()
-                if head_scope is None:
-                    head_findings: tuple[RefactorFinding, ...] = ()
-                else:
-                    StructuralProgress('Analyzing head detectors').publish()
-                    head_result = analyze_modules_with_cache(
-                        head_scope.analysis_roots,
-                        head_modules,
-                        config,
-                        analysis_cache_dir=ParseCacheDirectory(
-                            parse_cache_dir=cache_dir,
-                            use_parse_cache=use_parse_cache,
-                        ).analysis_cache_dir,
-                        analysis_workers=analysis_workers,
-                        source_policy=source_policy,
-                        report_scope=head_scope,
-                    )
-                    head_findings_raw = tuple(head_result.findings)
-                    head_findings = tuple(
-                        _normalize_finding_paths(finding, repo_root)
-                        for finding in head_findings_raw
-                    )
-                head_seconds = round(
-                    head_preparation_seconds + time.perf_counter() - t_head_analysis, 3,
-                )
-
-                t_base = time.perf_counter()
-                if base_scope is None:
-                    base_findings: tuple[RefactorFinding, ...] = ()
-                else:
-                    StructuralProgress('Analyzing baseline detectors').publish()
-                    base_cache_dir = ParseCacheDirectory(
-                        parse_cache_dir=cache_dir,
-                        use_parse_cache=use_parse_cache,
-                    ).analysis_cache_dir
-                    baseline_key = DiffBaselineKey.from_base_snapshot(
-                        fork_point=base_commit,
-                        repo_root=repo_root,
-                        base_scope=base_scope,
-                        base_modules=base_modules,
-                        declaration_names=_DECLARATION_FILE_NAMES,
-                        config=config,
-                        source_policy=source_policy,
-                        code=code_identity(),
-                    )
-
-                    def _compute_base_findings() -> tuple[RefactorFinding, ...]:
-                        carried = (
-                            {}
-                            if head_scope is None
-                            else unchanged_pure_compact_detector_findings(
-                                head_modules=head_modules,
-                                base_modules=base_modules,
-                                head_findings_raw=head_findings_raw,
-                                head_scope=head_scope,
-                                base_scope=base_scope,
-                                config=config,
-                            )
-                        )
-                        base_result = analyze_modules_with_cache(
-                            base_scope.analysis_roots,
-                            base_modules,
+                    head_findings_raw: tuple[RefactorFinding, ...] = ()
+                    if head_scope is None:
+                        head_findings: tuple[RefactorFinding, ...] = ()
+                    else:
+                        StructuralProgress('Analyzing head detectors').publish()
+                        head_result = analyze_modules_with_cache(
+                            head_scope.analysis_roots,
+                            head_modules,
                             config,
-                            analysis_cache_dir=base_cache_dir,
+                            analysis_cache_dir=ParseCacheDirectory(
+                                parse_cache_dir=cache_dir,
+                                use_parse_cache=use_parse_cache,
+                            ).analysis_cache_dir,
                             analysis_workers=analysis_workers,
                             source_policy=source_policy,
-                            report_scope=base_scope,
-                            cache_identity_policy=ModuleSnapshotAnalysisCacheIdentity,
-                            carried_detector_findings=carried,
+                            report_scope=head_scope,
                         )
-                        return tuple(
+                        head_findings_raw = tuple(head_result.findings)
+                        head_findings = tuple(
                             _normalize_finding_paths(finding, repo_root)
-                            for finding in base_result.findings
+                            for finding in head_findings_raw
+                        )
+                    head_seconds = round(
+                        head_preparation_seconds + time.perf_counter() - t_head_analysis, 3,
+                    )
+
+                    t_base = time.perf_counter()
+                    if base_scope is None:
+                        base_findings: tuple[RefactorFinding, ...] = ()
+                    else:
+                        StructuralProgress('Analyzing baseline detectors').publish()
+                        base_cache_dir = ParseCacheDirectory(
+                            parse_cache_dir=cache_dir,
+                            use_parse_cache=use_parse_cache,
+                        ).analysis_cache_dir
+                        baseline_key = DiffBaselineKey.from_base_snapshot(
+                            fork_point=base_commit,
+                            repo_root=repo_root,
+                            base_scope=base_scope,
+                            base_modules=base_modules,
+                            declaration_names=_DECLARATION_FILE_NAMES,
+                            config=config,
+                            source_policy=source_policy,
+                            code=code_identity(),
                         )
 
-                    normalized_base = DiffBaselineStore(base_cache_dir).recall(
-                        baseline_key, _compute_base_findings
-                    )
-                    base_findings = (
-                        tuple(
-                            finding.with_normalized_paths(git_changes.head_path)
-                            for finding in normalized_base
+                        def _compute_base_findings() -> tuple[RefactorFinding, ...]:
+                            carried = (
+                                {}
+                                if head_scope is None
+                                else unchanged_pure_compact_detector_findings(
+                                    head_modules=head_modules,
+                                    base_modules=base_modules,
+                                    head_findings_raw=head_findings_raw,
+                                    head_scope=head_scope,
+                                    base_scope=base_scope,
+                                    config=config,
+                                )
+                            )
+                            base_result = analyze_modules_with_cache(
+                                base_scope.analysis_roots,
+                                base_modules,
+                                config,
+                                analysis_cache_dir=base_cache_dir,
+                                analysis_workers=analysis_workers,
+                                source_policy=source_policy,
+                                report_scope=base_scope,
+                                cache_identity_policy=ModuleSnapshotAnalysisCacheIdentity,
+                                carried_detector_findings=carried,
+                            )
+                            return tuple(
+                                _normalize_finding_paths(finding, repo_root)
+                                for finding in base_result.findings
+                            )
+
+                        normalized_base = DiffBaselineStore(base_cache_dir).recall(
+                            baseline_key, _compute_base_findings
                         )
-                        if git_changes.renamed
-                        else normalized_base
-                    )
-                base_seconds = round(base_preparation_seconds + time.perf_counter() - t_base, 3)
+                        base_findings = (
+                            tuple(
+                                finding.with_normalized_paths(git_changes.head_path)
+                                for finding in normalized_base
+                            )
+                            if git_changes.renamed
+                            else normalized_base
+                        )
+                    base_seconds = round(base_preparation_seconds + time.perf_counter() - t_base, 3)
+
+                    type_findings = pending_type_errors.finish()
+                    TypeErrorsReadyProgress(type_findings).publish()
+                finally:
+                    pending_type_errors.terminate()
 
                 StructuralProgress('Comparing findings and checking surviving cross-file references').publish()
                 changed_file_set = frozenset(changed_files)

@@ -36,6 +36,7 @@ from nominal_refactor_advisor.heavy_run_progress import (
     WaitingOnSeedProgress,
 )
 from nominal_refactor_advisor.type_checker_session import (
+    PendingTypeErrorsChild,
     SourceState,
     TextState,
     TypeErrors,
@@ -387,6 +388,111 @@ def _serve_warm_child(seed: ForkPointSeed, ready_writer: Connection) -> None:
         ready_writer.close()
 
 
+class PendingTypeComparison(ABC):
+    """An in-flight `(head_errors, base_errors)` comparison overlapping with detectors."""
+
+    @abstractmethod
+    def wait(self) -> tuple[TypeErrors, TypeErrors]:
+        """Collect `(head_errors, base_errors)` and release any borrowed baseline slot."""
+
+    def terminate(self) -> None:
+        """Terminate any running child and release borrowed resources on early abort."""
+
+
+@dataclass(frozen=True)
+class ReadyTypeComparison(PendingTypeComparison):
+    head_errors: TypeErrors
+    base_errors: TypeErrors
+
+    def wait(self) -> tuple[TypeErrors, TypeErrors]:
+        return self.head_errors, self.base_errors
+
+
+class PendingIncrementalComparison(PendingTypeComparison):
+    """Incremental head build running in an isolated child against a warm baseline DB."""
+
+    def __init__(
+        self,
+        child: PendingTypeErrorsChild,
+        base_errors: TypeErrors,
+        *,
+        on_finish: Callable[[], None] | None = None,
+        say_label: str | None = None,
+    ) -> None:
+        self._child = child
+        self._base_errors = base_errors
+        self._on_finish = on_finish
+        self._say_label = say_label
+        self._started = perf_counter()
+        self._released = False
+
+    def _release(self) -> None:
+        if not self._released:
+            self._released = True
+            if self._on_finish is not None:
+                self._on_finish()
+
+    def wait(self) -> tuple[TypeErrors, TypeErrors]:
+        try:
+            head_errors = self._child.wait_errors()
+        finally:
+            self._release()
+        if self._say_label is not None:
+            _say(f"{self._say_label} in {perf_counter() - self._started:.2f} s")
+        return head_errors, self._base_errors
+
+    def terminate(self) -> None:
+        try:
+            self._child.terminate()
+        finally:
+            self._release()
+
+
+def _child_fork_point_compared(
+    key: ForkPointKey,
+    head_state: tuple[tuple[str, str, str], ...],
+    base_state: tuple[tuple[str, str, str], ...],
+    baseline_inputs: PythonModuleInputs | None,
+) -> tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]]:
+    """Build or load the disk baseline and compare head inside one isolated child."""
+    base = TextState(base_state)
+    head = TextState(head_state)
+    if baseline_inputs is not None:
+        with baseline_inputs.activated():
+            stored = ForkPointBaselineCache.for_key(key).ensure_in_process(base)
+    else:
+        stored = ForkPointBaselineCache.for_key(key).ensure_in_process(base)
+    head_errors = TypeErrors.incremental_from_baseline(
+        head,
+        base,
+        stored.db_path,
+        namespace_scope=stored.key.lineage_scope,
+        base_errors=stored.base_errors,
+    )
+    return dict(head_errors.by_file), dict(stored.base_errors.by_file)
+
+
+_FORK_POINT_COMPARED_CHILD = (
+    f"import os, pickle, sys; from {__name__} import {_child_fork_point_compared.__name__}; "
+    f"sys.stdout.buffer.write(pickle.dumps({_child_fork_point_compared.__name__}("
+    "*pickle.load(sys.stdin.buffer)))); sys.stdout.buffer.flush(); os._exit(0)"
+)
+
+
+class PendingFullComparison(PendingTypeComparison):
+    """Cold baseline build + incremental head check running in one isolated child."""
+
+    def __init__(self, child: PendingTypeErrorsChild) -> None:
+        self._child = child
+
+    def wait(self) -> tuple[TypeErrors, TypeErrors]:
+        head_map, base_map = pickle.loads(self._child.wait_bytes())
+        return TypeErrors(head_map), TypeErrors(base_map)
+
+    def terminate(self) -> None:
+        self._child.terminate()
+
+
 class ForkPointBuild(ABC):
     """What this process holds of a baseline's diagnostics."""
 
@@ -412,6 +518,25 @@ class ForkPointBuild(ABC):
         baseline_inputs: PythonModuleInputs | None = None,
     ) -> tuple[TypeErrors, TypeErrors, ForkPointSeed | None]:
         """Fresh head errors and baseline errors under the exact build key."""
+
+    def start_compared(
+        self,
+        key: ForkPointKey,
+        head: SourceState,
+        base: SourceState,
+        *,
+        baseline_inputs: PythonModuleInputs | None = None,
+        on_finish: Callable[[], None] | None = None,
+    ) -> PendingTypeComparison:
+        """Launch comparison asynchronously when supported; default runs synchronously."""
+        try:
+            head_errors, base_errors, _ = self.compared(
+                key, head, base, baseline_inputs=baseline_inputs
+            )
+            return ReadyTypeComparison(head_errors, base_errors)
+        finally:
+            if on_finish is not None:
+                on_finish()
 
     def seeded_for(
         self, seed: ForkPointSeed, close_in_child: Sequence[Connection] = ()
@@ -448,6 +573,45 @@ class ForkPointBuild(ABC):
 
 class NeverWarm(ForkPointBuild):
     """Outside the zygote: reuse or populate the disk baseline cache and build head incrementally."""
+
+    def start_compared(
+        self,
+        key: ForkPointKey,
+        head: SourceState,
+        base: SourceState,
+        *,
+        baseline_inputs: PythonModuleInputs | None = None,
+        on_finish: Callable[[], None] | None = None,
+    ) -> PendingTypeComparison:
+        stored = ForkPointBaselineCache.for_key(key).load()
+        if stored is not None:
+            started = TypeErrors.start_child_incremental(
+                head,
+                base,
+                stored.db_path,
+                namespace_scope=stored.key.lineage_scope,
+                base_errors=stored.base_errors,
+            )
+            if isinstance(started, TypeErrors):
+                if on_finish is not None:
+                    on_finish()
+                return ReadyTypeComparison(started, stored.base_errors)
+            return PendingIncrementalComparison(
+                started, stored.base_errors, on_finish=on_finish,
+            )
+        TypeErrors.require_available()
+        request = pickle.dumps((
+            key,
+            head.state,
+            base.state,
+            PythonModuleInputs.current() if baseline_inputs is None else baseline_inputs,
+        ))
+        child = PendingTypeErrorsChild(
+            _FORK_POINT_COMPARED_CHILD, request, "fork-point type-error comparison's",
+        )
+        if on_finish is not None:
+            on_finish()
+        return PendingFullComparison(child)
 
     def compared(
         self,
@@ -652,6 +816,41 @@ class ReadyWarmBuild(ForkPointBuild):
         channel.send(self)
         return True
 
+    def start_compared(
+        self,
+        key: ForkPointKey,
+        head: SourceState,
+        base: SourceState,
+        *,
+        baseline_inputs: PythonModuleInputs | None = None,
+        on_finish: Callable[[], None] | None = None,
+    ) -> PendingTypeComparison:
+        if key != self.key:
+            if on_finish is not None:
+                on_finish()
+            raise ValueError(f"Baseline key mismatch: requested {key}, held {self.key}")
+        if not self.baseline_db.is_file():
+            return super().start_compared(
+                key, head, base, baseline_inputs=baseline_inputs, on_finish=on_finish,
+            )
+        started = TypeErrors.start_child_incremental(
+            head,
+            base,
+            self.baseline_db,
+            namespace_scope=self.key.lineage_scope,
+            base_errors=self.base_errors,
+        )
+        if isinstance(started, TypeErrors):
+            if on_finish is not None:
+                on_finish()
+            return ReadyTypeComparison(started, self.base_errors)
+        return PendingIncrementalComparison(
+            started,
+            self.base_errors,
+            on_finish=on_finish,
+            say_label=f"incremental head against cached baseline of fork point {key.fork_point[:8]}",
+        )
+
     def compared(
         self,
         key: ForkPointKey,
@@ -790,3 +989,16 @@ class ForkPointTypes:
             key, head, base, baseline_inputs=baseline_inputs
         )
         return head_errors, base_errors
+
+    @classmethod
+    def start_compared(
+        cls,
+        key: ForkPointKey,
+        head: SourceState,
+        base: SourceState,
+        *,
+        baseline_inputs: PythonModuleInputs | None = None,
+    ) -> PendingTypeComparison:
+        return cls._build.start_compared(
+            key, head, base, baseline_inputs=baseline_inputs
+        )

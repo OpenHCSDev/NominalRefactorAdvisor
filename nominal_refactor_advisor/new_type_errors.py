@@ -24,7 +24,11 @@ from typing import ClassVar
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet, PythonModuleInputs
 from nominal_refactor_advisor.audit.checkers import CheckerSite
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
-from nominal_refactor_advisor.fork_point_types import ForkPointKey, ForkPointTypes
+from nominal_refactor_advisor.fork_point_types import (
+    ForkPointKey,
+    ForkPointTypes,
+    PendingTypeComparison,
+)
 from nominal_refactor_advisor.heavy_run_progress import CompletedPhaseProgress
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.source_location import SourceLocation
@@ -90,6 +94,69 @@ class TypeErrorsReadyProgress(CompletedPhaseProgress):
         ))
 
 
+def _format_introduced_type_errors(
+    head: TypeErrors,
+    built: TypeErrors,
+    repo_root: Path,
+    renamed: Mapping[str, str],
+) -> tuple[TypeErrorsWritten, ...]:
+    head_key = {str(Path(path).resolve()): path for path in head.by_file}
+    moved = {
+        str((repo_root / old).resolve()): head_key.get(
+            str((repo_root / new).resolve()), str((repo_root / new).resolve())
+        )
+        for old, new in renamed.items()
+    }
+    base = TypeErrors(
+        {moved.get(str(Path(path).resolve()), path): errors for path, errors in built.by_file.items()}
+    )
+    by_line: defaultdict[tuple[str, int], list[CheckerSite]] = defaultdict(list)
+    for error in head.introduced_since(base):
+        if any(artifact in error.message for artifact in UNANALYZED_BASE_ARTIFACTS):
+            continue
+        by_line[(Path(error.path).resolve().as_posix(), error.line)].append(error)
+    return tuple(
+        TypeErrorsWritten(path, line, tuple(errors))
+        for (path, line), errors in sorted(by_line.items())
+    )
+
+
+@dataclass(frozen=True)
+class PendingTypeErrorsWritten:
+    """In-flight mypy diff diagnostics overlapping with structural detector analysis."""
+
+    pending: PendingTypeComparison
+    repo_root: Path
+    renamed: Mapping[str, str]
+
+    def finish(self) -> tuple[TypeErrorsWritten, ...]:
+        head, built = self.pending.wait()
+        return _format_introduced_type_errors(head, built, self.repo_root, self.renamed)
+
+    def terminate(self) -> None:
+        self.pending.terminate()
+
+
+def start_type_errors_written(
+    head_modules: ParsedModuleSet,
+    base_modules: ParsedModuleSet,
+    repo_root: Path,
+    renamed: Mapping[str, str],
+    fork_point: ForkPointKey,
+    *,
+    baseline_inputs: PythonModuleInputs | None = None,
+) -> PendingTypeErrorsWritten:
+    """Start `type_errors_written` in an isolated child so structural analysis overlaps it."""
+
+    pending = ForkPointTypes.start_compared(
+        fork_point,
+        SourceTexts(tuple(head_modules)),
+        SourceTexts(tuple(base_modules)),
+        baseline_inputs=baseline_inputs,
+    )
+    return PendingTypeErrorsWritten(pending, repo_root, renamed)
+
+
 def type_errors_written(
     head_modules: ParsedModuleSet,
     base_modules: ParsedModuleSet,
@@ -110,22 +177,4 @@ def type_errors_written(
         SourceTexts(tuple(base_modules)),
         baseline_inputs=baseline_inputs,
     )
-    head_key = {str(Path(path).resolve()): path for path in head.by_file}
-    moved = {
-        str((repo_root / old).resolve()): head_key.get(
-            str((repo_root / new).resolve()), str((repo_root / new).resolve())
-        )
-        for old, new in renamed.items()
-    }
-    base = TypeErrors(
-        {moved.get(str(Path(path).resolve()), path): errors for path, errors in built.by_file.items()}
-    )
-    by_line: defaultdict[tuple[str, int], list[CheckerSite]] = defaultdict(list)
-    for error in head.introduced_since(base):
-        if any(artifact in error.message for artifact in UNANALYZED_BASE_ARTIFACTS):
-            continue
-        by_line[(Path(error.path).resolve().as_posix(), error.line)].append(error)
-    return tuple(
-        TypeErrorsWritten(path, line, tuple(errors))
-        for (path, line), errors in sorted(by_line.items())
-    )
+    return _format_introduced_type_errors(head, built, repo_root, renamed)
