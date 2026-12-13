@@ -566,16 +566,9 @@ def focused_product_factorization_seed_symbols(
         if len(raw_descendants) >= 3:
             pass1_seed.update(raw_descendants)
 
-    # Pass 2: judged light-overlap candidates (a strict superset of reportable
-    # full-verdict pairs, without exploding through rejected raw field overlaps)
-    # plus exact concrete non-dunder method holders (same module or shared domain ancestor).
-    coarse_adj: dict[str, set[str]] = defaultdict(set)
-    for candidate in verdicts.candidates:
-        left = candidate.owner.symbol
-        for right in candidate.restating_symbols:
-            coarse_adj[left].add(right)
-            coarse_adj[right].add(left)
-
+    # Pass 2: BFS outward from target_symbols via judged light-overlap candidates
+    # (`candidates_touching`) plus exact concrete non-dunder method holders.
+    method_adj: dict[str, set[str]] = defaultdict(set)
     method_identities = _non_dunder_method_identities(verdicts)
     for identity, raw_holders in verdicts.bodies.holders.items():
         if (
@@ -605,17 +598,33 @@ def focused_product_factorization_seed_symbols(
                     and not (left_domain_ancestors & right_ancestors)
                 ):
                     continue
-                coarse_adj[left_sym].add(right_sym)
-                coarse_adj[right_sym].add(left_sym)
+                method_adj[left_sym].add(right_sym)
+                method_adj[right_sym].add(left_sym)
 
     reachable: set[str] = set()
-    stack = [sym for sym in target_symbols if sym in coarse_adj]
-    while stack:
-        cur = stack.pop()
-        if cur in reachable:
-            continue
-        reachable.add(cur)
-        stack.extend(coarse_adj[cur] - reachable)
+    queried: set[str] = set()
+    frontier: set[str] = set(target_symbols)
+    while frontier:
+        batch = frozenset(frontier - queried)
+        if not batch:
+            break
+        queried.update(batch)
+        next_frontier: set[str] = set()
+        for candidate in verdicts.candidates_touching(batch):
+            left = candidate.owner.symbol
+            rights = candidate.restating_symbols
+            if rights and (left in batch or any(r in batch for r in rights)):
+                reachable.add(left)
+                reachable.update(rights)
+                next_frontier.add(left)
+                next_frontier.update(rights)
+        for sym in batch:
+            neighbors = method_adj.get(sym)
+            if neighbors:
+                reachable.add(sym)
+                reachable.update(neighbors)
+                next_frontier.update(neighbors)
+        frontier = next_frontier - queried
     pass2_seed = frozenset(reachable) if len(reachable) >= 3 else frozenset()
     return (frozenset(pass1_seed), pass2_seed)
 
