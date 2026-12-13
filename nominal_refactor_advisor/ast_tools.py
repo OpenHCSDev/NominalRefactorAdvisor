@@ -19,6 +19,7 @@ import io
 import gc
 import os
 import pickle
+import sqlite3
 import sys
 import tokenize
 from abc import ABC, abstractmethod
@@ -2412,6 +2413,110 @@ def _ensure_cache_dir(directory: Path) -> None:
         _KNOWN_CACHE_DIRS.add(directory)
 
 
+class _FamilySignatureIndex:
+    """Per-cache-dir SQLite index mapping `identity.cache_token` -> 32-hex content signature.
+
+    Replaces tens of thousands of per-file `.pickle` header opens across 256 shard
+    directories with one chunked SQLite batch lookup per family. Keys are immutable
+    content-addressed `cache_token` digests, so entries never go stale.
+    """
+
+    DB_FILENAME: ClassVar[str] = "signatures.sqlite3"
+    _CHUNK_SIZE: ClassVar[int] = 900
+    _SCHEMA_SQL: ClassVar[str] = (
+        "CREATE TABLE IF NOT EXISTS family_signatures ("
+        "cache_token TEXT PRIMARY KEY, "
+        "content_signature TEXT NOT NULL"
+        ") WITHOUT ROWID"
+    )
+    _conns: ClassVar[dict[tuple[int, Path], sqlite3.Connection]] = {}
+
+    @classmethod
+    def _connect(
+        cls, cache_dir: Path, *, create: bool
+    ) -> sqlite3.Connection | None:
+        key = (os.getpid(), cache_dir)
+        conn = cls._conns.get(key)
+        if conn is not None:
+            return conn
+        db_path = cache_dir / cls.DB_FILENAME
+        if not create and not db_path.is_file():
+            return None
+        try:
+            if create:
+                _ensure_cache_dir(cache_dir)
+            conn = sqlite3.connect(str(db_path), timeout=5.0, isolation_level=None)
+            conn.execute("PRAGMA busy_timeout=5000")
+            if create:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA synchronous=NORMAL")
+                conn.execute(cls._SCHEMA_SQL)
+            cls._conns[key] = conn
+            return conn
+        except (sqlite3.Error, OSError):
+            return None
+
+    @classmethod
+    def lookup_many(cls, cache_dir: Path, tokens: Sequence[str]) -> dict[str, str]:
+        if not tokens:
+            return {}
+        conn = cls._connect(cache_dir, create=False)
+        if conn is None:
+            return {}
+        found: dict[str, str] = {}
+        try:
+            for start in range(0, len(tokens), cls._CHUNK_SIZE):
+                chunk = tokens[start : start + cls._CHUNK_SIZE]
+                placeholders = ",".join("?" * len(chunk))
+                rows = conn.execute(
+                    f"SELECT cache_token, content_signature FROM family_signatures "
+                    f"WHERE cache_token IN ({placeholders})",
+                    chunk,
+                )
+                for token, sig in rows:
+                    found[token] = sig
+        except sqlite3.Error:
+            return found
+        return found
+
+    @classmethod
+    def record_one(cls, cache_dir: Path, token: str, signature: str) -> None:
+        conn = cls._connect(cache_dir, create=True)
+        if conn is None:
+            return
+        try:
+            conn.execute(
+                "INSERT OR REPLACE INTO family_signatures "
+                "(cache_token, content_signature) VALUES (?, ?)",
+                (token, signature),
+            )
+        except sqlite3.Error:
+            return
+
+    @classmethod
+    def record_many(
+        cls, cache_dir: Path, pairs: Sequence[tuple[str, str]]
+    ) -> None:
+        if not pairs:
+            return
+        conn = cls._connect(cache_dir, create=True)
+        if conn is None:
+            return
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.executemany(
+                "INSERT OR REPLACE INTO family_signatures "
+                "(cache_token, content_signature) VALUES (?, ?)",
+                pairs,
+            )
+            conn.execute("COMMIT")
+        except sqlite3.Error:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+
+
 def _collected_family_cache_path(
     cache_dir: Path,
     identity: CollectedFamilyCacheIdentity,
@@ -3156,14 +3261,91 @@ class CollectedFamilyCacheContext(ModulePathRecord):
     ) -> str | None:
         if self.family_cache_dir is None:
             return None
+        identity = self.identity(family, demand_signature)
+        token = identity.cache_token
+        indexed = _FamilySignatureIndex.lookup_many(self.family_cache_dir, (token,))
+        if token in indexed:
+            return indexed[token]
         try:
-            return self.read_signature(
-                _collected_family_cache_path(
-                    self.family_cache_dir, self.identity(family, demand_signature)
-                )
+            sig = self.read_signature(
+                _collected_family_cache_path(self.family_cache_dir, identity)
             )
         except OSError:
             return None
+        if sig is not None:
+            _FamilySignatureIndex.record_one(self.family_cache_dir, token, sig)
+        return sig
+
+    @classmethod
+    def load_content_signatures_batch(
+        cls,
+        modules: Sequence[ParsedModule],
+        family: type[CollectedFamily[object]],
+        *,
+        compute_missing_max: int = 0,
+    ) -> tuple[list[str | None], list[tuple[int, ParsedModule]]] | None:
+        """Batch-load content signatures for `family` across `modules` via SQLite.
+
+        Returns `(signatures, missing)` when at most `compute_missing_max` modules
+        lack a cached signature, or `None` as soon as misses exceed that budget.
+        Any `.pickle` hits not yet indexed are backfilled into SQLite in one batch.
+        """
+        signatures: list[str | None] = [None] * len(modules)
+        missing: list[tuple[int, ParsedModule]] = []
+        by_dir: dict[
+            Path, list[tuple[int, ParsedModule, CollectedFamilyCacheContext, CollectedFamilyCacheIdentity, str]]
+        ] = {}
+        for idx, module in enumerate(modules):
+            if module.has_family_batch(family):
+                sig = module.family_batch(family).content_signature
+                signatures[idx] = sig
+                if sig is None:
+                    missing.append((idx, module))
+                    if len(missing) > compute_missing_max:
+                        return None
+                continue
+            cache = module.collected_family_cache
+            cache_dir = cache.family_cache_dir
+            if cache_dir is None:
+                missing.append((idx, module))
+                if len(missing) > compute_missing_max:
+                    return None
+                continue
+            identity = cache.identity(family)
+            by_dir.setdefault(cache_dir, []).append(
+                (idx, module, cache, identity, identity.cache_token)
+            )
+
+        for cache_dir, entries in by_dir.items():
+            hits = _FamilySignatureIndex.lookup_many(
+                cache_dir, [token for _idx, _m, _c, _id, token in entries]
+            )
+            backfill: list[tuple[str, str]] = []
+            exceeded = False
+            for idx, module, cache, identity, token in entries:
+                sig = hits.get(token)
+                if sig is not None:
+                    signatures[idx] = sig
+                    continue
+                try:
+                    sig = cache.read_signature(
+                        _collected_family_cache_path(cache_dir, identity)
+                    )
+                except OSError:
+                    sig = None
+                if sig is not None:
+                    signatures[idx] = sig
+                    backfill.append((token, sig))
+                else:
+                    missing.append((idx, module))
+                    if len(missing) > compute_missing_max:
+                        exceeded = True
+                        break
+            if backfill:
+                _FamilySignatureIndex.record_many(cache_dir, backfill)
+            if exceeded:
+                return None
+        return signatures, missing
 
     def store_items(
         self,
@@ -3192,6 +3374,9 @@ class CollectedFamilyCacheContext(ModulePathRecord):
             _replace_atomically(
                 target_path,
                 payload_bytes,
+            )
+            _FamilySignatureIndex.record_one(
+                self.family_cache_dir, identity.cache_token, stable.signature
             )
             return stable.signature
         except (OSError, pickle.PickleError, TypeError, AttributeError, ValueError):
