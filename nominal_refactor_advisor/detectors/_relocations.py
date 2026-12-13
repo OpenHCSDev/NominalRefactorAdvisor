@@ -922,9 +922,63 @@ class ZeroOneTupleDetector(
         ClassShapeFamily,
         CompactModuleClassProjectionFamily,
     )
+    supports_focused_report_scope = True
     compact_shared_group_context_builder = staticmethod(
         _ZeroOneOverrideContext.from_projection_groups
     )
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        del config
+        target_modules = tuple(m for m in modules if includes_path(m.path))
+        local_sites = [
+            site
+            for m in target_modules
+            for item in collect_family_items(m, ZeroOneTupleSiteFamily)
+            for site in item.sites
+        ]
+        if not local_sites:
+            return []
+        module_name_by_file_path = {m.file_path: m.module_name for m in target_modules}
+        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        needed_paths: set[str] = set()
+        for site in local_sites:
+            if "." not in site.symbol:
+                continue
+            module_name = module_name_by_file_path.get(site.file_path)
+            if module_name is None:
+                continue
+            class_qualname, _method_name = site.symbol.rsplit(".", 1)
+            class_symbol = f"{module_name}.{class_qualname}"
+            for ancestor in class_index.ancestor_symbols(class_symbol):
+                anc_cls = class_index.classes_by_symbol.get(ancestor)
+                if anc_cls is not None:
+                    needed_paths.add(anc_cls.file_path)
+                for desc in class_index.descendant_symbols(ancestor):
+                    desc_cls = class_index.classes_by_symbol.get(desc)
+                    if desc_cls is not None:
+                        needed_paths.add(desc_cls.file_path)
+        shapes_by_symbol = (
+            {
+                shape.symbol: shape
+                for m in modules
+                if m.file_path in needed_paths
+                for mod_shapes in collect_family_items(m, ClassShapeFamily)
+                for shape in mod_shapes.classes
+            }
+            if needed_paths
+            else {}
+        )
+        context = _ZeroOneOverrideContext(
+            index=class_index,
+            shapes_by_symbol=shapes_by_symbol,
+            module_name_by_file_path=module_name_by_file_path,
+        )
+        return self.findings_from_sites(local_sites, context)
     restated = RestatedFact(
         fact="Returning `()` or a one-element tuple spells present and absent as a collection, so each caller that iterates it branches on absence without naming it.",
         owner="The owner is a family with a present member and an absent member (or a null member) that the function returns instead.",
@@ -1093,6 +1147,25 @@ class OptionalFieldTrampolineDetector(SingleFamilyRestatedFactDetector):
     """An instance method probing `self.<attr> is [not] None` solely to call a parameter callback."""
 
     module_projection_family = OptionalFieldTrampolineSiteFamily
+    supports_focused_report_scope = True
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        del config
+        local_sites = [
+            site
+            for m in modules
+            if includes_path(m.path)
+            for item in collect_family_items(m, OptionalFieldTrampolineSiteFamily)
+            for site in item.sites
+        ]
+        if not local_sites:
+            return []
+        return self.findings_from_sites(local_sites, None)
     restated = RestatedFact(
         fact="The class still stores a flat `T | None` attribute and hides the absence check behind a caller-supplied callback parameter (`resolve_*(cb)` / `with_*(fn)` / `render_content(on_a=..., on_b=...)`), relocating the `None` probe without splitting the state.",
         owner="The owner is the class's nominal state family: separate present and absent subclasses decided once at construction.",

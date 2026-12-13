@@ -3134,10 +3134,69 @@ class ImplicitSelfContractMixinDetector(
     ConfiguredCrossModuleCollectorCandidateDetector[ImplicitSelfContractMixinCandidate],
 ):
     candidate_collector = _implicit_self_contract_mixin_candidates
+    supports_focused_report_scope = True
     module_projection_families = (
         CompactRemainingSystemicModuleProjectionFamily,
         CompactModuleClassProjectionFamily,
     )
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        classes = class_index.classes_by_symbol
+        in_scope_syms = {
+            sym for sym, c in classes.items() if includes_path(Path(c.file_path))
+        }
+        if not in_scope_syms:
+            return []
+        candidate_mixin_syms = set(in_scope_syms)
+        for sym in in_scope_syms:
+            candidate_mixin_syms.update(class_index.ancestor_symbols(sym))
+        candidate_mixin_paths = {
+            classes[sym].file_path
+            for sym in candidate_mixin_syms
+            if sym in classes
+        }
+        cast_modules = [
+            m
+            for m in modules
+            if m.file_path in candidate_mixin_paths and "cast(" in m.source
+        ]
+        if not cast_modules:
+            return []
+        remaining_items = tuple(
+            item
+            for m in cast_modules
+            for item in collect_family_items(
+                m, CompactRemainingSystemicModuleProjectionFamily
+            )
+        )
+        if not remaining_items:
+            return []
+        class_projs = tuple(
+            item
+            for m in modules
+            for item in collect_family_items(m, CompactModuleClassProjectionFamily)
+        )
+        candidates = _compact_implicit_self_contract_mixin_candidates(
+            remaining_items,
+            class_projs,
+            config,
+            class_index=class_index,
+        )
+        findings = self._findings_for_candidates(candidates, config)
+        return self._normalize_findings(
+            [
+                f
+                for f in findings
+                if any(includes_path(Path(loc.file_path)) for loc in f.evidence)
+            ],
+            config,
+        )
     finding_spec = high_confidence_spec(
         PatternId.SHARED_ALGORITHM_AUTHORITY,
         "Concrete mixins should not hide consumer contracts behind `self`-casts",
@@ -3593,6 +3652,53 @@ class CompactDataclassNamespaceCliMirrorCandidateBase(
     ],
 ):
     module_projection_family = _DataclassNamespaceCliModuleProjectionFamily
+    supports_focused_report_scope = True
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        dc_modules = [
+            m
+            for m in modules
+            if "dataclass" in m.source and "from_namespace" in m.source
+        ]
+        if not dc_modules:
+            return []
+        cli_modules = [m for m in modules if "ArgumentSpec" in m.source]
+        if not cli_modules:
+            return []
+        if not any(includes_path(m.path) for m in dc_modules) and not any(
+            includes_path(m.path) for m in cli_modules
+        ):
+            return []
+        seen_paths: set[str] = set()
+        relevant_modules = []
+        for m in (*dc_modules, *cli_modules):
+            if m.file_path not in seen_paths:
+                seen_paths.add(m.file_path)
+                relevant_modules.append(m)
+        projections = tuple(
+            item
+            for m in relevant_modules
+            for item in collect_family_items(
+                m, _DataclassNamespaceCliModuleProjectionFamily
+            )
+        )
+        candidates = _dataclass_namespace_cli_mirror_candidates_from_projections(
+            projections
+        )
+        findings = self._findings_for_candidates(candidates, config)
+        return self._normalize_findings(
+            [
+                f
+                for f in findings
+                if any(includes_path(Path(loc.file_path)) for loc in f.evidence)
+            ],
+            config,
+        )
 
     def _candidates_from_compact_projections(
         self,
