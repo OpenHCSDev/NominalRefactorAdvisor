@@ -6,10 +6,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import ParsedModuleSet, collect_family_items
+from nominal_refactor_advisor.ast_tools import ParsedModuleSet
 from nominal_refactor_advisor.class_index import (
     CompactIndexedClass,
-    CompactModuleClassProjectionFamily,
+    CompactModuleClassHeader,
 )
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.installed_owners import (
@@ -70,8 +70,7 @@ class HandRolledRegistrationDetector(
             (indexed_class, roles)
             for module in modules
             if includes_path(module.path)
-            for proj in collect_family_items(module, CompactModuleClassProjectionFamily)
-            for indexed_class in proj.classes
+            for indexed_class in CompactModuleClassHeader.from_module(module).classes
             if (
                 roles := RegistrationRole.played(
                     indexed_class.registry_facts.stores_created_class,
@@ -82,11 +81,7 @@ class HandRolledRegistrationDetector(
         if not target_classes:
             return []
         target_classes.sort(key=lambda pair: pair[0].symbol)
-        all_projections = tuple(
-            proj
-            for module in modules
-            for proj in collect_family_items(module, CompactModuleClassProjectionFamily)
-        )
+        all_headers = CompactModuleClassHeader.from_modules(modules.modules)
         scope_cache: dict[tuple[str, Path | None], RegistrationOwners] = {}
         candidates: list[HandRolledRegistration] = []
         for indexed_class, roles in target_classes:
@@ -97,7 +92,7 @@ class HandRolledRegistrationDetector(
             scope = scope_cache.get(key)
             if scope is None:
                 scope = RegistrationOwners.for_package(
-                    all_projections,
+                    all_headers,
                     indexed_class.module_name,
                     Path(indexed_class.file_path),
                 )

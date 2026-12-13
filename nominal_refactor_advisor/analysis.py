@@ -116,6 +116,7 @@ from nominal_refactor_advisor.detectors._base import (
     SourceLocalIssueDetectorMixin,
 )
 from nominal_refactor_advisor.detectors._surface import default_detectors
+from nominal_refactor_advisor.declared_receivers import DeclaredReceiverTyping
 from nominal_refactor_advisor.deadline import scan_deadline_checkpoint
 from nominal_refactor_advisor.dependency_invalidation import (
     FamilyProjectionSignatureCache,
@@ -4689,12 +4690,77 @@ class IncrementalAnalysisCacheResolver:
 
         if focused_missing:
             assert self._report_scope is not None
-            for detector_type, identity, _projection_identity in focused_missing:
-                detector_findings = detector_type().detect_focused_report_scope(
-                    self._modules,
-                    self._config,
-                    self._report_scope.includes_report_path,
+            parallel_focused = [
+                item
+                for item in focused_missing
+                if not item[0].prefers_in_process_execution()
+            ]
+            serial_focused = [
+                item
+                for item in focused_missing
+                if item[0].prefers_in_process_execution()
+            ]
+            focused_worker_plan = DetectorAnalysisWorkerPlan(
+                requested_worker_count=self._analysis_workers,
+                work_item_count=len(parallel_focused),
+                minimum_auto_work_items=2,
+            )
+            can_fork_focused = (
+                len(parallel_focused) >= 2
+                and focused_worker_plan.uses_process_pool
+                and _analysis_process_pool_mp_context() is not None
+            )
+            focused_results: list[
+                tuple[GlobalDetectorAnalysisCacheIdentity, list[RefactorFinding]]
+            ] = []
+            if can_fork_focused:
+                if ScanCache.active() is not None:
+                    CompactClassFamilyIndex.from_modules(self._modules.modules)
+                    DeclaredReceiverTyping.from_modules(self._modules)
+                module_context = self._modules
+                config = self._config
+                includes_report_path = self._report_scope.includes_report_path
+                focused_results.extend(
+                    _fork_map_batches(
+                        parallel_focused,
+                        focused_worker_plan.effective_worker_count,
+                        lambda batch: [
+                            (
+                                identity,
+                                detector_type().detect_focused_report_scope(
+                                    module_context,
+                                    config,
+                                    includes_report_path,
+                                ),
+                            )
+                            for detector_type, identity, _projection_identity in batch
+                        ],
+                    )
                 )
+            else:
+                for detector_type, identity, _projection_identity in parallel_focused:
+                    focused_results.append(
+                        (
+                            identity,
+                            detector_type().detect_focused_report_scope(
+                                self._modules,
+                                self._config,
+                                self._report_scope.includes_report_path,
+                            ),
+                        )
+                    )
+            for detector_type, identity, _projection_identity in serial_focused:
+                focused_results.append(
+                    (
+                        identity,
+                        detector_type().detect_focused_report_scope(
+                            self._modules,
+                            self._config,
+                            self._report_scope.includes_report_path,
+                        ),
+                    )
+                )
+            for identity, detector_findings in focused_results:
                 self._analysis_cache.store(identity, detector_findings)
                 findings.extend(detector_findings)
 
@@ -4957,6 +5023,11 @@ class IncrementalAnalysisCacheResolver:
             and _analysis_process_pool_mp_context() is not None
         )
         if can_fork:
+            if (
+                ScanCache.active() is not None
+                and any(entry.focused_scope_detector for entry in parallel_entries)
+            ):
+                CompactClassFamilyIndex.from_modules(self._modules.modules)
             # Place focused-scope detectors first so round-robin batching puts
             # the heaviest overlap/conveyor/descent detectors on separate cores.
             ordered_parallel = sorted(
