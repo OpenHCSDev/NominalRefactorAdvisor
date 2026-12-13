@@ -20,8 +20,13 @@ from nominal_refactor_advisor.carrier_collapse import ClosedCarrierCollapseCompo
 from nominal_refactor_advisor.carrier_expansion import DeclaredCarrierExpansionBuilder
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
+    CompactClassReferenceResolver,
     CompactModuleClassHeader,
     CompactModuleClassProjectionFamily,
+    CompactRepositoryPublicExposureIndex,
+)
+from nominal_refactor_advisor.collection_algebra import (
+    UniqueIdentityIndexAuthority,
 )
 from nominal_refactor_advisor.refactors.carrier_collapse import (
     CarrierCollapseFindingRecipeSynthesizer,
@@ -58,6 +63,33 @@ from nominal_refactor_advisor.detectors._base import (
 
 
 @ScanCache.cached
+def _focused_carrier_class_indexes(
+    all_modules: ParsedModuleSet,
+) -> tuple[
+    tuple[CompactModuleClassHeader, ...],
+    CompactClassFamilyIndex,
+    CompactClassReferenceResolver,
+    CompactRepositoryPublicExposureIndex,
+    dict[str, CompactModuleClassHeader],
+]:
+    headers = CompactModuleClassHeader.from_modules(all_modules.modules)
+    class_index = CompactClassFamilyIndex.from_modules(all_modules.modules)
+    class_resolver = CompactClassReferenceResolver.from_index(headers, class_index)
+    public_exposure_index = CompactRepositoryPublicExposureIndex(headers)
+    by_module_name = UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle(
+        headers,
+        lambda projection: projection.module_name,
+    )
+    return (
+        headers,
+        class_index,
+        class_resolver,
+        public_exposure_index,
+        by_module_name,
+    )
+
+
+@ScanCache.cached
 def _focused_product_flow_repository(
     focused_modules: tuple[ParsedModule, ...],
     all_modules: ParsedModuleSet,
@@ -66,7 +98,14 @@ def _focused_product_flow_repository(
         CollectedFamilyCacheContext.preload_family_batches(
             focused_modules, CompactProductFlowModuleProjectionFamily
         )
-        return CompactProductFlowRepository(
+        (
+            headers,
+            class_index,
+            class_resolver,
+            public_exposure_index,
+            by_module_name,
+        ) = _focused_carrier_class_indexes(all_modules)
+        repository = CompactProductFlowRepository(
             product_projections=tuple(
                 item
                 for module in focused_modules
@@ -74,8 +113,13 @@ def _focused_product_flow_repository(
                     module, CompactProductFlowModuleProjectionFamily
                 )
             ),
-            class_projections=CompactModuleClassHeader.from_modules(all_modules.modules),
+            class_projections=headers,
         )
+        repository.__dict__["class_index"] = class_index
+        repository.__dict__["class_resolver"] = class_resolver
+        repository.__dict__["public_exposure_index"] = public_exposure_index
+        repository.__dict__["class_projections_by_module_name"] = by_module_name
+        return repository
 
 
 @ScanCache.cached
