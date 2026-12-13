@@ -4635,6 +4635,9 @@ class IncrementalAnalysisCacheResolver:
                 hit_count += 1
                 findings.extend(cache_lookup.findings)
                 continue
+            if has_report_filter and detector_type.supports_focused_report_scope:
+                focused_missing.append((detector_type, identity, None))
+                continue
             projection_identity = self._projection_cache_identity(
                 detector_type,
                 has_report_filter=has_report_filter,
@@ -4645,13 +4648,10 @@ class IncrementalAnalysisCacheResolver:
                     hit_count += 1
                     findings.extend(projection_lookup.findings)
                     continue
-            if has_report_filter and detector_type.supports_focused_report_scope:
-                focused_missing.append((detector_type, identity, projection_identity))
-            else:
-                missing_detector_types.append(detector_type)
-                missing_identities.append(
-                    (identity, unfocused_identity, projection_identity)
-                )
+            missing_detector_types.append(detector_type)
+            missing_identities.append(
+                (identity, unfocused_identity, projection_identity)
+            )
 
         if missing_detector_types:
             missing_results, skipped_detectors = self._missing_global_detector_findings(
@@ -4689,26 +4689,13 @@ class IncrementalAnalysisCacheResolver:
 
         if focused_missing:
             assert self._report_scope is not None
-            for detector_type, identity, projection_identity in focused_missing:
+            for detector_type, identity, _projection_identity in focused_missing:
                 detector_findings = detector_type().detect_focused_report_scope(
                     self._modules,
                     self._config,
                     self._report_scope.includes_report_path,
                 )
-                self._family_projection_signatures.clear_misses()
                 self._analysis_cache.store(identity, detector_findings)
-                resolved_projection_identity = (
-                    projection_identity
-                    if projection_identity is not None
-                    else self._projection_cache_identity(
-                        detector_type,
-                        has_report_filter=has_report_filter,
-                    )
-                )
-                if resolved_projection_identity is not None:
-                    self._analysis_cache.store(
-                        resolved_projection_identity, detector_findings
-                    )
                 findings.extend(detector_findings)
 
         cache_status = AnalysisCacheStatus.from_reused_item_count(hit_count)
@@ -4775,7 +4762,8 @@ class IncrementalAnalysisCacheResolver:
                             self._analysis_workers,
                         )
         needs_class_context = any(
-            CompactModuleClassProjectionFamily
+            not entry.focused_scope_detector
+            and CompactModuleClassProjectionFamily
             in entry.detector_type.compact_projection_families()
             for entry in missing_entries
         )
@@ -4912,16 +4900,17 @@ class IncrementalAnalysisCacheResolver:
             ):
                 # This proves only the selected report empty, not the full cache shard.
                 continue
-            projection_identity = self._projection_cache_identity(
-                detector_type,
-                has_report_filter=has_report_filter,
-            )
-            if projection_identity is not None:
-                projection_lookup = self._analysis_cache.load(projection_identity)
-                if projection_lookup.status.is_hit:
-                    hit_count += 1
-                    findings.extend(projection_lookup.findings)
-                    continue
+            if not focused_scope_detector:
+                projection_identity = self._projection_cache_identity(
+                    detector_type,
+                    has_report_filter=has_report_filter,
+                )
+                if projection_identity is not None:
+                    projection_lookup = self._analysis_cache.load(projection_identity)
+                    if projection_lookup.status.is_hit:
+                        hit_count += 1
+                        findings.extend(projection_lookup.findings)
+                        continue
             missing_entries.append(
                 _MissingContextualGlobalDetector(
                     detector_type=detector_type,
@@ -5012,7 +5001,7 @@ class IncrementalAnalysisCacheResolver:
             self._analysis_cache.store(identity, detector_findings)
             if detector_identity != identity and not was_hit:
                 self._analysis_cache.store(detector_identity, detector_findings)
-            if not was_hit:
+            if not was_hit and not entry.focused_scope_detector:
                 resolved_projection_identity = self._projection_cache_identity(
                     entry.detector_type,
                     has_report_filter=has_report_filter,

@@ -10,17 +10,17 @@ performs these factorings yet, so every finding carries the prescription.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from operator import attrgetter
 from pathlib import Path
-from typing import Generic, TypeVar
+from typing import ClassVar, Generic, TypeVar
 
 from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
     ParsedModuleSet,
+    ScanCache,
     collect_family_items,
 )
 
@@ -31,6 +31,7 @@ from nominal_refactor_advisor.class_index import (
 )
 
 from nominal_refactor_advisor.declared_receivers import DeclaredReceiverTyping
+from nominal_refactor_advisor.hidden_imports import top_level_imported_modules
 from nominal_refactor_advisor.models import (
     ConstantSubtypeAnswerMetrics,
     EmptyFindingMetrics,
@@ -67,12 +68,15 @@ from nominal_refactor_advisor.relocation_observations import (
     ClassShapeFamily,
     ConstantAnswerSiteFamily,
     ConsumerShapeFamily,
+    ConsumerShapesModule,
     IteratedAbsenceSiteFamily,
     LambdaCall,
     LambdaFoldSiteFamily,
     MemberUse,
     OptionalFieldTrampolineSiteFamily,
     OwnStateBoolSiteFamily,
+    RestatingSiteFamily,
+    RestatingSiteModule,
     ThreadedAbsenceSiteFamily,
     ZeroOneIterableClassFamily,
     ZeroOneIterableClassInfo,
@@ -83,7 +87,6 @@ from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.detectors._base import (
-    CompactClassRepositoryContext,
     CompactProjectionGroups,
     DetectorConfig,
 )
@@ -92,6 +95,7 @@ from nominal_refactor_advisor.detectors._restated_facts import (
     JoinedRestatedFactDetector,
     RestatedFact,
     SingleFamilyRestatedFactDetector,
+    _family_class_symbols_from_index,
     _listed,
     family_class_symbols,
 )
@@ -391,12 +395,168 @@ def _relocation_index(projections_by_family: CompactProjectionGroups) -> Relocat
     )
 
 
+@ScanCache.cached
+def _class_symbols_by_member_name(
+    modules: ParsedModuleSet,
+) -> dict[str, tuple[str, ...]]:
+    class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+    by_member: dict[str, list[str]] = defaultdict(list)
+    for symbol, indexed_cls in class_index.classes_by_symbol.items():
+        for member in indexed_cls.member_binding_names:
+            by_member[member].append(symbol)
+    return {member: tuple(symbols) for member, symbols in by_member.items()}
+
+
+@ScanCache.cached
+def _top_level_imported_modules_by_name(
+    modules: ParsedModuleSet,
+) -> dict[str, tuple[str, ...]]:
+    return {
+        parsed_module.module_name: top_level_imported_modules(parsed_module)
+        for parsed_module in modules
+    }
+
+
+def _focused_relocation_index(
+    modules: ParsedModuleSet,
+    class_index: CompactClassFamilyIndex,
+    consumer_modules: Sequence[ConsumerShapesModule],
+    shape_modules: Sequence[object],
+    *,
+    include_imported_modules: bool,
+) -> RelocationIndex:
+    reads: dict[str, list[BranchRead]] = defaultdict(list)
+    calls: dict[str, list[LambdaCall]] = defaultdict(list)
+    for module in consumer_modules:
+        for read in module.branch_reads:
+            reads[read.member].append(read)
+        for call in module.lambda_calls:
+            calls[call.member].append(call)
+    shapes: dict[str, ClassShape] = {
+        shape.symbol: shape
+        for module in ClassShapeFamily.modules_in({ClassShapeFamily: shape_modules})
+        for shape in module.classes
+    }
+    imported = (
+        _top_level_imported_modules_by_name(modules)
+        if include_imported_modules
+        else {}
+    )
+    return RelocationIndex(
+        MemberFamilies(class_index, shapes),
+        dict(reads),
+        dict(calls),
+        DeclaredReceiverTyping.from_modules(modules, class_index),
+        imported,
+    )
+
+
 class RelocationDetector(
     JoinedRestatedFactDetector[RelocationIndex, RestatingSite]
 ):
     """A relocation joined with the scan's class families and branch consumers."""
 
     compact_shared_group_context_builder = staticmethod(_relocation_index)
+    focused_site_family: ClassVar[type[RestatingSiteFamily[RestatingSiteModule]] | None] = None
+    focused_min_sites_per_member: ClassVar[int] = 1
+    focused_needs_imported_modules: ClassVar[bool] = False
+
+    def _focused_consumer_members(
+        self, item: ConsumerShapesModule
+    ) -> Iterable[str]:
+        return (read.member for read in item.branch_reads)
+
+    def _detect_focused_relocation(
+        self,
+        modules: ParsedModuleSet,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        site_family = self.focused_site_family
+        if site_family is None:
+            return []
+        target_modules = tuple(m for m in modules if includes_path(m.path))
+        if not target_modules:
+            return []
+        target_paths = frozenset(m.file_path for m in target_modules)
+        local_sites = [
+            site
+            for m in target_modules
+            for item in collect_family_items(m, site_family)
+            for site in item.sites
+        ]
+        local_cons_by_path: dict[str, list[ConsumerShapesModule]] = defaultdict(list)
+        for m in target_modules:
+            local_cons_by_path[m.file_path].extend(
+                collect_family_items(m, ConsumerShapeFamily)
+            )
+        local_members = frozenset(
+            {site.group for site in local_sites}
+            | {
+                member
+                for items in local_cons_by_path.values()
+                for item in items
+                for member in self._focused_consumer_members(item)
+            }
+        )
+        if not local_members:
+            return []
+        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        by_member = _class_symbols_by_member_name(modules)
+        site_candidate_paths = {
+            indexed_cls.file_path
+            for member in local_members
+            for sym in by_member.get(member, ())
+            if (indexed_cls := class_index.classes_by_symbol.get(sym)) is not None
+        }
+        all_sites = list(local_sites)
+        for m in modules:
+            if m.file_path in target_paths or m.file_path not in site_candidate_paths:
+                continue
+            for item in collect_family_items(m, site_family):
+                all_sites.extend(item.sites)
+        member_counts = Counter(
+            site.group for site in all_sites if site.group in local_members
+        )
+        surviving_members = frozenset(
+            member
+            for member, count in member_counts.items()
+            if count >= self.focused_min_sites_per_member
+        )
+        if not surviving_members:
+            return []
+        surviving_sites = [
+            site for site in all_sites if site.group in surviving_members
+        ]
+        all_cons: list[ConsumerShapesModule] = []
+        for m in modules:
+            if m.file_path in target_paths:
+                all_cons.extend(local_cons_by_path[m.file_path])
+            elif any(member in m.source for member in surviving_members):
+                all_cons.extend(collect_family_items(m, ConsumerShapeFamily))
+        shape_paths = {site.file_path for site in surviving_sites}
+        for member in surviving_members:
+            for sym in by_member.get(member, ()):
+                indexed_cls = class_index.classes_by_symbol.get(sym)
+                if indexed_cls is not None:
+                    shape_paths.add(indexed_cls.file_path)
+        all_shapes = [
+            item
+            for m in modules
+            if m.file_path in shape_paths
+            for item in collect_family_items(m, ClassShapeFamily)
+        ]
+        context = _focused_relocation_index(
+            modules,
+            class_index,
+            all_cons,
+            all_shapes,
+            include_imported_modules=self.focused_needs_imported_modules,
+        )
+        return [
+            finding
+            for finding in self.findings_from_sites(surviving_sites, context)
+            if any(loc.file_path in target_paths for loc in finding.evidence)
+        ]
 
     @abstractmethod
     def group_of(self, site: RestatingSite, context: RelocationIndex) -> tuple[str, str, str]:
@@ -462,6 +622,9 @@ class ConstantSubtypeAnswerDetector(
         ConsumerShapeFamily,
     )
     supports_focused_report_scope = True
+    focused_site_family = ConstantAnswerSiteFamily
+    focused_min_sites_per_member = 2
+    focused_needs_imported_modules = True
 
     def detect_focused_report_scope(
         self,
@@ -469,57 +632,8 @@ class ConstantSubtypeAnswerDetector(
         config: DetectorConfig,
         includes_path: Callable[[Path], bool],
     ) -> list[RefactorFinding]:
-        target_modules = tuple(m for m in modules if includes_path(m.path))
-        if not target_modules:
-            return []
-        local_const = [
-            item
-            for m in target_modules
-            for item in collect_family_items(m, ConstantAnswerSiteFamily)
-        ]
-        local_cons = [
-            item
-            for m in target_modules
-            for item in collect_family_items(m, ConsumerShapeFamily)
-        ]
-        local_members = frozenset(
-            {s.group for item in local_const for s in item.sites}
-            | {br.member for item in local_cons for br in item.branch_reads}
-        )
-        if not local_members:
-            return []
-        all_const = list(local_const)
-        all_cons = list(local_cons)
-        all_shapes = [
-            item
-            for m in target_modules
-            for item in collect_family_items(m, ClassShapeFamily)
-        ]
-        for m in modules:
-            if includes_path(m.path):
-                continue
-            source = m.source
-            if any(name in source for name in local_members):
-                all_const.extend(collect_family_items(m, ConstantAnswerSiteFamily))
-                all_cons.extend(collect_family_items(m, ConsumerShapeFamily))
-                all_shapes.extend(collect_family_items(m, ClassShapeFamily))
-        if not all_const:
-            return []
-        class_projs = tuple(
-            item
-            for m in modules
-            for item in collect_family_items(m, CompactModuleClassProjectionFamily)
-        )
-        projections_by_family: dict[type[CollectedFamily], Sequence[object]] = {
-            ConstantAnswerSiteFamily: tuple(all_const),
-            CompactModuleClassProjectionFamily: class_projs,
-            ClassShapeFamily: tuple(all_shapes),
-            ConsumerShapeFamily: tuple(all_cons),
-        }
-        context = _relocation_index(projections_by_family)
-        return self._findings_from_compact_projection_groups_context(
-            projections_by_family, context, config
-        )
+        del config
+        return self._detect_focused_relocation(modules, includes_path)
     restated = RestatedFact(
         fact="Each constant answer restates which member of the family the object is, a second copy of the subtype identity the class already is; a consumer that branches on it re-derives the subtype.",
         owner="The owner is the family: the work each consumer selects with the answer belongs on the members as an override.",
@@ -615,6 +729,8 @@ class OwnStateBranchAnswerDetector(
         ConsumerShapeFamily,
     )
     supports_focused_report_scope = True
+    focused_site_family = OwnStateBoolSiteFamily
+    focused_min_sites_per_member = 1
 
     def detect_focused_report_scope(
         self,
@@ -622,57 +738,8 @@ class OwnStateBranchAnswerDetector(
         config: DetectorConfig,
         includes_path: Callable[[Path], bool],
     ) -> list[RefactorFinding]:
-        target_modules = tuple(m for m in modules if includes_path(m.path))
-        if not target_modules:
-            return []
-        local_own = [
-            item
-            for m in target_modules
-            for item in collect_family_items(m, OwnStateBoolSiteFamily)
-        ]
-        local_cons = [
-            item
-            for m in target_modules
-            for item in collect_family_items(m, ConsumerShapeFamily)
-        ]
-        local_members = frozenset(
-            {s.group for item in local_own for s in item.sites}
-            | {br.member for item in local_cons for br in item.branch_reads}
-        )
-        if not local_members:
-            return []
-        all_own = list(local_own)
-        all_cons = list(local_cons)
-        all_shapes = [
-            item
-            for m in target_modules
-            for item in collect_family_items(m, ClassShapeFamily)
-        ]
-        for m in modules:
-            if includes_path(m.path):
-                continue
-            source = m.source
-            if any(name in source for name in local_members):
-                all_own.extend(collect_family_items(m, OwnStateBoolSiteFamily))
-                all_cons.extend(collect_family_items(m, ConsumerShapeFamily))
-                all_shapes.extend(collect_family_items(m, ClassShapeFamily))
-        if not all_own:
-            return []
-        class_projs = tuple(
-            item
-            for m in modules
-            for item in collect_family_items(m, CompactModuleClassProjectionFamily)
-        )
-        projections_by_family: dict[type[CollectedFamily], Sequence[object]] = {
-            OwnStateBoolSiteFamily: tuple(all_own),
-            CompactModuleClassProjectionFamily: class_projs,
-            ClassShapeFamily: tuple(all_shapes),
-            ConsumerShapeFamily: tuple(all_cons),
-        }
-        context = _relocation_index(projections_by_family)
-        return self._findings_from_compact_projection_groups_context(
-            projections_by_family, context, config
-        )
+        del config
+        return self._detect_focused_relocation(modules, includes_path)
     restated = RestatedFact(
         fact="The record is frozen, so the bool is fixed when the record is built; each branch on it restates a state of the record (an optional field present or absent, a kind) that its type does not declare.",
         owner="The owner is the record's type: its states as subtypes decided once at construction (present/absent subtypes for an optional field, one subtype per kind).",
@@ -752,6 +819,13 @@ class LambdaFoldDetector(FamilyMemberRelocationDetector):
         ConsumerShapeFamily,
     )
     supports_focused_report_scope = True
+    focused_site_family = LambdaFoldSiteFamily
+    focused_min_sites_per_member = 2
+
+    def _focused_consumer_members(
+        self, item: ConsumerShapesModule
+    ) -> Iterable[str]:
+        return (call.member for call in item.lambda_calls)
 
     def detect_focused_report_scope(
         self,
@@ -759,57 +833,8 @@ class LambdaFoldDetector(FamilyMemberRelocationDetector):
         config: DetectorConfig,
         includes_path: Callable[[Path], bool],
     ) -> list[RefactorFinding]:
-        target_modules = tuple(m for m in modules if includes_path(m.path))
-        if not target_modules:
-            return []
-        local_fold = [
-            item
-            for m in target_modules
-            for item in collect_family_items(m, LambdaFoldSiteFamily)
-        ]
-        local_cons = [
-            item
-            for m in target_modules
-            for item in collect_family_items(m, ConsumerShapeFamily)
-        ]
-        local_members = frozenset(
-            {s.group for item in local_fold for s in item.sites}
-            | {call.member for item in local_cons for call in item.lambda_calls}
-        )
-        if not local_members:
-            return []
-        all_fold = list(local_fold)
-        all_cons = list(local_cons)
-        all_shapes = [
-            item
-            for m in target_modules
-            for item in collect_family_items(m, ClassShapeFamily)
-        ]
-        for m in modules:
-            if includes_path(m.path):
-                continue
-            source = m.source
-            if any(name in source for name in local_members):
-                all_fold.extend(collect_family_items(m, LambdaFoldSiteFamily))
-                all_cons.extend(collect_family_items(m, ConsumerShapeFamily))
-                all_shapes.extend(collect_family_items(m, ClassShapeFamily))
-        if not all_fold:
-            return []
-        class_projs = tuple(
-            item
-            for m in modules
-            for item in collect_family_items(m, CompactModuleClassProjectionFamily)
-        )
-        projections_by_family: dict[type[CollectedFamily], Sequence[object]] = {
-            LambdaFoldSiteFamily: tuple(all_fold),
-            CompactModuleClassProjectionFamily: class_projs,
-            ClassShapeFamily: tuple(all_shapes),
-            ConsumerShapeFamily: tuple(all_cons),
-        }
-        context = _relocation_index(projections_by_family)
-        return self._findings_from_compact_projection_groups_context(
-            projections_by_family, context, config
-        )
+        del config
+        return self._detect_focused_relocation(modules, includes_path)
     restated = RestatedFact(
         fact="The method is an optional encoded as a fold: each member calls exactly one of the callables it is given, so every caller restates the family's members as lambdas at its call site.",
         owner="The owner is the family: one named method per caller's question, overridden on each member with that member's lambda body.",
@@ -1046,12 +1071,9 @@ class ThreadedAbsenceDetector(
         if not local_sites:
             return []
         if any(site.detail[1] for site in local_sites):
-            class_projs = tuple(
-                item
-                for m in modules
-                for item in collect_family_items(m, CompactModuleClassProjectionFamily)
+            context = _family_class_symbols_from_index(
+                CompactClassFamilyIndex.from_modules(tuple(modules))
             )
-            context = family_class_symbols({CompactModuleClassProjectionFamily: class_projs})
         else:
             context = frozenset()
         return self.findings_from_sites(local_sites, context)
@@ -1126,10 +1148,8 @@ class ChurchEncodedDispatchDetector(FamilyMemberRelocationDetector):
         target_sites = [site for item in local_church for site in item.sites]
         if not target_sites:
             return []
-        class_projs = CompactModuleClassProjectionFamily.collect_modules(modules)
-        class_index = CompactClassRepositoryContext.from_projections(
-            class_projs, config
-        ).class_index
+        del config
+        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
         classes = class_index.classes_by_symbol
         needed_paths: set[str] = {m.file_path for m in target_modules}
         seen_pairs: set[tuple[str, str]] = set()
@@ -1241,25 +1261,6 @@ class OptionalFieldTrampolineDetector(SingleFamilyRestatedFactDetector):
     """An instance method probing `self.<attr> is [not] None` solely to call a parameter callback."""
 
     module_projection_family = OptionalFieldTrampolineSiteFamily
-    supports_focused_report_scope = True
-
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        local_sites = [
-            site
-            for m in modules
-            if includes_path(m.path)
-            for item in collect_family_items(m, OptionalFieldTrampolineSiteFamily)
-            for site in item.sites
-        ]
-        if not local_sites:
-            return []
-        return self.findings_from_sites(local_sites, None)
     restated = RestatedFact(
         fact="The class still stores a flat `T | None` attribute and hides the absence check behind a caller-supplied callback parameter (`resolve_*(cb)` / `with_*(fn)` / `render_content(on_a=..., on_b=...)`), relocating the `None` probe without splitting the state.",
         owner="The owner is the class's nominal state family: separate present and absent subclasses decided once at construction.",

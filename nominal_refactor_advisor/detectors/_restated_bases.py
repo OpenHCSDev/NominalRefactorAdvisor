@@ -17,6 +17,9 @@ from nominal_refactor_advisor.class_index import (
     CompactModuleClassProjectionFamily,
 )
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
+from nominal_refactor_advisor.detectors._class_overlap import (
+    _focused_header_overlap_state,
+)
 from nominal_refactor_advisor.detectors._base import (
     CompactClassRepositoryCandidateDetector,
     CompactClassRepositoryContext,
@@ -106,22 +109,19 @@ class ClassRestatementDetector[
             for module in modules
         ):
             return []
-        groups = type(self).compact_module_projection_groups(modules)
-        context = CompactClassRepositoryContext.from_projections(
-            CompactModuleClassProjectionFamily.modules_in(groups), config
+        light_projections, class_index, _bodies, _aliases = _focused_header_overlap_state(
+            modules
         )
-        verdicts = self._verdicts(context)
+        verdicts = ClassOverlapVerdicts(light_projections, class_index)
         candidates = tuple(
             candidate
-            for indexed in context.class_index.classes_by_symbol.values()
+            for indexed in class_index.classes_by_symbol.values()
             if includes_path(Path(indexed.file_path))
             if (candidate := self._candidate_for_class(verdicts, indexed)) is not None
         )
         # Focused results never enter either shared full-repository incremental slot.
         return self._normalize_findings(
-            self._findings_for_candidates(
-                self._filter_candidates(groups, candidates), config
-            ),
+            self._findings_for_candidates(candidates, config),
             config,
         )
 

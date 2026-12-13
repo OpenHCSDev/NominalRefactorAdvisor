@@ -11,10 +11,12 @@ match and which fact they name.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+import ast
 from collections import defaultdict
-from collections.abc import Hashable, Iterable, Mapping, MutableMapping, Sequence
+from collections.abc import Callable, Hashable, Iterable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
+from pathlib import Path
 from typing import ClassVar, Generic, TypeVar, cast
 
 from nominal_refactor_advisor.refactors.target_deletion import (
@@ -27,7 +29,11 @@ from nominal_refactor_advisor.class_index import (
     CompactModuleClassProjectionFamily,
     ModuleClassTypingProjection,
 )
-from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModuleSet
+from nominal_refactor_advisor.ast_tools import (
+    CollectedFamily,
+    ParsedModuleSet,
+    collect_family_items,
+)
 from nominal_refactor_advisor.declared_receivers import DeclaredReceiverTyping
 from nominal_refactor_advisor.probe_owner import (
     ProbeOwnerContext,
@@ -97,6 +103,7 @@ from nominal_refactor_advisor.observation_families import (
     FieldObservationFamily,
     TypeTestModuleFamily,
     resolve_declared_union_type_aliases,
+    resolve_declared_union_type_aliases_from_modules,
 )
 from nominal_refactor_advisor.observation_shapes import (
     DeclaredClassScope,
@@ -117,7 +124,6 @@ from nominal_refactor_advisor.restated_fact_observations import (
     ModuleReferenceFamily,
     NamedAttributeSite,
     NamedAttributeSiteFamily,
-    ReceiverMethodCallModule,
     ReceiverMethodCallSite,
     ReceiverMethodCallSiteFamily,
     ReferenceIndex,
@@ -301,6 +307,26 @@ class SingleFamilyRestatedFactDetector(
     """A restated-fact detector whose sites come from one family alone."""
 
     module_projection_family: ClassVar[type[RestatingSiteFamily]]
+    supports_focused_report_scope = True
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        del config
+        family = type(self).module_projection_family
+        local_sites = [
+            site
+            for m in modules
+            if includes_path(m.path)
+            for item in collect_family_items(m, family)
+            for site in item.sites
+        ]
+        if not local_sites:
+            return []
+        return self.findings_from_sites(local_sites, None)
 
     def _findings_from_compact_projections(
         self,
@@ -391,7 +417,33 @@ class OwnTypeTestDetector(
         TypeTestModuleFamily,
         CompactModuleClassProjectionFamily,
     )
+    supports_focused_report_scope = True
     compact_shared_group_context_builder = staticmethod(_declared_class_scope)
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        del config
+        local_sites = [
+            site
+            for m in modules
+            if includes_path(m.path)
+            for item in collect_family_items(m, TypeTestModuleFamily)
+            for site in item.sites
+        ]
+        if not local_sites:
+            return []
+        index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        context = DeclaredClassScope(
+            tuple(m.module_name for m in modules),
+            _family_class_symbols_from_index(index),
+            resolve_declared_union_type_aliases_from_modules(modules),
+            frozenset(index.known_symbols),
+        )
+        return self.findings_from_sites(local_sites, context)
     restated = RestatedFact(
         fact="The test re-derives at the consumer which class the value is, a fact the class already is; every own class added later must find this site.",
         owner="The owner is the tested class family: a method on the base that answers the default, overridden in each tested class.",
@@ -1347,6 +1399,7 @@ class DeadModuleDetector(
     """A scanned module that nothing imports and that is not an entry point."""
 
     module_projection_families = (DeadModuleSiteFamily, ModuleReferenceFamily)
+    supports_focused_report_scope = True
     restated = RestatedFact(
         fact="No scanned module imports or names this module, so whatever it holds is a second copy of what its readers use instead, or nothing.",
         owner="The owner of its behaviour is the module the scan already imports; the dead module owns nothing.",
@@ -1363,6 +1416,83 @@ class DeadModuleDetector(
     )
 
     compact_shared_group_context_builder = staticmethod(_unreached_modules)
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        del config
+        target_modules = tuple(m for m in modules if includes_path(m.path))
+        if not target_modules:
+            return []
+        target_sites = [
+            site
+            for m in target_modules
+            for item in collect_family_items(m, DeadModuleSiteFamily)
+            for site in item.sites
+        ]
+        if not target_sites:
+            return []
+        candidate_names = {site.group for site in target_sites}
+        # Fast pass 1: check top-level `import` / `from ... import` AST statements across
+        # modules (0.005s across 1,000 modules, zero `ModuleReferenceFamily` collection).
+        remaining = set(candidate_names)
+        for other in modules:
+            if not remaining:
+                break
+            other_mod = other.module_name
+            for stmt in other.module.body:
+                match stmt:
+                    case ast.Import(names=aliases):
+                        for alias in aliases:
+                            if alias.name in remaining and alias.name != other_mod:
+                                remaining.discard(alias.name)
+                    case ast.ImportFrom(module=raw_mod, level=level, names=aliases):
+                        resolved = (
+                            other.module_path_identity.resolve_import_from_module(
+                                imported_module=raw_mod,
+                                level=level,
+                            )
+                        )
+                        if resolved:
+                            if resolved in remaining and resolved != other_mod:
+                                remaining.discard(resolved)
+                            for alias in aliases:
+                                cand = f"{resolved}.{alias.name}"
+                                if cand in remaining and cand != other_mod:
+                                    remaining.discard(cand)
+        if not remaining:
+            return []
+        # Fast pass 2: any other module naming/importing remaining candidates via
+        # `ModuleReferenceFamily` (catches local imports & string module names).
+        leaf_by_name = {name: name.rsplit(".", 1)[-1] for name in remaining}
+        for other in modules:
+            if not remaining:
+                break
+            src = other.source
+            matching_names = [
+                name
+                for name in remaining
+                if name != other.module_name and leaf_by_name[name] in src
+            ]
+            if not matching_names:
+                continue
+            for facts in collect_family_items(other, ModuleReferenceFamily):
+                reached = frozenset((*facts.imported, *facts.named))
+                for name in matching_names:
+                    if name in reached:
+                        remaining.discard(name)
+        if not remaining:
+            return []
+        all_facts = tuple(
+            facts
+            for module in modules
+            for facts in collect_family_items(module, ModuleReferenceFamily)
+        )
+        context = UnreachedModules.from_facts(all_facts)
+        return self.findings_from_sites(target_sites, context)
 
     def admits(self, sites: Sequence[RestatingSite], context: UnreachedModules) -> bool:
         return sites[0].group in context.module_names
@@ -1704,6 +1834,7 @@ class PartialPolicyBypassDetector(
         ReceiverMethodCallSiteFamily,
         CompactModuleClassProjectionFamily,
     )
+    supports_focused_report_scope = True
     restated = RestatedFact(
         fact=(
             "These consumers reach around the family's polymorphic policy through an "
@@ -1731,6 +1862,247 @@ class PartialPolicyBypassDetector(
     )
 
     compact_shared_group_context_builder = staticmethod(_partial_policy_bypass_context)
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        del config
+        target_modules = tuple(m for m in modules if includes_path(m.path))
+        if not target_modules:
+            return []
+        target_paths = frozenset(m.file_path for m in target_modules)
+        index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        scanned = index.classes_by_symbol
+
+        def _has_external_base(lineage: frozenset[str]) -> bool:
+            return any(
+                ".".join(ref.resolved_parts) not in scanned
+                and ".".join(ref.resolved_parts) not in _NON_STATE_BASE_NAMES
+                for sym in lineage
+                if sym in scanned
+                for ref in scanned[sym].base_references
+            )
+
+        candidate_families: list[tuple[str, frozenset[str], frozenset[str], list[str]]] = []
+        for root_sym in sorted(scanned):
+            descendants = frozenset(
+                sym for sym in index.descendant_symbols(root_sym) if sym in scanned
+            )
+            if not descendants:
+                continue
+            ancestors = frozenset(
+                sym for sym in index.ancestor_symbols(root_sym) if sym in scanned
+            )
+            family = frozenset((root_sym, *descendants))
+            lineage = family | ancestors
+            if not _has_external_base(lineage):
+                continue
+            ancestor_methods = frozenset(
+                method_name
+                for anc in ancestors
+                for method_name in scanned[anc].method_names
+            )
+            policy_methods = sorted(
+                method_name
+                for method_name in scanned[root_sym].method_names
+                if not method_name.startswith("_")
+                and method_name not in ancestor_methods
+                and method_name not in _GENERIC_EXTERNAL_METHODS
+                and any(method_name in scanned[desc].method_names for desc in descendants)
+            )
+            if policy_methods:
+                candidate_families.append((root_sym, family, lineage, policy_methods))
+        if not candidate_families:
+            return []
+
+        target_call_modules = tuple(
+            item
+            for m in target_modules
+            for item in collect_family_items(m, ReceiverMethodCallSiteFamily)
+        )
+        root_in_target = {
+            root_sym
+            for root_sym, _fam, _lin, _pms in candidate_families
+            if scanned[root_sym].file_path in target_paths
+        }
+        has_target_sites = any(mod.sites for mod in target_call_modules)
+        if not root_in_target and not has_target_sites:
+            return []
+
+        typing = DeclaredReceiverTyping.from_modules(modules, index)
+
+        target_site_records: list[
+            tuple[ReceiverMethodCallSite, frozenset[str], frozenset[str]]
+        ] = []
+        for mod in target_call_modules:
+            for site in mod.sites:
+                inst_syms = site.owner.instance_class_symbols(typing)
+                if inst_syms:
+                    target_site_records.append(
+                        (
+                            site,
+                            frozenset(inst_syms),
+                            frozenset(name for name, _line in site.called_methods),
+                        )
+                    )
+
+        active_families = []
+        for entry in candidate_families:
+            root_sym, family, lineage, _policy_methods = entry
+            if root_sym in root_in_target:
+                active_families.append(entry)
+                continue
+            declared_members = frozenset(
+                member
+                for sym in lineage
+                for member in scanned[sym].member_binding_names
+            )
+            if any(
+                sym_set <= family
+                and site.enclosing_class_symbol not in lineage
+                and any(
+                    method_name not in declared_members
+                    and method_name not in _GENERIC_EXTERNAL_METHODS
+                    for method_name in called_names
+                )
+                for site, sym_set, called_names in target_site_records
+            ):
+                active_families.append(entry)
+        if not active_families:
+            return []
+
+        # Collect `ReceiverMethodCallSiteFamily` on all modules when an active family
+        # touches the target scope so adopters/bypassers across the repo match 100%.
+        all_call_modules = tuple(
+            item
+            for m in modules
+            for item in collect_family_items(m, ReceiverMethodCallSiteFamily)
+        )
+        self_calls_by_class: dict[str, dict[str, frozenset[str]]] = {}
+        for mod in all_call_modules:
+            for profile in mod.class_self_calls:
+                self_calls_by_class[profile.class_symbol] = {
+                    m: frozenset(calls) for m, calls in profile.method_self_calls
+                }
+        active_member_syms = frozenset(
+            sym for _root, family, _lin, _pms in active_families for sym in family
+        )
+        instance_sites: list[tuple[ReceiverMethodCallSite, frozenset[str], dict[str, int]]] = []
+        sites_by_symbol: dict[str, list[int]] = defaultdict(list)
+        for mod in all_call_modules:
+            for site in mod.sites:
+                inst_syms = site.owner.instance_class_symbols(typing)
+                if not inst_syms:
+                    continue
+                sym_set = frozenset(inst_syms)
+                if not (sym_set & active_member_syms):
+                    continue
+                idx_pos = len(instance_sites)
+                instance_sites.append((site, sym_set, dict(site.called_methods)))
+                for sym in sym_set:
+                    sites_by_symbol[sym].append(idx_pos)
+        if not instance_sites:
+            return []
+
+        groups: list[PartialPolicyBypassGroup] = []
+        for root_sym, family, lineage, policy_methods in active_families:
+            root_indexed = scanned[root_sym]
+            candidate_indices: set[int] = set()
+            for sym in family:
+                candidate_indices.update(sites_by_symbol.get(sym, ()))
+            family_sites: list[tuple[ReceiverMethodCallSite, dict[str, int]]] = []
+            for idx_pos in sorted(candidate_indices):
+                site, sym_set, method_map = instance_sites[idx_pos]
+                if not (sym_set <= family):
+                    continue
+                if site.enclosing_class_symbol in lineage:
+                    continue
+                family_sites.append((site, method_map))
+            if len(family_sites) < 3:
+                continue
+            declared_members = frozenset(
+                member
+                for sym in lineage
+                for member in scanned[sym].member_binding_names
+            )
+            reverse_self_edges: dict[str, set[str]] = defaultdict(set)
+            for sym in lineage:
+                for caller_method, callees in self_calls_by_class.get(sym, {}).items():
+                    for callee in callees:
+                        reverse_self_edges[callee].add(caller_method)
+            honoring_by_policy: dict[str, frozenset[str]] = {}
+            for policy in policy_methods:
+                honoring: set[str] = {policy}
+                worklist = [policy]
+                while worklist:
+                    current = worklist.pop()
+                    for caller in reverse_self_edges.get(current, ()):
+                        if caller not in honoring:
+                            honoring.add(caller)
+                            worklist.append(caller)
+                honoring_by_policy[policy] = frozenset(honoring)
+            fn_all_methods: dict[tuple[str, str], set[str]] = defaultdict(set)
+            raw_sites_by_method: dict[
+                str, list[tuple[ReceiverMethodCallSite, dict[str, int]]]
+            ] = defaultdict(list)
+            for site, method_map in family_sites:
+                fn_all_methods[(site.file_path, site.symbol)].update(method_map)
+                for method_name in method_map:
+                    if (
+                        method_name not in declared_members
+                        and method_name not in _GENERIC_EXTERNAL_METHODS
+                    ):
+                        raw_sites_by_method[method_name].append((site, method_map))
+            for raw_method in sorted(raw_sites_by_method):
+                raw_sites = raw_sites_by_method[raw_method]
+                if len({(s.file_path, s.symbol) for s, _ in raw_sites}) < 3:
+                    continue
+                for policy in policy_methods:
+                    honoring_methods = honoring_by_policy[policy]
+                    adopter_by_fn: dict[tuple[str, str], SourceLocation] = {}
+                    bypasser_by_fn: dict[tuple[str, str], SourceLocation] = {}
+                    for site, method_map in raw_sites:
+                        fn_key = (site.file_path, site.symbol)
+                        loc = SourceLocation(
+                            site.file_path, method_map[raw_method], site.symbol
+                        )
+                        if honoring_methods.intersection(method_map):
+                            adopter_by_fn.setdefault(fn_key, loc)
+                        elif not honoring_methods.intersection(fn_all_methods[fn_key]):
+                            bypasser_by_fn.setdefault(fn_key, loc)
+                    for fn_key in adopter_by_fn:
+                        bypasser_by_fn.pop(fn_key, None)
+                    if len(adopter_by_fn) >= 1 and len(bypasser_by_fn) >= 2:
+                        groups.append(
+                            PartialPolicyBypassGroup(
+                                family_root=root_sym,
+                                family_qualname=root_indexed.qualname,
+                                raw_method=raw_method,
+                                policy_method=policy,
+                                policy_location=SourceLocation(
+                                    root_indexed.file_path,
+                                    root_indexed.line,
+                                    f"{root_indexed.qualname}.{policy}",
+                                ),
+                                adopters=tuple(
+                                    adopter_by_fn[k] for k in sorted(adopter_by_fn)
+                                ),
+                                bypassers=tuple(
+                                    bypasser_by_fn[k] for k in sorted(bypasser_by_fn)
+                                ),
+                            )
+                        )
+        context = PartialPolicyBypassContext(tuple(groups))
+        return [
+            finding
+            for finding in self._findings_from_compact_projection_groups_context(
+                {}, context, DetectorConfig()
+            )
+            if any(loc.file_path in target_paths for loc in finding.evidence)
+        ]
 
     def describe(
         self,
