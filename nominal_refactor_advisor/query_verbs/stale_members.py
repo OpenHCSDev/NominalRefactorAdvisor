@@ -14,7 +14,7 @@ nothing, so no read through it is reported.
 from __future__ import annotations
 
 import argparse
-from abc import ABC, abstractmethod
+from abc import ABC, ABCMeta, abstractmethod
 from collections import defaultdict
 from collections.abc import Collection
 from dataclasses import dataclass, field
@@ -37,6 +37,18 @@ from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 _DYNAMIC_ATTRIBUTE_HOOKS = frozenset({"__getattr__", "__getattribute__", "__setattr__"})
 """Members that let instances answer or gain attributes no declaration names."""
+
+_TYPE_OBJECT_MEMBERS = frozenset(
+    name for name in dir(type) if not (name.startswith("__") and name.endswith("__"))
+)
+"""Non-dunder members every Python class object inherits from `type` (e.g. `mro`)."""
+
+_ABC_META_MEMBERS = frozenset(
+    name for name in dir(ABCMeta) if not (name.startswith("__") and name.endswith("__"))
+)
+"""Non-dunder members `abc.ABCMeta` provides on every `ABC` class object (e.g. `register`)."""
+
+_ABC_BASE_SIMPLE_NAMES = frozenset({"ABC", "ABCMeta"})
 
 
 @dataclass(frozen=True)
@@ -300,11 +312,6 @@ class StaleReferences:
             )
         )
 
-    def _external_names(self, cls: str) -> frozenset[str] | None:
-        """An external class's declared members, or None when its source cannot be read."""
-        ancestry = installed_external_ancestry(cls, self._unscanned, self._external)
-        return None if ancestry is None else ancestry.member_names
-
     def family(self, receiver: str) -> _FamilyMembers:
         if receiver not in self._families:
             self._families[receiver] = self._family(receiver)
@@ -326,12 +333,20 @@ class StaleReferences:
             for base in index.classes_by_fqn[cls].resolved_bases
             if base not in index.classes_by_fqn
         }
-        names: set[str] = {name for cls in scanned for name in self._own_names(cls)}
+        names: set[str] = {
+            *_TYPE_OBJECT_MEMBERS,
+            *(name for cls in scanned for name in self._own_names(cls)),
+        }
         for cls in external:
-            declared = self._external_names(cls)
-            if declared is None:
+            ancestry = installed_external_ancestry(cls, self._unscanned, self._external)
+            if ancestry is None:
                 return _FamilyMembers(frozenset(), open_ended=True)
-            names |= declared
+            names |= ancestry.member_names
+            if any(
+                ancestor.rsplit(".", 1)[-1] in _ABC_BASE_SIMPLE_NAMES
+                for ancestor in ancestry.qualified_names
+            ):
+                names |= _ABC_META_MEMBERS
         return _FamilyMembers(frozenset(names), open_ended=bool(names & _DYNAMIC_ATTRIBUTE_HOOKS))
 
     def source_coverage(

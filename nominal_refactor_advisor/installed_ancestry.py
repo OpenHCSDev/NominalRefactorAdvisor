@@ -138,9 +138,9 @@ def installed_external_ancestry(
             base_name = base_ref.qualified_name
             if not base_name or base_name in seen:
                 continue
+            seen.add(base_name)
             if base_name.rsplit(".", 1)[-1] in _TRIVIAL_EXTERNAL_BASE_SIMPLE_NAMES:
                 continue
-            seen.add(base_name)
             resolved_base = InstalledClassDeclarations.declaration(base_name, unscanned)
             if resolved_base is None:
                 cache[qualified_name] = None
