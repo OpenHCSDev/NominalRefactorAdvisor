@@ -2687,24 +2687,35 @@ _IDENT_RE = re.compile(r"\b[A-Za-z_]\w*\b")
 _RETURN_ANNOTATION_RE = re.compile(r"->[^:]+:")
 
 
-def _private_multi_param_names_from_ast(tree: ast.Module) -> frozenset[str]:
+_PRIV_DEF_RE = re.compile(
+    r"^[ \t]*(?:async[ \t]+)?def[ \t]+(_[A-Za-z0-9_]+)[ \t]*\(",
+    re.MULTILINE,
+)
+
+
+def _private_multi_param_names_from_source(source: str) -> frozenset[str]:
+    """Conservative linear scan for non-dunder `def _name(a, b, ...)` names without AST parsing."""
     names: set[str] = set()
-    stack: list[ast.stmt] = list(tree.body)
-    while stack:
-        stmt = stack.pop()
-        match stmt:
-            case ast.FunctionDef(name=fn_name, args=args, body=body) | ast.AsyncFunctionDef(
-                name=fn_name, args=args, body=body
-            ):
-                if (
-                    fn_name.startswith("_")
-                    and not (fn_name.startswith("__") and fn_name.endswith("__"))
-                    and len(args.posonlyargs) + len(args.args) + len(args.kwonlyargs) >= 2
-                ):
-                    names.add(fn_name)
-                stack.extend(body)
-            case ast.ClassDef(body=body):
-                stack.extend(body)
+    src_len = len(source)
+    for match in _PRIV_DEF_RE.finditer(source):
+        fn_name = match.group(1)
+        if fn_name.startswith("__") and fn_name.endswith("__"):
+            continue
+        pos = match.end()
+        depth = 1
+        has_comma = False
+        while pos < src_len and depth > 0:
+            ch = source[pos]
+            if ch == "(" or ch == "[" or ch == "{":
+                depth += 1
+            elif ch == ")" or ch == "]" or ch == "}":
+                depth -= 1
+            elif ch == "," and depth == 1:
+                has_comma = True
+                break
+            pos += 1
+        if has_comma:
+            names.add(fn_name)
     return frozenset(names)
 
 
@@ -2800,12 +2811,7 @@ class CompactProductFlowRepository(ProductFlowRepository):
             if "def _" not in src:
                 result: frozenset[str] = frozenset()
             else:
-                tree = _module_ast(mod_name)
-                result = (
-                    _private_multi_param_names_from_ast(tree)
-                    if tree is not None
-                    else frozenset()
-                )
+                result = _private_multi_param_names_from_source(src)
             priv_cache[mod_name] = result
             return result
 

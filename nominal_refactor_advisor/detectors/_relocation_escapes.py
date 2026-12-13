@@ -10,7 +10,6 @@ factorings; each finding carries the prescription.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-import ast
 from collections import defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -18,7 +17,13 @@ from functools import cached_property
 from pathlib import Path, PurePath
 from typing import ClassVar, Generic
 
-from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModuleSet
+from nominal_refactor_advisor.ast_tools import (
+    CollectedFamily,
+    CollectedFamilyCacheContext,
+    ParsedModuleSet,
+    collect_family_items,
+    suspend_cyclic_gc,
+)
 from nominal_refactor_advisor.detectors._base import (
     CompactModuleProjectionDetectorMixin,
     CompactProjectionGroups,
@@ -50,8 +55,6 @@ from nominal_refactor_advisor.relocation_escape_observations import (
     SingleSiteFamilySite,
     SingleSiteFamilySiteFamily,
     SingleSiteModuleUses,
-    _iter_class_defs,
-    base_names,
 )
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
@@ -462,77 +465,52 @@ class AttributeAliasMethodDetector(
         includes_path: Callable[[Path], bool],
     ) -> list[RefactorFinding]:
         del config
-        target_sites = [
-            site
-            for module in modules
+        target_modules = tuple(
+            module
+            for module in modules.modules
             if includes_path(module.path)
             and "class " in module.source
             and "return" in module.source
-            for site in AttributeAliasSiteFamily.sites(module)
-        ]
-        if not target_sites:
+        )
+        if not target_modules:
             return []
-        target_methods = frozenset(site.group for site in target_sites)
-        bases: dict[str, set[str]] = defaultdict(set)
-        declared_otherwise: set[str] = set()
-        declared_otherwise_by_class: dict[str, set[str]] = defaultdict(set)
-        classes_by_alias: dict[tuple[str, str], set[str]] = defaultdict(set)
-        all_sites: list[RestatingSite] = []
-        for module in modules:
-            source = module.source
-            if "class " not in source:
-                continue
-            batch = module.in_memory_family_batch(AttributeAliasSiteFamily)
-            if batch is not None and batch.items:
-                mod_rec = batch.items[0]
-                for declared in mod_rec.facts:
-                    bases[declared.name].update(declared.bases)
-                    for name in declared.declared_otherwise:
-                        if name in target_methods:
-                            declared_otherwise.add(name)
-                            declared_otherwise_by_class[declared.name].add(name)
-                for site in mod_rec.sites:
-                    if site.group in target_methods:
-                        attribute, owner_name = site.detail
-                        classes_by_alias[(attribute, site.group)].add(owner_name)
-                        all_sites.append(site)
-                continue
-            has_target_method_name = any(name in source for name in target_methods)
-            for owner in _iter_class_defs(module.module.body):
-                bases[owner.name].update(base_names(owner))
-                if not has_target_method_name:
-                    continue
-                for statement in owner.body:
-                    match statement:
-                        case ast.FunctionDef() | ast.AsyncFunctionDef():
-                            pass
-                        case _:
-                            continue
-                    method_name = statement.name
-                    if method_name not in target_methods:
-                        continue
-                    aliased = AttributeAliasSiteFamily.aliased_attribute(
-                        statement, owner
-                    )
-                    if aliased is None:
-                        declared_otherwise.add(method_name)
-                        declared_otherwise_by_class[owner.name].add(method_name)
-                        continue
-                    if (
-                        aliased != method_name
-                        and AttributeAliasSiteFamily.is_public(aliased)
-                        and AttributeAliasSiteFamily.is_public(method_name)
-                    ):
-                        classes_by_alias[(aliased, method_name)].add(owner.name)
-                        all_sites.append(
-                            AttributeAliasSiteFamily.site(
-                                module,
-                                statement,
-                                f"{owner.name}.{method_name}",
-                                method_name,
-                                (aliased, owner.name),
-                            )
-                        )
+        with suspend_cyclic_gc():
+            CollectedFamilyCacheContext.preload_family_batches(
+                target_modules, AttributeAliasSiteFamily
+            )
+            target_sites = [
+                site
+                for module in target_modules
+                for mod_rec in collect_family_items(module, AttributeAliasSiteFamily)
+                for site in mod_rec.sites
+            ]
+            if not target_sites:
+                return []
+            target_methods = frozenset(site.group for site in target_sites)
+            class_modules = tuple(
+                module for module in modules.modules if "class " in module.source
+            )
+            CollectedFamilyCacheContext.preload_family_batches(
+                class_modules, AttributeAliasSiteFamily
+            )
+            bases: dict[str, set[str]] = defaultdict(set)
+            declared_otherwise: set[str] = set()
+            declared_otherwise_by_class: dict[str, set[str]] = defaultdict(set)
+            classes_by_alias: dict[tuple[str, str], set[str]] = defaultdict(set)
+            all_sites: list[RestatingSite] = []
+            for module in class_modules:
+                for mod_rec in collect_family_items(module, AttributeAliasSiteFamily):
+                    for declared in mod_rec.facts:
+                        bases[declared.name].update(declared.bases)
+                        for name in declared.declared_otherwise:
+                            if name in target_methods:
+                                declared_otherwise.add(name)
+                                declared_otherwise_by_class[declared.name].add(name)
+                    for site in mod_rec.sites:
+                        if site.group in target_methods:
+                            attribute, owner_name = site.detail
+                            classes_by_alias[(attribute, site.group)].add(owner_name)
+                            all_sites.append(site)
         context = MethodDeclarations(
             {name: frozenset(names) for name, names in bases.items()},
             frozenset(declared_otherwise),
