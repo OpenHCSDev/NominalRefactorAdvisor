@@ -2502,23 +2502,14 @@ def _newly_orphaned_attribute_read_findings(
         if repo_external_imports is None:
             scanned_roots = {m.module_name.split(".")[0] for m in head_modules}
             imports: set[str] = set()
-            for mod in head_modules:
-                for stmt in mod.module.body:
-                    if isinstance(stmt, ast.Import):
-                        for alias in stmt.names:
-                            top = alias.name.split(".")[0]
-                            if top not in scanned_roots:
-                                imports.add(alias.name)
-                                imports.add(top)
-                    elif (
-                        isinstance(stmt, ast.ImportFrom)
-                        and stmt.level == 0
-                        and stmt.module
-                    ):
-                        top = stmt.module.split(".")[0]
-                        if top not in scanned_roots:
-                            imports.add(stmt.module)
-                            imports.add(top)
+            for mod in index.modules:
+                for target, _names, _line, top_level in mod.import_edges:
+                    if not top_level or not target:
+                        continue
+                    top = target.split(".")[0]
+                    if top not in scanned_roots:
+                        imports.add(target)
+                        imports.add(top)
             repo_external_imports = frozenset(imports)
         found = False
         for ext_mod in repo_external_imports:
