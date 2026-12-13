@@ -9,7 +9,7 @@ import pickle
 import sys
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping
-from dataclasses import astuple, dataclass
+from dataclasses import dataclass
 from functools import cache, cached_property, partial
 from pathlib import Path
 from typing import ClassVar, Self
@@ -59,10 +59,20 @@ class ModuleCompilationContext(PythonImportNamespace, ModuleCompilationStamp):
     def repo_roots(self) -> frozenset[str]:
         return frozenset(self.repository_roots)
 
+    def _cache_key_values(self) -> tuple[object, ...]:
+        return (
+            self.source_digest,
+            self.producer_revision,
+            self.interpreter,
+            self.import_name,
+            self.relative_import_package,
+            self.repository_roots,
+        )
+
     @cached_property
     def cache_key(self) -> str:
         # Addresses depend on declared values, not pickle's object-sharing memo.
-        payload = json.dumps(astuple(self), ensure_ascii=True, separators=(",", ":"))
+        payload = json.dumps(self._cache_key_values(), ensure_ascii=True, separators=(",", ":"))
         return hashlib.sha256(payload.encode("ascii")).hexdigest()
 
     @classmethod
@@ -175,6 +185,9 @@ class ModuleSummaryInput(SummaryInput):
     cache_bucket_name = "modules-v2"
 
     syntax_digest: str
+
+    def _cache_key_values(self) -> tuple[object, ...]:
+        return (*super()._cache_key_values(), self.syntax_digest)
 
     @staticmethod
     def syntax_bytes(tree: ast.Module) -> bytes:

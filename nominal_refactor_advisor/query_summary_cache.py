@@ -600,6 +600,7 @@ class _QuerySource(ABC):
     def __init__(self, identity: PythonModulePathIdentity, source_path: str) -> None:
         self.identity = identity
         self.source_path = source_path
+        self._prefetched_cache: tuple[frozenset[str], SourceSummaryInput] | None = None
 
     def prefetched_inputs(
         self, summaries: _ModuleSummaries, roots: frozenset[str],
@@ -676,13 +677,26 @@ class _DiskQuerySource(_QuerySource):
             digest = stamp.source_digest
         else:
             digest = self._disk_source_text.digest
-        return summaries.source_inputs_for(
+        inputs = summaries.source_inputs_for(
             self.identity, roots, source_digest=digest
         )
+        self._prefetched_cache = (roots, inputs)
+        return inputs
 
     def prepare_summary(
         self, summaries: _ModuleSummaries, roots: frozenset[str],
     ) -> ModuleSummaryPreparation:
+        cached = self._prefetched_cache
+        if cached is not None and cached[0] == roots:
+            inputs = cached[1]
+            summary = summaries.get(inputs)
+            if summary is not None:
+                return summary
+            source_text = self._disk_source_text
+            if source_text.digest == inputs.source_digest:
+                return SourceModuleSummaryRequest(
+                    inputs=inputs, source_text=source_text, source_path=self.source_path,
+                )
         stat = self.source_stat
         stamp = self.stamps.sources.get(self.source_path)
         if stamp is not None and stamp.matches(stat.st_mtime_ns, stat.st_size):
@@ -748,13 +762,24 @@ class CapturedSourceQuerySource(_CapturedSourceTextBase):
     def prefetched_inputs(
         self, summaries: _ModuleSummaries, roots: frozenset[str],
     ) -> SummaryInput | None:
-        return summaries.source_inputs_for(
+        inputs = summaries.source_inputs_for(
             self.identity, roots, source_digest=self._query_source_text.digest
         )
+        self._prefetched_cache = (roots, inputs)
+        return inputs
 
     def prepare_summary(
         self, summaries: _ModuleSummaries, roots: frozenset[str],
     ) -> ModuleSummaryPreparation:
+        cached = self._prefetched_cache
+        if cached is not None and cached[0] == roots:
+            inputs = cached[1]
+            summary = summaries.get(inputs)
+            if summary is not None:
+                return summary
+            return SourceModuleSummaryRequest(
+                inputs=inputs, source_text=self._query_source_text, source_path=self.source_path,
+            )
         return self._prepare_source_text(summaries, roots, self._query_source_text)
 
 
