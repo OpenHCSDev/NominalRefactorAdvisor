@@ -5,9 +5,11 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
+import re
 
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
+    CollectedFamilyCacheContext,
     ParsedModuleSet,
     collect_family_items,
     suspend_cyclic_gc,
@@ -194,14 +196,19 @@ class RestatedIdentityDetector(
                     for tok in local_decl_strings
                     for q in (f'"{tok}"', f"'{tok}'")
                 )
+                token_pattern = re.compile(
+                    "|".join(re.escape(tok) for tok in sorted(quoted_tokens, key=len, reverse=True))
+                )
                 for m in modules:
                     if includes_path(m.path):
                         continue
-                    source = m.source
-                    if any(tok in source for tok in quoted_tokens):
+                    if token_pattern.search(m.source) is not None:
                         site_items.extend(collect_family_items(m, IdentitySpellingFamily))
             if not site_items:
                 return []
+            CollectedFamilyCacheContext.preload_family_batches(
+                modules.modules, DeclaredIdentityFamily
+            )
             decl_items = tuple(
                 item
                 for m in modules

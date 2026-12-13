@@ -76,6 +76,7 @@ from nominal_refactor_advisor.ast_projection import (
     single_name_targets,
 )
 from nominal_refactor_advisor.ast_tools import (
+    CollectedFamilyCacheContext,
     CompactModuleIdentity,
     CollectedFamily,
     suspend_cyclic_gc,
@@ -2082,7 +2083,14 @@ class CompactModuleClassHeader(CompactModuleIdentity):
         modules: tuple[ParsedModule, ...],
     ) -> tuple[CompactModuleClassHeader, ...]:
         """Join original declarations with the repository's namespace proof."""
-        with suspend_cyclic_gc():
+        cache_dir = next(
+            (m.family_cache_dir for m in modules if m.family_cache_dir is not None),
+            None,
+        )
+        with suspend_cyclic_gc(), InstalledModule.cached_if_unset(cache_dir):
+            CollectedFamilyCacheContext.preload_family_batches(
+                modules, CompactModuleClassHeaderFamily
+            )
             return repository_settled_projections(
                 tuple(CompactModuleClassHeader.from_module(module) for module in modules)
             )
@@ -3368,9 +3376,14 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
     ) -> Self:
         """Join complete class declarations without collecting unrelated analyses."""
 
-        return build_compact_class_family_index(
-            CompactModuleClassHeader.from_modules(modules)
+        cache_dir = next(
+            (m.family_cache_dir for m in modules if m.family_cache_dir is not None),
+            None,
         )
+        with InstalledModule.cached_if_unset(cache_dir):
+            return build_compact_class_family_index(
+                CompactModuleClassHeader.from_modules(modules)
+            )
 
     def projected(
         self,

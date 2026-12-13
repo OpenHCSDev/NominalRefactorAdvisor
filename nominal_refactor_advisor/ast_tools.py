@@ -2430,29 +2430,26 @@ def _ensure_cache_dir(directory: Path) -> None:
         _KNOWN_CACHE_DIRS.add(directory)
 
 
-class _FamilySignatureIndex:
-    """Per-cache-dir SQLite index mapping `identity.cache_token` -> 32-hex content signature.
+class _FamilySqliteStore[ValueT]:
+    """Per-cache-dir WAL SQLite key-value store keyed by immutable `cache_token`.
 
-    Replaces tens of thousands of per-file `.pickle` header opens across 256 shard
-    directories with one chunked SQLite batch lookup per family. Keys are immutable
-    content-addressed `cache_token` digests, so entries never go stale.
+    Replaces per-file `.pickle` opens across 256 shard directories with one chunked
+    SQLite batch lookup per family. Each concrete store owns its own DB file,
+    table name, and value column.
     """
 
-    DB_FILENAME: ClassVar[str] = "signatures.sqlite3"
+    DB_FILENAME: ClassVar[str]
+    TABLE_NAME: ClassVar[str]
+    VALUE_COLUMN: ClassVar[str]
+    _SCHEMA_SQL: ClassVar[str]
     _CHUNK_SIZE: ClassVar[int] = 900
-    _SCHEMA_SQL: ClassVar[str] = (
-        "CREATE TABLE IF NOT EXISTS family_signatures ("
-        "cache_token TEXT PRIMARY KEY, "
-        "content_signature TEXT NOT NULL"
-        ") WITHOUT ROWID"
-    )
-    _conns: ClassVar[dict[tuple[int, Path], sqlite3.Connection]] = {}
+    _conns: ClassVar[dict[tuple[int, Path, str], sqlite3.Connection]] = {}
 
     @classmethod
     def _connect(
         cls, cache_dir: Path, *, create: bool
     ) -> sqlite3.Connection | None:
-        key = (os.getpid(), cache_dir)
+        key = (os.getpid(), cache_dir, cls.DB_FILENAME)
         conn = cls._conns.get(key)
         if conn is not None:
             return conn
@@ -2474,45 +2471,59 @@ class _FamilySignatureIndex:
             return None
 
     @classmethod
-    def lookup_many(cls, cache_dir: Path, tokens: Sequence[str]) -> dict[str, str]:
+    def lookup_many(cls, cache_dir: Path, tokens: Sequence[str]) -> dict[str, ValueT]:
         if not tokens:
             return {}
         conn = cls._connect(cache_dir, create=False)
         if conn is None:
             return {}
-        found: dict[str, str] = {}
+        found: dict[str, ValueT] = {}
         try:
             for start in range(0, len(tokens), cls._CHUNK_SIZE):
                 chunk = tokens[start : start + cls._CHUNK_SIZE]
                 placeholders = ",".join("?" * len(chunk))
                 rows = conn.execute(
-                    f"SELECT cache_token, content_signature FROM family_signatures "
+                    f"SELECT cache_token, {cls.VALUE_COLUMN} FROM {cls.TABLE_NAME} "
                     f"WHERE cache_token IN ({placeholders})",
                     chunk,
                 )
-                for token, sig in rows:
-                    found[token] = sig
+                for token, value in rows:
+                    found[token] = value
         except sqlite3.Error:
             return found
         return found
 
     @classmethod
-    def record_one(cls, cache_dir: Path, token: str, signature: str) -> None:
+    def exists(cls, cache_dir: Path, token: str) -> bool:
+        conn = cls._connect(cache_dir, create=False)
+        if conn is None:
+            return False
+        try:
+            row = conn.execute(
+                f"SELECT 1 FROM {cls.TABLE_NAME} WHERE cache_token = ?",
+                (token,),
+            ).fetchone()
+            return row is not None
+        except sqlite3.Error:
+            return False
+
+    @classmethod
+    def record_one(cls, cache_dir: Path, token: str, value: ValueT) -> None:
         conn = cls._connect(cache_dir, create=True)
         if conn is None:
             return
         try:
             conn.execute(
-                "INSERT OR REPLACE INTO family_signatures "
-                "(cache_token, content_signature) VALUES (?, ?)",
-                (token, signature),
+                f"INSERT OR REPLACE INTO {cls.TABLE_NAME} "
+                f"(cache_token, {cls.VALUE_COLUMN}) VALUES (?, ?)",
+                (token, value),
             )
         except sqlite3.Error:
             return
 
     @classmethod
     def record_many(
-        cls, cache_dir: Path, pairs: Sequence[tuple[str, str]]
+        cls, cache_dir: Path, pairs: Sequence[tuple[str, ValueT]]
     ) -> None:
         if not pairs:
             return
@@ -2522,8 +2533,8 @@ class _FamilySignatureIndex:
         try:
             conn.execute("BEGIN IMMEDIATE")
             conn.executemany(
-                "INSERT OR REPLACE INTO family_signatures "
-                "(cache_token, content_signature) VALUES (?, ?)",
+                f"INSERT OR REPLACE INTO {cls.TABLE_NAME} "
+                f"(cache_token, {cls.VALUE_COLUMN}) VALUES (?, ?)",
                 pairs,
             )
             conn.execute("COMMIT")
@@ -2532,6 +2543,34 @@ class _FamilySignatureIndex:
                 conn.execute("ROLLBACK")
             except sqlite3.Error:
                 pass
+
+
+class _FamilySignatureIndex(_FamilySqliteStore[str]):
+    """Per-cache-dir SQLite index mapping `identity.cache_token` -> 32-hex content signature."""
+
+    DB_FILENAME = "signatures.sqlite3"
+    TABLE_NAME = "family_signatures"
+    VALUE_COLUMN = "content_signature"
+    _SCHEMA_SQL = (
+        "CREATE TABLE IF NOT EXISTS family_signatures ("
+        "cache_token TEXT PRIMARY KEY, "
+        "content_signature TEXT NOT NULL"
+        ") WITHOUT ROWID"
+    )
+
+
+class _FamilyEntryStore(_FamilySqliteStore[bytes]):
+    """Per-cache-dir SQLite blob store mapping `identity.cache_token` -> serialized entry bytes."""
+
+    DB_FILENAME = "entries.sqlite3"
+    TABLE_NAME = "family_entries"
+    VALUE_COLUMN = "payload"
+    _SCHEMA_SQL = (
+        "CREATE TABLE IF NOT EXISTS family_entries ("
+        "cache_token TEXT PRIMARY KEY, "
+        "payload BLOB NOT NULL"
+        ") WITHOUT ROWID"
+    )
 
 
 def _collected_family_cache_path(
@@ -3198,6 +3237,8 @@ class CollectedFamilyCacheContext(ModulePathRecord):
     ) -> bool:
         if self.family_cache_dir is None:
             return False
+        if _FamilyEntryStore.exists(self.family_cache_dir, identity.cache_token):
+            return True
         cache_path = _collected_family_cache_path(
             self.family_cache_dir,
             identity,
@@ -3213,17 +3254,13 @@ class CollectedFamilyCacheContext(ModulePathRecord):
         except OSError:
             return False
 
-    def load_batch(
+    def _decode_raw_batch(
         self,
+        raw_bytes: bytes,
         family: type[CollectedFamily[ShapeItemT]],
-        demand_signature: str = "",
+        identity: CollectedFamilyCacheIdentity,
     ) -> CollectedFamilyBatch[ShapeItemT] | None:
-        if self.family_cache_dir is None:
-            return None
-        identity = self.identity(family, demand_signature)
-        cache_path = _collected_family_cache_path(self.family_cache_dir, identity)
         try:
-            raw_bytes = cache_path.read_bytes()
             if len(raw_bytes) <= self.SIGNATURE_BYTES:
                 return None
             content_signature = raw_bytes[: self.SIGNATURE_BYTES].decode("ascii")
@@ -3245,7 +3282,6 @@ class CollectedFamilyCacheContext(ModulePathRecord):
                     context=self,
                 )
         except (
-            FileNotFoundError,
             OSError,
             pickle.PickleError,
             EOFError,
@@ -3262,6 +3298,86 @@ class CollectedFamilyCacheContext(ModulePathRecord):
             cast(tuple[ShapeItemT, ...], items),
             content_signature,
         )
+
+    def load_batch(
+        self,
+        family: type[CollectedFamily[ShapeItemT]],
+        demand_signature: str = "",
+    ) -> CollectedFamilyBatch[ShapeItemT] | None:
+        if self.family_cache_dir is None:
+            return None
+        identity = self.identity(family, demand_signature)
+        token = identity.cache_token
+        indexed = _FamilyEntryStore.lookup_many(self.family_cache_dir, (token,))
+        raw_bytes = indexed.get(token)
+        from_legacy = False
+        if raw_bytes is None:
+            cache_path = _collected_family_cache_path(self.family_cache_dir, identity)
+            try:
+                raw_bytes = cache_path.read_bytes()
+            except OSError:
+                return None
+            from_legacy = True
+        batch = self._decode_raw_batch(raw_bytes, family, identity)
+        if batch is not None and from_legacy:
+            _FamilyEntryStore.record_one(self.family_cache_dir, token, raw_bytes)
+        return batch
+
+    @classmethod
+    def preload_family_batches(
+        cls,
+        modules: Sequence[ParsedModule],
+        family: type[CollectedFamily[ShapeItemT]],
+    ) -> None:
+        """Batch-load cached batches for `family` across `modules` in one chunked SQLite
+        query per cache dir, installing hits directly onto each `ParsedModule` and
+        backfilling any legacy `.pickle` hits into SQLite in one transaction."""
+
+        by_dir: dict[
+            Path, list[tuple[ParsedModule, CollectedFamilyCacheContext, CollectedFamilyCacheIdentity, str]]
+        ] = {}
+        for module in modules:
+            if module.has_family_batch(family):
+                continue
+            cache = module.collected_family_cache
+            cache_dir = cache.family_cache_dir
+            if cache_dir is None:
+                continue
+            identity = cache.identity(family)
+            by_dir.setdefault(cache_dir, []).append(
+                (module, cache, identity, identity.cache_token)
+            )
+        if not by_dir:
+            return
+        with suspend_cyclic_gc():
+            for cache_dir, entries in by_dir.items():
+                hits = _FamilyEntryStore.lookup_many(
+                    cache_dir, [token for _m, _c, _id, token in entries]
+                )
+                backfill: list[tuple[str, bytes]] = []
+                for module, cache, identity, token in entries:
+                    raw_bytes = hits.get(token)
+                    from_legacy = False
+                    if raw_bytes is None:
+                        try:
+                            raw_bytes = _collected_family_cache_path(
+                                cache_dir, identity
+                            ).read_bytes()
+                        except OSError:
+                            continue
+                        from_legacy = True
+                    batch = cache._decode_raw_batch(raw_bytes, family, identity)
+                    if batch is None:
+                        continue
+                    module.install_family_batch(
+                        family,
+                        batch.items,
+                        content_signature=batch.content_signature,
+                    )
+                    if from_legacy:
+                        backfill.append((token, raw_bytes))
+                if backfill:
+                    _FamilyEntryStore.record_many(cache_dir, backfill)
 
     def load_items(
         self,
@@ -3386,11 +3502,8 @@ class CollectedFamilyCacheContext(ModulePathRecord):
             )
             if len(payload_bytes) > payload_max_bytes:
                 return None
-            target_path = _collected_family_cache_path(self.family_cache_dir, identity)
-            _ensure_cache_dir(target_path.parent)
-            _replace_atomically(
-                target_path,
-                payload_bytes,
+            _FamilyEntryStore.record_one(
+                self.family_cache_dir, identity.cache_token, payload_bytes
             )
             _FamilySignatureIndex.record_one(
                 self.family_cache_dir, identity.cache_token, stable.signature
