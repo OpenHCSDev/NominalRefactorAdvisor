@@ -41,7 +41,7 @@ from typing import ClassVar
 
 from zmqruntime.messages import ProcessIdentity
 
-from nominal_refactor_advisor.ast_tools import PythonModuleInputs
+from nominal_refactor_advisor.ast_tools import PythonModuleInputs, flush_family_sqlite_stores
 from nominal_refactor_advisor.heavy_run_reservations import (
     AdmissionLane,
     HeavyAuditLane,
@@ -725,6 +725,7 @@ class Zygote[Request, Answer]:
                 )
                 WorkerMemoryBudget.admit(grant.peak_kib)
                 answer = self.run(job.request)
+                flush_family_sqlite_stores()
                 sender.send(CompletedWork(answer, ResultReuse.produced()))
             except BaseException:
                 traceback.print_exc()
@@ -828,6 +829,7 @@ def start_zygote[Request, Answer](
             warm()
             Zygote(zygote_end, run, failed).serve()
         finally:
+            flush_family_sqlite_stores()
             os._exit(0)
     zygote_end.close()
     return pid, server_end
