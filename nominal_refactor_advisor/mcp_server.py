@@ -268,6 +268,7 @@ def _decode_query_args(
     default_root: str = ".",
     default_include_tests: bool = False,
     default_format: str = "",
+    default_with_roots: tuple[str, ...] = (),
 ) -> _NraQueryToolArgs:
     verb = _optional_str(raw, "verb").strip()
     if not verb:
@@ -311,7 +312,7 @@ def _decode_query_args(
         min_cluster=_optional_int(raw, "min_cluster"),
         convergent_only=_optional_bool(raw, "convergent_only", False),
         cross_module=_optional_bool(raw, "cross_module", False),
-        with_roots=_optional_str_tuple(raw, "with_roots"),
+        with_roots=_optional_str_tuple(raw, "with_roots") or default_with_roots,
         output_format=output_format,
     )
 
@@ -604,6 +605,11 @@ class _NraQueryBatchToolHandler(_McpToolHandler):
                         "type": "boolean",
                         "default": False,
                         "description": "Default include_tests flag for all queries in the batch.",
+                    },
+                    "with_roots": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Default sibling repository roots (`--with`) for all queries in the batch.",
                     },
                     "format": {
                         "type": "string",
@@ -972,6 +978,7 @@ class NraMcpServer:
         try:
             default_root = _optional_str(raw_args, "root", ".").strip() or "."
             default_include_tests = _optional_bool(raw_args, "include_tests", False)
+            default_with_roots = _optional_str_tuple(raw_args, "with_roots")
             batch_format_raw = _optional_str(raw_args, "format", "")
             output_format = _McpOutputFormat.decode(batch_format_raw)
             query_entries = _JsonValueAdapter.decode(
@@ -987,6 +994,7 @@ class NraMcpServer:
                     default_root=default_root,
                     default_include_tests=default_include_tests,
                     default_format=batch_format_raw,
+                    default_with_roots=default_with_roots,
                 )
                 result, warm_hit, _mod_count = self._run_one_query(tool_args)
                 if warm_hit:

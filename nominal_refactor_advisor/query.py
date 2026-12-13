@@ -138,14 +138,16 @@ def execute_query_with_index(
     empty_scope = _scope_matching_nothing(index, verb_cls.scoped_subtrees(args))
     if empty_scope is not None:
         return empty_scope
-    direct = verb_cls.execute_for_siblings(index, args, siblings) if siblings else None
-    result = (
-        direct
-        if direct is not None
-        else with_sibling_uses(
-            verb_cls.execute(index, args), index, siblings, verb_cls.target_tokens(args)
+    # Bases outside the scan are read through the target repository's venv, for CLI and MCP alike.
+    with InstalledModule.cached_if_unset(None, scanned=index.root.resolve()):
+        direct = verb_cls.execute_for_siblings(index, args, siblings) if siblings else None
+        result = (
+            direct
+            if direct is not None
+            else with_sibling_uses(
+                verb_cls.execute(index, args), index, siblings, verb_cls.target_tokens(args)
+            )
         )
-    )
     read = [index.coverage, *(sibling.coverage for sibling in siblings)]
     return result.extended(
         [
@@ -194,11 +196,7 @@ def run_query_argv(argv: Sequence[str]) -> int:
             cache_dir=cache_dir_override,
         )
         QueryProgress.phase(f"Resolving {args.verb} query")
-        # Bases outside the scan are read through the repository's venv, as a scan reads them.
-        with InstalledModule.cached_if_unset(
-            None, scanned=Path(root_path).resolve()
-        ):
-            result = execute_query_with_index(index, verb_cls, args, siblings)
+        result = execute_query_with_index(index, verb_cls, args, siblings)
 
         if args.timing:
             print(
