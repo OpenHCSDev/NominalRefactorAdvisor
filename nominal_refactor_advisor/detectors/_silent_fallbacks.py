@@ -27,14 +27,18 @@ from nominal_refactor_advisor.foreign_family import StatementBlock
 from collections import defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import ClassVar
 
 from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
-from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.class_index import CompactIndexedClass
+from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
+from nominal_refactor_advisor.class_index import (
+    CompactClassFamilyIndex,
+    CompactIndexedClass,
+)
 from nominal_refactor_advisor.detectors._base import (
     CompactClassRepositoryCandidateDetector,
     CompactClassRepositoryContext,
@@ -931,13 +935,14 @@ class ClonedDeclaredFamilyDetector(
         (ObservationTag.CLASS_FAMILY,),
     )
 
-    def _candidates_from_compact_context(
+    supports_focused_report_scope = True
+
+    def _candidates_for_class_index(
         self,
-        context: CompactClassRepositoryContext,
-        config: DetectorConfig,
+        index: CompactClassFamilyIndex,
+        *,
+        in_scope_paths: frozenset[str] | None = None,
     ) -> tuple[ClonedDeclaredFamilyCandidate, ...]:
-        del config
-        index = context.class_index
         roots_by_name: dict[str, list[CompactIndexedClass]] = defaultdict(list)
         for indexed in index.classes_by_symbol.values():
             if any(
@@ -948,6 +953,10 @@ class ClonedDeclaredFamilyDetector(
         candidates: list[ClonedDeclaredFamilyCandidate] = []
         for family_name, group in sorted(roots_by_name.items()):
             if len(group) < 2:
+                continue
+            if in_scope_paths is not None and not any(
+                root.file_path in in_scope_paths for root in group
+            ):
                 continue
             independent = tuple(
                 sorted(
@@ -971,6 +980,34 @@ class ClonedDeclaredFamilyDetector(
                     )
                 )
         return tuple(candidates)
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        del config
+        in_scope_paths = frozenset(
+            module.file_path for module in modules if includes_path(module.path)
+        )
+        if not in_scope_paths:
+            return []
+        index = CompactClassFamilyIndex.from_modules(modules.modules)
+        return [
+            self._finding_for_candidate(candidate)
+            for candidate in self._candidates_for_class_index(
+                index, in_scope_paths=in_scope_paths
+            )
+        ]
+
+    def _candidates_from_compact_context(
+        self,
+        context: CompactClassRepositoryContext,
+        config: DetectorConfig,
+    ) -> tuple[ClonedDeclaredFamilyCandidate, ...]:
+        del config
+        return self._candidates_for_class_index(context.class_index)
 
     def _finding_for_candidate(
         self, candidate: ClonedDeclaredFamilyCandidate

@@ -7,11 +7,13 @@ field families, wrapper surfaces, exports, and structural record mechanics.
 from __future__ import annotations
 
 import ast
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from pathlib import Path
 
 from nominal_refactor_advisor.semantic_algebra import ObjectFamilyShape
 from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
 from nominal_refactor_advisor.class_index import (
+    CompactClassFamilyIndex,
     CompactModuleClassProjection,
     CompactModuleClassProjectionFamily,
 )
@@ -37,6 +39,9 @@ from typing import Generic, TypeVar
 from nominal_refactor_advisor.ast_tools import (
     _walk_nodes,
     ParsedModule,
+    ParsedModuleSet,
+    ScanCache,
+    collect_family_items,
     statements_without_docstring,
 )
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
@@ -151,6 +156,24 @@ class RepeatedPropertyAliasHookDetector(
 MethodFamilyCandidateT = TypeVar("MethodFamilyCandidateT")
 
 
+@ScanCache.cached
+def _focused_method_family_context(
+    modules: ParsedModuleSet,
+    needed_paths: frozenset[str],
+) -> CompactMethodFamilyContext:
+    class_index = CompactClassFamilyIndex.from_modules(modules.modules)
+    focused_projections = tuple(
+        item
+        for module in modules
+        if module.file_path in needed_paths
+        for item in collect_family_items(module, CompactModuleClassProjectionFamily)
+    )
+    return CompactMethodFamilyContext.from_projections(
+        focused_projections,
+        class_index=class_index,
+    )
+
+
 class _CompactMethodFamilyDetectorBase(
     CompactContextCandidateDetector[
         CompactModuleClassProjection,
@@ -160,9 +183,48 @@ class _CompactMethodFamilyDetectorBase(
     Generic[MethodFamilyCandidateT],
 ):
     module_projection_family = CompactModuleClassProjectionFamily
+    supports_focused_report_scope = True
     compact_shared_context_builder = staticmethod(
         CompactClassRepositoryContext.from_projections
     )
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        in_scope_paths = frozenset(
+            module.file_path for module in modules if includes_path(module.path)
+        )
+        if not in_scope_paths:
+            return []
+        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
+        classes = class_index.classes_by_symbol
+        in_scope_syms = {
+            sym for sym, cls in classes.items() if cls.file_path in in_scope_paths
+        }
+        if not in_scope_syms:
+            return []
+        touched_bases = set(in_scope_syms)
+        for sym in in_scope_syms:
+            touched_bases.update(class_index.ancestor_symbols(sym))
+            touched_bases.update(class_index.descendant_symbols(sym))
+        needed_syms = set(touched_bases)
+        for base_sym in touched_bases:
+            needed_syms.update(class_index.descendant_symbols(base_sym))
+            needed_syms.update(class_index.ancestor_symbols(base_sym))
+        needed_paths = (
+            frozenset(
+                classes[sym].file_path for sym in needed_syms if sym in classes
+            )
+            | in_scope_paths
+        )
+        context = _focused_method_family_context(modules, needed_paths)
+        return [
+            self._finding_for_candidate(candidate)
+            for candidate in self._candidates_from_compact_context(context, config)
+        ]
 
     @classmethod
     def _compact_context_from_projections(
