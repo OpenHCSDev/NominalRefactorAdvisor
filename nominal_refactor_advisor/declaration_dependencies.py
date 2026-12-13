@@ -136,16 +136,89 @@ class ClassScopeDependency(StrEnum):
     def from_node(
         cls, node: ast.AST, *, admit_zero_arg_super: bool = False
     ) -> tuple[ClassScopeDependency, ...]:
-        nodes = tuple(ast.walk(node))
-        return tuple(
-            dependency
-            for dependency in cls
-            if (
-                _has_non_cooperative_super_reference(nodes)
-                if admit_zero_arg_super and dependency is cls.SUPER_REFERENCE
-                else dependency.predicate(nodes)
-            )
-        )
+        has_super = False
+        has_class_cell = False
+        has_private = False
+        zero_arg_super_ids: set[int] = set()
+        super_name_ids: list[int] = []
+
+        name_type = ast.Name
+        attr_type = ast.Attribute
+        call_type = ast.Call
+        arg_type = ast.arg
+        func_type = ast.FunctionDef
+        async_func_type = ast.AsyncFunctionDef
+        class_type = ast.ClassDef
+        skip_types = (ast.Constant, ast.Load, ast.Store, ast.Del)
+        list_type = list
+        ast_type = ast.AST
+
+        stack: list[ast.AST] = [node]
+        pop = stack.pop
+        append = stack.append
+        while stack:
+            cur = pop()
+            cur_type = type(cur)
+            if cur_type is name_type:
+                nid: str = cur.id  # type: ignore[attr-defined]
+                if nid == "super":
+                    if admit_zero_arg_super:
+                        super_name_ids.append(id(cur))
+                    else:
+                        has_super = True
+                elif nid == "__class__":
+                    has_class_cell = True
+                elif not has_private and nid.startswith("__") and not nid.endswith("__"):
+                    has_private = True
+                continue
+            if cur_type is attr_type:
+                attr_name: str = cur.attr  # type: ignore[attr-defined]
+                if not has_private and attr_name.startswith("__") and not attr_name.endswith("__"):
+                    has_private = True
+                val = cur.value  # type: ignore[attr-defined]
+                if (
+                    admit_zero_arg_super
+                    and type(val) is call_type
+                    and not val.args
+                    and not val.keywords
+                    and type(val.func) is name_type
+                    and val.func.id == "super"
+                ):
+                    zero_arg_super_ids.add(id(val.func))
+            elif cur_type is arg_type:
+                aname: str = cur.arg  # type: ignore[attr-defined]
+                if not has_private and aname.startswith("__") and not aname.endswith("__"):
+                    has_private = True
+            elif (
+                cur_type is func_type
+                or cur_type is async_func_type
+                or cur_type is class_type
+            ):
+                dname: str = cur.name  # type: ignore[attr-defined]
+                if not has_private and dname.startswith("__") and not dname.endswith("__"):
+                    has_private = True
+            if has_super and has_class_cell and has_private:
+                break
+            node_dict = cur.__dict__
+            for field_name in cur_type._fields:
+                child = node_dict.get(field_name)
+                if type(child) is list_type:
+                    for item in child:
+                        if isinstance(item, ast_type) and type(item) not in skip_types:
+                            append(item)
+                elif isinstance(child, ast_type) and type(child) not in skip_types:
+                    append(child)
+
+        if admit_zero_arg_super and super_name_ids:
+            has_super = any(sid not in zero_arg_super_ids for sid in super_name_ids)
+        found: list[ClassScopeDependency] = []
+        if has_super:
+            found.append(cls.SUPER_REFERENCE)
+        if has_class_cell:
+            found.append(cls.CLASS_CELL_REFERENCE)
+        if has_private:
+            found.append(cls.PRIVATE_NAME_MANGLING)
+        return tuple(found)
 
 
 class ModuleBindingResolutionPhase(StrEnum):
