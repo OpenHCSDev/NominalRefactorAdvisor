@@ -3748,7 +3748,7 @@ class TypeErrors:
             policy = IncrementalCacheBuildPolicy(
                 namespace_scope=namespace_scope,
                 mtimes=mtimes,
-                default_mtime=2,
+                default_mtime=1,
                 absent_paths=absent_paths,
             )
             return cls._built(
@@ -3811,7 +3811,7 @@ class TypeErrors:
             policy = IncrementalCacheBuildPolicy(
                 namespace_scope=namespace_scope,
                 mtimes=mtimes,
-                default_mtime=2,
+                default_mtime=1,
                 absent_paths=absent_paths,
             )
             unique, _shared = TypeCheckerSession.unique_sources(head, options)
@@ -3870,7 +3870,23 @@ class TypeErrors:
             if fg.blocking_error is not None:
                 return None
 
-            parsed = compiler_sources.paths.original_files(cls._parse_error_lines(messages))
+            explicit_origs = frozenset(head_by_path)
+            silent_imports = options.follow_imports == "silent"
+
+            def _filter_silent(
+                errors_by_file: dict[str, tuple[str, ...]],
+            ) -> dict[str, tuple[str, ...]]:
+                if not silent_imports:
+                    return errors_by_file
+                return {
+                    orig: errs
+                    for orig, errs in errors_by_file.items()
+                    if orig in explicit_origs
+                }
+
+            parsed = _filter_silent(
+                compiler_sources.paths.original_files(cls._parse_error_lines(messages))
+            )
             orig_by_mod = {
                 state.id: orig for orig, state in compiler_sources.canonical_states(fg.graph).items()
             }
@@ -3886,6 +3902,7 @@ class TypeErrors:
                 if mod not in whole_checked_mods
                 and mod in fg.graph
                 and fg.graph[mod].path is not None
+                and (not silent_imports or orig_by_mod.get(mod, "") in explicit_origs)
                 and (
                     orig_by_mod.get(mod, "") in base_errors.by_file
                     or orig_by_mod.get(mod, "") in parsed
@@ -3901,14 +3918,22 @@ class TypeErrors:
                     messages = fg.update(recheck_args, [])
                 if fg.blocking_error is not None:
                     return None
-                parsed = compiler_sources.paths.original_files(cls._parse_error_lines(messages))
+                parsed = _filter_silent(
+                    compiler_sources.paths.original_files(cls._parse_error_lines(messages))
+                )
                 whole_checked_mods.update(fg.updated_modules)
 
             merged = {
-                path: errs for path, errs in base_errors.by_file.items() if path not in absent_paths
+                path: errs
+                for path, errs in base_errors.by_file.items()
+                if path not in absent_paths
+                and (not silent_imports or path in explicit_origs)
             }
             fully_checked_origs = {
-                orig_by_mod[mod] for mod in whole_checked_mods if mod in orig_by_mod
+                orig_by_mod[mod]
+                for mod in whole_checked_mods
+                if mod in orig_by_mod
+                and (not silent_imports or orig_by_mod[mod] in explicit_origs)
             } | set(changed_paths)
             for orig in fully_checked_origs:
                 new_errs = parsed.get(orig)
