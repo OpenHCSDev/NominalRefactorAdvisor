@@ -111,6 +111,8 @@ from nominal_refactor_advisor.observation_families import (
 from nominal_refactor_advisor.observation_shapes import (
     DeclaredClassScope,
     FieldObservation,
+    ForeignUnionSubject,
+    ImportedTypeAliasSubject,
     TypeTestShape,
 )
 from nominal_refactor_advisor.patterns import PatternId
@@ -409,6 +411,43 @@ def _declared_class_scope(
     )
 
 
+def _declared_class_scope_for_sites(
+    modules: ParsedModuleSet,
+    index: CompactClassFamilyIndex,
+    sites: Sequence[TypeTestShape],
+) -> DeclaredClassScope:
+    module_names = tuple(m.module_name for m in modules)
+    module_name_set = frozenset(module_names)
+    known_symbols = frozenset(index.known_symbols)
+
+    def _may_be_scanned_alias(name: str) -> bool:
+        if name in known_symbols:
+            return False
+        owner = name.rpartition(".")[0]
+        return bool(owner) and owner in module_name_set
+
+    needs_union_aliases = any(
+        any(_may_be_scanned_alias(name) for name in site.type_names)
+        or (
+            isinstance(site.subject, ForeignUnionSubject)
+            and any(_may_be_scanned_alias(member) for member in site.subject.members)
+        )
+        or (
+            isinstance(site.subject, ImportedTypeAliasSubject)
+            and _may_be_scanned_alias(site.subject.alias_name)
+        )
+        for site in sites
+    )
+    return DeclaredClassScope(
+        module_names,
+        _family_class_symbols_from_index(index),
+        resolve_declared_union_type_aliases_from_modules(modules)
+        if needs_union_aliases
+        else (),
+        known_symbols,
+    )
+
+
 class OwnTypeTestDetector(
     JoinedRestatedFactDetector[DeclaredClassScope, TypeTestShape],
     OwnTypeTestFindingRecipeSynthesizer,
@@ -440,12 +479,7 @@ class OwnTypeTestDetector(
         if not local_sites:
             return []
         index = CompactClassFamilyIndex.from_modules(modules.modules)
-        context = DeclaredClassScope(
-            tuple(m.module_name for m in modules),
-            _family_class_symbols_from_index(index),
-            resolve_declared_union_type_aliases_from_modules(modules),
-            frozenset(index.known_symbols),
-        )
+        context = _declared_class_scope_for_sites(modules, index, local_sites)
         return self.findings_from_sites(local_sites, context)
     restated = RestatedFact(
         fact="The test re-derives at the consumer which class the value is, a fact the class already is; every own class added later must find this site.",
@@ -567,12 +601,7 @@ class CoincidentSpellingDetector(
         if not local_sites:
             return []
         index = CompactClassFamilyIndex.from_modules(modules.modules)
-        scope = DeclaredClassScope(
-            tuple(m.module_name for m in modules),
-            _family_class_symbols_from_index(index),
-            resolve_declared_union_type_aliases_from_modules(modules),
-            frozenset(index.known_symbols),
-        )
+        scope = _declared_class_scope_for_sites(modules, index, local_sites)
         return self.findings_from_sites(local_sites, SpellingFamilies(scope, index))
     restated = RestatedFact(
         fact="The value is compared with the declared names of members of families that share no abstract ancestor, so at least one comparison names a class only because its spelling coincides with the value's; the consumer is coupled to a family that does not own the value and moves when that family renames.",

@@ -14,9 +14,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import (
+    CollectedFamilyCacheContext,
     ParsedModule,
     ParsedModuleSet,
     collect_family_items,
+    suspend_cyclic_gc,
 )
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
@@ -541,10 +543,29 @@ class SiblingQueriesDisagreeDetector(CompactClassIndexMultiProjectionDetector):
             return []
         module_by_file = {module.file_path: module for module in modules}
         projected_by_file: dict[str, tuple[FunctionCallsModule, ...]] = {}
-        for module in target_modules:
-            projected_by_file[module.file_path] = tuple(
-                collect_family_items(module, FunctionCallsProjectionFamily)
-            )
+
+        def _ensure_projected(file_paths: Sequence[str] | set[str]) -> list[FunctionCallsModule]:
+            missing_modules = [
+                module_by_file[fp]
+                for fp in sorted(file_paths)
+                if fp not in projected_by_file and fp in module_by_file
+            ]
+            if not missing_modules:
+                return []
+            added: list[FunctionCallsModule] = []
+            with suspend_cyclic_gc():
+                CollectedFamilyCacheContext.preload_family_batches(
+                    missing_modules, FunctionCallsProjectionFamily
+                )
+                for mod_obj in missing_modules:
+                    mods = tuple(
+                        collect_family_items(mod_obj, FunctionCallsProjectionFamily)
+                    )
+                    projected_by_file[mod_obj.file_path] = mods
+                    added.extend(mods)
+            return added
+
+        _ensure_projected([module.file_path for module in target_modules])
         target_projected = tuple(
             mod for mods in projected_by_file.values() for mod in mods
         )
@@ -552,8 +573,7 @@ class SiblingQueriesDisagreeDetector(CompactClassIndexMultiProjectionDetector):
         if not target_sites:
             return []
 
-        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
-        authority = class_index.declared_mro_authority
+        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
         known = class_index.classes_by_symbol
         by_leaf: dict[str, list[str]] = defaultdict(list)
         for symbol in known:
@@ -574,25 +594,12 @@ class SiblingQueriesDisagreeDetector(CompactClassIndexMultiProjectionDetector):
                         receiver = single_by_leaf.get(call.receiver, "")
                     if receiver not in known:
                         continue
-                    for owner in authority.lookup_prefix(receiver):
-                        owner_cls = known.get(owner.symbol)
+                    files.add(known[receiver].file_path)
+                    for ancestor in class_index.ancestor_symbols(receiver):
+                        owner_cls = known.get(ancestor)
                         if owner_cls is not None:
                             files.add(owner_cls.file_path)
             return files
-
-        def _ensure_projected(file_paths: set[str]) -> list[FunctionCallsModule]:
-            added: list[FunctionCallsModule] = []
-            for fp in sorted(file_paths):
-                if fp in projected_by_file or fp not in module_by_file:
-                    continue
-                mods = tuple(
-                    collect_family_items(
-                        module_by_file[fp], FunctionCallsProjectionFamily
-                    )
-                )
-                projected_by_file[fp] = mods
-                added.extend(mods)
-            return added
 
         # Hop 1: providers & potential wrappers called directly by target sites.
         hop1_files = _files_for_calls(target_sites)
