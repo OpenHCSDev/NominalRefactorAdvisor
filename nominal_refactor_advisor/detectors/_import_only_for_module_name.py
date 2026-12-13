@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import ast
 import sys
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,11 +20,15 @@ from nominal_refactor_advisor.ast_projection import (
     ShallowAstNodeProbe,
 )
 from nominal_refactor_advisor.ast_tools import (
+    CollectedFamily,
     ParsedModule,
     ParsedModuleSet,
     collect_family_items,
 )
-from nominal_refactor_advisor.detectors._base import DetectorConfig
+from nominal_refactor_advisor.detectors._base import (
+    DetectorConfig,
+    FocusedCompactScopeContext,
+)
 from nominal_refactor_advisor.detectors._relocation_escapes import (
     FileScopedEscapeDetector,
 )
@@ -262,6 +266,29 @@ class ImportOnlyForModuleNameDetector(
 
     supports_focused_report_scope = True
     module_projection_family = ImportOnlyForModuleNameSiteFamily
+
+    @classmethod
+    def focused_context_modules_by_family(
+        cls,
+        scope_context: FocusedCompactScopeContext,
+    ) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
+        target_sites = tuple(
+            site
+            for item in scope_context.target_items_by_family.get(
+                ImportOnlyForModuleNameSiteFamily, ()
+            )
+            if isinstance(item, ScanModule)
+            for site in item.sites
+            if isinstance(site, ModuleNameCandidateSite)
+        )
+        if not target_sites:
+            return {}
+        req_mods = set(scope_context.target_module_names)
+        sources_by_mod = scope_context.sources_by_mod
+        for site in target_sites:
+            if not site.is_direct_import and site.target_module in sources_by_mod:
+                req_mods.add(site.target_module)
+        return {ImportOnlyForModuleNameSiteFamily: frozenset(req_mods)}
 
     def detect_focused_report_scope(
         self,

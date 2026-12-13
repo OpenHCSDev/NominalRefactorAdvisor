@@ -8,7 +8,7 @@ targets silently turns the policy scope into a no-op (`IMPL-10`).
 from __future__ import annotations
 
 import ast
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,8 +16,15 @@ from nominal_refactor_advisor.ast_projection import (
     ExpressionReference,
     ShallowAstNodeProbe,
 )
-from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
-from nominal_refactor_advisor.detectors._base import DetectorConfig
+from nominal_refactor_advisor.ast_tools import (
+    CollectedFamily,
+    ParsedModule,
+    ParsedModuleSet,
+)
+from nominal_refactor_advisor.detectors._base import (
+    DetectorConfig,
+    FocusedCompactScopeContext,
+)
 from nominal_refactor_advisor.detectors._relocation_escapes import (
     GroupMembershipEscapeDetector,
     is_test_module_path,
@@ -153,6 +160,32 @@ class EmptyLiteralTargetCallDetector(
 
     module_projection_family = EmptyLiteralTargetCallSiteFamily
     supports_focused_report_scope = True
+
+    @classmethod
+    def focused_context_modules_by_family(
+        cls,
+        scope_context: FocusedCompactScopeContext,
+    ) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
+        target_sites = tuple(
+            site
+            for item in scope_context.target_items_by_family.get(
+                EmptyLiteralTargetCallSiteFamily, ()
+            )
+            if isinstance(item, ScanModule)
+            for site in item.sites
+        )
+        if not target_sites:
+            return {}
+        target_methods = frozenset(site.group for site in target_sites)
+        req_mods = set(scope_context.target_module_names)
+        for mod_name, source in scope_context.sources_by_mod.items():
+            if (
+                mod_name not in req_mods
+                and ("class " in source or "with " in source)
+                and any(name in source for name in target_methods)
+            ):
+                req_mods.add(mod_name)
+        return {EmptyLiteralTargetCallSiteFamily: frozenset(req_mods)}
 
     def detect_focused_report_scope(
         self,
