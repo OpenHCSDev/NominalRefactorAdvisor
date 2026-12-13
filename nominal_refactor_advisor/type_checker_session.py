@@ -4079,9 +4079,9 @@ class TypeErrors:
         Uses zero-copy fine-grained cached incremental updates (`use_fine_grained_cache`)
         so single-file edits inside large import cycles avoid re-checking the entire SCC,
         falling back to coarse incremental mode if the cache is declined, a syntax error
-        blocks fine-grained update, or fine-grained reports any introduced error (so every
-        reported `new_type_error_written` matches `mypy.build.build` semantic analysis,
-        eliminating `FineGrainedBuildManager` partial-dependent false positives).
+        blocks fine-grained update, or fine-grained reports an introduced error in an
+        untouched file (confirming `partial_dep_mods` against `mypy.build.build` semantic
+        analysis without penalizing diffs whose introduced errors are all in changed files).
         """
 
         cls.require_available()
@@ -4091,8 +4091,18 @@ class TypeErrors:
                 namespace_scope=namespace_scope,
                 base_errors=base_errors,
             )
-            if fine_grained is not None and not fine_grained.introduced_since(base_errors):
-                return fine_grained
+            if fine_grained is not None:
+                introduced = fine_grained.introduced_since(base_errors)
+                if not introduced:
+                    return fine_grained
+                base_by_path = {path: text for path, _module, text in base.state}
+                changed_paths = {
+                    path
+                    for path, _module, text in head.state
+                    if text != base_by_path.get(path)
+                }
+                if all(site.path in changed_paths for site in introduced):
+                    return fine_grained
         return cls._coarse_incremental_from_baseline(
             head, base, baseline_db, namespace_scope=namespace_scope,
         )
