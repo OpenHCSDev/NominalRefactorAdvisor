@@ -2253,6 +2253,43 @@ def _newly_orphaned_attribute_read_findings(
             if ancestor in index.classes_by_fqn
         )
 
+    effective_abstract_cache: dict[str, bool] = {}
+
+    def is_effectively_abstract(cls: str) -> bool:
+        """Whether `cls` cannot be instantiated: either it declares an abstract
+        member itself (`record.is_abstract`) or inherits an unimplemented
+        `@abstractmethod` from an ancestor in its head C3 MRO (e.g. after
+        hoisting an `@abstractmethod` onto a newly added parent class)."""
+
+        cached = effective_abstract_cache.get(cls)
+        if cached is not None:
+            return cached
+        record = index.classes_by_fqn[cls]
+        if record.is_abstract:
+            effective_abstract_cache[cls] = True
+            return True
+        implemented: set[str] = set()
+        result = False
+        for ancestor in index.c3_mro(cls):
+            anc_record = index.classes_by_fqn.get(ancestor)
+            if anc_record is None:
+                continue
+            for field_rec in anc_record.dataclass_fields:
+                implemented.add(field_rec[0])
+            implemented.update(instance_writes.get(ancestor, ()))
+            for member in anc_record.members:
+                m_name = member[0]
+                if m_name in implemented:
+                    continue
+                if member[4]:
+                    result = True
+                    break
+                implemented.add(m_name)
+            if result:
+                break
+        effective_abstract_cache[cls] = result
+        return result
+
     base_class_index: CompactClassFamilyIndex | None = None
 
     def base_ancestors(fqn: str) -> tuple[str, ...]:
@@ -2270,7 +2307,7 @@ def _newly_orphaned_attribute_read_findings(
 
         owners: set[str] = set()
         for record in (index.classes_by_fqn[receiver], *index.all_subclasses(receiver)):
-            if record.is_abstract:
+            if is_effectively_abstract(record.fqn):
                 continue
             if (
                 record.fqn != receiver
