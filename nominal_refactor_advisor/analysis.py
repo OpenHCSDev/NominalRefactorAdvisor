@@ -70,6 +70,7 @@ from nominal_refactor_advisor.ast_tools import (
     CollectedFamilyCacheContext,
     CollectedFamilyContentSignatureIndex,
     CollectedFamilyDemand,
+    CollectedFamilyModuleSubsetDemand,
     CollectedFamilySchemaIdentity,
     ParsedModule,
     PythonModuleRootParser,
@@ -127,6 +128,12 @@ from nominal_refactor_advisor.lean_export import findings_from_lean_export_path
 from nominal_refactor_advisor.models import RefactorFinding, RefactorPlan
 from nominal_refactor_advisor.native_syntax import NativePythonSyntaxIndex
 from nominal_refactor_advisor.planner import build_refactor_plans
+from nominal_refactor_advisor.product_flow import (
+    CompactProductFlowModuleProjectionFamily,
+)
+from nominal_refactor_advisor.product_flow_authority import (
+    CompactProductFlowRepository,
+)
 from nominal_refactor_advisor.semantic_descent import (
     CompactSemanticModuleProjection,
     CompactSemanticModuleProjectionFamily,
@@ -1756,6 +1763,23 @@ class BoundedCompactProjectionManifest:
         init=False,
         repr=False,
     )
+    _missing_fast_projection_signatures: set[type[CollectedFamily]] = field(
+        default_factory=set,
+        init=False,
+        repr=False,
+    )
+    _preloaded_families: dict[
+        type[CollectedFamily], DeferredCompactProjectionFamily
+    ] = field(
+        default_factory=dict,
+        init=False,
+        repr=False,
+    )
+    _preloaded_class_index: CompactClassFamilyIndex | None = field(
+        default=None,
+        init=False,
+        repr=False,
+    )
     _source_projection_signatures: dict[tuple[type[CollectedFamily], str], str] = field(
         default_factory=dict, init=False, repr=False
     )
@@ -1810,8 +1834,11 @@ class BoundedCompactProjectionManifest:
         demand = self.family_demands.get(family)
         return (
             demand is not None
-            and not family.report_demand_includes_context(demand)
             and self._is_context_demand_source(source)
+            and (
+                not family.report_demand_includes_context(demand)
+                or not demand.includes_context_module(source.module_name)
+            )
         )
 
     def _source_family_items(
@@ -1827,14 +1854,16 @@ class BoundedCompactProjectionManifest:
                 empty_sig = collected_family_items_content_signature(())
                 if self._source_projection_signatures.get(source_key) != empty_sig:
                     self._projection_signatures_by_family.pop(family, None)
+                    self._missing_fast_projection_signatures.discard(family)
                 self._source_projection_signatures[source_key] = empty_sig
             self._materialized_source_counts[source_key] = 0
             return ()
         demand = self.family_demands.get(family)
         is_context_demand = demand is not None and self._is_context_demand_source(source)
+        uses_base_entries = demand is None or demand.uses_base_cache_entries
         source_projections = self.runtime_projections.get(source_key)
         demanded_cache_hit = False
-        if source_projections is None and is_context_demand:
+        if source_projections is None and is_context_demand and not uses_base_entries:
             source_projections = source.load_items(
                 family, self._demand_signature(family)
             )
@@ -1843,7 +1872,7 @@ class BoundedCompactProjectionManifest:
             source_projections = source.load_items(family)
         if source_projections is None:
             source_projections = self._repair_source_family(source, family)
-        if is_context_demand and not demanded_cache_hit:
+        if is_context_demand and not demanded_cache_hit and not uses_base_entries:
             source_projections = family.project_cached_demand(
                 tuple(source_projections), demand
             )
@@ -1863,6 +1892,9 @@ class BoundedCompactProjectionManifest:
     def add_source(self, source: CompactProjectionCacheSource) -> None:
         self.sources.append(source)
         self._projection_signatures_by_family.clear()
+        self._missing_fast_projection_signatures.clear()
+        self._preloaded_families.clear()
+        self._preloaded_class_index = None
 
     def _is_context_demand_source(
         self,
@@ -1929,7 +1961,11 @@ class BoundedCompactProjectionManifest:
         family: type[CollectedFamily],
     ) -> str | None:
         demand = self.family_demands.get(family)
-        if demand is None or not self._is_context_demand_source(source):
+        if (
+            demand is None
+            or demand.uses_base_cache_entries
+            or not self._is_context_demand_source(source)
+        ):
             return None
         return self._demand_signature(family)
 
@@ -1957,6 +1993,7 @@ class BoundedCompactProjectionManifest:
         key = family, source.resolved_path_text
         if self._source_projection_signatures.get(key) != signature:
             self._projection_signatures_by_family.pop(family, None)
+            self._missing_fast_projection_signatures.discard(family)
         self._source_projection_signatures[key] = signature
         index = self._content_signature_index(source)
         if index is None:
@@ -2055,6 +2092,62 @@ class BoundedCompactProjectionManifest:
             digest_size=16,
         ).hexdigest()
 
+    def preload_fast_projection_signatures(
+        self,
+        families: Sequence[type[CollectedFamily]],
+    ) -> None:
+        """Batch-resolve pending per-source content signatures across all families in one SQLite pass."""
+        empty_signature = collected_family_items_content_signature(())
+        query_entries: list[
+            tuple[CollectedFamilyCacheContext, type[CollectedFamily[object]], str]
+        ] = []
+        query_meta: list[
+            tuple[type[CollectedFamily], CompactProjectionCacheSource, bool]
+        ] = []
+        for family in families:
+            if (
+                family in self._projection_signatures_by_family
+                or family in self._missing_fast_projection_signatures
+            ):
+                continue
+            demand = self.family_demands.get(family)
+            demand_includes_context = (
+                demand is None or family.report_demand_includes_context(demand)
+            )
+            uses_base = demand is None or demand.uses_base_cache_entries
+            demand_sig = (
+                self._demand_signature(family)
+                if demand is not None and not uses_base
+                else ""
+            )
+            for source in self.sources:
+                key = family, source.resolved_path_text
+                if key in self._source_projection_signatures:
+                    continue
+                is_context_demand = demand is not None and self._is_context_demand_source(source)
+                if demand is not None and is_context_demand and (
+                    not demand_includes_context
+                    or not demand.includes_context_module(source.module_name)
+                ):
+                    self._source_projection_signatures[key] = empty_signature
+                    continue
+                indexed = self._indexed_content_signature(source, family)
+                if indexed is not None:
+                    self._record_content_signature(source, family, indexed)
+                    continue
+                sig_demand = demand_sig if (is_context_demand and not uses_base) else ""
+                query_entries.append(
+                    (source, cast(type[CollectedFamily[object]], family), sig_demand)
+                )
+                query_meta.append((family, source, bool(sig_demand)))
+        if not query_entries:
+            return
+        hits = CollectedFamilyCacheContext.load_signatures_for_contexts(query_entries)
+        for idx, (family, source, _is_demand) in enumerate(query_meta):
+            hit = hits.get(idx)
+            if hit is not None:
+                self._record_content_signature(source, family, hit)
+
     def fast_projection_signature(
         self,
         family: type[CollectedFamily],
@@ -2062,11 +2155,18 @@ class BoundedCompactProjectionManifest:
         existing = self._projection_signatures_by_family.get(family)
         if existing is not None:
             return existing
+        if family in self._missing_fast_projection_signatures:
+            return None
         demand = self.family_demands.get(family)
         demand_includes_context = (
             demand is None or family.report_demand_includes_context(demand)
         )
-        demand_sig = self._demand_signature(family) if demand is not None else ""
+        uses_base = demand is None or demand.uses_base_cache_entries
+        demand_sig = (
+            self._demand_signature(family)
+            if demand is not None and not uses_base
+            else ""
+        )
         empty_signature = collected_family_items_content_signature(())
         resolved_signatures: list[str | None] = [None] * len(self.sources)
         pending_base: list[
@@ -2080,7 +2180,10 @@ class BoundedCompactProjectionManifest:
             signature = self._source_projection_signatures.get(key)
             if signature is None:
                 is_context_demand = demand is not None and self._is_context_demand_source(source)
-                if is_context_demand and not demand_includes_context:
+                if demand is not None and is_context_demand and (
+                    not demand_includes_context
+                    or not demand.includes_context_module(source.module_name)
+                ):
                     self._source_projection_signatures[key] = empty_signature
                     resolved_signatures[idx] = empty_signature
                     continue
@@ -2089,7 +2192,7 @@ class BoundedCompactProjectionManifest:
                     self._record_content_signature(source, family, signature)
                     resolved_signatures[idx] = signature
                     continue
-                if is_context_demand and demand is not None:
+                if is_context_demand and demand is not None and not uses_base:
                     pending_demand.append((idx, source))
                 else:
                     pending_base.append((idx, source, False))
@@ -2119,6 +2222,7 @@ class BoundedCompactProjectionManifest:
             for req_idx, (src_idx, source, is_ctx) in enumerate(pending_base):
                 hit = base_hits.get(req_idx)
                 if hit is None:
+                    self._missing_fast_projection_signatures.add(family)
                     return None
                 if is_ctx and demand is not None:
                     resolved: str | None
@@ -2132,6 +2236,7 @@ class BoundedCompactProjectionManifest:
                             demand_sig,
                         )
                         if resolved is None:
+                            self._missing_fast_projection_signatures.add(family)
                             return None
                     self._record_content_signature(source, family, resolved)
                     resolved_signatures[src_idx] = resolved
@@ -2139,6 +2244,7 @@ class BoundedCompactProjectionManifest:
                     self._record_content_signature(source, family, hit)
                     resolved_signatures[src_idx] = hit
         if any(sig is None for sig in resolved_signatures):
+            self._missing_fast_projection_signatures.add(family)
             return None
         combined = self._combined_projection_signature(
             family,
@@ -2222,6 +2328,43 @@ class BoundedCompactProjectionManifest:
             minimum_auto_work_items=2,
         )
         if group_plan.uses_process_pool:
+            filter_sequences: dict[
+                type[CollectedFamily], DeferredCompactProjectionFamily
+            ] = dict(self._preloaded_families)
+
+            def _filter_sequence(
+                family: type[CollectedFamily],
+            ) -> DeferredCompactProjectionFamily:
+                existing = filter_sequences.get(family)
+                if existing is not None:
+                    if self.fast_projection_signature(family) is None:
+                        for _ in existing:
+                            pass
+                        for source in existing.sources:
+                            source_key = family, source.resolved_path_text
+                            if source_key not in self._source_projection_signatures:
+                                self._source_family_items(
+                                    source, family, derive_content_identity=True
+                                )
+                        self._projection_signatures_by_family[family] = (
+                            self._combined_projection_signature(
+                                family,
+                                tuple(
+                                    self._source_projection_signatures[
+                                        family, source.resolved_path_text
+                                    ]
+                                    for source in existing.sources
+                                ),
+                            )
+                        )
+                        self._missing_fast_projection_signatures.discard(family)
+                    return existing
+                sequence = self.deferred_projections_for_family(
+                    family, derive_content_identity=True
+                )
+                filter_sequences[family] = sequence
+                return sequence
+
             groups = tuple(
                 sorted(
                     (
@@ -2234,9 +2377,7 @@ class BoundedCompactProjectionManifest:
                                 else detector_type_filter(
                                     tuple(detector_types),
                                     {
-                                        family: self.deferred_projections_for_family(
-                                            family, derive_content_identity=True
-                                        )
+                                        family: _filter_sequence(family)
                                         for family in families
                                     },
                                 )
@@ -2264,18 +2405,29 @@ class BoundedCompactProjectionManifest:
                 type[CollectedFamily], DeferredCompactProjectionFamily
             ] = {}
             for family, count in family_group_counts.items():
-                if count >= 2:
-                    sequence = self.deferred_projections_for_family(
-                        family, derive_content_identity=False
-                    )
+                if count >= 2 or family in self._preloaded_families:
+                    sequence = filter_sequences.get(family)
+                    if sequence is None:
+                        sequence = self.deferred_projections_for_family(
+                            family, derive_content_identity=False
+                        )
                     for _ in sequence:
                         pass
                     preloaded_families[family] = sequence
+                elif (
+                    family in filter_sequences
+                    and filter_sequences[family]._batch_preloaded
+                ):
+                    preloaded_families[family] = filter_sequences[family]
             preloaded_contexts: dict[Hashable, object] = {}
             if CompactModuleClassProjectionFamily in preloaded_families:
                 class_sequence = preloaded_families[CompactModuleClassProjectionFamily]
-                class_index = build_compact_class_family_index(
-                    cast(Sequence[CompactModuleClassProjection], class_sequence)
+                class_index = (
+                    self._preloaded_class_index
+                    if self._preloaded_class_index is not None
+                    else build_compact_class_family_index(
+                        cast(Sequence[CompactModuleClassProjection], class_sequence)
+                    )
                 )
                 class_context = CompactClassRepositoryContext(
                     projections=repository_settled_projections(
@@ -2301,6 +2453,12 @@ class BoundedCompactProjectionManifest:
                         CompactClassFamilyIndex.from_projection_groups
                     )
                 ] = class_index
+                if config == DetectorConfig():
+                    preloaded_contexts[
+                        CompactProjectionGroupContextCacheKey(
+                            CompactClassRepositoryContext.from_projection_groups
+                        )
+                    ] = class_context
             CompactGroupWorkerState.install(
                 CompactGroupWorkerState(
                     self,
@@ -2466,7 +2624,12 @@ class DeferredCompactProjectionFamily(DeferredBatchSequence[object]):
         demand_includes_context = (
             demand is None or family.report_demand_includes_context(demand)
         )
-        demand_sig = manifest._demand_signature(family) if demand is not None else ""
+        uses_base = demand is None or demand.uses_base_cache_entries
+        demand_sig = (
+            manifest._demand_signature(family)
+            if demand is not None and not uses_base
+            else ""
+        )
         demand_reqs: list[tuple[int, CompactProjectionCacheSource]] = []
         base_reqs: list[tuple[int, CompactProjectionCacheSource]] = []
         for idx, source in enumerate(self.sources):
@@ -2474,9 +2637,12 @@ class DeferredCompactProjectionFamily(DeferredBatchSequence[object]):
             if source_key in manifest.runtime_projections:
                 continue
             is_context_demand = demand is not None and manifest._is_context_demand_source(source)
-            if is_context_demand and not demand_includes_context:
+            if demand is not None and is_context_demand and (
+                not demand_includes_context
+                or not demand.includes_context_module(source.module_name)
+            ):
                 continue
-            if is_context_demand:
+            if is_context_demand and not uses_base:
                 demand_reqs.append((idx, source))
             else:
                 base_reqs.append((idx, source))
@@ -2517,15 +2683,18 @@ class DeferredCompactProjectionFamily(DeferredBatchSequence[object]):
             family = self.family
             demand = manifest.family_demands.get(family)
             is_context_demand = demand is not None and manifest._is_context_demand_source(source)
+            uses_base = demand is None or demand.uses_base_cache_entries
             items = (
                 family.project_cached_demand(raw_items, demand)
-                if is_context_demand and not demanded_cache_hit
+                if is_context_demand and not demanded_cache_hit and not uses_base
                 else raw_items
             )
             source_key = family, source.resolved_path_text
             if self.derive_content_identity:
                 source_signature = manifest._source_projection_signatures.get(source_key)
-                if source_signature is None and (not is_context_demand or demanded_cache_hit):
+                if source_signature is None and (
+                    not is_context_demand or demanded_cache_hit or uses_base
+                ):
                     source_signature = cached_sig
                 if source_signature is None:
                     source_signature = manifest._indexed_content_signature(source, family)
@@ -2741,8 +2910,40 @@ def analyze_compact_roots_with_cache(
 ) -> CompactPathAnalysisResult:
     """Run the complete detector set while retaining only compact global facts."""
 
+    normalized_roots = tuple(lexical_absolute_path(root) for root in roots)
+    with InstalledModule.cached_for_parse_cache(
+        parse_cache_dir=cache_dir,
+        use_parse_cache=use_parse_cache,
+        scanned=normalized_roots[0] if normalized_roots else None,
+    ):
+        return _analyze_compact_roots_with_cache_body(
+            normalized_roots,
+            config=config,
+            cache_dir=cache_dir,
+            analysis_cache_dir=analysis_cache_dir,
+            use_parse_cache=use_parse_cache,
+            parse_workers=parse_workers,
+            source_policy=source_policy,
+            report_scope=report_scope,
+            detector_types=detector_types,
+            include_semantic_descent_graph=include_semantic_descent_graph,
+        )
+
+
+def _analyze_compact_roots_with_cache_body(
+    roots: tuple[Path, ...],
+    config: DetectorConfig | None = None,
+    *,
+    cache_dir: Path | None = None,
+    analysis_cache_dir: Path | None = None,
+    use_parse_cache: bool = True,
+    parse_workers: int = 1,
+    source_policy: PythonSourcePathPolicy | None = None,
+    report_scope: AnalysisPathScope | None = None,
+    detector_types: tuple[type[IssueDetector], ...] | None = None,
+    include_semantic_descent_graph: bool = False,
+) -> CompactPathAnalysisResult:
     config = config or DetectorConfig()
-    roots = tuple(lexical_absolute_path(root) for root in roots)
     if detector_types is None:
         detector_types = default_detector_types_for_analysis()
     detector_types = config.selected_detector_types(detector_types)
@@ -3197,9 +3398,18 @@ def analyze_compact_roots_with_cache(
             empty_local_families = frozenset(
                 family
                 for family in projection_manifest.projection_families
-                if family.focused_report_local_only
-                and not family.has_focused_report_targets(
-                    target_projections_by_family[family]
+                if (
+                    family.focused_report_local_only
+                    and not family.has_focused_report_targets(
+                        target_projections_by_family[family]
+                    )
+                )
+                or (
+                    family.report_presence_predicate is not None
+                    and not family.report_presence_predicate(
+                        target_projections_by_family[family],
+                        config,
+                    )
                 )
             )
             if empty_local_families:
@@ -3262,6 +3472,33 @@ def analyze_compact_roots_with_cache(
         for family in projection_manifest.projection_families
         if family not in context_excluded_families
     )
+    product_flow_consumers = tuple(
+        detector_type
+        for detector_type in missing_global_detector_types
+        if CompactProductFlowModuleProjectionFamily
+        in cast(
+            type[CompactModuleProjectionDetectorMixin], detector_type
+        ).compact_projection_families()
+    )
+    focus_product_flow = bool(
+        report_scope is not None
+        and report_scope.has_report_filter
+        and CompactProductFlowModuleProjectionFamily in active_context_families
+        and product_flow_consumers
+        and all(
+            detector_type.scopes_product_flow_to_report_targets
+            for detector_type in product_flow_consumers
+        )
+    )
+    initial_active_context_families = (
+        tuple(
+            family
+            for family in active_context_families
+            if family is not CompactProductFlowModuleProjectionFamily
+        )
+        if focus_product_flow
+        else active_context_families
+    )
     build_requests: list[CompactProjectionBuildRequest] = []
     pending_existence_sources: list[
         tuple[
@@ -3296,7 +3533,7 @@ def analyze_compact_roots_with_cache(
             candidate_families = (
                 projection_manifest.projection_families
                 if include_local_findings
-                else active_context_families
+                else initial_active_context_families
             )
             if (
                 not projection_manifest.projection_families
@@ -3348,9 +3585,12 @@ def analyze_compact_roots_with_cache(
         ) in pending_existence_sources:
             family_indices: list[tuple[int, int | None]] = []
             for family in candidate_families:
+                demand = report_family_demands.get(family)
                 demand_sig = (
                     ""
-                    if include_local_findings or family not in report_family_demands
+                    if include_local_findings
+                    or demand is None
+                    or demand.uses_base_cache_entries
                     else projection_manifest._demand_signature(family)
                 )
                 primary_idx = len(existence_entries)
@@ -3409,6 +3649,7 @@ def analyze_compact_roots_with_cache(
                             (family, report_family_demands[family])
                             for family in missing_families
                             if family in report_family_demands
+                            and not report_family_demands[family].uses_base_cache_entries
                         )
                     ),
                     family_demand_signatures=(
@@ -3418,12 +3659,13 @@ def analyze_compact_roots_with_cache(
                             (family, projection_manifest._demand_signature(family))
                             for family in missing_families
                             if family in report_family_demands
+                            and not report_family_demands[family].uses_base_cache_entries
                         )
                     ),
                     bundle_families=(
                         projection_manifest.projection_families
                         if include_local_findings
-                        else active_context_families
+                        else initial_active_context_families
                     ),
                 )
             )
@@ -3448,7 +3690,7 @@ def analyze_compact_roots_with_cache(
         )
         scan_deadline_checkpoint("compact_projection_build")
         StructuralProgress(
-            f"Building compact projections for {len(build_requests)}/{len(projection_manifest.sources) or len(build_requests)} modules ({len(active_context_families)} context families)"
+            f"Building compact projections for {len(build_requests)}/{len(projection_manifest.sources) or len(build_requests)} modules ({len(initial_active_context_families)} context families)"
         ).publish()
         precomputed_schemas = {
             family: CollectedFamilySchemaIdentity.from_family(family)
@@ -3484,6 +3726,123 @@ def analyze_compact_roots_with_cache(
             )
         for batch in result.projection_batches:
             batch.add_to(projection_manifest, projection_source)
+    if focus_product_flow and projection_manifest.sources:
+        class_sequence = projection_manifest.deferred_projections_for_family(
+            CompactModuleClassProjectionFamily,
+            derive_content_identity=False,
+        )
+        class_projections = tuple(
+            cast(Sequence[CompactModuleClassProjection], class_sequence)
+        )
+        class_index = build_compact_class_family_index(class_projections)
+        projection_manifest._preloaded_families[
+            CompactModuleClassProjectionFamily
+        ] = class_sequence
+        projection_manifest._preloaded_class_index = class_index
+        sources_by_mod = {
+            source.module_name: source.source
+            for source in projection_manifest.sources
+        }
+        target_module_names = frozenset(
+            source.module_name for source in prebuilt_target_sources.values()
+        )
+        include_return_factories = any(
+            detector_type.product_flow_includes_return_factories
+            for detector_type in product_flow_consumers
+        )
+        focused_product_flow_names = (
+            CompactProductFlowRepository.focused_module_names_from_class_projections(
+                class_projections,
+                class_index,
+                sources_by_mod,
+                target_module_names,
+                include_return_factories=include_return_factories,
+            )
+        )
+        report_family_demands[CompactProductFlowModuleProjectionFamily] = (
+            CollectedFamilyModuleSubsetDemand(
+                included_module_names=focused_product_flow_names
+            )
+        )
+        projection_manifest._projection_signatures_by_family.pop(
+            CompactProductFlowModuleProjectionFamily, None
+        )
+        projection_manifest._missing_fast_projection_signatures.discard(
+            CompactProductFlowModuleProjectionFamily
+        )
+        focused_context_sources = tuple(
+            source
+            for source in projection_manifest.sources
+            if source.module_name in focused_product_flow_names
+            and source.module_name not in target_module_names
+        )
+        if focused_context_sources:
+            pf_entries: list[
+                tuple[CollectedFamilyCacheContext, type[CollectedFamily[object]], str]
+            ] = [
+                (
+                    source,
+                    cast(
+                        type[CollectedFamily[object]],
+                        CompactProductFlowModuleProjectionFamily,
+                    ),
+                    "",
+                )
+                for source in focused_context_sources
+            ]
+            pf_existing = CollectedFamilyCacheContext.existing_entries_for_contexts(
+                pf_entries
+            )
+            pf_build_requests = [
+                CompactProjectionBuildRequest(
+                    source=source,
+                    missing_families=(CompactProductFlowModuleProjectionFamily,),
+                    config=config,
+                    local_detector_types=(),
+                    bundle_families=(CompactProductFlowModuleProjectionFamily,),
+                )
+                for idx, source in enumerate(focused_context_sources)
+                if idx not in pf_existing
+            ]
+            if pf_build_requests:
+                pf_worker_plan = DetectorAnalysisWorkerPlan(
+                    requested_worker_count=parse_workers,
+                    work_item_count=len(pf_build_requests),
+                    minimum_auto_work_items=2,
+                )
+                ordered_pf_requests = sorted(
+                    pf_build_requests,
+                    key=lambda request: (
+                        -PythonModuleInputs.current().file_stat(request.source.path).size,
+                        str(request.source.path),
+                    ),
+                )
+                StructuralProgress(
+                    f"Building focused product-flow projections for {len(pf_build_requests)}/{len(focused_context_sources)} context modules"
+                ).publish()
+                pf_family = cast(
+                    type[CollectedFamily[object]],
+                    CompactProductFlowModuleProjectionFamily,
+                )
+                pf_schemas: dict[
+                    type[CollectedFamily[object]], CollectedFamilySchemaIdentity
+                ] = {
+                    pf_family: CollectedFamilySchemaIdentity.from_family(pf_family)
+                }
+                with CollectedFamilySchemaIdentity.with_worker_schemas(pf_schemas):
+                    pf_results = pf_worker_plan.map(
+                        build_compact_projection_shard,
+                        ordered_pf_requests,
+                    )
+                pf_source_by_path = {
+                    PythonModuleInputs.current().normalized_path(request.source.path): request.source
+                    for request in pf_build_requests
+                }
+                for result in pf_results:
+                    normalized_path = PythonModuleInputs.current().normalized_path(result.path)
+                    pf_source = pf_source_by_path[normalized_path]
+                    for batch in result.projection_batches:
+                        batch.add_to(projection_manifest, pf_source)
     gc.collect()
     preparation_seconds = perf_counter() - started - local_analysis_seconds
     join_started = perf_counter()
@@ -3519,6 +3878,9 @@ def analyze_compact_roots_with_cache(
         )
 
     if aggregate_lookup.status.can_reuse_findings:
+        projection_manifest.preload_fast_projection_signatures(
+            projection_manifest.projection_families
+        )
         fast_missing_global_detector_types: list[type[IssueDetector]] = []
         for detector_type in missing_global_detector_types:
             compact_type = cast(
@@ -3622,23 +3984,18 @@ def analyze_compact_roots_with_cache(
             analysis_cache.store(detector_identity, retained_findings)
             extend_report_findings(retained_findings)
 
-        with InstalledModule.cached_for_parse_cache(
-            parse_cache_dir=cache_dir,
-            use_parse_cache=use_parse_cache,
-            scanned=roots[0] if roots else None,
-        ):
-            projection_manifest.findings_by_detector(
-                config,
-                finding_consumer=consume_global_detector_findings,
-                stream_consumer=consume_global_detector_stream,
-                detector_type_filter=(
-                    filter_projection_cached_detector_types
-                    if aggregate_lookup.status.can_reuse_findings
-                    else None
-                ),
-                retain_findings=False,
-                worker_count=parse_workers,
-            )
+        projection_manifest.findings_by_detector(
+            config,
+            finding_consumer=consume_global_detector_findings,
+            stream_consumer=consume_global_detector_stream,
+            detector_type_filter=(
+                filter_projection_cached_detector_types
+                if aggregate_lookup.status.can_reuse_findings
+                else None
+            ),
+            retain_findings=False,
+            worker_count=parse_workers,
+        )
     findings = (
         list(aggregate_lookup.findings)
         if aggregate_lookup.status.is_hit

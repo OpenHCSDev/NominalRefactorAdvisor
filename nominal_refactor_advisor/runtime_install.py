@@ -211,6 +211,7 @@ class RuntimePublication:
         for name in self.ref.command_names:
             self.link(self.layout.launcher_dir / name, self.layout.command(name))
         self.link(self.layout.current, self.ref.root)
+        self.layout.prune_unreferenced_runtimes(writer)
         print(self.ref.manifest.to_json())
 
 
@@ -238,6 +239,7 @@ def run_install_argv(argv: Sequence[str]) -> int:
         python=args.python, command_timeout=args.command_timeout, cache_home=args.cache_home,
     )
     with layout.writing() as writer:
+        layout.prune_unreferenced_runtimes(writer)
         ref = build.build()
         RuntimePublication(layout, ref, build).publish(writer)
     return 0

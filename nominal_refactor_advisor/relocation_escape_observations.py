@@ -22,7 +22,11 @@ from dataclasses import dataclass
 from typing import ClassVar, Generic, TypeVar
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import ModuleSyntaxIndex, ParsedModule
+from nominal_refactor_advisor.ast_tools import (
+    ModuleSyntaxIndex,
+    ParsedModule,
+    PresenceSiteModuleFamilyMixin,
+)
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.restated_fact_observations import (
@@ -81,6 +85,7 @@ class ScanModule(RestatingSiteModule, Generic[ScanSiteT, ScanFactsT]):
 
 
 class ScanSiteFamily(
+    PresenceSiteModuleFamilyMixin,
     SiteModuleFamily[ScanModule[ScanSiteT, ScanFactsT]],
     Generic[ScanSiteT, ScanFactsT],
 ):

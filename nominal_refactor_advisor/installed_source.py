@@ -18,7 +18,10 @@ from nominal_refactor_advisor.ast_tools import (
     ParsedModule,
     SourceModule,
 )
-from nominal_refactor_advisor.cache_paths import ParseCacheDirectory
+from nominal_refactor_advisor.cache_paths import (
+    ParseCacheDirectory,
+    advisor_cache_layout,
+)
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.source_identity import (
@@ -98,8 +101,13 @@ class InstalledModule:
     ) -> AbstractContextManager[None]:
         """Use the collected-family cache directory derived from `parse_cache_dir` when unset."""
 
+        effective_parse_cache_dir = (
+            parse_cache_dir
+            if parse_cache_dir is not None or not use_parse_cache
+            else advisor_cache_layout.parse_cache_dir()
+        )
         family_cache_dir = ParseCacheDirectory(
-            parse_cache_dir=parse_cache_dir,
+            parse_cache_dir=effective_parse_cache_dir,
             use_parse_cache=use_parse_cache,
         ).collected_family_cache_dir
         return cls.cached_if_unset(family_cache_dir, scanned=scanned)

@@ -1081,6 +1081,7 @@ def _module_expression_shapes(
 
 class ModuleExpressionShapeFamily(ShapeFamily[ModuleExpressionShape]):
     item_type = ModuleExpressionShape
+    report_presence_predicate = staticmethod(lambda items, config: bool(items))
 
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[ModuleExpressionShape]:

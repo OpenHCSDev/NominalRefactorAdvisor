@@ -616,6 +616,8 @@ class IssueDetector(
         return False
 
     supports_focused_report_scope: ClassVar[bool] = False
+    scopes_product_flow_to_report_targets: ClassVar[bool] = False
+    product_flow_includes_return_factories: ClassVar[bool] = False
 
     @classmethod
     def allows_unfocused_global_shard(cls) -> bool:
@@ -1195,6 +1197,16 @@ class CompactClassRepositoryContext:
             projections=resolved,
             config=config,
             class_index=build_compact_class_family_index(index_source),
+        )
+
+    @classmethod
+    def from_projection_groups(
+        cls,
+        projections_by_family: CompactProjectionGroups,
+    ) -> CompactClassRepositoryContext:
+        return cls.from_projections(
+            CompactModuleClassProjectionFamily.modules_in(projections_by_family),
+            DetectorConfig(),
         )
 
     @classmethod

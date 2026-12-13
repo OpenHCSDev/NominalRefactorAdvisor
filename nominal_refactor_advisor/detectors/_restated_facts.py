@@ -26,6 +26,7 @@ from nominal_refactor_advisor.codemod import RefactorRecipeOperation
 from nominal_refactor_advisor.class_index import (
     ProvedUnbound,
     CompactClassFamilyIndex,
+    CompactIndexedClass,
     CompactModuleClassProjectionFamily,
     ModuleClassTypingProjection,
 )
@@ -1684,36 +1685,8 @@ class PartialPolicyBypassContext:
 def _partial_policy_bypass_context(
     projections_by_family: CompactProjectionGroups,
 ) -> PartialPolicyBypassContext:
-    projections = CompactModuleClassProjectionFamily.modules_in(projections_by_family)
     index = CompactClassFamilyIndex.from_projection_groups(projections_by_family)
-    typing = DeclaredReceiverTyping.from_projections(projections, index)
-    call_modules = ReceiverMethodCallSiteFamily.modules_in(projections_by_family)
     scanned = index.classes_by_symbol
-
-    # Collect class `self.<method>` delegation graphs across all scanned modules.
-    self_calls_by_class: dict[str, dict[str, frozenset[str]]] = {}
-    for mod in call_modules:
-        for profile in mod.class_self_calls:
-            self_calls_by_class[profile.class_symbol] = {
-                m: frozenset(calls) for m, calls in profile.method_self_calls
-            }
-
-    # Resolve instance-only consumer sites once, indexing each site by its resolved instance symbols.
-    instance_sites: list[tuple[ReceiverMethodCallSite, frozenset[str], dict[str, int]]] = []
-    sites_by_symbol: dict[str, list[int]] = defaultdict(list)
-    for mod in call_modules:
-        for site in mod.sites:
-            inst_syms = site.owner.instance_class_symbols(typing)
-            if not inst_syms:
-                continue
-            sym_set = frozenset(inst_syms)
-            idx_pos = len(instance_sites)
-            instance_sites.append((site, sym_set, dict(site.called_methods)))
-            for sym in sym_set:
-                sites_by_symbol[sym].append(idx_pos)
-
-    if not instance_sites:
-        return PartialPolicyBypassContext(())
 
     def _has_external_base(lineage: frozenset[str]) -> bool:
         return any(
@@ -1724,7 +1697,10 @@ def _partial_policy_bypass_context(
             for ref in scanned[sym].base_references
         )
 
-    groups: list[PartialPolicyBypassGroup] = []
+    candidate_families: list[
+        tuple[str, CompactIndexedClass, frozenset[str], frozenset[str], list[str]]
+    ] = []
+    candidate_family_symbols: set[str] = set()
     for root_sym in sorted(scanned):
         descendants = frozenset(
             sym for sym in index.descendant_symbols(root_sym) if sym in scanned
@@ -1756,7 +1732,47 @@ def _partial_policy_bypass_context(
         )
         if not policy_methods:
             continue
+        candidate_families.append(
+            (root_sym, root_indexed, family, lineage, policy_methods)
+        )
+        candidate_family_symbols.update(family)
 
+    if not candidate_families:
+        return PartialPolicyBypassContext(())
+
+    projections = CompactModuleClassProjectionFamily.modules_in(projections_by_family)
+    typing = DeclaredReceiverTyping.from_projections(projections, index)
+    call_modules = ReceiverMethodCallSiteFamily.modules_in(projections_by_family)
+
+    # Collect class `self.<method>` delegation graphs across all scanned modules.
+    self_calls_by_class: dict[str, dict[str, frozenset[str]]] = {}
+    for mod in call_modules:
+        for profile in mod.class_self_calls:
+            self_calls_by_class[profile.class_symbol] = {
+                m: frozenset(calls) for m, calls in profile.method_self_calls
+            }
+
+    # Resolve instance-only consumer sites once, indexing each site by its resolved instance symbols.
+    instance_sites: list[tuple[ReceiverMethodCallSite, frozenset[str], dict[str, int]]] = []
+    sites_by_symbol: dict[str, list[int]] = defaultdict(list)
+    for mod in call_modules:
+        for site in mod.sites:
+            inst_syms = site.owner.instance_class_symbols(typing)
+            if not inst_syms:
+                continue
+            sym_set = frozenset(inst_syms)
+            if sym_set.isdisjoint(candidate_family_symbols):
+                continue
+            idx_pos = len(instance_sites)
+            instance_sites.append((site, sym_set, dict(site.called_methods)))
+            for sym in sym_set:
+                sites_by_symbol[sym].append(idx_pos)
+
+    if not instance_sites:
+        return PartialPolicyBypassContext(())
+
+    groups: list[PartialPolicyBypassGroup] = []
+    for root_sym, root_indexed, family, lineage, policy_methods in candidate_families:
         # Gather all external instance sites whose resolved instance classes lie within `family`.
         candidate_indices: set[int] = set()
         for sym in family:
