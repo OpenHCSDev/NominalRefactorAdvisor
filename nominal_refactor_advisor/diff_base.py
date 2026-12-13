@@ -111,10 +111,6 @@ from nominal_refactor_advisor.ast_projection import ExpressionReference, Shallow
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactIndexedClass,
-    CompactModuleClassHeader,
-    CompactModuleClassProjectionFamily,
-    build_compact_class_family_index,
-    repository_settled_projections,
 )
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.class_index import CompactRepositoryPublicExposureIndex
@@ -701,25 +697,9 @@ def _primary_repo_base(
 def _compact_class_family_index_for_modules(
     modules: ParsedModuleSet,
 ) -> CompactClassFamilyIndex:
-    """Build or reuse a scan-cached compact class-family index without disk-unpickling body projections."""
+    """Reuse the scan-cached compact class-family index backed by `CompactModuleClassHeaderFamily`."""
 
-    projections = repository_settled_projections(
-        tuple(
-            batch.items[0]
-            if (
-                batch := module.in_memory_family_batch(
-                    CompactModuleClassProjectionFamily
-                )
-            )
-            is not None
-            and len(batch.items) == 1
-            else CompactModuleClassHeader.declared_in(
-                module, include_body_facets=False
-            )
-            for module in modules.modules
-        )
-    )
-    return build_compact_class_family_index(projections)
+    return CompactClassFamilyIndex.from_modules(modules.modules)
 
 
 class _HeadClassFamilyIndexHolder:
@@ -782,12 +762,23 @@ def _build_touched_family_contexts(
     ):
         return ()
     class_index = class_index_holder.index()
+    changed_abs = {
+        str((repo_root / rel_path).resolve()): rel_path
+        for rel_path in (*whole_files, *changed_lines_by_file)
+    }
+    rel_by_file_path = {
+        module.file_path: changed_abs[module.resolved_file_path]
+        for module in head_modules
+        if module.resolved_file_path in changed_abs
+    }
     contexts: list[TouchedClassFamilyContext] = []
-    for sym, decl in sorted(
-        class_index.classes_by_symbol.items(),
-        key=lambda item: (item[1].file_path, item[1].line, item[0]),
-    ):
-        rel_path = _relative_posix(decl.file_path, repo_root)
+    touched_decls = [
+        (sym, decl, rel_path)
+        for sym, decl in class_index.classes_by_symbol.items()
+        if (rel_path := rel_by_file_path.get(decl.file_path)) is not None
+    ]
+    touched_decls.sort(key=lambda item: (item[1].file_path, item[1].line, item[0]))
+    for sym, decl, rel_path in touched_decls:
         is_whole = rel_path in whole_files
         changed_lines = changed_lines_by_file.get(rel_path, frozenset())
         if not is_whole and not changed_lines:
@@ -2177,7 +2168,7 @@ def _newly_orphaned_attribute_read_findings(
     deleted_names = frozenset(name for names in deleted_by_class.values() for name in names)
     writes_by_name = index.accesses_by_name(WriteAccess)
     instance_writes: dict[str, set[str]] = defaultdict(set)
-    written_anywhere = deleted_names & writes_by_name.keys()
+    written_anywhere = frozenset(name for name in deleted_names if name in writes_by_name)
     for name in written_anywhere:
         for _path, _line, _scope, _mode, _hint, _loop, receiver in writes_by_name[name]:
             if receiver:
