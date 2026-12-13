@@ -39,6 +39,7 @@ from nominal_refactor_advisor.ast_tools import (
     ParsedModule,
     ParsedModuleSet,
     ParsedModuleSetFact,
+    PresenceSiteModuleFamilyMixin,
     PythonModuleRootParser,
     PythonSourcePathDiscovery,
     PythonSourcePathPolicy,
@@ -1147,7 +1148,9 @@ class EmptySubclassSiteModule(RestatingSiteModule):
     uses: tuple[NameUse, ...] = ()
 
 
-class EmptySubclassSiteFamily(ShapeFamily[EmptySubclassSiteModule]):
+class EmptySubclassSiteFamily(
+    PresenceSiteModuleFamilyMixin, ShapeFamily[EmptySubclassSiteModule]
+):
     """Top-level empty subclasses, one site each, with the module's name uses."""
 
     item_type = EmptySubclassSiteModule
@@ -1945,7 +1948,9 @@ def enum_uses(
     return member_uses, class_uses, groups
 
 
-class EnumUseSiteFamily(ShapeFamily[EnumUseModule]):
+class EnumUseSiteFamily(
+    PresenceSiteModuleFamilyMixin, ShapeFamily[EnumUseModule]
+):
     """Literal-valued classes, one site each, and the module's enum-shaped spellings.
 
     Owners are spelled names that some scanned class could be: capitalised,

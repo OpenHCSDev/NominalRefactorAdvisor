@@ -2914,9 +2914,12 @@ class _OwnerClassQualnameProbe(ShallowAstNodeProbe):
         self.is_class = True
 
 
-class IteratedAbsenceSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
+class IteratedAbsenceSiteFamily(
+    PresenceSiteModuleFamilyMixin, RestatingSiteFamily[RestatingSiteModule]
+):
     """`for` loops and comprehensions iterating over calls or locally bound wrapper calls."""
 
+    focused_report_local_only = True
     item_type = RestatingSiteModule
 
     @classmethod

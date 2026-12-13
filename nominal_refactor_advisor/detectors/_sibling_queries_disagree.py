@@ -272,6 +272,7 @@ class FunctionCallsProjectionFamily(RestatingSiteFamily[FunctionCallsModule]):
     """Per-module projection of every function's method calls and filtered siblings."""
 
     item_type = FunctionCallsModule
+    cache_payload_max_bytes = 2_000_000
     focused_report_local_only = False
 
     @classmethod

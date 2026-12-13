@@ -175,6 +175,7 @@ from nominal_refactor_advisor.detectors._base import (
     CompactMultiProjectionCandidateDetector,
     CompactProjectionGroups,
     ConcreteConfigFieldProbeCandidate,
+    FocusedCompactScopeContext,
     ConfiguredModuleCollectorCandidateDetector,
     DetectorConfig,
     finding_spec_template,
@@ -1571,25 +1572,20 @@ def _collect_repeated_builder_call_source_demand(
     return list(demand.project(tuple(builders)))
 
 
+def _has_repeated_builder_items(items: tuple[object, ...], config: object) -> bool:
+    del config
+    return bool(items)
+
+
 class RepeatedBuilderCallShapeProjectionFamily(CollectedFamily[BuilderCallShape]):
     """Persist normalized builder calls for repository-wide grouping."""
 
     item_type = BuilderCallShape
     cache_payload_max_bytes = 3_000_000
+    report_presence_predicate = staticmethod(_has_repeated_builder_items)
     source_collector = staticmethod(_native_repeated_builder_call_shapes)
     source_demand_collector = staticmethod(_collect_repeated_builder_call_source_demand)
     ast_demand_collector = staticmethod(_collect_repeated_builder_call_ast_demand)
-
-    @classmethod
-    def report_demand(
-        cls,
-        target_items: tuple[object, ...],
-        config: object,
-    ) -> RepeatedBuilderCallProjectionDemand:
-        """Derive the repeated-builder keys needed by the report scope."""
-
-        del cls, config
-        return RepeatedBuilderCallProjectionDemand.from_report_targets(target_items)
 
     @classmethod
     def project_cached_demand(
@@ -1738,6 +1734,68 @@ class RepeatedBuilderCallDetector(
         CompactModuleClassProjectionFamily,
     )
     supports_focused_report_scope = True
+
+    @classmethod
+    def focused_context_modules_by_family(
+        cls,
+        scope_context: FocusedCompactScopeContext,
+    ) -> dict[type[CollectedFamily], frozenset[str] | None]:
+        target_builders = tuple(
+            item
+            for item in scope_context.target_items_by_family.get(
+                RepeatedBuilderCallShapeProjectionFamily, ()
+            )
+            if isinstance(item, BuilderCallShape)
+        )
+        if not target_builders:
+            return {}
+        class_projections = scope_context.class_projections
+        resolver = CompactClassReferenceResolver.from_index(
+            class_projections, scope_context.class_index
+        )
+        module_name_by_file = {
+            proj.file_path: proj.module_name for proj in class_projections
+        }
+        target_symbols: set[str] = set()
+        watched_names: set[str] = set()
+        for builder in target_builders:
+            mod_name = module_name_by_file.get(builder.file_path)
+            if mod_name is None:
+                continue
+            sym = resolver.symbol_for(
+                module_name=mod_name,
+                reference_parts=(builder.callee_name,),
+                allow_unique_unqualified=False,
+            )
+            if sym is not None:
+                target_symbols.add(sym)
+                watched_names.add(builder.callee_name)
+                watched_names.add(sym.rpartition(".")[2])
+        if not target_symbols:
+            return {}
+        matching: set[str] = set(scope_context.target_module_names)
+        sources_by_mod = scope_context.sources_by_mod
+        for proj in class_projections:
+            mod_name = proj.module_name
+            if mod_name in matching:
+                continue
+            src = sources_by_mod.get(mod_name, "")
+            if any(name in src for name in watched_names) or proj.star_import_origins:
+                matching.add(mod_name)
+                continue
+            for local_name, _target in proj.import_aliases:
+                if (
+                    resolver.symbol_for(
+                        module_name=mod_name,
+                        reference_parts=(local_name,),
+                        allow_unique_unqualified=False,
+                    )
+                    in target_symbols
+                ):
+                    matching.add(mod_name)
+                    break
+        return {RepeatedBuilderCallShapeProjectionFamily: frozenset(matching)}
+
     detector_id = "repeated_builder_calls"
     finding_spec = certified_spec(
         PatternId.AUTHORITATIVE_SCHEMA,

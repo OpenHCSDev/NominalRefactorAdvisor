@@ -26,7 +26,9 @@ from nominal_refactor_advisor.class_identity_observations import (
 from nominal_refactor_advisor.detectors._base import (
     CompactProjectionGroups,
     DetectorConfig,
+    FocusedCompactScopeContext,
 )
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteModule
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.refactors.declaration_reference import (
     DeclarationReferenceFindingRecipeSynthesizer,
@@ -136,6 +138,49 @@ class RestatedIdentityDetector(
 
     module_projection_families = (IdentitySpellingFamily, DeclaredIdentityFamily)
     supports_focused_report_scope = True
+
+    @classmethod
+    def focused_context_modules_by_family(
+        cls,
+        scope_context: FocusedCompactScopeContext,
+    ) -> dict[type[CollectedFamily], frozenset[str] | None]:
+        local_decl_strings: set[str] = set(scope_context.target_module_names)
+        for item in scope_context.target_items_by_family.get(
+            DeclaredIdentityFamily, ()
+        ):
+            if isinstance(item, ModuleDeclarations):
+                for cls_decl in item.classes:
+                    local_decl_strings.add(cls_decl.name)
+                    for _attr, val in cls_decl.constants:
+                        local_decl_strings.add(val)
+                    for _attr, val in cls_decl.keywords:
+                        local_decl_strings.add(val)
+                    for val in cls_decl.enumerators:
+                        local_decl_strings.add(val)
+        local_decl_strings.discard("")
+        has_target_sites = any(
+            isinstance(item, RestatingSiteModule) and bool(item.sites)
+            for item in scope_context.target_items_by_family.get(
+                IdentitySpellingFamily, ()
+            )
+        )
+        if not local_decl_strings and not has_target_sites:
+            return {}
+        matching: set[str] = set(scope_context.target_module_names)
+        if local_decl_strings:
+            quoted_literal_re = re.compile(r"""(?:'([^'\n\\]+)'|"([^"\n\\]+)")""")
+            for mod_name, src in scope_context.sources_by_mod.items():
+                if mod_name in matching:
+                    continue
+                if any(
+                    (match.group(1) or match.group(2)) in local_decl_strings
+                    for match in quoted_literal_re.finditer(src)
+                ):
+                    matching.add(mod_name)
+        return {
+            IdentitySpellingFamily: frozenset(matching),
+            DeclaredIdentityFamily: None,
+        }
     restated = RestatedFact(
         fact="The string spells a declared identity (a class name, a module's dotted name, a family member's distinct spelling, or an enum member's value), a second copy of it that a rename or a same-spelled sibling breaks silently.",
         owner="The owner is the declaration itself: the class object, the imported module, a method the family declares, or the enum member.",

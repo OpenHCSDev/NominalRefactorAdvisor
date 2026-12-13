@@ -1099,11 +1099,17 @@ class ParsedModule(ModulePathRecord):
         self,
         family: type[CollectedFamily[ShapeItemT]],
         demand: object | None = None,
+        *,
+        skip_disk_cache_read: bool = False,
     ) -> CollectedFamilyBatch[ShapeItemT]:
         """One family's items from this parse, or one demanded view of them,
         collected once and retaining the signature returned by the cache authority."""
 
-        cached = self.cached_family_batch(family, demand)
+        cached = (
+            self.in_memory_family_batch(family, demand)
+            if skip_disk_cache_read
+            else self.cached_family_batch(family, demand)
+        )
         if cached is not None:
             return cached
         signature = (
@@ -2368,6 +2374,7 @@ class CollectedFamily(
     ] = None
     report_demand_context_predicate: ClassVar[Callable[[object], bool] | None] = None
     focused_report_local_only: ClassVar[bool] = False
+    focused_report_always_full_context: ClassVar[bool] = False
 
     @classmethod
     def resolved_cache_payload_max_bytes(cls, default: int) -> int:
@@ -2565,7 +2572,7 @@ class _FamilySqliteStore[ValueT]:
     VALUE_COLUMN: ClassVar[str]
     _SCHEMA_SQL: ClassVar[str]
     _CHUNK_SIZE: ClassVar[int] = 900
-    _FLUSH_THRESHOLD: ClassVar[int] = 256
+    _FLUSH_THRESHOLD: ClassVar[int] = 4096
     _conns: ClassVar[dict[tuple[int, Path, str], sqlite3.Connection]] = {}
     _pending: ClassVar[dict[tuple[int, Path, str], dict[str, object]]] = {}
     _stores_by_filename: ClassVar[dict[str, type[_FamilySqliteStore[object]]]] = {}
@@ -3097,6 +3104,24 @@ class _StableCacheHasher:
         self._update_text(value)
 
     def _sub_digest(self, value: object) -> bytes:
+        if type(value) is str:
+            text = cast(str, value)
+            for root in self.roots:
+                if text.startswith(root) and (
+                    len(text) == len(root) or text[len(root)] == "/"
+                ):
+                    encoded = text[len(root) :].encode("utf-8", "surrogatepass")
+                    return hashlib.blake2s(
+                        b"C" + len(encoded).to_bytes(8, "little") + encoded,
+                        digest_size=16,
+                    ).digest()
+                if root in text:
+                    self.bound_to_checkout = True
+            encoded = text.encode("utf-8", "surrogatepass")
+            return hashlib.blake2s(
+                b"S" + len(encoded).to_bytes(8, "little") + encoded,
+                digest_size=16,
+            ).digest()
         sub = _StableCacheHasher(None)
         sub.roots = self.roots
         sub.feed(value)
@@ -3364,6 +3389,9 @@ class CollectedFamilyCacheContext(ModulePathRecord):
 
     source_signature: str
     family_cache_dir: Path | None
+    _identity_cache: dict[
+        tuple[type[CollectedFamily[object]], str], CollectedFamilyCacheIdentity
+    ] = field(default_factory=dict, init=False, repr=False, compare=False)
 
     @classmethod
     def from_source(
@@ -3503,13 +3531,20 @@ class CollectedFamilyCacheContext(ModulePathRecord):
         family: type[CollectedFamily[ShapeItemT]],
         demand_signature: str = "",
     ) -> CollectedFamilyCacheIdentity:
-        return _cached_family_cache_identity(
+        fam_key = cast(type[CollectedFamily[object]], family)
+        key = (fam_key, demand_signature)
+        cached = self._identity_cache.get(key)
+        if cached is not None:
+            return cached
+        resolved = _cached_family_cache_identity(
             self.identity_path_text,
             self.module_name,
             self.source_signature,
-            cast(type[CollectedFamily[object]], family),
+            fam_key,
             demand_signature,
         )
+        self._identity_cache[key] = resolved
+        return resolved
 
     def entry_exists(
         self,

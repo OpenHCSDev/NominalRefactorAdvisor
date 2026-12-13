@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import (
+    CollectedFamily,
     CollectedFamilyCacheContext,
     ParsedModule,
     ParsedModuleSet,
@@ -23,6 +24,7 @@ from nominal_refactor_advisor.detectors._base import (
     CompactClassIndexMultiProjectionDetector,
     CompactProjectionGroups,
     DetectorConfig,
+    FocusedCompactScopeContext,
     IssueDetector,
     ShallowMethodVisitor,
     finding_spec_template,
@@ -249,6 +251,56 @@ class SiblingOverrideBlockDetector(
     """Detect >=2 sibling overrides repeating an identical chained 2-statement computation block."""
 
     supports_focused_report_scope = True
+
+    @classmethod
+    def focused_context_modules_by_family(
+        cls,
+        scope_context: FocusedCompactScopeContext,
+    ) -> dict[type[CollectedFamily], frozenset[str] | None]:
+        class_index = scope_context.class_index
+        classes = class_index.classes_by_symbol
+        target_paths = scope_context.target_file_paths
+        target_symbols = frozenset(
+            sym for sym, indexed in classes.items() if indexed.file_path in target_paths
+        )
+        if not target_symbols:
+            return {}
+        descendants_by_symbol: dict[str, list[str]] = defaultdict(list)
+        for sym in classes:
+            for anc in class_index.ancestor_symbols(sym):
+                descendants_by_symbol[anc].append(sym)
+        target_syms_with_blocks: set[str] = set()
+        for mod in scope_context.target_items_by_family.get(
+            SiblingOverrideBlockProjectionFamily, ()
+        ):
+            for site in mod.sites:  # type: ignore[attr-defined]
+                if not site.blocks:
+                    continue
+                site_sym = class_index.symbol_for(
+                    file_path=site.file_path,
+                    qualname=site.class_qualname,
+                )
+                if site_sym:
+                    target_syms_with_blocks.add(site_sym)
+        relevant_ancestors: set[str] = {
+            sym
+            for sym in target_symbols
+            if len(descendants_by_symbol.get(sym, ())) >= 2
+        }
+        for sym in target_syms_with_blocks:
+            relevant_ancestors.update(class_index.ancestor_symbols(sym))
+        if not relevant_ancestors:
+            return {}
+        needed_symbols: set[str] = set(relevant_ancestors)
+        for anc in relevant_ancestors:
+            for sub in descendants_by_symbol.get(anc, ()):
+                needed_symbols.add(sub)
+                needed_symbols.update(class_index.ancestor_symbols(sub))
+        return {
+            SiblingOverrideBlockProjectionFamily: scope_context.module_names_for_symbols(
+                needed_symbols
+            )
+        }
     module_projection_families = (
         SiblingOverrideBlockProjectionFamily,
         CompactModuleClassProjectionFamily,

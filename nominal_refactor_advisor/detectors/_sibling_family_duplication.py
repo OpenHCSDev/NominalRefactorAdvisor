@@ -33,6 +33,7 @@ from nominal_refactor_advisor.ast_projection import (
     ShallowAstNodeProbe,
 )
 from nominal_refactor_advisor.ast_tools import (
+    CollectedFamily,
     ParsedModule,
     ParsedModuleSet,
     PresenceSiteModuleFamilyMixin,
@@ -55,6 +56,7 @@ from nominal_refactor_advisor.detectors._base import (
     CompactProjectionCandidateDetector,
     CompactProjectionGroups,
     DetectorConfig,
+    FocusedCompactScopeContext,
     IssueDetector,
     finding_spec_template,
 )
@@ -669,6 +671,36 @@ class ParallelUnrootedFamilyDetector(
         BoundedByteCacheStateSiteFamily,
     )
     supports_focused_report_scope = True
+
+    @classmethod
+    def focused_context_modules_by_family(
+        cls,
+        scope_context: FocusedCompactScopeContext,
+    ) -> dict[type[CollectedFamily], frozenset[str] | None]:
+        class_index = scope_context.class_index
+        target_paths = scope_context.target_file_paths
+        target_unrooted = [
+            decl
+            for decl in class_index.classes_by_symbol.values()
+            if decl.file_path in target_paths
+            and _is_unrooted_concrete_class(decl, class_index)
+        ]
+        if not target_unrooted:
+            return {}
+        has_target_bounded = any(
+            item.sites  # type: ignore[attr-defined]
+            for item in scope_context.target_items_by_family.get(
+                BoundedByteCacheStateSiteFamily, ()
+            )
+        )
+        if not has_target_bounded:
+            return {BoundedByteCacheStateSiteFamily: frozenset()}
+        bytes_mods = frozenset(
+            mod_name
+            for mod_name, src in scope_context.sources_by_mod.items()
+            if "bytes" in src.lower()
+        )
+        return {BoundedByteCacheStateSiteFamily: bytes_mods}
     finding_spec = finding_spec_template(
         PatternId.PARALLEL_UNROOTED_FAMILY,
         "Parallel unrooted MRO-1 classes repeat a role suffix or bounded-byte cache state",

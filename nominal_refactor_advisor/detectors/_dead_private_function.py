@@ -13,8 +13,15 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
-from nominal_refactor_advisor.detectors._base import DetectorConfig
+from nominal_refactor_advisor.ast_tools import (
+    CollectedFamily,
+    ParsedModule,
+    ParsedModuleSet,
+)
+from nominal_refactor_advisor.detectors._base import (
+    DetectorConfig,
+    FocusedCompactScopeContext,
+)
 from nominal_refactor_advisor.detectors._relocation_escapes import (
     FileScopedEscapeDetector,
     is_test_module_path,
@@ -105,6 +112,31 @@ class DeadPrivateFunctionDetector(
 
     module_projection_family = DeadPrivateFunctionSiteFamily
     supports_focused_report_scope = True
+
+    @classmethod
+    def focused_context_modules_by_family(
+        cls,
+        scope_context: FocusedCompactScopeContext,
+    ) -> dict[type[CollectedFamily], frozenset[str] | None]:
+        remaining = frozenset(
+            site.group
+            for item in scope_context.target_items_by_family.get(
+                DeadPrivateFunctionSiteFamily, ()
+            )
+            if isinstance(item, ScanModule)
+            for site in item.sites
+        )
+        if not remaining:
+            return {}
+        matching = frozenset(
+            mod_name
+            for mod_name, src in scope_context.sources_by_mod.items()
+            if any(name in src for name in remaining)
+            or "\\x" in src
+            or "\\u" in src
+            or "\\N{" in src
+        )
+        return {DeadPrivateFunctionSiteFamily: matching}
 
     def detect_focused_report_scope(
         self,

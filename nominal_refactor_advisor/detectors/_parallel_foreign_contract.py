@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import (
+    CollectedFamily,
     ParsedModule,
     ParsedModuleSet,
     collect_family_items,
@@ -20,6 +21,7 @@ from nominal_refactor_advisor.detectors._base import (
     CompactClassIndexMultiProjectionDetector,
     CompactProjectionGroups,
     DetectorConfig,
+    FocusedCompactScopeContext,
     finding_spec_template,
 )
 from nominal_refactor_advisor.installed_source import InstalledModule
@@ -247,6 +249,50 @@ class ParallelForeignContractDetector(CompactClassIndexMultiProjectionDetector):
         CompactModuleClassProjectionFamily,
     )
     supports_focused_report_scope = True
+
+    @classmethod
+    def focused_context_modules_by_family(
+        cls,
+        scope_context: FocusedCompactScopeContext,
+    ) -> dict[type[CollectedFamily], frozenset[str] | None]:
+        target_contracts = scope_context.target_items_by_family.get(
+            ClassContractProjectionFamily, ()
+        )
+        if not target_contracts:
+            return {}
+        scanned = frozenset(scope_context.sources_by_mod)
+        class_index = scope_context.class_index
+        classes = class_index.classes_by_symbol
+        extra_mods: set[str] = set()
+        has_match = False
+        for module in target_contracts:
+            if any(
+                copy.owner_module not in scanned
+                for copy in module.dispatch_copies  # type: ignore[attr-defined]
+            ):
+                has_match = True
+            foreign_names: set[str] = set()
+            for imported in module.imported_modules:  # type: ignore[attr-defined]
+                if imported in scanned:
+                    continue
+                for foreign in _foreign_classes(imported):
+                    if foreign.abstract:
+                        foreign_names.add(foreign.name)
+            if not foreign_names:
+                continue
+            for site in module.sites:  # type: ignore[attr-defined]
+                if site.name not in foreign_names:
+                    continue
+                has_match = True
+                for desc in class_index.descendant_symbols(site.class_symbol):
+                    desc_cls = classes.get(desc)
+                    if desc_cls is not None:
+                        extra_mods.add(desc_cls.module_name)
+        if not has_match:
+            return {}
+        return {
+            ClassContractProjectionFamily: scope_context.target_module_names | extra_mods
+        }
     finding_spec = finding_spec_template(
         PatternId.PARALLEL_FOREIGN_CONTRACT,
         "Repo class re-declares a contract an imported package owns (IDEN-3)",

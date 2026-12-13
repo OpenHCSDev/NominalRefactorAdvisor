@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import (
+    CollectedFamily,
     ParsedModule,
     ParsedModuleSet,
     collect_family_items,
@@ -23,6 +24,7 @@ from nominal_refactor_advisor.detectors._base import (
     CompactClassIndexMultiProjectionDetector,
     CompactProjectionGroups,
     DetectorConfig,
+    FocusedCompactScopeContext,
     IssueDetector,
     ShallowMethodVisitor,
     finding_spec_template,
@@ -342,6 +344,32 @@ class SeveredCooperativeSuperDetector(
     """Detect concrete subclass overrides that sever an inherited pure cooperative mixin `super()` chain."""
 
     supports_focused_report_scope = True
+
+    @classmethod
+    def focused_context_modules_by_family(
+        cls,
+        scope_context: FocusedCompactScopeContext,
+    ) -> dict[type[CollectedFamily], frozenset[str] | None]:
+        class_index = scope_context.class_index
+        classes = class_index.classes_by_symbol
+        target_paths = scope_context.target_file_paths
+        target_symbols = frozenset(
+            sym for sym, indexed in classes.items() if indexed.file_path in target_paths
+        )
+        if not target_symbols:
+            return {}
+        candidate_subs: set[str] = set(target_symbols)
+        for sym in target_symbols:
+            candidate_subs.update(class_index.descendant_symbols(sym))
+        ancestor_symbols: set[str] = set()
+        for sub in candidate_subs:
+            ancestor_symbols.update(class_index.ancestor_symbols(sub))
+        if not ancestor_symbols:
+            return {}
+        needed_mods = scope_context.module_names_for_symbols(
+            candidate_subs | ancestor_symbols
+        )
+        return {SeveredCooperativeSuperProjectionFamily: needed_mods}
     module_projection_families = (
         SeveredCooperativeSuperProjectionFamily,
         CompactModuleClassProjectionFamily,

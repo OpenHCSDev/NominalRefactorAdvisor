@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import (
+    CollectedFamily,
     ParsedModule,
     ParsedModuleSet,
     collect_family_items,
@@ -24,6 +25,7 @@ from nominal_refactor_advisor.detectors._base import (
     CompactMultiProjectionCandidateDetector,
     CompactProjectionGroups,
     DetectorConfig,
+    FocusedCompactScopeContext,
     finding_spec_template,
 )
 from nominal_refactor_advisor.detectors._restated_bases import (
@@ -162,6 +164,28 @@ class RestatedOverrideDetector(
     compact_shared_group_context_builder = staticmethod(
         CompactClassRepositoryContext.from_projection_groups
     )
+
+    @classmethod
+    def focused_context_modules_by_family(
+        cls,
+        scope_context: FocusedCompactScopeContext,
+    ) -> dict[type[CollectedFamily], frozenset[str] | None]:
+        target_classes = tuple(
+            indexed
+            for proj in scope_context.target_items_by_family.get(
+                CompactModuleClassProjectionFamily, ()
+            )
+            for indexed in proj.classes  # type: ignore[attr-defined]
+            if indexed.base_references
+        )
+        if not target_classes:
+            return {}
+        own_dict_mods = frozenset(
+            mod_name
+            for mod_name, src in scope_context.sources_by_mod.items()
+            if "__dict__" in src or "vars(" in src
+        )
+        return {OwnDictKeyReadProjectionFamily: own_dict_mods}
 
     finding_spec = finding_spec_template(
         PatternId.RESTATED_OVERRIDE,

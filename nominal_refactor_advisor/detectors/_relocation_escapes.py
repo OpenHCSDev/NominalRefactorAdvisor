@@ -28,6 +28,7 @@ from nominal_refactor_advisor.detectors._base import (
     CompactModuleProjectionDetectorMixin,
     CompactProjectionGroups,
     DetectorConfig,
+    FocusedCompactScopeContext,
 )
 from nominal_refactor_advisor.detectors._restated_facts import (
     ContextT,
@@ -457,6 +458,42 @@ class AttributeAliasMethodDetector(
 
     module_projection_family = AttributeAliasSiteFamily
     supports_focused_report_scope = True
+
+    @classmethod
+    def focused_context_modules_by_family(
+        cls,
+        scope_context: FocusedCompactScopeContext,
+    ) -> dict[type[CollectedFamily], frozenset[str] | None]:
+        target_methods = frozenset(
+            site.group
+            for item in scope_context.target_items_by_family.get(
+                AttributeAliasSiteFamily, ()
+            )
+            if isinstance(item, ScanModule)
+            for site in item.sites
+        )
+        if not target_methods:
+            return {}
+        method_mods = frozenset(
+            mod_name
+            for mod_name, src in scope_context.sources_by_mod.items()
+            if "class " in src and any(name in src for name in target_methods)
+        )
+        method_paths = frozenset(
+            scope_context.file_path_by_mod[mod_name]
+            for mod_name in method_mods
+            if mod_name in scope_context.file_path_by_mod
+        )
+        class_index = scope_context.class_index
+        needed_syms: set[str] = set()
+        for sym, indexed in class_index.classes_by_symbol.items():
+            if indexed.file_path in method_paths:
+                needed_syms.add(sym)
+                needed_syms.update(class_index.ancestor_symbols(sym))
+        return {
+            AttributeAliasSiteFamily: method_mods
+            | scope_context.module_names_for_symbols(needed_syms)
+        }
 
     def detect_focused_report_scope(
         self,

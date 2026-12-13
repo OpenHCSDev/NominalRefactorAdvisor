@@ -6,7 +6,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import ParsedModuleSet, ScanCache
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModuleSet, ScanCache
 from nominal_refactor_advisor.source_identity import ModuleNameSite
 from nominal_refactor_advisor.composition_layering import (
     CompositionLayeringModuleFacts,
@@ -18,6 +18,7 @@ from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.detectors._base import (
     CompactProjectionCandidateDetector,
     DetectorConfig,
+    FocusedCompactScopeContext,
     finding_spec_template,
 )
 from nominal_refactor_advisor.models import RefactorFinding
@@ -63,6 +64,17 @@ class LayeringViolationDetector(
     module_projection_family = CompositionLayeringModuleFamily
     candidate_type = LayeringViolationCandidate
     supports_focused_report_scope = True
+
+    @classmethod
+    def focused_context_modules_by_family(
+        cls,
+        scope_context: FocusedCompactScopeContext,
+    ) -> dict[type[CollectedFamily], frozenset[str] | None] | None:
+        if not scope_context.roots or not DeclaredRoot.composition_roots_for(
+            scope_context.roots[0]
+        ):
+            return {}
+        return None
     finding_spec = finding_spec_template(
         PatternId.LAYERING_VIOLATION,
         "A declaration sits above the composition-root layer that reads it",

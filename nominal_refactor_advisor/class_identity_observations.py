@@ -501,6 +501,7 @@ class ModuleDeclarations:
 
 class DeclaredIdentityFamily(ShapeFamily[ModuleDeclarations]):
     item_type = ModuleDeclarations
+    focused_report_always_full_context = True
 
     SUBCLASS_HOOK = "__init_subclass__"
 

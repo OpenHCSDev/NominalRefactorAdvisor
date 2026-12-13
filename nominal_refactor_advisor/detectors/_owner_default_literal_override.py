@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 
 from nominal_refactor_advisor.ast_tools import (
+    CollectedFamily,
     CollectedFamilyCacheContext,
     ParsedModule,
     ParsedModuleSet,
@@ -24,6 +25,7 @@ from nominal_refactor_advisor.detectors._base import (
     CompactClassIndexMultiProjectionDetector,
     CompactProjectionGroups,
     DetectorConfig,
+    FocusedCompactScopeContext,
     IssueDetector,
     finding_spec_template,
 )
@@ -191,6 +193,63 @@ class OwnerDefaultLiteralOverrideDetector(
         CompactModuleClassProjectionFamily,
     )
     supports_focused_report_scope = True
+
+    @classmethod
+    def focused_context_modules_by_family(
+        cls,
+        scope_context: FocusedCompactScopeContext,
+    ) -> dict[type[CollectedFamily], frozenset[str] | None]:
+        local_projs = [
+            item
+            for item in scope_context.target_items_by_family.get(
+                OwnerDefaultLiteralOverrideProjectionFamily, ()
+            )
+            if not any(
+                _is_test_path(proj.file_path)
+                for proj in item.sites  # type: ignore[attr-defined]
+            )
+        ]
+        local_calls = [
+            (proj.module_name, call)
+            for item in local_projs
+            for proj in item.sites  # type: ignore[attr-defined]
+            for call in proj.literal_calls
+        ]
+        local_owner_names = frozenset(
+            default.owner_qualname.rsplit(".", 1)[-1]
+            for item in local_projs
+            for proj in item.sites  # type: ignore[attr-defined]
+            for default in proj.owner_defaults
+        )
+        if not local_calls and not local_owner_names:
+            return {}
+        class_index = scope_context.class_index
+        class_resolver = CompactClassReferenceResolver.from_index(
+            scope_context.class_projections, class_index
+        )
+        needed_mods: set[str] = set(scope_context.target_module_names)
+        for mod_name, call in local_calls:
+            resolved = class_resolver.symbol_for(
+                module_name=mod_name,
+                reference_parts=call.func_parts,
+            )
+            if not resolved or resolved in call.enclosing_classes:
+                continue
+            indexed = class_index.classes_by_symbol.get(resolved)
+            if indexed is not None:
+                needed_mods.add(indexed.module_name)
+        if local_owner_names:
+            for mod_name, src in scope_context.sources_by_mod.items():
+                if mod_name in needed_mods:
+                    continue
+                file_path = scope_context.file_path_by_mod.get(mod_name, "")
+                if file_path and _is_test_path(file_path):
+                    continue
+                if any(name in src for name in local_owner_names):
+                    needed_mods.add(mod_name)
+        return {
+            OwnerDefaultLiteralOverrideProjectionFamily: frozenset(needed_mods)
+        }
 
     def detect_focused_report_scope(
         self,
