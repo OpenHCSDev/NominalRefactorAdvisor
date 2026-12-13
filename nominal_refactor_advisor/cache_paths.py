@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
-import os
-import shutil
-import subprocess
+from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from dataclasses import dataclass
+import os
 from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
 from time import time
+from typing import ClassVar
 
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
+from nominal_refactor_advisor.interpreter import PythonVersion
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -50,6 +55,134 @@ class ParseCacheDirectory(ParseCachePolicy):
         if not self.use_parse_cache or self.parse_cache_dir is None:
             return None
         return advisor_cache_layout.semantic_descent_sibling(self.parse_cache_dir)
+
+    def semantic_hash_store(self, *, schema_version: int) -> SemanticHashStore:
+        """Return the active semantic-hash store for this parse-cache policy."""
+        if not self.use_parse_cache or self.parse_cache_dir is None:
+            return DISABLED_SEMANTIC_HASH_STORE
+        return SqliteSemanticHashStore(
+            cache_dir=self.parse_cache_dir,
+            schema_version=schema_version,
+        )
+
+
+class SemanticHashStore(ABC):
+    """Persistence contract mapping exact source signatures to structural AST hashes."""
+
+    @abstractmethod
+    def load_many(self, source_signatures: Sequence[str]) -> dict[str, str]: ...
+
+    @abstractmethod
+    def load_one(self, source_signature: str) -> str | None: ...
+
+    @abstractmethod
+    def store_many(self, entries: Sequence[tuple[str, str]]) -> None: ...
+
+
+@dataclass(frozen=True)
+class DisabledSemanticHashStore(SemanticHashStore):
+    """No-op store used when parse caching is disabled or unconfigured."""
+
+    def load_many(self, source_signatures: Sequence[str]) -> dict[str, str]:
+        del source_signatures
+        return {}
+
+    def load_one(self, source_signature: str) -> str | None:
+        del source_signature
+        return None
+
+    def store_many(self, entries: Sequence[tuple[str, str]]) -> None:
+        del entries
+
+
+DISABLED_SEMANTIC_HASH_STORE: SemanticHashStore = DisabledSemanticHashStore()
+
+
+@dataclass(frozen=True)
+class SqliteSemanticHashStore(SemanticHashStore):
+    """WAL-mode SQLite store mapping exact source signatures to structural AST hashes."""
+
+    cache_dir: Path
+    schema_version: int
+    _DB_NAME: ClassVar[str] = "semantic-hashes.sqlite3"
+    _LOOKUP_CHUNK_SIZE: ClassVar[int] = 500
+    _CONNECT_TIMEOUT_SECONDS: ClassVar[float] = 30.0
+
+    @property
+    def db_path(self) -> Path:
+        return self.cache_dir / self._DB_NAME
+
+    def _connect(self) -> sqlite3.Connection:
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(
+            self.db_path, timeout=self._CONNECT_TIMEOUT_SECONDS
+        )
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("PRAGMA synchronous=NORMAL")
+        connection.execute("PRAGMA busy_timeout=30000")
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS semantic_hashes ("
+            "source_signature TEXT NOT NULL, "
+            "python_version TEXT NOT NULL, "
+            "schema_version INTEGER NOT NULL, "
+            "semantic_hash TEXT NOT NULL, "
+            "PRIMARY KEY (source_signature, python_version, schema_version)"
+            ") WITHOUT ROWID"
+        )
+        return connection
+
+    def _scope_key(self) -> tuple[str, int]:
+        running = PythonVersion.running()
+        return (
+            f"{running.major}.{running.minor}",
+            self.schema_version,
+        )
+
+    def load_many(self, source_signatures: Sequence[str]) -> dict[str, str]:
+        unique_signatures = tuple(dict.fromkeys(source_signatures))
+        if not unique_signatures or not self.db_path.is_file():
+            return {}
+        py_ver, schema_ver = self._scope_key()
+        found: dict[str, str] = {}
+        connection = self._connect()
+        try:
+            for offset in range(0, len(unique_signatures), self._LOOKUP_CHUNK_SIZE):
+                chunk = unique_signatures[offset : offset + self._LOOKUP_CHUNK_SIZE]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = connection.execute(
+                    "SELECT source_signature, semantic_hash FROM semantic_hashes "
+                    f"WHERE python_version = ? AND schema_version = ? "
+                    f"AND source_signature IN ({placeholders})",
+                    (py_ver, schema_ver, *chunk),
+                )
+                for signature, semantic_hash in rows:
+                    found[signature] = semantic_hash
+        finally:
+            connection.close()
+        return found
+
+    def load_one(self, source_signature: str) -> str | None:
+        return self.load_many((source_signature,)).get(source_signature)
+
+    def store_many(self, entries: Sequence[tuple[str, str]]) -> None:
+        if not entries:
+            return
+        py_ver, schema_ver = self._scope_key()
+        rows = [
+            (source_signature, py_ver, schema_ver, semantic_hash)
+            for source_signature, semantic_hash in entries
+        ]
+        connection = self._connect()
+        try:
+            with connection:
+                connection.executemany(
+                    "INSERT OR REPLACE INTO semantic_hashes "
+                    "(source_signature, python_version, schema_version, semantic_hash) "
+                    "VALUES (?, ?, ?, ?)",
+                    rows,
+                )
+        finally:
+            connection.close()
 
 
 @dataclass(frozen=True)

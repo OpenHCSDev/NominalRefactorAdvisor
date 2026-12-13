@@ -280,6 +280,11 @@ class CheckoutRelocation:
     def load(self, handle: BinaryIO) -> object:
         return _RelocatingUnpickler(handle, self).load()
 
+    def load_bytes(self, data: bytes) -> object:
+        if b"checkout" not in data:
+            return pickle.loads(data)
+        return _RelocatingUnpickler(io.BytesIO(data), self).load()
+
 
 class _RelocatingPickler(pickle.Pickler):
     def __init__(self, handle: BinaryIO, relocation: CheckoutRelocation) -> None:
