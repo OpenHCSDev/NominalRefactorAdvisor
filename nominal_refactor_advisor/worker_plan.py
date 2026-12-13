@@ -101,6 +101,23 @@ def _claim_work_chunk(work_r: int) -> int | None:
     return cast(int, struct.unpack("<I", raw)[0])
 
 
+def _child_private_kib(parent_rss_kib: int) -> int:
+    """Measure this forked worker's incremental physical RAM in KiB, excluding
+    read-only COW pages shared with the parent and unrelated subprocesses."""
+
+    private_kib = 0
+    try:
+        rollup = Path("/proc/self/smaps_rollup").read_text(encoding="ascii")
+    except OSError:
+        rollup = ""
+    for line in rollup.splitlines():
+        if line.startswith(("Private_Clean:", "Private_Dirty:")):
+            private_kib += int(line.split()[1])
+    self_hwm_kib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    hwm_delta_kib = max(0, self_hwm_kib - parent_rss_kib)
+    return max(private_kib, hwm_delta_kib)
+
+
 def _fork_map_batches(
     items: Sequence[WorkItemT],
     worker_count: int,
@@ -145,8 +162,10 @@ def _fork_map_batches(
     froze_here = gc.isenabled() and gc.get_freeze_count() == 0
     if froze_here:
         gc.freeze()
+    parent_rss_kib = NraHostProcesses._resident_kib(os.getpid()) or 0
     children: dict[int, tuple[int, int, bytearray]] = {}
     chunk_results: list[tuple[int, list[WorkResultT]]] = []
+    max_child_kib = 0
     try:
         sys.stdout.flush()
         sys.stderr.flush()
@@ -162,11 +181,15 @@ def _fork_map_batches(
                     ScanCache.initialize_worker()
                 try:
                     try:
-                        payload = pickle.dumps((True, _run_dynamic()))
+                        worker_results = _run_dynamic()
+                        flush_family_sqlite_stores()
+                        payload = pickle.dumps(
+                            (True, worker_results, _child_private_kib(parent_rss_kib))
+                        )
                     except BaseException:  # noqa: BLE001
-                        payload = pickle.dumps((False, traceback.format_exc()))
+                        flush_family_sqlite_stores()
+                        payload = pickle.dumps((False, traceback.format_exc(), 0))
                     os.close(work_r)
-                    flush_family_sqlite_stores()
                     with os.fdopen(writer, "wb") as out:
                         out.write(payload)
                     sys.stdout.flush()
@@ -201,9 +224,11 @@ def _fork_map_batches(
                         raise RuntimeError(
                             f"forked analysis worker exited without result (wait status {status})"
                         )
-                    ok, value = pickle.loads(bytes(buf))
+                    ok, value, child_kib = pickle.loads(bytes(buf))
                     if not ok:
                         raise RuntimeError(f"forked analysis worker failed:\n{value}")
+                    if child_kib > max_child_kib:
+                        max_child_kib = child_kib
                     chunk_results.extend(value)
     except BaseException:
         for fd, (_offset, pid, _buf) in list(children.items()):
@@ -229,7 +254,10 @@ def _fork_map_batches(
         if froze_here:
             gc.unfreeze()
 
-    (memory_cost if memory_cost is not None else WorkerMemoryCost.here()).remember()
+    if max_child_kib > 0:
+        (memory_cost if memory_cost is not None else WorkerMemoryCost.here()).remember_peak(
+            max_child_kib
+        )
     ordered: list[WorkResultT] = [cast(WorkResultT, None)] * len(items)
     for chunk_idx, batch_results in chunk_results:
         start = chunk_idx * chunk_size
@@ -367,19 +395,22 @@ class WorkerMemoryBudget:
 
 @dataclass(frozen=True)
 class WorkerMemoryCost:
-    """What one forked worker costs: the largest resident size any worker this
-    process has reaped reached (`RUSAGE_CHILDREN.ru_maxrss`), remembered per
-    working directory so the next scan starts from the last one's measurement.
+    """What one forked worker costs in incremental physical RAM: the largest
+    private COW memory (`Private_Clean + Private_Dirty`, bounded below by self
+    HWM growth above pre-fork parent RSS) reported by forked workers, remembered
+    per working directory.
 
-    It is measured because no fixed ratio holds: NRA's own source forked workers
-    from a 250 MB parent that each peaked near 950 MB (2026-12-09), where the
-    estimate this replaced said 1.2 times the parent. Before any measurement it
-    is still that estimate; the resident size counts pages a worker shares with
-    its parent, so a measurement can only overstate the cost."""
+    Measuring each forked worker's own private pages avoids two bugs in the old
+    `RUSAGE_CHILDREN.ru_maxrss` accounting: (1) unrelated mypy child processes
+    peaking at 1.3–3.1 GB poisoned every directory's worker budget, collapsing
+    12-core scans to serial `w=1`, and (2) `ru_maxrss` double-counted frozen
+    read-only COW pages shared with the parent."""
 
     record: Path
 
-    _RECORD_DIRECTORY = "worker-peak"
+    _RECORD_DIRECTORY: ClassVar[str] = "worker-private-peak"
+    _MIN_WORKER_KIB: ClassVar[int] = 64_000
+    _session_peaks: ClassVar[dict[Path, int]] = {}
 
     @classmethod
     def here(cls) -> Self:
@@ -392,10 +423,6 @@ class WorkerMemoryCost:
             advisor_cache_layout.persistent_cache_home() / cls._RECORD_DIRECTORY / key
         )
 
-    @staticmethod
-    def _reaped_peak_kib() -> int:
-        return resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
-
     def _remembered_kib(self) -> int:
         try:
             return int(self.record.read_text(encoding="ascii"))
@@ -403,30 +430,28 @@ class WorkerMemoryCost:
             return 0
 
     def kib(self, parent_resident_kib: int) -> int:
-        return max(
-            parent_resident_kib * 6 // 5,
-            self._reaped_peak_kib(),
-            self._remembered_kib(),
-        )
-
-    def remember(self) -> None:
-        self.remember_peak(self._reaped_peak_kib())
+        measured = max(self._session_peaks.get(self.record, 0), self._remembered_kib())
+        if measured > 0:
+            return max(self._MIN_WORKER_KIB, measured)
+        return max(self._MIN_WORKER_KIB, parent_resident_kib // 2)
 
     def remember_peak(self, peak: int) -> None:
         """Keep `peak` KiB as this directory's measurement; a non-positive one says nothing."""
         if peak <= 0:
             return
+        recorded = max(peak, self._session_peaks.get(self.record, 0))
+        self._session_peaks[self.record] = recorded
         self.record.parent.mkdir(parents=True, exist_ok=True)
         staged = self.record.with_suffix(f".{os.getpid()}")
-        staged.write_text(str(peak), encoding="ascii")
+        staged.write_text(str(recorded), encoding="ascii")
         staged.replace(self.record)
 
 
 @dataclass(frozen=True)
 class QueryWorkerMemoryCost(WorkerMemoryCost):
-    """Peak resident size of lightweight query-summary workers, separate from full detector scans."""
+    """Peak private memory of lightweight query-summary workers, separate from full detector scans."""
 
-    _RECORD_DIRECTORY = "query-worker-peak"
+    _RECORD_DIRECTORY: ClassVar[str] = "query-worker-private-peak"
 
 
 @dataclass(frozen=True)
@@ -463,10 +488,7 @@ class DetectorAnalysisWorkerPlan(ParentBatchAllocation):
         ):
             return _fork_map_batches(
                 item_list,
-                min(
-                    self.desired_worker_count,
-                    self.memory_worker_ceiling + self.parent_batch_count,
-                ),
+                self.effective_worker_count,
                 lambda batch: [function(item) for item in batch],
                 parent_batch_count=self.parent_batch_count,
                 memory_cost=self.memory_cost,
@@ -490,20 +512,23 @@ class DetectorAnalysisWorkerPlan(ParentBatchAllocation):
             gc.freeze()
         try:
             with ProcessPoolExecutor(
-                max_workers=self.effective_worker_count,
+                max_workers=max(1, min(self.desired_worker_count, self.memory_worker_ceiling)),
                 mp_context=_analysis_process_pool_mp_context(),
                 initializer=initializer,
                 initargs=initargs,
             ) as executor:
                 yield executor
-            self.memory_cost.remember()
         finally:
             if froze_here:
                 gc.unfreeze()
 
     @property
+    def _worker_capacity(self) -> int:
+        return self.memory_worker_ceiling + 1
+
+    @property
     def effective_worker_count(self) -> int:
-        return max(1, min(self.desired_worker_count, self.memory_worker_ceiling))
+        return max(1, min(self.desired_worker_count, self._worker_capacity))
 
     @property
     def desired_worker_count(self) -> int:
@@ -565,6 +590,10 @@ class ReceivingAnalysisWorkerPlan(DetectorAnalysisWorkerPlan):
     """Receive parallel child work; compute when child capacity would run inline."""
 
     memory_cost_type = QueryWorkerMemoryCost
+
+    @property
+    def _worker_capacity(self) -> int:
+        return self.memory_worker_ceiling
 
     @property
     def parent_batch_count(self) -> int:
