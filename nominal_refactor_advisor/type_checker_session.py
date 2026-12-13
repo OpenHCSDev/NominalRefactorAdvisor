@@ -3843,6 +3843,86 @@ class TypeErrors:
     _FINE_GRAINED_MAX_CHANGED_MODULES: ClassVar[int] = 64
     _FINE_GRAINED_TIMEOUT_SECONDS: ClassVar[int] = 15
 
+    @staticmethod
+    def _run_fine_grained_update(
+        fg: FineGrainedBuildManager,
+        changed_modules: list[tuple[str, str]],
+        removed_modules: list[tuple[str, str]],
+    ) -> list[str]:
+        """Run `FineGrainedBuildManager.update` without spinning on skipped stdlib skeletons.
+
+        Mypy's `update()` reprocesses `previous_targets_with_errors` once `changed_modules`
+        empties. When reprocessing triggers a stdlib/sensitive cache-skeleton module (such
+        as `typing`), `propagate_changes_using_dependencies` re-enqueues it, `update_module`
+        immediately returns `[]` without loading the skeleton, and the `while True` loop
+        spins forever until timeout. Filtering out the exact modules `update_module` skips
+        as no-ops preserves every non-stdlib update and terminates cleanly.
+        """
+        update_mod = importlib.import_module("mypy.server.update")
+        util_mod = importlib.import_module("mypy.util")
+        typeshed = fg.manager.options.abs_custom_typeshed_dir
+        sensitive = update_mod.SENSITIVE_INTERNAL_MODULES
+
+        def _drop_skipped(mods: list[tuple[str, str]]) -> list[tuple[str, str]]:
+            return [
+                (mid, path)
+                for mid, path in mods
+                if mid not in sensitive and not util_mod.is_stdlib_file(typeshed, path)
+            ]
+
+        fg.processed_targets.clear()
+        combined = changed_modules + removed_modules
+        removed_set = {module for module, _ in removed_modules}
+        fg.changed_modules = combined
+        if not combined:
+            return fg.previous_messages
+
+        fg.manager.find_module_cache.clear()
+        fg.triggered = []
+        fg.updated_modules = []
+        pending = _drop_skipped(update_mod.dedupe_modules(combined + fg.stale))
+        if not pending:
+            return fg.previous_messages
+        initial_set = {mid for mid, _ in pending}
+
+        blocking_error: str | None = None
+        if fg.blocking_error:
+            pending = update_mod.dedupe_modules([fg.blocking_error] + pending)
+            blocking_error = fg.blocking_error[0]
+            fg.blocking_error = None
+
+        while True:
+            pending, (next_id, next_path), blocker_messages = fg.update_one(
+                pending, initial_set, removed_set, blocking_error, False,
+            )
+            if blocker_messages is not None:
+                fg.blocking_error = (next_id, next_path)
+                fg.stale = pending
+                messages: list[str] = blocker_messages
+                break
+            pending = _drop_skipped(pending)
+            if not pending:
+                requeued = update_mod.propagate_changes_using_dependencies(
+                    fg.manager,
+                    fg.graph,
+                    fg.deps,
+                    set(),
+                    {next_id},
+                    fg.previous_targets_with_errors,
+                    fg.processed_targets,
+                )
+                pending = _drop_skipped(update_mod.dedupe_modules(requeued))
+                if not pending:
+                    fg.previous_targets_with_errors = fg.manager.errors.targets()
+                    messages = fg.manager.errors.new_messages()
+                    break
+
+        messages = update_mod.sort_messages_preserving_file_order(
+            messages, fg.previous_messages,
+        )
+        fg.previous_messages = messages.copy()
+        return messages
+
     @classmethod
     def _fine_grained_from_baseline(
         cls,
@@ -3979,7 +4059,7 @@ class TypeErrors:
 
             try:
                 with suspend_cyclic_gc(), _quiet_mypy(), _bounded_fg_update():
-                    messages = fg.update(changed_args, removed_args)
+                    messages = cls._run_fine_grained_update(fg, changed_args, removed_args)
             except _FineGrainedUpdateTimeout:
                 return None
             if fg.blocking_error is not None:
@@ -4031,7 +4111,7 @@ class TypeErrors:
                 ]
                 try:
                     with suspend_cyclic_gc(), _quiet_mypy(), _bounded_fg_update():
-                        messages = fg.update(recheck_args, [])
+                        messages = cls._run_fine_grained_update(fg, recheck_args, [])
                 except _FineGrainedUpdateTimeout:
                     return None
                 if fg.blocking_error is not None:
