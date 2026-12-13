@@ -33,6 +33,7 @@ from nominal_refactor_advisor.refactors.twin_classes import (
     TwinClassMergeFindingRecipeSynthesizer,
 )
 from nominal_refactor_advisor.class_overlap import (
+    REPORTED,
     ClassOverlapCandidate,
     ClassOverlapMetrics,
     ClassOverlapShape,
@@ -255,17 +256,94 @@ def _focused_reportable_candidates(
     if not overlaps and not inheritors:
         return ()
 
-    seed_symbols: set[str] = set(target_symbols)
-    for overlap in overlaps:
+    floor_declarations = REPORTED.declarations
+    surviving_overlaps = tuple(
+        overlap
+        for overlap in overlaps
+        if (
+            overlap.first_is_contained
+            or overlap.second_is_contained
+            or len(overlap.shared) >= floor_declarations
+        )
+        and overlap.second.symbol not in class_index.ancestor_symbols(overlap.first.symbol)
+        and overlap.first.symbol not in class_index.ancestor_symbols(overlap.second.symbol)
+    )
+    inheriting_pairs = light_verdicts._inheriting_pairs_of(inheritors)
+    surviving_inheriting_pairs: list[tuple[str, str]] = []
+    surviving_inheriting_overlaps = []
+    for first, second in sorted(inheriting_pairs):
+        first_resolved = light_verdicts.resolved_declarations(first)
+        second_resolved = light_verdicts.resolved_declarations(second)
+        shared_names = first_resolved.keys() & second_resolved.keys()
+        if not shared_names:
+            continue
+        first_own = bodies.declarations_of(first)
+        second_own = bodies.declarations_of(second)
+        if (
+            len(shared_names) < floor_declarations
+            and not (first_own.keys() <= shared_names)
+            and not (second_own.keys() <= shared_names)
+        ):
+            continue
+        first_ancestors = class_index.ancestor_symbols(first)
+        second_ancestors = class_index.ancestor_symbols(second)
+        if second in first_ancestors or first in second_ancestors:
+            continue
+        has_candidate_inherited = False
+        for name in shared_names:
+            first_owner = first_resolved[name].owner.symbol
+            second_owner = second_resolved[name].owner.symbol
+            if (
+                first_owner == second_owner
+                or (first_owner != first and second_owner != second)
+                or (first_owner == first and second_owner == second)
+            ):
+                continue
+            if first_owner in second_ancestors or second_owner in first_ancestors:
+                continue
+            has_candidate_inherited = True
+            break
+        if not has_candidate_inherited:
+            continue
+        inherited_overlap = bodies.overlap(first, second).with_inherited(
+            first_resolved,
+            second_resolved,
+            first_ancestors=first_ancestors,
+            second_ancestors=second_ancestors,
+        )
+        if (
+            inherited_overlap.inherited
+            and (
+                inherited_overlap.first_is_contained
+                or inherited_overlap.second_is_contained
+                or len(inherited_overlap.shared) >= floor_declarations
+            )
+            and not light_verdicts._restated_through_an_ancestor(inherited_overlap)
+        ):
+            surviving_inheriting_pairs.append((first, second))
+            surviving_inheriting_overlaps.append(inherited_overlap)
+
+    if not surviving_overlaps and not surviving_inheriting_overlaps:
+        return ()
+
+    seed_symbols: set[str] = set()
+    for overlap in (*surviving_overlaps, *surviving_inheriting_overlaps):
         seed_symbols.add(overlap.first.symbol)
         seed_symbols.add(overlap.second.symbol)
-    seed_symbols.update(inheritors)
+        for shared in overlap.shared:
+            seed_symbols.add(shared.first_owner.symbol)
+            seed_symbols.add(shared.second_owner.symbol)
+        first_cls = light_verdicts.resolved(overlap.first)
+        second_cls = light_verdicts.resolved(overlap.second)
+        existing = light_verdicts.existing_owner(first_cls, second_cls, overlap.shared)
+        if existing is not None:
+            seed_symbols.add(existing.symbol)
     verdicts = _hydrate_overlap_verdicts(modules, frozenset(seed_symbols))
     if "candidates" not in verdicts.__dict__:
         touching = verdicts.__dict__.setdefault("_candidates_touching", {})
         if target_symbols not in touching:
             touching[target_symbols] = verdicts.judged(
-                overlaps, verdicts._inheriting_pairs_of(inheritors)
+                surviving_overlaps, frozenset(surviving_inheriting_pairs)
             )
     return verdicts.reportable_candidates_touching(target_symbols)
 

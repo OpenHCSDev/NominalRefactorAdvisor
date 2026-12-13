@@ -283,7 +283,11 @@ class DirectedGraph(Generic[ValueT]):
         incoming: dict[ValueT, list[ValueT]] = {vertex: [] for vertex in self.neighbors}
         for vertex, neighbors in self.neighbors.items():
             for neighbor in neighbors:
-                incoming.setdefault(neighbor, []).append(vertex)
+                bucket = incoming.get(neighbor)
+                if bucket is None:
+                    incoming[neighbor] = [vertex]
+                else:
+                    bucket.append(vertex)
         return DirectedGraph(
             {vertex: tuple(neighbors) for vertex, neighbors in incoming.items()}
         )

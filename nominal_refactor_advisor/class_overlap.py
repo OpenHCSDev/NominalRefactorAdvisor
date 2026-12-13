@@ -761,10 +761,16 @@ class ClassUseIndex:
         cached = self._projections_by_part_slot[0]
         if cached is not None:
             return cached
-        by_part: dict[str, list[CompactModuleClassProjection]] = defaultdict(list)
+        by_part: dict[str, list[CompactModuleClassProjection]] = {}
         for projection in self.projections:
+            if not projection.class_references and not projection.script_scopes:
+                continue
             for part in projection.references_by_part:
-                by_part[part].append(projection)
+                bucket = by_part.get(part)
+                if bucket is None:
+                    by_part[part] = [projection]
+                else:
+                    bucket.append(projection)
         built = {part: tuple(projs) for part, projs in by_part.items()}
         self._projections_by_part_slot[0] = built
         return built

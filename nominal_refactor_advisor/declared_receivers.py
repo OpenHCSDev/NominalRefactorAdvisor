@@ -2653,6 +2653,7 @@ class ReceiverPathBuilder:
             frozenset[str],
         ],
     ] = field(default_factory=dict)
+    _loop_bound_names: dict[int, frozenset[str]] = field(default_factory=dict)
 
     def _function_scope_facts(
         self, function: FunctionNode
@@ -2948,7 +2949,7 @@ class ReceiverPathBuilder:
                 statement is child for statement in current.body
             ):
                 if name in _target_names([current.target]):
-                    if self._statements_bind_name(current.body, name):
+                    if name in self._loop_bound_names_for(current):
                         return None
                     key = (id(current), name)
                     if key in pending:
@@ -2965,39 +2966,64 @@ class ReceiverPathBuilder:
             current = self.parents.get(current)
         return None
 
-    @staticmethod
-    def _statements_bind_name(statements: Sequence[ast.stmt], name: str) -> bool:
-        """Whether any statement in `statements` binds or deletes `name` in the
-        enclosing function scope (without entering nested scopes)."""
+    def _loop_bound_names_for(
+        self, loop: ast.For | ast.AsyncFor
+    ) -> frozenset[str]:
+        """All names bound or deleted directly inside `loop.body` (excluding nested scopes),
+        cached once per loop node."""
 
-        stack: list[ast.AST] = list(statements)
+        key = id(loop)
+        cached = self._loop_bound_names.get(key)
+        if cached is not None:
+            return cached
+        bound_names: set[str] = set()
+        stack: list[ast.AST] = list(loop.body)
         while stack:
             item = stack.pop()
-            match item:
-                case ast.Name(id=bound, ctx=ast.Store() | ast.Del()) if bound == name:
-                    return True
-                case ast.ExceptHandler(name=str() as bound) if bound == name:
-                    return True
-                case ast.Import() | ast.ImportFrom() if (
-                    name in ImportBoundNameProjection(item).names()
-                ):
-                    return True
-                case ast.FunctionDef(name=bound) | ast.AsyncFunctionDef(
-                    name=bound
-                ) | ast.ClassDef(name=bound):
-                    if bound == name:
-                        return True
-                    continue
-                case ast.Lambda() | ast.ListComp() | ast.SetComp() | ast.DictComp() | ast.GeneratorExp():
-                    continue
-                case ast.MatchAs(name=str() as bound) | ast.MatchStar(
-                    name=str() as bound
-                ) if bound == name:
-                    return True
-                case ast.MatchMapping(rest=str() as bound) if bound == name:
-                    return True
-            stack.extend(ast.iter_child_nodes(item))
-        return False
+            item_type = type(item)
+            if item_type is ast.Name:
+                ctx_type = type(item.ctx)  # type: ignore[attr-defined]
+                if ctx_type is ast.Store or ctx_type is ast.Del:
+                    bound_names.add(item.id)  # type: ignore[attr-defined]
+                continue
+            if item_type is ast.FunctionDef or item_type is ast.AsyncFunctionDef or item_type is ast.ClassDef:
+                bound_names.add(item.name)  # type: ignore[attr-defined]
+                continue
+            if (
+                item_type is ast.Lambda
+                or item_type is ast.ListComp
+                or item_type is ast.SetComp
+                or item_type is ast.DictComp
+                or item_type is ast.GeneratorExp
+            ):
+                continue
+            if item_type is ast.ExceptHandler:
+                eh_name = item.name  # type: ignore[attr-defined]
+                if isinstance(eh_name, str):
+                    bound_names.add(eh_name)
+            elif item_type is ast.Import or item_type is ast.ImportFrom:
+                bound_names.update(ImportBoundNameProjection(item).names())  # type: ignore[arg-type]
+                continue
+            elif item_type is ast.MatchAs or item_type is ast.MatchStar:
+                m_name = item.name  # type: ignore[attr-defined]
+                if isinstance(m_name, str):
+                    bound_names.add(m_name)
+            elif item_type is ast.MatchMapping:
+                m_rest = item.rest  # type: ignore[attr-defined]
+                if isinstance(m_rest, str):
+                    bound_names.add(m_rest)
+            node_dict = item.__dict__
+            for field_name in item_type._fields:
+                child = node_dict.get(field_name)
+                if isinstance(child, list):
+                    for sub in child:
+                        if isinstance(sub, ast.AST):
+                            stack.append(sub)
+                elif isinstance(child, ast.AST):
+                    stack.append(child)
+        result = frozenset(bound_names)
+        self._loop_bound_names[key] = result
+        return result
 
     def _function_binding(
         self, function: FunctionNode, name: str, pending: Pending
@@ -3238,18 +3264,35 @@ def _own_nodes(function: FunctionNode) -> Iterator[ast.AST]:
     while stack:
         node = stack.pop()
         yield node
-        match node:
-            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
-                stack.extend(node.decorator_list)
-            case ast.Lambda():
-                pass
-            case ast.ListComp() | ast.SetComp() | ast.DictComp() | ast.GeneratorExp():
-                stack.extend(
-                    walrus for walrus in ast.walk(node) if isinstance(walrus, ast.NamedExpr)
-                )
-                stack.append(node.generators[0].iter)
-            case _:
-                stack.extend(ast.iter_child_nodes(node))
+        node_type = type(node)
+        if (
+            node_type is ast.FunctionDef
+            or node_type is ast.AsyncFunctionDef
+            or node_type is ast.ClassDef
+        ):
+            stack.extend(node.decorator_list)  # type: ignore[attr-defined]
+        elif node_type is ast.Lambda:
+            pass
+        elif (
+            node_type is ast.ListComp
+            or node_type is ast.SetComp
+            or node_type is ast.DictComp
+            or node_type is ast.GeneratorExp
+        ):
+            stack.extend(
+                walrus for walrus in ast.walk(node) if isinstance(walrus, ast.NamedExpr)
+            )
+            stack.append(node.generators[0].iter)  # type: ignore[attr-defined]
+        else:
+            node_dict = node.__dict__
+            for field_name in node_type._fields:
+                child = node_dict.get(field_name)
+                if isinstance(child, list):
+                    for sub in child:
+                        if isinstance(sub, ast.AST):
+                            stack.append(sub)
+                elif isinstance(child, ast.AST):
+                    stack.append(child)
 
 
 def _target_names(targets: Sequence[ast.expr]) -> frozenset[str]:

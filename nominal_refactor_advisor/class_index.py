@@ -2341,21 +2341,51 @@ class CompactModuleClassProjection(
         """This module's class references indexed by each part name they spell,
         built once on the immutable projection and reused across virtual states."""
 
-        filed: dict[str, list[tuple[str, CompactClassReference]]] = defaultdict(list)
-        for scope_name, references in (
-            (self.module_name, self.class_references),
-            *(
-                (script.module_name, script.class_references)
-                for script in self.script_scopes
-            ),
-        ):
+        class_refs = self.class_references
+        scripts = self.script_scopes
+        if not class_refs and not scripts:
+            return {}
+        filed: dict[str, list[tuple[str, CompactClassReference]]] = {}
+        scopes = (
+            ((self.module_name, class_refs),)
+            if not scripts
+            else (
+                (self.module_name, class_refs),
+                *((script.module_name, script.class_references) for script in scripts),
+            )
+        )
+        for scope_name, references in scopes:
             for reference in references:
                 parts = reference.reference_parts
-                if len(parts) == 1:
-                    filed[parts[0]].append((scope_name, reference))
+                n_parts = len(parts)
+                entry = (scope_name, reference)
+                if n_parts == 1:
+                    p0 = parts[0]
+                    bucket = filed.get(p0)
+                    if bucket is None:
+                        filed[p0] = [entry]
+                    else:
+                        bucket.append(entry)
+                elif n_parts == 2:
+                    p0, p1 = parts
+                    bucket = filed.get(p0)
+                    if bucket is None:
+                        filed[p0] = [entry]
+                    else:
+                        bucket.append(entry)
+                    if p1 != p0:
+                        bucket = filed.get(p1)
+                        if bucket is None:
+                            filed[p1] = [entry]
+                        else:
+                            bucket.append(entry)
                 else:
                     for name in dict.fromkeys(parts):
-                        filed[name].append((scope_name, reference))
+                        bucket = filed.get(name)
+                        if bucket is None:
+                            filed[name] = [entry]
+                        else:
+                            bucket.append(entry)
         return {name: tuple(entries) for name, entries in filed.items()}
 
     def header_core(self) -> CompactModuleClassProjection:
