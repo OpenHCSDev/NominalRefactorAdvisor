@@ -102,13 +102,104 @@ class StoredDataclassState(DeclaredPickleState):
             object.__setattr__(self, name, value)
 
 
+@lru_cache(maxsize=None)
+def _dataclass_slot_setter(
+    cls: type,
+) -> Callable[[object, tuple[object, ...]], None]:
+    names = _dataclass_field_names(cls)
+    descriptors = []
+    for name in names:
+        found = None
+        for owner in cls.__mro__:
+            desc = owner.__dict__.get(name)
+            if desc is not None and hasattr(desc, "__set__"):
+                found = desc.__set__
+                break
+        if found is None:
+            def _fallback_setstate(
+                obj: object, state: tuple[object, ...], _names: tuple[str, ...] = names
+            ) -> None:
+                for field_name, value in zip(_names, state, strict=True):
+                    object.__setattr__(obj, field_name, value)
+
+            return _fallback_setstate
+        descriptors.append(found)
+    n = len(descriptors)
+    if n == 0:
+        def _set0(obj: object, state: tuple[object, ...]) -> None:
+            del obj, state
+        return _set0
+    if n == 1:
+        s0 = descriptors[0]
+        def _set1(obj: object, state: tuple[object, ...]) -> None:
+            s0(obj, state[0])
+        return _set1
+    if n == 2:
+        s0, s1 = descriptors
+        def _set2(obj: object, state: tuple[object, ...]) -> None:
+            s0(obj, state[0])
+            s1(obj, state[1])
+        return _set2
+    if n == 3:
+        s0, s1, s2 = descriptors
+        def _set3(obj: object, state: tuple[object, ...]) -> None:
+            s0(obj, state[0])
+            s1(obj, state[1])
+            s2(obj, state[2])
+        return _set3
+    if n == 4:
+        s0, s1, s2, s3 = descriptors
+        def _set4(obj: object, state: tuple[object, ...]) -> None:
+            s0(obj, state[0])
+            s1(obj, state[1])
+            s2(obj, state[2])
+            s3(obj, state[3])
+        return _set4
+    if n == 5:
+        s0, s1, s2, s3, s4 = descriptors
+        def _set5(obj: object, state: tuple[object, ...]) -> None:
+            s0(obj, state[0])
+            s1(obj, state[1])
+            s2(obj, state[2])
+            s3(obj, state[3])
+            s4(obj, state[4])
+        return _set5
+    if n == 6:
+        s0, s1, s2, s3, s4, s5 = descriptors
+        def _set6(obj: object, state: tuple[object, ...]) -> None:
+            s0(obj, state[0])
+            s1(obj, state[1])
+            s2(obj, state[2])
+            s3(obj, state[3])
+            s4(obj, state[4])
+            s5(obj, state[5])
+        return _set6
+    setters = tuple(descriptors)
+    def _setn(obj: object, state: tuple[object, ...]) -> None:
+        for setter, value in zip(setters, state, strict=True):
+            setter(obj, value)
+    return _setn
+
+
 def _fast_slotted_getstate(self: object) -> tuple[object, ...]:
-    return _dataclass_values_getter(type(self))(self)
+    cls: type = type(self)
+    getter = _dataclass_values_getter(cls)
+
+    def _bound_getstate(
+        obj: object,
+        _getter: Callable[[object], tuple[object, ...]] = getter,
+    ) -> tuple[object, ...]:
+        return _getter(obj)
+
+    setattr(cls, "__getstate__", _bound_getstate)
+    return getter(self)
 
 
 def _fast_slotted_setstate(self: object, state: tuple[object, ...]) -> None:
-    for name, value in zip(_dataclass_field_names(type(self)), state, strict=True):
-        object.__setattr__(self, name, value)
+    cls: type = type(self)
+    setter = _dataclass_slot_setter(cls)
+    setattr(cls, "__setstate__", setter)
+    setter(self, state)
 
 
 class FastSlottedState(DeclaredPickleState):

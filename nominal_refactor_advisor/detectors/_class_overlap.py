@@ -63,6 +63,7 @@ class ModuleClassOverlapProjectionFamily(
     """Disk-cached overlap-only class projection (header + class refs + field order + scripts)."""
 
     item_type = CompactModuleClassProjection
+    cache_payload_max_bytes = CompactModuleClassProjectionFamily.cache_payload_max_bytes
 
     @classmethod
     def collect(
