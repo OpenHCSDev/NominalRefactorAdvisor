@@ -3855,9 +3855,9 @@ class TypeErrors:
     ) -> TypeErrors | None:
         """Zero-copy fine-grained incremental update against an immutable baseline SQLite DB.
 
-        Returns `None` if the diff adds/removes modules, exceeds the fine-grained module
-        budget, mypy declines the cache, a syntax error blocks update, or `fg.update`
-        exceeds the time budget so the caller falls back to `_coarse_incremental_from_baseline`.
+        Returns `None` if the diff exceeds the fine-grained module budget, mypy declines
+        the cache, a syntax error blocks update, or `fg.update` exceeds the time budget
+        so the caller falls back to `_coarse_incremental_from_baseline`.
         """
 
         base_by_path = {path: text for path, _module, text in base.state}
@@ -3875,11 +3875,7 @@ class TypeErrors:
         added_mod_ids = frozenset(
             head_mod_by_path[path] for path in changed_paths if path not in base_by_path
         )
-        if (
-            added_mod_ids
-            or removed_paths
-            or len(changed_paths) > cls._FINE_GRAINED_MAX_CHANGED_MODULES
-        ):
+        if len(changed_paths) + len(removed_paths) > cls._FINE_GRAINED_MAX_CHANGED_MODULES:
             return None
         mtimes = _head_mtimes(head, base_by_path)
         absent_paths = frozenset(removed_paths)
