@@ -1028,6 +1028,7 @@ class AnsweredMethod:
         unbounded: list[TypedReceiver] = []
         namespaces: list[TypedReceiver] = []
         unbounded_namespaces: list[TypedReceiver] = []
+        passed_name_sites: list[_DynamicLookupSite] = []
         for sites in self._reachable_lookup_sites():
             found.extend(sites.unconditional_wheres)
             found.extend(site.receiver.where for site in sites.field_lookups if site.reaches_name(self))
@@ -1042,7 +1043,26 @@ class AnsweredMethod:
                     continue
                 namespaces.append(site.receiver)
             for site in sites.receivers:
-                site.names.collect_receiver(self, site.receiver, receivers, unbounded)
+                if isinstance(site.names, _PassedName):
+                    passed_name_sites.append(site)
+                else:
+                    site.names.collect_receiver(self, site.receiver, receivers, unbounded)
+        if passed_name_sites:
+            declared_passed = self.declared_reach(
+                [site.receiver for site in passed_name_sites]
+            )
+            possibly_family_ids: set[int] = {
+                id(receiver) for receiver, _binding in declared_passed.reached
+            }
+            possibly_family_ids.update(
+                id(receiver) for receiver in declared_passed.undeclared.values()
+            )
+            possibly_family_ids.update(
+                id(receiver) for receiver, _spans in declared_passed.multi_undeclared
+            )
+            for site in passed_name_sites:
+                if id(site.receiver) in possibly_family_ids:
+                    site.names.collect_receiver(self, site.receiver, receivers, unbounded)
         try:
             found.extend(receiver.where for receiver, _binding in self.reaching(receivers))
         except ValueError as error:
@@ -1563,8 +1583,20 @@ class _PassedName(_LookupNames):
         return given is not None and method.name in given
 
     def _given(self, method: AnsweredMethod) -> tuple[str, ...] | None:
-        parsed = method.snapshot.parsed_module_for_source_path(self.file_path)
-        return _PassedParameter.literals(method.snapshot, parsed, self.expression)
+        cache_key = (
+            _PassedName,
+            self.file_path,
+            self.expression.lineno,
+            self.expression.col_offset,
+        )
+        return method.snapshot.derived(
+            cache_key,
+            lambda: _PassedParameter.literals(
+                method.snapshot,
+                method.snapshot.parsed_module_for_source_path(self.file_path),
+                self.expression,
+            ),
+        )
 
 
 @dataclass(frozen=True)
