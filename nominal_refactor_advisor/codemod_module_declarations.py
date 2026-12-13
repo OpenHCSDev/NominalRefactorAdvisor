@@ -837,8 +837,13 @@ class ModuleSymbolTable:
             return frozenset()
         excluded_indices: list[int] = []
         top_level_functions = _top_level_function_names(self.module)
+        all_declared = _top_level_declared_symbol_names(self.module)
+        declared_before: set[str] = set()
         for stmt_idx, statement in enumerate(self.module.body):
             register_owner = _singledispatch_register_owner(statement)
+            companion_owner = _post_def_companion_owner(
+                statement, frozenset(declared_before), all_declared
+            )
             if (
                 id(statement) in extra_excluded_statement_ids
                 or (
@@ -846,11 +851,16 @@ class ModuleSymbolTable:
                     and register_owner in top_level_functions
                     and register_owner in excluded_names
                 )
+                or (
+                    companion_owner is not None
+                    and companion_owner in excluded_names
+                )
                 or excluded_names.intersection(
                     self.bound_names_for_statement(statement)
                 )
             ):
                 excluded_indices.append(stmt_idx)
+            declared_before.update(self.bound_names_for_statement(statement))
         return self.referenced_names_excluding_statements(
             frozenset(excluded_indices),
             candidates,
@@ -1337,10 +1347,10 @@ class DocumentedAssignedSourceTopLevelDeclaration(WrappedSourceTopLevelDeclarati
 
 
 @dataclass(frozen=True)
-class SingledispatchSourceTopLevelDeclaration(WrappedSourceTopLevelDeclaration):
-    """A `@singledispatch` function together with its `@name.register(...) def _(...)` overloads."""
+class CompanionStatementsSourceTopLevelDeclaration(WrappedSourceTopLevelDeclaration):
+    """A top-level declaration together with non-binding companion statements that move with it."""
 
-    handlers: tuple[ast.stmt, ...]
+    companions: tuple[ast.stmt, ...]
     statement_runs: tuple[tuple[ast.stmt, ...], ...]
 
     @cached_property
@@ -1348,7 +1358,7 @@ class SingledispatchSourceTopLevelDeclaration(WrappedSourceTopLevelDeclaration):
         return ExtendedNodeSpan(
             self.node,
             decorator_policy=Include,
-            through=self.handlers[-1],
+            through=self.companions[-1],
         )
 
     @cached_property
@@ -1362,7 +1372,16 @@ class SingledispatchSourceTopLevelDeclaration(WrappedSourceTopLevelDeclaration):
 
     @property
     def statements(self) -> tuple[ast.stmt, ...]:
-        return (*self.declaration.statements, *self.handlers)
+        return (*self.declaration.statements, *self.companions)
+
+
+@dataclass(frozen=True)
+class SingledispatchSourceTopLevelDeclaration(CompanionStatementsSourceTopLevelDeclaration):
+    """A `@singledispatch` function together with its `@name.register(...) def _(...)` overloads."""
+
+    @property
+    def handlers(self) -> tuple[ast.stmt, ...]:
+        return self.companions
 
 
 @dataclass(frozen=True)
@@ -1400,6 +1419,76 @@ def _top_level_function_names(module: ast.Module) -> frozenset[str]:
         if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef))
         and statement.name != "_"
     )
+
+
+def _top_level_declared_symbol_names(module: ast.Module) -> frozenset[str]:
+    names: set[str] = set()
+    for statement in module.body:
+        if isinstance(statement, (ast.Import, ast.ImportFrom)):
+            continue
+        names.update(LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((statement,)))
+    names.discard("_")
+    return frozenset(names)
+
+
+def _root_callee_identifier(expr: ast.expr) -> str | None:
+    current: ast.expr = expr
+    while isinstance(current, ast.Call):
+        current = current.func
+    while isinstance(current, ast.Attribute):
+        current = current.value
+    return current.id if isinstance(current, ast.Name) else None
+
+
+def _post_def_companion_owner(
+    statement: ast.stmt,
+    declared_before: frozenset[str],
+    all_declared: frozenset[str],
+) -> str | None:
+    """Return the owning top-level declaration name for a post-def attachment or
+    registration statement that moves with that declaration:
+    - `<owner>.<attr> = <expr>` where `<owner>` was declared above, or
+    - `<external_reg>(...)(<owner>)` / `<external_reg>(<owner>, ...)` where the
+      root callee is not locally declared and every referenced local symbol was
+      declared above."""
+
+    match statement:
+        case ast.Assign(
+            targets=[ast.Attribute(value=ast.Name(id=owner))],
+        ) if owner in declared_before:
+            return owner
+        case ast.Expr(value=ast.Call() as call):
+            root_callee = _root_callee_identifier(call.func)
+            if root_callee is None or root_callee in all_declared:
+                return None
+            local_refs = frozenset(
+                node.id
+                for node in ast.walk(call)
+                if isinstance(node, ast.Name)
+                and isinstance(node.ctx, ast.Load)
+                and node.id in all_declared
+            )
+            if not local_refs or not (local_refs <= declared_before):
+                return None
+            if (
+                isinstance(call.func, ast.Call)
+                and len(call.args) == 1
+                and not call.keywords
+                and isinstance(call.args[0], ast.Name)
+                and call.args[0].id in declared_before
+            ):
+                return call.args[0].id
+            if len(local_refs) == 1:
+                return next(iter(local_refs))
+            if (
+                call.args
+                and isinstance(call.args[0], ast.Name)
+                and call.args[0].id in declared_before
+            ):
+                return call.args[0].id
+            return None
+        case _:
+            return None
 
 
 def _register_decorator_owner(decorator: ast.expr) -> str | None:
@@ -1542,19 +1631,46 @@ class SourceTopLevelDeclarationIndex(ParsedModuleFact):
         return {owner: tuple(stmts) for owner, stmts in grouped.items()}
 
     @cached_property
+    def _post_def_companions_by_owner(self) -> dict[str, tuple[ast.stmt, ...]]:
+        all_declared = _top_level_declared_symbol_names(self.module)
+        declared_before: set[str] = set()
+        grouped: dict[str, list[ast.stmt]] = {}
+        for statement in self.module.body:
+            owner = _post_def_companion_owner(
+                statement, frozenset(declared_before), all_declared
+            )
+            if owner is not None:
+                grouped.setdefault(owner, []).append(statement)
+            declared_before.update(
+                LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((statement,))
+            )
+        return {owner: tuple(stmts) for owner, stmts in grouped.items()}
+
+    @cached_property
+    def _claimed_companion_ids(self) -> frozenset[int]:
+        return frozenset(
+            id(stmt)
+            for mapping in (
+                self._singledispatch_handlers_by_owner,
+                self._post_def_companions_by_owner,
+            )
+            for stmts in mapping.values()
+            for stmt in stmts
+        )
+
+    @cached_property
     def declarations(self) -> tuple[SourceTopLevelDeclaration, ...]:
         body = self.module.body
         handlers_by_owner = self._singledispatch_handlers_by_owner
-        carried_handler_ids = {
-            id(stmt) for stmts in handlers_by_owner.values() for stmt in stmts
-        }
+        companions_by_owner = self._post_def_companions_by_owner
+        carried_companion_ids = self._claimed_companion_ids
         type_checking_guard_ids = {
             id(guard)
             for guard in TypeCheckingGuardProjection.from_module(self.module).guards
         }
         result: list[SourceTopLevelDeclaration] = []
         for statement, following in zip(body, (*body[1:], ast.Pass())):
-            if id(statement) in carried_handler_ids or id(statement) in type_checking_guard_ids:
+            if id(statement) in carried_companion_ids or id(statement) in type_checking_guard_ids:
                 continue
             declaration = SourceTopLevelDeclaration.from_statement(
                 self.source_path,
@@ -1563,17 +1679,24 @@ class SourceTopLevelDeclarationIndex(ParsedModuleFact):
             if declaration is None:
                 continue
             declaration = declaration.documented_by(following)
-            handlers = handlers_by_owner.get(declaration.name)
-            if handlers:
+            handlers = handlers_by_owner.get(declaration.name, ())
+            post_def = companions_by_owner.get(declaration.name, ())
+            if handlers or post_def:
+                all_companions = (*handlers, *post_def)
                 runs = _contiguous_statement_runs(
                     body,
-                    (*declaration.statements, *handlers),
+                    (*declaration.statements, *all_companions),
                 )
-                declaration = SingledispatchSourceTopLevelDeclaration(
+                wrapper_cls: type[CompanionStatementsSourceTopLevelDeclaration] = (
+                    SingledispatchSourceTopLevelDeclaration
+                    if handlers
+                    else CompanionStatementsSourceTopLevelDeclaration
+                )
+                declaration = wrapper_cls(
                     source_path=self.source_path,
                     node=declaration.node,
                     declaration=declaration,
-                    handlers=handlers,
+                    companions=all_companions,
                     statement_runs=runs,
                 )
             result.append(declaration)
@@ -1748,9 +1871,15 @@ class SourceTopLevelDeclarationIndex(ParsedModuleFact):
         """`declaration` with the run of carried statements right after it, if any."""
 
         body = self.module.body
+        claimed = self._claimed_companion_ids
         last = declaration.statements[-1]
         after = next(index for index, statement in enumerate(body) if statement is last) + 1
-        carried = tuple(takewhile(_carried_statement, body[after:]))
+        carried = tuple(
+            takewhile(
+                lambda stmt: _carried_statement(stmt) and id(stmt) not in claimed,
+                body[after:],
+            )
+        )
         if not carried:
             return declaration
         return CarryingSourceTopLevelDeclaration(
@@ -2378,13 +2507,19 @@ class MovedTopLevelDeclarationSource(SourceTextGeometry):
         return line
 
     @cached_property
-    def moved_source(self) -> str:
-        chunks: list[str] = []
+    def ordered_source_chunks(self) -> tuple[tuple[int, str], ...]:
+        chunks: list[tuple[int, str]] = []
         for span in self.declaration.source_spans:
             _, end = self.node_span_offsets(span)
             start_line = self._start_line_for_span(span)
-            chunks.append(self.source[self.line_anchor_offset(start_line) : end])
-        return "\n\n".join(chunks)
+            chunks.append(
+                (start_line, self.source[self.line_anchor_offset(start_line) : end])
+            )
+        return tuple(chunks)
+
+    @cached_property
+    def moved_source(self) -> str:
+        return "\n\n".join(chunk for _start_line, chunk in self.ordered_source_chunks)
 
     @property
     def name(self) -> str:

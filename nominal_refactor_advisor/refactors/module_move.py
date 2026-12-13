@@ -1762,14 +1762,22 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
             destination_source,
             context,
         )
+        ordered_chunks = sorted(
+            (
+                (start_line, block_index, chunk_index, chunk)
+                for block_index, block in enumerate(self.source_blocks)
+                for chunk_index, (start_line, chunk) in enumerate(block.ordered_source_chunks)
+            ),
+            key=lambda item: (item[0], item[1], item[2]),
+        )
         moved_source = "\n\n\n".join(
             local_import_pruner.pruned(
                 self.name_redirect.moved_text(
                     context.module_import_graph,
-                    rebase.applied(block.moved_source.strip("\n")),
+                    rebase.applied(chunk.strip("\n")),
                 )
             )
-            for block in self.source_blocks
+            for _start_line, _block_index, _chunk_index, chunk in ordered_chunks
         )
         if self.dependency_report.synthesized_module_loggers:
             logger_prefix = "\n".join(
