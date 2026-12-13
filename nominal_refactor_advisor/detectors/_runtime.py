@@ -3747,14 +3747,14 @@ class StringLiteralDispatchOwnershipLeadDetector(
             for branch, item in enumerate(chain, start=1):
                 matched = LITERAL_DISPATCH_CASE_MATCHER.match(item.test, str)
                 if matched is None:
-                    original_test = ast.get_source_segment(module.source, item.test)
+                    original_test = module.source_segment(item.test)
                     unresolved.append(f"branch {branch}: {original_test or ast.unparse(item.test)}")
                     continue
                 fingerprint, expression, literal_case = matched
                 if axis_fingerprint is None:
                     axis_fingerprint, axis_expression = fingerprint, expression
                 if fingerprint != axis_fingerprint:
-                    original_test = ast.get_source_segment(module.source, item.test)
+                    original_test = module.source_segment(item.test)
                     unresolved.append(f"branch {branch}: {original_test or ast.unparse(item.test)}")
                     continue
                 literal_cases.append(literal_case)
@@ -3878,7 +3878,7 @@ class GuardedStringCaseOwnershipLeadDetector(
                     expression,
                     literal_case,
                     is_guarded,
-                    ast.get_source_segment(module.source, node.test)
+                    module.source_segment(node.test)
                     or ast.unparse(node.test),
                 )
             )

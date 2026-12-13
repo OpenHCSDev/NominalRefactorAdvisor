@@ -205,7 +205,7 @@ class LongConditionFactoringLeadDetector(
                 continue
             symbol = index.lexical_symbol(node_index)
             original_terms = tuple(
-                ast.get_source_segment(module.source, term) or ast.unparse(term)
+                module.source_segment(term) or ast.unparse(term)
                 for term in test.values
             )
             findings.append(

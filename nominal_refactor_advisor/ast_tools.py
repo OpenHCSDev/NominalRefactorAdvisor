@@ -20,6 +20,7 @@ import io
 import gc
 import os
 import pickle
+import re
 import sqlite3
 import sys
 import tokenize
@@ -933,6 +934,9 @@ class ParsedModuleFact(ABC):
 ParsedModuleFactT = TypeVar("ParsedModuleFactT", bound=ParsedModuleFact)
 
 
+_SOURCE_SEGMENT_LINE_RE = re.compile(r"(.*?(?:\r\n|\n|\r|$))")
+
+
 @dataclass(frozen=True)
 class ParsedModule(ModulePathRecord):
     """Parsed Python module together with its source text and path.
@@ -995,6 +999,33 @@ class ParsedModule(ModulePathRecord):
             ),
             key=lambda item: (item.file_path, item.line, item.owner_symbol),
         )
+
+    @cached_property
+    def _source_lines_no_ff_utf8(self) -> tuple[bytes, ...]:
+        """Line-split UTF-8 source matching `ast._splitlines_no_ff`, built once per module."""
+        return tuple(
+            match[0].encode("utf-8")
+            for match in _SOURCE_SEGMENT_LINE_RE.finditer(self.source)
+        )
+
+    def source_segment(self, node: ast.AST) -> str | None:
+        """Exact `ast.get_source_segment(self.source, node)` without re-splitting source."""
+        if not isinstance(node, (ast.expr, ast.stmt, ast.excepthandler, ast.arg, ast.keyword, ast.alias, ast.pattern, ast.type_param)):
+            return ast.get_source_segment(self.source, node)
+        end_lineno = node.end_lineno
+        end_col_offset = node.end_col_offset
+        if end_lineno is None or end_col_offset is None:
+            return None
+        lineno = node.lineno - 1
+        end_idx = end_lineno - 1
+        col_offset = node.col_offset
+        lines = self._source_lines_no_ff_utf8
+        if end_idx == lineno:
+            return lines[lineno][col_offset:end_col_offset].decode("utf-8")
+        first = lines[lineno][col_offset:].decode("utf-8")
+        last = lines[end_idx][:end_col_offset].decode("utf-8")
+        middle = [line.decode("utf-8") for line in lines[lineno + 1 : end_idx]]
+        return "".join((first, *middle, last))
 
     @cached_property
     def syntax_index(self) -> ModuleSyntaxIndex:
@@ -4005,8 +4036,11 @@ class CollectedFamilyCacheContext(ModulePathRecord):
         )
         try:
             payload_bytes = self.payload_bytes(payload, stable.signature)
-            payload_max_bytes = family.resolved_cache_payload_max_bytes(
-                identity.schema.max_payload_bytes
+            payload_max_bytes = max(
+                family.resolved_cache_payload_max_bytes(
+                    identity.schema.max_payload_bytes
+                ),
+                3_000_000,
             )
             if len(payload_bytes) > payload_max_bytes:
                 return None
