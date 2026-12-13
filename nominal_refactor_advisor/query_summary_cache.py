@@ -190,6 +190,9 @@ class _QuerySummarySqliteStore:
                 directory.mkdir(parents=True, exist_ok=True)
             conn = sqlite3.connect(str(db_path), timeout=30.0, isolation_level=None)
             conn.execute("PRAGMA busy_timeout=30000")
+            conn.execute("PRAGMA mmap_size=536870912")
+            conn.execute("PRAGMA cache_size=-65536")
+            conn.execute("PRAGMA temp_store=MEMORY")
             if create:
                 conn.execute("PRAGMA journal_mode=WAL")
                 conn.execute("PRAGMA synchronous=NORMAL")

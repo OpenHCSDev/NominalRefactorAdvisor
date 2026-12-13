@@ -2776,6 +2776,10 @@ def run_diff_base_analysis(
                 include_tests=True,
                 parsed_modules=head_modules.modules,
                 parsed_source_type=CapturedSourceQuerySource,
+                complete_parsed_modules=(
+                    anchor_scope.analysis_roots == (repo_root,)
+                    and not RepositoryQueryIndex.vendored_import_bases(repo_root)
+                ),
             )
             report_key = DiffReportKey(
                 submitted_git_ref=submitted.submitted_ref,

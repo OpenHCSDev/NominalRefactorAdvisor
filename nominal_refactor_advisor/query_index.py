@@ -654,6 +654,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
         cache_dir: Path | None = None,
         parsed_modules: Sequence[ParsedModule] = (),
         parsed_source_type: type[_CapturedSourceTextBase] = _CapturedQuerySource,
+        complete_parsed_modules: bool = False,
     ) -> RepositoryQueryIndex:
         """Read the live root; supplied ASTs replace their disk readers before compilation."""
         t0 = time.perf_counter()
@@ -662,7 +663,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
         summaries = cls._summary_store(use_cache, cache_dir)
         stamps = summaries.root_stamps(resolved_root, include_tests)
         stamps_before = dict(stamps.sources)
-        bases = cls.vendored_import_bases(resolved_root)
+        bases = () if complete_parsed_modules else cls.vendored_import_bases(resolved_root)
         policy = PythonSourcePathPolicy(include_tests=include_tests)
         import_roots = {
             path: base
@@ -670,8 +671,12 @@ class RepositoryQueryIndex(_QueryIndexScope):
             for path in PythonSourcePathDiscovery(base, source_policy=policy).paths()
         }
         discovered_paths = (
-            *PythonSourcePathDiscovery(resolved_root, source_policy=policy).paths(),
-            *import_roots,
+            ()
+            if complete_parsed_modules
+            else (
+                *PythonSourcePathDiscovery(resolved_root, source_policy=policy).paths(),
+                *import_roots,
+            )
         )
         import_root = resolved_root.parent if resolved_root.is_file() else resolved_root
         sources: dict[str, _QuerySource] = {}
@@ -722,6 +727,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
         cache_dir: Path | None = None,
         parsed_modules: Sequence[ParsedModule] = (),
         parsed_source_type: type[_CapturedSourceTextBase] = _CapturedQuerySource,
+        complete_parsed_modules: bool = False,
     ) -> RepositoryQueryIndex:
         """Use the active source authority, never live-discover over a retained corpus."""
         def captured(
@@ -740,6 +746,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
                 root, include_tests=include_tests, use_cache=use_cache,
                 cache_dir=cache_dir, parsed_modules=parsed_modules,
                 parsed_source_type=parsed_source_type,
+                complete_parsed_modules=complete_parsed_modules,
             ),
             captured,
         )

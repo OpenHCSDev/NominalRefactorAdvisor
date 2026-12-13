@@ -17,6 +17,8 @@ from typing import ClassVar, Self
 
 from metaclass_registry import AutoRegisterMeta
 
+from nominal_refactor_advisor.value_graph import FastSlottedState
+
 _PACKAGE_IMPORT = re.compile(r"^\s*(?:from|import)\s+(nominal_refactor_advisor(?:\.\w+)*)", re.M)
 
 
@@ -421,7 +423,7 @@ def matches_subtrees(rel_path: str, subtrees: Sequence[str]) -> bool:
 
 
 @dataclass(frozen=True, slots=True)
-class QueryDeclaration:
+class QueryDeclaration(FastSlottedState):
     """Shared static identity and lexical metadata for indexed declarations."""
 
     fqn: str
@@ -623,7 +625,7 @@ class ForeignValueAdapter(ABC, metaclass=AutoRegisterMeta):
 
 
 @dataclass(frozen=True, slots=True)
-class QueryModuleRecord:
+class QueryModuleRecord(FastSlottedState):
     """Stat-validated core static summary of one Python source module."""
 
     import_name: str
