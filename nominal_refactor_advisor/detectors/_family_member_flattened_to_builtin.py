@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import (
+    CollectedFamilyCacheContext,
     ParsedModule,
     ParsedModuleSet,
     collect_family_items,
@@ -464,14 +465,6 @@ class FamilyMemberFlattenedToBuiltinDetector(CompactClassIndexMultiProjectionDet
         # family (including siblings under shared scanned ancestors) actually collapses
         # two distinct scalar types under some builtin.
         collapsing_attrs: set[str] = set()
-        class_only_cache: dict[str, FlatteningModule] = {}
-
-        def _class_only(module: ParsedModule) -> FlatteningModule:
-            cached = class_only_cache.get(module.file_path)
-            if cached is None:
-                cached = _ModuleProjection(module, collect_coercions=False).module()
-                class_only_cache[module.file_path] = cached
-            return cached
 
         if target_literals:
             target_literal_attrs = frozenset(lit.name for lit in target_literals)
@@ -496,14 +489,23 @@ class FamilyMemberFlattenedToBuiltinDetector(CompactClassIndexMultiProjectionDet
                 for site in mod.sites:
                     lineage_literals[(site.class_symbol, site.name)] = site
             non_target_lineage_paths = lineage_paths - target_paths
-            for module in modules:
-                if (
-                    module.file_path not in non_target_lineage_paths
-                    or "class " not in module.source
-                ):
-                    continue
-                for site in _class_only(module).sites:
-                    lineage_literals[(site.class_symbol, site.name)] = site
+            lineage_mods = tuple(
+                module
+                for module in modules.modules
+                if module.file_path in non_target_lineage_paths
+                and "class " in module.source
+            )
+            if lineage_mods:
+                with suspend_cyclic_gc():
+                    CollectedFamilyCacheContext.preload_family_batches(
+                        lineage_mods, FlatteningProjectionFamily
+                    )
+                    for module in lineage_mods:
+                        for mod_proj in collect_family_items(
+                            module, FlatteningProjectionFamily
+                        ):
+                            for site in mod_proj.sites:
+                                lineage_literals[(site.class_symbol, site.name)] = site
             for root in candidate_roots:
                 for attr in target_literal_attrs:
                     member_sites = tuple(
@@ -535,12 +537,20 @@ class FamilyMemberFlattenedToBuiltinDetector(CompactClassIndexMultiProjectionDet
         collapsing_dot_tokens = tuple(f".{attr}" for attr in collapsing_attrs)
         with suspend_cyclic_gc():
             if collapsing_dot_tokens:
-                for module in modules:
-                    if module.file_path in target_paths:
-                        continue
-                    source = module.source
-                    if any(tok in source for tok in collapsing_dot_tokens):
-                        full_items = collect_family_items(module, FlatteningProjectionFamily)
+                coercion_candidates = tuple(
+                    module
+                    for module in modules.modules
+                    if module.file_path not in target_paths
+                    and any(tok in module.source for tok in collapsing_dot_tokens)
+                )
+                if coercion_candidates:
+                    CollectedFamilyCacheContext.preload_family_batches(
+                        coercion_candidates, FlatteningProjectionFamily
+                    )
+                    for module in coercion_candidates:
+                        full_items = collect_family_items(
+                            module, FlatteningProjectionFamily
+                        )
                         class_modules_list.extend(full_items)
                         coercion_modules_list.extend(full_items)
                         coercion_paths.add(module.file_path)
@@ -558,14 +568,21 @@ class FamilyMemberFlattenedToBuiltinDetector(CompactClassIndexMultiProjectionDet
                 }
             )
             if needed_class_tokens:
-                for module in modules:
-                    if module.file_path in coercion_paths:
-                        continue
-                    source = module.source
-                    if "class " in source and any(
-                        tok in source for tok in needed_class_tokens
-                    ):
-                        class_modules_list.append(_class_only(module))
+                class_candidates = tuple(
+                    module
+                    for module in modules.modules
+                    if module.file_path not in coercion_paths
+                    and "class " in module.source
+                    and any(tok in module.source for tok in needed_class_tokens)
+                )
+                if class_candidates:
+                    CollectedFamilyCacheContext.preload_family_batches(
+                        class_candidates, FlatteningProjectionFamily
+                    )
+                    for module in class_candidates:
+                        class_modules_list.extend(
+                            collect_family_items(module, FlatteningProjectionFamily)
+                        )
 
         findings = [
             finding

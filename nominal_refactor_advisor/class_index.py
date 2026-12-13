@@ -8963,10 +8963,20 @@ def _is_type_union_expression(node: ast.expr) -> bool:
     return False
 
 
+_MODULE_TYPE_ALIAS_LINE_RE = re.compile(
+    r"^(?:type[ \t]+[A-Za-z_]\w*[ \t]*=|[A-Za-z_]\w*[ \t]*=[^\n]*(?:\||\(\s*(?:#[^\n]*)?$|\\\s*$))",
+    re.MULTILINE,
+)
+
+
 def _module_type_aliases(parsed_module: ParsedModule) -> tuple[tuple[str, str], ...]:
     """Module-level type alias declarations `(name, expression_source)`."""
 
-    aliases = module_import_aliases(parsed_module)
+    source = parsed_module.source
+    has_type_alias_import = "TypeAlias" in source
+    if not has_type_alias_import and _MODULE_TYPE_ALIAS_LINE_RE.search(source) is None:
+        return ()
+    aliases: Mapping[str, str] | None = None
     assigned_counts: dict[str, int] = {}
     for statement in parsed_module.module.body:
         match statement:
@@ -8987,12 +8997,15 @@ def _module_type_aliases(parsed_module: ParsedModule) -> tuple[tuple[str, str], 
                 found.append((name, ast.unparse(value)))
             case ast.AnnAssign(
                 target=ast.Name(id=name), annotation=annotation, value=ast.expr() as value
-            ) if assigned_counts[name] == 1:
+            ) if assigned_counts[name] == 1 and has_type_alias_import:
                 parts = ExpressionReference.decoded(annotation).attribute_chain
-                if parts and parts[0] in aliases:
-                    qualified = ".".join((aliases[parts[0]], *parts[1:]))
-                    if qualified in TYPE_ALIAS_ANNOTATIONS:
-                        found.append((name, ast.unparse(value)))
+                if parts:
+                    if aliases is None:
+                        aliases = module_import_aliases(parsed_module)
+                    if parts[0] in aliases:
+                        qualified = ".".join((aliases[parts[0]], *parts[1:]))
+                        if qualified in TYPE_ALIAS_ANNOTATIONS:
+                            found.append((name, ast.unparse(value)))
             case ast.Assign(
                 targets=[ast.Name(id=name)], value=value
             ) if assigned_counts[name] == 1 and _is_type_union_expression(value):
