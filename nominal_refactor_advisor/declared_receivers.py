@@ -849,6 +849,18 @@ def _parse_annotation_expr(source: str) -> ast.expr | None:
         return None
 
 
+@ScanCache.cached
+def _from_projections_typing_cache() -> dict[
+    tuple[int, tuple[int, ...], StubRoot],
+    tuple[
+        CompactClassFamilyIndex,
+        tuple[CompactModuleClassProjection, ...],
+        DeclaredReceiverTyping,
+    ],
+]:
+    return {}
+
+
 @dataclass(frozen=True)
 class DeclaredReceiverTyping:
     """Evaluates receiver paths over the scan's class index and declared returns."""
@@ -933,11 +945,40 @@ class DeclaredReceiverTyping:
     ) -> DeclaredReceiverTyping:
         """The scan's typing; a class it does not hold is read from the installed stubs."""
 
+        stub_root = installed_stub_root()
+        if ScanCache.active() is not None:
+            proj_tuple = (
+                projections
+                if isinstance(projections, tuple)
+                else tuple(projections)
+            )
+            cache = _from_projections_typing_cache()
+            cache_key = (
+                id(class_index),
+                tuple(id(projection) for projection in proj_tuple),
+                stub_root,
+            )
+            cached = cache.get(cache_key)
+            if cached is not None:
+                return cached[2]
+            built = cls.declared_over(
+                proj_tuple,
+                class_index,
+                StubDeclarations(
+                    stub_root,
+                    frozenset(
+                        projection.module_name.partition(".")[0]
+                        for projection in proj_tuple
+                    ),
+                ),
+            )
+            cache[cache_key] = (class_index, proj_tuple, built)
+            return built
         return cls.declared_over(
             projections,
             class_index,
             StubDeclarations(
-                installed_stub_root(),
+                stub_root,
                 frozenset(
                     projection.module_name.partition(".")[0] for projection in projections
                 ),
