@@ -2366,7 +2366,10 @@ class BoundedCompactProjectionManifest:
                         self._missing_fast_projection_signatures.discard(family)
                     return existing
                 sequence = self.deferred_projections_for_family(
-                    family, derive_content_identity=True
+                    family,
+                    derive_content_identity=(
+                        self.fast_projection_signature(family) is None
+                    ),
                 )
                 filter_sequences[family] = sequence
                 return sequence
@@ -4084,6 +4087,9 @@ def _analyze_compact_roots_with_cache_body(
             nonlocal global_cache_hit_count
             missing_types: list[type[IssueDetector]] = []
             for detector_type in candidate_types:
+                if detector_type in projection_identity_by_detector:
+                    missing_types.append(detector_type)
+                    continue
                 compact_type = cast(
                     type[CompactModuleProjectionDetectorMixin],
                     detector_type,

@@ -46,13 +46,13 @@ class CompactCallBindingViolation(StrEnum):
     INVALID_DESCRIPTOR_ACCESS = "invalid_descriptor_access"
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, slots=True)
 class CompactCallArgument(Generic[CallValueT], DataclassGraphValue):
     value: CallValueT
     is_unpacked: bool = False
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, slots=True)
 class CompactKeywordArgument(Generic[CallValueT], DataclassGraphValue):
     name: str | None
     value: CallValueT
