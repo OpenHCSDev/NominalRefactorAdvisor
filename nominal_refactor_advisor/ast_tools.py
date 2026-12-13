@@ -23,6 +23,7 @@ import pickle
 import sqlite3
 import sys
 import tokenize
+import zlib
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, fields, is_dataclass, replace
@@ -2480,6 +2481,7 @@ class _FamilySqliteStore[ValueT]:
                 if mode_row is None or str(mode_row[0]).lower() != "wal":
                     conn.execute("PRAGMA journal_mode=WAL")
                 conn.execute("PRAGMA synchronous=NORMAL")
+                conn.execute("PRAGMA wal_autocheckpoint=4000")
                 conn.execute(cls._SCHEMA_SQL)
             cls._conns[key] = conn
             return conn
@@ -2518,6 +2520,44 @@ class _FamilySqliteStore[ValueT]:
                 )
                 for token, value in rows:
                     found[token] = value
+        except sqlite3.Error:
+            return found
+        return found
+
+    @classmethod
+    def existing_tokens(
+        cls, cache_dir: Path, tokens: Sequence[str]
+    ) -> set[str]:
+        if not tokens:
+            return set()
+        found: set[str] = set()
+        pending = cls._pending.get((os.getpid(), cache_dir, cls.DB_FILENAME))
+        if pending:
+            remaining: list[str] = []
+            for token in tokens:
+                if token in pending:
+                    found.add(token)
+                else:
+                    remaining.append(token)
+            if not remaining:
+                return found
+            query_tokens: Sequence[str] = remaining
+        else:
+            query_tokens = tokens
+        conn = cls._connect(cache_dir, create=False)
+        if conn is None:
+            return found
+        try:
+            for start in range(0, len(query_tokens), cls._CHUNK_SIZE):
+                chunk = query_tokens[start : start + cls._CHUNK_SIZE]
+                placeholders = ",".join("?" * len(chunk))
+                rows = conn.execute(
+                    f"SELECT cache_token FROM {cls.TABLE_NAME} "
+                    f"WHERE cache_token IN ({placeholders})",
+                    chunk,
+                )
+                for (token,) in rows:
+                    found.add(token)
         except sqlite3.Error:
             return found
         return found
@@ -2643,17 +2683,47 @@ class _FamilySignatureIndex(_FamilySqliteStore[str]):
 
 
 class _FamilyEntryStore(_FamilySqliteStore[bytes]):
-    """Per-cache-dir SQLite blob store mapping `identity.cache_token` -> serialized entry bytes."""
+    """Per-cache-dir SQLite blob store mapping `identity.cache_token` -> zlib-compressed entry bytes.
 
-    DB_FILENAME = "entries.sqlite3"
+    Uses a standard ROWID table (never `WITHOUT ROWID`) because entry payloads are
+    kilobyte-to-megabyte blobs: keeping the `cache_token` index separate from the
+    blob pages avoids B-tree page-split stalls as the shared cache grows.
+    """
+
+    DB_FILENAME = "entries-v2.sqlite3"
     TABLE_NAME = "family_entries"
     VALUE_COLUMN = "payload"
+    _ZLIB_MAGIC: ClassVar[bytes] = b"\x00Z1\x00"
     _SCHEMA_SQL = (
         "CREATE TABLE IF NOT EXISTS family_entries ("
         "cache_token TEXT PRIMARY KEY, "
         "payload BLOB NOT NULL"
-        ") WITHOUT ROWID"
+        ")"
     )
+
+    @classmethod
+    def _encode_value(cls, value: bytes) -> bytes:
+        return cls._ZLIB_MAGIC + zlib.compress(value, 1)
+
+    @classmethod
+    def _decode_value(cls, value: bytes) -> bytes:
+        if value.startswith(cls._ZLIB_MAGIC):
+            return zlib.decompress(value[len(cls._ZLIB_MAGIC) :])
+        return value
+
+    @classmethod
+    def lookup_many(cls, cache_dir: Path, tokens: Sequence[str]) -> dict[str, bytes]:
+        raw = super().lookup_many(cache_dir, tokens)
+        return {tok: cls._decode_value(val) for tok, val in raw.items()}
+
+    @classmethod
+    def _write_pairs(
+        cls, cache_dir: Path, pairs: Sequence[tuple[str, bytes]]
+    ) -> None:
+        if not pairs:
+            return
+        encoded = [(tok, cls._encode_value(val)) for tok, val in pairs]
+        super()._write_pairs(cache_dir, encoded)
 
 
 def _collected_family_cache_path(
@@ -3595,15 +3665,15 @@ class CollectedFamilyCacheContext(ModulePathRecord):
         except (OSError, pickle.PickleError, TypeError, AttributeError, ValueError):
             return None
 
-    def bundle_is_complete(
+    def missing_families_for_bundle(
         self,
         families: tuple[type[CollectedFamily], ...],
         demand_signatures: tuple[tuple[type[CollectedFamily], str], ...] = (),
-    ) -> bool:
-        """Validate and mark one mixture of complete and focused families."""
+    ) -> tuple[type[CollectedFamily], ...]:
+        """Return families absent from cache, writing the bundle marker when all exist."""
 
         if self.family_cache_dir is None:
-            return False
+            return families
         demand_signature_by_family = dict(demand_signatures)
         family_identities = tuple(
             self.identity(
@@ -3618,13 +3688,40 @@ class CollectedFamilyCacheContext(ModulePathRecord):
         )
         marker_path = self._bundle_marker_path(family_entries)
         if self._bundle_marker_is_complete(marker_path):
-            return True
-        if not all(
-            self._entry_exists_for_identity(identity) for identity in family_identities
-        ):
+            return ()
+        existing = _FamilyEntryStore.existing_tokens(
+            self.family_cache_dir,
+            tuple(identity.cache_token for identity in family_identities),
+        )
+        missing: list[type[CollectedFamily]] = []
+        for family, identity in zip(families, family_identities, strict=True):
+            if identity.cache_token in existing:
+                continue
+            cache_path = _collected_family_cache_path(self.family_cache_dir, identity)
+            try:
+                if (
+                    cache_path.is_file()
+                    and cache_path.stat().st_size > self.SIGNATURE_BYTES
+                ):
+                    continue
+            except OSError:
+                pass
+            missing.append(family)
+        if not missing:
+            self._store_bundle_marker(marker_path)
+            return ()
+        return tuple(missing)
+
+    def bundle_is_complete(
+        self,
+        families: tuple[type[CollectedFamily], ...],
+        demand_signatures: tuple[tuple[type[CollectedFamily], str], ...] = (),
+    ) -> bool:
+        """Validate and mark one mixture of complete and focused families."""
+
+        if self.family_cache_dir is None:
             return False
-        self._store_bundle_marker(marker_path)
-        return True
+        return not self.missing_families_for_bundle(families, demand_signatures)
 
     def _bundle_marker_path(
         self,
