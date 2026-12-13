@@ -8,12 +8,14 @@ says CPU offload. The family declares two members; the consumer sees one."""
 from __future__ import annotations
 
 import ast
+import re
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import (
+    CollectedFamily,
     CollectedFamilyCacheContext,
     ParsedModule,
     ParsedModuleSet,
@@ -28,6 +30,7 @@ from nominal_refactor_advisor.detectors._base import (
     CompactClassIndexMultiProjectionDetector,
     CompactProjectionGroups,
     DetectorConfig,
+    FocusedCompactScopeContext,
     finding_spec_template,
 )
 from nominal_refactor_advisor.models import RefactorFinding
@@ -388,6 +391,151 @@ class FamilyMemberFlattenedToBuiltinDetector(CompactClassIndexMultiProjectionDet
 
     detector_id = "family_member_flattened_to_builtin"
     supports_focused_report_scope = True
+
+    @classmethod
+    def focused_context_modules_by_family(
+        cls,
+        scope_context: FocusedCompactScopeContext,
+    ) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
+        target_flattening = tuple(
+            item
+            for item in scope_context.target_items_by_family.get(
+                FlatteningProjectionFamily, ()
+            )
+            if isinstance(item, FlatteningModule)
+        )
+        target_coercions = tuple(c for mod in target_flattening for c in mod.coercions)
+        target_literals = tuple(s for mod in target_flattening for s in mod.sites)
+        if not target_coercions and not target_literals:
+            return {}
+
+        class_index = scope_context.class_index
+        classes = class_index.classes_by_symbol
+        target_mods = scope_context.target_module_names
+        sources_by_mod = scope_context.sources_by_mod
+
+        req_mods: set[str] = set(target_mods)
+        has_any_candidate = bool(target_coercions)
+
+        # Case A: target coercions need class bodies declaring their attr or receiver_field.
+        needed_class_tokens: set[str] = {
+            coercion.attr for coercion in target_coercions
+        } | {
+            coercion.receiver_field
+            for coercion in target_coercions
+            if not coercion.receiver_class and coercion.receiver_field
+        }
+
+        # Case B: target literals on a class that belongs to a >=2-member family.
+        field_leaf_tokens: set[str] = set()
+        if target_literals:
+            target_literals_by_key = {
+                (lit.class_symbol, lit.name): lit for lit in target_literals
+            }
+            live_literals: list[FamilyLiteralSite] = []
+            live_family_symbols: set[str] = set()
+            for lit in target_literals:
+                if lit.class_symbol not in classes:
+                    continue
+                ancs = [
+                    anc
+                    for anc in class_index.ancestor_symbols(lit.class_symbol)
+                    if anc in classes
+                ]
+                if not ancs and not class_index.descendant_symbols(lit.class_symbol):
+                    continue
+                lit_roots = {lit.class_symbol, *ancs}
+                lit_family: set[str] = set(lit_roots)
+                for root in lit_roots:
+                    lit_family.update(class_index.descendant_symbols(root))
+                lit_family_mods = scope_context.module_names_for_symbols(lit_family)
+                if lit_family_mods <= target_mods:
+                    # Complete family already present in target_flattening: verify collapse now.
+                    collapses_locally = False
+                    for root in lit_roots:
+                        member_sites = tuple(
+                            _member_values(
+                                class_index, target_literals_by_key, root, lit.name
+                            )
+                        )
+                        if len({type(member.value) for member in member_sites}) <= 1:
+                            continue
+                        for coercion_fn in _COERCIONS.values():
+                            buckets: dict[tuple[type, Literal], set[type]] = defaultdict(
+                                set
+                            )
+                            for member in member_sites:
+                                try:
+                                    result = coercion_fn(member.value)
+                                except (TypeError, ValueError):
+                                    continue
+                                buckets[(type(result), result)].add(type(member.value))
+                            if any(len(types) > 1 for types in buckets.values()):
+                                collapses_locally = True
+                                break
+                        if collapses_locally:
+                            break
+                    if not collapses_locally:
+                        continue
+                live_literals.append(lit)
+                live_family_symbols.update(lit_family)
+
+            if live_literals:
+                lit_dot_tokens = tuple(
+                    f".{attr}" for attr in {lit.name for lit in live_literals}
+                )
+                coercion_candidate_mods = {
+                    mod_name
+                    for mod_name, source in sources_by_mod.items()
+                    if mod_name not in target_mods
+                    and any(token in source for token in lit_dot_tokens)
+                }
+                if coercion_candidate_mods:
+                    has_any_candidate = True
+                    req_mods.update(coercion_candidate_mods)
+                    req_mods.update(
+                        scope_context.module_names_for_symbols(live_family_symbols)
+                    )
+                    # Every TypedFieldSite resolving a non-target coercion's receiver_field
+                    # into this family must mention a class leaf in live_family_symbols.
+                    field_leaf_tokens.update(
+                        sym.rpartition(".")[2] for sym in live_family_symbols
+                    )
+
+        if not has_any_candidate:
+            return {}
+
+        if needed_class_tokens:
+            attr_pattern = re.compile(
+                r"(?:^[ \t]+|class\b[^\n]*:\s*)(?:"
+                + "|".join(re.escape(tok) for tok in sorted(needed_class_tokens))
+                + r")\s*[:=]",
+                re.MULTILINE,
+            )
+            for mod_name, source in sources_by_mod.items():
+                if (
+                    mod_name not in req_mods
+                    and "class " in source
+                    and attr_pattern.search(source) is not None
+                ):
+                    req_mods.add(mod_name)
+
+        if field_leaf_tokens:
+            leaf_pattern = re.compile(
+                r"\b(?:"
+                + "|".join(re.escape(tok) for tok in sorted(field_leaf_tokens))
+                + r")\b"
+            )
+            for mod_name, source in sources_by_mod.items():
+                if (
+                    mod_name not in req_mods
+                    and "class " in source
+                    and ":" in source
+                    and leaf_pattern.search(source) is not None
+                ):
+                    req_mods.add(mod_name)
+
+        return {FlatteningProjectionFamily: frozenset(req_mods)}
     module_projection_families = (
         FlatteningProjectionFamily,
         CompactModuleClassProjectionFamily,
