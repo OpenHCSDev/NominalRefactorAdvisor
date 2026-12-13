@@ -577,6 +577,7 @@ def _standalone_candidate_for(
 def _repeated_suffixed_sibling_candidates(
     class_index: CompactClassFamilyIndex,
     last_token_counts: Counter[str],
+    target_symbols: frozenset[str] | None = None,
 ) -> tuple[RepeatedSuffixedSiblingCandidate, ...]:
     classes = class_index.classes_by_symbol
     suffix_groups: dict[str, list[str]] = defaultdict(list)
@@ -607,6 +608,10 @@ def _repeated_suffixed_sibling_candidates(
     ):
         if len(symbols) < 2 or len(symbols) > _MAX_SUFFIX_BUCKET_SIZE:
             continue
+        if target_symbols is not None and not any(
+            sym in target_symbols for sym in symbols
+        ):
+            continue
         for left_idx in range(len(symbols)):
             left_sym = symbols[left_idx]
             left_cls = classes[left_sym]
@@ -616,6 +621,10 @@ def _repeated_suffixed_sibling_candidates(
             }
             for right_idx in range(left_idx + 1, len(symbols)):
                 right_sym = symbols[right_idx]
+                if target_symbols is not None and not target_symbols.intersection(
+                    (left_sym, right_sym)
+                ):
+                    continue
                 pair = (
                     (left_sym, right_sym)
                     if left_sym < right_sym
@@ -667,13 +676,20 @@ def _repeated_suffixed_sibling_candidates(
 def prefixed_capability_candidates(
     class_index: CompactClassFamilyIndex,
     parsed_modules_by_path: dict[str, ast.Module] | None = None,
+    *,
+    target_symbols: frozenset[str] | None = None,
 ) -> tuple[PrefixedCapabilityClassCandidate, ...]:
     """Collect all repo-agnostic prefixed-capability and repeated-suffixed-sibling candidates."""
 
     structural = _prefix_structural_maps(class_index)
+    candidate_symbols = (
+        sorted(class_index.classes_by_symbol)
+        if target_symbols is None
+        else sorted(target_symbols & class_index.classes_by_symbol.keys())
+    )
     standalone = tuple(
         candidate
-        for symbol in sorted(class_index.classes_by_symbol)
+        for symbol in candidate_symbols
         if (
             candidate := _standalone_candidate_for(
                 symbol,
@@ -685,7 +701,7 @@ def prefixed_capability_candidates(
         is not None
     )
     siblings = _repeated_suffixed_sibling_candidates(
-        class_index, structural.last_token_counts
+        class_index, structural.last_token_counts, target_symbols=target_symbols
     )
     return tuple(sorted((*standalone, *siblings), key=lambda item: item.sort_key))
 

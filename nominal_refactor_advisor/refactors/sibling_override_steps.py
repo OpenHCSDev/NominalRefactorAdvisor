@@ -15,7 +15,7 @@ import keyword as keyword_module
 import textwrap
 from abc import ABC, abstractmethod
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import ClassVar
 
@@ -462,6 +462,113 @@ def sibling_override_step_candidates(
                 declared_names=declared_full,
             )
     return _merge_nearest_step_candidates(index, candidates_by_decl_full)
+
+
+def focused_sibling_override_step_candidates(
+    verdicts: ClassOverlapVerdicts,
+    projections_by_path: Callable[[frozenset[str]], Sequence[CompactModuleClassProjection]],
+    target_symbols: frozenset[str],
+) -> tuple[SiblingOverrideStepCandidate, ...]:
+    """Compute `sibling_override_step_candidates` touching `target_symbols`, loading `class_methods` only for involved families."""
+
+    index, bodies = verdicts.class_index, verdicts.bodies
+    target_declarers = frozenset(
+        ancestor
+        for sym in target_symbols
+        if sym in bodies.declarations_by_symbol
+        for ancestor in index.ancestor_symbols(sym)
+        if ancestor in bodies.declarations_by_symbol
+    )
+    if not target_declarers:
+        return ()
+
+    # Fast header/body precheck before loading `CompactModuleClassProjection.class_methods`.
+    relevant_descendants: set[str] = set()
+    for decl in target_declarers:
+        relevant_descendants.update(index.descendant_symbols(decl))
+    candidate_by_decl: dict[str, dict[str, list[str]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
+    for sym in relevant_descendants:
+        if sym not in bodies.declarations_by_symbol:
+            continue
+        indexed_self = index.class_for(sym)
+        if indexed_self is None:
+            continue
+        abstract = indexed_self.abstract_method_names
+        sym_decls = bodies.declarations_of(sym)
+        sym_ancs = tuple(
+            anc for anc in index.ancestor_symbols(sym) if anc in target_declarers
+        )
+        if not sym_ancs:
+            continue
+        excluded_names = PER_CLASS_NAMES | frozenset(abstract)
+        for name, decl_item in sym_decls.items():
+            if not decl_item.kind.is_method or name in excluded_names:
+                continue
+            for anc in sym_ancs:
+                if name in bodies.declarations_of(anc):
+                    candidate_by_decl[anc][name].append(sym)
+
+    active_by_decl: dict[str, dict[str, list[str]]] = {}
+    needed_symbols: set[str] = set()
+    for decl, by_name in candidate_by_decl.items():
+        kept = {
+            name: syms
+            for name, syms in by_name.items()
+            if len(syms) >= 2 and any(s in target_symbols for s in syms)
+        }
+        if kept:
+            active_by_decl[decl] = kept
+            needed_symbols.add(decl)
+            for syms in kept.values():
+                for sym in syms:
+                    needed_symbols.add(sym)
+                    needed_symbols.update(index.ancestor_symbols(sym))
+    if not active_by_decl:
+        return ()
+
+    needed_paths = frozenset(
+        indexed.file_path
+        for sym in needed_symbols
+        if (indexed := index.class_for(sym)) is not None
+    )
+    methods: dict[str, dict[str, CompactClassMethod]] = defaultdict(dict)
+    for projection in projections_by_path(needed_paths):
+        for method in projection.class_methods:
+            methods[method.class_symbol][method.method_name] = method
+
+    declared_full = frozenset(
+        name
+        for indexed in index.classes_by_symbol.values()
+        for name in indexed.method_names
+    )
+    read: dict[str, frozenset[str]] = {}
+    candidates_by_declaring: dict[
+        str, tuple[tuple[tuple[str, frozenset[str]], SiblingOverrideStepCandidate], ...]
+    ] = {}
+    for declaring, by_name in active_by_decl.items():
+        verified_by_name = {
+            name: [sym for sym in syms if name in methods.get(sym, ())]
+            for name, syms in by_name.items()
+        }
+        verified_by_name = {
+            name: syms for name, syms in verified_by_name.items() if len(syms) >= 2
+        }
+        if not verified_by_name:
+            continue
+        cands = _step_candidates_for_declaring(
+            verdicts, methods, declared_full, read, declaring, verified_by_name
+        )
+        if cands:
+            candidates_by_declaring[declaring] = cands
+    if not candidates_by_declaring:
+        return ()
+    return tuple(
+        candidate
+        for candidate in _merge_nearest_step_candidates(index, candidates_by_declaring)
+        if any(indexed.symbol in target_symbols for indexed, _line in candidate.overriding)
+    )
 
 
 def _decorator_terminal_name(decorator: ast.expr) -> str | None:

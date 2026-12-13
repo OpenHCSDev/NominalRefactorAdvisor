@@ -26,7 +26,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
+from nominal_refactor_advisor.ast_tools import (
+    ParsedModule,
+    ParsedModuleSet,
+    ScanCache,
+)
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactIndexedClass,
@@ -461,6 +465,86 @@ def _is_disk_persistence_root(
     return io_sub_count >= _MIN_ORPHAN_ROOT_SUBCLASSES and bool(declared_methods)
 
 
+@ScanCache.cached
+def _focused_disk_cache_state(
+    modules: ParsedModuleSet,
+) -> tuple[
+    CompactClassFamilyIndex,
+    dict[str, tuple[str, ...]],
+    tuple[str, ...],
+    dict[str, ParsedModule],
+    set[str],
+    dict[str, ClassCacheFactSite],
+]:
+    class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+    classes = class_index.classes_by_symbol
+    concrete_subs: dict[str, list[str]] = defaultdict(list)
+    for symbol, indexed in classes.items():
+        if indexed.is_abstract or is_test_module_path(indexed.file_path):
+            continue
+        for ancestor in class_index.ancestor_symbols(symbol):
+            if ancestor in classes:
+                concrete_subs[ancestor].append(symbol)
+    concrete_subclasses_by_base = {
+        base: tuple(sorted(subs)) for base, subs in concrete_subs.items()
+    }
+    modules_by_path = {module.file_path: module for module in modules}
+    loaded_paths: set[str] = set()
+    facts_by_symbol: dict[str, ClassCacheFactSite] = {}
+
+    def _load_module(file_path: str) -> None:
+        if file_path in loaded_paths:
+            return
+        loaded_paths.add(file_path)
+        module = modules_by_path.get(file_path)
+        if module is None:
+            return
+        batch = module.in_memory_family_batch(DiskCacheSafetyProjectionFamily)
+        if batch is not None and batch.items:
+            sites: Sequence[ClassCacheFactSite] = batch.items[0].sites
+        else:
+            sites = tuple(DiskCacheSafetyProjectionFamily.sites(module))
+        for site in sites:
+            facts_by_symbol[site.class_symbol] = site
+
+    persistence_roots_list: list[str] = []
+    for base, subs in sorted(concrete_subclasses_by_base.items()):
+        if len(subs) < _MIN_EVICTION_ROOT_SUBCLASSES:
+            continue
+        indexed = classes[base]
+        if not indexed.simple_name.endswith("Cache"):
+            continue
+        declared_methods = frozenset(indexed.method_names) | frozenset(
+            indexed.abstract_method_names
+        )
+        if declared_methods & _DISK_CACHE_PROTOCOL_METHODS:
+            persistence_roots_list.append(base)
+            continue
+        _load_module(indexed.file_path)
+        base_fact = facts_by_symbol.get(base)
+        if base_fact and (base_fact.disk_io_ops or base_fact.delete_ops):
+            persistence_roots_list.append(base)
+            continue
+        if declared_methods and len(subs) >= _MIN_ORPHAN_ROOT_SUBCLASSES:
+            io_sub_count = 0
+            for sub in subs:
+                _load_module(classes[sub].file_path)
+                sub_fact = facts_by_symbol.get(sub)
+                if sub_fact and sub_fact.disk_io_ops:
+                    io_sub_count += 1
+                    if io_sub_count >= _MIN_ORPHAN_ROOT_SUBCLASSES:
+                        persistence_roots_list.append(base)
+                        break
+    return (
+        class_index,
+        concrete_subclasses_by_base,
+        tuple(persistence_roots_list),
+        modules_by_path,
+        loaded_paths,
+        facts_by_symbol,
+    )
+
+
 class _DiskCacheSafetyDetectorBase(
     CompactClassIndexMultiProjectionDetector,
     IssueDetector,
@@ -487,96 +571,18 @@ class _DiskCacheSafetyDetectorBase(
         config: DetectorConfig,
         includes_path: Callable[[Path], bool],
     ) -> list[RefactorFinding]:
-        class_projections = CompactModuleClassProjectionFamily.collect_modules(modules)
-        repo_context = CompactClassRepositoryContext.from_projections(
-            class_projections, config
-        )
-
-        def _build_focused_cache_state() -> tuple[
-            dict[str, tuple[str, ...]],
-            tuple[str, ...],
-            dict[str, ParsedModule],
-            set[str],
-            dict[str, ClassCacheFactSite],
-        ]:
-            class_index = repo_context.class_index
-            classes = class_index.classes_by_symbol
-            concrete_subs: dict[str, list[str]] = defaultdict(list)
-            for symbol, indexed in classes.items():
-                if indexed.is_abstract or is_test_module_path(indexed.file_path):
-                    continue
-                for ancestor in class_index.ancestor_symbols(symbol):
-                    if ancestor in classes:
-                        concrete_subs[ancestor].append(symbol)
-            concrete_subclasses_by_base = {
-                base: tuple(sorted(subs)) for base, subs in concrete_subs.items()
-            }
-            modules_by_path = {module.file_path: module for module in modules}
-            loaded_paths: set[str] = set()
-            facts_by_symbol: dict[str, ClassCacheFactSite] = {}
-
-            def _load_module(file_path: str) -> None:
-                if file_path in loaded_paths:
-                    return
-                loaded_paths.add(file_path)
-                module = modules_by_path.get(file_path)
-                if module is None:
-                    return
-                batch = module.in_memory_family_batch(DiskCacheSafetyProjectionFamily)
-                if batch is not None and batch.items:
-                    sites: Sequence[ClassCacheFactSite] = batch.items[0].sites
-                else:
-                    sites = tuple(DiskCacheSafetyProjectionFamily.sites(module))
-                for site in sites:
-                    facts_by_symbol[site.class_symbol] = site
-
-            persistence_roots_list: list[str] = []
-            for base, subs in sorted(concrete_subclasses_by_base.items()):
-                if len(subs) < _MIN_EVICTION_ROOT_SUBCLASSES:
-                    continue
-                indexed = classes[base]
-                if not indexed.simple_name.endswith("Cache"):
-                    continue
-                declared_methods = frozenset(indexed.method_names) | frozenset(
-                    indexed.abstract_method_names
-                )
-                if declared_methods & _DISK_CACHE_PROTOCOL_METHODS:
-                    persistence_roots_list.append(base)
-                    continue
-                _load_module(indexed.file_path)
-                base_fact = facts_by_symbol.get(base)
-                if base_fact and (base_fact.disk_io_ops or base_fact.delete_ops):
-                    persistence_roots_list.append(base)
-                    continue
-                if declared_methods and len(subs) >= _MIN_ORPHAN_ROOT_SUBCLASSES:
-                    io_sub_count = 0
-                    for sub in subs:
-                        _load_module(classes[sub].file_path)
-                        sub_fact = facts_by_symbol.get(sub)
-                        if sub_fact and sub_fact.disk_io_ops:
-                            io_sub_count += 1
-                            if io_sub_count >= _MIN_ORPHAN_ROOT_SUBCLASSES:
-                                persistence_roots_list.append(base)
-                                break
-            return (
-                concrete_subclasses_by_base,
-                tuple(persistence_roots_list),
-                modules_by_path,
-                loaded_paths,
-                facts_by_symbol,
-            )
-
+        del config
+        target_modules = tuple(m for m in modules if includes_path(m.path))
+        if not target_modules or all("class " not in m.source for m in target_modules):
+            return []
         (
+            class_index,
             concrete_subclasses_by_base,
             persistence_roots,
             modules_by_path,
             loaded_paths,
             facts_by_symbol,
-        ) = repo_context.cached(
-            ("disk_cache_safety_focused", id(modules)),
-            _build_focused_cache_state,
-        )
-        class_index = repo_context.class_index
+        ) = _focused_disk_cache_state(modules)
         classes = class_index.classes_by_symbol
 
         def _ensure_module_facts(file_path: str) -> None:
@@ -594,9 +600,7 @@ class _DiskCacheSafetyDetectorBase(
             for site in sites:
                 facts_by_symbol[site.class_symbol] = site
 
-        target_paths = frozenset(
-            module.file_path for module in modules if includes_path(module.path)
-        )
+        target_paths = frozenset(module.file_path for module in target_modules)
         for path_str in target_paths:
             _ensure_module_facts(path_str)
 

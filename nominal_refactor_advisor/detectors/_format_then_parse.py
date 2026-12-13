@@ -10,15 +10,21 @@ parametric factories (Paper 1 §2; `BOUND-4`).
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import ParsedModule, PythonSourcePathPolicy
+from nominal_refactor_advisor.ast_tools import (
+    ParsedModule,
+    ParsedModuleSet,
+    PythonSourcePathPolicy,
+    collect_family_items,
+)
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactClassReferenceResolver,
+    CompactModuleClassHeader,
     CompactModuleClassProjectionFamily,
 )
 from nominal_refactor_advisor.detectors._base import (
@@ -52,6 +58,7 @@ _PARSE_METHOD_NAMES = frozenset(
         "parse_string",
     }
 )
+_PARSE_CALL_TOKENS = tuple(f".{name}(" for name in sorted(_PARSE_METHOD_NAMES))
 _PARSE_ARG_KEYWORDS = frozenset({"text", "raw", "spec", "source", "program", "expr"})
 _FACTORY_PREFIXES = ("sample_", "from_", "build_", "create_", "make_", "default_")
 
@@ -296,6 +303,8 @@ class FormatThenParseProjectionFamily(RestatingSiteFamily[FormatThenParseModule]
     def sites(cls, parsed_module: ParsedModule) -> Iterator[FormatThenParseSite]:
         if PythonSourcePathPolicy.is_test_path(Path(parsed_module.file_path)):
             return
+        if not any(token in parsed_module.source for token in _PARSE_CALL_TOKENS):
+            return
         collector = _FormatThenParseCollector(parsed_module)
         collector.visit(parsed_module.module)
         yield from collector.sites
@@ -307,6 +316,7 @@ class FormatThenParseDetector(
 ):
     """Detect `OwnedClass.parse(f"...")` / `.parse("...".join(...))` string roundtrips (BOUND-4)."""
 
+    supports_focused_report_scope = True
     module_projection_families = (
         FormatThenParseProjectionFamily,
         CompactModuleClassProjectionFamily,
@@ -323,21 +333,15 @@ class FormatThenParseDetector(
         (ObservationTag.ATTRIBUTE_PROBE,),
     )
 
-    def _findings_from_compact_projection_groups_context(
+    def _findings_from_sites(
         self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
+        site_modules: Sequence[FormatThenParseModule],
+        headers: Sequence[CompactModuleClassHeader],
+        class_index: CompactClassFamilyIndex,
     ) -> list[RefactorFinding]:
-        del config
-        class_projections = CompactModuleClassProjectionFamily.modules_in(
-            projections_by_family
-        )
-        class_index = CompactClassFamilyIndex.require(context)
         class_resolver = CompactClassReferenceResolver.from_index(
-            class_projections, class_index
+            headers, class_index
         )
-        site_modules = FormatThenParseProjectionFamily.modules_in(projections_by_family)
         findings: list[RefactorFinding] = []
         for mod in site_modules:
             for site in mod.sites:
@@ -387,6 +391,83 @@ class FormatThenParseDetector(
                     )
                 )
         return findings
+
+    def _findings_from_compact_projection_groups_context(
+        self,
+        projections_by_family: CompactProjectionGroups,
+        context: object | None,
+        config: DetectorConfig,
+    ) -> list[RefactorFinding]:
+        del config
+        class_projections = CompactModuleClassProjectionFamily.modules_in(
+            projections_by_family
+        )
+        class_index = CompactClassFamilyIndex.require(context)
+        site_modules = FormatThenParseProjectionFamily.modules_in(projections_by_family)
+        return self._findings_from_sites(site_modules, class_projections, class_index)
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        target_modules = tuple(m for m in modules if includes_path(m.path))
+        if not target_modules:
+            return []
+        target_paths = frozenset(m.file_path for m in target_modules)
+        has_target_classes = any("class " in m.source for m in target_modules)
+        class_index: CompactClassFamilyIndex | None = None
+        target_name_tokens: tuple[str, ...] = ()
+        if has_target_classes:
+            class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+            target_class_names = {
+                indexed.simple_name
+                for indexed in class_index.classes_by_symbol.values()
+                if indexed.file_path in target_paths
+            }
+            if target_class_names:
+                target_name_tokens = tuple(
+                    sorted(
+                        target_class_names
+                        | {
+                            m.module_name.rsplit(".", 1)[-1]
+                            for m in target_modules
+                            if m.module_name
+                        }
+                    )
+                )
+        candidate_parsed: list[ParsedModule] = []
+        site_modules: list[FormatThenParseModule] = []
+        for module in modules:
+            is_target = module.file_path in target_paths
+            if not is_target and not target_name_tokens:
+                continue
+            if not any(token in module.source for token in _PARSE_CALL_TOKENS):
+                continue
+            if not is_target and not any(
+                tok in module.source for tok in target_name_tokens
+            ):
+                continue
+            items = tuple(
+                item
+                for item in collect_family_items(module, FormatThenParseProjectionFamily)
+                if item.sites
+            )
+            if items:
+                candidate_parsed.append(module)
+                site_modules.extend(items)
+        if not site_modules:
+            return []
+        if class_index is None:
+            class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        headers = CompactModuleClassHeader.from_modules(tuple(candidate_parsed))
+        findings = [
+            finding
+            for finding in self._findings_from_sites(site_modules, headers, class_index)
+            if any(loc.file_path in target_paths for loc in finding.evidence)
+        ]
+        return self._normalize_findings(findings, config)
 
 
 __all__ = (
