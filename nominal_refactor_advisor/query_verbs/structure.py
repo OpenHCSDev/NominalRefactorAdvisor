@@ -306,6 +306,7 @@ class MroQueryVerb(_BatchTargetQueryVerb):
         target = matches[0]
         evidence = ClassQueryEvidence(index, target)
         mro = evidence.mro
+        mro_conflict = index.mro_conflict(target.fqn)
         subclasses = index.all_subclasses(target.fqn)
         if subtrees:
             subclasses = tuple(
@@ -340,7 +341,11 @@ class MroQueryVerb(_BatchTargetQueryVerb):
                 f"  decorators: {', '.join('@' + d for d in target.decorator_names)}"
             )
         lines.extend(evidence.lines())
-        lines.append(f"  mro ({len(mro)}):")
+        if mro_conflict is not None:
+            lines.append(f"  MRO ERROR: {mro_conflict}")
+            lines.append(f"  fallback order (inconsistent C3 MRO, {len(mro)}):")
+        else:
+            lines.append(f"  mro ({len(mro)}):")
         for idx, anc_fqn in enumerate(mro):
             anc = index.classes_by_fqn.get(anc_fqn)
             if anc:
@@ -474,6 +479,7 @@ class MroQueryVerb(_BatchTargetQueryVerb):
             "line": target.start_line,
             "end_line": target.stop_line,
             "in_subtrees": list(subtrees),
+            "mro_conflict": mro_conflict,
             **evidence.payload(),
             "methods": {
                 name: [
@@ -506,7 +512,9 @@ class MroQueryVerb(_BatchTargetQueryVerb):
                 for s, depth, parent_fqn, desc_count, bypasses in subclass_rows
             ],
         }
-        return QueryResult.from_lines(lines, payload)
+        return QueryResult.from_lines(
+            lines, payload, exit_code=2 if mro_conflict is not None else 0
+        )
 
 
 class SymbolQueryVerb(_BatchTargetQueryVerb):

@@ -66,6 +66,7 @@ class ZeroCallerCapabilityMethod(CapabilityReportRow):
 
     method: str
     subclass_count: int
+    unresolved_external_bases: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -102,6 +103,8 @@ class AdoptionMatrixSnapshot:
     unadopted_rows: tuple[CapabilityAdoptionRow, ...]
     cell_rows: tuple[AdoptionCells, ...]
     hand_wired_rows: tuple[AdoptionCells, ...]
+    sibling_roots: tuple[str, ...] = ()
+    external_abc_excluded_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -319,6 +322,7 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
         cls,
         index: RepositoryQueryIndex,
         args: argparse.Namespace,
+        siblings: Sequence[RepositoryQueryIndex] = (),
     ) -> AdoptionMatrixSnapshot:
         cap_globs = tuple(
             dict.fromkeys(
@@ -475,6 +479,56 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
                 external_call_scopes_by_name[fname].add(key)
                 if in_consumers:
                     consumer_call_scopes_by_name[fname].add(key)
+            for scope, _ln, _enclosing, member in mod.super_calls:
+                key = (mod.import_name, scope)
+                external_call_scopes_by_name[member].add(key)
+                if in_consumers:
+                    consumer_call_scopes_by_name[member].add(key)
+
+        # Merge `--with` sibling repositories' call/reference/attribute/super uses so
+        # cross-repo consumer callers never false-flag library methods as dead suitcases.
+        sibling_declared_callables_by_fqn: dict[str, frozenset[str]] = {}
+        sibling_declared_callables_by_pkg_name: dict[tuple[str, str], set[str]] = defaultdict(set)
+        for sibling in siblings:
+            sib_prefix = f"{sibling.root.name}:"
+            sib_calls = sibling.call_sites_by_path
+            sib_refs = sibling.references_by_path
+            sib_fields = sibling.accesses_by_path(UseAccess)
+            for mod in sibling.modules:
+                mod_tag = f"{sib_prefix}{mod.import_name}"
+                for callee_leaf, _dotted, _ln, scope, _depth, _expr in sib_calls.get(
+                    mod.source_path, ()
+                ):
+                    external_call_scopes_by_name[callee_leaf].add((mod_tag, scope))
+                for target_sym, _ln, scope, _role, _expr in sib_refs.get(
+                    mod.source_path, ()
+                ):
+                    leaf = target_sym.rsplit(".", 1)[-1]
+                    external_call_scopes_by_name[leaf].add((mod_tag, scope))
+                for (
+                    fname,
+                    _ln,
+                    scope,
+                    _mode,
+                    _owner_hint,
+                    _depth,
+                    _receiver_type,
+                    _receiver_chain,
+                ) in sib_fields.get(mod.source_path, ()):
+                    external_call_scopes_by_name[fname].add((mod_tag, scope))
+                for scope, _ln, _enclosing, member in mod.super_calls:
+                    external_call_scopes_by_name[member].add((mod_tag, scope))
+            for sib_fqn, sib_cls in sibling.classes_by_fqn.items():
+                callables = frozenset(
+                    m_name
+                    for m_name, _kind, _ln, _sig, _abs, is_call in sib_cls.members
+                    if is_call
+                )
+                if callables:
+                    sibling_declared_callables_by_fqn[sib_fqn] = callables
+                    sibling_declared_callables_by_pkg_name[
+                        (sib_fqn.split(".", 1)[0], sib_fqn.rsplit(".", 1)[-1])
+                    ].update(callables)
 
         declared_callables_by_fqn: dict[str, frozenset[str]] = {
             cls_fqn: frozenset(
@@ -498,6 +552,7 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
 
         # 1. 0-caller "suitcase" capability methods.
         zero_caller_rows: list[ZeroCallerCapabilityMethod] = []
+        external_abc_excluded_count = 0
         for cap in capability_classes:
             subclasses = index.all_subclasses(cap.fqn)
             cap_mod = modules_by_name.get(cap.owner_module)
@@ -526,6 +581,40 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
                 ]
                 if non_self_ext:
                     continue
+                # External-base / sibling-base override (e.g. concrete implementation of
+                # an installed or sibling ABC's `@abstractmethod`): deleting it breaks instantiation.
+                ext_ancestor = index.resolve_external_mro_member(cap, member_name)
+                if ext_ancestor is not None and ext_ancestor[1][5]:
+                    external_abc_excluded_count += 1
+                    continue
+                if sibling_declared_callables_by_fqn and any(
+                    member_name in sibling_declared_callables_by_fqn.get(anc_fqn, ())
+                    or (
+                        "." in anc_fqn
+                        and member_name
+                        in sibling_declared_callables_by_pkg_name.get(
+                            (anc_fqn.split(".", 1)[0], anc_fqn.rsplit(".", 1)[-1]),
+                            (),
+                        )
+                    )
+                    for anc_fqn in cap_mro_ancestors
+                ):
+                    external_abc_excluded_count += 1
+                    continue
+                unresolved_ext = tuple(
+                    anc_fqn
+                    for anc_fqn in cap_mro_ancestors
+                    if anc_fqn not in classes_by_fqn
+                    and anc_fqn.rsplit(".", 1)[-1]
+                    not in (*EXTERNAL_NON_FAMILY_BASES, "ABC", "Generic", "object", "type")
+                    and not index.find_external_classes(anc_fqn)
+                    and anc_fqn not in sibling_declared_callables_by_fqn
+                    and not (
+                        "." in anc_fqn
+                        and (anc_fqn.split(".", 1)[0], anc_fqn.rsplit(".", 1)[-1])
+                        in sibling_declared_callables_by_pkg_name
+                    )
+                )
                 zero_caller_rows.append(
                     ZeroCallerCapabilityMethod(
                         capability=cap.short_name,
@@ -533,6 +622,7 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
                         method=member_name,
                         location=f"{cap_rel}:{lineno}",
                         subclass_count=len(subclasses),
+                        unresolved_external_bases=unresolved_ext,
                     )
                 )
         zero_caller_rows.sort(
@@ -645,7 +735,18 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
             unadopted_rows=tuple(unadopted_rows),
             cell_rows=tuple(cell_rows),
             hand_wired_rows=tuple(hand_wired_rows),
+            sibling_roots=tuple(str(sibling.root) for sibling in siblings),
+            external_abc_excluded_count=external_abc_excluded_count,
         )
+
+    @classmethod
+    def execute_for_siblings(
+        cls,
+        index: RepositoryQueryIndex,
+        args: argparse.Namespace,
+        siblings: Sequence[RepositoryQueryIndex],
+    ) -> QueryResult:
+        return cls._render(index, args, cls.analyze(index, args, siblings=siblings))
 
     @classmethod
     def execute(
@@ -653,11 +754,27 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
         index: RepositoryQueryIndex,
         args: argparse.Namespace,
     ) -> QueryResult:
-        snap = cls.analyze(index, args)
+        return cls._render(index, args, cls.analyze(index, args))
+
+    @classmethod
+    def _render(
+        cls,
+        index: RepositoryQueryIndex,
+        args: argparse.Namespace,
+        snap: AdoptionMatrixSnapshot,
+    ) -> QueryResult:
         limit = args.limit
         total_units = len(snap.consumer_unit_names)
+        siblings_note = (
+            f" | with_siblings={len(snap.sibling_roots)}" if snap.sibling_roots else ""
+        )
+        ext_abc_note = (
+            f" | external_abc_overrides_excluded={snap.external_abc_excluded_count}"
+            if snap.external_abc_excluded_count
+            else ""
+        )
         lines = [
-            f"ADOPTION-MATRIX root={index.root} mode={snap.unit_mode}",
+            f"ADOPTION-MATRIX root={index.root} mode={snap.unit_mode}{siblings_note}",
             (
                 f"  capabilities={snap.capability_count} (globs={','.join(snap.cap_globs)}) "
                 f"| consumer_units={total_units} ({', '.join(snap.consumer_unit_names[:12])}"
@@ -666,7 +783,7 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
             (
                 f"  summary: zero_caller_methods={len(snap.zero_caller_rows)} | "
                 f"partial_adoption={len(snap.partial_rows)} | full_adoption={len(snap.full_rows)} | "
-                f"unadopted={len(snap.unadopted_rows)}"
+                f"unadopted={len(snap.unadopted_rows)}{ext_abc_note}"
             ),
         ]
 
@@ -678,9 +795,14 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
             limit.take(snap.zero_caller_rows)
         )
         for zero_row in shown_zero:
+            ext_note = (
+                f"  [unresolved external base: {', '.join(zero_row.unresolved_external_bases)} — pass --with to check ABC contract]"
+                if zero_row.unresolved_external_bases
+                else ""
+            )
             lines.append(
                 f"  {zero_row.capability}.{zero_row.method}  ({zero_row.location}, "
-                f"inherited_by={zero_row.subclass_count}, external_callers=0)"
+                f"inherited_by={zero_row.subclass_count}, external_callers=0){ext_note}"
             )
         lines.extend(limit.more(len(snap.zero_caller_rows), "  "))
 
@@ -768,6 +890,8 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
             {
                 "root": str(index.root),
                 "mode": snap.unit_mode,
+                "with_siblings": list(snap.sibling_roots),
+                "external_abc_overrides_excluded": snap.external_abc_excluded_count,
                 "capability_globs": list(snap.cap_globs),
                 "consumer_prefixes": list(snap.consumer_prefixes),
                 "consumer_units": list(snap.consumer_unit_names),

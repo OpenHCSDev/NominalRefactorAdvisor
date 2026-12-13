@@ -11,6 +11,7 @@ from pathlib import Path
 from nominal_refactor_advisor.cache_tokens import ReprCacheTokenMixin
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.query_ast import (
+    _class_bases_with_pep695_generic,
     _ClassDefListProbe,
     _dataclass_decorator_flags,
     _decorator_label,
@@ -72,10 +73,13 @@ def parse_external_module_classes(
     )
     cls_map: dict[str, QueryClassRecord] = {}
     for stmt in class_defs:
-        raw_bases = tuple(_expr_label(b) for b in stmt.bases)
-        resolved_bases = tuple(
-            _resolve_expr_to_symbol(b, top_bindings, module_name, local_names)
-            for b in stmt.bases
+        raw_bases, resolved_bases = _class_bases_with_pep695_generic(
+            stmt,
+            tuple(_expr_label(b) for b in stmt.bases),
+            tuple(
+                _resolve_expr_to_symbol(b, top_bindings, module_name, local_names)
+                for b in stmt.bases
+            ),
         )
         members = _extract_class_members(stmt)
         is_dc = any(_dataclass_decorator_flags(d)[0] for d in stmt.decorator_list)

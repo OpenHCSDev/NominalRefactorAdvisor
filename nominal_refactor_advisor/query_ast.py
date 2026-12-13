@@ -521,6 +521,23 @@ def _is_nominal_family_class(
     )
 
 
+def _class_bases_with_pep695_generic(
+    cls_node: ast.ClassDef,
+    raw_bases: tuple[str, ...],
+    resolved_bases: tuple[str, ...],
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Synthesize PEP-695's implicit `typing.Generic` base when `cls_node.type_params` is set."""
+
+    if not cls_node.type_params:
+        return raw_bases, resolved_bases
+    if any(
+        base == "typing.Generic" or base == "Generic"
+        for base in (*resolved_bases, *raw_bases)
+    ):
+        return raw_bases, resolved_bases
+    return (*raw_bases, "typing.Generic"), (*resolved_bases, "typing.Generic")
+
+
 def _resolve_expr_to_symbol(
     expr: ast.expr,
     import_bindings: Mapping[str, str],
@@ -1223,10 +1240,13 @@ def _summarize_module(
         for cls_node in cls_probe.class_defs:
             qual = f"{prefix}.{cls_node.name}" if prefix else cls_node.name
             fqn = f"{module_name}.{qual}"
-            raw_bases = tuple(_expr_label(b) for b in cls_node.bases)
-            resolved_bases = tuple(
-                _resolve_expr_to_symbol(b, top_bindings, module_name, local_top_level)
-                for b in cls_node.bases
+            raw_bases, resolved_bases = _class_bases_with_pep695_generic(
+                cls_node,
+                tuple(_expr_label(b) for b in cls_node.bases),
+                tuple(
+                    _resolve_expr_to_symbol(b, top_bindings, module_name, local_top_level)
+                    for b in cls_node.bases
+                ),
             )
             is_dc = False
             is_frozen = False
