@@ -202,6 +202,22 @@ class AnalysisPathScope:
     def has_report_filter(self) -> bool:
         return bool(self.report_roots)
 
+    def uncovered_context_roots(self) -> tuple[Path, ...]:
+        """Enclosing package/context roots not covered by `analysis_roots`."""
+        inputs = PythonModuleInputs.current()
+        context_roots = AnalysisContextRootResolver(self.analysis_roots).context_roots()
+        selection = ReportRootSelection(
+            tuple(
+                ReportRoot.for_path(inputs.normalized_path(root))
+                for root in self.analysis_roots
+            )
+        )
+        return tuple(
+            ctx_root
+            for ctx_root in context_roots
+            if not selection.includes(inputs.normalized_path(ctx_root))
+        )
+
     def filter_findings(
         self,
         findings: list[RefactorFinding],
