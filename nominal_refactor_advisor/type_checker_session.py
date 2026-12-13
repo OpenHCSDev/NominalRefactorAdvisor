@@ -19,11 +19,14 @@ import io
 import os
 import pickle
 import re
+import shutil
 import signal
+import sqlite3
 import stat
 import struct
 import subprocess
 import sys
+import tempfile
 import tokenize
 import traceback
 from abc import ABC, abstractmethod
@@ -86,6 +89,7 @@ if TYPE_CHECKING:
     from mypy.modulefinder import BuildSource
     from mypy.nodes import Expression, MypyFile
     from mypy.options import Options
+    from mypy.plugin import Plugin
     from mypy.server.update import FineGrainedBuildManager
 
     from mypy.types import Type
@@ -706,6 +710,116 @@ def _quiet_mypy() -> Iterator[None]:
         raise
 
 
+def _put_memory_file_with_mtime(
+    fscache: FileSystemCache,
+    hash_digest: Callable[[bytes], str],
+    path: str,
+    text: str,
+    mtime: int,
+    register_in_dir: bool,
+) -> None:
+    """Register `text` at `path` in `fscache` and always stamp its stat with `mtime`.
+
+    Unlike `FineGrainedTypeChecker._put_memory_file`, matching retained bytes still
+    updates `stat_or_none_cache[path]` so incremental `validate_meta` sees the exact
+    virtual mtime instead of a live workspace timestamp.
+    """
+    retained = fscache.read_cache.get(path)
+    if retained is not None:
+        decoded = importlib.import_module("mypy.util").decode_python_encoding(retained)
+        if text == decoded or text == decoded.replace("\r\n", "\n").replace("\r", "\n"):
+            fscache.stat_or_none_cache[path] = os.stat_result(
+                (stat.S_IFREG | 0o644, 0, 0, 1, 0, 0, len(retained), mtime, mtime, mtime)
+            )
+            return
+    FineGrainedTypeChecker._put_memory_file(
+        fscache, hash_digest, path, text, mtime, register_in_dir=register_in_dir,
+    )
+
+
+def _mark_memory_file_absent(fscache: FileSystemCache, path: str) -> None:
+    """Hide a deleted baseline file from mypy's filesystem cache even if still on disk."""
+    fscache.read_cache.pop(path, None)
+    fscache.hash_cache.pop(path, None)
+    fscache.read_error_cache.pop(path, None)
+    fscache.stat_or_none_cache[path] = None
+    fscache.isfile_case_cache[path] = False
+    fscache.exists_case_cache[path] = False
+    parent = os.path.normpath(os.path.dirname(path))
+    if parent in fscache.listdir_cache:
+        name = os.path.basename(path)
+        entries = fscache.listdir_cache[parent]
+        if name in entries:
+            entries.remove(name)
+
+
+@dataclass(frozen=True)
+class SourceBuildCachePolicy:
+    """How `CompilerNamespaceSources.prepared` materializes source entries for mypy."""
+
+    def scope(self) -> str:
+        return uuid4().hex
+
+    def seed_filesystem(
+        self,
+        filesystem: FileSystemCache,
+        hash_digest: Callable[[bytes], str],
+        canonical: Sequence[tuple[str, BuildSource]],
+        mtime: int,
+    ) -> int:
+        for original, source in canonical:
+            if source.text is not None:
+                mtime += 1
+                FineGrainedTypeChecker._put_memory_file(
+                    filesystem, hash_digest, original, source.text, mtime,
+                    register_in_dir=not os.path.exists(original),
+                )
+        return mtime
+
+    def entry_text(self, source: BuildSource) -> str | None:
+        return source.text
+
+
+@dataclass(frozen=True)
+class IncrementalCacheBuildPolicy(SourceBuildCachePolicy):
+    """Deterministic virtual scope, per-file mtimes, and text-free BuildSource entries
+    so mypy reads bytes from `fscache` and validates serialized SQLite cache entries."""
+
+    namespace_scope: str
+    mtimes: Mapping[str, int] = field(default_factory=dict)
+    default_mtime: int = 1
+    absent_paths: frozenset[str] = frozenset()
+
+    def scope(self) -> str:
+        return self.namespace_scope
+
+    def seed_filesystem(
+        self,
+        filesystem: FileSystemCache,
+        hash_digest: Callable[[bytes], str],
+        canonical: Sequence[tuple[str, BuildSource]],
+        mtime: int,
+    ) -> int:
+        del mtime
+        for path in self.absent_paths:
+            _mark_memory_file_absent(filesystem, path)
+        for original, source in canonical:
+            file_mtime = self.mtimes.get(original, self.default_mtime)
+            if source.text is not None:
+                _put_memory_file_with_mtime(
+                    filesystem, hash_digest, original, source.text, file_mtime,
+                    register_in_dir=not os.path.exists(original),
+                )
+        return self.default_mtime
+
+    def entry_text(self, source: BuildSource) -> str | None:
+        del source
+        return None
+
+
+_DEFAULT_SOURCE_BUILD_POLICY = SourceBuildCachePolicy()
+
+
 @dataclass
 class CompilerNamespaceSources:
     """Native compiler views of retained providers, never new source births.
@@ -728,17 +842,12 @@ class CompilerNamespaceSources:
         filesystem: FileSystemCache,
         options: Options,
         mtime: int = 1,
+        cache_policy: SourceBuildCachePolicy = _DEFAULT_SOURCE_BUILD_POLICY,
     ) -> CompilerNamespaceSources:
         build = importlib.import_module("mypy.build")
         modulefinder = importlib.import_module("mypy.modulefinder")
         hash_digest = importlib.import_module("mypy.util").hash_digest
-        for original, source in canonical:
-            if source.text is not None:
-                mtime += 1
-                FineGrainedTypeChecker._put_memory_file(
-                    filesystem, hash_digest, original, source.text, mtime,
-                    register_in_dir=not os.path.exists(original),
-                )
+        mtime = cache_policy.seed_filesystem(filesystem, hash_digest, canonical, mtime)
         search = modulefinder.compute_search_paths(
             list(entries), options, build.default_data_dir(),
         )
@@ -792,7 +901,7 @@ class CompilerNamespaceSources:
         policy_roots = frozenset(
             Path(path) for path in (*search.package_path, *search.typeshed_path)
         )
-        scope = uuid4().hex
+        scope = cache_policy.scope()
         if project:
             common = Path(os.path.commonpath([
                 str(path.parent) for path in originals.values()
@@ -837,7 +946,8 @@ class CompilerNamespaceSources:
         projected = [
             modulefinder.BuildSource(
                 paths.by_module[source.module].address,
-                source.module, source.text, source.base_dir, source.followed,
+                source.module, cache_policy.entry_text(source),
+                source.base_dir, source.followed,
             )
             for source in entries
         ]
@@ -3268,6 +3378,111 @@ def _type_errors_by_state() -> dict[tuple[tuple[str, str, str], ...], TypeErrors
 _LINE_IN_MESSAGE = re.compile(r"\bline \d+")
 
 
+@dataclass
+class _DeserializedBuiltinsRepair:
+    """Restore `__builtins__` on deserialized stdlib function types.
+
+    Upstream mypy's `SymbolTable.write()`/`serialize()` skips every entry named
+    `__builtins__` (assuming module-level builtins), which silently drops the
+    `__builtins__` property from deserialized `types.FunctionType` and
+    `builtins.function` stubs. Copying its return type from `__globals__` keeps
+    incremental diagnostics byte-for-byte identical to cold builds.
+    """
+
+    _TARGETS: ClassVar[tuple[tuple[str, str], ...]] = (
+        ("types", "FunctionType"),
+        ("builtins", "function"),
+    )
+
+    modules: dict[str, MypyFile] | None = None
+    repaired: set[tuple[str, str]] = field(default_factory=set)
+    done: bool = False
+
+    def repair(self) -> None:
+        if self.done or self.modules is None:
+            return
+        nodes_mod = importlib.import_module("mypy.nodes")
+        types_mod = importlib.import_module("mypy.types")
+        for target in self._TARGETS:
+            if target in self.repaired:
+                continue
+            mod_name, cls_name = target
+            mod = self.modules.get(mod_name)
+            if mod is None:
+                continue
+            sym = mod.names.get(cls_name)
+            if sym is None or not isinstance(sym.node, nodes_mod.TypeInfo):
+                continue
+            info = sym.node
+            self.repaired.add(target)
+            if "__builtins__" in info.names:
+                continue
+            globs = info.names.get("__globals__")
+            if globs is None:
+                continue
+            gvar = (
+                globs.node.var
+                if isinstance(globs.node, nodes_mod.Decorator)
+                else globs.node
+            )
+            if not isinstance(gvar, nodes_mod.Var):
+                continue
+            prop_type = (
+                gvar.type.ret_type
+                if isinstance(gvar.type, types_mod.CallableType)
+                else gvar.type
+            )
+            var = nodes_mod.Var("__builtins__", prop_type)
+            var.info = info
+            var._fullname = f"{info.fullname}.__builtins__"
+            var.is_property = True
+            var.is_initialized_in_class = True
+            info.names["__builtins__"] = nodes_mod.SymbolTableNode(globs.kind, var)
+        if len(self.repaired) == len(self._TARGETS):
+            self.done = True
+
+
+def _deserialized_builtins_plugins(options: Options) -> list[Plugin]:
+    """Build one mypy `Plugin` instance per build without a top-level `mypy` import."""
+    plugin_base: type[Plugin] = importlib.import_module("mypy.plugin").Plugin
+    repair = _DeserializedBuiltinsRepair()
+
+    def set_modules(self: Plugin, modules: dict[str, MypyFile]) -> None:
+        plugin_base.set_modules(self, modules)
+        repair.modules = modules
+
+    def repair_hook(self: Plugin, fullname: str) -> None:
+        del self, fullname
+        if not repair.done:
+            repair.repair()
+        return None
+
+    plugin_cls = type(
+        "_DeserializedBuiltinsPropertyPlugin",
+        (plugin_base,),
+        {
+            "set_modules": set_modules,
+            "get_type_analyze_hook": repair_hook,
+            "get_attribute_hook": repair_hook,
+        },
+    )
+    return [plugin_cls(options)]
+
+
+def _mypy_cache_db_relative_path(options: Options) -> Path:
+    major, minor = options.python_version
+    return Path(f"{major}.{minor}") / "cache.db"
+
+
+def _checkpoint_sqlite_cache(db_path: Path) -> None:
+    """Fold WAL frames into a single self-contained immutable SQLite cache file."""
+    connection = sqlite3.connect(str(db_path))
+    try:
+        connection.execute("PRAGMA journal_mode=DELETE")
+    finally:
+        connection.close()
+
+
 def child_type_errors(
     states: tuple[tuple[tuple[str, str, str], ...], ...], inputs: PythonModuleInputs,
 ) -> tuple[dict[str, tuple[str, ...]], ...]:
@@ -3275,6 +3490,42 @@ def child_type_errors(
 
     with inputs.activated(), ScanCache.isolated_scope():
         return tuple(dict(TypeErrors.of(TextState(texts)).by_file) for texts in states)
+
+
+def child_type_errors_incremental(
+    head_state: tuple[tuple[str, str, str], ...],
+    base_state: tuple[tuple[str, str, str], ...],
+    baseline_db: str,
+    namespace_scope: str,
+    inputs: PythonModuleInputs,
+) -> dict[str, tuple[str, ...]]:
+    """Build `head_state` incrementally from an immutable baseline SQLite cache."""
+
+    with inputs.activated(), ScanCache.isolated_scope():
+        errors = TypeErrors.incremental_from_baseline(
+            TextState(head_state),
+            TextState(base_state),
+            Path(baseline_db),
+            namespace_scope=namespace_scope,
+        )
+        return dict(errors.by_file)
+
+
+def child_type_errors_baseline(
+    base_state: tuple[tuple[str, str, str], ...],
+    destination_db: str,
+    namespace_scope: str,
+    inputs: PythonModuleInputs,
+) -> dict[str, tuple[str, ...]]:
+    """Build `base_state` and publish its SQLite cache in an isolated child."""
+
+    with inputs.activated(), ScanCache.isolated_scope():
+        errors = TypeErrors.build_baseline_cache(
+            TextState(base_state),
+            Path(destination_db),
+            namespace_scope=namespace_scope,
+        )
+        return dict(errors.by_file)
 
 
 _TYPE_ERRORS_CHILD = (
@@ -3286,6 +3537,35 @@ _TYPE_ERRORS_CHILD = (
 never re-runs the caller's main script the way a `multiprocessing` spawn does. It leaves by
 `os._exit` once the answer is flushed: a normal exit tears down the ~880 MB mypy graph object by
 object, 11 s of a 37 s child on NRA's own tree, for memory the kernel reclaims at once."""
+
+_TYPE_ERRORS_INCREMENTAL_CHILD = (
+    f"import os, pickle, sys; from {__name__} import {child_type_errors_incremental.__name__}; "
+    f"sys.stdout.buffer.write(pickle.dumps({child_type_errors_incremental.__name__}("
+    "*pickle.load(sys.stdin.buffer)))); sys.stdout.buffer.flush(); os._exit(0)"
+)
+
+_TYPE_ERRORS_BASELINE_CHILD = (
+    f"import os, pickle, sys; from {__name__} import {child_type_errors_baseline.__name__}; "
+    f"sys.stdout.buffer.write(pickle.dumps({child_type_errors_baseline.__name__}("
+    "*pickle.load(sys.stdin.buffer)))); sys.stdout.buffer.flush(); os._exit(0)"
+)
+
+
+def _run_type_errors_child(script: str, payload: bytes, label: str) -> bytes:
+    """Execute one isolated mypy diagnostic child and return its pickled stdout."""
+    child = subprocess.run(
+        ChildSearchPath.this_package().isolated_argv(script),
+        input=payload,
+        capture_output=True,
+        check=False,
+        env=ChildSearchPath.this_package().environment(),
+    )
+    if child.returncode != 0:
+        raise RuntimeError(
+            f"the {label} child process failed:\n"
+            + child.stderr.decode(errors="replace")[-2000:]
+        )
+    return child.stdout
 
 
 @dataclass(frozen=True)
@@ -3340,12 +3620,15 @@ class TypeErrors:
 
         options = TypeCheckerSession.options()
         options.incremental = True
-        options.fine_grained_incremental = True
+        options.fine_grained_incremental = False
         options.use_fine_grained_cache = False
         options.local_partial_types = True
+        options.sqlite_cache = True
+        options.sqlite_num_shards = 1
+        options.fixed_format_cache = True
         options.cache_dir = os.devnull
         options.export_types = False
-        options.preserve_asts = True
+        options.preserve_asts = False
         options.ignore_errors = False
         return options
 
@@ -3355,23 +3638,154 @@ class TypeErrors:
             raise NeedsInput(f"mypy is not installed ({TYPES_EXTRA})", NeededInput.PROOF)
 
     @classmethod
-    def _built(cls, sources: TypeCheckerSources) -> TypeErrors:
+    def _built(
+        cls,
+        sources: TypeCheckerSources,
+        *,
+        options: Options | None = None,
+        cache_policy: SourceBuildCachePolicy = _DEFAULT_SOURCE_BUILD_POLICY,
+        extra_plugins: Sequence[Plugin] = (),
+    ) -> TypeErrors:
         cls.require_available()
         build = importlib.import_module("mypy.build")
-        options = TypeErrors.options()
-        unique, _shared = TypeCheckerSession.unique_sources(sources, options)
+        effective_options = TypeErrors.options() if options is None else options
+        unique, _shared = TypeCheckerSession.unique_sources(sources, effective_options)
         compiler_sources = CompilerNamespaceSources.prepared(
             unique, [source for _path, source in unique],
-            TypeCheckerSession.compiler_filesystem(), options,
+            TypeCheckerSession.compiler_filesystem(), effective_options,
+            cache_policy=cache_policy,
         )
         with _quiet_mypy():
             result = build.build(
-                compiler_sources.entries, options,
+                compiler_sources.entries, effective_options,
                 fscache=compiler_sources.filesystem,
+                extra_plugins=list(extra_plugins),
             )
         return cls(compiler_sources.paths.original_files(
             cls._parse_error_lines(result.errors)
         ))
+
+    @classmethod
+    def build_baseline_cache(
+        cls,
+        base: SourceState,
+        destination_db: Path,
+        *,
+        namespace_scope: str,
+    ) -> TypeErrors:
+        """Build `base` once with mypy's native SQLite cache and publish one immutable DB."""
+
+        cls.require_available()
+        destination_db.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(
+            prefix="nra-mypy-seed-", dir=str(destination_db.parent)
+        ) as staging_dir:
+            options = TypeErrors.options()
+            options.cache_dir = staging_dir
+            policy = IncrementalCacheBuildPolicy(
+                namespace_scope=namespace_scope,
+                default_mtime=1,
+            )
+            errors = cls._built(
+                base,
+                options=options,
+                cache_policy=policy,
+                extra_plugins=_deserialized_builtins_plugins(options),
+            )
+            staged_db = Path(staging_dir) / _mypy_cache_db_relative_path(options)
+            if not staged_db.is_file():
+                raise FileNotFoundError(
+                    f"mypy baseline build did not produce SQLite cache at {staged_db}"
+                )
+            _checkpoint_sqlite_cache(staged_db)
+            os.replace(staged_db, destination_db)
+        return errors
+
+    @classmethod
+    def incremental_from_baseline(
+        cls,
+        head: SourceState,
+        base: SourceState,
+        baseline_db: Path,
+        *,
+        namespace_scope: str,
+    ) -> TypeErrors:
+        """Build `head` incrementally against an immutable baseline `cache.db` copy.
+
+        Unchanged files keep `mtime=1` for O(1) metadata hits; every changed or added
+        file (including exact same-size edits) gets `mtime=2` so mypy's `validate_meta`
+        always re-validates its content hash, and deleted baseline files are marked absent.
+        """
+
+        cls.require_available()
+        base_by_path = {path: text for path, _module, text in base.state}
+        head_paths = frozenset(path for path, _module, _text in head.state)
+        mtimes = {
+            path: (1 if text == base_by_path.get(path) else 2)
+            for path, _module, text in head.state
+        }
+        absent_paths = frozenset(base_by_path) - head_paths
+        with tempfile.TemporaryDirectory(prefix="nra-mypy-head-") as head_dir:
+            options = TypeErrors.options()
+            options.cache_dir = head_dir
+            target_db = Path(head_dir) / _mypy_cache_db_relative_path(options)
+            target_db.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(baseline_db, target_db)
+            policy = IncrementalCacheBuildPolicy(
+                namespace_scope=namespace_scope,
+                mtimes=mtimes,
+                default_mtime=2,
+                absent_paths=absent_paths,
+            )
+            return cls._built(
+                head,
+                options=options,
+                cache_policy=policy,
+                extra_plugins=_deserialized_builtins_plugins(options),
+            )
+
+    @classmethod
+    def in_child_baseline(
+        cls,
+        base: SourceState,
+        destination_db: Path,
+        *,
+        namespace_scope: str,
+    ) -> TypeErrors:
+        """Build `base` and publish its SQLite cache in an isolated child process."""
+
+        cls.require_available()
+        request = pickle.dumps((
+            base.state, str(destination_db), namespace_scope,
+            PythonModuleInputs.current(),
+        ))
+        stdout = _run_type_errors_child(
+            _TYPE_ERRORS_BASELINE_CHILD, request, "baseline type-error build's",
+        )
+        found: dict[str, tuple[str, ...]] = pickle.loads(stdout)
+        return cls(found)
+
+    @classmethod
+    def in_child_incremental(
+        cls,
+        head: SourceState,
+        base: SourceState,
+        baseline_db: Path,
+        *,
+        namespace_scope: str,
+    ) -> TypeErrors:
+        """Run an incremental head build in an isolated child process."""
+
+        cls.require_available()
+        request = pickle.dumps((
+            head.state, base.state, str(baseline_db), namespace_scope,
+            PythonModuleInputs.current(),
+        ))
+        stdout = _run_type_errors_child(
+            _TYPE_ERRORS_INCREMENTAL_CHILD, request, "incremental type-error build's",
+        )
+        found: dict[str, tuple[str, ...]] = pickle.loads(stdout)
+        return cls(found)
 
     @classmethod
     def in_child(cls, states: Sequence[SourceState]) -> tuple[TypeErrors, ...]:
@@ -3386,19 +3800,10 @@ class TypeErrors:
         request = pickle.dumps((
             tuple(state.state for state in states), PythonModuleInputs.current(),
         ))
-        child = subprocess.run(
-            ChildSearchPath.this_package().isolated_argv(_TYPE_ERRORS_CHILD),
-            input=request,
-            capture_output=True,
-            check=False,
-            env=ChildSearchPath.this_package().environment(),
+        stdout = _run_type_errors_child(
+            _TYPE_ERRORS_CHILD, request, "type-error build's",
         )
-        if child.returncode != 0:
-            raise RuntimeError(
-                "the type-error build's child process failed:\n"
-                + child.stderr.decode(errors="replace")[-2000:]
-            )
-        found: tuple[dict[str, tuple[str, ...]], ...] = pickle.loads(child.stdout)
+        found: tuple[dict[str, tuple[str, ...]], ...] = pickle.loads(stdout)
         return tuple(cls(by_file) for by_file in found)
 
     def introduced_since(self, before: TypeErrors) -> tuple[CheckerSite, ...]:
