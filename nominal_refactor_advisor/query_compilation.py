@@ -78,7 +78,6 @@ class SummaryInput(ModuleCompilationContext, QuerySyntaxInput):
     """Shared compilation-input authority for disk-parsed and caller-captured AST summaries."""
 
     cache_bucket_name: ClassVar[str]
-    stores_syntax_certificate: ClassVar[bool]
 
     @abstractmethod
     def recontext_inputs(
@@ -94,8 +93,21 @@ class SummaryInput(ModuleCompilationContext, QuerySyntaxInput):
         source_path: str,
     ) -> PendingModuleSummary: ...
 
-    @abstractmethod
-    def verify_compiled(self, summary: ModuleSummary, syntax: bytes) -> None: ...
+    def cache_records(
+        self, summary: ModuleSummary, syntax: bytes
+    ) -> tuple[tuple[str, str, object], ...]:
+        """Ordered `(bucket, cache_key, payload)` records to publish atomically."""
+        del syntax
+        return ((self.cache_bucket_name, self.cache_key, summary),)
+
+    def verify_compiled(self, summary: ModuleSummary, syntax: bytes) -> None:
+        if summary.inputs != self or summary.source_text.digest != self.source_digest:
+            raise ValueError("Compiled module did not retain its admitted inputs")
+        self.verify_syntax(syntax)
+
+    def verify_syntax(self, syntax: bytes) -> None:
+        if syntax:
+            raise ValueError("Source summary must not carry a syntax certificate")
 
 
 @dataclass(frozen=True)
@@ -103,7 +115,6 @@ class SourceSummaryInput(SummaryInput):
     """Disk-parsed module summary input: `(source_digest, interpreter)` fixes the AST uniquely."""
 
     cache_bucket_name = "context-v2"
-    stores_syntax_certificate = False
 
     @classmethod
     def from_source(
@@ -150,17 +161,12 @@ class SourceSummaryInput(SummaryInput):
             inputs=next_inputs, source_text=summary.source_text, source_path=source_path
         )
 
-    def verify_compiled(self, summary: ModuleSummary, syntax: bytes) -> None:
-        if summary.inputs != self or summary.source_text.digest != self.source_digest or syntax:
-            raise ValueError("Compiled source module did not retain its admitted inputs")
-
 
 @dataclass(frozen=True)
 class ModuleSummaryInput(SummaryInput):
     """Caller-captured AST summary input, keyed by its exact positioned syntax certificate."""
 
     cache_bucket_name = "modules-v2"
-    stores_syntax_certificate = True
 
     syntax_digest: str
 
@@ -222,10 +228,18 @@ class ModuleSummaryInput(SummaryInput):
             source_text=summary.source_text,
         )
 
-    def verify_compiled(self, summary: ModuleSummary, syntax: bytes) -> None:
-        digest = hashlib.sha256(syntax).hexdigest()
-        if summary.inputs != self or self.syntax_digest != digest:
-            raise ValueError("Compiled module did not retain its admitted inputs")
+    def cache_records(
+        self, summary: ModuleSummary, syntax: bytes
+    ) -> tuple[tuple[str, str, object], ...]:
+        # Publish the input before any fact payload that may later require it.
+        return (
+            ("syntax-v2", self.cache_key, syntax),
+            *super().cache_records(summary, syntax),
+        )
+
+    def verify_syntax(self, syntax: bytes) -> None:
+        if hashlib.sha256(syntax).hexdigest() != self.syntax_digest:
+            raise ValueError("Compiled module syntax certificate digest mismatch")
 
 
 @dataclass(frozen=True)
@@ -252,14 +266,10 @@ class PositionedModuleSummary(ModuleSummaryPreparation, QuerySourceSnapshot):
 
 
 @dataclass(frozen=True)
-class PendingModuleSummary(ModuleSummaryPreparation):
+class PendingModuleSummary(PositionedModuleSummary):
     """The independent worker owns any remaining syntax preparation."""
 
     parsed_source_count: ClassVar[int] = 0
-
-    @property
-    @abstractmethod
-    def request_key(self) -> SummaryInput: ...
 
     @abstractmethod
     def prepare(self) -> tuple[SummaryInput, QuerySourceText, bytes, ast.Module]: ...
@@ -268,17 +278,13 @@ class PendingModuleSummary(ModuleSummaryPreparation):
         return (self,)
 
     def finish(self, compiled: Mapping[SummaryInput, ModuleSummary]) -> ModuleSummary:
-        return compiled[self.request_key]
+        return compiled[self.inputs]
 
 
 @dataclass(frozen=True)
-class ModuleSummaryRequest(PositionedModuleSummary, PendingModuleSummary):
+class ModuleSummaryRequest(PendingModuleSummary):
     inputs: ModuleSummaryInput
     syntax: bytes
-
-    @property
-    def request_key(self) -> ModuleSummaryInput:
-        return self.inputs
 
     def prepare(self) -> tuple[ModuleSummaryInput, QuerySourceText, bytes, ast.Module]:
         return self.inputs, self.source_text, self.syntax, self.inputs.decode_tree(self.syntax)
@@ -291,12 +297,7 @@ class SourceModuleSummaryRequest(PendingModuleSummary):
     parsed_source_count = 1
 
     inputs: SourceSummaryInput
-    source_text: QuerySourceText
     source_path: str
-
-    @property
-    def request_key(self) -> SourceSummaryInput:
-        return self.inputs
 
     def prepare(self) -> tuple[SourceSummaryInput, QuerySourceText, bytes, ast.Module]:
         if query_runtime_identity() != self.inputs.interpreter:

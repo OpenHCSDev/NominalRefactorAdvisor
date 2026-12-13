@@ -606,20 +606,12 @@ class _WorkerSummaryPublisher:
         result = compile_summary_request(request)
         summary = result.summary
         summary.inputs.verify_compiled(summary, result.syntax)
-        if summary.inputs.stores_syntax_certificate:
-            # Publish the input before any fact payload that may later require it.
+        for bucket, cache_key, payload in summary.inputs.cache_records(summary, result.syntax):
             _write_pickle_atomic(
-                _sharded_cache_path(self.directory, "syntax-v2", summary.inputs.cache_key),
-                result.syntax,
+                _sharded_cache_path(self.directory, bucket, cache_key),
+                payload,
                 _ENSURED_SHARD_DIRS,
             )
-        _write_pickle_atomic(
-            _sharded_cache_path(
-                self.directory, summary.inputs.cache_bucket_name, summary.inputs.cache_key
-            ),
-            summary,
-            _ENSURED_SHARD_DIRS,
-        )
         return result
 
 
@@ -639,15 +631,9 @@ class _ModuleSummaries:
     def external_classes(self, source: ExternalModuleSource) -> ExternalModuleClasses | None:
         return source.compile()
 
-    def store(self, inputs: SummaryInput, summary: ModuleSummary) -> None:
-        """The nonpersistent authority keeps no disk state."""
-
     def syntax_for(self, inputs: QuerySyntaxInput) -> bytes:
         """Recover the original positioned syntax only when context changes."""
         return self._syntax[inputs.cache_key]
-
-    def store_syntax(self, inputs: QuerySyntaxInput, syntax: bytes) -> None:
-        self._syntax[inputs.cache_key] = syntax
 
     def tree_for(self, snapshot: QuerySourceSnapshot) -> ast.Module:
         """Retain only syntax explicitly requested for source rendering."""
@@ -695,16 +681,15 @@ class _ModuleSummaries:
         return compile_summary_request
 
     def publish_compiled(self, summary: ModuleSummary, syntax: bytes) -> None:
-        if summary.inputs.stores_syntax_certificate:
-            self.store_syntax(summary.inputs, syntax)
-        self.store(summary.inputs, summary)
+        if syntax:
+            self._syntax[summary.inputs.cache_key] = syntax
 
     def complete(
         self, preparations: Sequence[ModuleSummaryPreparation],
     ) -> tuple[ModuleSummary, ...]:
         """Only misses enter the bounded worker plan; publish in parallel across workers."""
         requests = {
-            request.request_key: request
+            request.inputs: request
             for preparation in preparations
             for request in preparation.pending()
         }
@@ -723,11 +708,11 @@ class _ModuleSummaries:
         compiled: dict[SummaryInput, ModuleSummary] = {}
         for request, result in zip(requests.values(), results, strict=True):
             summary = result.summary
-            request.request_key.verify_compiled(summary, result.syntax)
+            request.inputs.verify_compiled(summary, result.syntax)
             self.publish_compiled(summary, result.syntax)
             self.compiled_count += 1
             self.parsed_count += request.parsed_source_count
-            compiled[request.request_key] = summary
+            compiled[request.inputs] = summary
         return tuple(preparation.finish(compiled) for preparation in preparations)
 
     def report_reads(self) -> None:
@@ -783,12 +768,6 @@ class _CachedModuleSummaries(_ModuleSummaries):
         if not isinstance(raw, bytes):
             raise TypeError(f"Invalid syntax certificate at {path}")
         return raw
-
-    def store_syntax(self, inputs: QuerySyntaxInput, syntax: bytes) -> None:
-        # Publish the input before any fact payload that may later require it.
-        _write_pickle_atomic(
-            self._syntax_path(inputs), syntax, _ENSURED_SHARD_DIRS
-        )
 
     def _read_record[Record](self, path: Path, record_type: type[Record]) -> Record | None:
         started = time.perf_counter()
@@ -846,11 +825,6 @@ class _CachedModuleSummaries(_ModuleSummaries):
         if compiled is not None:
             _write_pickle_atomic(path, compiled, _ENSURED_SHARD_DIRS)
         return compiled
-
-    def store(self, inputs: SummaryInput, summary: ModuleSummary) -> None:
-        _write_pickle_atomic(
-            self._summary_path(inputs), summary, _ENSURED_SHARD_DIRS
-        )
 
     def _root_path(self, root: Path, include_tests: bool) -> Path:
         identity = (
