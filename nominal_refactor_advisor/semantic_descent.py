@@ -68,6 +68,7 @@ from nominal_refactor_advisor.ast_tools import (
     PythonModuleInputs,
     PythonSourcePathPolicy,
     python_module_path_identities_for_roots,
+    suspend_cyclic_gc,
 )
 from nominal_refactor_advisor.cache_checkout import (
     CacheCheckoutPathError,
@@ -4461,19 +4462,20 @@ class SemanticAuthorityBuilder:
         class_index: CompactClassFamilyIndex,
         supplements_by_symbol: Mapping[str, SemanticClassSupplement],
     ) -> SemanticAuthorityBuilder:
-        context = CompactSemanticAuthorityBuildContext(
-            class_index,
-            supplements_by_symbol,
-        )
-        return cls(
-            tuple(
-                context.declaration_for(indexed_class)
-                for indexed_class in sorted_tuple(
-                    class_index.classes_by_symbol.values(),
-                    key=lambda item: item.symbol,
+        with suspend_cyclic_gc():
+            context = CompactSemanticAuthorityBuildContext(
+                class_index,
+                supplements_by_symbol,
+            )
+            return cls(
+                tuple(
+                    context.declaration_for(indexed_class)
+                    for indexed_class in sorted_tuple(
+                        class_index.classes_by_symbol.values(),
+                        key=lambda item: item.symbol,
+                    )
                 )
             )
-        )
 
     def build(self) -> SemanticAuthorityInventory:
         authorities: list[SemanticAuthority] = []
@@ -4792,36 +4794,56 @@ class CompactSemanticModuleProjectionFamily(
         for _qualname, class_node in indexed_class_nodes:
             class_id = id(class_node)
             names: set[str] | None = None
-            for statement in class_node.body:
-                if not isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    continue
-                for node in ast.walk(statement):
-                    if not isinstance(node, ast.Call):
-                        continue
+            stack: list[ast.AST] = [
+                statement
+                for statement in class_node.body
+                if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef))
+            ]
+            while stack:
+                node = stack.pop()
+                node_type = type(node)
+                if node_type is ast.Call:
+                    assert isinstance(node, ast.Call)
                     func = node.func
-                    if isinstance(func, ast.Name):
+                    func_type = type(func)
+                    if func_type is ast.Name:
+                        assert isinstance(func, ast.Name)
                         if names is None:
                             names = set()
                         names.add(func.id)
-                    elif isinstance(func, ast.Attribute):
+                    elif func_type is ast.Attribute:
+                        assert isinstance(func, ast.Attribute)
                         last = func.attr
                         prev: str | None = None
                         cur: ast.expr = func.value
-                        if isinstance(cur, ast.Name):
+                        if type(cur) is ast.Name:
+                            assert isinstance(cur, ast.Name)
                             prev = cur.id
-                        elif isinstance(cur, ast.Attribute):
+                        elif type(cur) is ast.Attribute:
+                            assert isinstance(cur, ast.Attribute)
                             prev = cur.attr
                             cur = cur.value
-                            while isinstance(cur, ast.Attribute):
+                            while type(cur) is ast.Attribute:
+                                assert isinstance(cur, ast.Attribute)
                                 cur = cur.value
-                            if not isinstance(cur, ast.Name):
-                                continue
-                        else:
-                            continue
-                        if names is None:
-                            names = set()
-                        names.add(last)
-                        names.add(prev)
+                            if type(cur) is not ast.Name:
+                                prev = None
+                        if prev is not None:
+                            if names is None:
+                                names = set()
+                            names.add(last)
+                            names.add(prev)
+                if node_type in (ast.Name, ast.Constant, ast.Load, ast.Store, ast.Del):
+                    continue
+                node_dict = node.__dict__
+                for field_name in node_type._fields:
+                    child = node_dict.get(field_name)
+                    if type(child) is list:
+                        for item in child:
+                            if isinstance(item, ast.AST):
+                                stack.append(item)
+                    elif isinstance(child, ast.AST):
+                        stack.append(child)
             if names:
                 constructed_type_names_by_class_id[class_id] = names
 
@@ -4915,6 +4937,25 @@ class CompactSemanticModuleProjectionFamily(
                 ),
             )
         ]
+
+
+class CompactSemanticAuthorityModuleProjectionFamily(
+    CollectedFamily[CompactSemanticModuleProjection]
+):
+    """Persist presentation-free semantic authorities for focused scans."""
+
+    item_type = CompactSemanticModuleProjection
+    cache_payload_max_bytes = 1_000_000
+
+    @classmethod
+    def collect(
+        cls,
+        parsed_module: ParsedModule,
+    ) -> list[CompactSemanticModuleProjection]:
+        return CompactSemanticModuleProjectionFamily._collect(
+            parsed_module,
+            include_presentations=False,
+        )
 
 
 @dataclass(frozen=True)
@@ -5796,6 +5837,10 @@ class CompactSemanticDescentRepository:
     def resolve(self) -> CompactSemanticDescentResolution:
         """Resolve mirror relations without retaining matching-only caches."""
 
+        with suspend_cyclic_gc():
+            return self._resolve_without_gc()
+
+    def _resolve_without_gc(self) -> CompactSemanticDescentResolution:
         delta = self._baseline_delta
         if delta is not None:
             return self._incremental_resolve(*delta)

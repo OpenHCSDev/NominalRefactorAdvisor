@@ -566,13 +566,15 @@ def focused_product_factorization_seed_symbols(
         if len(raw_descendants) >= 3:
             pass1_seed.update(raw_descendants)
 
-    # Pass 2: overlap pairs + exact concrete non-dunder method holders (same module or shared domain ancestor).
+    # Pass 2: judged light-overlap candidates (a strict superset of reportable
+    # full-verdict pairs, without exploding through rejected raw field overlaps)
+    # plus exact concrete non-dunder method holders (same module or shared domain ancestor).
     coarse_adj: dict[str, set[str]] = defaultdict(set)
-    for overlap in verdicts.bodies.overlaps:
-        left = overlap.first.symbol
-        right = overlap.second.symbol
-        coarse_adj[left].add(right)
-        coarse_adj[right].add(left)
+    for candidate in verdicts.candidates:
+        left = candidate.owner.symbol
+        for right in candidate.restating_symbols:
+            coarse_adj[left].add(right)
+            coarse_adj[right].add(left)
 
     method_identities = _non_dunder_method_identities(verdicts)
     for identity, raw_holders in verdicts.bodies.holders.items():

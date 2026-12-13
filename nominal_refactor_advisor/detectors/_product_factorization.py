@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import ParsedModuleSet
+from nominal_refactor_advisor.ast_tools import ParsedModuleSet, suspend_cyclic_gc
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
 from nominal_refactor_advisor.detectors._base import (
     CandidateFindingRenderer,
@@ -68,34 +68,48 @@ class ManualProductEnumerationDetector(
         target_symbols = self._focused_target_symbols(modules, includes_path)
         if not target_symbols:
             return []
-        light_projections, class_index, bodies, _aliases = (
-            _focused_header_overlap_state(modules)
-        )
-        light_verdicts = ClassOverlapVerdicts(light_projections, class_index)
-        light_verdicts.__dict__["bodies"] = bodies
-        pass1_seed, pass2_seed = focused_product_factorization_seed_symbols(
-            light_verdicts, target_symbols
-        )
-        if not pass1_seed and not pass2_seed:
-            return []
-        if pass2_seed:
-            verdicts = _hydrate_overlap_verdicts(modules, pass2_seed)
-            reportable = verdicts.reportable_candidates_touching(pass2_seed)
-            combined_seed = pass1_seed | pass2_seed
-        else:
-            verdicts = light_verdicts
-            reportable = ()
-            combined_seed = pass1_seed
-        candidates = tuple(
-            candidate
-            for candidate in product_factorization_candidates(
-                verdicts,
-                reportable_candidates=reportable,
-                seed_symbols=combined_seed,
-                pass2_symbols=pass2_seed,
+        with suspend_cyclic_gc():
+            light_projections, class_index, bodies, _aliases = (
+                _focused_header_overlap_state(modules)
             )
-            if candidate.class_symbols & target_symbols
-        )
+            light_verdicts = ClassOverlapVerdicts(light_projections, class_index)
+            light_verdicts.__dict__["bodies"] = bodies
+            pass1_seed, pass2_seed = focused_product_factorization_seed_symbols(
+                light_verdicts, target_symbols
+            )
+            if not pass1_seed and not pass2_seed:
+                return []
+            if pass2_seed:
+                overlap_hydrate_seed = frozenset(
+                    sym
+                    for candidate in light_verdicts.candidates
+                    if candidate.owner.symbol in pass2_seed
+                    or any(s in pass2_seed for s in candidate.restating_symbols)
+                    for sym in (candidate.owner.symbol, *candidate.restating_symbols)
+                )
+                if overlap_hydrate_seed:
+                    verdicts = _hydrate_overlap_verdicts(modules, overlap_hydrate_seed)
+                    reportable = verdicts.reportable_candidates_touching(
+                        overlap_hydrate_seed
+                    )
+                else:
+                    verdicts = light_verdicts
+                    reportable = ()
+                combined_seed = pass1_seed | pass2_seed
+            else:
+                verdicts = light_verdicts
+                reportable = ()
+                combined_seed = pass1_seed
+            candidates = tuple(
+                candidate
+                for candidate in product_factorization_candidates(
+                    verdicts,
+                    reportable_candidates=reportable,
+                    seed_symbols=combined_seed,
+                    pass2_symbols=pass2_seed,
+                )
+                if candidate.class_symbols & target_symbols
+            )
         return [
             self._finding_for_candidate(candidate) for candidate in candidates
         ]
