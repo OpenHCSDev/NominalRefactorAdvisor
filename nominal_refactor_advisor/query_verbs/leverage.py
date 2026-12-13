@@ -83,7 +83,7 @@ class LargeModuleRow(QueryPayload):
     heading: ClassVar[str]
 
     def next_command(self, root: Path) -> str:
-        return SliceQueryVerb.example_command(target=self.module, root_override=str(root), min_lines=40)
+        return SliceQueryVerb.example_command(targets=(self.module,), root_override=str(root), min_lines=40)
 
     def to_payload(self) -> dict[str, object]:
         return super().to_payload() | {

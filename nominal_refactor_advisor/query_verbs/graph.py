@@ -138,7 +138,7 @@ class DepsQueryVerb(UnscopedQueryVerb):
         source_path = str(index.module_source_path(mod.import_name))
         if cycle_scc:
             slice_hint = SliceQueryVerb.example_command(
-                target=mod.import_name, root_override=str(index.root), min_lines=40,
+                targets=(mod.import_name,), root_override=str(index.root), min_lines=40,
             )
             extract_hint = ExtractArguments.example_command(source=source_path, root=str(index.root))
             lines.append(f"Next: {slice_hint}  |  {extract_hint}")
