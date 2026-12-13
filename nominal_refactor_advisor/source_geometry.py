@@ -156,6 +156,17 @@ class SourceByteSpan(CodemodPayloadRecord):
         node: ast.AST,
     ) -> SourceByteSpan | None:
         """Decode parser coordinates once; unpositioned AST nodes have no span."""
+        if isinstance(node, (ast.expr, ast.stmt)):
+            end_line = node.end_lineno
+            end_column = node.end_col_offset
+            if end_line is not None and end_column is not None:
+                return cls(
+                    start_line_index=node.lineno - 1,
+                    end_line_index=end_line - 1,
+                    start_byte=node.col_offset,
+                    end_byte=end_column,
+                )
+            return None
         if not isinstance(node, PositionedAstNode):
             return None
         for end_line in end_line_numbers(node):

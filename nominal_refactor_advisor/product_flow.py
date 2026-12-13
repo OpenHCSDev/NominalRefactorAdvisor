@@ -901,6 +901,11 @@ class CompactValueDestination(FastSlottedState):
         self.use.validate_binding(self.binding)
 
 
+_EMBEDDED_VALUE_DESTINATION = CompactValueDestination(CompactValueDestinationKind.EMBEDDED)
+_RETURNED_VALUE_DESTINATION = CompactValueDestination(CompactValueDestinationKind.RETURNED)
+_DISCARDED_VALUE_DESTINATION = CompactValueDestination(CompactValueDestinationKind.DISCARDED)
+
+
 @dataclass(frozen=True, eq=False, slots=True)
 class CompactCallArguments(Generic[CallValueT], DataclassGraphValue):
     """One argument list, shared by collected calls and authored call edits."""
@@ -1622,7 +1627,7 @@ class CompactImportTarget(CompactLexicalBindingTargetABC):
         return f"{self.origin.module_identity.path}:{line} `{self.origin.source.strip()}`"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompactBindingTarget(CompactLexicalBindingTargetABC):
     name: str
 
@@ -4664,12 +4669,10 @@ class _CompactFlowCollector(
 
     def visit_Call(self, node: ast.Call) -> CallResultValue:
         target_use = self._call_target(node.func).capture_callable_reference(self, node.func)
-        arguments = CompactCallArguments[CompactValueUse].from_call(
+        arguments: CompactCallArguments[CompactValueUse] = CompactCallArguments.from_call(
             node, self._capture_value
         )
-        result = self.call_results.get(
-            id(node), CompactValueDestination(CompactValueDestinationKind.EMBEDDED)
-        )
+        result = self.call_results.get(id(node), _EMBEDDED_VALUE_DESTINATION)
         invocation = CompactFunctionCall(
             target_use=target_use,
             arguments=arguments,
@@ -4738,7 +4741,7 @@ class _CompactFlowCollector(
         if node.simple:
             result = self._capture_result(
                 node.annotation,
-                CompactValueDestination(CompactValueDestinationKind.EMBEDDED),
+                _EMBEDDED_VALUE_DESTINATION,
                 node.annotation,
             )
             self._store_variable_annotation(node, result)
@@ -4750,7 +4753,7 @@ class _CompactFlowCollector(
             use = self._capture_compiler_operand(node, NativeItemStoreOperand.VALUE)
             result = self._record_evaluated_result(
                 use,
-                CompactValueDestination(CompactValueDestinationKind.EMBEDDED),
+                _EMBEDDED_VALUE_DESTINATION,
                 node.annotation,
             )
             self._store_variable_annotation(node, result)
@@ -4778,7 +4781,7 @@ class _CompactFlowCollector(
     def visit_Return(self, node: ast.Return) -> None:
         self._capture_result(
             node.value,
-            CompactValueDestination(CompactValueDestinationKind.RETURNED),
+            _RETURNED_VALUE_DESTINATION,
             node,
         )
 
@@ -4791,7 +4794,7 @@ class _CompactFlowCollector(
                 ),
             )
             if node is self.documentation_statement
-            else CompactValueDestination(CompactValueDestinationKind.DISCARDED)
+            else _DISCARDED_VALUE_DESTINATION
         )
         result = self._capture_result(node.value, destination, node)
         if destination.direct_binding_name is not None:
