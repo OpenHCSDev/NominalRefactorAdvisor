@@ -1155,6 +1155,15 @@ def run_class_zero_audit(
 
 
 @dataclass(frozen=True)
+class UnverifiedZeroCallerCandidate:
+    """New capability method with 0 callers in a narrowed `--no-auto-context-root` subset."""
+
+    location: str
+    symbol: str
+    scanned_module_count: int
+
+
+@dataclass(frozen=True)
 class DiffBaseReport(DataclassJsonReport):
     """Delta of NRA findings between working tree and a git base revision."""
 
@@ -1177,6 +1186,8 @@ class DiffBaseReport(DataclassJsonReport):
     touched_symbol_existing: tuple[RefactorFinding, ...] = ()
     touched_family_contexts: tuple[TouchedClassFamilyContext, ...] = ()
     class_complete: ClassCompleteAuditReport | None = None
+    unverified_zero_caller_candidates: tuple[UnverifiedZeroCallerCandidate, ...] = ()
+    uncovered_context_roots: tuple[str, ...] = ()
 
     def is_clean_pass(self) -> bool:
         """Return whether this diff report has zero new findings and zero class-complete survivors."""
@@ -1247,6 +1258,22 @@ class DiffBaseReport(DataclassJsonReport):
             for finding in self.new_findings:
                 lines.append(_finding_line(finding))
                 lines.append(_fix_line(finding))
+        if self.unverified_zero_caller_candidates:
+            scanned_n = self.unverified_zero_caller_candidates[0].scanned_module_count
+            roots_label = ", ".join(f"`{root}`" for root in self.uncovered_context_roots)
+            lines.append("")
+            lines.append(
+                f"## UNVERIFIED ZERO-CALLER CHECK (partial scope: {scanned_n} scanned module(s))"
+            )
+            lines.append(
+                f"Skipped `zero_caller_capability_method` gate because caller scope did not cover "
+                f"enclosing context root(s) {roots_label}:"
+            )
+            for cand in self.unverified_zero_caller_candidates:
+                lines.append(
+                    f"- `{cand.symbol}` (`{cand.location}`) — 0 callers in scanned subset; "
+                    f"run without `--no-auto-context-root` or `nra query symbol {cand.symbol}` to verify repo-wide callers."
+                )
         if self.class_complete is not None:
             lines.extend(self.class_complete.format_markdown_lines())
         if self.touched_symbol_existing:
@@ -1761,11 +1788,12 @@ def _newly_introduced_adoption_and_factory_findings(
     changed_files: Sequence[str],
     class_index_holder: _HeadClassFamilyIndexHolder,
     base_relocation_files: Sequence[str] = (),
-) -> tuple[RefactorFinding, ...]:
+    uncovered_context_roots: tuple[Path, ...] = (),
+) -> tuple[tuple[RefactorFinding, ...], tuple[UnverifiedZeroCallerCandidate, ...]]:
     """Gate new 0-caller capability methods and duplicate domain-type factories in `--diff-base`."""
 
     if not head_modules or not changed_files:
-        return ()
+        return (), ()
     resolved_root = repo_root.resolve()
     changed_paths = frozenset(
         str((resolved_root / rel_path).resolve())
@@ -1773,7 +1801,7 @@ def _newly_introduced_adoption_and_factory_findings(
         if not PythonSourcePathPolicy.is_test_path(resolved_root / rel_path)
     )
     if not changed_paths:
-        return ()
+        return (), ()
     base_scan_paths = changed_paths | frozenset(
         str((resolved_root / rel_path).resolve())
         for rel_path in base_relocation_files
@@ -1794,7 +1822,7 @@ def _newly_introduced_adoption_and_factory_findings(
         head_producers.update(collector.producers)
 
     if not head_cap_methods and not head_producers:
-        return ()
+        return (), ()
 
     base_cap_methods: set[tuple[str, str]] = set()
     base_cap_relocated: set[tuple[str, str, str]] = set()
@@ -1829,7 +1857,7 @@ def _newly_introduced_adoption_and_factory_findings(
         and (value[3], value[6]) not in base_producer_relocated
     }
     if not new_cap_methods and not new_producers:
-        return ()
+        return (), ()
 
     needed_method_names = frozenset(method_name for _cls, method_name in new_cap_methods)
     needed_return_names = frozenset(
@@ -1857,6 +1885,7 @@ def _newly_introduced_adoption_and_factory_findings(
             head_domain_factories.update(collector.domain_factories)
 
     findings: list[RefactorFinding] = []
+    unverified_zero_callers: list[UnverifiedZeroCallerCandidate] = []
     class_index = class_index_holder.index()
 
     # 1. Newly introduced 0-caller capability methods (suitcases).
@@ -1893,6 +1922,15 @@ def _newly_introduced_adoption_and_factory_findings(
             and (scope == cls_symbol or scope.startswith(own_prefix))
         )
         rel_path = _relative_posix(file_path, repo_root)
+        if uncovered_context_roots:
+            unverified_zero_callers.append(
+                UnverifiedZeroCallerCandidate(
+                    location=f"{rel_path}:{lineno}",
+                    symbol=f"{qualname}.{method_name}",
+                    scanned_module_count=len(head_modules),
+                )
+            )
+            continue
         if internal_refs:
             summary = (
                 f"`{qualname}.{method_name}` (`{cls_symbol}`) is newly introduced as a "
@@ -1962,7 +2000,7 @@ def _newly_introduced_adoption_and_factory_findings(
                     factory_list=factory_list,
                 ).finding()
             )
-    return tuple(findings)
+    return tuple(findings), tuple(unverified_zero_callers)
 
 
 class _KeywordParameters(ast.NodeVisitor):
@@ -2865,13 +2903,17 @@ def run_diff_base_analysis(
                     )
                 )
                 StructuralProgress('Checking implementation adoption and factories').publish()
-                adoption_gate_findings = _newly_introduced_adoption_and_factory_findings(
-                    head_modules,
-                    base_modules,
-                    repo_root=repo_root,
-                    changed_files=changed_files,
-                    class_index_holder=head_class_index_holder,
-                    base_relocation_files=git_changes.restore_from_base,
+                uncovered_roots = anchor_scope.uncovered_context_roots()
+                adoption_gate_findings, unverified_zero_callers = (
+                    _newly_introduced_adoption_and_factory_findings(
+                        head_modules,
+                        base_modules,
+                        repo_root=repo_root,
+                        changed_files=changed_files,
+                        class_index_holder=head_class_index_holder,
+                        base_relocation_files=git_changes.restore_from_base,
+                        uncovered_context_roots=uncovered_roots,
+                    )
                 )
 
                 extra_diff_findings = (
@@ -2900,6 +2942,10 @@ def run_diff_base_analysis(
                     touched_symbol_existing=touched_symbol_existing,
                     touched_family_contexts=touched_family_contexts,
                     class_complete=class_complete_report,
+                    unverified_zero_caller_candidates=unverified_zero_callers,
+                    uncovered_context_roots=tuple(
+                        _relative_posix(str(root), repo_root) for root in uncovered_roots
+                    ),
                     inputs=DiffInputReceipt(
                         invocation=invocation, environment=environment,
                         analysis_roots=report_key.analysis_roots, head=head_input,
