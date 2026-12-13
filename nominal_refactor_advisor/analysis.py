@@ -98,6 +98,7 @@ from nominal_refactor_advisor.class_index import (
     CompactModuleClassProjectionFamily,
 )
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet, flush_family_sqlite_stores
+from nominal_refactor_advisor.heavy_run_progress import StructuralProgress
 from nominal_refactor_advisor.detectors._base import (
     CompactClassRepositoryContext,
     CompactFindingStream,
@@ -1949,6 +1950,20 @@ class BoundedCompactProjectionManifest:
             self._content_signature_demand(source, family) or "",
         )
 
+    def cache_missing_families(
+        self,
+        source: CompactProjectionCacheSource,
+    ) -> tuple[type[CollectedFamily], ...]:
+        return source.missing_families_for_bundle(
+            self.projection_families,
+            tuple(
+                (family, demand_signature)
+                for family in self.projection_families
+                if (demand_signature := self._content_signature_demand(source, family))
+                is not None
+            ),
+        )
+
     def cache_bundle_is_complete(
         self,
         source: CompactProjectionCacheSource,
@@ -2693,6 +2708,9 @@ def analyze_compact_roots_with_cache(
     report_family_demands: dict[type[CollectedFamily], CollectedFamilyDemand] = {}
     demand_families = projection_manifest.projection_families
     if demand_families and report_scope is not None and report_scope.has_report_filter:
+        StructuralProgress(
+            f"Collecting target-scope projections ({len(demand_families)} families)"
+        ).publish()
         target_families = projection_manifest.projection_families
         target_items_by_family: dict[type[CollectedFamily], list[object]] = {
             family: [] for family in target_families
@@ -2917,16 +2935,9 @@ def analyze_compact_roots_with_cache(
                 projection_manifest.add_source(projection_source)
 
             missing_families: tuple[type[CollectedFamily], ...] = ()
-            if projection_manifest.projection_families and not (
-                projection_manifest.cache_bundle_is_complete(projection_source)
-            ):
-                missing_families = tuple(
-                    family
-                    for family in projection_manifest.projection_families
-                    if not projection_manifest.cache_entry_exists(
-                        projection_source,
-                        family,
-                    )
+            if projection_manifest.projection_families:
+                missing_families = projection_manifest.cache_missing_families(
+                    projection_source
                 )
 
             local_detector_types = (
@@ -2992,6 +3003,10 @@ def analyze_compact_roots_with_cache(
         ),
     )
     scan_deadline_checkpoint("compact_projection_build")
+    if build_requests:
+        StructuralProgress(
+            f"Building compact projections for {len(build_requests)}/{len(projection_manifest.sources) or len(build_requests)} modules"
+        ).publish()
     precomputed_schemas = {
         family: CollectedFamilySchemaIdentity.from_family(family)
         for family in projection_manifest.projection_families
@@ -3098,6 +3113,9 @@ def analyze_compact_roots_with_cache(
     projection_manifest.detector_types = tuple(missing_global_detector_types)
 
     if missing_global_detector_types:
+        StructuralProgress(
+            f"Running {len(missing_global_detector_types)} global detectors across {len(projection_manifest.sources)} modules"
+        ).publish()
 
         def filter_projection_cached_detector_types(
             candidate_types: tuple[type[IssueDetector], ...],

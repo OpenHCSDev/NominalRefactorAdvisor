@@ -107,28 +107,44 @@ class SqliteSemanticHashStore(SemanticHashStore):
     _DB_NAME: ClassVar[str] = "semantic-hashes.sqlite3"
     _LOOKUP_CHUNK_SIZE: ClassVar[int] = 500
     _CONNECT_TIMEOUT_SECONDS: ClassVar[float] = 30.0
+    _conns: ClassVar[dict[tuple[int, Path], sqlite3.Connection]] = {}
+    _initialized_dbs: ClassVar[set[tuple[int, Path]]] = set()
 
     @property
     def db_path(self) -> Path:
         return self.cache_dir / self._DB_NAME
 
-    def _connect(self) -> sqlite3.Connection:
-        self.cache_dir.mkdir(parents=True, exist_ok=True)
-        connection = sqlite3.connect(
-            self.db_path, timeout=self._CONNECT_TIMEOUT_SECONDS
-        )
-        connection.execute("PRAGMA journal_mode=WAL")
-        connection.execute("PRAGMA synchronous=NORMAL")
-        connection.execute("PRAGMA busy_timeout=30000")
-        connection.execute(
-            "CREATE TABLE IF NOT EXISTS semantic_hashes ("
-            "source_signature TEXT NOT NULL, "
-            "python_version TEXT NOT NULL, "
-            "schema_version INTEGER NOT NULL, "
-            "semantic_hash TEXT NOT NULL, "
-            "PRIMARY KEY (source_signature, python_version, schema_version)"
-            ") WITHOUT ROWID"
-        )
+    def _connect(self, *, create: bool) -> sqlite3.Connection | None:
+        db_path = self.db_path
+        if not create and not db_path.is_file():
+            return None
+        key = (os.getpid(), db_path)
+        connection = self._conns.get(key)
+        if connection is None:
+            if create:
+                self.cache_dir.mkdir(parents=True, exist_ok=True)
+            connection = sqlite3.connect(
+                db_path,
+                timeout=self._CONNECT_TIMEOUT_SECONDS,
+                isolation_level=None,
+            )
+            connection.execute("PRAGMA busy_timeout=30000")
+            self._conns[key] = connection
+        if create and key not in self._initialized_dbs:
+            mode_row = connection.execute("PRAGMA journal_mode").fetchone()
+            if mode_row is None or str(mode_row[0]).lower() != "wal":
+                connection.execute("PRAGMA journal_mode=WAL")
+            connection.execute("PRAGMA synchronous=NORMAL")
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS semantic_hashes ("
+                "source_signature TEXT NOT NULL, "
+                "python_version TEXT NOT NULL, "
+                "schema_version INTEGER NOT NULL, "
+                "semantic_hash TEXT NOT NULL, "
+                "PRIMARY KEY (source_signature, python_version, schema_version)"
+                ") WITHOUT ROWID"
+            )
+            self._initialized_dbs.add(key)
         return connection
 
     def _scope_key(self) -> tuple[str, int]:
@@ -140,11 +156,13 @@ class SqliteSemanticHashStore(SemanticHashStore):
 
     def load_many(self, source_signatures: Sequence[str]) -> dict[str, str]:
         unique_signatures = tuple(dict.fromkeys(source_signatures))
-        if not unique_signatures or not self.db_path.is_file():
+        if not unique_signatures:
+            return {}
+        connection = self._connect(create=False)
+        if connection is None:
             return {}
         py_ver, schema_ver = self._scope_key()
         found: dict[str, str] = {}
-        connection = self._connect()
         try:
             for offset in range(0, len(unique_signatures), self._LOOKUP_CHUNK_SIZE):
                 chunk = unique_signatures[offset : offset + self._LOOKUP_CHUNK_SIZE]
@@ -157,8 +175,8 @@ class SqliteSemanticHashStore(SemanticHashStore):
                 )
                 for signature, semantic_hash in rows:
                     found[signature] = semantic_hash
-        finally:
-            connection.close()
+        except sqlite3.Error:
+            return found
         return found
 
     def load_one(self, source_signature: str) -> str | None:
@@ -167,22 +185,40 @@ class SqliteSemanticHashStore(SemanticHashStore):
     def store_many(self, entries: Sequence[tuple[str, str]]) -> None:
         if not entries:
             return
+        connection = self._connect(create=True)
+        if connection is None:
+            return
         py_ver, schema_ver = self._scope_key()
         rows = [
             (source_signature, py_ver, schema_ver, semantic_hash)
             for source_signature, semantic_hash in entries
         ]
-        connection = self._connect()
         try:
-            with connection:
-                connection.executemany(
-                    "INSERT OR REPLACE INTO semantic_hashes "
-                    "(source_signature, python_version, schema_version, semantic_hash) "
-                    "VALUES (?, ?, ?, ?)",
-                    rows,
-                )
-        finally:
-            connection.close()
+            connection.execute("BEGIN IMMEDIATE")
+            connection.executemany(
+                "INSERT OR REPLACE INTO semantic_hashes "
+                "(source_signature, python_version, schema_version, semantic_hash) "
+                "VALUES (?, ?, ?, ?)",
+                rows,
+            )
+            connection.execute("COMMIT")
+        except sqlite3.Error:
+            try:
+                connection.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+
+
+def _discard_inherited_semantic_hash_connections() -> None:
+    pid = os.getpid()
+    for key in [k for k in SqliteSemanticHashStore._conns if k[0] != pid]:
+        SqliteSemanticHashStore._conns.pop(key, None)
+    for key in [k for k in SqliteSemanticHashStore._initialized_dbs if k[0] != pid]:
+        SqliteSemanticHashStore._initialized_dbs.discard(key)
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_discard_inherited_semantic_hash_connections)
 
 
 @dataclass(frozen=True)

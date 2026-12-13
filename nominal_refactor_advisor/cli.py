@@ -33,6 +33,7 @@ from nominal_refactor_advisor.refactor_frontier import (
 )
 from nominal_refactor_advisor.type_checker_session import TypeCheckerTimingLedger
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet, flush_family_sqlite_stores
+from nominal_refactor_advisor.heavy_run_progress import StructuralProgress
 from nominal_refactor_advisor.scan_cache import ScanCache
 
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, InvocationScope, SubmittedAnalysisPathScope
@@ -5520,6 +5521,9 @@ def _scan_main(
     planning_seconds = 0.0
     source_index_seconds = 0.0
     if args.include_plans or args.plans_only or args.include_execution_plan:
+        StructuralProgress(
+            f"Building refactor plans ({len(findings)} findings)"
+        ).publish()
         started = perf_counter()
         if args.include_plans or args.plans_only:
             plans = build_refactor_plans(findings, root)
@@ -5544,6 +5548,9 @@ def _scan_main(
     architecture_guard_report = None
     source_snapshot = None
     if source_snapshot_cache_eligibility.needs_source_snapshot:
+        StructuralProgress(
+            f"Building source snapshot ({len(modules.modules)} modules)"
+        ).publish()
         started = perf_counter()
         source_snapshot = scan_outcome.source_snapshot(
             source_snapshot_cache_eligibility, analysis_cache_dir
