@@ -71,7 +71,7 @@ class PrefixedCapabilityClassDetector(
         if not target_modules or all("class " not in m.source for m in target_modules):
             return []
         target_paths = frozenset(m.file_path for m in target_modules)
-        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
         target_symbols = frozenset(
             sym
             for sym, indexed in class_index.classes_by_symbol.items()

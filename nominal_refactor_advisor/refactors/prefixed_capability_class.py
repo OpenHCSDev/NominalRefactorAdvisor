@@ -379,6 +379,8 @@ def _prefix_structural_maps(
     prefix_family_witnesses: dict[str, set[str]] = defaultdict(set)
     module_core_suffixes: dict[tuple[str, tuple[str, ...]], set[str]] = defaultdict(set)
     repo_core_suffixes: dict[tuple[str, ...], set[str]] = defaultdict(set)
+    valid_children_by_base: dict[str, tuple[tuple[str, str], ...]] = {}
+    base_tokens_cache: dict[str, tuple[str, ...]] = {}
     for symbol, indexed in classes.items():
         if "." in indexed.qualname or indexed.simple_name.startswith("_"):
             continue
@@ -398,15 +400,21 @@ def _prefix_structural_maps(
             base_class = classes.get(base_symbol)
             if base_class is None:
                 continue
-            base_name = base_class.simple_name
-            base_tokens = split_camel_tokens(base_name)
-            siblings = tuple(
-                sibling
-                for sibling in class_index.children_by_symbol.get(base_symbol, ())
-                if sibling in classes and sibling != symbol
-            )
-            if not siblings:
+            valid_children = valid_children_by_base.get(base_symbol)
+            if valid_children is None:
+                valid_children = tuple(
+                    (sibling, classes[sibling].simple_name)
+                    for sibling in class_index.children_by_symbol.get(base_symbol, ())
+                    if sibling in classes
+                )
+                valid_children_by_base[base_symbol] = valid_children
+            if len(valid_children) < 2:
                 continue
+            base_name = base_class.simple_name
+            base_tokens = base_tokens_cache.get(base_symbol)
+            if base_tokens is None:
+                base_tokens = split_camel_tokens(base_name)
+                base_tokens_cache[base_symbol] = base_tokens
             for split_idx in range(1, len(tokens)):
                 prefix = "".join(tokens[:split_idx])
                 tail = tokens[split_idx:]
@@ -417,8 +425,8 @@ def _prefix_structural_maps(
                     or indexed.simple_name.endswith(base_name)
                 )
                 if tail_matches_base and any(
-                    not classes[sibling].simple_name.startswith(prefix)
-                    for sibling in siblings
+                    sibling != symbol and not sibling_name.startswith(prefix)
+                    for sibling, sibling_name in valid_children
                 ):
                     prefix_family_witnesses[prefix].add(symbol)
     return _PrefixStructuralIndex(
@@ -580,6 +588,32 @@ def _repeated_suffixed_sibling_candidates(
     target_symbols: frozenset[str] | None = None,
 ) -> tuple[RepeatedSuffixedSiblingCandidate, ...]:
     classes = class_index.classes_by_symbol
+    target_core_names: set[str] | None = None
+    if target_symbols is not None:
+        target_core_names = set()
+        for symbol in target_symbols:
+            indexed = classes.get(symbol)
+            if indexed is None or not _is_top_level_public_non_enum(indexed):
+                continue
+            if len(indexed.body_declarations) < _MIN_SIBLING_SHARED_MEMBERS:
+                continue
+            tokens = split_camel_tokens(indexed.simple_name)
+            if len(tokens) < 2:
+                continue
+            for split_idx in range(1, len(tokens)):
+                core_tokens = tokens[split_idx:]
+                core_name = "".join(core_tokens)
+                if len(core_name) < _MIN_SIBLING_CORE_LENGTH or not core_name[0].isupper():
+                    continue
+                if (
+                    len(core_tokens) == 1
+                    and last_token_counts.get(core_name, 0) >= _MIN_GENERIC_SUFFIX_COUNT
+                ):
+                    continue
+                target_core_names.add(core_name)
+        if not target_core_names:
+            return ()
+
     suffix_groups: dict[str, list[str]] = defaultdict(list)
     for symbol, indexed in sorted(classes.items()):
         if not _is_top_level_public_non_enum(indexed):
@@ -592,6 +626,8 @@ def _repeated_suffixed_sibling_candidates(
         for split_idx in range(1, len(tokens)):
             core_tokens = tokens[split_idx:]
             core_name = "".join(core_tokens)
+            if target_core_names is not None and core_name not in target_core_names:
+                continue
             if len(core_name) < _MIN_SIBLING_CORE_LENGTH or not core_name[0].isupper():
                 continue
             if (

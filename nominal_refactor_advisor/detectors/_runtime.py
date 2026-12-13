@@ -2436,6 +2436,16 @@ class ManualConcreteSubclassRosterDetector(
         )
 
 
+class LatentRosterObservationFamily(CollectedFamily[LatentRosterObservation]):
+    """Disk-cached latent implementation roster observations per module."""
+
+    item_type = LatentRosterObservation
+
+    @classmethod
+    def collect(cls, parsed_module: ParsedModule) -> list[LatentRosterObservation]:
+        return list(LatentRosterObservation.from_module(parsed_module))
+
+
 class LatentImplementationRosterDetector(
     LatentImplementationRosterFindingRecipeSynthesizer,
     _CompactConcreteFamilyDetectorBase[LatentImplementationRosterCandidate],
@@ -2491,9 +2501,25 @@ class LatentImplementationRosterDetector(
                 )
                 if auth_names:
                     target_root_auth_sets.append(auth_names)
-        candidate_modules: Sequence[ParsedModule] = (
-            modules.modules if target_root_auth_sets else target_modules
-        )
+        if target_root_auth_sets:
+            all_target_auth_names = frozenset().union(*target_root_auth_sets)
+            candidate_modules: tuple[ParsedModule, ...] = tuple(
+                mod
+                for mod in modules.modules
+                if mod.file_path in target_paths
+                or any(name in mod.source for name in all_target_auth_names)
+            )
+        else:
+            candidate_modules = target_modules
+        uncached_modules = [
+            mod
+            for mod in candidate_modules
+            if not mod.has_family_batch(CompactModuleClassProjectionFamily)
+        ]
+        if uncached_modules:
+            CollectedFamilyCacheContext.preload_family_batches(
+                uncached_modules, LatentRosterObservationFamily
+            )
         rosters = tuple(
             roster
             for mod in candidate_modules
@@ -2504,7 +2530,7 @@ class LatentImplementationRosterDetector(
                     for item in proj.latent_rosters
                 )
                 if mod.has_family_batch(CompactModuleClassProjectionFamily)
-                else LatentRosterObservation.from_module(mod)
+                else collect_family_items(mod, LatentRosterObservationFamily)
             )
         )
         if not rosters:
