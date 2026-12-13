@@ -12,6 +12,7 @@ from nominal_refactor_advisor.ast_tools import (
     ParsedModule,
     ParsedModuleSet,
     collect_family_items,
+    suspend_cyclic_gc,
 )
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
@@ -390,38 +391,94 @@ class SeveredCooperativeSuperDetector(
         config: DetectorConfig,
         includes_path: Callable[[Path], bool],
     ) -> list[RefactorFinding]:
-        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
+        classes = class_index.classes_by_symbol
         target_symbols = frozenset(
             sym
-            for sym, indexed in class_index.classes_by_symbol.items()
+            for sym, indexed in classes.items()
             if includes_path(Path(indexed.file_path))
         )
         if not target_symbols:
             return []
         candidate_subs: set[str] = set(target_symbols)
-        for sym in class_index.classes_by_symbol:
-            if target_symbols.intersection(class_index.ancestor_symbols(sym)):
-                candidate_subs.add(sym)
-        needed_symbols: set[str] = set(candidate_subs)
+        for sym in target_symbols:
+            candidate_subs.update(class_index.descendant_symbols(sym))
+        ancestor_symbols: set[str] = set()
         for sub in candidate_subs:
-            needed_symbols.update(class_index.ancestor_symbols(sub))
-        needed_files = frozenset(
-            class_index.classes_by_symbol[sym].file_path
-            for sym in needed_symbols
-            if sym in class_index.classes_by_symbol
+            ancestor_symbols.update(class_index.ancestor_symbols(sub))
+        ancestor_files = frozenset(
+            classes[sym].file_path
+            for sym in ancestor_symbols
+            if sym in classes
         )
-        method_modules = tuple(
-            projection
-            for module in modules
-            if module.file_path in needed_files
-            for projection in collect_family_items(
-                module, SeveredCooperativeSuperProjectionFamily
+        if not ancestor_files:
+            return []
+        modules_by_path = {m.file_path: m for m in modules}
+        with suspend_cyclic_gc():
+            collected_by_path: dict[str, tuple[CompactMethodSuperModule, ...]] = {}
+            coop_methods_by_anc: dict[str, set[str]] = {}
+            for file_path in ancestor_files:
+                mod = modules_by_path.get(file_path)
+                if mod is None or "super" not in mod.source:
+                    continue
+                items = tuple(
+                    collect_family_items(mod, SeveredCooperativeSuperProjectionFamily)
+                )
+                collected_by_path[file_path] = items
+                for proj in items:
+                    for site in proj.sites:
+                        if site.method_name.startswith("__") or site.is_abstract:
+                            continue
+                        if site.method_name not in site.super_called_methods:
+                            continue
+                        site_sym = class_index.symbol_for(
+                            file_path=site.file_path,
+                            qualname=site.class_qualname,
+                        )
+                        if site_sym:
+                            coop_methods_by_anc.setdefault(site_sym, set()).add(site.method_name)
+            if not coop_methods_by_anc:
+                return []
+            overriding_subs: set[str] = set()
+            for sub in candidate_subs:
+                indexed_sub = classes.get(sub)
+                if indexed_sub is None or not indexed_sub.method_names:
+                    continue
+                sub_concrete = frozenset(indexed_sub.method_names) - frozenset(
+                    indexed_sub.abstract_method_names
+                )
+                if not sub_concrete:
+                    continue
+                for anc in class_index.ancestor_symbols(sub):
+                    anc_methods = coop_methods_by_anc.get(anc)
+                    if anc_methods and not sub_concrete.isdisjoint(anc_methods):
+                        overriding_subs.add(sub)
+                        break
+            if not overriding_subs:
+                return []
+            needed_symbols: set[str] = set(overriding_subs)
+            for sub in overriding_subs:
+                needed_symbols.update(class_index.ancestor_symbols(sub))
+            needed_files = frozenset(
+                classes[sym].file_path
+                for sym in needed_symbols
+                if sym in classes
             )
-        )
+            method_modules_list: list[CompactMethodSuperModule] = []
+            for file_path in needed_files:
+                cached = collected_by_path.get(file_path)
+                if cached is not None:
+                    method_modules_list.extend(cached)
+                    continue
+                mod = modules_by_path.get(file_path)
+                if mod is not None:
+                    method_modules_list.extend(
+                        collect_family_items(mod, SeveredCooperativeSuperProjectionFamily)
+                    )
         sites = _find_severed_supers_from_compact(
             class_index,
-            method_modules,
-            candidate_symbols=frozenset(candidate_subs),
+            tuple(method_modules_list),
+            candidate_symbols=frozenset(overriding_subs),
         )
         return self._normalize_findings(self._findings_from_sites(sites), config)
 

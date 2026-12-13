@@ -436,7 +436,7 @@ class OwnTypeTestDetector(
         ]
         if not local_sites:
             return []
-        index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        index = CompactClassFamilyIndex.from_modules(modules.modules)
         context = DeclaredClassScope(
             tuple(m.module_name for m in modules),
             _family_class_symbols_from_index(index),
@@ -540,11 +540,37 @@ class CoincidentSpellingDetector(
 ):
     """One value compared with declared names of members of unrelated families."""
 
+    supports_focused_report_scope = True
     module_projection_families = (
         TypeTestModuleFamily,
         CompactModuleClassProjectionFamily,
     )
     compact_shared_group_context_builder = staticmethod(_spelling_families)
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        del config
+        local_sites = [
+            site
+            for m in modules
+            if includes_path(m.path)
+            for item in collect_family_items(m, TypeTestModuleFamily)
+            for site in item.sites
+        ]
+        if not local_sites:
+            return []
+        index = CompactClassFamilyIndex.from_modules(modules.modules)
+        scope = DeclaredClassScope(
+            tuple(m.module_name for m in modules),
+            _family_class_symbols_from_index(index),
+            resolve_declared_union_type_aliases_from_modules(modules),
+            frozenset(index.known_symbols),
+        )
+        return self.findings_from_sites(local_sites, SpellingFamilies(scope, index))
     restated = RestatedFact(
         fact="The value is compared with the declared names of members of families that share no abstract ancestor, so at least one comparison names a class only because its spelling coincides with the value's; the consumer is coupled to a family that does not own the value and moves when that family renames.",
         owner="The owner is the one family that decodes the value: each comparison names that family's member with the same spelling.",
@@ -1874,7 +1900,7 @@ class PartialPolicyBypassDetector(
         if not target_modules:
             return []
         target_paths = frozenset(m.file_path for m in target_modules)
-        index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        index = CompactClassFamilyIndex.from_modules(modules.modules)
         scanned = index.classes_by_symbol
 
         def _has_external_base(lineage: frozenset[str]) -> bool:
