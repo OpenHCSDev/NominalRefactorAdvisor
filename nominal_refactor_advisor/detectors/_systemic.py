@@ -9,7 +9,7 @@ from __future__ import annotations
 import ast
 from abc import abstractmethod
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Generic, TypeVar
@@ -30,8 +30,10 @@ from nominal_refactor_advisor.semantic_algebra import ObjectFamilyShape
 from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
 from nominal_refactor_advisor.ast_tools import (
     CompactModuleIdentity,
+    ParsedModuleSet,
     PythonSourcePathPolicy,
     SourceModule,
+    collect_family_items,
 )
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
@@ -3022,10 +3024,37 @@ class RepeatedConcreteTypeCaseAnalysisDetector(
     ],
 ):
     candidate_collector = _repeated_concrete_type_case_analysis_candidates
+    supports_focused_report_scope = True
     module_projection_families = (
         CompactRemainingSystemicModuleProjectionFamily,
         CompactModuleClassProjectionFamily,
     )
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        local_projections = tuple(
+            item
+            for m in modules
+            if includes_path(m.path)
+            for item in collect_family_items(
+                m, CompactRemainingSystemicModuleProjectionFamily
+            )
+            if item.concrete_type_functions
+        )
+        if not local_projections:
+            return []
+        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        candidates = _compact_repeated_concrete_type_case_candidates(
+            local_projections,
+            (),
+            config,
+            class_index=class_index,
+        )
+        return self._findings_for_candidates(candidates, config)
     finding_spec = high_confidence_spec(
         PatternId.NOMINAL_INTERFACE_WITNESS,
         "Repeated concrete-type recovery should become nominal family behavior",

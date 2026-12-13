@@ -30,7 +30,7 @@ family's default, and nothing is reported. Abstract members (`ABC`, `@abstractme
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -318,25 +318,53 @@ class ForgottenCapabilityCandidate:
 
 def _pair_candidates(
     class_index: CompactClassFamilyIndex,
+    *,
+    includes_path: Callable[[Path], bool] | None = None,
 ) -> Iterator[ForgottenCapabilityCandidate]:
     classes = class_index.classes_by_symbol
+    base_data: list[tuple[str, tuple[str, ...], frozenset[str], bool]] = []
+    relevant_mixins: set[str] | None = set() if includes_path is not None else None
     for base_symbol in sorted(classes):
-        if not _is_family_base(classes[base_symbol]):
+        base_cls = classes[base_symbol]
+        if not _is_family_base(base_cls):
             continue
         members = _family_members(class_index, base_symbol)
         if len(members) <= _MIN_HOLDERS:
             continue
-        holder_counts: dict[str, int] = defaultdict(int)
-        for member in members:
-            for ancestor in class_index.ancestor_symbols(member):
-                holder_counts[ancestor] += 1
         listed = frozenset(
             listed_base
             for symbol in class_index.descendant_symbols(base_symbol)
             if symbol in classes
             for listed_base in classes[symbol].resolved_base_symbols
         )
-        for mixin_symbol in sorted(listed):
+        touches = (
+            includes_path is None
+            or includes_path(Path(base_cls.file_path))
+            or any(includes_path(Path(classes[m].file_path)) for m in members)
+        )
+        if relevant_mixins is not None and includes_path is not None:
+            if touches:
+                relevant_mixins.update(listed)
+            else:
+                for m_sym in listed:
+                    if m_sym in classes and includes_path(Path(classes[m_sym].file_path)):
+                        relevant_mixins.add(m_sym)
+        base_data.append((base_symbol, members, listed, touches))
+
+    if relevant_mixins is not None and not relevant_mixins:
+        return
+
+    for base_symbol, members, listed, _touches in base_data:
+        candidate_mixins = (
+            listed & relevant_mixins if relevant_mixins is not None else listed
+        )
+        if not candidate_mixins:
+            continue
+        holder_counts: dict[str, int] = defaultdict(int)
+        for member in members:
+            for ancestor in class_index.ancestor_symbols(member):
+                holder_counts[ancestor] += 1
+        for mixin_symbol in sorted(candidate_mixins):
             if _MIN_HOLDERS <= holder_counts[mixin_symbol] < len(members):
                 candidate = ForgottenCapabilityCandidate.for_pair(
                     class_index, base_symbol, mixin_symbol
@@ -347,6 +375,8 @@ def _pair_candidates(
 
 def forgotten_capability_candidates(
     class_index: CompactClassFamilyIndex,
+    *,
+    includes_path: Callable[[Path], bool] | None = None,
 ) -> tuple[ForgottenCapabilityCandidate, ...]:
     """Every family member that forgot a capability its siblings inherit, one per
     (family base, capability). Per capability, a base is dropped when a descendant base
@@ -354,7 +384,7 @@ def forgotten_capability_candidates(
     strict superset (the wider family owns them)."""
 
     by_mixin: dict[str, list[ForgottenCapabilityCandidate]] = defaultdict(list)
-    for candidate in _pair_candidates(class_index):
+    for candidate in _pair_candidates(class_index, includes_path=includes_path):
         by_mixin[candidate.mixin.symbol].append(candidate)
     kept: list[ForgottenCapabilityCandidate] = []
     for candidates in by_mixin.values():

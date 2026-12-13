@@ -168,11 +168,6 @@ class RestatedIdentityDetector(
         target_modules = tuple(m for m in modules if includes_path(m.path))
         if not target_modules:
             return []
-        decl_items = tuple(
-            item
-            for m in modules
-            for item in collect_family_items(m, DeclaredIdentityFamily)
-        )
         local_decl_strings: set[str] = set()
         for m in target_modules:
             local_decl_strings.add(m.module_name)
@@ -192,14 +187,24 @@ class RestatedIdentityDetector(
             for item in collect_family_items(m, IdentitySpellingFamily)
         ]
         if local_decl_strings:
+            quoted_tokens = tuple(
+                q
+                for tok in local_decl_strings
+                for q in (f'"{tok}"', f"'{tok}'")
+            )
             for m in modules:
                 if includes_path(m.path):
                     continue
                 source = m.source
-                if any(tok in source for tok in local_decl_strings):
+                if any(tok in source for tok in quoted_tokens):
                     site_items.extend(collect_family_items(m, IdentitySpellingFamily))
         if not site_items:
             return []
+        decl_items = tuple(
+            item
+            for m in modules
+            for item in collect_family_items(m, DeclaredIdentityFamily)
+        )
         projections_by_family: dict[type[CollectedFamily], Sequence[object]] = {
             IdentitySpellingFamily: tuple(site_items),
             DeclaredIdentityFamily: decl_items,

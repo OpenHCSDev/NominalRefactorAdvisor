@@ -76,6 +76,7 @@ from nominal_refactor_advisor.relocation_observations import (
     ThreadedAbsenceSiteFamily,
     ZeroOneIterableClassFamily,
     ZeroOneIterableClassInfo,
+    ZeroOneIterableModule,
     ZeroOneTupleSiteFamily,
 )
 from nominal_refactor_advisor.observation_shapes import RestatingSite
@@ -609,6 +610,65 @@ class OwnStateBranchAnswerDetector(
         ClassShapeFamily,
         ConsumerShapeFamily,
     )
+    supports_focused_report_scope = True
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        target_modules = tuple(m for m in modules if includes_path(m.path))
+        if not target_modules:
+            return []
+        local_own = [
+            item
+            for m in target_modules
+            for item in collect_family_items(m, OwnStateBoolSiteFamily)
+        ]
+        local_cons = [
+            item
+            for m in target_modules
+            for item in collect_family_items(m, ConsumerShapeFamily)
+        ]
+        local_members = frozenset(
+            {s.group for item in local_own for s in item.sites}
+            | {br.member for item in local_cons for br in item.branch_reads}
+        )
+        if not local_members:
+            return []
+        all_own = list(local_own)
+        all_cons = list(local_cons)
+        all_shapes = [
+            item
+            for m in target_modules
+            for item in collect_family_items(m, ClassShapeFamily)
+        ]
+        for m in modules:
+            if includes_path(m.path):
+                continue
+            source = m.source
+            if any(name in source for name in local_members):
+                all_own.extend(collect_family_items(m, OwnStateBoolSiteFamily))
+                all_cons.extend(collect_family_items(m, ConsumerShapeFamily))
+                all_shapes.extend(collect_family_items(m, ClassShapeFamily))
+        if not all_own:
+            return []
+        class_projs = tuple(
+            item
+            for m in modules
+            for item in collect_family_items(m, CompactModuleClassProjectionFamily)
+        )
+        projections_by_family: dict[type[CollectedFamily], Sequence[object]] = {
+            OwnStateBoolSiteFamily: tuple(all_own),
+            CompactModuleClassProjectionFamily: class_projs,
+            ClassShapeFamily: tuple(all_shapes),
+            ConsumerShapeFamily: tuple(all_cons),
+        }
+        context = _relocation_index(projections_by_family)
+        return self._findings_from_compact_projection_groups_context(
+            projections_by_family, context, config
+        )
     restated = RestatedFact(
         fact="The record is frozen, so the bool is fixed when the record is built; each branch on it restates a state of the record (an optional field present or absent, a kind) that its type does not declare.",
         owner="The owner is the record's type: its states as subtypes decided once at construction (present/absent subtypes for an optional field, one subtype per kind).",
@@ -687,6 +747,65 @@ class LambdaFoldDetector(FamilyMemberRelocationDetector):
         ClassShapeFamily,
         ConsumerShapeFamily,
     )
+    supports_focused_report_scope = True
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        target_modules = tuple(m for m in modules if includes_path(m.path))
+        if not target_modules:
+            return []
+        local_fold = [
+            item
+            for m in target_modules
+            for item in collect_family_items(m, LambdaFoldSiteFamily)
+        ]
+        local_cons = [
+            item
+            for m in target_modules
+            for item in collect_family_items(m, ConsumerShapeFamily)
+        ]
+        local_members = frozenset(
+            {s.group for item in local_fold for s in item.sites}
+            | {call.member for item in local_cons for call in item.lambda_calls}
+        )
+        if not local_members:
+            return []
+        all_fold = list(local_fold)
+        all_cons = list(local_cons)
+        all_shapes = [
+            item
+            for m in target_modules
+            for item in collect_family_items(m, ClassShapeFamily)
+        ]
+        for m in modules:
+            if includes_path(m.path):
+                continue
+            source = m.source
+            if any(name in source for name in local_members):
+                all_fold.extend(collect_family_items(m, LambdaFoldSiteFamily))
+                all_cons.extend(collect_family_items(m, ConsumerShapeFamily))
+                all_shapes.extend(collect_family_items(m, ClassShapeFamily))
+        if not all_fold:
+            return []
+        class_projs = tuple(
+            item
+            for m in modules
+            for item in collect_family_items(m, CompactModuleClassProjectionFamily)
+        )
+        projections_by_family: dict[type[CollectedFamily], Sequence[object]] = {
+            LambdaFoldSiteFamily: tuple(all_fold),
+            CompactModuleClassProjectionFamily: class_projs,
+            ClassShapeFamily: tuple(all_shapes),
+            ConsumerShapeFamily: tuple(all_cons),
+        }
+        context = _relocation_index(projections_by_family)
+        return self._findings_from_compact_projection_groups_context(
+            projections_by_family, context, config
+        )
     restated = RestatedFact(
         fact="The method is an optional encoded as a fold: each member calls exactly one of the callables it is given, so every caller restates the family's members as lambdas at its call site.",
         owner="The owner is the family: one named method per caller's question, overridden on each member with that member's lambda body.",
@@ -1010,9 +1129,19 @@ class _IteratedAbsenceContext:
         cls, projections_by_family: CompactProjectionGroups
     ) -> _IteratedAbsenceContext:
         index = CompactClassFamilyIndex.from_projection_groups(projections_by_family)
+        return cls.from_index_and_items(
+            index, ZeroOneIterableClassFamily.modules_in(projections_by_family)
+        )
+
+    @classmethod
+    def from_index_and_items(
+        cls,
+        index: CompactClassFamilyIndex,
+        iter_modules: Iterable[ZeroOneIterableModule],
+    ) -> _IteratedAbsenceContext:
         info_by_symbol: dict[str, ZeroOneIterableClassInfo] = {}
         return_types: dict[str, str] = {}
-        for module in ZeroOneIterableClassFamily.modules_in(projections_by_family):
+        for module in iter_modules:
             for info in module.classes:
                 info_by_symbol[info.symbol] = info
             for fn_symbol, target_symbol in module.return_types:
@@ -1109,7 +1238,7 @@ class IteratedAbsenceWrapperDetector(
         ]
         if not local_sites:
             return []
-        iter_modules = [m for m in modules if "__iter__" in m.source]
+        iter_modules = [m for m in modules if "def __iter__" in m.source]
         if not iter_modules:
             return []
         iter_items = [
@@ -1125,14 +1254,7 @@ class IteratedAbsenceWrapperDetector(
         ]
         if not iter_class_infos:
             return []
-        class_projs = tuple(
-            item
-            for m in modules
-            for item in collect_family_items(m, CompactModuleClassProjectionFamily)
-        )
-        class_index = CompactClassFamilyIndex.from_projection_groups(
-            {CompactModuleClassProjectionFamily: class_projs}
-        )
+        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
         iter_arities_by_sym = {info.symbol: info.iter_arities for info in iter_class_infos}
         candidate_family_members: set[str] = set()
         seen_roots: set[str] = set()
@@ -1158,22 +1280,20 @@ class IteratedAbsenceWrapperDetector(
             for sym in candidate_family_members
             if sym in class_index.classes_by_symbol
         }
-        wrapper_simple_names = frozenset(
-            sym.rsplit(".", 1)[-1] for sym in candidate_family_members
-        )
+        callee_symbols = frozenset(site.detail[0] for site in local_sites if site.detail[0])
+        callee_prefixes: set[str] = set()
+        for sym in callee_symbols:
+            parts = sym.split(".")
+            for i in range(1, len(parts)):
+                callee_prefixes.add(".".join(parts[:i]))
         iter_paths = {m.file_path for m in iter_modules}
         wrapper_items = list(iter_items)
         for m in modules:
             if m.file_path in iter_paths:
                 continue
-            if m.file_path in needed_paths or any(name in m.source for name in wrapper_simple_names):
+            if m.file_path in needed_paths or m.module_name in callee_prefixes:
                 wrapper_items.extend(collect_family_items(m, ZeroOneIterableClassFamily))
-        context = _IteratedAbsenceContext.from_projection_groups(
-            {
-                ZeroOneIterableClassFamily: tuple(wrapper_items),
-                CompactModuleClassProjectionFamily: class_projs,
-            }
-        )
+        context = _IteratedAbsenceContext.from_index_and_items(class_index, wrapper_items)
         return self.findings_from_sites(local_sites, context)
     restated = RestatedFact(
         fact="Iterating a zero-or-one presence wrapper (`for x in Wrapper.from_optional(v):`) restates `if v is not None:` as a loop while keeping the branch body at every consumer instead of on a domain owner.",
