@@ -10,14 +10,16 @@ assembly contract that belongs on one method of the owning family (Paper1 Thm 4.
 from __future__ import annotations
 
 import ast
+import re
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import (
+    CollectedFamily,
     CollectedFamilyCacheContext,
     ParsedModule,
     ParsedModuleSet,
@@ -35,6 +37,7 @@ from nominal_refactor_advisor.detectors._base import (
     CompactClassIndexMultiProjectionDetector,
     CompactProjectionGroups,
     DetectorConfig,
+    FocusedCompactScopeContext,
     IssueDetector,
     NonNestedScopeVisitor,
     finding_spec_template,
@@ -52,6 +55,7 @@ from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 
+_ZERO_ARG_PUBLIC_METHOD_CALL_RE = re.compile(r"\.\s*[A-Za-z]\w*\s*\(\s*\)")
 _COLLECTION_WRAPPERS = frozenset({"list", "tuple", "set", "frozenset"})
 _MUTATING_COLLECTION_METHODS = frozenset({"append", "extend"})
 _GENERIC_EXTRACTION_METHODS = frozenset(
@@ -562,6 +566,98 @@ class RepeatedConsumerDictAssemblyDetector(
     """Detect repeated consumer extraction + multi-key dict assembly outside one owned family."""
 
     supports_focused_report_scope = True
+
+    @classmethod
+    def focused_context_modules_by_family(
+        cls,
+        scope_context: FocusedCompactScopeContext,
+    ) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
+        target_sites = tuple(
+            site
+            for item in scope_context.target_items_by_family.get(
+                ConsumerDictAssemblyFamily, ()
+            )
+            if isinstance(item, ConsumerDictAssemblyModule)
+            for site in item.sites
+        )
+        class_index = scope_context.class_index
+        classes = class_index.classes_by_symbol
+        target_paths = scope_context.target_file_paths
+        target_roots = {
+            sym
+            for sym, indexed in classes.items()
+            if indexed.file_path in target_paths
+            and _owning_family_root(sym, class_index) == sym
+        }
+        if not target_sites and not target_roots:
+            return {}
+
+        target_methods = {site.group for site in target_sites}
+        needs_full_scan = False
+        for root in target_roots:
+            for sym in (root, *class_index.descendant_symbols(root)):
+                indexed = classes.get(sym)
+                if indexed is None:
+                    continue
+                if not indexed.base_resolution_is_complete and any(
+                    base.rpartition(".")[2] not in _STDLIB_NON_EXTRACTION_BASES
+                    for base in indexed.unresolved_base_names
+                ):
+                    needs_full_scan = True
+                    break
+                for anc in class_index.ancestor_symbols(sym):
+                    anc_indexed = classes.get(anc)
+                    if anc_indexed is None:
+                        if anc.rpartition(".")[2] not in _STDLIB_NON_EXTRACTION_BASES:
+                            needs_full_scan = True
+                            break
+                        continue
+                    for method_name in anc_indexed.method_names:
+                        if (
+                            not method_name.startswith("_")
+                            and method_name not in _GENERIC_EXTRACTION_METHODS
+                        ):
+                            target_methods.add(method_name)
+                if needs_full_scan:
+                    break
+                for method_name in indexed.method_names:
+                    if (
+                        not method_name.startswith("_")
+                        and method_name not in _GENERIC_EXTRACTION_METHODS
+                    ):
+                        target_methods.add(method_name)
+            if needs_full_scan:
+                break
+
+        if needs_full_scan:
+            req_mods = set(scope_context.target_module_names)
+            file_path_by_mod = scope_context.file_path_by_mod
+            for mod_name, source in scope_context.sources_by_mod.items():
+                if mod_name in req_mods:
+                    continue
+                if "{" not in source or ":" not in source:
+                    continue
+                file_path = file_path_by_mod.get(mod_name, "")
+                if file_path and PythonSourcePathPolicy.is_test_path(Path(file_path)):
+                    continue
+                if _ZERO_ARG_PUBLIC_METHOD_CALL_RE.search(source) is not None:
+                    req_mods.add(mod_name)
+            return {ConsumerDictAssemblyFamily: frozenset(req_mods)}
+        if not target_methods:
+            return {}
+
+        call_tokens = tuple(f".{method}" for method in target_methods)
+        req_mods = set(scope_context.target_module_names)
+        file_path_by_mod = scope_context.file_path_by_mod
+        for mod_name, source in scope_context.sources_by_mod.items():
+            if mod_name in req_mods or "{" not in source or ":" not in source:
+                continue
+            file_path = file_path_by_mod.get(mod_name, "")
+            if file_path and PythonSourcePathPolicy.is_test_path(Path(file_path)):
+                continue
+            if any(token in source for token in call_tokens):
+                req_mods.add(mod_name)
+        return {ConsumerDictAssemblyFamily: frozenset(req_mods)}
     module_projection_families = (
         ConsumerDictAssemblyFamily,
         CompactModuleClassProjectionFamily,
