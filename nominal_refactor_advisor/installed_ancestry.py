@@ -149,3 +149,99 @@ def installed_external_ancestry(
     ancestry = InstalledAncestry(frozenset(seen), frozenset(members))
     cache[qualified_name] = ancestry
     return ancestry
+
+
+_PLURAL_COLLECTION_ANNOTATION_NAMES = frozenset(
+    {
+        "Collection",
+        "FrozenSet",
+        "Iterable",
+        "List",
+        "MutableSequence",
+        "Sequence",
+        "Set",
+        "frozenset",
+        "list",
+        "set",
+    }
+)
+
+
+def _annotation_is_plural_collection(node: ast.expr | None) -> bool:
+    if node is None:
+        return False
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        try:
+            node = ast.parse(node.value, mode="eval").body
+        except SyntaxError:
+            return False
+    if isinstance(node, ast.Subscript):
+        base = node.value
+        base_name = (
+            base.id
+            if isinstance(base, ast.Name)
+            else base.attr
+            if isinstance(base, ast.Attribute)
+            else ""
+        )
+        if base_name in ("tuple", "Tuple"):
+            return (
+                isinstance(node.slice, ast.Tuple)
+                and len(node.slice.elts) == 2
+                and isinstance(node.slice.elts[1], ast.Constant)
+                and node.slice.elts[1].value is Ellipsis
+            )
+        return base_name in _PLURAL_COLLECTION_ANNOTATION_NAMES
+    base_name = (
+        node.id
+        if isinstance(node, ast.Name)
+        else node.attr
+        if isinstance(node, ast.Attribute)
+        else ""
+    )
+    return base_name in _PLURAL_COLLECTION_ANNOTATION_NAMES
+
+
+def external_method_declares_plural_return(
+    qualified_name: str,
+    method_name: str,
+    unscanned: CompactRepositoryPublicExposureIndex,
+) -> bool:
+    """Whether an installed external class or any of its resolved ancestors declares
+    `method_name` with a variable-length plural collection return annotation
+    (such as `tuple[T, ...]` or `Sequence[T]`)."""
+
+    root = InstalledClassDeclarations.declaration(qualified_name, unscanned)
+    if root is None:
+        return False
+    pending: list[CompactIndexedClass] = [root]
+    seen: set[str] = {qualified_name}
+    while pending:
+        current = pending.pop()
+        if method_name in current.method_names or method_name in current.abstract_method_names:
+            try:
+                module = _installed_module(current.file_path)
+            except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
+                module = None
+            if module is not None:
+                finder = _ClassAtLine(current.simple_name, current.line)
+                finder.visit(module)
+                for class_node in finder.found:
+                    for stmt in class_node.body:
+                        if (
+                            isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
+                            and stmt.name == method_name
+                            and _annotation_is_plural_collection(stmt.returns)
+                        ):
+                            return True
+        for base_ref in current.base_references:
+            base_name = base_ref.qualified_name
+            if not base_name or base_name in seen:
+                continue
+            seen.add(base_name)
+            if base_name.rsplit(".", 1)[-1] in _TRIVIAL_EXTERNAL_BASE_SIMPLE_NAMES:
+                continue
+            resolved_base = InstalledClassDeclarations.declaration(base_name, unscanned)
+            if resolved_base is not None:
+                pending.append(resolved_base)
+    return False
