@@ -485,6 +485,7 @@ def _find_parallel_method_contracts(
     *,
     target_filter: str,
     min_cluster: int,
+    siblings: Sequence[RepositoryQueryIndex] = (),
 ) -> list[_ParallelMethodCluster]:
     """Track A: concrete non-dunder methods with identical signatures across disjoint MRO families."""
 
@@ -549,13 +550,36 @@ def _find_parallel_method_contracts(
             continue
 
         # Also collapse overrides rooted in an installed/upstream external base class
-        # (e.g. vendored `external/*/src` or site-packages hierarchies). Checked after the
-        # cheap local threshold so repositories without candidate clusters never load
-        # external module sources.
+        # (e.g. vendored `external/*/src`, site-packages, or `--with` sibling repos).
+        # Checked after the cheap local threshold so repositories without candidate
+        # clusters never load external module sources.
+        sibling_declarers: set[str] = set()
+        sibling_pkg_declarers: set[tuple[str, str]] = set()
+        for sibling in siblings:
+            for sib_fqn, sib_cls in sibling.classes_by_fqn.items():
+                if sib_cls.member_named(m_name) is not None:
+                    sibling_declarers.add(sib_fqn)
+                    sibling_pkg_declarers.add(
+                        (sib_fqn.split(".", 1)[0], sib_fqn.rsplit(".", 1)[-1])
+                    )
+
+        def _has_sibling_declaring_ancestor(cls_rec: QueryClassRecord) -> bool:
+            if not sibling_declarers:
+                return False
+            return any(
+                anc in sibling_declarers
+                or (
+                    "." in anc
+                    and (anc.split(".", 1)[0], anc.rsplit(".", 1)[-1]) in sibling_pkg_declarers
+                )
+                for anc in index.c3_mro(cls_rec.fqn)[1:]
+            )
+
         root_entries = [
             entry
             for entry in root_entries
             if index.resolve_external_mro_member(entry[0], m_name) is None
+            and not _has_sibling_declaring_ancestor(entry[0])
         ]
         if len(root_entries) < effective_min:
             continue
@@ -1429,10 +1453,28 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
         ResultLimit.add_argument(parser, default=8, what="Max items per lever section")
 
     @classmethod
+    def execute_for_siblings(
+        cls,
+        index: RepositoryQueryIndex,
+        args: argparse.Namespace,
+        siblings: Sequence[RepositoryQueryIndex],
+    ) -> QueryResult:
+        return cls._execute(index, args, siblings=siblings)
+
+    @classmethod
     def execute(
         cls,
         index: RepositoryQueryIndex,
         args: argparse.Namespace,
+    ) -> QueryResult:
+        return cls._execute(index, args)
+
+    @classmethod
+    def _execute(
+        cls,
+        index: RepositoryQueryIndex,
+        args: argparse.Namespace,
+        siblings: Sequence[RepositoryQueryIndex] = (),
     ) -> QueryResult:
         subtrees = normalize_subtree_prefixes(args.in_subtrees)
         min_lines = max(int(args.min_lines), 100)
@@ -1448,7 +1490,7 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
             html_path="",
             limit=limit.or_first(40),
         )
-        adopt_snap = AdoptionMatrixQueryVerb.analyze(index, adopt_ns)
+        adopt_snap = AdoptionMatrixQueryVerb.analyze(index, adopt_ns, siblings=siblings)
         zero_caller_list = adopt_snap.zero_caller_rows
         hand_wired_list = adopt_snap.hand_wired_rows
 
@@ -1457,6 +1499,7 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
             subtrees,
             target_filter="",
             min_cluster=3,
+            siblings=siblings,
         )
         motif_clusters = _find_parallel_motif_clusters(
             index,
@@ -1472,15 +1515,21 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
         monoliths = _find_top_monoliths(index, subtrees, min_lines=min_lines)
 
         scope_note = f" in {', '.join(subtrees)}" if subtrees else ""
+        siblings_note = f" | with_siblings={len(siblings)}" if siblings else ""
+        ext_abc_note = (
+            f" | external_abc_overrides_excluded={adopt_snap.external_abc_excluded_count}"
+            if adopt_snap.external_abc_excluded_count
+            else ""
+        )
         lines = [
-            f"LEVERAGE REPORT root={index.root}{scope_note} ({len(index.modules)} modules)",
+            f"LEVERAGE REPORT root={index.root}{scope_note} ({len(index.modules)} modules){siblings_note}",
             (
                 f"  summary: by_hand_capabilities={len(hand_wired_list)} | "
                 f"zero_caller_suitcases={len(zero_caller_list)} | "
                 f"unrooted_contracts={len(method_clusters)} | "
                 f"convergent_motifs={len(motif_clusters)} | "
                 f"impl13_roots={len(bypasses)} | impl13_leaf_pairs={sum(len(root.leaves) for root in bypasses)} | "
-                f"monoliths(>={min_lines}L)={len(monoliths)}"
+                f"monoliths(>={min_lines}L)={len(monoliths)}{ext_abc_note}"
             ),
         ]
 
@@ -1498,9 +1547,14 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
             )
             lines.extend(f"      {site.text}" for site in cell_row.hand_sites)
         for zero_row in shown.take(zero_caller_list):
+            ext_note = (
+                f"  [unresolved external base: {', '.join(zero_row.unresolved_external_bases)} — pass --with to check ABC contract]"
+                if zero_row.unresolved_external_bases
+                else ""
+            )
             lines.append(
                 f"  [suitcase] {zero_row.capability}.{zero_row.method} "
-                f"({zero_row.location}, subclasses={zero_row.subclass_count})"
+                f"({zero_row.location}, subclasses={zero_row.subclass_count}){ext_note}"
             )
         lines.append("  Next: " + AdoptionMatrixQueryVerb.example_command(
             root_override=str(index.root), consumer_subtrees=','.join(subtrees) if subtrees else (),
@@ -1558,6 +1612,8 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
             {
                 "root": str(index.root),
                 "in_subtrees": list(subtrees),
+                "with_siblings": [str(sibling.root) for sibling in siblings],
+                "external_abc_overrides_excluded": adopt_snap.external_abc_excluded_count,
                 "min_lines": min_lines,
                 "hand_wired_capabilities": [r.to_payload() for r in shown.take(hand_wired_list)],
                 "zero_caller_suitcases": [r.to_payload() for r in shown.take(zero_caller_list)],
