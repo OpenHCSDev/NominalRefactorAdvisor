@@ -8165,6 +8165,16 @@ class FieldDeclarationIndex:
     """`builds_own_instance`, remembered per class symbol."""
     kept_metaclasses: dict[str, bool] = field(default_factory=dict, compare=False, repr=False)
     """`keeps_type_call`, remembered per metaclass symbol."""
+    named_classes: dict[str, CompactIndexedClass | None] = field(
+        default_factory=dict, compare=False, repr=False
+    )
+    """`named_class`, remembered per qualified name."""
+    field_roles: dict[CompactFieldDeclarationCall, CompactDataclassFieldRole] = field(
+        default_factory=dict, compare=False, repr=False
+    )
+    """`field_role`, remembered per declaration call."""
+    non_field_refs: dict[str, bool] = field(default_factory=dict, compare=False, repr=False)
+    """`_is_non_field_reference` at empty cycle-guard `pending`, remembered per reference."""
 
     @cached_property
     def classes(self) -> RegisteringMetaclassAuthority[CompactIndexedClass]:
@@ -8200,8 +8210,12 @@ class FieldDeclarationIndex:
     def named_class(self, qualified_name: str) -> CompactIndexedClass | None:
         """The class a qualified name reaches, scanned or installed, re-exports followed."""
 
+        if qualified_name in self.named_classes:
+            return self.named_classes[qualified_name]
         found = InstalledClassDeclarations.declaration(qualified_name, self.classes.exposure)
-        return None if found is None else self.classes.scanned.get(found.symbol, found)
+        resolved = None if found is None else self.classes.scanned.get(found.symbol, found)
+        self.named_classes[qualified_name] = resolved
+        return resolved
 
     def builds_own_instance(
         self, declaration: CompactIndexedClass, pending: frozenset[str] = frozenset()
@@ -8319,6 +8333,16 @@ class FieldDeclarationIndex:
     ) -> bool:
         if ref in pending:
             return False
+        if not pending and ref in self.non_field_refs:
+            return self.non_field_refs[ref]
+        result = self._compute_is_non_field_reference(ref, pending)
+        if not pending:
+            self.non_field_refs[ref] = result
+        return result
+
+    def _compute_is_non_field_reference(
+        self, ref: str, pending: frozenset[str]
+    ) -> bool:
         if ref.startswith("math."):
             return True
         if self.named_class(ref) is not None:
@@ -8348,6 +8372,16 @@ class FieldDeclarationIndex:
         """A stored init field when the call declares a field and nothing on its
         way to `dataclasses.field` names `init`; otherwise unresolved."""
 
+        cached = self.field_roles.get(call)
+        if cached is not None:
+            return cached
+        role = self._compute_field_role(call)
+        self.field_roles[call] = role
+        return role
+
+    def _compute_field_role(
+        self, call: CompactFieldDeclarationCall
+    ) -> CompactDataclassFieldRole:
         if call.constant_refs:
             return (
                 CompactDataclassFieldRole.STORED_INIT
@@ -9357,6 +9391,7 @@ class InstalledClassDeclarations:
             dict[str, CompactIndexedClass],
             dict[str, str],
             tuple[CompactModuleStarImportOrigin, ...],
+            frozenset[str],
         ]
         | None
     ):
@@ -9367,6 +9402,11 @@ class InstalledClassDeclarations:
             {declared.symbol: declared for declared in projection.classes},
             dict(projection.import_aliases),
             projection.star_import_origins,
+            frozenset(
+                constant.qualified_name
+                for constant in projection.field_declaration_constants
+                if constant.value_call is None
+            ),
         )
 
     @staticmethod
@@ -9465,25 +9505,47 @@ class InstalledClassDeclarations:
             module_name, effective_root
         )
 
+    _IDENTIFIER_RE: ClassVar[re.Pattern[str]] = re.compile(r"[A-Za-z_]\w*")
+
+    @staticmethod
+    @cache
+    def _installed_source_presence(
+        module_name: str,
+        repo_root: Path | None,
+    ) -> tuple[bool, frozenset[str]] | None:
+        located = InstalledModule.located_source(module_name, repo_root=repo_root)
+        if located is None:
+            return None
+        _path, source = located
+        has_star = "import *" in source
+        if has_star:
+            return (True, frozenset())
+        tokens = set(InstalledClassDeclarations._IDENTIFIER_RE.findall(source))
+        stub_located = InstalledModule.located_source(
+            module_name, stub=True, repo_root=repo_root
+        )
+        if stub_located is not None:
+            _stub_path, stub_source = stub_located
+            if "import *" in stub_source:
+                return (True, frozenset())
+            tokens.update(
+                InstalledClassDeclarations._IDENTIFIER_RE.findall(stub_source)
+            )
+        return (False, frozenset(tokens))
+
     @staticmethod
     def _installed_source_may_provide(
         module_name: str,
         name: str,
         repo_root: Path | None,
     ) -> bool:
-        located = InstalledModule.located_source(module_name, repo_root=repo_root)
-        if located is None:
-            return False
-        _path, source = located
-        if name in source or "import *" in source:
-            return True
-        stub_located = InstalledModule.located_source(
-            module_name, stub=True, repo_root=repo_root
+        presence = InstalledClassDeclarations._installed_source_presence(
+            module_name, repo_root
         )
-        if stub_located is None:
+        if presence is None:
             return False
-        _stub_path, stub_source = stub_located
-        return name in stub_source or "import *" in stub_source
+        has_star, tokens = presence
+        return has_star or name in tokens
 
     @classmethod
     def clear_caches(cls) -> None:
@@ -9495,6 +9557,7 @@ class InstalledClassDeclarations:
         cls._module_lookup.cache_clear()
         cls._stub_aliases_map.cache_clear()
         cls._lazy_getattr_aliases.cache_clear()
+        cls._installed_source_presence.cache_clear()
 
     @classmethod
     def declaration(
@@ -9537,9 +9600,9 @@ class InstalledClassDeclarations:
             if module_name in modules.ambiguous_handles:
                 return None
             scan_lookup = scan.module_declaration_lookup(module_name)
-            in_scan = scan_lookup is not None
             star_origins: tuple[CompactModuleStarImportOrigin, ...] = ()
-            if in_scan:
+            non_class_constants: frozenset[str] = frozenset()
+            if scan_lookup is not None:
                 classes_by_symbol, aliases = scan_lookup
             else:
                 repo_root = scan.enclosing_repo_root or InstalledModule.current_repo_root()
@@ -9550,12 +9613,14 @@ class InstalledClassDeclarations:
                 )
                 if installed is None:
                     return None
-                classes_by_symbol, aliases, star_origins = installed
+                classes_by_symbol, aliases, star_origins, non_class_constants = installed
             declared = classes_by_symbol.get(current)
             if declared is not None:
                 return declared
+            if current in non_class_constants:
+                return None
             target = aliases.get(name)
-            if target is None and not in_scan:
+            if target is None and scan_lookup is None:
                 # The `.py` computes the name when it is read (`__getattr__` or
                 # `_LazyModule`); check its sibling `.pyi` stub, then `if TYPE_CHECKING:` imports.
                 target = cls._stub_aliases_map(module_name, repo_root).get(name)
@@ -9563,7 +9628,7 @@ class InstalledClassDeclarations:
                     target = cls.lazy_getattr_aliases(
                         module_name, repo_root=repo_root
                     ).get(name)
-            if target is None and not in_scan and star_origins:
+            if target is None and scan_lookup is None and star_origins:
                 # Follow `from <origin> import *` in Python's runtime precedence order
                 # (later star imports shadow earlier ones).
                 next_hops = remaining_hops - hop - 1

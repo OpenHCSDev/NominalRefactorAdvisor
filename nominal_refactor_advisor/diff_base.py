@@ -6,7 +6,7 @@ import ast
 from collections import Counter, defaultdict, deque
 from collections.abc import Mapping, Sequence
 from functools import cache
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hashlib
 from importlib.metadata import PackageNotFoundError, version as package_version
 import json
@@ -47,7 +47,6 @@ from nominal_refactor_advisor.ast_tools import (
     _replace_atomically,
 )
 from nominal_refactor_advisor.cache_paths import ParseCacheDirectory
-from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex
 from nominal_refactor_advisor.class_overlap import top_subpackage
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.declared_root import DeclaredRoot
@@ -88,7 +87,11 @@ from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.query_ast import _extract_class_members
-from nominal_refactor_advisor.query_index import QueryIndexIdentity, RepositoryQueryIndex
+from nominal_refactor_advisor.query_index import (
+    CapturedSourceQuerySource,
+    QueryIndexIdentity,
+    RepositoryQueryIndex,
+)
 from nominal_refactor_advisor.query_records import ReadAccess, WriteAccess
 from nominal_refactor_advisor.query_verbs.construction_protocols import (
     SkippedSetupCall,
@@ -695,6 +698,30 @@ def _primary_repo_base(
     return candidates[0] if candidates else None
 
 
+def _compact_class_family_index_for_modules(
+    modules: ParsedModuleSet,
+) -> CompactClassFamilyIndex:
+    """Build or reuse a scan-cached compact class-family index without disk-unpickling body projections."""
+
+    projections = repository_settled_projections(
+        tuple(
+            batch.items[0]
+            if (
+                batch := module.in_memory_family_batch(
+                    CompactModuleClassProjectionFamily
+                )
+            )
+            is not None
+            and len(batch.items) == 1
+            else CompactModuleClassHeader.declared_in(
+                module, include_body_facets=False
+            )
+            for module in modules.modules
+        )
+    )
+    return build_compact_class_family_index(projections)
+
+
 class _HeadClassFamilyIndexHolder:
     """Lazily build and share one `CompactClassFamilyIndex` across diff-base stages."""
 
@@ -705,21 +732,11 @@ class _HeadClassFamilyIndexHolder:
     def index(self) -> CompactClassFamilyIndex:
         if not self._built:
             # Family context and adoption checks read names, signatures and
-            # ancestry; normalizing every method body supplies none of them.
-            projections = repository_settled_projections(
-                tuple(
-                    CompactModuleClassProjectionFamily._required_module_projection(
-                        module
-                    )
-                    if module.cached_family_batch(CompactModuleClassProjectionFamily)
-                    is not None
-                    else CompactModuleClassHeader.declared_in(
-                        module, include_body_facets=False
-                    )
-                    for module in self._head_modules.modules
-                )
+            # ancestry; reuse already-loaded in-memory projections when present
+            # to hit ScanCache directly, otherwise collect lightweight headers.
+            self._built = (
+                _compact_class_family_index_for_modules(self._head_modules),
             )
-            self._built = (build_compact_class_family_index(projections),)
         return self._built[0]
 
 
@@ -1298,6 +1315,10 @@ def _filter_surviving_cross_file_gone_findings(
     config: DetectorConfig,
     repo_root: Path,
     changed_files: frozenset[str],
+    analysis_roots: tuple[Path, ...] = (),
+    analysis_cache_dir: Path | None = None,
+    analysis_workers: int = 1,
+    source_policy: PythonSourcePathPolicy | None = None,
 ) -> tuple[tuple[RefactorFinding, ...], int]:
     """Drop multi-file findings from `GONE` when they still survive on untouched head files."""
 
@@ -1319,13 +1340,53 @@ def _filter_surviving_cross_file_gone_findings(
     )
     if not selected_detectors:
         return gone_findings, 0
-    surviving_keys = frozenset(
-        _finding_delta_key(_normalize_finding_paths(finding, repo_root))
-        for finding in analyze_detector_types(
+    if analysis_roots:
+        head_paths_by_rel = {
+            _relative_posix(str(module.path), repo_root): module.path
+            for module in head_modules
+        }
+        untouched_report_roots = tuple(
+            sorted(
+                {
+                    head_paths_by_rel[rel_path]
+                    for finding in gone_findings
+                    if finding.detector_id in cross_file_detector_ids
+                    for loc in finding.evidence
+                    for rel_path in (_relative_posix(loc.file_path, repo_root),)
+                    if rel_path not in changed_files
+                    and rel_path in head_paths_by_rel
+                }
+            )
+        )
+        if not untouched_report_roots:
+            return gone_findings, 0
+        untouched_scope = AnalysisPathScope(
+            analysis_roots=analysis_roots,
+            report_roots=untouched_report_roots,
+        )
+        focused_config = replace(
+            config,
+            included_detector_ids=tuple(sorted(cross_file_detector_ids)),
+        )
+        candidate_findings = analyze_modules_with_cache(
+            analysis_roots,
+            head_modules,
+            focused_config,
+            analysis_cache_dir=analysis_cache_dir,
+            analysis_workers=analysis_workers,
+            source_policy=source_policy,
+            report_scope=untouched_scope,
+        ).findings
+    else:
+        candidate_findings = analyze_detector_types(
             head_modules,
             config,
             detector_types=selected_detectors,
+            analysis_workers=analysis_workers,
         )
+    surviving_keys = frozenset(
+        _finding_delta_key(_normalize_finding_paths(finding, repo_root))
+        for finding in candidate_findings
     )
     if not surviving_keys:
         return gone_findings, 0
@@ -2161,6 +2222,14 @@ def _newly_orphaned_attribute_read_findings(
             if ancestor in index.classes_by_fqn
         )
 
+    base_class_index: CompactClassFamilyIndex | None = None
+
+    def base_ancestors(fqn: str) -> tuple[str, ...]:
+        nonlocal base_class_index
+        if base_class_index is None:
+            base_class_index = _compact_class_family_index_for_modules(base_modules)
+        return base_class_index.ancestor_symbols(fqn)
+
     def stranded(receiver: str, name: str) -> tuple[str, ...]:
         """The deleting classes whose concrete members, among what `receiver`
         can be at run time, no longer reach a concrete `name`. Only a class that
@@ -2174,8 +2243,7 @@ def _newly_orphaned_attribute_read_findings(
                 continue
             if (
                 record.fqn != receiver
-                and receiver
-                not in base_modules.fact(ClassFamilyIndex).ancestor_symbols(record.fqn)
+                and receiver not in base_ancestors(record.fqn)
             ):
                 continue
             mro = index.c3_mro(record.fqn)
@@ -2405,7 +2473,10 @@ def run_diff_base_analysis(
             )
             head_input = DiffSourceInput.captured(head_modules, _module_sources_digest(head_modules))
             head_query_index = RepositoryQueryIndex.from_inputs(
-                repo_root, include_tests=True, parsed_modules=head_modules.modules
+                repo_root,
+                include_tests=True,
+                parsed_modules=head_modules.modules,
+                parsed_source_type=CapturedSourceQuerySource,
             )
             report_key = DiffReportKey(
                 submitted_git_ref=submitted.submitted_ref,
@@ -2566,6 +2637,13 @@ def run_diff_base_analysis(
                         config=config,
                         repo_root=repo_root,
                         changed_files=changed_file_set,
+                        analysis_roots=anchor_scope.analysis_roots,
+                        analysis_cache_dir=ParseCacheDirectory(
+                            parse_cache_dir=cache_dir,
+                            use_parse_cache=use_parse_cache,
+                        ).analysis_cache_dir,
+                        analysis_workers=analysis_workers,
+                        source_policy=source_policy,
                     )
                 )
                 unchanged_count = len(unchanged_findings) + surviving_unchanged

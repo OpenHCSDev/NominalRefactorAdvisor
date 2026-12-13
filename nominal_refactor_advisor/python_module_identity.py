@@ -16,6 +16,7 @@ from nominal_refactor_advisor.source_identity import (
     SourceFileIdentity,
     source_path_is_package_init,
 )
+from nominal_refactor_advisor.value_graph import StoredDataclassState
 
 
 class PythonImportNamespace(ABC):
@@ -46,7 +47,9 @@ class PythonImportNamespace(ABC):
 
 
 @dataclass(frozen=True)
-class PythonModulePathIdentity(PythonImportNamespace, SourceFileIdentity):
+class PythonModulePathIdentity(
+    StoredDataclassState, PythonImportNamespace, SourceFileIdentity
+):
     """Module import identity derived from one source path and analysis root."""
 
     path: Path
