@@ -282,6 +282,7 @@ class StaleReferences:
         self._external: dict[str, InstalledAncestry | None] = {}
         self._static_families: dict[str, tuple[frozenset[str], _FamilyMembers]] = {}
         self._families: dict[str, _FamilyMembers] = {}
+        self._assigned_by_name: dict[str, frozenset[str]] = {}
 
     @cached_property
     def _assigned(self) -> dict[str, frozenset[str]]:
@@ -374,12 +375,36 @@ class StaleReferences:
         merged = static.names | assigned_names
         return _FamilyMembers(merged, open_ended=bool(merged & _DYNAMIC_ATTRIBUTE_HOOKS))
 
+    def _assigned_receivers_for_name(self, name: str) -> frozenset[str]:
+        """Resolve only the `WriteAccess` sites for `name`, avoiding a full-repo write scan."""
+        cached = self._assigned_by_name.get(name)
+        if cached is not None:
+            return cached
+        receivers = frozenset(
+            receiver
+            for _path, _line, _scope, _mode, _hint, _loop, receiver in (
+                self.index.accesses_by_name(WriteAccess).get(name, ())
+            )
+            if receiver
+        )
+        self._assigned_by_name[name] = receivers
+        return receivers
+
+    def _has_dynamic_assigned_hook(self, scanned: frozenset[str]) -> bool:
+        return any(
+            not scanned.isdisjoint(self._assigned_receivers_for_name(hook))
+            for hook in _DYNAMIC_ATTRIBUTE_HOOKS
+        )
+
     def _family_lacks(self, receiver: str, name: str) -> bool:
-        """Check static declarations first; only build repo-wide `_assigned` on a static miss."""
-        _scanned, static = self._static_family(receiver)
+        """Check static declarations first, then per-name `WriteAccess` sites without
+        materializing repo-wide `_assigned` across thousands of unrelated write names."""
+        scanned, static = self._static_family(receiver)
         if not static.lacks(name):
             return False
-        return self.family(receiver).lacks(name)
+        if not scanned.isdisjoint(self._assigned_receivers_for_name(name)):
+            return False
+        return not self._has_dynamic_assigned_hook(scanned)
 
     def source_coverage(
         self, path: str, first_line: int, last_line: int,

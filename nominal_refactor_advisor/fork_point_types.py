@@ -103,12 +103,11 @@ class ForkPointKey(ForkPointIdentity):
 
     @property
     def lineage_scope(self) -> str:
-        """Repo/compiler-scoped virtual namespace shared across fork-point commits."""
+        """Repo/compiler-scoped virtual namespace shared across fork-point commits and cwds."""
         mypy_version = importlib.import_module("mypy.version").__version__
         payload = (
             "fg-lineage-v2",
             self.repo_root,
-            str(self.working_directory),
             self.mypy_options,
             PythonVersion.running(),
             mypy_version,
