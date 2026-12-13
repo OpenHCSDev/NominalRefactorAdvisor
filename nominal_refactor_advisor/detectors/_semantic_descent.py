@@ -30,6 +30,7 @@ from nominal_refactor_advisor.detectors._base import (
 )
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
+    CollectedFamilyCacheContext,
     ParsedModule,
     ParsedModuleSet,
     ScanCache,
@@ -47,6 +48,7 @@ from nominal_refactor_advisor.models import (
 )
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.semantic_descent import (
+    CompactSemanticAuthorityModuleProjectionFamily,
     CompactSemanticDescentRepository,
     CompactSemanticModuleProjectionFamily,
     MirrorEdge,
@@ -129,15 +131,30 @@ def _focused_semantic_descent_bundle(
     modules: ParsedModuleSet,
     target_paths: frozenset[str],
 ) -> tuple[CompactProjectionGroups, CompactSemanticDescentRepository]:
+    target_mods = tuple(m for m in modules if m.file_path in target_paths)
+    non_target_mods = tuple(
+        m
+        for m in modules
+        if m.file_path not in target_paths
+        and not m.has_family_batch(CompactSemanticModuleProjectionFamily)
+    )
+    if target_mods:
+        CollectedFamilyCacheContext.preload_family_batches(
+            target_mods, CompactSemanticModuleProjectionFamily
+        )
+    if non_target_mods:
+        CollectedFamilyCacheContext.preload_family_batches(
+            non_target_mods, CompactSemanticAuthorityModuleProjectionFamily
+        )
     semantic_projections = tuple(
         item
         for module in modules
         for item in (
             collect_family_items(module, CompactSemanticModuleProjectionFamily)
-            if module.has_family_batch(CompactSemanticModuleProjectionFamily)
-            else CompactSemanticModuleProjectionFamily._collect(
-                module,
-                include_presentations=module.file_path in target_paths,
+            if module.file_path in target_paths
+            or module.has_family_batch(CompactSemanticModuleProjectionFamily)
+            else collect_family_items(
+                module, CompactSemanticAuthorityModuleProjectionFamily
             )
         )
     )

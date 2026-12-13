@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import (
+    CollectedFamilyCacheContext,
     ParsedModule,
     ParsedModuleSet,
     collect_family_items,
@@ -301,7 +302,7 @@ class SiblingOverrideBlockDetector(
         config: DetectorConfig,
         includes_path: Callable[[Path], bool],
     ) -> list[RefactorFinding]:
-        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
         target_symbols = frozenset(
             sym
             for sym, indexed in class_index.classes_by_symbol.items()
@@ -313,10 +314,13 @@ class SiblingOverrideBlockDetector(
         for sym in class_index.classes_by_symbol:
             for anc in class_index.ancestor_symbols(sym):
                 descendants_by_symbol[anc].append(sym)
+        target_modules = tuple(m for m in modules if includes_path(m.path))
+        CollectedFamilyCacheContext.preload_family_batches(
+            target_modules, SiblingOverrideBlockProjectionFamily
+        )
         target_block_mods = tuple(
             projection
-            for module in modules
-            if includes_path(module.path)
+            for module in target_modules
             for projection in collect_family_items(
                 module, SiblingOverrideBlockProjectionFamily
             )
@@ -351,10 +355,13 @@ class SiblingOverrideBlockDetector(
             for sym in needed_symbols
             if sym in class_index.classes_by_symbol
         )
+        needed_modules = tuple(m for m in modules if m.file_path in needed_files)
+        CollectedFamilyCacheContext.preload_family_batches(
+            needed_modules, SiblingOverrideBlockProjectionFamily
+        )
         block_modules = tuple(
             projection
-            for module in modules
-            if module.file_path in needed_files
+            for module in needed_modules
             for projection in collect_family_items(
                 module, SiblingOverrideBlockProjectionFamily
             )

@@ -12,6 +12,7 @@ from typing import ClassVar
 
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
+    CollectedFamilyCacheContext,
     ParsedModule,
     ParsedModuleSet,
     ScanCache,
@@ -87,6 +88,9 @@ def _focused_product_flow_repository(
     focused_modules: tuple[ParsedModule, ...],
     all_modules: ParsedModuleSet,
 ) -> CompactProductFlowRepository:
+    CollectedFamilyCacheContext.preload_family_batches(
+        focused_modules, CompactProductFlowModuleProjectionFamily
+    )
     return CompactProductFlowRepository(
         product_projections=tuple(
             item
@@ -95,8 +99,39 @@ def _focused_product_flow_repository(
                 module, CompactProductFlowModuleProjectionFamily
             )
         ),
-        class_projections=CompactModuleClassHeader.from_modules(tuple(all_modules)),
+        class_projections=CompactModuleClassHeader.from_modules(all_modules.modules),
     )
+
+
+@ScanCache.cached
+def _header_import_bindings_by_module(
+    modules: ParsedModuleSet,
+) -> dict[str, tuple[frozenset[str], dict[str, frozenset[str]]]]:
+    mod_names = frozenset(m.module_name for m in modules)
+    headers = CompactModuleClassHeader.from_modules(modules.modules)
+    result: dict[str, tuple[frozenset[str], dict[str, frozenset[str]]]] = {}
+    for header in headers:
+        imported_mods: set[str] = set()
+        imported_names: dict[str, set[str]] = defaultdict(set)
+        for _local, target in header.import_aliases:
+            if target in mod_names:
+                imported_mods.add(target)
+                imported_names[target].add("*")
+            elif "." in target:
+                parent, attr = target.rsplit(".", 1)
+                if parent in mod_names:
+                    imported_mods.add(parent)
+                    imported_names[parent].add(attr)
+        for origin in header.star_import_origins:
+            resolved = origin.resolved_module_name
+            if resolved is not None and resolved in mod_names:
+                imported_mods.add(resolved)
+                imported_names[resolved].add("*")
+        result[header.module_name] = (
+            frozenset(imported_mods),
+            {mod: frozenset(names) for mod, names in imported_names.items()},
+        )
+    return result
 
 
 class CarrierCollapseCandidateDetector(
@@ -133,7 +168,7 @@ class CarrierCollapseCandidateDetector(
         # Derive exact candidate product authorities from the scan-cached class
         # family index without forcing whole-repo `CompactModuleClassProjectionFamily`.
         del config
-        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
         auth_names_by_mod: dict[str, set[str]] = defaultdict(set)
         for symbol, resolution in (
             class_index.product_authority_resolutions_by_symbol.items()
@@ -150,7 +185,12 @@ class CarrierCollapseCandidateDetector(
         )
         factory_names_by_mod: dict[str, set[str]] = defaultdict(set)
         if cls.include_return_factories and all_auth_simple_names:
+            auth_pattern = re.compile(
+                "|".join(re.escape(name) for name in sorted(all_auth_simple_names))
+            )
             for mod in modules:
+                if "->" not in mod.source or auth_pattern.search(mod.source) is None:
+                    continue
                 for stmt in mod.module.body:
                     if (
                         isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -193,39 +233,16 @@ class CarrierCollapseCandidateDetector(
             module.module_name: _private_multi_param_names(module)
             for module in target_modules
         }
+        bindings_by_mod = _header_import_bindings_by_module(modules)
+        empty_bindings: tuple[frozenset[str], dict[str, frozenset[str]]] = (
+            frozenset(),
+            {},
+        )
 
         def direct_import_bindings(
             module: ParsedModule,
-        ) -> tuple[set[str], dict[str, set[str]]]:
-            imported_mods: set[str] = set()
-            imported_names: dict[str, set[str]] = defaultdict(set)
-            for statement in module.module.body:
-                match statement:
-                    case ast.ImportFrom(
-                        module=raw_mod, level=level, names=aliases
-                    ):
-                        resolved = (
-                            module.module_path_identity.resolve_import_from_module(
-                                imported_module=raw_mod,
-                                level=level,
-                            )
-                        )
-                        if resolved:
-                            if resolved in mod_by_name:
-                                imported_mods.add(resolved)
-                                for alias in aliases:
-                                    imported_names[resolved].add(alias.name)
-                            for alias in aliases:
-                                candidate = f"{resolved}.{alias.name}"
-                                if candidate in mod_by_name:
-                                    imported_mods.add(candidate)
-                                    imported_names[candidate].add("*")
-                    case ast.Import(names=aliases):
-                        for alias in aliases:
-                            if alias.name in mod_by_name:
-                                imported_mods.add(alias.name)
-                                imported_names[alias.name].add("*")
-            return imported_mods, imported_names
+        ) -> tuple[frozenset[str], dict[str, frozenset[str]]]:
+            return bindings_by_mod.get(module.module_name, empty_bindings)
 
         selected_names: set[str] = set(target_names)
         for module in target_modules:
@@ -256,7 +273,7 @@ class CarrierCollapseCandidateDetector(
                 ) | factory_names_by_mod.get(target_mod, set())
                 if not t_privs and not t_auths:
                     continue
-                names = imported_names.get(target_mod, set())
+                names = imported_names.get(target_mod, frozenset())
                 if "*" in names:
                     if any(sym in module.source for sym in t_privs):
                         hit = True
@@ -296,7 +313,7 @@ class CarrierCollapseCandidateDetector(
                 dep_auths = auth_names_by_mod.get(
                     dep, set()
                 ) | factory_names_by_mod.get(dep, set())
-                names = dep_names.get(dep, set())
+                names = dep_names.get(dep, frozenset())
                 if (
                     (names & dep_privs)
                     or (
@@ -331,7 +348,7 @@ class CarrierCollapseCandidateDetector(
                 imported_mods, imported_names = direct_import_bindings(module)
                 for extra_mod in imported_mods & extra_mod_names:
                     privs = extra_priv_by_mod[extra_mod]
-                    names = imported_names.get(extra_mod, set())
+                    names = imported_names.get(extra_mod, frozenset())
                     if (names & privs) or (
                         "*" in names and any(sym in module.source for sym in privs)
                     ):

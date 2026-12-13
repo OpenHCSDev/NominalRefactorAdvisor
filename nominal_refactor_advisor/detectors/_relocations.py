@@ -16,9 +16,11 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from operator import attrgetter
 from pathlib import Path
+import re
 from typing import ClassVar, Generic, TypeVar
 
 from nominal_refactor_advisor.ast_tools import (
+    CollectedFamilyCacheContext,
     ParsedModuleSet,
     ScanCache,
     collect_family_items,
@@ -399,7 +401,7 @@ def _relocation_index(projections_by_family: CompactProjectionGroups) -> Relocat
 def _class_symbols_by_member_name(
     modules: ParsedModuleSet,
 ) -> dict[str, tuple[str, ...]]:
-    class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+    class_index = CompactClassFamilyIndex.from_modules(modules.modules)
     by_member: dict[str, list[str]] = defaultdict(list)
     for symbol, indexed_cls in class_index.classes_by_symbol.items():
         for member in indexed_cls.member_binding_names:
@@ -500,7 +502,7 @@ class RelocationDetector(
         )
         if not local_members:
             return []
-        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
         by_member = _class_symbols_by_member_name(modules)
         site_candidate_paths = {
             indexed_cls.file_path
@@ -508,10 +510,17 @@ class RelocationDetector(
             for sym in by_member.get(member, ())
             if (indexed_cls := class_index.classes_by_symbol.get(sym)) is not None
         }
+        site_candidate_modules = tuple(
+            m
+            for m in modules
+            if m.file_path not in target_paths and m.file_path in site_candidate_paths
+        )
+        if site_candidate_modules:
+            CollectedFamilyCacheContext.preload_family_batches(
+                site_candidate_modules, site_family
+            )
         all_sites = list(local_sites)
-        for m in modules:
-            if m.file_path in target_paths or m.file_path not in site_candidate_paths:
-                continue
+        for m in site_candidate_modules:
             for item in collect_family_items(m, site_family):
                 all_sites.extend(item.sites)
         member_counts = Counter(
@@ -527,11 +536,27 @@ class RelocationDetector(
         surviving_sites = [
             site for site in all_sites if site.group in surviving_members
         ]
+        consumer_pattern = re.compile(
+            r"\.(?:"
+            + "|".join(re.escape(member) for member in sorted(surviving_members))
+            + r")\b"
+        )
+        extra_consumer_modules = tuple(
+            m
+            for m in modules
+            if m.file_path not in target_paths
+            and consumer_pattern.search(m.source) is not None
+        )
+        if extra_consumer_modules:
+            CollectedFamilyCacheContext.preload_family_batches(
+                extra_consumer_modules, ConsumerShapeFamily
+            )
+        extra_consumer_paths = frozenset(m.file_path for m in extra_consumer_modules)
         all_cons: list[ConsumerShapesModule] = []
         for m in modules:
             if m.file_path in target_paths:
                 all_cons.extend(local_cons_by_path[m.file_path])
-            elif any(member in m.source for member in surviving_members):
+            elif m.file_path in extra_consumer_paths:
                 all_cons.extend(collect_family_items(m, ConsumerShapeFamily))
         shape_paths = {site.file_path for site in surviving_sites}
         for member in surviving_members:
@@ -539,10 +564,14 @@ class RelocationDetector(
                 indexed_cls = class_index.classes_by_symbol.get(sym)
                 if indexed_cls is not None:
                     shape_paths.add(indexed_cls.file_path)
+        shape_modules = tuple(m for m in modules if m.file_path in shape_paths)
+        if shape_modules:
+            CollectedFamilyCacheContext.preload_family_batches(
+                shape_modules, ClassShapeFamily
+            )
         all_shapes = [
             item
-            for m in modules
-            if m.file_path in shape_paths
+            for m in shape_modules
             for item in collect_family_items(m, ClassShapeFamily)
         ]
         context = _focused_relocation_index(

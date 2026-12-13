@@ -1749,7 +1749,6 @@ class AnalysisCacheStorage:
         with temp_path.open("wb") as handle:
             pickle.dump(payload, handle, protocol=pickle.HIGHEST_PROTOCOL)
             handle.flush()
-            os.fsync(handle.fileno())
         os.replace(temp_path, cache_path)
 
     def store_finding_payload_atomic(
@@ -1778,7 +1777,6 @@ class AnalysisCacheStorage:
                     protocol=pickle.HIGHEST_PROTOCOL,
                 )
             handle.flush()
-            os.fsync(handle.fileno())
         os.replace(temp_path, cache_path)
 
     def store_finding_chunks_atomic(
@@ -1823,7 +1821,6 @@ class AnalysisCacheStorage:
                 if stored_count != finding_count:
                     raise ValueError("finding cache stream did not reach its count")
                 handle.flush()
-                os.fsync(handle.fileno())
             os.replace(temp_path, cache_path)
         except BaseException:
             temp_path.unlink(missing_ok=True)

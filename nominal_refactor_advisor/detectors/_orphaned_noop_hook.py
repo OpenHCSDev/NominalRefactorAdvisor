@@ -13,9 +13,11 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+import re
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import (
+    CollectedFamilyCacheContext,
     ParsedModule,
     ParsedModuleSet,
     collect_family_items,
@@ -267,7 +269,7 @@ class OrphanedNoOpHookDetector(CompactClassIndexMultiProjectionDetector):
         target_modules = tuple(m for m in modules if includes_path(m.path))
         if not target_modules or all("class " not in m.source for m in target_modules):
             return []
-        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
         classes = class_index.classes_by_symbol
         target_symbols = {
             sym
@@ -283,10 +285,15 @@ class OrphanedNoOpHookDetector(CompactClassIndexMultiProjectionDetector):
         family_paths = {
             classes[sym].file_path for sym in family_symbols if sym in classes
         }
+        family_modules = tuple(
+            module for module in modules if module.file_path in family_paths
+        )
+        CollectedFamilyCacheContext.preload_family_batches(
+            family_modules, MethodDefinitionProjectionFamily
+        )
         family_method_mods = [
             item
-            for module in modules
-            if module.file_path in family_paths
+            for module in family_modules
             for item in collect_family_items(module, MethodDefinitionProjectionFamily)
         ]
         local_orphans = [
@@ -298,13 +305,22 @@ class OrphanedNoOpHookDetector(CompactClassIndexMultiProjectionDetector):
         if not local_orphans:
             return []
         candidate_names = frozenset(orphan.hook.name for orphan in local_orphans)
+        name_pattern = re.compile(
+            "|".join(re.escape(name) for name in sorted(candidate_names))
+        )
+        external_modules = tuple(
+            module
+            for module in modules
+            if module.file_path not in family_paths
+            and "class " in module.source
+            and name_pattern.search(module.source) is not None
+        )
+        if external_modules:
+            CollectedFamilyCacheContext.preload_family_batches(
+                external_modules, MethodDefinitionProjectionFamily
+            )
         externally_defined: set[str] = set()
-        for module in modules:
-            if module.file_path in family_paths or "class " not in module.source:
-                continue
-            source = module.source
-            if not any(name in source for name in candidate_names):
-                continue
+        for module in external_modules:
             for item in collect_family_items(module, MethodDefinitionProjectionFamily):
                 for site in item.sites:
                     if site.name in candidate_names:

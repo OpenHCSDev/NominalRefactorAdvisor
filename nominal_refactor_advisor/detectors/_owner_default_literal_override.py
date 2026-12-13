@@ -6,8 +6,10 @@ import ast
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+import re
 
 from nominal_refactor_advisor.ast_tools import (
+    CollectedFamilyCacheContext,
     ParsedModule,
     ParsedModuleSet,
     collect_family_items,
@@ -15,6 +17,7 @@ from nominal_refactor_advisor.ast_tools import (
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactClassReferenceResolver,
+    CompactModuleClassHeader,
     CompactModuleClassProjectionFamily,
 )
 from nominal_refactor_advisor.detectors._base import (
@@ -196,9 +199,14 @@ class OwnerDefaultLiteralOverrideDetector(
         includes_path: Callable[[Path], bool],
     ) -> list[RefactorFinding]:
         del config
-        target_modules = tuple(m for m in modules if includes_path(m.path))
+        target_modules = tuple(
+            m for m in modules if includes_path(m.path) and not _is_test_path(m.file_path)
+        )
         if not target_modules:
             return []
+        CollectedFamilyCacheContext.preload_family_batches(
+            target_modules, OwnerDefaultLiteralOverrideProjectionFamily
+        )
         local_projs = [
             item
             for m in target_modules
@@ -218,19 +226,49 @@ class OwnerDefaultLiteralOverrideDetector(
         )
         if not local_calls and not local_owner_names:
             return []
-        local_called_names = frozenset(
-            call.func_parts[-1] for _mod_name, call in local_calls if call.func_parts
+        class_headers = CompactModuleClassHeader.from_modules(modules.modules)
+        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
+        class_resolver = CompactClassReferenceResolver.from_index(
+            class_headers, class_index
         )
-        proj_modules = list(local_projs)
-        needed_tokens = local_owner_names | local_called_names
-        for m in modules:
-            if includes_path(m.path) or _is_test_path(m.file_path):
+        target_paths = frozenset(m.file_path for m in target_modules)
+        callee_owner_paths: set[str] = set()
+        for mod_name, call in local_calls:
+            resolved = class_resolver.symbol_for(
+                module_name=mod_name,
+                reference_parts=call.func_parts,
+            )
+            if not resolved or resolved in call.enclosing_classes:
                 continue
-            source = m.source
-            if any(tok in source for tok in needed_tokens):
-                proj_modules.extend(
-                    collect_family_items(m, OwnerDefaultLiteralOverrideProjectionFamily)
-                )
+            indexed = class_index.classes_by_symbol.get(resolved)
+            if indexed is not None and indexed.file_path not in target_paths:
+                callee_owner_paths.add(indexed.file_path)
+        owner_pattern = (
+            re.compile(
+                "|".join(re.escape(name) for name in sorted(local_owner_names))
+            )
+            if local_owner_names
+            else None
+        )
+        extra_modules = tuple(
+            m
+            for m in modules
+            if m.file_path not in target_paths
+            and not _is_test_path(m.file_path)
+            and (
+                m.file_path in callee_owner_paths
+                or (owner_pattern is not None and owner_pattern.search(m.source) is not None)
+            )
+        )
+        if extra_modules:
+            CollectedFamilyCacheContext.preload_family_batches(
+                extra_modules, OwnerDefaultLiteralOverrideProjectionFamily
+            )
+        proj_modules = list(local_projs)
+        for m in extra_modules:
+            proj_modules.extend(
+                collect_family_items(m, OwnerDefaultLiteralOverrideProjectionFamily)
+            )
         defaults_by_symbol: dict[str, dict[str, OwnerDefaultConstant]] = {}
         for mod in proj_modules:
             for proj in mod.sites:
@@ -240,17 +278,6 @@ class OwnerDefaultLiteralOverrideDetector(
                     ] = default
         if not defaults_by_symbol:
             return []
-        class_projections = tuple(
-            item
-            for m in modules
-            for item in collect_family_items(m, CompactModuleClassProjectionFamily)
-        )
-        class_index = CompactClassFamilyIndex.from_projection_groups(
-            {CompactModuleClassProjectionFamily: class_projections}
-        )
-        class_resolver = CompactClassReferenceResolver.from_index(
-            class_projections, class_index
-        )
         return self._findings_from_defaults_and_modules(
             defaults_by_symbol, proj_modules, class_resolver
         )
