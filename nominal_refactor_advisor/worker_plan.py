@@ -92,6 +92,7 @@ def _fork_map_batches(
     run_batch: Callable[[tuple[WorkItemT, ...]], list[WorkResultT]],
     *,
     parent_batch_count: int = ParentBatchAllocation().parent_batch_count,
+    memory_cost: WorkerMemoryCost | None = None,
 ) -> list[WorkResultT]:
     """Distribute batches between the parent and its admitted forked children."""
 
@@ -176,7 +177,7 @@ def _fork_map_batches(
         if froze_here:
             gc.unfreeze()
 
-    WorkerMemoryCost.here().remember()
+    (memory_cost if memory_cost is not None else WorkerMemoryCost.here()).remember()
     ordered: list[WorkResultT] = [cast(WorkResultT, None)] * len(items)
     for offset, batch_results in enumerate(results_by_offset):
         assert batch_results is not None
@@ -370,13 +371,26 @@ class WorkerMemoryCost:
 
 
 @dataclass(frozen=True)
+class QueryWorkerMemoryCost(WorkerMemoryCost):
+    """Peak resident size of lightweight query-summary workers, separate from full detector scans."""
+
+    _RECORD_DIRECTORY = "query-worker-peak"
+
+
+@dataclass(frozen=True)
 class DetectorAnalysisWorkerPlan(ParentBatchAllocation):
     """Resolve detector-analysis process parallelism for one scan."""
+
+    memory_cost_type: ClassVar[type[WorkerMemoryCost]] = WorkerMemoryCost
 
     requested_worker_count: int
     work_item_count: int
     minimum_auto_work_items: int = 4
     max_auto_worker_count: int = 16
+
+    @property
+    def memory_cost(self) -> WorkerMemoryCost:
+        return self.memory_cost_type.here()
 
     def map(
         self,
@@ -403,6 +417,7 @@ class DetectorAnalysisWorkerPlan(ParentBatchAllocation):
                 ),
                 lambda batch: [function(item) for item in batch],
                 parent_batch_count=self.parent_batch_count,
+                memory_cost=self.memory_cost,
             )
         if not self.uses_process_pool:
             return [function(item) for item in item_list]
@@ -429,7 +444,7 @@ class DetectorAnalysisWorkerPlan(ParentBatchAllocation):
                 initargs=initargs,
             ) as executor:
                 yield executor
-            WorkerMemoryCost.here().remember()
+            self.memory_cost.remember()
         finally:
             if froze_here:
                 gc.unfreeze()
@@ -481,7 +496,7 @@ class DetectorAnalysisWorkerPlan(ParentBatchAllocation):
         if own_kib is None:
             raise ProcessLookupError('The analysis process has no resident-memory record')
         budget_kib = WorkerMemoryBudget.current.available_kib(available_kib)
-        return budget_kib // max(1, WorkerMemoryCost.here().kib(own_kib))
+        return budget_kib // max(1, self.memory_cost.kib(own_kib))
 
     @property
     def uses_process_pool(self) -> bool:
@@ -496,6 +511,8 @@ class DetectorAnalysisWorkerPlan(ParentBatchAllocation):
 
 class ReceivingAnalysisWorkerPlan(DetectorAnalysisWorkerPlan):
     """Receive parallel child work; compute when child capacity would run inline."""
+
+    memory_cost_type = QueryWorkerMemoryCost
 
     @property
     def parent_batch_count(self) -> int:

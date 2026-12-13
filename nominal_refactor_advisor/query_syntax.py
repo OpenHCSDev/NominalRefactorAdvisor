@@ -6,6 +6,7 @@ import ast
 import hashlib
 import pickle
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -43,11 +44,17 @@ class QuerySourceText:
 class QuerySyntaxInput(ABC):
     """An authenticated location for one original positioned syntax payload."""
 
-    syntax_digest: str
-
     @property
     @abstractmethod
     def cache_key(self) -> str: ...
+
+    @abstractmethod
+    def recover_tree(
+        self,
+        source_text: QuerySourceText,
+        syntax_bytes_for: Callable[[QuerySyntaxInput], bytes],
+    ) -> ast.Module:
+        """Recover the positioned AST admitted with this input."""
 
     def decode_tree(self, syntax: bytes) -> ast.Module:
         """Decode one positioned syntax certificate without retaining its AST."""
@@ -66,12 +73,16 @@ class QuerySourceSnapshot(ABC):
     @abstractmethod
     def syntax_input(self) -> QuerySyntaxInput: ...
 
+    def recover_snapshot_tree(
+        self, syntax_bytes_for: Callable[[QuerySyntaxInput], bytes]
+    ) -> ast.Module:
+        return self.syntax_input.recover_tree(self.source_text, syntax_bytes_for)
+
 
 @dataclass(frozen=True)
 class _SourceSyntaxStamp:
     mtime_ns: int
     byte_size: int
-    syntax_digest: str
     source_digest: str
 
     def matches(self, mtime_ns: int, byte_size: int) -> bool:

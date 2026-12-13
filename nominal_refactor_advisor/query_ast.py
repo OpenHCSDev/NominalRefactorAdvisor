@@ -31,9 +31,9 @@ from nominal_refactor_advisor.import_cycle_cuts import (
 from nominal_refactor_advisor.python_module_identity import PythonImportNamespace
 from nominal_refactor_advisor.query_compilation import (
     ModuleSummary,
-    ModuleSummaryInput,
     CompiledModuleSummary,
     PendingModuleSummary,
+    SummaryInput,
 )
 from nominal_refactor_advisor.query_syntax import QuerySourceText
 from nominal_refactor_advisor.query_ast_probes import (
@@ -1171,14 +1171,14 @@ class _ModuleSyntaxFacts(_FirstUseIndex, _RuntimeClassBases):
 
 
 def compile_summary_request(request: PendingModuleSummary) -> CompiledModuleSummary:
-    """Prepare syntax and facts in one worker; publication remains with its parent."""
-    prepared, tree = request.prepare()
-    summary = _summarize_module(prepared.inputs, tree, prepared.source_text)
-    return CompiledModuleSummary(summary=summary, syntax=prepared.syntax)
+    """Prepare syntax and facts in one worker."""
+    inputs, source_text, syntax, tree = request.prepare()
+    summary = _summarize_module(inputs, tree, source_text)
+    return CompiledModuleSummary(summary=summary, syntax=syntax)
 
 
 def _summarize_module(
-    inputs: ModuleSummaryInput, tree: ast.Module, source_text: QuerySourceText,
+    inputs: SummaryInput, tree: ast.Module, source_text: QuerySourceText,
 ) -> ModuleSummary:
     module_name = inputs.import_name
     import_edges, top_bindings = _collect_imports(tree, inputs)
