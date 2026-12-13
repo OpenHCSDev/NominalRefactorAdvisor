@@ -214,17 +214,17 @@ class RestatedIdentityDetector(
                 for m in modules
                 for item in collect_family_items(m, DeclaredIdentityFamily)
             )
-        projections_by_family: dict[type[CollectedFamily], Sequence[object]] = {
-            IdentitySpellingFamily: tuple(site_items),
-            DeclaredIdentityFamily: decl_items,
-        }
-        context = DeclaredIdentities.from_projection_groups(projections_by_family)
-        resolved = [
-            found
-            for sm in site_items
-            for site in sm.sites
-            if (found := context.resolve(site)) is not None
-        ]
+            projections_by_family: dict[type[CollectedFamily], Sequence[object]] = {
+                IdentitySpellingFamily: tuple(site_items),
+                DeclaredIdentityFamily: decl_items,
+            }
+            context = DeclaredIdentities.from_projection_groups(projections_by_family)
+            resolved = [
+                found
+                for sm in site_items
+                for site in sm.sites
+                if (found := context.resolve(site)) is not None
+            ]
         if not resolved:
             return []
         del config
