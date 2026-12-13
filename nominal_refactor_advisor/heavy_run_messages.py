@@ -289,9 +289,9 @@ class HeavyAnswer:
         """The answer a completed record carries: `finalize_execution_record` puts it there."""
         summary = record.results_summary
         if summary is None:
+            detail = f': {record.error}' if record.error else ''
             raise RuntimeError(
-                f'Execution {record.execution_id} ended as {record.status} without a captured NRA exit; '
-                'inspect its recorded error rather than inventing an exit code'
+                f'Execution {record.execution_id} ended as {record.status} without a captured NRA exit{detail}'
             )
         return cls(**summary)
 
