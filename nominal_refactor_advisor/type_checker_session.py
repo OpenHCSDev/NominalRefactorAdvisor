@@ -3563,11 +3563,37 @@ def child_type_errors_incremental(
         return dict(errors.by_file)
 
 
+def _content_mtime(text: str) -> int:
+    """Deterministic positive virtual mtime >= 2 derived from file content.
+
+    Keeps `default_mtime = 1` reserved for untouched silently-followed disk modules
+    while letting seeded baseline builds and head builds share identical mtimes for
+    every unchanged explicit module across commits.
+    """
+    value = (
+        int.from_bytes(hashlib.blake2s(text.encode("utf-8"), digest_size=4).digest(), "big")
+        & 0x7FFFFFFF
+    )
+    return value if value >= 2 else 2
+
+
+def _head_mtimes(head: SourceState, base_by_path: Mapping[str, str]) -> dict[str, int]:
+    mtimes: dict[str, int] = {}
+    for path, _module, text in head.state:
+        mt = _content_mtime(text)
+        base_text = base_by_path.get(path)
+        if base_text is not None and text != base_text and mt == _content_mtime(base_text):
+            mt = 2 if mt != 2 else 3
+        mtimes[path] = mt
+    return mtimes
+
+
 def child_type_errors_baseline(
     base_state: tuple[tuple[str, str, str], ...],
     destination_db: str,
     namespace_scope: str,
     inputs: PythonModuleInputs,
+    seed_db: str | None = None,
 ) -> dict[str, tuple[str, ...]]:
     """Build `base_state` and publish its SQLite cache in an isolated child."""
 
@@ -3576,6 +3602,7 @@ def child_type_errors_baseline(
             TextState(base_state),
             Path(destination_db),
             namespace_scope=namespace_scope,
+            seed_db=(None if seed_db is None else Path(seed_db)),
         )
         return dict(errors.by_file)
 
@@ -3724,6 +3751,7 @@ class TypeErrors:
         destination_db: Path,
         *,
         namespace_scope: str,
+        seed_db: Path | None = None,
     ) -> TypeErrors:
         """Build `base` once with mypy's native fine-grained SQLite cache and publish one immutable DB."""
 
@@ -3735,8 +3763,17 @@ class TypeErrors:
             options = TypeErrors.options()
             options.cache_dir = staging_dir
             options.cache_fine_grained = True
+            staged_db = Path(staging_dir) / _mypy_cache_db_relative_path(options)
+            if seed_db is not None and seed_db.is_file():
+                try:
+                    staged_db.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(seed_db, staged_db)
+                    os.chmod(staged_db, 0o644)
+                except OSError:
+                    staged_db.unlink(missing_ok=True)
             policy = IncrementalCacheBuildPolicy(
                 namespace_scope=namespace_scope,
+                mtimes={path: _content_mtime(text) for path, _module, text in base.state},
                 default_mtime=1,
             )
             errors = cls._built(
@@ -3745,7 +3782,6 @@ class TypeErrors:
                 cache_policy=policy,
                 extra_plugins=_deserialized_builtins_plugins(options),
             )
-            staged_db = Path(staging_dir) / _mypy_cache_db_relative_path(options)
             if not staged_db.is_file():
                 raise FileNotFoundError(
                     f"mypy baseline build did not produce SQLite cache at {staged_db}"
@@ -3780,10 +3816,7 @@ class TypeErrors:
 
         base_by_path = {path: text for path, _module, text in base.state}
         head_paths = frozenset(path for path, _module, _text in head.state)
-        mtimes = {
-            path: (1 if text == base_by_path.get(path) else 2)
-            for path, _module, text in head.state
-        }
+        mtimes = _head_mtimes(head, base_by_path)
         absent_paths = frozenset(base_by_path) - head_paths
         with tempfile.TemporaryDirectory(prefix="nra-mypy-head-") as head_dir:
             options = TypeErrors.options()
@@ -3847,10 +3880,7 @@ class TypeErrors:
             or len(changed_paths) > cls._FINE_GRAINED_MAX_CHANGED_MODULES
         ):
             return None
-        mtimes = {
-            path: (1 if text == base_by_path.get(path) else 2)
-            for path, _module, text in head.state
-        }
+        mtimes = _head_mtimes(head, base_by_path)
         absent_paths = frozenset(removed_paths)
 
         build = importlib.import_module("mypy.build")
@@ -4077,6 +4107,7 @@ class TypeErrors:
         destination_db: Path,
         *,
         namespace_scope: str,
+        seed_db: Path | None = None,
     ) -> TypeErrors:
         """Build `base` and publish its SQLite cache in an isolated child process."""
 
@@ -4084,6 +4115,7 @@ class TypeErrors:
         request = pickle.dumps((
             base.state, str(destination_db), namespace_scope,
             PythonModuleInputs.current(),
+            None if seed_db is None else str(seed_db),
         ))
         stdout = _run_type_errors_child(
             _TYPE_ERRORS_BASELINE_CHILD, request, "baseline type-error build's",
