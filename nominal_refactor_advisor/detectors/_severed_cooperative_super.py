@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import ast
 from collections import defaultdict
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.ast_tools import (
+    ParsedModule,
+    ParsedModuleSet,
+    collect_family_items,
+)
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactIndexedClass,
@@ -28,9 +33,8 @@ from nominal_refactor_advisor.refactors.severed_cooperative_super import (
     SeveredCooperativeSuperFindingRecipeSynthesizer,
     SeveredCooperativeSuperSite,
     SeveredCooperativeSuperSpec,
-    _body_non_nested_nodes,
-    _called_own_helpers,
     _is_abstract_method,
+    _receiver_name,
 )
 from nominal_refactor_advisor.restated_fact_observations import (
     RestatingSiteFamily,
@@ -60,86 +64,71 @@ class CompactMethodSuperModule(RestatingSiteModule):
     sites: tuple[CompactMethodSuperSite, ...]
 
 
-class _NameIdProbe(ast.NodeVisitor):
-    """Extract `ast.Name.id` without AST type tests."""
-
-    def __init__(self) -> None:
-        self.name = ""
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.name = node.id
-
-
-class _AttrReceiverClassifier(ast.NodeVisitor):
-    """Classify receiver of `receiver.attr(...)` as `super()` or a bare `Name`."""
-
-    def __init__(self) -> None:
-        self.is_super = False
-        self.owner_name = ""
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
-
-    def visit_Call(self, node: ast.Call) -> None:
-        probe = _NameIdProbe()
-        probe.visit(node.func)
-        if probe.name == "super":
-            self.is_super = True
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.owner_name = node.id
+_SUPER_SKIP_TYPES: frozenset[type[ast.AST]] = frozenset(
+    (
+        ast.Name,
+        ast.Constant,
+        ast.Load,
+        ast.Store,
+        ast.Del,
+        ast.FunctionDef,
+        ast.AsyncFunctionDef,
+        ast.ClassDef,
+        ast.Pass,
+        ast.Break,
+        ast.Continue,
+        ast.Import,
+        ast.ImportFrom,
+        ast.alias,
+        ast.arg,
+    )
+)
 
 
-class _CallFuncClassifier(ast.NodeVisitor):
-    """Record `super().m(...)` and `Mixin.m(...)` attribute calls."""
-
-    def __init__(
-        self,
-        super_methods: set[str],
-        direct_calls: set[tuple[str, str]],
-    ) -> None:
-        self._super_methods = super_methods
-        self._direct_calls = direct_calls
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        receiver = _AttrReceiverClassifier()
-        receiver.visit(node.value)
-        if receiver.is_super:
-            self._super_methods.add(node.attr)
-        elif receiver.owner_name:
-            self._direct_calls.add((receiver.owner_name, node.attr))
-
-
-class _MethodCallExtractor(ast.NodeVisitor):
-    """Inspect non-nested call nodes in one method body."""
-
-    def __init__(self) -> None:
-        self.super_methods: set[str] = set()
-        self.direct_calls: set[tuple[str, str]] = set()
-        self._func_classifier = _CallFuncClassifier(
-            self.super_methods, self.direct_calls
-        )
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
-
-    def visit_Call(self, node: ast.Call) -> None:
-        self._func_classifier.visit(node.func)
-
-
-def _extract_method_calls(
+def _extract_method_super_facts(
     func: ast.FunctionDef | ast.AsyncFunctionDef,
-) -> tuple[frozenset[str], tuple[tuple[str, str], ...]]:
-    extractor = _MethodCallExtractor()
-    for node in _body_non_nested_nodes(func):
-        extractor.visit(node)
-    return frozenset(extractor.super_methods), tuple(sorted(extractor.direct_calls))
+) -> tuple[frozenset[str], tuple[tuple[str, str], ...], frozenset[str]]:
+    """Single-pass extraction of `super().m()`, `Owner.m()`, and own-receiver attribute reads."""
+
+    receiver = _receiver_name(func)
+    func_name = func.name
+    super_methods: set[str] = set()
+    direct_calls: set[tuple[str, str]] = set()
+    called_own_helpers: set[str] = set()
+    skip_types = _SUPER_SKIP_TYPES
+    iter_children = ast.iter_child_nodes
+    stack: list[ast.AST] = list(func.body)
+    while stack:
+        node = stack.pop()
+        node_type = type(node)
+        if node_type in skip_types:
+            continue
+        if node_type is ast.Call:
+            match node:
+                case ast.Call(
+                    func=ast.Attribute(
+                        value=ast.Call(func=ast.Name(id="super")),
+                        attr=attr_name,
+                    )
+                ):
+                    super_methods.add(attr_name)
+                case ast.Call(
+                    func=ast.Attribute(value=ast.Name(id=owner_name), attr=attr_name)
+                ):
+                    direct_calls.add((owner_name, attr_name))
+        elif node_type is ast.Attribute:
+            assert isinstance(node, ast.Attribute)
+            if receiver and node.attr != func_name:
+                value = node.value
+                if type(value) is ast.Name and value.id == receiver:
+                    if type(node.ctx) is ast.Load:
+                        called_own_helpers.add(node.attr)
+        stack.extend(iter_children(node))
+    return (
+        frozenset(super_methods),
+        tuple(sorted(direct_calls)),
+        frozenset(called_own_helpers),
+    )
 
 
 class _SeveredSuperModuleCollector(ShallowMethodVisitor):
@@ -161,7 +150,9 @@ class _SeveredSuperModuleCollector(ShallowMethodVisitor):
             return
         qual = ".".join(name for name, _ in self._class_stack)
         is_multi_parent = self._class_stack[-1][1]
-        super_methods, direct_calls = _extract_method_calls(node)
+        super_methods, direct_calls, called_own_helpers = _extract_method_super_facts(
+            node
+        )
         self.sites.append(
             CompactMethodSuperSite(
                 file_path=self._module.file_path,
@@ -175,7 +166,7 @@ class _SeveredSuperModuleCollector(ShallowMethodVisitor):
                 is_multi_parent=is_multi_parent,
                 super_called_methods=super_methods,
                 direct_class_calls=direct_calls,
-                called_own_helpers=_called_own_helpers(node),
+                called_own_helpers=called_own_helpers,
             )
         )
 
@@ -235,6 +226,7 @@ def _compact_method_calls_super_or_mixin(
 def _find_severed_supers_from_compact(
     class_index: CompactClassFamilyIndex,
     method_modules: Sequence[CompactMethodSuperModule],
+    candidate_symbols: frozenset[str] | None = None,
 ) -> tuple[SeveredCooperativeSuperSite, ...]:
     methods_by_symbol: dict[str, dict[str, CompactMethodSuperSite]] = defaultdict(dict)
     multi_parent_by_symbol: dict[str, bool] = {}
@@ -250,12 +242,14 @@ def _find_severed_supers_from_compact(
 
     cooperative_methods: dict[tuple[str, str], tuple[CompactMethodSuperSite, bool]] = {}
     for sym, methods in methods_by_symbol.items():
-        ancestors = class_index.ancestor_symbols(sym)
+        ancestors: tuple[str, ...] | None = None
         for method_name, method_site in methods.items():
             if method_name.startswith("__") or method_site.is_abstract:
                 continue
             if method_name not in method_site.super_called_methods:
                 continue
+            if ancestors is None:
+                ancestors = class_index.ancestor_symbols(sym)
             is_pure_mixin = not any(
                 method_name in (anc_methods := methods_by_symbol.get(anc, {}))
                 and not anc_methods[method_name].is_abstract
@@ -263,19 +257,29 @@ def _find_severed_supers_from_compact(
             )
             cooperative_methods[(sym, method_name)] = (method_site, is_pure_mixin)
 
+    if not cooperative_methods:
+        return ()
+    coop_method_names = frozenset(name for _, name in cooperative_methods)
+
     sites: list[SeveredCooperativeSuperSite] = []
     for sym, methods in sorted(methods_by_symbol.items()):
+        if candidate_symbols is not None and sym not in candidate_symbols:
+            continue
+        if not any(
+            name in coop_method_names and not m.is_abstract
+            for name, m in methods.items()
+        ):
+            continue
         indexed_sub = class_index.class_for(sym)
         if not indexed_sub:
             continue
         is_multi_parent = multi_parent_by_symbol.get(sym, False)
         ancestors = class_index.ancestor_symbols(sym)
-        ancestor_simple_names = frozenset(
-            anc_cls.simple_name
-            for anc_sym in ancestors
-            if (anc_cls := class_index.class_for(anc_sym))
-        )
+        ancestor_simple_names: frozenset[str] | None = None
+        resolvable: dict[str, CompactMethodSuperSite] | None = None
         for method_name, method_site in sorted(methods.items()):
+            if method_name not in coop_method_names:
+                continue
             if method_name.startswith("__") or method_site.is_abstract:
                 continue
             coop_ancestors: list[tuple[CompactIndexedClass, CompactMethodSuperSite]] = []
@@ -291,14 +295,21 @@ def _find_severed_supers_from_compact(
                     coop_ancestors.append((indexed_mixin, mixin_site))
             if not coop_ancestors:
                 continue
-            resolvable = {
-                **{
-                    name: site
-                    for owner in reversed(ancestors)
-                    for name, site in methods_by_symbol.get(owner, {}).items()
-                },
-                **methods,
-            }
+            if ancestor_simple_names is None:
+                ancestor_simple_names = frozenset(
+                    anc_cls.simple_name
+                    for anc_sym in ancestors
+                    if (anc_cls := class_index.class_for(anc_sym))
+                )
+            if resolvable is None:
+                resolvable = {
+                    **{
+                        name: site
+                        for owner in reversed(ancestors)
+                        for name, site in methods_by_symbol.get(owner, {}).items()
+                    },
+                    **methods,
+                }
             if _compact_method_calls_super_or_mixin(
                 methods, resolvable, method_name, method_name, ancestor_simple_names
             ):
@@ -328,6 +339,7 @@ class SeveredCooperativeSuperDetector(
 ):
     """Detect concrete subclass overrides that sever an inherited pure cooperative mixin `super()` chain."""
 
+    supports_focused_report_scope = True
     module_projection_families = (
         SeveredCooperativeSuperProjectionFamily,
         CompactModuleClassProjectionFamily,
@@ -344,19 +356,12 @@ class SeveredCooperativeSuperDetector(
         (ObservationTag.CLASS_FAMILY,),
     )
 
-    def _findings_from_compact_projection_groups_context(
+    def _findings_from_sites(
         self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
+        sites: Sequence[SeveredCooperativeSuperSite],
     ) -> list[RefactorFinding]:
-        del config
-        class_index = CompactClassFamilyIndex.require(context)
-        method_modules = SeveredCooperativeSuperProjectionFamily.modules_in(
-            projections_by_family
-        )
         findings: list[RefactorFinding] = []
-        for site in _find_severed_supers_from_compact(class_index, method_modules):
+        for site in sites:
             spec = site.spec
             findings.append(
                 self.build_finding(
@@ -378,6 +383,62 @@ class SeveredCooperativeSuperDetector(
                 )
             )
         return findings
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        target_symbols = frozenset(
+            sym
+            for sym, indexed in class_index.classes_by_symbol.items()
+            if includes_path(Path(indexed.file_path))
+        )
+        if not target_symbols:
+            return []
+        candidate_subs: set[str] = set(target_symbols)
+        for sym in class_index.classes_by_symbol:
+            if target_symbols.intersection(class_index.ancestor_symbols(sym)):
+                candidate_subs.add(sym)
+        needed_symbols: set[str] = set(candidate_subs)
+        for sub in candidate_subs:
+            needed_symbols.update(class_index.ancestor_symbols(sub))
+        needed_files = frozenset(
+            class_index.classes_by_symbol[sym].file_path
+            for sym in needed_symbols
+            if sym in class_index.classes_by_symbol
+        )
+        method_modules = tuple(
+            projection
+            for module in modules
+            if module.file_path in needed_files
+            for projection in collect_family_items(
+                module, SeveredCooperativeSuperProjectionFamily
+            )
+        )
+        sites = _find_severed_supers_from_compact(
+            class_index,
+            method_modules,
+            candidate_symbols=frozenset(candidate_subs),
+        )
+        return self._normalize_findings(self._findings_from_sites(sites), config)
+
+    def _findings_from_compact_projection_groups_context(
+        self,
+        projections_by_family: CompactProjectionGroups,
+        context: object | None,
+        config: DetectorConfig,
+    ) -> list[RefactorFinding]:
+        del config
+        class_index = CompactClassFamilyIndex.require(context)
+        method_modules = SeveredCooperativeSuperProjectionFamily.modules_in(
+            projections_by_family
+        )
+        return self._findings_from_sites(
+            _find_severed_supers_from_compact(class_index, method_modules)
+        )
 
 
 __all__ = (

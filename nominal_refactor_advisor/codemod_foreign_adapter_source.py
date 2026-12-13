@@ -27,10 +27,7 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceTextSpanReplacement,
 )
 from nominal_refactor_advisor.declared_family import ForeignAdapter
-from nominal_refactor_advisor.foreign_family import (
-    AssignmentStatement,
-    FunctionDefinition,
-)
+from nominal_refactor_advisor.foreign_family import AssignmentStatement
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.observation_families import (
     ShapeFamily,
@@ -135,6 +132,31 @@ class AdapterPropertyBodies:
         return ast.dump(renamed) == ast.dump(body.expression)
 
 
+@cache
+def _adapter_property_bodies(family: type[ForeignAdapter]) -> AdapterPropertyBodies:
+    return AdapterPropertyBodies(family)
+
+
+@cache
+def _adapter_has_mro_overlap(family: type[ForeignAdapter]) -> bool:
+    adapted = tuple(adapter.adapts for adapter in family.adapters())
+    return any(
+        first is not second and first in second.__mro__
+        for first in adapted
+        for second in adapted
+    )
+
+
+@cache
+def _adapter_families_by_members(
+    families: tuple[type[ForeignAdapter], ...],
+) -> dict[frozenset[str], tuple[type[ForeignAdapter], ...]]:
+    grouped: dict[frozenset[str], list[type[ForeignAdapter]]] = {}
+    for family in families:
+        grouped.setdefault(family.member_names(), []).append(family)
+    return {members: tuple(items) for members, items in grouped.items()}
+
+
 @dataclass(frozen=True)
 class BindArm:
     """One arm: the classes it tests, what it binds, and any extra conjuncts."""
@@ -144,29 +166,58 @@ class BindArm:
     residuals: tuple[str, ...]
 
     @classmethod
-    def parsed(
+    def _structural_parts(
         cls,
         test: ast.expr,
         body: list[ast.stmt],
-        resolver: TypeArgumentResolver,
-    ) -> tuple[str, Self] | None:
-        """(subject, arm) when the arm tests one subject and only binds names."""
-
+        *,
+        allow_residuals: bool,
+    ) -> tuple[str, ast.expr, tuple[tuple[str, ast.expr], ...], tuple[str, ...]] | None:
         match test:
             case ast.BoolOp(op=ast.And(), values=[ast.Call() as call, *rest]):
+                if not allow_residuals:
+                    return None
                 residuals = tuple(ast.dump(item) for item in rest)
             case ast.Call():
                 call, residuals = test, ()
             case _:
                 return None
         match BuiltinCallName.isinstance_arguments(call):
-            case (ast.Name(id=subject), _):
+            case (ast.Name(id=subject), type_argument):
                 pass
             case _:
                 return None
-        classes = resolver.qualified_names_of_test(call)
-        bindings = tuple(cls.binding(statement) for statement in body)
-        if classes is None or None in bindings:
+        bindings: list[tuple[str, ast.expr]] = []
+        for statement in body:
+            bound = cls.binding(statement)
+            if bound is None:
+                return None
+            bindings.append(bound)
+        return subject, type_argument, tuple(bindings), residuals
+
+    @classmethod
+    def parsed(
+        cls,
+        test: ast.expr,
+        body: list[ast.stmt],
+        resolver: TypeArgumentResolver,
+        ancestors: tuple[FunctionNode, ...] | None = None,
+    ) -> tuple[str, Self] | None:
+        """(subject, arm) when the arm tests one subject and only binds names."""
+
+        parts = cls._structural_parts(test, body, allow_residuals=True)
+        if parts is None:
+            return None
+        subject, type_argument, bindings, residuals = parts
+        if ancestors is None:
+            call = test.values[0] if isinstance(test, ast.BoolOp) else test
+            assert isinstance(call, ast.Call)
+            classes = resolver.qualified_names_of_test(call)
+        else:
+            classes = resolver.qualified_names(
+                type_argument, resolver.scope_at(ancestors)
+            )
+        if classes is None:
             return None
         return subject, cls(classes, bindings, residuals)
 
@@ -285,12 +336,8 @@ class AdapterFold:
         adapted = family.member_names()
         if set(tested) != adapted or len(tested) != len(adapted):
             return None
-        bodies = AdapterPropertyBodies(family)
-        if any(
-            first is not second and first in second.__mro__
-            for first in family.__registry__
-            for second in family.__registry__
-        ):
+        bodies = _adapter_property_bodies(family)
+        if _adapter_has_mro_overlap(family):
             return None
         properties = []
         for name in chain.names:
@@ -411,6 +458,56 @@ class AdapterBindChainAuthority(FunctionRewriteAuthority):
         )
 
 
+def _structural_conjunct_free_chain(
+    head: ast.If,
+) -> tuple[
+    str,
+    tuple[tuple[ast.expr, tuple[tuple[str, ast.expr], ...]], ...],
+    ast.stmt | None,
+] | None:
+    """Extract structural parts of a conjunct-free multi-arm bind chain without resolving types."""
+
+    arms: list[tuple[ast.expr, tuple[tuple[str, ast.expr], ...]]] = []
+    subject = ""
+    first_names: tuple[str, ...] = ()
+    first_name_set: frozenset[str] = frozenset()
+    node = head
+    while True:
+        parts = BindArm._structural_parts(
+            node.test, node.body, allow_residuals=False
+        )
+        if parts is None:
+            return None
+        arm_subject, type_argument, bindings, _ = parts
+        if not subject:
+            subject = arm_subject
+            first_names = tuple(name for name, _ in bindings)
+            first_name_set = frozenset(first_names)
+            if len(first_name_set) != len(first_names) or subject in first_name_set:
+                return None
+        elif arm_subject != subject:
+            return None
+        else:
+            arm_names = tuple(name for name, _ in bindings)
+            if len(arm_names) != len(first_names) or frozenset(arm_names) != first_name_set:
+                return None
+        arms.append((type_argument, bindings))
+        match node.orelse:
+            case [ast.If() as tail] if tail.col_offset == node.col_offset:
+                node = tail
+                continue
+            case [] | [ast.Pass()]:
+                guard: ast.stmt | None = None
+            case [ast.Continue() | ast.Return(value=None | ast.Constant()) as other]:
+                guard = other
+            case _:
+                return None
+        break
+    if len(arms) < 2:
+        return None
+    return subject, tuple(arms), guard
+
+
 class ForeignAdapterBindChainModuleFamily(
     FocusedSiteModuleFamilyMixin, ShapeFamily[ForeignFamilySiteModule]
 ):
@@ -420,29 +517,160 @@ class ForeignAdapterBindChainModuleFamily(
 
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[ForeignFamilySiteModule]:
+        if "isinstance" not in parsed_module.source:
+            return [
+                ForeignFamilySiteModule(
+                    module_name=parsed_module.module_name,
+                    sites=(),
+                )
+            ]
+        families_by_members = _adapter_families_by_members(
+            ForeignAdapter.concrete_families()
+        )
+        if not families_by_members:
+            return [
+                ForeignFamilySiteModule(
+                    module_name=parsed_module.module_name,
+                    sites=(),
+                )
+            ]
+        candidates: list[
+            tuple[
+                ast.If,
+                str,
+                tuple[tuple[ast.expr, tuple[tuple[str, ast.expr], ...]], ...],
+                ast.stmt | None,
+                tuple[FunctionNode, ...],
+            ]
+        ] = []
+        enclosing: list[FunctionNode] = []
+
+        def _walk_statements(statements: list[ast.stmt]) -> None:
+            for statement in statements:
+                match statement:
+                    case ast.FunctionDef(body=body) | ast.AsyncFunctionDef(body=body):
+                        enclosing.append(statement)
+                        _walk_statements(body)
+                        enclosing.pop()
+                    case ast.ClassDef(body=body):
+                        _walk_statements(body)
+                    case ast.If(body=body, orelse=orelse):
+                        if enclosing:
+                            structural = _structural_conjunct_free_chain(statement)
+                            if structural is not None:
+                                subject, arms, guard = structural
+                                candidates.append(
+                                    (
+                                        statement,
+                                        subject,
+                                        arms,
+                                        guard,
+                                        tuple(reversed(enclosing)),
+                                    )
+                                )
+                        _walk_statements(body)
+                        # Descend into elif chains without re-testing elif tails as heads.
+                        tail_orelse = orelse
+                        while True:
+                            match tail_orelse:
+                                case [
+                                    ast.If(
+                                        col_offset=tail_col,
+                                        body=tail_body,
+                                        orelse=next_orelse,
+                                    )
+                                ] if tail_col == statement.col_offset:
+                                    _walk_statements(tail_body)
+                                    tail_orelse = next_orelse
+                                case _:
+                                    break
+                        if tail_orelse:
+                            _walk_statements(tail_orelse)
+                    case ast.For(body=body, orelse=orelse) | ast.AsyncFor(
+                        body=body, orelse=orelse
+                    ) | ast.While(body=body, orelse=orelse):
+                        _walk_statements(body)
+                        if orelse:
+                            _walk_statements(orelse)
+                    case ast.With(body=body) | ast.AsyncWith(body=body):
+                        _walk_statements(body)
+                    case ast.Try(
+                        body=body,
+                        handlers=handlers,
+                        orelse=orelse,
+                        finalbody=finalbody,
+                    ) | ast.TryStar(
+                        body=body,
+                        handlers=handlers,
+                        orelse=orelse,
+                        finalbody=finalbody,
+                    ):
+                        _walk_statements(body)
+                        for handler in handlers:
+                            _walk_statements(handler.body)
+                        if orelse:
+                            _walk_statements(orelse)
+                        if finalbody:
+                            _walk_statements(finalbody)
+                    case ast.Match(cases=cases):
+                        for case in cases:
+                            _walk_statements(case.body)
+
+        _walk_statements(parsed_module.module.body)
+        if not candidates:
+            return [
+                ForeignFamilySiteModule(
+                    module_name=parsed_module.module_name,
+                    sites=(),
+                )
+            ]
+        resolver = TypeArgumentResolver(parsed_module)
+        matched_sites: list[tuple[ast.If, str]] = []
+        for statement, subject, raw_arms, guard, ancestors in candidates:
+            scope = resolver.scope_at(ancestors)
+            resolved_arms: list[BindArm] = []
+            tested_list: list[str] = []
+            ok = True
+            for type_argument, bindings in raw_arms:
+                classes = resolver.qualified_names(type_argument, scope)
+                if classes is None:
+                    ok = False
+                    break
+                resolved_arms.append(BindArm(classes, bindings, ()))
+                tested_list.extend(classes)
+            if not ok:
+                continue
+            tested_set = frozenset(tested_list)
+            if len(tested_set) != len(tested_list):
+                continue
+            matching_families = families_by_members.get(tested_set)
+            if not matching_families:
+                continue
+            chain = BindChain(statement, subject, tuple(resolved_arms), guard)
+            for family in matching_families:
+                if AdapterFold.proving(chain, family) is not None:
+                    matched_sites.append((statement, family.import_path()))
+        if not matched_sites:
+            return [
+                ForeignFamilySiteModule(
+                    module_name=parsed_module.module_name,
+                    sites=(),
+                )
+            ]
         index = parsed_module.syntax_index
         node_indices = {
             statement: node_index
             for node_index, statement in index.indexed_nodes_of_type(ast.If)
         }
-        resolver = TypeArgumentResolver(parsed_module)
-        shapes = []
-        for function in FunctionDefinition.within(ast.walk(parsed_module.module)):
-            for chain in BindChain.in_scope(function, resolver):
-                if not chain.conjunct_free:
-                    continue
-                for family in ForeignAdapter.concrete_families():
-                    if AdapterFold.proving(chain, family) is not None:
-                        shapes.append(
-                            ForeignFamilySiteShape(
-                                file_path=parsed_module.file_path,
-                                lineno=chain.statement.lineno,
-                                symbol=index.lexical_symbol(
-                                    node_indices[chain.statement]
-                                ),
-                                family=family.import_path(),
-                            )
-                        )
+        shapes = [
+            ForeignFamilySiteShape(
+                file_path=parsed_module.file_path,
+                lineno=statement.lineno,
+                symbol=index.lexical_symbol(node_indices[statement]),
+                family=family_path,
+            )
+            for statement, family_path in matched_sites
+        ]
         return [
             ForeignFamilySiteModule(
                 module_name=parsed_module.module_name,

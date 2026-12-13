@@ -8,7 +8,7 @@ this envelope run", combined as if they agreed."""
 from __future__ import annotations
 
 import ast
-from collections import defaultdict
+from collections import defaultdict, deque
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
@@ -54,16 +54,140 @@ class MethodCall:
         return f"{self.receiver}.{self.method}@{self.lineno}"
 
 
-def _reads(node: ast.AST) -> Iterator[str]:
-    """Local names an expression reads, and the tokens of the method calls inside it."""
+def _reads_tuple(node: ast.AST) -> tuple[str, ...]:
+    """Sorted unique local names and call tokens read inside `node`."""
 
-    for inner in ast.walk(node):
-        match inner:
-            case ast.Name(id=name, ctx=ast.Load()):
-                yield name
-            case ast.Call(func=func):
-                for receiver, method in _named_method(func):
-                    yield f"{receiver}.{method}@{inner.lineno}"
+    found: set[str] = set()
+    stack: list[ast.AST] = [node]
+    while stack:
+        inner = stack.pop()
+        if isinstance(inner, ast.Name):
+            if isinstance(inner.ctx, ast.Load):
+                found.add(inner.id)
+            continue
+        if isinstance(inner, ast.Call):
+            func = inner.func
+            if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+                found.add(f"{func.value.id}.{func.attr}@{inner.lineno}")
+        stack.extend(ast.iter_child_nodes(inner))
+    return tuple(sorted(found))
+
+
+def _target_names(target: ast.AST) -> Iterator[str]:
+    stack: list[ast.AST] = [target]
+    while stack:
+        inner = stack.pop()
+        if isinstance(inner, ast.Name):
+            yield inner.id
+        else:
+            stack.extend(ast.iter_child_nodes(inner))
+
+
+_LEAF_SKIP_TYPES: frozenset[type[ast.AST]] = frozenset(
+    (
+        ast.Name,
+        ast.Constant,
+        ast.Load,
+        ast.Store,
+        ast.Del,
+        ast.arg,
+        ast.alias,
+        ast.Pass,
+        ast.Break,
+        ast.Continue,
+        ast.Import,
+        ast.ImportFrom,
+    )
+)
+
+
+def _extract_function_facts(
+    function: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> tuple[
+    tuple[MethodCall, ...],
+    tuple[tuple[str, tuple[str, ...]], ...],
+    tuple[str, ...],
+    tuple[str, ...],
+]:
+    """Single-BFS extraction of calls, flows, iterated filters, and subset returns."""
+
+    calls: list[MethodCall] = []
+    flows: list[tuple[str, tuple[str, ...]]] = []
+    bound: dict[str, ast.expr] = {}
+    filters: set[str] = set()
+    returns: list[ast.expr] = []
+    skip_types = _LEAF_SKIP_TYPES
+    iter_children = ast.iter_child_nodes
+    queue: deque[ast.AST] = deque((function,))
+    while queue:
+        node = queue.popleft()
+        node_type = type(node)
+        if node_type in skip_types:
+            continue
+        queue.extend(iter_children(node))
+        if node_type is ast.Call:
+            match node:
+                case ast.Call(
+                    func=ast.Attribute(value=ast.Name(id=receiver), attr=method)
+                ):
+                    arg_names: set[str] = set()
+                    for argument in node.args:
+                        arg_names.update(_reads_tuple(argument))
+                    for keyword in node.keywords:
+                        arg_names.update(_reads_tuple(keyword.value))
+                    calls.append(
+                        MethodCall(
+                            receiver, method, node.lineno, tuple(sorted(arg_names))
+                        )
+                    )
+        elif node_type is ast.Assign:
+            assert isinstance(node, ast.Assign)
+            sources = _reads_tuple(node.value)
+            for target in node.targets:
+                if type(target) is ast.Name:
+                    bound[target.id] = node.value
+                    flows.append((target.id, sources))
+                else:
+                    for target_name in _target_names(target):
+                        flows.append((target_name, sources))
+        elif node_type is ast.AnnAssign or node_type is ast.AugAssign:
+            match node:
+                case ast.AnnAssign(target=ast.Name(id=name), value=value) | ast.AugAssign(
+                    target=ast.Name(id=name), value=value
+                ) if value is not None:
+                    flows.append((name, _reads_tuple(value)))
+        elif node_type is ast.NamedExpr:
+            match node:
+                case ast.NamedExpr(target=ast.Name(id=name), value=value):
+                    flows.append((name, _reads_tuple(value)))
+        elif node_type is ast.For or node_type is ast.AsyncFor:
+            match node:
+                case ast.For(
+                    iter=ast.Call(
+                        func=ast.Attribute(value=ast.Name(id=receiver), attr=method)
+                    )
+                ) | ast.AsyncFor(
+                    iter=ast.Call(
+                        func=ast.Attribute(value=ast.Name(id=receiver), attr=method)
+                    )
+                ) if receiver in _OWN_RECEIVERS:
+                    filters.add(method)
+        elif node_type is ast.Return:
+            assert isinstance(node, ast.Return)
+            if node.value is not None:
+                returns.append(node.value)
+        elif node_type in COMPREHENSION_NODES:
+            assert isinstance(node, COMPREHENSION_NODES)
+            for generator in node.generators:
+                match generator.iter:
+                    case ast.Call(
+                        func=ast.Attribute(value=ast.Name(id=receiver), attr=method)
+                    ) if receiver in _OWN_RECEIVERS:
+                        filters.add(method)
+    subset: set[str] = set()
+    for ret_value in returns:
+        subset.update(_subset(ret_value, bound))
+    return tuple(calls), tuple(flows), tuple(sorted(filters)), tuple(sorted(subset))
 
 
 @dataclass(frozen=True)
@@ -100,47 +224,6 @@ class FunctionCallsModule(RestatingSiteModule):
     sites: tuple[FunctionCallsSite, ...]
 
 
-def _calls(function: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[MethodCall, ...]:
-    return tuple(
-        MethodCall(
-            receiver,
-            method,
-            node.lineno,
-            tuple(sorted({
-                name
-                for argument in (*node.args, *(keyword.value for keyword in node.keywords))
-                for name in _reads(argument)
-            })),
-        )
-        for node in ast.walk(function)
-        if isinstance(node, ast.Call)
-        for receiver, method in _named_method(node.func)
-    )
-
-
-def _flows(function: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[tuple[str, tuple[str, ...]], ...]:
-    """Each assignment as (target name, names and call tokens its value reads)."""
-
-    flows: list[tuple[str, tuple[str, ...]]] = []
-    for node in ast.walk(function):
-        match node:
-            case ast.Assign(targets=targets, value=value):
-                sources = tuple(sorted(set(_reads(value))))
-                flows.extend(
-                    (name.id, sources)
-                    for target in targets
-                    for name in ast.walk(target)
-                    if isinstance(name, ast.Name)
-                )
-            case ast.AnnAssign(target=ast.Name(id=name), value=value) | ast.AugAssign(
-                target=ast.Name(id=name), value=value
-            ) if value is not None:
-                flows.append((name, tuple(sorted(set(_reads(value))))))
-            case ast.NamedExpr(target=ast.Name(id=name), value=value):
-                flows.append((name, tuple(sorted(set(_reads(value))))))
-    return tuple(flows)
-
-
 def _parameters(function: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[str, ...]:
     arguments = function.args
     return tuple(sorted(
@@ -150,31 +233,16 @@ def _parameters(function: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[str, 
     ))
 
 
-def _named_method(node: ast.expr) -> Iterator[tuple[str, str]]:
-    match node:
-        case ast.Attribute(value=ast.Name(id=receiver), attr=method):
-            yield (receiver, method)
-
-
-def _iterations(node: ast.AST) -> Iterator[tuple[str, bool]]:
-    """Each `cls`/`self` method whose result a `for` statement or comprehension iterates,
-    with whether an `if` clause filters it."""
-
-    match node:
-        case ast.For(iter=ast.Call(func=func)) | ast.AsyncFor(iter=ast.Call(func=func)):
-            for receiver, method in _named_method(func):
-                if receiver in _OWN_RECEIVERS:
-                    yield (method, False)
+def _filtered_methods(node: ast.AST) -> Iterator[str]:
     if isinstance(node, COMPREHENSION_NODES):
         for generator in node.generators:
-            if isinstance(generator.iter, ast.Call):
-                for receiver, method in _named_method(generator.iter.func):
-                    if receiver in _OWN_RECEIVERS:
-                        yield (method, bool(generator.ifs))
-
-
-def _filtered_methods(node: ast.AST) -> Iterator[str]:
-    return (method for method, filtered in _iterations(node) if filtered)
+            if not generator.ifs:
+                continue
+            match generator.iter:
+                case ast.Call(
+                    func=ast.Attribute(value=ast.Name(id=receiver), attr=method)
+                ) if receiver in _OWN_RECEIVERS:
+                    yield method
 
 
 def _subset(node: ast.expr | None, bound: dict[str, ast.expr], seen: frozenset[str] = frozenset()) -> Iterator[str]:
@@ -193,25 +261,6 @@ def _subset(node: ast.expr | None, bound: dict[str, ast.expr], seen: frozenset[s
             elt=ast.Name(id=element), generators=[ast.comprehension(target=ast.Name(id=target))]
         ) | ast.SetComp(elt=ast.Name(id=element), generators=[ast.comprehension(target=ast.Name(id=target))]) if element == target:
             yield from _filtered_methods(node)
-
-
-def _filters(function: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    bound = {
-        name: value
-        for node in ast.walk(function)
-        if isinstance(node, ast.Assign)
-        for target in node.targets
-        if isinstance(target, ast.Name)
-        for name, value in ((target.id, node.value),)
-    }
-    filters = {method for node in ast.walk(function) for method, _ in _iterations(node)}
-    subset = {
-        method
-        for node in ast.walk(function)
-        if isinstance(node, ast.Return)
-        for method in _subset(node.value, bound)
-    }
-    return tuple(sorted(filters)), tuple(sorted(subset))
 
 
 class FunctionCallsProjectionFamily(RestatingSiteFamily[FunctionCallsModule]):
@@ -240,10 +289,11 @@ class FunctionCallsProjectionFamily(RestatingSiteFamily[FunctionCallsModule]):
                     )
                 case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name):
                     symbol = f"{parsed_module.module_name}.{'.'.join((*qualname, name))}"
+                    calls, flows, filters, subset_of = _extract_function_facts(statement)
                     yield FunctionCallsSite(
                         parsed_module.file_path, statement.lineno, symbol, class_symbol or symbol,
-                        (name,), class_symbol, _parameters(statement), _calls(statement),
-                        _flows(statement), *_filters(statement),
+                        (name,), class_symbol, _parameters(statement), calls,
+                        flows, filters, subset_of,
                     )
 
 
@@ -286,23 +336,41 @@ class _MethodResolver:
         self.authority = class_index.declared_mro_authority
         self.known = class_index.classes_by_symbol
         self.methods = {(site.class_symbol, site.name): site for site in sites if site.class_symbol}
-        self.by_leaf: dict[str, list[str]] = defaultdict(list)
+        by_leaf: dict[str, list[str]] = defaultdict(list)
         for symbol in self.known:
-            self.by_leaf[symbol.rpartition(".")[2]].append(symbol)
+            by_leaf[symbol.rpartition(".")[2]].append(symbol)
+        self.single_by_leaf: dict[str, str] = {
+            leaf: candidates[0]
+            for leaf, candidates in by_leaf.items()
+            if len(candidates) == 1
+        }
+        self._cache: dict[tuple[str, str], FunctionCallsSite | None] = {}
 
     def resolve(self, caller: FunctionCallsSite, call: MethodCall) -> FunctionCallsSite | None:
         if call.receiver in _OWN_RECEIVERS:
             receiver = caller.class_symbol
+            if receiver not in self.known:
+                return None
         else:
-            candidates = self.by_leaf.get(call.receiver, [])
-            receiver = candidates[0] if len(candidates) == 1 else ""
-        if receiver not in self.known:
-            return None
+            receiver = self.single_by_leaf.get(call.receiver, "")
+            if not receiver:
+                return None
+        key = (receiver, call.method)
+        cached = self._cache.get(key)
+        if cached is not None or key in self._cache:
+            return cached
+        resolved: FunctionCallsSite | None = None
         for owner in self.authority.lookup_prefix(receiver):
             method = self.methods.get((owner.symbol, call.method))
             if method is not None:
-                return method
-        return None
+                resolved = method
+                break
+        self._cache[key] = resolved
+        return resolved
+
+
+def _site_key(site: FunctionCallsSite) -> tuple[str, int, str]:
+    return (site.file_path, site.lineno, site.symbol)
 
 
 def _sibling_reads(
@@ -319,24 +387,67 @@ def _sibling_reads(
     ]
     if not pairs:
         return
+    pairs_by_filtered: dict[
+        tuple[str, int, str], list[tuple[int, FunctionCallsSite, FunctionCallsSite]]
+    ] = defaultdict(list)
+    filtered_names: set[str] = set()
+    for pair_index, (filtered, query) in enumerate(pairs):
+        pairs_by_filtered[_site_key(filtered)].append((pair_index, filtered, query))
+        filtered_names.add(filtered.name)
+    wrapper_inner_keys: dict[tuple[str, int, str], frozenset[tuple[str, int, str]]] = {}
+
+    def _inner_keys(wrapper: FunctionCallsSite) -> frozenset[tuple[str, int, str]]:
+        key = _site_key(wrapper)
+        cached = wrapper_inner_keys.get(key)
+        if cached is not None:
+            return cached
+        resolved_keys = frozenset(
+            _site_key(inner_method)
+            for inner_call in wrapper.calls
+            if (inner_method := resolver.resolve(wrapper, inner_call)) is not None
+        )
+        wrapper_inner_keys[key] = resolved_keys
+        return resolved_keys
+
     for reader in sites:
-        resolved = [(call, method) for call in reader.calls if (method := resolver.resolve(reader, call))]
-        for filtered, query in pairs:
-            if reader in (filtered, query) or query.name in reader.filters:
+        if not any(call.method in filtered_names for call in reader.calls):
+            continue
+        resolved: list[tuple[MethodCall, FunctionCallsSite, tuple[str, int, str]]] = []
+        first_call_by_key: dict[tuple[str, int, str], MethodCall] = {}
+        calls_by_key: dict[tuple[str, int, str], list[MethodCall]] = defaultdict(list)
+        for call in reader.calls:
+            method = resolver.resolve(reader, call)
+            if method is None:
                 continue
-            filtered_call = next((call for call, method in resolved if method == filtered), None)
-            if filtered_call is None:
+            method_key = _site_key(method)
+            resolved.append((call, method, method_key))
+            if method_key not in first_call_by_key:
+                first_call_by_key[method_key] = call
+            calls_by_key[method_key].append(call)
+        matched_pairs: list[tuple[int, FunctionCallsSite, FunctionCallsSite, MethodCall]] = []
+        for method_key, filtered_call in first_call_by_key.items():
+            for pair_index, filtered, query in pairs_by_filtered.get(method_key, ()):
+                matched_pairs.append((pair_index, filtered, query, filtered_call))
+        if not matched_pairs:
+            continue
+        matched_pairs.sort(key=lambda item: item[0])
+        reader_key = _site_key(reader)
+        for _pair_index, filtered, query, filtered_call in matched_pairs:
+            filtered_key = _site_key(filtered)
+            query_key = _site_key(query)
+            if reader_key == filtered_key or reader_key == query_key:
+                continue
+            if query.name in reader.filters:
                 continue
             candidates: list[SiblingQueryRead] = [
                 SiblingQueryRead(reader, filtered, query, filtered_call, call)
-                for call, method in resolved
-                if method == query
+                for call in calls_by_key.get(query_key, ())
             ]
-            for call, wrapper in resolved:
-                if wrapper in (filtered, query):
+            for call, wrapper, wrapper_key in resolved:
+                if wrapper_key == filtered_key or wrapper_key == query_key:
                     continue
-                inner = [resolver.resolve(wrapper, inner_call) for inner_call in wrapper.calls]
-                if query in inner and filtered not in inner:
+                inner_keys = _inner_keys(wrapper)
+                if query_key in inner_keys and filtered_key not in inner_keys:
                     candidates.append(
                         WrappedSiblingQueryRead(reader, filtered, query, filtered_call, call, wrapper)
                     )
