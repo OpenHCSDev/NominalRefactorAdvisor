@@ -15,6 +15,7 @@ from nominal_refactor_advisor.ast_tools import (
     ParsedModuleSet,
     collect_family_items,
 )
+from nominal_refactor_advisor.class_index import CompactModuleClassHeader
 from nominal_refactor_advisor.detectors._base import DetectorConfig
 from nominal_refactor_advisor.detectors._relocation_escapes import (
     FileScopedEscapeDetector,
@@ -31,10 +32,13 @@ from nominal_refactor_advisor.semantic_algebra import ObjectFamilyShape
 from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.unread_marker_observations import (
+    ClassHeader,
     MemberlessClassSiteFamily,
     ModuleNameUses,
     collect_module_class_headers,
 )
+
+_INDENTED_CLASS_RE = re.compile(r"^[ \t]+class ", re.MULTILINE)
 
 
 @dataclass(frozen=True)
@@ -101,12 +105,26 @@ class UnreadCapabilityMarkerDetector(
         )
         if not target_sites:
             return []
-        # Fast header-only precheck across the repo before any expression walks.
-        headers = tuple(
-            header
-            for module in modules
-            for header in collect_module_class_headers(module)
-        )
+        # Fast header-only precheck across the repo before any expression walks:
+        # reuse cached CompactModuleClassHeader for top-level classes and only
+        # wake ASTs on the rare modules containing indented (nested) `class ` defs.
+        compact_headers = CompactModuleClassHeader.from_modules(modules.modules)
+        headers_list: list[ClassHeader] = []
+        for module, compact_header in zip(modules.modules, compact_headers):
+            if _INDENTED_CLASS_RE.search(module.source) is not None:
+                headers_list.extend(collect_module_class_headers(module))
+            else:
+                for cls in compact_header.classes:
+                    headers_list.append(
+                        ClassHeader(
+                            cls.simple_name,
+                            tuple(
+                                base.rsplit(".", 1)[-1]
+                                for base in cls.declared_base_names
+                            ),
+                        )
+                    )
+        headers = tuple(headers_list)
         declarations = Counter(header.name for header in headers)
         bases_by_class = {header.name: frozenset(header.bases) for header in headers}
         inheritors = Counter(base for header in headers for base in header.bases)

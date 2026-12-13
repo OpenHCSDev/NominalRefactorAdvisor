@@ -17,6 +17,7 @@ from nominal_refactor_advisor.ast_tools import (
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactClassReferenceResolver,
+    CompactModuleClassHeader,
     CompactModuleClassProjection,
     CompactModuleClassProjectionFamily,
 )
@@ -605,7 +606,7 @@ class OmittedOptionalCapabilityArgDetector(
         caller_modules: Sequence[OmittedOptionalArgProjectionModule],
         methods_map: dict[tuple[str, str], _OptionalKwargMethod],
         direct_self_map: dict[str, frozenset[str]],
-        class_projections: Sequence[CompactModuleClassProjection],
+        class_projections: Sequence[CompactModuleClassHeader],
         class_index: CompactClassFamilyIndex,
         includes_path: Callable[[Path], bool] | None = None,
     ) -> list[RefactorFinding]:
@@ -813,24 +814,11 @@ class OmittedOptionalCapabilityArgDetector(
                             need_resolver_paths.add(proj.file_path)
             if not has_matching_call:
                 return []
-            if need_resolver_paths:
-                resolver_mods = tuple(
-                    module
-                    for module in caller_candidates
-                    if module.file_path in need_resolver_paths
-                )
-                CollectedFamilyCacheContext.preload_family_batches(
-                    resolver_mods, CompactModuleClassProjectionFamily
-                )
-                class_projections = tuple(
-                    projection
-                    for module in resolver_mods
-                    for projection in collect_family_items(
-                        module, CompactModuleClassProjectionFamily
-                    )
-                )
-            else:
-                class_projections = ()
+            class_projections = (
+                CompactModuleClassHeader.from_modules(modules.modules)
+                if need_resolver_paths
+                else ()
+            )
             class_index = CompactClassFamilyIndex.from_modules(modules.modules)
         direct_self_map: dict[str, frozenset[str]] = {}
         for mod in caller_modules:
