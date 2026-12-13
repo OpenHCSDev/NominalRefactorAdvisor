@@ -33,7 +33,10 @@ from nominal_refactor_advisor.ast_annotation_types import (
     _parse_annotation_expr,
 )
 from nominal_refactor_advisor.ast_field_decoders import match_guards, match_patterns
-from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.ast_tools import (
+    ParsedModule,
+    PresenceSiteModuleFamilyMixin,
+)
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.observation_families import ShapeFamily
 from nominal_refactor_advisor.observation_shapes import LinenoSymbolObservationMixin
@@ -419,7 +422,9 @@ def _iter_module_functions(
                     stack.append(case.body)
 
 
-class StringKeySiteFamily(ShapeFamily[StringKeySiteModule]):
+class StringKeySiteFamily(
+    PresenceSiteModuleFamilyMixin, ShapeFamily[StringKeySiteModule]
+):
     """Every if/elif chain and match statement whose arms select by string literal."""
 
     item_type = StringKeySiteModule

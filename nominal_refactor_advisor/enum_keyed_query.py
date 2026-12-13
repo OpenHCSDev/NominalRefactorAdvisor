@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from nominal_refactor_advisor.ast_tools import (
@@ -637,6 +638,16 @@ class EnumKeyedDerivedMapFacadeModuleProjectionFamily(
     """Persist module-local enum-keyed facade shapes for compact joins."""
 
     item_type = EnumKeyedDerivedMapFacadeModuleProjection
+    focused_report_local_only = True
+
+    @classmethod
+    def has_focused_report_targets(cls, items: Sequence[object]) -> bool:
+        del cls
+        return any(
+            bool(item.components)
+            for item in items
+            if isinstance(item, EnumKeyedDerivedMapFacadeModuleProjection)
+        )
 
     @classmethod
     def collect(

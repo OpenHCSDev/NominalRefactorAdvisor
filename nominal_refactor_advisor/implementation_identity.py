@@ -11,12 +11,29 @@ import keyword
 from pathlib import Path
 import re
 import sys
-from types import ModuleType
+from types import FunctionType, ModuleType
 from typing import Self, get_args
 
-from nominal_refactor_advisor.scan_cache import ScanCache
-
 _ANNOTATION_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_NON_GENERIC_TYPES: frozenset[type] = frozenset(
+    {FunctionType, type, ModuleType, str, int, float, bool, bytes, type(None)}
+)
+_LEAF_NON_DEPENDENCY_TYPES: frozenset[type] = frozenset(
+    {
+        str,
+        int,
+        float,
+        bool,
+        bytes,
+        type(None),
+        tuple,
+        list,
+        dict,
+        set,
+        frozenset,
+        re.Pattern,
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -175,6 +192,8 @@ class _DependencyGraph:
         graph has cycles, so reach is assigned per strongly connected component
         (Tarjan, iteratively): every member of a cycle reaches the same modules.
         """
+        if type(root) in _LEAF_NON_DEPENDENCY_TYPES:
+            return 0
         known = self._reached.get(id(root))
         if known is not None:
             return known
@@ -237,6 +256,9 @@ class _DependencyGraph:
         return node
 
     def _derived(self, value: object) -> _DependencyNode:
+        value_type = type(value)
+        if value_type in _LEAF_NON_DEPENDENCY_TYPES:
+            return _DependencyNode(value, (), ())
         module_names: list[str] = []
         dependencies: list[object] = []
         module_name = _module_name(value)
@@ -246,28 +268,49 @@ class _DependencyGraph:
             module_name is None or module_name.partition(".")[0] in self.expansion_roots
         )
 
+        if value_type is FunctionType:
+            wrapped = getattr(value, "__wrapped__", None)
+            if wrapped is not None and wrapped is not value:
+                dependencies.append(wrapped)
+            if expands_dependencies:
+                dependencies.extend(_callable_dependencies(value))
+            filtered = tuple(
+                dep for dep in dependencies if type(dep) not in _LEAF_NON_DEPENDENCY_TYPES
+            )
+            return _DependencyNode(value, tuple(module_names), filtered)
+
         if isinstance(value, type) and expands_dependencies:
             for owner in value.__mro__:
+                if owner is object:
+                    continue
                 if AnswerFreeDeclaration.contributes_to(owner):
-                    dependencies.extend(tuple(vars(owner).values()))
+                    for attr in vars(owner).values():
+                        if type(attr) not in _LEAF_NON_DEPENDENCY_TYPES:
+                            dependencies.append(attr)
         elif is_dataclass(value) and not isinstance(value, type):
-            module_names.append(type(value).__module__)
-            dependencies.append(type(value))
+            module_names.append(value_type.__module__)
+            dependencies.append(value_type)
             dependencies.extend(
                 getattr(value, declared_field.name) for declared_field in fields(value)
             )
         elif callable(value) and module_name is None:
-            module_names.append(type(value).__module__)
+            module_names.append(value_type.__module__)
 
-        dependencies.extend(get_args(value))
+        if value_type not in _NON_GENERIC_TYPES:
+            dependencies.extend(get_args(value))
         dependencies.extend(_descriptor_dependencies(value))
         if expands_dependencies:
             dependencies.extend(_callable_dependencies(value))
-        return _DependencyNode(value, tuple(module_names), tuple(dependencies))
+        filtered = tuple(
+            dep for dep in dependencies if type(dep) not in _LEAF_NON_DEPENDENCY_TYPES
+        )
+        return _DependencyNode(value, tuple(module_names), filtered)
 
 
-@ScanCache.cached
+@cache
 def _dependency_graph(expansion_roots: frozenset[str]) -> _DependencyGraph:
+    """Process-cached dependency graph: reads only imported declarations, which
+    cannot change during a live Python process."""
     return _DependencyGraph(expansion_roots)
 
 

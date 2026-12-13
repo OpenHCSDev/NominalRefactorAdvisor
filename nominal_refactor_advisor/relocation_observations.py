@@ -39,7 +39,11 @@ from nominal_refactor_advisor.ast_projection import (
     ExpressionReference,
     ShallowAstNodeProbe,
 )
-from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact
+from nominal_refactor_advisor.ast_tools import (
+    ParsedModule,
+    ParsedModuleFact,
+    PresenceSiteModuleFamilyMixin,
+)
 from nominal_refactor_advisor.class_index import (
     ABSTRACT_METHOD_DECORATOR,
     CLASS_METHOD_DECORATOR,
@@ -1353,7 +1357,9 @@ class LambdaFoldSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
                 )
 
 
-class ChurchDispatchSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
+class ChurchDispatchSiteFamily(
+    PresenceSiteModuleFamilyMixin, RestatingSiteFamily[RestatingSiteModule]
+):
     """A concrete class-family override that only picks/calls a parameter or no-ops."""
 
     item_type = RestatingSiteModule

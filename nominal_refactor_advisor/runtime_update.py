@@ -47,6 +47,7 @@ class UpdateRuntime(RuntimeUpdateOperation):
         if revision == previous.manifest.revision:
             print(f'Runtime unchanged: {revision} at {previous.root}')
             return 0
+        self.layout.prune_unreferenced_runtimes(writer)
         build = RuntimeBuild(
             **(asdict(self.settings) | {'revision': revision}),
             layout=self.layout, source=previous.manifest.repository,

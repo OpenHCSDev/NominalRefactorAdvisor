@@ -377,7 +377,7 @@ class CollectedFamilyContentSignatureIndexPayload:
     ]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, repr=False)
 class CollectedFamilyCacheIdentity(StoredDataclassState):
     """Invalidation identity for one collected family in one parsed module."""
 
@@ -387,6 +387,17 @@ class CollectedFamilyCacheIdentity(StoredDataclassState):
     family_schema: CollectedFamilySchemaIdentity
     python_version: PythonVersion
     schema: CollectedFamilyCacheSchema
+
+    def __repr__(self) -> str:
+        return (
+            f"CollectedFamilyCacheIdentity("
+            f"path={self.path!r}, "
+            f"module_name={self.module_name!r}, "
+            f"source_signature={self.source_signature!r}, "
+            f"family_schema={self.family_schema!r}, "
+            f"python_version={self.python_version!r}, "
+            f"schema={self.schema!r})"
+        )
 
     @cached_property
     def cache_token(self) -> str:
@@ -398,11 +409,23 @@ class CollectedFamilyCacheIdentity(StoredDataclassState):
         return ""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, repr=False)
 class CollectedFamilyDemandCacheIdentity(CollectedFamilyCacheIdentity):
     """A non-authoritative focused view keyed by its exact report demand."""
 
     demand_signature: str
+
+    def __repr__(self) -> str:
+        return (
+            f"CollectedFamilyDemandCacheIdentity("
+            f"path={self.path!r}, "
+            f"module_name={self.module_name!r}, "
+            f"source_signature={self.source_signature!r}, "
+            f"family_schema={self.family_schema!r}, "
+            f"python_version={self.python_version!r}, "
+            f"schema={self.schema!r}, "
+            f"demand_signature={self.demand_signature!r})"
+        )
 
     @property
     def projection_signature(self) -> str:
@@ -546,6 +569,13 @@ class CollectedFamilyContentSignatureIndex:
 class CollectedFamilyDemand:
     """Base type for report-derived projection demands on a `CollectedFamily`."""
 
+    uses_base_cache_entries: ClassVar[bool] = False
+
+    def includes_context_module(self, module_name: str) -> bool:
+        """Whether one context module can contribute facts under this demand."""
+        del module_name
+        return True
+
     def load_context_signature(
         self,
         source: object,
@@ -565,6 +595,11 @@ class CollectedFamilyPresenceDemand(CollectedFamilyDemand):
     """Whether context facts can share evidence with any report-target fact."""
 
     include_context: bool
+    uses_base_cache_entries: ClassVar[bool] = True
+
+    def includes_context_module(self, module_name: str) -> bool:
+        del module_name
+        return self.include_context
 
     def load_context_signature(
         self,
@@ -575,6 +610,33 @@ class CollectedFamilyPresenceDemand(CollectedFamilyDemand):
     ) -> str | None:
         del demand_signature
         if not self.include_context:
+            return empty_signature
+        return source.load_content_signature(family)  # type: ignore[attr-defined]
+
+
+@dataclass(frozen=True)
+class CollectedFamilyModuleSubsetDemand(CollectedFamilyDemand):
+    """Context facts restricted to a proved subset of module names.
+
+    Included context modules reuse unmodified base cache entries directly;
+    excluded context modules are skipped with zero cache lookup or build work.
+    """
+
+    included_module_names: frozenset[str]
+    uses_base_cache_entries: ClassVar[bool] = True
+
+    def includes_context_module(self, module_name: str) -> bool:
+        return module_name in self.included_module_names
+
+    def load_context_signature(
+        self,
+        source: object,
+        family: type[CollectedFamily[object]],
+        empty_signature: str,
+        demand_signature: str,
+    ) -> str | None:
+        del demand_signature
+        if source.module_name not in self.included_module_names:  # type: ignore[attr-defined]
             return empty_signature
         return source.load_content_signature(family)  # type: ignore[attr-defined]
 
@@ -2262,6 +2324,20 @@ class FocusedSiteModuleFamilyMixin:
         return any(bool(item.sites) for item in items)  # type: ignore[attr-defined]
 
 
+def _site_items_have_sites(items: tuple[object, ...], config: object) -> bool:
+    del config
+    return any(bool(item.sites) for item in items)  # type: ignore[attr-defined]
+
+
+class PresenceSiteModuleFamilyMixin:
+    """Cross-module site family whose context modules are needed only when target
+    modules contain at least one site."""
+
+    report_presence_predicate: ClassVar[
+        Callable[[tuple[object, ...], object], bool] | None
+    ] = staticmethod(_site_items_have_sites)
+
+
 class CollectedFamily(
     SharedRegistryRootBase,
     Generic[ShapeItemT],
@@ -2371,6 +2447,10 @@ class CollectedFamily(
             if not demand.include_context:
                 return []
             return cls.collect_source(source_module, syntax_index)
+        if isinstance(demand, CollectedFamilyModuleSubsetDemand):
+            if source_module.module_name not in demand.included_module_names:
+                return []
+            return cls.collect_source(source_module, syntax_index)
         if cls.source_demand_collector is None:
             return None
         items = cls.source_demand_collector(source_module, syntax_index, demand)
@@ -2388,6 +2468,12 @@ class CollectedFamily(
 
         if isinstance(demand, CollectedFamilyPresenceDemand):
             return None if demand.include_context else []
+        if isinstance(demand, CollectedFamilyModuleSubsetDemand):
+            return (
+                None
+                if parsed_module.module_name in demand.included_module_names
+                else []
+            )
         if cls.ast_demand_collector is None:
             return None
         items = cls.ast_demand_collector(parsed_module, demand)
@@ -2415,6 +2501,8 @@ class CollectedFamily(
 
         if isinstance(demand, CollectedFamilyPresenceDemand):
             return demand.include_context
+        if isinstance(demand, CollectedFamilyModuleSubsetDemand):
+            return bool(demand.included_module_names)
         predicate = cls.report_demand_context_predicate
         return True if predicate is None else predicate(demand)
 
@@ -2422,6 +2510,8 @@ class CollectedFamily(
     def can_collect_demanded_source(cls, demand: object) -> bool:
         if isinstance(demand, CollectedFamilyPresenceDemand):
             return not demand.include_context or cls.source_collector is not None
+        if isinstance(demand, CollectedFamilyModuleSubsetDemand):
+            return not demand.included_module_names or cls.source_collector is not None
         return cls.source_demand_collector is not None
 
     @classmethod
@@ -3238,6 +3328,36 @@ def collected_family_demand_cache_signature(demand: object) -> str:
     ).hexdigest()
 
 
+@ScanCache.cached
+def _cached_family_cache_identity(
+    path: str,
+    module_name: str,
+    source_signature: str,
+    family: type[CollectedFamily[object]],
+    demand_signature: str,
+) -> CollectedFamilyCacheIdentity:
+    family_schema = CollectedFamilySchemaIdentity.from_family(family)
+    python_version = PythonVersion.running()
+    if not demand_signature:
+        return CollectedFamilyCacheIdentity(
+            path=path,
+            module_name=module_name,
+            source_signature=source_signature,
+            family_schema=family_schema,
+            python_version=python_version,
+            schema=collected_family_cache_schema,
+        )
+    return CollectedFamilyDemandCacheIdentity(
+        path=path,
+        module_name=module_name,
+        source_signature=source_signature,
+        family_schema=family_schema,
+        python_version=python_version,
+        schema=collected_family_cache_schema,
+        demand_signature=demand_signature,
+    )
+
+
 @dataclass(frozen=True)
 class CollectedFamilyCacheContext(ModulePathRecord):
     """One source-owned authority for collected-family cache operations."""
@@ -3378,30 +3498,17 @@ class CollectedFamilyCacheContext(ModulePathRecord):
         except UnicodeDecodeError:
             return None
 
-    @ScanCache.cached
     def identity(
         self,
         family: type[CollectedFamily[ShapeItemT]],
         demand_signature: str = "",
     ) -> CollectedFamilyCacheIdentity:
-        identity = CollectedFamilyCacheIdentity(
-            path=self.identity_path_text,
-            module_name=self.module_name,
-            source_signature=self.source_signature,
-            family_schema=CollectedFamilySchemaIdentity.from_family(family),
-            python_version=PythonVersion.running(),
-            schema=collected_family_cache_schema,
-        )
-        if not demand_signature:
-            return identity
-        return CollectedFamilyDemandCacheIdentity(
-            path=identity.path,
-            module_name=identity.module_name,
-            source_signature=identity.source_signature,
-            family_schema=identity.family_schema,
-            python_version=identity.python_version,
-            schema=identity.schema,
-            demand_signature=demand_signature,
+        return _cached_family_cache_identity(
+            self.identity_path_text,
+            self.module_name,
+            self.source_signature,
+            cast(type[CollectedFamily[object]], family),
+            demand_signature,
         )
 
     def entry_exists(

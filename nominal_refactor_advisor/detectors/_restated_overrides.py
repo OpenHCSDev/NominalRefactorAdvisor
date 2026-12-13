@@ -148,15 +148,6 @@ class OwnDictKeyReadProjectionFamily(RestatingSiteFamily[OwnDictKeyReadModule]):
             )
 
 
-def _compact_class_repo_context_from_groups(
-    projections_by_family: CompactProjectionGroups,
-) -> CompactClassRepositoryContext:
-    return CompactClassRepositoryContext.from_projections(
-        CompactModuleClassProjectionFamily.modules_in(projections_by_family),
-        DetectorConfig(),
-    )
-
-
 class RestatedOverrideDetector(
     ClassRestatementDetector[object, RestatedOverrideCandidate],
     CompactMultiProjectionCandidateDetector[RestatedOverrideCandidate],
@@ -169,7 +160,7 @@ class RestatedOverrideDetector(
         OwnDictKeyReadProjectionFamily,
     )
     compact_shared_group_context_builder = staticmethod(
-        _compact_class_repo_context_from_groups
+        CompactClassRepositoryContext.from_projection_groups
     )
 
     finding_spec = finding_spec_template(

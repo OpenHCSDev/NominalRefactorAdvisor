@@ -75,10 +75,14 @@ class ScanCache:
                 pass
 
     def memoized(self, function: Callable[P, T]) -> Callable[P, T]:
-        if function not in self._functions:
-            self._functions[function] = lru_cache(maxsize=None)(function)
+        cached = self._functions.get(function)
+        if cached is None:
+            cached = lru_cache(maxsize=None)(function)
+            self._functions[function] = cached
         # Each key retains only a memoized wrapper of that same callable.
-        return cast(Callable[P, T], self._functions[function])
+        # Keep the type argument quoted so `Callable[P, T]` is never
+        # subscripted at runtime on the hot path.
+        return cast("Callable[P, T]", cached)
 
     @classmethod
     def cached(cls, function: Callable[P, T]) -> Callable[P, T]:
@@ -88,7 +92,11 @@ class ScanCache:
             if active is None:
                 with cls.scope():
                     return invoke(*args, **kwargs)
-            return active.memoized(function)(*args, **kwargs)
+            cached = active._functions.get(function)
+            if cached is None:
+                cached = lru_cache(maxsize=None)(function)
+                active._functions[function] = cached
+            return cast("Callable[P, T]", cached)(*args, **kwargs)
 
         return invoke
 

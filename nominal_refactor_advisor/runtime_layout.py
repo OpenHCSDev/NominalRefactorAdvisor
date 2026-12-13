@@ -13,7 +13,9 @@ import fcntl
 from functools import cached_property
 from importlib.metadata import Distribution, distributions
 import json
+import os
 from pathlib import Path
+import shutil
 import sys
 from typing import BinaryIO, ClassVar, overload
 
@@ -203,6 +205,133 @@ class RuntimeLayout:
         ref = RuntimeRef(root)
         ref.manifest
         return ref
+
+    def prune_unreferenced_runtimes(
+        self,
+        writer: RuntimeWrite,
+        *,
+        keep_newest: int = 2,
+    ) -> tuple[Path, ...]:
+        """Remove retired runtime directories with zero live /proc readers.
+
+        Preserves `current`, the `keep_newest` newest runtimes, the running
+        interpreter's own prefix, any runtime referenced by any process in
+        `/proc` (`exe`, `cwd`, `maps`, `fd`), and any directory containing a
+        nested mountpoint. Fails closed (deletes nothing) if `/proc` is absent.
+        """
+        writer.require(self)
+        if not self.runtimes.is_dir():
+            return ()
+        proc_root = Path("/proc")
+        if not proc_root.is_dir():
+            return ()
+        runtimes_root = self.runtimes.resolve(strict=True)
+        referenced = _referenced_runtime_names(proc_root, runtimes_root)
+        mountpoints = _active_mountpoints(proc_root)
+        protected: set[str] = set(referenced)
+        if self.current.exists():
+            try:
+                cur_resolved = self.current.resolve(strict=True)
+                if cur_resolved.is_relative_to(runtimes_root):
+                    protected.add(cur_resolved.relative_to(runtimes_root).parts[0])
+            except OSError:
+                return ()
+        running_prefix = Path(sys.prefix).resolve()
+        if running_prefix.is_relative_to(runtimes_root):
+            rel_parts = running_prefix.relative_to(runtimes_root).parts
+            if rel_parts:
+                protected.add(rel_parts[0])
+        candidates: list[tuple[int, Path]] = []
+        for entry in runtimes_root.iterdir():
+            if not entry.is_dir() or entry.is_symlink():
+                continue
+            try:
+                mtime_ns = entry.stat().st_mtime_ns
+            except OSError:
+                continue
+            candidates.append((mtime_ns, entry))
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        for _mtime, entry in candidates[: max(keep_newest, 0)]:
+            protected.add(entry.name)
+        removed: list[Path] = []
+        for _mtime, entry in candidates:
+            if entry.name in protected:
+                continue
+            resolved_entry = entry.resolve()
+            if not resolved_entry.is_relative_to(runtimes_root) or resolved_entry == runtimes_root:
+                continue
+            if any(
+                mp == resolved_entry or mp.is_relative_to(resolved_entry)
+                for mp in mountpoints
+            ):
+                continue
+            try:
+                shutil.rmtree(resolved_entry)
+            except OSError:
+                continue
+            removed.append(resolved_entry)
+        if removed:
+            print(
+                f"Pruned {len(removed)} unreferenced NRA runtime(s) under {runtimes_root}",
+                file=sys.stderr,
+                flush=True,
+            )
+        return tuple(removed)
+
+
+def _referenced_runtime_names(proc_root: Path, runtimes_root: Path) -> set[str]:
+    prefix = f"{runtimes_root}/"
+    referenced: set[str] = set()
+    try:
+        entries = os.listdir(proc_root)
+    except OSError:
+        return referenced
+    for pid in entries:
+        if not pid.isdigit():
+            continue
+        pid_dir = proc_root / pid
+        for link_name in ("exe", "cwd"):
+            try:
+                target = os.readlink(pid_dir / link_name)
+            except OSError:
+                continue
+            if target.startswith(prefix):
+                referenced.add(target[len(prefix) :].split("/", 1)[0])
+        try:
+            maps_text = (pid_dir / "maps").read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            maps_text = ""
+        if prefix in maps_text:
+            for line in maps_text.splitlines():
+                idx = line.find(prefix)
+                if idx != -1:
+                    referenced.add(line[idx + len(prefix) :].split("/", 1)[0])
+        try:
+            fd_names = os.listdir(pid_dir / "fd")
+        except OSError:
+            fd_names = []
+        for fd_name in fd_names:
+            try:
+                target = os.readlink(pid_dir / "fd" / fd_name)
+            except OSError:
+                continue
+            if target.startswith(prefix):
+                referenced.add(target[len(prefix) :].split("/", 1)[0])
+    return referenced
+
+
+def _active_mountpoints(proc_root: Path) -> tuple[Path, ...]:
+    mountinfo = proc_root / "self" / "mountinfo"
+    try:
+        lines = mountinfo.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return ()
+    points: list[Path] = []
+    for line in lines:
+        fields = line.split(" ")
+        if len(fields) >= 5:
+            points.append(Path(fields[4].replace("\\040", " ")))
+    return tuple(points)
 
 
 @dataclass(frozen=True)

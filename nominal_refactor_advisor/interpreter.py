@@ -6,6 +6,7 @@ equal to the running value.
 
 from __future__ import annotations
 
+from functools import cache
 import sys
 from typing import NamedTuple, Self
 
@@ -17,6 +18,7 @@ class PythonVersion(NamedTuple):
     minor: int
 
     @classmethod
+    @cache
     def running(cls) -> Self:
         return cls(sys.version_info.major, sys.version_info.minor)
 
@@ -28,6 +30,7 @@ class CompilerIdentity(NamedTuple):
     version: PythonVersion
 
     @classmethod
+    @cache
     def running(cls) -> Self:
         return cls(sys.implementation.name, PythonVersion.running())
 
@@ -39,5 +42,6 @@ class InterpreterBuild(NamedTuple):
     version: str
 
     @classmethod
+    @cache
     def running(cls) -> Self:
         return cls(sys.implementation.name, sys.version)

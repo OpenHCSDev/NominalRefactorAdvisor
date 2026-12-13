@@ -35,6 +35,7 @@ from nominal_refactor_advisor.ast_projection import (
 from nominal_refactor_advisor.ast_tools import (
     ParsedModule,
     ParsedModuleSet,
+    PresenceSiteModuleFamilyMixin,
     PythonSourcePathPolicy,
     collect_family_items,
 )
@@ -990,7 +991,7 @@ class _OomRetryHandlerVisitor(ast.NodeVisitor):
         del node
 
 
-class OomRetryLoopSiteFamily(RestatingSiteFamily):
+class OomRetryLoopSiteFamily(PresenceSiteModuleFamilyMixin, RestatingSiteFamily):
     """Collect functions hand-rolling OOM `except` backoff/retry handlers."""
 
     item_type = RestatingSiteModule
