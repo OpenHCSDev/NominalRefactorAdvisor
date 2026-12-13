@@ -2377,7 +2377,7 @@ class ComposedAncestry:
         )
         abstract_owners = (
             self.owners
-            if proof.collects_mro_abstract_methods()
+            if proof.preserves_plain_abstract_methods()
             else tuple(
                 owner
                 for owner in self.owners
@@ -4885,8 +4885,8 @@ class MixinCreation:
     """A new class declares selected members from an anchor; nothing uses it yet.
 
     The class is a root (`[mixin, object]`), or, when the block declares abstract
-    methods, an `ABC` (`[mixin, ABC, object]`), inserted right before the anchor in
-    the anchor's module, so
+    methods for `ABC` composers, an `ABC` (`[mixin, ABC, object]`), inserted right
+    before the anchor in the anchor's module, so
     every free name of the copied statements is bound there exactly as in the
     anchor. Each statement must move without reading the anchor's class scope
     or learning its owner. Creating it changes no behaviour; each restating
@@ -4927,8 +4927,11 @@ class MixinCreation:
     carrying the anchor's decorator; otherwise it is a plain class."""
     documentation: KeptDocumentation
     """The docstrings the mixin's one copy keeps, judged across every composer."""
-    abstract_names: tuple[str, ...] = ()
-    """The block's abstract methods: when there are any, the mixin is an `ABC`."""
+    inherits_abc: bool = False
+    """True when abstract methods are extracted from `ABC` composers so the mixin
+    derives from `ABC` and preserves `ABCMeta.__abstractmethods__` enforcement.
+    When no composer derives from `ABC` (e.g. plain `@abstractmethod` contracts
+    composed into Qt/Textual metaclasses), the mixin remains a plain class."""
 
     @classmethod
     def require(
@@ -5036,12 +5039,19 @@ class MixinCreation:
         # mixin's keyword-only-ness: one already keyword-only, made so by an earlier
         # step, needs a keyword-only mixin just as a reordered one does.
         composers = tuple(OverlapClass.for_symbol(snapshot, symbol) for symbol in composer_symbols)
-        if abstract_names:
+        all_composers = (anchor, *composers)
+        inherits_abc = False
+        if abstract_names and any(
+            cls.derives_from_abc(snapshot, composer) for composer in all_composers
+        ):
+            inherits_abc = True
             NeedsInput.every(
                 lambda: cls.abc_import(snapshot, anchor),
                 *(
-                    lambda composer=composer: cls.require_abstract_composer(snapshot, composer, abstract_names)
-                    for composer in (anchor, *composers)
+                    lambda composer=composer: cls.require_abstract_composer(
+                        snapshot, composer, abstract_names
+                    )
+                    for composer in all_composers
                 ),
             )
         holds_fields = any(
@@ -5072,26 +5082,35 @@ class MixinCreation:
             any(not composer.lays_out_instance_dict for composer in (anchor, *composers)),
             holds_fields,
             KeptDocumentation((anchor, *composers), restated.deleted_names),
-            abstract_names,
+            inherits_abc,
         )
 
     @staticmethod
+    def derives_from_abc(snapshot: CodemodSourceSnapshot, composer: OverlapClass) -> bool:
+        """Whether `composer` already derives from `abc.ABC` in its static C3 MRO."""
+
+        return any(
+            ".".join(reference.resolved_parts) == native_identity(ABC)
+            for indexed in require_static_c3(snapshot, composer.facts)
+            for reference in indexed.base_references
+        )
+
+    @classmethod
     def require_abstract_composer(
-        snapshot: CodemodSourceSnapshot, composer: OverlapClass, abstract_names: tuple[str, ...]
+        cls,
+        snapshot: CodemodSourceSnapshot,
+        composer: OverlapClass,
+        abstract_names: tuple[str, ...],
     ) -> None:
         """The composer derives from `ABC`, so `ABCMeta` or a subclass creates it and
         composing an `ABC` mixin adds no ancestor besides the mixin."""
 
-        if not any(
-            ".".join(reference.resolved_parts) == native_identity(ABC)
-            for indexed in require_static_c3(snapshot, composer.facts)
-            for reference in indexed.base_references
-        ):
+        if not cls.derives_from_abc(snapshot, composer):
             raise NeedsInput(
                 f"`{composer.qualname}` does not derive from `abc.ABC`: a mixin taking abstract "
-                f"{list(abstract_names)} is an `ABC`, which composing would add to "
-                f"`{composer.qualname}`'s ancestors. NRA needs `{composer.qualname}` to "
-                "derive from `ABC` first",
+                f"{list(abstract_names)} alongside an `ABC` composer must be an `ABC` to preserve "
+                f"`ABCMeta` enforcement, which composing would add to `{composer.qualname}`'s "
+                f"ancestors. NRA needs `{composer.qualname}` to derive from `ABC` first",
                 NeededInput.SOURCE_CHANGE,
             )
 
@@ -5142,7 +5161,7 @@ class MixinCreation:
 
     @property
     def bases_source(self) -> str:
-        return f"({ABC.__name__})" if self.abstract_names else ""
+        return f"({ABC.__name__})" if self.inherits_abc else ""
 
     def source_edits(self, rationale: str) -> tuple[NominalSourceEdit, ...]:
         anchor = self.anchor
@@ -5177,7 +5196,7 @@ class MixinCreation:
                 ModuleImportMutation.from_source(
                     file_path=anchor.file_path, import_source=import_source, rationale=rationale
                 )
-                for import_source in (self.abc_import(self.snapshot, anchor) if self.abstract_names else ())
+                for import_source in (self.abc_import(self.snapshot, anchor) if self.inherits_abc else ())
             ),
         )
 
