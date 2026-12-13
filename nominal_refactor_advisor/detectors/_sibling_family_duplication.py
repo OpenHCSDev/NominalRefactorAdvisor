@@ -38,6 +38,7 @@ from nominal_refactor_advisor.ast_tools import (
     ParsedModuleSet,
     PresenceSiteModuleFamilyMixin,
     PythonSourcePathPolicy,
+    ScanCache,
     collect_family_items,
 )
 from nominal_refactor_advisor.class_index import (
@@ -213,6 +214,64 @@ def _method_line_for_class(decl: CompactIndexedClass, method_name: str) -> int:
     return decl.line
 
 
+@ScanCache.cached
+def _repeated_sibling_methods_cache() -> dict[
+    tuple[int, str, int],
+    tuple[CompactClassFamilyIndex, tuple[tuple[str, int, str], ...]],
+]:
+    return {}
+
+
+@ScanCache.cached
+def _unrooted_peers_by_suffix_cache() -> dict[
+    int,
+    tuple[
+        CompactClassFamilyIndex,
+        dict[
+            str,
+            tuple[tuple[CompactIndexedClass, dict[str, CompactCallableMemberDeclaration]], ...],
+        ],
+        dict[str, tuple[str, dict[str, CompactCallableMemberDeclaration]]],
+    ],
+]:
+    return {}
+
+
+def _unrooted_peers_index(
+    class_index: CompactClassFamilyIndex,
+) -> tuple[
+    dict[
+        str,
+        tuple[tuple[CompactIndexedClass, dict[str, CompactCallableMemberDeclaration]], ...],
+    ],
+    dict[str, tuple[str, dict[str, CompactCallableMemberDeclaration]]],
+]:
+    cache = _unrooted_peers_by_suffix_cache()
+    key = id(class_index)
+    cached = cache.get(key)
+    if cached is not None and cached[0] is class_index:
+        return cached[1], cached[2]
+    grouped: dict[
+        str,
+        list[tuple[CompactIndexedClass, dict[str, CompactCallableMemberDeclaration]]],
+    ] = defaultdict(list)
+    by_sym: dict[str, tuple[str, dict[str, CompactCallableMemberDeclaration]]] = {}
+    for sym, decl in sorted(class_index.classes_by_symbol.items()):
+        suffix = trailing_role_suffix(decl.simple_name)
+        if suffix is None:
+            continue
+        if not _is_unrooted_concrete_class(decl, class_index):
+            continue
+        callables = _non_dunder_callable_map(decl)
+        if len(callables) < _MIN_SHARED_UNROOTED_METHODS:
+            continue
+        grouped[suffix].append((decl, callables))
+        by_sym[sym] = (suffix, callables)
+    by_suffix = {suffix: tuple(entries) for suffix, entries in grouped.items()}
+    cache[key] = (class_index, by_suffix, by_sym)
+    return by_suffix, by_sym
+
+
 def repeated_sibling_methods_for_base(
     base_symbol: str,
     class_index: CompactClassFamilyIndex,
@@ -221,6 +280,11 @@ def repeated_sibling_methods_for_base(
 ) -> tuple[tuple[str, int, str], ...]:
     """Return `(method_name, sibling_count, status)` for methods defined across `>= min_siblings` concrete descendants."""
 
+    cache = _repeated_sibling_methods_cache()
+    cache_key = (id(class_index), base_symbol, min_siblings)
+    cached = cache.get(cache_key)
+    if cached is not None and cached[0] is class_index:
+        return cached[1]
     base_cls = class_index.classes_by_symbol.get(base_symbol)
     if base_cls is None:
         return ()
@@ -231,6 +295,7 @@ def repeated_sibling_methods_for_base(
         and _is_non_test_concrete_class(class_index.classes_by_symbol[sym])
     ]
     if len(desc_syms) < min_siblings:
+        cache[cache_key] = (class_index, ())
         return ()
     by_method: dict[str, list[str]] = defaultdict(list)
     for sym in desc_syms:
@@ -267,7 +332,9 @@ def repeated_sibling_methods_for_base(
         else:
             status = "unhooked"
         rows.append((method_name, len(subs), status))
-    return tuple(sorted(rows, key=lambda item: (-item[1], item[0])))
+    result = tuple(sorted(rows, key=lambda item: (-item[1], item[0])))
+    cache[cache_key] = (class_index, result)
+    return result
 
 
 def _non_dunder_callable_map(
@@ -286,27 +353,26 @@ def find_parallel_unrooted_peers(
 ) -> tuple[tuple[CompactIndexedClass, tuple[str, ...]], ...]:
     """Find concrete unrooted peers in other modules sharing `target`'s role suffix and `>= 2` signature-compatible methods."""
 
-    if not _is_unrooted_concrete_class(target, class_index):
+    by_suffix, by_sym = _unrooted_peers_index(class_index)
+    entry = by_sym.get(target.symbol)
+    if entry is None:
         return ()
-    suffix = trailing_role_suffix(target.simple_name)
-    if suffix is None:
+    suffix, target_callables = entry
+    bucket = by_suffix.get(suffix, ())
+    if len(bucket) < 2:
         return ()
-    target_callables = _non_dunder_callable_map(target)
-    if len(target_callables) < _MIN_SHARED_UNROOTED_METHODS:
-        return ()
+    target_keys = target_callables.keys()
     peers: list[tuple[CompactIndexedClass, tuple[str, ...]]] = []
-    for sym, other in sorted(class_index.classes_by_symbol.items()):
-        if sym == target.symbol or other.module_name == target.module_name:
+    for other, other_callables in bucket:
+        if other.symbol == target.symbol or other.module_name == target.module_name:
             continue
-        if trailing_role_suffix(other.simple_name) != suffix:
+        overlap = target_keys & other_callables.keys()
+        if len(overlap) < _MIN_SHARED_UNROOTED_METHODS:
             continue
-        if not _is_unrooted_concrete_class(other, class_index):
-            continue
-        other_callables = _non_dunder_callable_map(other)
         shared = tuple(
             sorted(
                 name
-                for name in (target_callables.keys() & other_callables.keys())
+                for name in overlap
                 if target_callables[name].signature_compatible_with(
                     other_callables[name]
                 )
@@ -524,7 +590,7 @@ class SiblingMethodDuplicationDetector(
         )
         if not target_paths:
             return []
-        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
         return [
             self._finding_for_candidate(candidate)
             for candidate in _collect_sibling_method_duplication_candidates(class_index)
@@ -728,7 +794,7 @@ class ParallelUnrootedFamilyDetector(
         )
         if not target_paths:
             return []
-        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
         target_unrooted = [
             decl
             for decl in class_index.classes_by_symbol.values()
