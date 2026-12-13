@@ -129,6 +129,7 @@ from nominal_refactor_advisor.restated_fact_observations import (
     ModuleReferenceFamily,
     NamedAttributeSite,
     NamedAttributeSiteFamily,
+    ReceiverMethodCallModule,
     ReceiverMethodCallSite,
     ReceiverMethodCallSiteFamily,
     ReferenceIndex,
@@ -2049,34 +2050,37 @@ class PartialPolicyBypassDetector(
                         )
                     )
 
-        active_families = []
+        active_families: list[
+            tuple[str, frozenset[str], frozenset[str], list[str], frozenset[str] | None]
+        ] = []
         for entry in candidate_families:
-            root_sym, family, lineage, _policy_methods = entry
+            root_sym, family, lineage, policy_methods = entry
             if root_sym in root_in_target:
-                active_families.append(entry)
+                active_families.append((root_sym, family, lineage, policy_methods, None))
                 continue
             declared_members = frozenset(
                 member
                 for sym in lineage
                 for member in scanned[sym].member_binding_names
             )
-            if any(
-                sym_set <= family
-                and site.enclosing_class_symbol not in lineage
-                and any(
-                    method_name not in declared_members
-                    and method_name not in _GENERIC_EXTERNAL_METHODS
-                    for method_name in called_names
-                )
+            target_raw_methods = frozenset(
+                method_name
                 for site, sym_set, called_names in target_site_records
-            ):
-                active_families.append(entry)
+                if sym_set <= family and site.enclosing_class_symbol not in lineage
+                for method_name in called_names
+                if method_name not in declared_members
+                and method_name not in _GENERIC_EXTERNAL_METHODS
+            )
+            if target_raw_methods:
+                active_families.append(
+                    (root_sym, family, lineage, policy_methods, target_raw_methods)
+                )
         if not active_families:
             return []
 
         active_ext_roots = frozenset(
             ref.resolved_parts[0]
-            for _r, _f, lin, _pms in active_families
+            for _r, _f, lin, _pms, _traw in active_families
             for sym in lin
             if sym in scanned
             for ref in scanned[sym].base_references
@@ -2086,50 +2090,217 @@ class PartialPolicyBypassDetector(
             allowed_stub_roots=container_stub_roots | active_ext_roots
         )
 
-        # Collect `ReceiverMethodCallSiteFamily` on all modules when an active family
-        # touches the target scope so adopters/bypassers across the repo match 100%.
+        # Phase 1: load self-call profiles only from modules declaring classes in
+        # active lineages so we know every honoring method before scanning consumers.
+        lineage_paths = frozenset(
+            scanned[sym].file_path
+            for _r, _f, lin, _pms, _traw in active_families
+            for sym in lin
+            if sym in scanned
+        )
+        call_modules_by_path: dict[str, tuple[ReceiverMethodCallModule, ...]] = {}
         with suspend_cyclic_gc():
-            CollectedFamilyCacheContext.preload_family_batches(
-                modules.modules, ReceiverMethodCallSiteFamily
+            lineage_parsed = tuple(
+                m for m in modules.modules if m.file_path in lineage_paths
             )
-            all_call_modules = tuple(
-                item
-                for m in modules
-                for item in collect_family_items(m, ReceiverMethodCallSiteFamily)
-            )
+            if lineage_parsed:
+                CollectedFamilyCacheContext.preload_family_batches(
+                    lineage_parsed, ReceiverMethodCallSiteFamily
+                )
+                for m in lineage_parsed:
+                    call_modules_by_path[m.file_path] = tuple(
+                        collect_family_items(m, ReceiverMethodCallSiteFamily)
+                    )
             self_calls_by_class: dict[str, dict[str, frozenset[str]]] = {}
-            for mod in all_call_modules:
-                for profile in mod.class_self_calls:
-                    self_calls_by_class[profile.class_symbol] = {
-                        m: frozenset(calls) for m, calls in profile.method_self_calls
-                    }
-            active_member_syms = frozenset(
-                sym for _root, family, _lin, _pms in active_families for sym in family
+            for mods_tuple in call_modules_by_path.values():
+                for mod in mods_tuple:
+                    for profile in mod.class_self_calls:
+                        self_calls_by_class[profile.class_symbol] = {
+                            m_name: frozenset(calls)
+                            for m_name, calls in profile.method_self_calls
+                        }
+
+            honoring_by_root: dict[str, dict[str, frozenset[str]]] = {}
+            declared_members_by_root: dict[str, frozenset[str]] = {}
+            all_honoring_methods: set[str] = set()
+            for root_sym, _fam, lineage, policy_methods, _traw in active_families:
+                declared_members_by_root[root_sym] = frozenset(
+                    member
+                    for sym in lineage
+                    for member in scanned[sym].member_binding_names
+                )
+                reverse_self_edges: dict[str, set[str]] = defaultdict(set)
+                for sym in lineage:
+                    for caller_method, callees in self_calls_by_class.get(
+                        sym, {}
+                    ).items():
+                        for callee in callees:
+                            reverse_self_edges[callee].add(caller_method)
+                per_policy: dict[str, frozenset[str]] = {}
+                for policy in policy_methods:
+                    honoring: set[str] = {policy}
+                    worklist = [policy]
+                    while worklist:
+                        current = worklist.pop()
+                        for caller in reverse_self_edges.get(current, ()):
+                            if caller not in honoring:
+                                honoring.add(caller)
+                                worklist.append(caller)
+                    per_policy[policy] = frozenset(honoring)
+                    all_honoring_methods.update(honoring)
+                honoring_by_root[root_sym] = per_policy
+
+            # Phase 2: adopters must call a honoring method AND a raw method on the
+            # same receiver site. Load only modules mentioning an active honoring
+            # method and type only sites that call >= 2 methods including one.
+            adopter_parsed = tuple(
+                m
+                for m in modules.modules
+                if any(name in m.source for name in all_honoring_methods)
             )
+            missing_adopter_parsed = tuple(
+                m for m in adopter_parsed if m.file_path not in call_modules_by_path
+            )
+            if missing_adopter_parsed:
+                CollectedFamilyCacheContext.preload_family_batches(
+                    missing_adopter_parsed, ReceiverMethodCallSiteFamily
+                )
+                for m in missing_adopter_parsed:
+                    call_modules_by_path[m.file_path] = tuple(
+                        collect_family_items(m, ReceiverMethodCallSiteFamily)
+                    )
+
+            active_member_syms = frozenset(
+                sym
+                for _root, family, _lin, _pms, _traw in active_families
+                for sym in family
+            )
+            owner_syms_cache: dict[object, frozenset[str]] = {}
+
+            def _owner_syms(owner: object) -> frozenset[str]:
+                cached = owner_syms_cache.get(owner)
+                if cached is not None:
+                    return cached
+                inst_syms = owner.instance_class_symbols(repo_typing)  # type: ignore[attr-defined]
+                resolved = frozenset(inst_syms) if inst_syms else frozenset()
+                owner_syms_cache[owner] = resolved
+                return resolved
+
+            adopter_raw_by_root: dict[str, set[str]] = defaultdict(set)
+            for m in adopter_parsed:
+                for mod in call_modules_by_path[m.file_path]:
+                    for site in mod.sites:
+                        if len(site.called_methods) < 2:
+                            continue
+                        called_names = {name for name, _line in site.called_methods}
+                        if not called_names.intersection(all_honoring_methods):
+                            continue
+                        sym_set = _owner_syms(site.owner)
+                        if not sym_set or not (sym_set & active_member_syms):
+                            continue
+                        for (
+                            root_sym,
+                            family,
+                            lineage,
+                            policy_methods,
+                            target_raws,
+                        ) in active_families:
+                            if not (sym_set <= family):
+                                continue
+                            if site.enclosing_class_symbol in lineage:
+                                continue
+                            per_policy = honoring_by_root[root_sym]
+                            if not any(
+                                per_policy[p].intersection(called_names)
+                                for p in policy_methods
+                            ):
+                                continue
+                            declared_members = declared_members_by_root[root_sym]
+                            for method_name in called_names:
+                                if (
+                                    method_name not in declared_members
+                                    and method_name not in _GENERIC_EXTERNAL_METHODS
+                                    and (
+                                        target_raws is None
+                                        or method_name in target_raws
+                                    )
+                                ):
+                                    adopter_raw_by_root[root_sym].add(method_name)
+
+            surviving_families = [
+                entry
+                for entry in active_families
+                if adopter_raw_by_root.get(entry[0])
+            ]
+            if not surviving_families:
+                return []
+
+            # Phase 3: load only modules mentioning a surviving raw method that has
+            # >= 1 adopter, and type only sites calling a surviving raw or honoring method.
+            surviving_raw_methods = frozenset(
+                raw
+                for root_sym, _f, _l, _p, _t in surviving_families
+                for raw in adopter_raw_by_root[root_sym]
+            )
+            surviving_honoring_methods = frozenset(
+                h
+                for root_sym, _f, _l, pms, _t in surviving_families
+                for p in pms
+                for h in honoring_by_root[root_sym][p]
+            )
+            watched_site_methods = surviving_raw_methods | surviving_honoring_methods
+            surviving_member_syms = frozenset(
+                sym
+                for _root, family, _lin, _pms, _traw in surviving_families
+                for sym in family
+            )
+            bypasser_parsed = tuple(
+                m
+                for m in modules.modules
+                if any(name in m.source for name in surviving_raw_methods)
+            )
+            missing_bypasser_parsed = tuple(
+                m for m in bypasser_parsed if m.file_path not in call_modules_by_path
+            )
+            if missing_bypasser_parsed:
+                CollectedFamilyCacheContext.preload_family_batches(
+                    missing_bypasser_parsed, ReceiverMethodCallSiteFamily
+                )
+                for m in missing_bypasser_parsed:
+                    call_modules_by_path[m.file_path] = tuple(
+                        collect_family_items(m, ReceiverMethodCallSiteFamily)
+                    )
+
             instance_sites: list[
                 tuple[ReceiverMethodCallSite, frozenset[str], dict[str, int]]
             ] = []
             sites_by_symbol: dict[str, list[int]] = defaultdict(list)
-            owner_syms_cache: dict[object, frozenset[str]] = {}
-            for mod in all_call_modules:
-                for site in mod.sites:
-                    owner = site.owner
-                    sym_set = owner_syms_cache.get(owner)
-                    if sym_set is None:
-                        inst_syms = owner.instance_class_symbols(repo_typing)
-                        sym_set = frozenset(inst_syms) if inst_syms else frozenset()
-                        owner_syms_cache[owner] = sym_set
-                    if not sym_set or not (sym_set & active_member_syms):
-                        continue
-                    idx_pos = len(instance_sites)
-                    instance_sites.append((site, sym_set, dict(site.called_methods)))
-                    for sym in sym_set:
-                        sites_by_symbol[sym].append(idx_pos)
+            for m in bypasser_parsed:
+                for mod in call_modules_by_path[m.file_path]:
+                    for site in mod.sites:
+                        if not any(
+                            name in watched_site_methods
+                            for name, _line in site.called_methods
+                        ):
+                            continue
+                        sym_set = _owner_syms(site.owner)
+                        if not sym_set or not (sym_set & surviving_member_syms):
+                            continue
+                        idx_pos = len(instance_sites)
+                        instance_sites.append((site, sym_set, dict(site.called_methods)))
+                        for sym in sym_set:
+                            sites_by_symbol[sym].append(idx_pos)
         if not instance_sites:
             return []
 
         groups: list[PartialPolicyBypassGroup] = []
-        for root_sym, family, lineage, policy_methods in active_families:
+        for (
+            root_sym,
+            family,
+            lineage,
+            policy_methods,
+            _target_raws,
+        ) in surviving_families:
             root_indexed = scanned[root_sym]
             candidate_indices: set[int] = set()
             for sym in family:
@@ -2144,27 +2315,9 @@ class PartialPolicyBypassDetector(
                 family_sites.append((site, method_map))
             if len(family_sites) < 3:
                 continue
-            declared_members = frozenset(
-                member
-                for sym in lineage
-                for member in scanned[sym].member_binding_names
-            )
-            reverse_self_edges: dict[str, set[str]] = defaultdict(set)
-            for sym in lineage:
-                for caller_method, callees in self_calls_by_class.get(sym, {}).items():
-                    for callee in callees:
-                        reverse_self_edges[callee].add(caller_method)
-            honoring_by_policy: dict[str, frozenset[str]] = {}
-            for policy in policy_methods:
-                honoring: set[str] = {policy}
-                worklist = [policy]
-                while worklist:
-                    current = worklist.pop()
-                    for caller in reverse_self_edges.get(current, ()):
-                        if caller not in honoring:
-                            honoring.add(caller)
-                            worklist.append(caller)
-                honoring_by_policy[policy] = frozenset(honoring)
+            declared_members = declared_members_by_root[root_sym]
+            honoring_by_policy = honoring_by_root[root_sym]
+            allowed_raws = adopter_raw_by_root[root_sym]
             fn_all_methods: dict[tuple[str, str], set[str]] = defaultdict(set)
             raw_sites_by_method: dict[
                 str, list[tuple[ReceiverMethodCallSite, dict[str, int]]]
@@ -2173,7 +2326,8 @@ class PartialPolicyBypassDetector(
                 fn_all_methods[(site.file_path, site.symbol)].update(method_map)
                 for method_name in method_map:
                     if (
-                        method_name not in declared_members
+                        method_name in allowed_raws
+                        and method_name not in declared_members
                         and method_name not in _GENERIC_EXTERNAL_METHODS
                     ):
                         raw_sites_by_method[method_name].append((site, method_map))
