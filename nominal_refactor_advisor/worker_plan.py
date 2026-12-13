@@ -22,6 +22,7 @@ from typing import ClassVar, Self, TypeVar, cast
 from psutil import NoSuchProcess
 from zmqruntime.messages import ProcessIdentity
 
+from nominal_refactor_advisor.ast_tools import flush_family_sqlite_stores
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.scan_cache import ScanCache
 
@@ -125,6 +126,7 @@ def _fork_map_batches(
                         payload = pickle.dumps((False, traceback.format_exc()))
                     with os.fdopen(writer, "wb") as out:
                         out.write(payload)
+                    flush_family_sqlite_stores()
                     sys.stdout.flush()
                     sys.stderr.flush()
                 finally:

@@ -97,7 +97,7 @@ from nominal_refactor_advisor.class_index import (
     CompactModuleClassProjection,
     CompactModuleClassProjectionFamily,
 )
-from nominal_refactor_advisor.ast_tools import ParsedModuleSet
+from nominal_refactor_advisor.ast_tools import ParsedModuleSet, flush_family_sqlite_stores
 from nominal_refactor_advisor.detectors._base import (
     CompactClassRepositoryContext,
     CompactFindingStream,
@@ -856,6 +856,7 @@ class DetectorTypeShardRunner:
                             payload = pickle.dumps((False, traceback.format_exc()))
                         with os.fdopen(writer, "wb") as out:
                             out.write(payload)
+                        flush_family_sqlite_stores()
                         sys.stdout.flush()
                         sys.stderr.flush()
                     finally:

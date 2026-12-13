@@ -9,6 +9,7 @@ directly.
 from __future__ import annotations
 
 import ast
+import atexit
 import __future__
 from array import array
 import copy
@@ -2434,8 +2435,9 @@ class _FamilySqliteStore[ValueT]:
     """Per-cache-dir WAL SQLite key-value store keyed by immutable `cache_token`.
 
     Replaces per-file `.pickle` opens across 256 shard directories with one chunked
-    SQLite batch lookup per family. Each concrete store owns its own DB file,
-    table name, and value column.
+    SQLite batch lookup per family, and buffers per-module writes in memory so cold
+    population commits in chunked `BEGIN IMMEDIATE ... executemany ... COMMIT`
+    transactions instead of per-module autocommits.
     """
 
     DB_FILENAME: ClassVar[str]
@@ -2443,7 +2445,18 @@ class _FamilySqliteStore[ValueT]:
     VALUE_COLUMN: ClassVar[str]
     _SCHEMA_SQL: ClassVar[str]
     _CHUNK_SIZE: ClassVar[int] = 900
+    _FLUSH_THRESHOLD: ClassVar[int] = 256
     _conns: ClassVar[dict[tuple[int, Path, str], sqlite3.Connection]] = {}
+    _pending: ClassVar[dict[tuple[int, Path, str], dict[str, object]]] = {}
+    _stores_by_filename: ClassVar[dict[str, type[_FamilySqliteStore[object]]]] = {}
+
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        super().__init_subclass__(**kwargs)
+        db_filename = getattr(cls, "DB_FILENAME", None)
+        if isinstance(db_filename, str):
+            _FamilySqliteStore._stores_by_filename[db_filename] = cast(
+                type[_FamilySqliteStore[object]], cls
+            )
 
     @classmethod
     def _connect(
@@ -2454,15 +2467,18 @@ class _FamilySqliteStore[ValueT]:
         if conn is not None:
             return conn
         db_path = cache_dir / cls.DB_FILENAME
-        if not create and not db_path.is_file():
+        existed = db_path.is_file()
+        if not create and not existed:
             return None
         try:
             if create:
                 _ensure_cache_dir(cache_dir)
-            conn = sqlite3.connect(str(db_path), timeout=5.0, isolation_level=None)
-            conn.execute("PRAGMA busy_timeout=5000")
+            conn = sqlite3.connect(str(db_path), timeout=15.0, isolation_level=None)
+            conn.execute("PRAGMA busy_timeout=15000")
             if create:
-                conn.execute("PRAGMA journal_mode=WAL")
+                mode_row = conn.execute("PRAGMA journal_mode").fetchone()
+                if mode_row is None or str(mode_row[0]).lower() != "wal":
+                    conn.execute("PRAGMA journal_mode=WAL")
                 conn.execute("PRAGMA synchronous=NORMAL")
                 conn.execute(cls._SCHEMA_SQL)
             cls._conns[key] = conn
@@ -2474,13 +2490,26 @@ class _FamilySqliteStore[ValueT]:
     def lookup_many(cls, cache_dir: Path, tokens: Sequence[str]) -> dict[str, ValueT]:
         if not tokens:
             return {}
+        found: dict[str, ValueT] = {}
+        pending = cls._pending.get((os.getpid(), cache_dir, cls.DB_FILENAME))
+        if pending:
+            remaining: list[str] = []
+            for token in tokens:
+                if token in pending:
+                    found[token] = cast(ValueT, pending[token])
+                else:
+                    remaining.append(token)
+            if not remaining:
+                return found
+            query_tokens: Sequence[str] = remaining
+        else:
+            query_tokens = tokens
         conn = cls._connect(cache_dir, create=False)
         if conn is None:
-            return {}
-        found: dict[str, ValueT] = {}
+            return found
         try:
-            for start in range(0, len(tokens), cls._CHUNK_SIZE):
-                chunk = tokens[start : start + cls._CHUNK_SIZE]
+            for start in range(0, len(query_tokens), cls._CHUNK_SIZE):
+                chunk = query_tokens[start : start + cls._CHUNK_SIZE]
                 placeholders = ",".join("?" * len(chunk))
                 rows = conn.execute(
                     f"SELECT cache_token, {cls.VALUE_COLUMN} FROM {cls.TABLE_NAME} "
@@ -2495,6 +2524,9 @@ class _FamilySqliteStore[ValueT]:
 
     @classmethod
     def exists(cls, cache_dir: Path, token: str) -> bool:
+        pending = cls._pending.get((os.getpid(), cache_dir, cls.DB_FILENAME))
+        if pending is not None and token in pending:
+            return True
         conn = cls._connect(cache_dir, create=False)
         if conn is None:
             return False
@@ -2508,21 +2540,7 @@ class _FamilySqliteStore[ValueT]:
             return False
 
     @classmethod
-    def record_one(cls, cache_dir: Path, token: str, value: ValueT) -> None:
-        conn = cls._connect(cache_dir, create=True)
-        if conn is None:
-            return
-        try:
-            conn.execute(
-                f"INSERT OR REPLACE INTO {cls.TABLE_NAME} "
-                f"(cache_token, {cls.VALUE_COLUMN}) VALUES (?, ?)",
-                (token, value),
-            )
-        except sqlite3.Error:
-            return
-
-    @classmethod
-    def record_many(
+    def _write_pairs(
         cls, cache_dir: Path, pairs: Sequence[tuple[str, ValueT]]
     ) -> None:
         if not pairs:
@@ -2543,6 +2561,71 @@ class _FamilySqliteStore[ValueT]:
                 conn.execute("ROLLBACK")
             except sqlite3.Error:
                 pass
+
+    @classmethod
+    def record_one(cls, cache_dir: Path, token: str, value: ValueT) -> None:
+        key = (os.getpid(), cache_dir, cls.DB_FILENAME)
+        buf = cls._pending.get(key)
+        if buf is None:
+            buf = {}
+            cls._pending[key] = buf
+        buf[token] = value
+        if len(buf) >= cls._FLUSH_THRESHOLD:
+            cls.flush_dir(cache_dir)
+
+    @classmethod
+    def flush_dir(cls, cache_dir: Path) -> None:
+        key = (os.getpid(), cache_dir, cls.DB_FILENAME)
+        buf = cls._pending.pop(key, None)
+        if not buf:
+            return
+        cls._write_pairs(
+            cache_dir,
+            cast(list[tuple[str, ValueT]], list(buf.items())),
+        )
+
+    @classmethod
+    def record_many(
+        cls, cache_dir: Path, pairs: Sequence[tuple[str, ValueT]]
+    ) -> None:
+        key = (os.getpid(), cache_dir, cls.DB_FILENAME)
+        pending = cls._pending.pop(key, None)
+        if pending:
+            merged: dict[str, ValueT] = cast(dict[str, ValueT], pending)
+            for token, value in pairs:
+                merged[token] = value
+            cls._write_pairs(cache_dir, list(merged.items()))
+            return
+        cls._write_pairs(cache_dir, pairs)
+
+
+def flush_family_sqlite_stores() -> None:
+    """Commit all buffered `_FamilySqliteStore` writes for the current process."""
+
+    pid = os.getpid()
+    pending_keys = [key for key in _FamilySqliteStore._pending if key[0] == pid]
+    for _pid, cache_dir, db_filename in pending_keys:
+        store_cls = _FamilySqliteStore._stores_by_filename.get(db_filename)
+        if store_cls is not None:
+            store_cls.flush_dir(cache_dir)
+
+
+def _discard_inherited_family_sqlite_state() -> None:
+    """Drop parent-PID SQLite handles and buffers after `os.fork()`."""
+
+    pid = os.getpid()
+    for key in [k for k in _FamilySqliteStore._pending if k[0] != pid]:
+        _FamilySqliteStore._pending.pop(key, None)
+    for key in [k for k in _FamilySqliteStore._conns if k[0] != pid]:
+        _FamilySqliteStore._conns.pop(key, None)
+
+
+atexit.register(flush_family_sqlite_stores)
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(
+        before=flush_family_sqlite_stores,
+        after_in_child=_discard_inherited_family_sqlite_state,
+    )
 
 
 class _FamilySignatureIndex(_FamilySqliteStore[str]):

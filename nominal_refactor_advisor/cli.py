@@ -32,7 +32,7 @@ from nominal_refactor_advisor.refactor_frontier import (
     build_refactor_search,
 )
 from nominal_refactor_advisor.type_checker_session import TypeCheckerTimingLedger
-from nominal_refactor_advisor.ast_tools import ParsedModuleSet
+from nominal_refactor_advisor.ast_tools import ParsedModuleSet, flush_family_sqlite_stores
 from nominal_refactor_advisor.scan_cache import ScanCache
 
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, InvocationScope, SubmittedAnalysisPathScope
@@ -5814,6 +5814,7 @@ def process_main() -> int:
     """Run the installed command with prompt deadline and exit termination semantics."""
 
     code = main(hard_exit_on_deadline=True)
+    flush_family_sqlite_stores()
     sys.stdout.flush()
     sys.stderr.flush()
     os._exit(code)
