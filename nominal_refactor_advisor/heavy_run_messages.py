@@ -23,6 +23,7 @@ from zmqruntime.messages import ExecutionRecord
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, SubmittedAnalysisPathScope
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.exit_status import ExitStatus
+from nominal_refactor_advisor.heavy_run_reservations import AdmissionLane, HeavyAuditLane
 from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.submission_inputs import SubmittedDiffInputs, SubmittedSourceCorpus
@@ -50,8 +51,16 @@ def code_identity() -> str:
     return digest.hexdigest()[:16]
 
 
+class AdmittedInLane:
+    """Default scheduling lane governing concurrency, channel isolation, and RAM reserve."""
+
+    @property
+    def admission_lane(self) -> AdmissionLane:
+        return HeavyAuditLane()
+
+
 @dataclass(frozen=True)
-class HeavyRequest(ABC):
+class HeavyRequest(AdmittedInLane, ABC):
     """One heavy `nra` invocation: its arguments after `nra`, where it ran, the code it expects."""
 
     argv: tuple[str, ...]
@@ -94,7 +103,7 @@ class HeavyRequest(ABC):
         return request
 
 
-class ExecutionOptions(ABC):
+class ExecutionOptions(AdmittedInLane, ABC):
     """Resolved options execute through their original command-line owner."""
 
     def memory_workload_identity(self) -> str | None:
@@ -170,6 +179,10 @@ class AnalysisRequest(CapturedSourceRequest):
     @property
     def resource_directory(self) -> str:
         return str(self.scope.primary_analysis_root)
+
+    @property
+    def admission_lane(self) -> AdmissionLane:
+        return self.execution_options.admission_lane
 
 
 @dataclass(frozen=True, kw_only=True)

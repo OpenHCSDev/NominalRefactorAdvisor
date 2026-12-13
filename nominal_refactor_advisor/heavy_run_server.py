@@ -352,7 +352,11 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
             answer: Future[HeavyAnswer] = Future()
             self._waiting[execution_id] = answer
             if not self._send_to_zygote(RunJob(
-                execution_id, heavy.resource_directory, heavy, memory_identity,
+                execution_id,
+                heavy.resource_directory,
+                heavy,
+                memory_identity,
+                heavy.admission_lane,
             )):
                 self._waiting.pop(execution_id, None)
                 raise OtherNraCode(f"its zygote (PID {self._zygote_pid}) exited")

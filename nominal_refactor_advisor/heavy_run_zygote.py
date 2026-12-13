@@ -12,11 +12,13 @@ server over a pipe, and forks one worker per admitted job; the worker shares the
 and kept results copy-on-write, runs the job, sends its answer and newly computed reuse entries
 back, and exits.
 
-Admission (`JobAdmission`) decides in this one place:
-- at most one job runs per repository (worktrees of one repository are one channel);
-- every job starts only while the host's available memory, after a reserve and the growth still
-  expected from running jobs, covers its forecast peak, up to `slot_limit()` at once;
-- waiting jobs are served round-robin by repository, so the busiest channel cannot starve the rest.
+Admission (`JobAdmission`) decides in this one place, delegating per-lane rules to `AdmissionLane`:
+- `HeavyAuditLane` (default): at most one job per repository across all worktrees, up to 3 concurrent
+  heavy jobs, preserving 15% physical RAM after all live reservations;
+- `CodemodFastLane` (bounded AST codemods <= 512 MiB forecast): at most one codemod per worktree
+  directory, up to 2 concurrent fast-lane jobs, preserving max(512 MiB, 5% RAM) after fast-lane
+  reservations, prioritized ahead of queued heavy audits (larger codemods demote to `HeavyAuditLane`);
+- waiting jobs are served by lane priority and round-robin by channel within each lane.
 
 A supported exact workload retains its own high-water mark; unsupported reader
  domains keep the repository high-water fallback (`HeavyJobMemoryCost`).
@@ -40,7 +42,12 @@ from typing import ClassVar
 from zmqruntime.messages import ProcessIdentity
 
 from nominal_refactor_advisor.ast_tools import PythonModuleInputs
-from nominal_refactor_advisor.heavy_run_reservations import HostMemoryReservations
+from nominal_refactor_advisor.heavy_run_reservations import (
+    AdmissionLane,
+    HeavyAuditLane,
+    HostMemory,
+    HostMemoryReservations,
+)
 from nominal_refactor_advisor.heavy_run_progress import (
     HeavyRunProgress, QueuedMemoryProgress, RunningProgress,
 )
@@ -92,35 +99,6 @@ class WorkloadMemoryCost(HeavyJobMemoryCost):
         self.repository_cost.remember_peak(peak)
 
 
-@dataclass(frozen=True)
-class HostMemory:
-    """The host's memory as `/proc/meminfo` reports it, in KiB."""
-
-    available_kib: int
-    total_kib: int
-
-    reserve_share: ClassVar[float] = 0.15
-    """Keep this fraction of physical RAM free; the reserve never shrinks under pressure."""
-
-    @classmethod
-    def read(cls) -> HostMemory:
-        fields = {
-            name: int(value.split()[0])
-            for name, _, value in (
-                line.partition(":") for line in Path("/proc/meminfo").read_text().splitlines()
-            )
-        }
-        return cls(fields["MemAvailable"], fields["MemTotal"])
-
-    @classmethod
-    def available_budget(cls) -> int:
-        return cls.read().spare_kib
-
-    @property
-    def spare_kib(self) -> int:
-        return max(0, self.available_kib - int(self.total_kib * self.reserve_share))
-
-
 def repository_of(directory: str) -> str:
     """The repository a directory belongs to, as its git common directory: every worktree of one
     repository answers the same. A directory outside any repository is its own."""
@@ -155,10 +133,17 @@ class QueuedJob[Request]:
     directory: str
     request: Request
     memory_workload_identity: str | None = None
+    admission_lane: AdmissionLane = HeavyAuditLane()
 
     @cached_property
     def repository(self) -> str:
         return repository_of(self.directory)
+
+    def effective_lane(self, forecast_kib: int) -> AdmissionLane:
+        return self.admission_lane.effective_for(forecast_kib)
+
+    def channel_for(self, lane: AdmissionLane) -> str:
+        return lane.channel_for(self.repository, self.directory)
 
     @cached_property
     def memory_cost(self) -> HeavyJobMemoryCost:
@@ -215,6 +200,7 @@ class RunningJob[Request]:
     owner: ProcessIdentity
     answers: Connection
     forecast_kib: int
+    lane: AdmissionLane = HeavyAuditLane()
     peak_kib: int = 0
     current_kib: int = 0
     leases: dict[ForkPointKey, WarmBuildLease] = field(default_factory=dict)
@@ -222,6 +208,10 @@ class RunningJob[Request]:
     @property
     def pid(self) -> int:
         return self.owner.pid
+
+    @property
+    def channel(self) -> str:
+        return self.job.channel_for(self.lane)
 
     def observe(
         self, peak_sample_kib: int, own_kib: int, shared_credits: dict[ForkPointKey, int],
@@ -307,17 +297,10 @@ class BaselineMemoryObservation[Request]:
 class JobAdmission[Request]:
     """Which waiting job starts next, decided in one place for every job on the host."""
 
-    max_jobs: ClassVar[int] = 3
-
     running: dict[int, RunningJob[Request]] = field(default_factory=dict)
     waiting: deque[QueuedJob[Request]] = field(default_factory=deque)
     served: deque[str] = field(default_factory=deque)
-    """Repositories in the order they last started a job: the least recent goes first."""
-
-    @classmethod
-    def slot_limit(cls) -> int:
-        """Cap extra concurrent jobs by both `max_jobs` and available cores (leaving one free)."""
-        return max(1, min(cls.max_jobs, (os.cpu_count() or 2) - 1))
+    """Channels in the order they last started a job: the least recent goes first."""
 
     def observe(self) -> None:
         """Linear in running jobs and their baseline claims, including released borrows."""
@@ -337,34 +320,56 @@ class JobAdmission[Request]:
         for job in jobs:
             job.apply()
 
-    def busy(self, repository: str) -> bool:
-        return any(job.job.repository == repository for job in self.running.values())
+    def running_in_lane(self, lane: AdmissionLane) -> tuple[RunningJob[Request], ...]:
+        return tuple(
+            running for running in self.running.values()
+            if lane.shares_slot_pool_with(running.lane)
+        )
 
-    def has_slot(self, job: QueuedJob[Request]) -> bool:
-        return not self.busy(job.repository) and len(self.running) < self.slot_limit()
+    def busy(self, channel: str, lane: AdmissionLane = HeavyAuditLane()) -> bool:
+        return any(running.channel == channel for running in self.running_in_lane(lane))
+
+    def has_slot(self, job: QueuedJob[Request], forecast_kib: int = 0) -> bool:
+        lane = job.effective_lane(forecast_kib)
+        channel = job.channel_for(lane)
+        same_pool = self.running_in_lane(lane)
+        return (
+            not any(running.channel == channel for running in same_pool)
+            and len(same_pool) < lane.slot_limit()
+        )
 
     def admits(self, job: QueuedJob[Request], forecast_kib: int) -> bool:
-        if not self.has_slot(job):
+        if not self.has_slot(job, forecast_kib):
             return False
-        growth = sum(running.remaining_growth_kib() for running in self.running.values())
-        return HostMemory.read().spare_kib - growth >= forecast_kib
+        lane = job.effective_lane(forecast_kib)
+        growth = sum(
+            running.remaining_growth_kib()
+            for running in self.running.values()
+            if lane.counts_growth_of(running.lane)
+        )
+        return lane.budget_kib(HostMemory.read()) - growth >= forecast_kib
 
     def next_job(
-        self, forecast: Callable[[QueuedJob[Request]], int],
-        reserve: Callable[[QueuedJob[Request], int], bool],
-    ) -> tuple[QueuedJob[Request], int] | None:
-        """The waiting job to start now, with its forecast, taking repositories round-robin; the
-        caller starts it before asking again."""
+        self,
+        forecast: Callable[[QueuedJob[Request]], int],
+        reserve: Callable[[QueuedJob[Request], AdmissionLane, int], bool],
+    ) -> tuple[QueuedJob[Request], AdmissionLane, int] | None:
+        """The waiting job to start now, prioritizing faster lanes and serving channels round-robin;
+        the caller starts it before asking again."""
 
-        order = {repository: index for index, repository in enumerate(self.served)}
-        for job in sorted(self.waiting, key=lambda candidate: order.get(candidate.repository, -1)):
-            cost = forecast(job)
-            if self.admits(job, cost) and reserve(job, cost):
+        order = {channel: index for index, channel in enumerate(self.served)}
+        candidates = [
+            (job, (cost := forecast(job)), (lane := job.effective_lane(cost)), job.channel_for(lane))
+            for job in self.waiting
+        ]
+        candidates.sort(key=lambda item: (item[2].priority, order.get(item[3], -1)))
+        for job, cost, lane, channel in candidates:
+            if self.admits(job, cost) and reserve(job, lane, cost):
                 self.waiting.remove(job)
-                if job.repository in self.served:
-                    self.served.remove(job.repository)
-                self.served.append(job.repository)
-                return job, cost
+                if channel in self.served:
+                    self.served.remove(channel)
+                self.served.append(channel)
+                return job, lane, cost
         return None
 
 
@@ -417,17 +422,25 @@ class RunJob[Request, Answer](ZygoteCommand[Request, Answer]):
     directory: str
     request: Request
     memory_workload_identity: str | None = None
+    admission_lane: AdmissionLane = HeavyAuditLane()
 
     def apply(self, zygote: Zygote[Request, Answer]) -> bool:
         job = QueuedJob(
-            self.job_id, self.directory, self.request, self.memory_workload_identity,
+            self.job_id,
+            self.directory,
+            self.request,
+            self.memory_workload_identity,
+            self.admission_lane,
         )
         zygote.admission.waiting.append(job)
+        forecast_kib = zygote._forecast(job)
+        lane = job.effective_lane(forecast_kib)
         reservations = zygote.reservations.snapshot()
         progress = QueuedMemoryProgress(
-            forecast_kib=zygote._forecast(job),
-            host_budget_kib=HostMemory.available_budget(),
-            reserved_growth_kib=sum(item.remaining_kib for item in reservations),
+            forecast_kib=forecast_kib,
+            host_budget_kib=lane.budget_kib(HostMemory.read()),
+            reserved_growth_kib=lane.reserved_growth_kib(reservations),
+            lane=lane,
         )
         zygote.server.send(ProgressedJob[Answer](self.job_id, progress))
         return True
@@ -625,7 +638,10 @@ class Zygote[Request, Answer]:
             if admitted is not None:
                 self._fork(*admitted)
                 continue
-            if not any(self.admission.has_slot(job) for job in self.admission.waiting):
+            if not any(
+                self.admission.has_slot(job, self._forecast(job))
+                for job in self.admission.waiting
+            ):
                 return
             if not self.warm_builds.evict_idle(expired_only=False, before_drop=self._revoke_baseline):
                 return
@@ -637,16 +653,20 @@ class Zygote[Request, Answer]:
                 running.job.job_id, running.owner, running.remaining_growth_kib(),
             )
 
-    def _reserve(self, job: QueuedJob[Request], forecast_kib: int) -> bool:
+    def _reserve(self, job: QueuedJob[Request], lane: AdmissionLane, forecast_kib: int) -> bool:
         return self.reservations.claim(
-            job.job_id, job.repository, forecast_kib,
-            self.admission.slot_limit(), HostMemory.available_budget,
+            job.job_id,
+            job.repository,
+            forecast_kib,
+            lane=lane,
+            directory=job.directory,
+            read_memory=HostMemory.read,
         )
 
     def _forecast(self, job: QueuedJob[Request]) -> int:
         return job.memory_cost.forecast_kib(resident_kib(os.getpid()))
 
-    def _fork(self, job: QueuedJob[Request], forecast_kib: int) -> None:
+    def _fork(self, job: QueuedJob[Request], lane: AdmissionLane, forecast_kib: int) -> None:
         answers, sender = Pipe(duplex=True)
         try:
             pid = os.fork()
@@ -690,7 +710,7 @@ class Zygote[Request, Answer]:
             os.waitpid(pid, 0)
             self.reservations.release(job.job_id, ProcessIdentity.current())
             raise
-        self.admission.running[pid] = RunningJob(job, owner, answers, forecast_kib)
+        self.admission.running[pid] = RunningJob(job, owner, answers, forecast_kib, lane=lane)
         answers.send(WorkerAdmission(forecast_kib))
         self.server.send(ProgressedJob[Answer](job.job_id, RunningProgress()))
 
