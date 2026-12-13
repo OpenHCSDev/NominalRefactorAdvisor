@@ -3497,6 +3497,7 @@ def child_type_errors_incremental(
     base_state: tuple[tuple[str, str, str], ...],
     baseline_db: str,
     namespace_scope: str,
+    base_errors_by_file: dict[str, tuple[str, ...]] | None,
     inputs: PythonModuleInputs,
 ) -> dict[str, tuple[str, ...]]:
     """Build `head_state` incrementally from an immutable baseline SQLite cache."""
@@ -3507,6 +3508,9 @@ def child_type_errors_incremental(
             TextState(base_state),
             Path(baseline_db),
             namespace_scope=namespace_scope,
+            base_errors=(
+                None if base_errors_by_file is None else TypeErrors(base_errors_by_file)
+            ),
         )
         return dict(errors.by_file)
 
@@ -3673,7 +3677,7 @@ class TypeErrors:
         *,
         namespace_scope: str,
     ) -> TypeErrors:
-        """Build `base` once with mypy's native SQLite cache and publish one immutable DB."""
+        """Build `base` once with mypy's native fine-grained SQLite cache and publish one immutable DB."""
 
         cls.require_available()
         destination_db.parent.mkdir(parents=True, exist_ok=True)
@@ -3682,6 +3686,7 @@ class TypeErrors:
         ) as staging_dir:
             options = TypeErrors.options()
             options.cache_dir = staging_dir
+            options.cache_fine_grained = True
             policy = IncrementalCacheBuildPolicy(
                 namespace_scope=namespace_scope,
                 default_mtime=1,
@@ -3698,11 +3703,24 @@ class TypeErrors:
                     f"mypy baseline build did not produce SQLite cache at {staged_db}"
                 )
             _checkpoint_sqlite_cache(staged_db)
+            os.chmod(staged_db, 0o444)
             os.replace(staged_db, destination_db)
         return errors
 
+    @staticmethod
+    def _target_module_id(target: str, graph: Mapping[str, State]) -> str | None:
+        candidate = target
+        while candidate:
+            if candidate in graph:
+                return candidate
+            dot = candidate.rfind(".")
+            if dot < 0:
+                return None
+            candidate = candidate[:dot]
+        return None
+
     @classmethod
-    def incremental_from_baseline(
+    def _coarse_incremental_from_baseline(
         cls,
         head: SourceState,
         base: SourceState,
@@ -3710,14 +3728,8 @@ class TypeErrors:
         *,
         namespace_scope: str,
     ) -> TypeErrors:
-        """Build `head` incrementally against an immutable baseline `cache.db` copy.
+        """Coarse-grained incremental fallback against a writable copy of `baseline_db`."""
 
-        Unchanged files keep `mtime=1` for O(1) metadata hits; every changed or added
-        file (including exact same-size edits) gets `mtime=2` so mypy's `validate_meta`
-        always re-validates its content hash, and deleted baseline files are marked absent.
-        """
-
-        cls.require_available()
         base_by_path = {path: text for path, _module, text in base.state}
         head_paths = frozenset(path for path, _module, _text in head.state)
         mtimes = {
@@ -3728,9 +3740,11 @@ class TypeErrors:
         with tempfile.TemporaryDirectory(prefix="nra-mypy-head-") as head_dir:
             options = TypeErrors.options()
             options.cache_dir = head_dir
+            options.cache_fine_grained = True
             target_db = Path(head_dir) / _mypy_cache_db_relative_path(options)
             target_db.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(baseline_db, target_db)
+            os.chmod(target_db, 0o644)
             policy = IncrementalCacheBuildPolicy(
                 namespace_scope=namespace_scope,
                 mtimes=mtimes,
@@ -3743,6 +3757,200 @@ class TypeErrors:
                 cache_policy=policy,
                 extra_plugins=_deserialized_builtins_plugins(options),
             )
+
+    @classmethod
+    def _fine_grained_from_baseline(
+        cls,
+        head: SourceState,
+        base: SourceState,
+        baseline_db: Path,
+        *,
+        namespace_scope: str,
+        base_errors: TypeErrors,
+    ) -> TypeErrors | None:
+        """Zero-copy fine-grained incremental update against an immutable baseline SQLite DB.
+
+        Returns `None` if mypy declined the cache or hit a blocking syntax error so the
+        caller falls back to `_coarse_incremental_from_baseline`.
+        """
+
+        base_by_path = {path: text for path, _module, text in base.state}
+        head_by_path = {path: text for path, _module, text in head.state}
+        head_mod_by_path = {path: module for path, module, _text in head.state}
+        base_mod_by_path = {path: module for path, module, _text in base.state}
+
+        changed_paths = [
+            path for path, text in head_by_path.items() if text != base_by_path.get(path)
+        ]
+        removed_paths = [path for path in base_by_path if path not in head_by_path]
+        if not changed_paths and not removed_paths:
+            return base_errors
+
+        added_mod_ids = frozenset(
+            head_mod_by_path[path] for path in changed_paths if path not in base_by_path
+        )
+        mtimes = {
+            path: (1 if text == base_by_path.get(path) else 2)
+            for path, _module, text in head.state
+        }
+        absent_paths = frozenset(removed_paths)
+
+        build = importlib.import_module("mypy.build")
+        update_mod = importlib.import_module("mypy.server.update")
+        with tempfile.TemporaryDirectory(prefix="nra-mypy-fg-head-") as head_dir:
+            options = TypeErrors.options()
+            options.cache_dir = head_dir
+            options.fine_grained_incremental = True
+            options.use_fine_grained_cache = True
+            options.cache_fine_grained = True
+            target_db = Path(head_dir) / _mypy_cache_db_relative_path(options)
+            target_db.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(baseline_db, target_db)
+            os.chmod(target_db, 0o644)
+
+            policy = IncrementalCacheBuildPolicy(
+                namespace_scope=namespace_scope,
+                mtimes=mtimes,
+                default_mtime=2,
+                absent_paths=absent_paths,
+            )
+            unique, _shared = TypeCheckerSession.unique_sources(head, options)
+            compiler_sources = CompilerNamespaceSources.prepared(
+                unique, [source for _path, source in unique],
+                TypeCheckerSession.compiler_filesystem(), options,
+                cache_policy=policy,
+            )
+            with _quiet_mypy():
+                result = build.build(
+                    compiler_sources.entries, options,
+                    fscache=compiler_sources.filesystem,
+                    extra_plugins=list(_deserialized_builtins_plugins(options)),
+                )
+            if not result.used_cache:
+                return None
+
+            fg = update_mod.FineGrainedBuildManager(result)
+            orig_to_state = compiler_sources.canonical_states(fg.graph)
+            entry_path_by_module = {
+                entry.module: entry.path
+                for entry in compiler_sources.entries
+                if entry.path is not None
+            }
+            changed_args: list[tuple[str, str]] = []
+            changed_mod_ids: set[str] = set()
+            for orig in changed_paths:
+                state = orig_to_state.get(orig)
+                if state is not None and state.path is not None:
+                    changed_args.append((state.id, state.path))
+                    changed_mod_ids.add(state.id)
+                else:
+                    mod = head_mod_by_path[orig]
+                    changed_args.append((mod, entry_path_by_module.get(mod, orig)))
+                    changed_mod_ids.add(mod)
+
+            removed_args: list[tuple[str, str]] = []
+            for orig in removed_paths:
+                state = orig_to_state.get(orig)
+                if state is not None and state.path is not None:
+                    removed_args.append((state.id, state.path))
+                else:
+                    removed_args.append((base_mod_by_path[orig], orig))
+
+            for state in fg.graph.values():
+                if state.path is None or state.id in changed_mod_ids:
+                    continue
+                if not state.is_fresh() or (
+                    added_mod_ids and any(dep in added_mod_ids for dep in state.suppressed)
+                ):
+                    changed_args.append((state.id, state.path))
+                    changed_mod_ids.add(state.id)
+
+            with _quiet_mypy():
+                messages = fg.update(changed_args, removed_args)
+            if fg.blocking_error is not None:
+                return None
+
+            parsed = compiler_sources.paths.original_files(cls._parse_error_lines(messages))
+            orig_by_mod = {
+                state.id: orig for orig, state in compiler_sources.canonical_states(fg.graph).items()
+            }
+            whole_checked_mods = set(fg.updated_modules)
+            target_touched_mods = {
+                target_mod
+                for target in fg.processed_targets
+                if (target_mod := cls._target_module_id(target, fg.graph)) is not None
+            }
+            partial_dep_mods = [
+                mod
+                for mod in target_touched_mods
+                if mod not in whole_checked_mods
+                and mod in fg.graph
+                and fg.graph[mod].path is not None
+                and (
+                    orig_by_mod.get(mod, "") in base_errors.by_file
+                    or orig_by_mod.get(mod, "") in parsed
+                )
+            ]
+            if partial_dep_mods:
+                recheck_args = [
+                    (mod, fg.graph[mod].path)
+                    for mod in partial_dep_mods
+                    if fg.graph[mod].path is not None
+                ]
+                with _quiet_mypy():
+                    messages = fg.update(recheck_args, [])
+                if fg.blocking_error is not None:
+                    return None
+                parsed = compiler_sources.paths.original_files(cls._parse_error_lines(messages))
+                whole_checked_mods.update(fg.updated_modules)
+
+            merged = {
+                path: errs for path, errs in base_errors.by_file.items() if path not in absent_paths
+            }
+            fully_checked_origs = {
+                orig_by_mod[mod] for mod in whole_checked_mods if mod in orig_by_mod
+            } | set(changed_paths)
+            for orig in fully_checked_origs:
+                new_errs = parsed.get(orig)
+                if new_errs:
+                    merged[orig] = new_errs
+                else:
+                    merged.pop(orig, None)
+            for orig, new_errs in parsed.items():
+                if orig not in fully_checked_origs and new_errs:
+                    merged[orig] = new_errs
+            return cls(merged)
+
+    @classmethod
+    def incremental_from_baseline(
+        cls,
+        head: SourceState,
+        base: SourceState,
+        baseline_db: Path,
+        *,
+        namespace_scope: str,
+        base_errors: TypeErrors | None = None,
+    ) -> TypeErrors:
+        """Build `head` incrementally against an immutable baseline `cache.db`.
+
+        Uses zero-copy fine-grained cached incremental updates (`use_fine_grained_cache`)
+        so single-file edits inside large import cycles avoid re-checking the entire SCC,
+        falling back to coarse incremental mode if the cache is declined or a syntax error
+        blocks fine-grained update.
+        """
+
+        cls.require_available()
+        if base_errors is not None:
+            fine_grained = cls._fine_grained_from_baseline(
+                head, base, baseline_db,
+                namespace_scope=namespace_scope,
+                base_errors=base_errors,
+            )
+            if fine_grained is not None:
+                return fine_grained
+        return cls._coarse_incremental_from_baseline(
+            head, base, baseline_db, namespace_scope=namespace_scope,
+        )
 
     @classmethod
     def in_child_baseline(
@@ -3773,12 +3981,16 @@ class TypeErrors:
         baseline_db: Path,
         *,
         namespace_scope: str,
+        base_errors: TypeErrors | None = None,
     ) -> TypeErrors:
         """Run an incremental head build in an isolated child process."""
 
         cls.require_available()
+        if base_errors is not None and head.state == base.state:
+            return base_errors
         request = pickle.dumps((
             head.state, base.state, str(baseline_db), namespace_scope,
+            None if base_errors is None else dict(base_errors.by_file),
             PythonModuleInputs.current(),
         ))
         stdout = _run_type_errors_child(

@@ -97,6 +97,7 @@ class ForkPointKey(ForkPointIdentity):
         """Stable 32-hex identifier for the persisted baseline mypy SQLite cache."""
         mypy_version = importlib.import_module("mypy.version").__version__
         payload = (
+            "fg-v1",
             self.repo_root,
             self.fork_point,
             self.code,
@@ -119,11 +120,15 @@ class StoredForkPointBaseline:
 
     def head_errors(self, head: SourceState, base: SourceState) -> TypeErrors:
         """Build `head` incrementally against `db_path`, rebuilding if evicted on disk."""
+        if head.state == base.state:
+            return self.base_errors
         db_path = self.db_path
         if not db_path.is_file():
             db_path = ForkPointBaselineCache.for_key(self.key).ensure_in_child(base).db_path
         return TypeErrors.in_child_incremental(
-            head, base, db_path, namespace_scope=self.key.cache_digest,
+            head, base, db_path,
+            namespace_scope=self.key.cache_digest,
+            base_errors=self.base_errors,
         )
 
 
