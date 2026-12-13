@@ -349,16 +349,21 @@ def _is_hoistable_mixin(indexed: CompactIndexedClass) -> bool:
     )
 
 
+def _is_pure_constant_mixin_shape(indexed: CompactIndexedClass) -> bool:
+    members = _class_member_names(indexed)
+    if indexed.resolved_base_symbols or indexed.method_names:
+        return False
+    return len(members) >= _MIN_PURE_MIXIN_MEMBERS and not (
+        members & _LIFECYCLE_MEMBER_NAMES
+    )
+
+
 def _is_non_discriminating_constant_mixin(
     indexed: CompactIndexedClass,
     discriminated_names: frozenset[str],
 ) -> bool:
-    members = _class_member_names(indexed)
     return (
-        not indexed.resolved_base_symbols
-        and not indexed.method_names
-        and len(members) >= _MIN_PURE_MIXIN_MEMBERS
-        and not (members & _LIFECYCLE_MEMBER_NAMES)
+        _is_pure_constant_mixin_shape(indexed)
         and indexed.simple_name not in discriminated_names
     )
 
@@ -498,18 +503,26 @@ def _deduplicate_co_inherited_bases(
 
 def repeated_leaf_mixin_candidates(
     class_index: CompactClassFamilyIndex,
-    projections: Iterable[CompactModuleClassProjection],
+    projections: Iterable[CompactModuleClassProjection] = (),
     *,
     includes_path: Callable[[Path], bool] | None = None,
+    target_paths: frozenset[str] | None = None,
+    is_discriminated: Callable[[str], bool] | None = None,
 ) -> tuple[RepeatedLeafMixinCandidate, ...]:
     """Collect all sound repeated-leaf-mixin hoisting candidates (Signals B1 and B2)."""
 
     classes = class_index.classes_by_symbol
-    discriminated = _identity_discriminated_names(projections)
+    discriminated = (
+        frozenset()
+        if is_discriminated is not None
+        else _identity_discriminated_names(projections)
+    )
     results: list[RepeatedLeafMixinCandidate] = []
     path_hits: dict[str, bool] = {}
 
     def _in_scope(file_path: str) -> bool:
+        if target_paths is not None:
+            return file_path in target_paths
         if includes_path is None:
             return True
         cached = path_hits.get(file_path)
@@ -518,6 +531,7 @@ def repeated_leaf_mixin_candidates(
             path_hits[file_path] = cached
         return cached
 
+    scoped = target_paths is not None or includes_path is not None
     for mixin_sym, mixin_cls in sorted(classes.items()):
         if not _is_hoistable_mixin(mixin_cls):
             continue
@@ -528,7 +542,6 @@ def repeated_leaf_mixin_candidates(
             continue
         mixin_members = _mixin_lineage_member_names(class_index, mixin_sym)
         mixin_ancestors = frozenset(class_index.ancestor_symbols(mixin_sym))
-        is_pure_const = _is_non_discriminating_constant_mixin(mixin_cls, discriminated)
 
         by_base: dict[str, list[str]] = defaultdict(list)
         for sub_sym in direct_subs:
@@ -543,7 +556,7 @@ def repeated_leaf_mixin_candidates(
                 by_base[base_sym].append(sub_sym)
         if not by_base:
             continue
-        if includes_path is not None and not (
+        if scoped and not (
             _in_scope(mixin_cls.file_path)
             or any(_in_scope(classes[base_sym].file_path) for base_sym in by_base)
             or any(
@@ -553,6 +566,11 @@ def repeated_leaf_mixin_candidates(
             )
         ):
             continue
+        is_pure_const = _is_pure_constant_mixin_shape(mixin_cls) and not (
+            is_discriminated(mixin_cls.simple_name)
+            if is_discriminated is not None
+            else mixin_cls.simple_name in discriminated
+        )
 
         b1_entries: list[tuple[str, tuple[str, ...], bool]] = []
         single_leaf_entries: list[tuple[str, tuple[str, ...], bool]] = []
@@ -622,7 +640,7 @@ def repeated_leaf_mixin_candidates(
         cross_family_count = len(kept_all)
         for base_sym, covered, all_cov in kept_all:
             base_cls = classes[base_sym]
-            if includes_path is not None and not (
+            if scoped and not (
                 _in_scope(mixin_cls.file_path)
                 or _in_scope(base_cls.file_path)
                 or any(_in_scope(classes[sub].file_path) for sub in covered)

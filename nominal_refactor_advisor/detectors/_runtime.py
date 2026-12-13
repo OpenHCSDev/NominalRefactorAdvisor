@@ -52,6 +52,7 @@ from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactClassReferenceResolver,
     CompactIndexedClass,
+    CompactModuleClassHeader,
     CompactModuleClassProjection,
     CompactModuleClassProjectionFamily,
     CompactRepositoryPublicExposureIndex,
@@ -2250,6 +2251,7 @@ class ManualConcreteSubclassRosterDetector(
     HandRolledRegistrationFindingRecipeSynthesizer,
     _CompactConcreteFamilyDetectorBase[ManualConcreteSubclassRosterCandidate],
 ):
+    supports_focused_report_scope = True
     compact_report_context_promotion_predicate = staticmethod(
         _target_has_manual_subclass_roster_root
     )
@@ -2277,6 +2279,52 @@ class ManualConcreteSubclassRosterDetector(
         config: DetectorConfig,
     ) -> Sequence[ManualConcreteSubclassRosterCandidate]:
         return _compact_manual_concrete_subclass_roster_candidates(context, config)
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        target_modules = tuple(
+            m
+            for m in modules
+            if includes_path(m.path) and "__init_subclass__" in m.source
+        )
+        if not target_modules:
+            return []
+        target_projs = tuple(
+            proj
+            for mod in target_modules
+            for proj in collect_family_items(mod, CompactModuleClassProjectionFamily)
+        )
+        roots = tuple(
+            root for proj in target_projs for root in proj.manual_subclass_roster_roots
+        )
+        if not roots:
+            return []
+        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        context = _CompactConcreteFamilyContext(
+            class_index=class_index,
+            class_reference_resolver=CompactClassReferenceResolver.from_index(
+                target_projs, class_index
+            ),
+            module_name_by_file_path=tuple(
+                (p.file_path, p.module_name) for p in target_projs
+            ),
+            manual_subclass_roster_roots=roots,
+            latent_rosters=(),
+            parallel_mirrored_leaf_family_builder=(
+                ParallelMirroredLeafFamilyComponentBuilder.from_projections(
+                    (), class_index=class_index
+                )
+            ),
+            projections=target_projs,
+        )
+        return self._findings_for_candidates(
+            _compact_manual_concrete_subclass_roster_candidates(context, config),
+            config,
+        )
 
     def _finding_for_candidate(
         self, roster_candidate: ManualConcreteSubclassRosterCandidate
@@ -2323,6 +2371,7 @@ class LatentImplementationRosterDetector(
     LatentImplementationRosterFindingRecipeSynthesizer,
     _CompactConcreteFamilyDetectorBase[LatentImplementationRosterCandidate],
 ):
+    supports_focused_report_scope = True
     compact_report_context_promotion_predicate = staticmethod(_target_has_latent_roster)
     finding_spec = high_confidence_certified_spec(
         PatternId.AUTO_REGISTER_META,
@@ -2350,6 +2399,68 @@ class LatentImplementationRosterDetector(
             context,
             config,
         )
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        target_modules = tuple(m for m in modules if includes_path(m.path))
+        if not target_modules:
+            return []
+        target_paths = frozenset(m.file_path for m in target_modules)
+        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        min_descendants = config.min_family_cases
+        target_root_auth_sets: list[frozenset[str]] = []
+        if any("class " in m.source for m in target_modules):
+            for indexed_class in class_index.classes_by_symbol.values():
+                if indexed_class.file_path not in target_paths:
+                    continue
+                _cands, auth_names = _latent_roster_candidates_for_root(
+                    class_index, indexed_class, min_descendants, {}, []
+                )
+                if auth_names:
+                    target_root_auth_sets.append(auth_names)
+        candidate_modules: list[ParsedModule] = list(target_modules)
+        if target_root_auth_sets:
+            for mod in modules:
+                if mod.file_path in target_paths:
+                    continue
+                src = mod.source
+                if any(
+                    sum(1 for tok in auth_set if tok in src) >= 2
+                    for auth_set in target_root_auth_sets
+                ):
+                    candidate_modules.append(mod)
+        rosters = tuple(
+            roster
+            for mod in candidate_modules
+            for proj in collect_family_items(mod, CompactModuleClassProjectionFamily)
+            for roster in proj.latent_rosters
+        )
+        if not rosters:
+            return []
+        rosters_by_first_member, empty_rosters = _latent_rosters_indexed(rosters)
+        all_candidates: list[LatentImplementationRosterCandidate] = []
+        for indexed_class in sorted(
+            class_index.classes_by_symbol.values(), key=lambda item: item.symbol
+        ):
+            cands, _auth = _latent_roster_candidates_for_root(
+                class_index,
+                indexed_class,
+                min_descendants,
+                rosters_by_first_member,
+                empty_rosters,
+            )
+            if cands:
+                all_candidates.extend(cands)
+        focused = tuple(
+            cand
+            for cand in _most_specific_latent_roster_candidates(all_candidates)
+            if any(loc.file_path in target_paths for loc in cand.evidence_locations)
+        )
+        return self._findings_for_candidates(focused, config)
 
     def _finding_for_candidate(
         self, roster_candidate: LatentImplementationRosterCandidate
@@ -2872,6 +2983,7 @@ def _compact_family_has_registration_authority(
 class PredicateSelectedConcreteFamilyDetector(
     _CompactConcreteFamilyDetectorBase[PredicateSelectedConcreteFamilyCandidate],
 ):
+    supports_focused_report_scope = True
     compact_report_context_promotion_predicate = staticmethod(
         _target_has_predicate_selected_root
     )
@@ -2900,6 +3012,57 @@ class PredicateSelectedConcreteFamilyDetector(
     ) -> Sequence[PredicateSelectedConcreteFamilyCandidate]:
         return _compact_predicate_selected_concrete_family_candidates(context, config)
 
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        target_modules = tuple(
+            m
+            for m in modules
+            if includes_path(m.path) and "_registered_types" in m.source
+        )
+        if not target_modules:
+            return []
+        target_paths = frozenset(m.file_path for m in target_modules)
+        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        candidates: list[PredicateSelectedConcreteFamilyCandidate] = []
+        for indexed_class in sorted(
+            class_index.classes_by_symbol.values(), key=lambda item: item.symbol
+        ):
+            if indexed_class.file_path not in target_paths:
+                continue
+            if "_registered_types" not in indexed_class.direct_declared_member_names:
+                continue
+            descendants = _compact_concrete_descendants(class_index, indexed_class)
+            if len(descendants) < config.min_registration_sites:
+                continue
+            concrete_class_names = sorted_tuple(
+                _compact_class_display_name(descendant, class_index)
+                for descendant in descendants
+            )
+            for (
+                line,
+                selector_method_name,
+                predicate_method_name,
+                context_param_name,
+            ) in indexed_class.predicate_selected_methods:
+                candidates.append(
+                    PredicateSelectedConcreteFamilyCandidate(
+                        file_path=indexed_class.file_path,
+                        line=line,
+                        class_name=_compact_class_display_name(
+                            indexed_class, class_index
+                        ),
+                        selector_method_name=selector_method_name,
+                        predicate_method_name=predicate_method_name,
+                        context_param_name=context_param_name,
+                        concrete_class_names=concrete_class_names,
+                    )
+                )
+        return self._findings_for_candidates(tuple(candidates), config)
+
     def _finding_for_candidate(
         self, family_candidate: PredicateSelectedConcreteFamilyCandidate
     ) -> RefactorFinding:
@@ -2927,6 +3090,7 @@ class ParallelMirroredLeafFamilyDetector(
     _CompactConcreteFamilyDetectorBase[ParallelMirroredLeafFamilyComponent],
     ParallelMirroredLeafFamilyFindingRecipeSynthesizer,
 ):
+    supports_focused_report_scope = True
     finding_spec = high_confidence_spec(
         PatternId.AUTO_REGISTER_META,
         "Parallel mirrored leaf families should factor into a multiple-inheritance product",
@@ -2955,6 +3119,54 @@ class ParallelMirroredLeafFamilyDetector(
             context,
             config,
         )
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        target_modules = tuple(m for m in modules if includes_path(m.path))
+        if not target_modules or all("class " not in m.source for m in target_modules):
+            return []
+        target_paths = frozenset(m.file_path for m in target_modules)
+        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        roots = tuple(
+            indexed_class
+            for indexed_class in class_index.classes_by_symbol.values()
+            if "_registered_types" in indexed_class.direct_declared_member_names
+            and indexed_class.abstract_method_names
+        )
+        if len(roots) < 2:
+            return []
+        involved_paths: set[str] = set()
+        for root in roots:
+            involved_paths.add(root.file_path)
+            for sym in class_index.descendant_symbols(root.symbol):
+                if (desc := class_index.class_for(sym)) is not None:
+                    involved_paths.add(desc.file_path)
+        if not (involved_paths & target_paths):
+            return []
+        projs = tuple(
+            proj
+            for mod in modules
+            if mod.file_path in involved_paths
+            for proj in collect_family_items(mod, CompactModuleClassProjectionFamily)
+        )
+        builder = ParallelMirroredLeafFamilyComponentBuilder.from_projections(
+            projs, class_index=class_index
+        )
+        components = tuple(
+            comp
+            for comp in builder.proven_components(
+                min_shared_roles=max(
+                    builder.minimum_product_role_count,
+                    config.min_registration_sites,
+                )
+            )
+            if any(loc.file_path in target_paths for loc in comp.evidence_locations)
+        )
+        return self._findings_for_candidates(components, config)
 
     def _finding_for_candidate(
         self, mirrored_candidate: ParallelMirroredLeafFamilyComponent
@@ -2991,6 +3203,7 @@ class TypeKeyedBehaviorProjectionDetector(
     SsotAuthorityBoundaryDetector,
     TypedMirrorFindingRecipeSynthesizer,
 ):
+    supports_focused_report_scope = True
     finding_spec = high_confidence_spec(
         PatternId.TYPE_NAMESPACE_INJECTION,
         "Type-keyed behavior projection should descend to its nominal hierarchy",
@@ -3019,6 +3232,36 @@ class TypeKeyedBehaviorProjectionDetector(
             TypeKeyedBehaviorProjectionComponentBuilder,
             lambda: _type_keyed_behavior_projection_components(context),
         )
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        target_modules = tuple(m for m in modules if includes_path(m.path))
+        if not target_modules or all("class " not in m.source for m in target_modules):
+            return []
+        target_paths = frozenset(m.file_path for m in target_modules)
+        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        if not any(
+            cls.declares_autoregister_meta
+            for cls in class_index.classes_by_symbol.values()
+        ):
+            return []
+        headers = CompactModuleClassHeader.from_modules(tuple(modules))
+        builder = TypeKeyedBehaviorProjectionComponentBuilder(
+            class_index=class_index,
+            class_reference_resolver=CompactClassReferenceResolver.from_index(
+                headers, class_index
+            ),
+        )
+        components = tuple(
+            comp
+            for comp in builder.proven_components()
+            if any(loc.file_path in target_paths for loc in comp.evidence_locations)
+        )
+        return self._findings_for_candidates(components, config)
 
     def _finding_for_candidate(
         self,
@@ -3236,6 +3479,7 @@ def _exact_type_guard_candidates_from_compact_projections(
 class ExactTypeGuardInheritanceRetreatDetector(
     CompactClassRepositoryCandidateDetector[ExactTypeGuardInheritanceRetreatCandidate],
 ):
+    supports_focused_report_scope = True
     finding_spec = high_confidence_certified_spec(
         PatternId.NOMINAL_INTERFACE_WITNESS,
         "Exact-type boundary guard conflicts with nominal descendants",
@@ -3264,6 +3508,54 @@ class ExactTypeGuardInheritanceRetreatDetector(
             context.projections,
             class_index=context.class_index,
         )
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        target_modules = tuple(m for m in modules if includes_path(m.path))
+        if not target_modules:
+            return []
+        target_paths = frozenset(m.file_path for m in target_modules)
+        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        target_base_names: set[str] = set()
+        if any("class " in m.source for m in target_modules):
+            for sym, indexed in class_index.classes_by_symbol.items():
+                if indexed.file_path not in target_paths:
+                    continue
+                if not indexed.is_final and class_index.children_by_symbol.get(sym):
+                    target_base_names.add(indexed.simple_name)
+                for anc_sym in class_index.ancestor_symbols(sym):
+                    anc = class_index.class_for(anc_sym)
+                    if anc is not None and not anc.is_final:
+                        target_base_names.add(anc.simple_name)
+        base_tokens = tuple(sorted(target_base_names))
+        candidate_modules: list[ParsedModule] = []
+        for mod in modules:
+            src = mod.source
+            if "type(" not in src and "__class__" not in src:
+                continue
+            if mod.file_path in target_paths or any(
+                tok in src for tok in base_tokens
+            ):
+                candidate_modules.append(mod)
+        if not candidate_modules:
+            return []
+        projs = tuple(
+            proj
+            for mod in candidate_modules
+            for proj in collect_family_items(mod, CompactModuleClassProjectionFamily)
+        )
+        candidates = tuple(
+            cand
+            for cand in _exact_type_guard_candidates_from_compact_projections(
+                projs, class_index=class_index
+            )
+            if any(loc.file_path in target_paths for loc in cand.evidence)
+        )
+        return self._findings_for_candidates(candidates, config)
 
     def _finding_for_candidate(
         self,
