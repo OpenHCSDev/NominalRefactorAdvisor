@@ -8,6 +8,8 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from typing import ClassVar
 
+from nominal_refactor_advisor.heavy_run_reservations import AdmissionLane, HeavyAuditLane
+
 
 def _write_progress(progress: HeavyRunProgress) -> None:
     print(f'nra: {progress.label}: {progress.description}', file=sys.stderr, flush=True)
@@ -74,6 +76,7 @@ class QueuedMemoryProgress(QueuedProgress):
     forecast_kib: int
     host_budget_kib: int
     reserved_growth_kib: int
+    lane: AdmissionLane = HeavyAuditLane()
 
     @property
     def description(self) -> str:
@@ -81,11 +84,15 @@ class QueuedMemoryProgress(QueuedProgress):
             0, self.forecast_kib + self.reserved_growth_kib - self.host_budget_kib,
         )
         return (
-            f'{super().description}; at queue entry: forecast {self.forecast_kib} KiB '
-            f'(including initial-fork floor), host budget {self.host_budget_kib} KiB '
-            f'(after reserve), remaining reservations {self.reserved_growth_kib} KiB, '
+            f'{super().description} [{self.lane.lane_name}]; at queue entry: '
+            f'forecast {self.forecast_kib} KiB (including initial-fork floor), '
+            f'host budget {self.host_budget_kib} KiB (after reserve), '
+            f'remaining reservations {self.reserved_growth_kib} KiB, '
             f'memory shortfall {shortfall_kib} KiB'
         )
+
+    def summary(self) -> dict[str, object]:
+        return {**super().summary(), 'lane': self.lane.lane_name}
 
 
 @dataclass(frozen=True)

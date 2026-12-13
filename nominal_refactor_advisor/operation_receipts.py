@@ -23,12 +23,12 @@ from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.heavy_run_messages import HeavyAnswer, HeavyRequest, code_identity
 from nominal_refactor_advisor.heavy_run_progress import HeavyRunProgress, QueuedProgress
 from nominal_refactor_advisor.heavy_run_reservations import (
+    HostMemory,
     HostMemoryReservations,
     MemoryReservation,
 )
 from nominal_refactor_advisor.heavy_run_zygote import (
     HeavyJobMemoryCost,
-    HostMemory,
     repository_of,
 )
 from nominal_refactor_advisor.operation_identity import OperationIdentity
@@ -62,7 +62,7 @@ class OriginalCapacity:
         return cls(
             repository=repository,
             minimum_forecast_kib=HeavyJobMemoryCost.at(repository).forecast_kib(0),
-            host_budget_kib=HostMemory.available_budget(),
+            host_budget_kib=request.admission_lane.budget_kib(HostMemory.read()),
             reservations=HostMemoryReservations.here().snapshot(),
             endpoint_owner=endpoint_owner,
             execution=record,
