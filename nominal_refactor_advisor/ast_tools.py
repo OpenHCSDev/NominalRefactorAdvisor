@@ -148,10 +148,6 @@ class SemanticHashCacheSchema:
     version: int = 4
 
 
-class SemanticHashCachePayloadUnavailable:
-    """Sentinel for unreadable or incompatible persisted semantic-hash payloads."""
-
-
 @dataclass(frozen=True, kw_only=True)
 class FileStat:
     """A source file's path, modification time and size: one stat identity."""
@@ -161,30 +157,7 @@ class FileStat:
     size: int
 
 
-@dataclass(frozen=True, kw_only=True)
-class SemanticHashCachePayload:
-    """Persisted semantic hash of one exact source text, keyed by that text's
-    signature: the hash is a function of the source alone, so every checkout
-    holding the same text reads the same entry.
-
-    The AST is not stored: unpickling it costs as much as ``ast.parse``.
-    """
-
-    version: int
-    source_signature: str
-    python_version: PythonVersion
-    semantic_hash: str
-
-    def matches(self, source_signature: str) -> bool:
-        return (
-            self.version == semantic_hash_cache_schema.version
-            and self.source_signature == source_signature
-            and self.python_version == PythonVersion.running()
-        )
-
-
 semantic_hash_cache_schema = SemanticHashCacheSchema()
-semantic_hash_payload_unavailable = SemanticHashCachePayloadUnavailable()
 
 
 @dataclass(frozen=True)
@@ -825,62 +798,6 @@ def structural_ast_hash(
     return digest.hexdigest()
 
 
-def _cache_entry_path(cache_dir: Path, source_signature: str) -> Path:
-    return cache_dir / f"semantic-{source_signature}.pickle"
-
-
-def _load_cached_semantic_hash(
-    source_signature: str,
-    *,
-    cache_dir: Path | None = None,
-) -> SemanticHashCachePayload | None:
-    if cache_dir is None:
-        return None
-    cache_path = _cache_entry_path(cache_dir, source_signature)
-    try:
-        with cache_path.open("rb") as handle:
-            payload: object = pickle.load(handle)
-    except (
-        FileNotFoundError,
-        OSError,
-        pickle.PickleError,
-        EOFError,
-        TypeError,
-        ValueError,
-        AttributeError,
-        ImportError,
-    ):
-        return None
-    if not isinstance(payload, SemanticHashCachePayload):
-        return None
-    if not payload.matches(source_signature):
-        return None
-    return payload
-
-
-def _write_cached_semantic_hash(
-    source_signature: str,
-    semantic_hash: str,
-    *,
-    cache_dir: Path | None = None,
-) -> None:
-    if cache_dir is None:
-        return
-    cache_entry = _cache_entry_path(cache_dir, source_signature)
-    payload = SemanticHashCachePayload(
-        version=semantic_hash_cache_schema.version,
-        source_signature=source_signature,
-        python_version=PythonVersion.running(),
-        semantic_hash=semantic_hash,
-    )
-    try:
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        with cache_entry.open("wb") as handle:
-            pickle.dump(payload, handle, protocol=pickle.HIGHEST_PROTOCOL)
-    except OSError:
-        return
-
-
 def _parse_source_module(
     source_module: SourceModule,
     *,
@@ -895,22 +812,16 @@ def _parse_source_module(
         if source_semantic_hash is None
         else source_semantic_hash.for_source_signature(source_signature)
     )
-    if semantic_hash is None and context.use_parse_cache:
-        cached_payload = _load_cached_semantic_hash(
-            source_signature, cache_dir=context.parse_cache_dir
-        )
-        if cached_payload is not None:
-            semantic_hash = cached_payload.semantic_hash
+    store = context.semantic_hash_store(
+        schema_version=semantic_hash_cache_schema.version
+    )
+    if semantic_hash is None:
+        semantic_hash = store.load_one(source_signature)
     module = ast.parse(source, filename=str(path))
     semantic_hash_required = context.use_parse_cache or source_semantic_hash is not None
     if semantic_hash is None and semantic_hash_required:
         semantic_hash = semantic_python_source_hash(source)
-        if context.use_parse_cache:
-            _write_cached_semantic_hash(
-                source_signature,
-                semantic_hash,
-                cache_dir=context.parse_cache_dir,
-            )
+        store.store_many(((source_signature, semantic_hash),))
     return source_module.parsed_module(module, semantic_hash=semantic_hash)
 
 
@@ -1070,15 +981,11 @@ class ParsedModule(ModulePathRecord):
         existing = batches.get(key)
         if existing is not None:
             return cast(CollectedFamilyBatch[ShapeItemT], existing)
-        cache = self.collected_family_cache
-        cached_items = cache.load_items(family, signature)
-        if cached_items is None:
+        loaded = self.collected_family_cache.load_batch(family, signature)
+        if loaded is None:
             return None
-        loaded = CollectedFamilyBatch(
-            cached_items, cache.load_content_signature(family, signature)
-        )
         batches[key] = loaded
-        return cast(CollectedFamilyBatch[ShapeItemT], loaded)
+        return loaded
 
     def family_batch(
         self,
@@ -2053,24 +1960,13 @@ LiteralConstantValue: TypeAlias = str | int | float | complex | bool | bytes | N
 
 
 @dataclass(frozen=True)
-class _CollectedFamilyCacheMetadata:
+class _CollectedFamilyCacheMetadata(ABC):
     """Shared identity and portability header of a collected-family cache entry."""
 
     identity: CollectedFamilyCacheIdentity
     ast_free: bool
     checkout_root: str | None = None
     """The checkout these items still spell after relocation; None when portable."""
-
-
-@dataclass(frozen=True)
-class CollectedFamilyCachePayload(_CollectedFamilyCacheMetadata, Generic[ShapeItemT]):
-    """Persisted items collected for one module/family pair."""
-
-    items: tuple[ShapeItemT, ...] = ()
-
-    def serialized_payload_bytes(self, owner, prefix):
-        """Serialize this collected-family cache payload with its signature prefix."""
-        return owner.serialize_payload(self, prefix)
 
     @property
     def is_portable(self) -> bool:
@@ -2083,33 +1979,64 @@ class CollectedFamilyCachePayload(_CollectedFamilyCacheMetadata, Generic[ShapeIt
 
         return self.checkout_root is None or self.checkout_root in relocation.root_texts
 
+    def matches_cache_entry(
+        self,
+        expected_identity: CollectedFamilyCacheIdentity,
+        context: CollectedFamilyCacheContext,
+    ) -> bool:
+        return (
+            self.identity == expected_identity
+            and self.ast_free is True
+            and context.accepts_metadata(self)
+        )
+
+    @abstractmethod
+    def decode_cached_items(
+        self,
+        *,
+        content_signature: str,
+        tail: bytes,
+        context: CollectedFamilyCacheContext,
+    ) -> tuple[object, ...]: ...
+
+
+@dataclass(frozen=True)
+class CollectedFamilyCachePayload(_CollectedFamilyCacheMetadata, Generic[ShapeItemT]):
+    """Persisted items collected for one module/family pair."""
+
+    items: tuple[ShapeItemT, ...] = ()
+
+    def serialized_payload_bytes(self, owner, prefix):
+        """Serialize this collected-family cache payload with its signature prefix."""
+        return owner.serialize_payload(self, prefix)
+
+    def decode_cached_items(
+        self,
+        *,
+        content_signature: str,
+        tail: bytes,
+        context: CollectedFamilyCacheContext,
+    ) -> tuple[object, ...]:
+        del content_signature, tail, context
+        return self.items
+
 
 @dataclass(frozen=True)
 class _SplitCollectedFamilyCacheHeader(_CollectedFamilyCacheMetadata):
     """Header written ahead of pre-serialized items in a single-pass cache entry."""
 
-    def load_payload(self, handle: BinaryIO) -> CollectedFamilyCachePayload[object]:
-        return CollectedFamilyCachePayload(
-            identity=self.identity,
-            items=cast(tuple[object, ...], pickle.load(handle)),
-            ast_free=self.ast_free,
-            checkout_root=self.checkout_root,
-        )
-
-    def load_relocated_payload(
-        self, handle: BinaryIO, relocation: CheckoutRelocation
-    ) -> CollectedFamilyCachePayload[object]:
-        items = (
-            pickle.load(handle)
-            if self.checkout_root is not None
-            else relocation.load(handle)
-        )
-        return CollectedFamilyCachePayload(
-            identity=self.identity,
-            items=cast(tuple[object, ...], items),
-            ast_free=self.ast_free,
-            checkout_root=self.checkout_root,
-        )
+    def decode_cached_items(
+        self,
+        *,
+        content_signature: str,
+        tail: bytes,
+        context: CollectedFamilyCacheContext,
+    ) -> tuple[object, ...]:
+        if content_signature == _EMPTY_TUPLE_CACHE_DIGEST.signature:
+            return ()
+        if self.checkout_root is not None:
+            return cast(tuple[object, ...], pickle.loads(tail))
+        return cast(tuple[object, ...], context.decode_portable_bytes(tail))
 
 
 @dataclass(frozen=True)
@@ -3073,6 +3000,16 @@ class CollectedFamilyCacheContext(ModulePathRecord):
             + payload.pickled_items
         )
 
+    def accepts_metadata(self, metadata: _CollectedFamilyCacheMetadata) -> bool:
+        if self.relocation is None:
+            return metadata.is_portable
+        return metadata.accepts_relocation(self.relocation)
+
+    def decode_portable_bytes(self, data: bytes) -> object:
+        if self.relocation is None:
+            return pickle.loads(data)
+        return self.relocation.load_bytes(data)
+
     def read_signature(self, path: Path) -> str | None:
         with path.open("rb") as handle:
             prefix = handle.read(self.SIGNATURE_BYTES)
@@ -3082,23 +3019,6 @@ class CollectedFamilyCacheContext(ModulePathRecord):
             return prefix.decode("ascii")
         except UnicodeDecodeError:
             return None
-
-    def read_payload(self, path: Path) -> object:
-        with path.open("rb") as handle:
-            if len(handle.read(self.SIGNATURE_BYTES)) != self.SIGNATURE_BYTES:
-                raise EOFError(f"{path} ends inside its content signature")
-            loaded: object = (
-                pickle.load(handle)
-                if self.relocation is None
-                else self.relocation.load(handle)
-            )
-            if isinstance(loaded, _SplitCollectedFamilyCacheHeader):
-                return (
-                    loaded.load_payload(handle)
-                    if self.relocation is None
-                    else loaded.load_relocated_payload(handle, self.relocation)
-                )
-            return loaded
 
     @ScanCache.cached
     def identity(
@@ -3156,18 +3076,37 @@ class CollectedFamilyCacheContext(ModulePathRecord):
         except OSError:
             return False
 
-    def load_items(
+    def load_batch(
         self,
         family: type[CollectedFamily[ShapeItemT]],
         demand_signature: str = "",
-    ) -> tuple[ShapeItemT, ...] | None:
+    ) -> CollectedFamilyBatch[ShapeItemT] | None:
         if self.family_cache_dir is None:
             return None
         identity = self.identity(family, demand_signature)
+        cache_path = _collected_family_cache_path(self.family_cache_dir, identity)
         try:
-            payload: object = self.read_payload(
-                _collected_family_cache_path(self.family_cache_dir, identity)
-            )
+            raw_bytes = cache_path.read_bytes()
+            if len(raw_bytes) <= self.SIGNATURE_BYTES:
+                return None
+            content_signature = raw_bytes[: self.SIGNATURE_BYTES].decode("ascii")
+            body = raw_bytes[self.SIGNATURE_BYTES :]
+            buf = io.BytesIO(body)
+            with suspend_cyclic_gc():
+                loaded: object = (
+                    pickle.load(buf)
+                    if self.relocation is None
+                    else self.relocation.load(buf)
+                )
+                if not isinstance(loaded, _CollectedFamilyCacheMetadata):
+                    return None
+                if not loaded.matches_cache_entry(identity, self):
+                    return None
+                items = loaded.decode_cached_items(
+                    content_signature=content_signature,
+                    tail=body[buf.tell() :],
+                    context=self,
+                )
         except (
             FileNotFoundError,
             OSError,
@@ -3177,23 +3116,23 @@ class CollectedFamilyCacheContext(ModulePathRecord):
             ValueError,
             AttributeError,
             ImportError,
+            UnicodeDecodeError,
         ):
             return None
-        if not isinstance(payload, CollectedFamilyCachePayload):
+        if not all(isinstance(item, family.item_type) for item in items):
             return None
-        if payload.identity != identity:
-            return None
-        if not (
-            payload.is_portable
-            if self.relocation is None
-            else payload.accepts_relocation(self.relocation)
-        ):
-            return None
-        if not all(isinstance(item, family.item_type) for item in payload.items):
-            return None
-        if payload.ast_free is not True:
-            return None
-        return cast(tuple[ShapeItemT, ...], payload.items)
+        return CollectedFamilyBatch(
+            cast(tuple[ShapeItemT, ...], items),
+            content_signature,
+        )
+
+    def load_items(
+        self,
+        family: type[CollectedFamily[ShapeItemT]],
+        demand_signature: str = "",
+    ) -> tuple[ShapeItemT, ...] | None:
+        batch = self.load_batch(family, demand_signature)
+        return None if batch is None else batch.items
 
     def load_content_signature(
         self,
@@ -3514,10 +3453,37 @@ def _parse_module_roots(
     root_parser: PythonModuleRootParser, paths: tuple[Path, ...]
 ) -> list[ParsedModule]:
     modules: list[ParsedModule] = []
+    store = root_parser.semantic_hash_store(
+        schema_version=semantic_hash_cache_schema.version
+    )
     with suspend_cyclic_gc():
+        source_entries: list[tuple[SourceModule, str]] = []
         for path in paths:
             scan_deadline_checkpoint("parse_python_module")
-            modules.append(root_parser.parsed_source_path(path))
+            if not root_parser.inputs.is_file(
+                path
+            ) or not root_parser.source_policy.allows_file_path(path):
+                raise ValueError(f"Python source path is not admitted: {path}")
+            source_module = root_parser.inputs.source_module(path, root_parser)
+            source_entries.append(
+                (source_module, python_source_cache_signature(source_module.source))
+            )
+        cached_hashes = store.load_many(
+            [source_signature for _, source_signature in source_entries]
+        )
+        missing_hashes: list[tuple[str, str]] = []
+        for source_module, source_signature in source_entries:
+            scan_deadline_checkpoint("parse_python_module")
+            semantic_hash = cached_hashes.get(source_signature)
+            module = ast.parse(source_module.source, filename=str(source_module.path))
+            if semantic_hash is None and root_parser.use_parse_cache:
+                semantic_hash = semantic_python_source_hash(source_module.source)
+                cached_hashes[source_signature] = semantic_hash
+                missing_hashes.append((source_signature, semantic_hash))
+            modules.append(
+                source_module.parsed_module(module, semantic_hash=semantic_hash)
+            )
+        store.store_many(missing_hashes)
     return modules
 
 

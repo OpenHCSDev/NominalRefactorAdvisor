@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, fields, is_dataclass
-from functools import cache
+from functools import cache, lru_cache
 import hashlib
 from pathlib import Path
 import sys
@@ -311,9 +311,9 @@ def _annotation_dependencies(
     return tuple(dependencies)
 
 
-@ScanCache.cached
+@lru_cache(maxsize=4096)
 def _annotation_reference_names(annotation: str) -> tuple[str, ...]:
-    """Reuse syntax within a scan; resolve each name in its own live globals."""
+    """Reuse syntax across scans; resolve each name in its own live globals."""
     try:
         annotation_tree = ast.parse(annotation, mode="eval")
     except SyntaxError:
@@ -351,7 +351,7 @@ def _text_signature(value: str) -> str:
     return hashlib.blake2s(value.encode("utf-8"), digest_size=16).hexdigest()
 
 
-@ScanCache.cached
+@lru_cache(maxsize=4096)
 def _source_signature(
     path_text: str,
     mtime_ns: int,
