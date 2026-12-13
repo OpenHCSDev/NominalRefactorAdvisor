@@ -4,15 +4,21 @@ from __future__ import annotations
 
 from abc import ABC
 from collections.abc import Callable, Hashable, Mapping, MutableMapping, Sequence
+from dataclasses import fields as dataclass_fields
 from pathlib import Path
 from typing import ClassVar, TypeVar, cast
 
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
+    ParsedModule,
     ParsedModuleSet,
     ScanCache,
 )
+from nominal_refactor_advisor.class_body import ClassBodyIndex
 from nominal_refactor_advisor.class_index import (
+    CompactClassFamilyIndex,
+    CompactModuleClassHeader,
+    CompactModuleClassProjection,
     CompactModuleClassProjectionFamily,
     ModuleClassOverlapProjection,
 )
@@ -41,23 +47,136 @@ from nominal_refactor_advisor.detectors._base import (
 )
 
 
+_HEADER_FIELD_NAMES = tuple(
+    declaration.name for declaration in dataclass_fields(CompactModuleClassHeader)
+)
+_FIELD_ORDER_TOKENS = ("fields(", "astuple", "asdict", "__dataclass_fields__")
+
+
+def _header_only_projection(
+    header: CompactModuleClassHeader,
+) -> CompactModuleClassProjection:
+    return CompactModuleClassProjection(
+        **{name: getattr(header, name) for name in _HEADER_FIELD_NAMES}
+    )
+
+
 @ScanCache.cached
-def _focused_class_overlap_verdicts(
+def _focused_header_overlap_state(
     modules: ParsedModuleSet,
-    config: DetectorConfig,
-) -> tuple[CompactClassRepositoryContext, ClassOverlapVerdicts]:
-    projections = tuple(
+) -> tuple[
+    tuple[CompactModuleClassProjection, ...],
+    CompactClassFamilyIndex,
+    ClassBodyIndex,
+    dict[str, tuple[str, ...]],
+]:
+    """Cached header-only projections, class index, and body index shared across
+    focused class-overlap detectors without building `_compact_class_references`."""
+
+    module_tuple = tuple(modules)
+    headers = CompactModuleClassHeader.from_modules(module_tuple)
+    light_projections = tuple(
         CompactModuleClassProjectionFamily._required_module_projection(module)
         if module.has_family_batch(CompactModuleClassProjectionFamily)
-        else module.fact(ModuleClassOverlapProjection).projection
-        for module in modules
+        else _header_only_projection(header)
+        for module, header in zip(module_tuple, headers)
     )
-    context = CompactClassRepositoryContext.from_projections(projections, config)
-    verdicts = context.cached(
-        ClassOverlapVerdicts,
-        lambda: ClassOverlapVerdicts(tuple(context.projections), context.class_index),
+    class_index = CompactClassFamilyIndex.from_modules(module_tuple)
+    bodies = ClassBodyIndex.from_projections(light_projections)
+    aliases_by_target: dict[str, set[str]] = {}
+    for header in headers:
+        for local_name, target in (
+            *header.import_aliases,
+            *header.type_checking_import_aliases,
+        ):
+            orig = target.rsplit(".", 1)[-1]
+            if local_name != orig:
+                aliases_by_target.setdefault(target, set()).add(local_name)
+                aliases_by_target.setdefault(orig, set()).add(local_name)
+    return (
+        light_projections,
+        class_index,
+        bodies,
+        {k: tuple(sorted(v)) for k, v in aliases_by_target.items()},
     )
-    return context, verdicts
+
+
+@ScanCache.cached
+def _focused_reportable_candidates(
+    modules: ParsedModuleSet,
+    target_symbols: frozenset[str],
+) -> tuple[ClassOverlapCandidate, ...]:
+    """Compute `reportable_candidates_touching(target_symbols)` while hydrating
+    `ModuleClassOverlapProjection` only on modules that can reference the
+    overlapping classes, their lineage, or their dataclass field-order reads."""
+
+    light_projections, class_index, bodies, aliases_by_target = (
+        _focused_header_overlap_state(modules)
+    )
+    overlaps = bodies.overlaps_sharing_with(target_symbols)
+    light_verdicts = ClassOverlapVerdicts(light_projections, class_index)
+    light_verdicts.__dict__["bodies"] = bodies
+    inheritors = light_verdicts._inheritors_pairing_with(target_symbols)
+    if not overlaps and not inheritors:
+        return ()
+
+    seed_symbols: set[str] = set(target_symbols)
+    for overlap in overlaps:
+        seed_symbols.add(overlap.first.symbol)
+        seed_symbols.add(overlap.second.symbol)
+    seed_symbols.update(inheritors)
+
+    relevant_symbols: set[str] = set(seed_symbols)
+    for sym in tuple(seed_symbols):
+        relevant_symbols.update(class_index.ancestor_symbols(sym))
+        relevant_symbols.update(class_index.descendant_symbols(sym))
+
+    declaring_modules: set[str] = set()
+    needed_names: set[str] = set()
+    has_dataclass_candidate = False
+    for sym in relevant_symbols:
+        cls_info = class_index.class_for(sym)
+        if cls_info is None:
+            continue
+        declaring_modules.add(cls_info.module_name)
+        needed_names.add(cls_info.simple_name)
+        if "." in cls_info.qualname:
+            needed_names.add(cls_info.qualname.split(".", 1)[0])
+        if cls_info.dataclass_declaration.declared_by is not None:
+            has_dataclass_candidate = True
+        for alias in aliases_by_target.get(sym, ()):
+            needed_names.add(alias)
+        for alias in aliases_by_target.get(cls_info.simple_name, ()):
+            needed_names.add(alias)
+
+    # Expand 1-hop transitive aliases (re-exports of re-exports).
+    for name in tuple(needed_names):
+        for alias in aliases_by_target.get(name, ()):
+            needed_names.add(alias)
+
+    needed_name_tuple = tuple(needed_names)
+    hydrated: list[CompactModuleClassProjection] = []
+    for module, light_proj in zip(modules, light_projections):
+        if module.has_family_batch(CompactModuleClassProjectionFamily):
+            hydrated.append(light_proj)
+            continue
+        source = module.source
+        needs_refs = (
+            module.module_name in declaring_modules
+            or any(name in source for name in needed_name_tuple)
+            or (
+                has_dataclass_candidate
+                and any(tok in source for tok in _FIELD_ORDER_TOKENS)
+            )
+        )
+        if needs_refs:
+            hydrated.append(module.fact(ModuleClassOverlapProjection).projection)
+        else:
+            hydrated.append(light_proj)
+
+    verdicts = ClassOverlapVerdicts(tuple(hydrated), class_index)
+    verdicts.__dict__["bodies"] = bodies
+    return verdicts.reportable_candidates_touching(target_symbols)
 
 
 _OverlapCandidateT = TypeVar("_OverlapCandidateT")
@@ -115,7 +234,7 @@ class FocusedClassOverlapDetectorBase(
             for cls_info in (
                 CompactModuleClassProjectionFamily._required_module_projection(module)
                 if module.has_family_batch(CompactModuleClassProjectionFamily)
-                else module.fact(ModuleClassOverlapProjection).projection
+                else CompactModuleClassHeader.from_module(module)
             ).classes
         )
 
@@ -134,13 +253,13 @@ class ClassOverlapDetectorABC(
         config: DetectorConfig,
         includes_path: Callable[[Path], bool],
     ) -> list[RefactorFinding]:
+        del config
         target_symbols = self._focused_target_symbols(modules, includes_path)
         if not target_symbols:
             return []
-        _context, verdicts = _focused_class_overlap_verdicts(modules, config)
         candidates = tuple(
             candidate
-            for candidate in verdicts.reportable_candidates_touching(target_symbols)
+            for candidate in _focused_reportable_candidates(modules, target_symbols)
             if candidate.shape is type(self).shape
         )
         return [self._finding_for_candidate(candidate) for candidate in candidates]

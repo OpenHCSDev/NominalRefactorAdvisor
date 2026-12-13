@@ -172,6 +172,47 @@ class ImportedBinding:
         )
 
 
+def _declared_global_names(module: ParsedModule) -> frozenset[str]:
+    """Collect all names declared via `global` in statement blocks without building `syntax_index`."""
+
+    if "global" not in module.source:
+        return frozenset()
+    names: set[str] = set()
+    stack: list[Sequence[ast.stmt]] = [module.module.body]
+    while stack:
+        stmts = stack.pop()
+        for stmt in stmts:
+            if isinstance(stmt, ast.Global):
+                names.update(stmt.names)
+            elif isinstance(
+                stmt,
+                (
+                    ast.FunctionDef,
+                    ast.AsyncFunctionDef,
+                    ast.ClassDef,
+                    ast.With,
+                    ast.AsyncWith,
+                ),
+            ):
+                stack.append(stmt.body)
+            elif isinstance(stmt, (ast.If, ast.For, ast.AsyncFor, ast.While)):
+                stack.append(stmt.body)
+                if stmt.orelse:
+                    stack.append(stmt.orelse)
+            elif isinstance(stmt, (ast.Try, ast.TryStar)):
+                stack.append(stmt.body)
+                if stmt.orelse:
+                    stack.append(stmt.orelse)
+                if stmt.finalbody:
+                    stack.append(stmt.finalbody)
+                for handler in stmt.handlers:
+                    stack.append(handler.body)
+            elif isinstance(stmt, ast.Match):
+                for case in stmt.cases:
+                    stack.append(case.body)
+    return frozenset(names)
+
+
 @dataclass(frozen=True)
 class RuntimeBindings:
     """What a module's scope binds once it has loaded: each name a plain
@@ -192,9 +233,7 @@ class RuntimeBindings:
         )
         others, sole = LEXICAL_SCOPE_BINDING_AUTHORITY.import_only_bindings(runtime)
         direct = {name: statement for name, statement in sole.items() if statement in body}
-        declared_global = frozenset(
-            name for node in module.syntax_index.instances_of(ast.Global) for name in node.names
-        )
+        declared_global = _declared_global_names(module)
         return cls(
             frozenset(
                 binding
@@ -317,12 +356,9 @@ class HiddenImport(ABC):
         unresolved candidate target module names: guarded first, then local,
         each in line order."""
 
-        # The module's own traversal answers which nodes are imports: walking the tree
-        # again here cost every module of every projected state its whole syntax tree
-        # (Toad, 520 modules: 63 plans of one concept's search, 2026-11-20).
-        syntax = module.syntax_index
-        parents = syntax.parent_index
-        guarded = (
+        if "import" not in module.source:
+            return ()
+        guarded = [
             (
                 GuardedImport(module, statement, frozenset(), guard),
                 raw_import_targets(module, statement),
@@ -330,19 +366,44 @@ class HiddenImport(ABC):
             for guard in TypeCheckingGuardProjection.from_module(module.module).guards
             for statement in guard.body
             if isinstance(statement, ast.Import | ast.ImportFrom)
-        )
-        local = (
-            (
-                LocalImport(module, node, frozenset(), function),
-                raw_import_targets(module, node),
-            )
-            for node in syntax.instances_of(ImportStatement)
-            if (function := parents.enclosing_function(node)) is not None
-        )
-        return (
-            *sorted(guarded, key=lambda pair: pair[0].statement.lineno),
-            *sorted(local, key=lambda pair: pair[0].statement.lineno),
-        )
+        ]
+        local: list[tuple[HiddenImport, tuple[str, ...]]] = []
+        stack: list[tuple[Sequence[ast.stmt], FunctionNode | None]] = [
+            (module.module.body, None)
+        ]
+        while stack:
+            stmts, enclosing = stack.pop()
+            for stmt in stmts:
+                if isinstance(stmt, ast.Import | ast.ImportFrom):
+                    if enclosing is not None:
+                        local.append(
+                            (
+                                LocalImport(module, stmt, frozenset(), enclosing),
+                                raw_import_targets(module, stmt),
+                            )
+                        )
+                elif isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef):
+                    stack.append((stmt.body, stmt))
+                elif isinstance(stmt, (ast.ClassDef, ast.With, ast.AsyncWith)):
+                    stack.append((stmt.body, enclosing))
+                elif isinstance(stmt, (ast.If, ast.For, ast.AsyncFor, ast.While)):
+                    stack.append((stmt.body, enclosing))
+                    if stmt.orelse:
+                        stack.append((stmt.orelse, enclosing))
+                elif isinstance(stmt, (ast.Try, ast.TryStar)):
+                    stack.append((stmt.body, enclosing))
+                    if stmt.orelse:
+                        stack.append((stmt.orelse, enclosing))
+                    if stmt.finalbody:
+                        stack.append((stmt.finalbody, enclosing))
+                    for handler in stmt.handlers:
+                        stack.append((handler.body, enclosing))
+                elif isinstance(stmt, ast.Match):
+                    for case in stmt.cases:
+                        stack.append((case.body, enclosing))
+        guarded.sort(key=lambda pair: pair[0].statement.lineno)
+        local.sort(key=lambda pair: pair[0].statement.lineno)
+        return (*guarded, *local)
 
     @staticmethod
     def collected(module: ParsedModule, graph: SourceModuleImportGraph) -> tuple[HiddenImport, ...]:
@@ -594,6 +655,14 @@ class _ModuleTopLevelSetupChanges(ParsedModuleFact):
 
     @classmethod
     def derive(cls, parsed_module: ParsedModule) -> _ModuleTopLevelSetupChanges:
+        source = parsed_module.source
+        if (
+            "path" not in source
+            and "environ" not in source
+            and "putenv" not in source
+            and "unsetenv" not in source
+        ):
+            return cls(())
         found: list[tuple[int, str]] = []
 
         def walk(nodes: Iterable[ast.AST]) -> None:
