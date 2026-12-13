@@ -58,6 +58,7 @@ from nominal_refactor_advisor.fork_point_types import (
     ForkPointSeed,
     ForkPointTypes,
     WarmBuildPool,
+    WarmBuildSeedRequired,
     WarmBuildSlot,
 )
 from nominal_refactor_advisor.result_reuse import ProducedReuse, ResultReuse
@@ -231,7 +232,7 @@ class RunningJob[Request]:
         return max(0, self.forecast_kib - self.current_kib)
 
     def borrow_baseline(self, slot: WarmBuildSlot) -> None:
-        key = slot.seed.key
+        key = slot.key
         if key not in self.leases:
             self.leases[key] = BorrowedWarmBuildLease(slot, slot.build.memory_kib())
         else:
@@ -241,7 +242,7 @@ class RunningJob[Request]:
 
     def revoke_baseline(self, slot: WarmBuildSlot) -> None:
         """Revoke only this slot's last credit before its physical pages are freed."""
-        key = slot.seed.key
+        key = slot.key
         if key in self.leases and self.leases[key].slot is slot:
             self.current_kib -= self.leases[key].capacity_credit_kib
             del self.leases[key]
@@ -502,16 +503,26 @@ class CompletedWork[Answer](WorkerEvent[Answer]):
 
 
 @dataclass(frozen=True)
+class LookupWarmBuild[Answer](WorkerEvent[Answer]):
+    """Lightweight key-only probe so warm/disk-cached hits never pipe 30+ MB seed payloads."""
+
+    key: ForkPointKey
+
+    def apply[Request](self, zygote: Zygote[Request, Answer], running: RunningJob[Request]) -> None:
+        slot = zygote.warm_builds.lookup(self.key, running.pid, running.answers)
+        if slot is None:
+            running.answers.send(WarmBuildSeedRequired())
+            return
+        zygote._attach_baseline(running, slot)
+
+
+@dataclass(frozen=True)
 class RequestedWarmBuild[Answer](WorkerEvent[Answer]):
     seed: ForkPointSeed
 
     def apply[Request](self, zygote: Zygote[Request, Answer], running: RunningJob[Request]) -> None:
         slot = zygote.warm_builds.request(self.seed, running.pid, running.answers)
-        running.borrow_baseline(slot)
-        zygote.server.send(ProgressedJob[Answer](
-            running.job.job_id, slot.build.progress(slot.seed.key),
-        ))
-        zygote._deliver(slot)
+        zygote._attach_baseline(running, slot)
 
 
 @dataclass(frozen=True)
@@ -522,7 +533,8 @@ class ReleasedWarmBuild[Answer](WorkerEvent[Answer]):
 
     def apply[Request](self, zygote: Zygote[Request, Answer], running: RunningJob[Request]) -> None:
         zygote.admission.observe()
-        running.release_baseline(self.key)
+        if self.key in running.leases:
+            running.release_baseline(self.key)
 
 
 @dataclass
@@ -532,19 +544,27 @@ class BrokeredWarmBuild[Answer](ForkPointBuild):
     channel: Connection
     _exchange: RLock = field(default_factory=RLock, init=False)
 
+    def _receive_build(self) -> ForkPointBuild:
+        reply: ForkPointBuild = self.channel.recv()
+        if not isinstance(reply, ForkPointBuild):
+            raise TypeError(f'Expected a fork-point build, got {type(reply).__name__}')
+        return reply
+
     def compared(
         self, key: ForkPointKey, head: SourceState, base: SourceState,
     ) -> tuple[TypeErrors, TypeErrors, ForkPointSeed | None]:
         # One owned channel has no request-id multiplexing: replies cannot cross callers.
         with self._exchange:
-            self.channel.send(RequestedWarmBuild[Answer](ForkPointSeed(
-                key, TextState(base.state), PythonModuleInputs.current(),
-            )))
-            reply: ForkPointBuild = self.channel.recv()
+            self.channel.send(LookupWarmBuild[Answer](key))
+            reply = self._receive_build()
             try:
-                if not isinstance(reply, ForkPointBuild):
-                    raise TypeError(f'Expected a fork-point build, got {type(reply).__name__}')
-                return reply.compared(key, head, base)
+                def send_seed() -> ForkPointBuild:
+                    self.channel.send(RequestedWarmBuild[Answer](ForkPointSeed(
+                        key, TextState(base.state), PythonModuleInputs.current(),
+                    )))
+                    return self._receive_build()
+
+                return reply.resolve_brokered(key, head, base, send_seed)
             finally:
                 self.channel.send(ReleasedWarmBuild[Answer](key))
 
@@ -728,6 +748,13 @@ class Zygote[Request, Answer]:
             raise TypeError(f'Expected a worker event, got {type(event).__name__}')
         event.apply(self, running)
 
+    def _attach_baseline(self, running: RunningJob[Request], slot: WarmBuildSlot) -> None:
+        running.borrow_baseline(slot)
+        self.server.send(ProgressedJob[Answer](
+            running.job.job_id, slot.build.progress(slot.key),
+        ))
+        self._deliver(slot)
+
     def _deliver(self, slot: WarmBuildSlot) -> None:
         waiting = slot.waiting.copy()
         for pid in slot.deliver():
@@ -740,7 +767,7 @@ class Zygote[Request, Answer]:
             running = self.admission.running.get(pid)
             if running is not None:
                 self.server.send(ProgressedJob[Answer](
-                    running.job.job_id, slot.build.progress(slot.seed.key),
+                    running.job.job_id, slot.build.progress(slot.key),
                 ))
 
     def _start_seeds(self) -> None:
@@ -756,7 +783,7 @@ class Zygote[Request, Answer]:
                 *self.warm_builds.waitables(),
             )
             slot.start(channels)
-            progress = slot.build.progress(slot.seed.key)
+            progress = slot.build.progress(slot.key)
             for pid in slot.waiting:
                 running = self.admission.running[pid]
                 self.server.send(ProgressedJob[Answer](running.job.job_id, progress))
