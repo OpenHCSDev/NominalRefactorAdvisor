@@ -34,10 +34,11 @@ from nominal_refactor_advisor.query_verbs.base import SubtreeScopedQueryVerb
 
 @dataclass(frozen=True, order=True)
 class Declaration:
-    """One declaration as classes write it: its name and the text that makes two copies equal."""
+    """One declaration as classes write it: its name, display text, and full-AST digest."""
 
     name: str
     text: str
+    digest: str = ""
 
 
 class SharedKind(LabelledKind, metaclass=AutoRegisterMeta):
@@ -77,7 +78,8 @@ class _MemberDeclarations(SharedKind):
         bodies = dict(record.method_digests)
         for name, _kind, _line, signature, abstract, is_function in record.members:
             if cls.compares(name, is_function, abstract):
-                yield Declaration(name, cls.text(signature, bodies.get(name, "")))
+                digest = bodies.get(name, "")
+                yield Declaration(name, cls.text(signature, digest), digest)
 
 
 class FieldKind(_MemberDeclarations):
