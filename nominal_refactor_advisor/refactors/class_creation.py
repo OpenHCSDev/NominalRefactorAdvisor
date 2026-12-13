@@ -1994,17 +1994,19 @@ class ClassCreationProof:
 
         yield from self._walk_metaclasses((symbol,))[0]
 
-    def collects_mro_abstract_methods(self) -> bool:
-        """Whether class creation populates `__abstractmethods__` by walking `vars(base)`
-        across every class in `cls.__mro__` (plain bases included).
+    def preserves_plain_abstract_methods(self) -> bool:
+        """Whether moving an `@abstractmethod` onto a plain (non-`ABC`) composed base
+        preserves class creation's `__abstractmethods__` semantics.
 
-        `AbstractHooksMeta.__init__` reads `vars(base)` across `cls.__mro__`, so moving an
-        `@abstractmethod` onto any composed base preserves `__abstractmethods__` without
-        requiring that base to inherit `ABC`. When `ABCMeta` is also present, only bases
-        whose own metaclass populates `__abstractmethods__` qualify."""
+        `ABCMeta.__new__` reads `base.__abstractmethods__` rather than `vars(base)`, so
+        when `ABCMeta` is in the metaclass hierarchy only bases whose own metaclass
+        populates `__abstractmethods__` qualify. Without `ABCMeta`, plain `type` does
+        not populate `__abstractmethods__`, `AbstractHooksMeta.__init__` walks
+        `vars(base)` across `cls.__mro__` (plain bases included), and any custom
+        metaclass or `__init_subclass__` hook is still audited by `creation_code()`."""
 
         _, models = self._walk_metaclasses(self.metaclasses())
-        return ABSTRACT_HOOKS_META in models and ABC_META not in models
+        return ABC_META not in models
 
     @staticmethod
     def modelled_hooks() -> frozenset[str]:
