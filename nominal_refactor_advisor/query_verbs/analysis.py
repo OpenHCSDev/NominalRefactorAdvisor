@@ -42,6 +42,7 @@ from nominal_refactor_advisor.query_verbs.base import (
     _RootOnlyQueryVerb,
 )
 from nominal_refactor_advisor.query_verbs.graph import ModuleDeclarationGraph, SliceQueryVerb
+from nominal_refactor_advisor.query_verbs.mro import MroQueryVerb
 from nominal_refactor_advisor.query_verbs.sinks import (
     SinkReach,
     _AllSinkCategory,
@@ -53,10 +54,7 @@ from nominal_refactor_advisor.query_verbs.state_shapes import (
     find_state_shape_clusters,
     find_value_type_restatements,
 )
-from nominal_refactor_advisor.query_verbs.structure import (
-    MroQueryVerb,
-    SymbolQueryVerb,
-)
+from nominal_refactor_advisor.query_verbs.structure import SymbolQueryVerb
 from nominal_refactor_advisor.role_suffixes import is_non_dunder_method
 
 # Pure Python plumbing/container calls excluded from computational motif fingerprints.
