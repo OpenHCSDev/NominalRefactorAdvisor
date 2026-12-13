@@ -17,6 +17,7 @@ from collections.abc import Callable, Hashable, Iterable, Mapping, MutableMappin
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
+import re
 from typing import ClassVar, Generic, TypeVar, cast
 
 from nominal_refactor_advisor.refactors.target_deletion import (
@@ -113,6 +114,7 @@ from nominal_refactor_advisor.observation_shapes import (
     FieldObservation,
     ForeignUnionSubject,
     ImportedTypeAliasSubject,
+    TypeTestModule,
     TypeTestShape,
 )
 from nominal_refactor_advisor.patterns import PatternId
@@ -149,6 +151,7 @@ from nominal_refactor_advisor.detectors._base import (
     CompactProjectionGroupContextCacheKey,
     CompactProjectionGroups,
     DetectorConfig,
+    FocusedCompactScopeContext,
     IssueDetector,
     high_confidence_certified_spec,
 )
@@ -463,6 +466,21 @@ class OwnTypeTestDetector(
     supports_focused_report_scope = True
     compact_shared_group_context_builder = staticmethod(_declared_class_scope)
 
+    @classmethod
+    def focused_context_modules_by_family(
+        cls,
+        scope_context: FocusedCompactScopeContext,
+    ) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
+        has_target_sites = any(
+            isinstance(item, TypeTestModule) and bool(item.sites)
+            for item in scope_context.target_items_by_family.get(
+                TypeTestModuleFamily, ()
+            )
+        )
+        if not has_target_sites:
+            return {}
+        return {TypeTestModuleFamily: scope_context.target_module_names}
+
     def detect_focused_report_scope(
         self,
         modules: ParsedModuleSet,
@@ -584,6 +602,21 @@ class CoincidentSpellingDetector(
         CompactModuleClassProjectionFamily,
     )
     compact_shared_group_context_builder = staticmethod(_spelling_families)
+
+    @classmethod
+    def focused_context_modules_by_family(
+        cls,
+        scope_context: FocusedCompactScopeContext,
+    ) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
+        has_target_sites = any(
+            isinstance(item, TypeTestModule) and bool(item.sites)
+            for item in scope_context.target_items_by_family.get(
+                TypeTestModuleFamily, ()
+            )
+        )
+        if not has_target_sites:
+            return {}
+        return {TypeTestModuleFamily: scope_context.target_module_names}
 
     def detect_focused_report_scope(
         self,
@@ -966,6 +999,35 @@ class ExactKeySetDetector(
     )
 
     compact_shared_group_context_builder = staticmethod(_declared_records)
+
+    @classmethod
+    def focused_context_modules_by_family(
+        cls,
+        scope_context: FocusedCompactScopeContext,
+    ) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
+        target_sites = tuple(
+            site
+            for item in scope_context.target_items_by_family.get(
+                ExactKeySetSiteFamily, ()
+            )
+            if isinstance(item, RestatingSiteModule)
+            for site in item.sites
+        )
+        if not target_sites:
+            return {}
+        key_sets = tuple(tuple(site.detail[1:]) for site in target_sites)
+        req_mods = set(scope_context.target_module_names)
+        for mod_name, source in scope_context.sources_by_mod.items():
+            if (
+                mod_name not in req_mods
+                and "class " in source
+                and any(all(key in source for key in keys) for keys in key_sets)
+            ):
+                req_mods.add(mod_name)
+        return {
+            ExactKeySetSiteFamily: scope_context.target_module_names,
+            FieldObservationFamily: frozenset(req_mods),
+        }
 
     def describe(self, sites: Sequence[RestatingSite], context: DeclaredRecords) -> str:
         (site,) = sites
@@ -1949,6 +2011,154 @@ class PartialPolicyBypassDetector(
     )
 
     compact_shared_group_context_builder = staticmethod(_partial_policy_bypass_context)
+
+    @classmethod
+    def focused_context_modules_by_family(
+        cls,
+        scope_context: FocusedCompactScopeContext,
+    ) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
+        index = scope_context.class_index
+        scanned = index.classes_by_symbol
+        target_paths = scope_context.target_file_paths
+
+        def _has_external_base(lineage: frozenset[str]) -> bool:
+            return any(
+                ".".join(ref.resolved_parts) not in scanned
+                and ".".join(ref.resolved_parts) not in _NON_STATE_BASE_NAMES
+                for sym in lineage
+                if sym in scanned
+                for ref in scanned[sym].base_references
+            )
+
+        candidate_families: list[tuple[str, frozenset[str], frozenset[str], list[str]]] = []
+        for root_sym in sorted(scanned):
+            descendants = frozenset(
+                sym for sym in index.descendant_symbols(root_sym) if sym in scanned
+            )
+            if not descendants:
+                continue
+            ancestors = frozenset(
+                sym for sym in index.ancestor_symbols(root_sym) if sym in scanned
+            )
+            family = frozenset((root_sym, *descendants))
+            lineage = family | ancestors
+            if not _has_external_base(lineage):
+                continue
+            ancestor_methods = frozenset(
+                method_name
+                for anc in ancestors
+                for method_name in scanned[anc].method_names
+            )
+            policy_methods = sorted(
+                method_name
+                for method_name in scanned[root_sym].method_names
+                if not method_name.startswith("_")
+                and method_name not in ancestor_methods
+                and method_name not in _GENERIC_EXTERNAL_METHODS
+                and any(method_name in scanned[desc].method_names for desc in descendants)
+            )
+            if policy_methods:
+                candidate_families.append((root_sym, family, lineage, policy_methods))
+        if not candidate_families:
+            return {}
+
+        target_call_modules = tuple(
+            item
+            for item in scope_context.target_items_by_family.get(
+                ReceiverMethodCallSiteFamily, ()
+            )
+            if isinstance(item, ReceiverMethodCallModule)
+        )
+        root_in_target = {
+            root_sym
+            for root_sym, _fam, _lin, _pms in candidate_families
+            if scanned[root_sym].file_path in target_paths
+        }
+        candidate_target_sites = tuple(
+            (site, non_generic)
+            for mod in target_call_modules
+            for site in mod.sites
+            if (
+                non_generic := frozenset(
+                    name
+                    for name, _line in site.called_methods
+                    if name not in _GENERIC_EXTERNAL_METHODS
+                )
+            )
+        )
+        if not root_in_target and not candidate_target_sites:
+            return {}
+        if root_in_target:
+            return None
+
+        typing = DeclaredReceiverTyping.from_projections(
+            scope_context.class_projections, index
+        )
+        container_stub_roots = frozenset(
+            ("builtins", "typing", "typing_extensions", "collections")
+        )
+        candidate_ext_roots = frozenset(
+            ref.resolved_parts[0]
+            for _r, _f, lin, _pms in candidate_families
+            for sym in lin
+            if sym in scanned
+            for ref in scanned[sym].base_references
+            if ref.resolved_parts
+        )
+        target_typing = typing.scanned_instance_typing(
+            allowed_stub_roots=container_stub_roots | candidate_ext_roots
+        )
+        owner_syms_cache: dict[object, frozenset[str]] = {}
+        target_site_records: list[
+            tuple[ReceiverMethodCallSite, frozenset[str], frozenset[str]]
+        ] = []
+        for site, non_generic in candidate_target_sites:
+            cached_syms = owner_syms_cache.get(site.owner)
+            if cached_syms is None:
+                inst_syms = site.owner.instance_class_symbols(target_typing)
+                cached_syms = frozenset(inst_syms) if inst_syms else frozenset()
+                owner_syms_cache[site.owner] = cached_syms
+            if cached_syms:
+                target_site_records.append((site, cached_syms, non_generic))
+
+        req_mods = set(scope_context.target_module_names)
+        watch_methods: set[str] = set()
+        has_active = False
+        for root_sym, family, lineage, _policy_methods in candidate_families:
+            declared_members = frozenset(
+                member
+                for sym in lineage
+                for member in scanned[sym].member_binding_names
+            )
+            target_raw_methods = frozenset(
+                method_name
+                for site, sym_set, called_names in target_site_records
+                if sym_set <= family and site.enclosing_class_symbol not in lineage
+                for method_name in called_names
+                if method_name not in declared_members
+                and method_name not in _GENERIC_EXTERNAL_METHODS
+            )
+            if not target_raw_methods:
+                continue
+            has_active = True
+            watch_methods.update(target_raw_methods)
+            for sym in lineage:
+                indexed = scanned.get(sym)
+                if indexed is not None:
+                    req_mods.add(indexed.module_name)
+        if not has_active:
+            return {}
+        watch_pattern = re.compile(
+            r"\.\s*(?:" + "|".join(re.escape(name) for name in sorted(watch_methods)) + r")\b"
+        )
+        for mod_name, source in scope_context.sources_by_mod.items():
+            if (
+                mod_name not in req_mods
+                and "(" in source
+                and watch_pattern.search(source) is not None
+            ):
+                req_mods.add(mod_name)
+        return {ReceiverMethodCallSiteFamily: frozenset(req_mods)}
 
     def detect_focused_report_scope(
         self,

@@ -19,6 +19,7 @@ from nominal_refactor_advisor.ast_projection import (
     ShallowAstNodeProbe,
 )
 from nominal_refactor_advisor.ast_tools import (
+    CollectedFamily,
     ModuleSyntaxIndex,
     ParsedModule,
     ParsedModuleSet,
@@ -37,6 +38,7 @@ from nominal_refactor_advisor.detectors._base import (
     CompactMultiModuleProjectionDetectorMixin,
     CompactProjectionGroups,
     DetectorConfig,
+    FocusedCompactScopeContext,
     IssueDetector,
     PerModuleIssueDetector,
     RequireAnyTargetProjectionMixin,
@@ -55,6 +57,7 @@ from nominal_refactor_advisor.observation_families import (
 from nominal_refactor_advisor.observation_shapes import (
     DeclaredClassScope,
     ModuleExpressionShape,
+    TypeTestModule,
     TypeTestShape,
 )
 from nominal_refactor_advisor.patterns import PatternId
@@ -325,6 +328,34 @@ class RepeatedModuleExpressionLeadDetector(
 
     module_projection_family = ModuleExpressionShapeFamily
     supports_focused_report_scope = True
+
+    @classmethod
+    def focused_context_modules_by_family(
+        cls,
+        scope_context: FocusedCompactScopeContext,
+    ) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
+        target_shapes = tuple(
+            shape
+            for shape in scope_context.target_items_by_family.get(
+                ModuleExpressionShapeFamily, ()
+            )
+            if isinstance(shape, ModuleExpressionShape)
+        )
+        if not target_shapes:
+            return {}
+        target_keys = frozenset(shape.expression_key for shape in target_shapes)
+        token_groups = tuple(
+            tuple(dict.fromkeys(_EXPRESSION_KEY_TOKEN_RE.findall(key)))
+            for key in target_keys
+        )
+        req_mods = set(scope_context.target_module_names)
+        for mod_name, source in scope_context.sources_by_mod.items():
+            if mod_name not in req_mods and any(
+                tokens and all(token in source for token in tokens)
+                for tokens in token_groups
+            ):
+                req_mods.add(mod_name)
+        return {ModuleExpressionShapeFamily: frozenset(req_mods)}
     finding_spec = finding_spec_template(
         PatternId.SOURCE_BACKED_MODULE_EXPRESSION_LEAD,
         "Repeated module expression duplicates one owned value across sites",
@@ -452,6 +483,83 @@ class ForeignTypeSwitchDetector(
         CompactModuleClassProjectionFamily,
     )
     supports_focused_report_scope = True
+
+    @classmethod
+    def focused_context_modules_by_family(
+        cls,
+        scope_context: FocusedCompactScopeContext,
+    ) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
+        scope = DeclaredClassScope(tuple(scope_context.sources_by_mod))
+        repo_roots = {
+            root
+            for path in scope_context.roots
+            if (root := DeclaredRoot.enclosing_repo_root(path)) is not None
+        }
+        if not repo_roots:
+            repo_roots = {
+                root
+                for fp in scope_context.target_file_paths
+                if (root := DeclaredRoot.enclosing_repo_root(Path(fp))) is not None
+            }
+        owner_is_repo_local: dict[str, bool] = {}
+
+        def _is_external_owner(owner: str) -> bool:
+            if not owner:
+                return False
+            cached = owner_is_repo_local.get(owner)
+            if cached is None:
+                cached = any(
+                    DeclaredRoot.module_file(root, owner) is not None
+                    for root in repo_roots
+                )
+                owner_is_repo_local[owner] = cached
+            return not cached
+
+        target_owners: set[str] = set()
+        for item in scope_context.target_items_by_family.get(TypeTestModuleFamily, ()):
+            if not isinstance(item, TypeTestModule):
+                continue
+            for shape in item.sites:
+                if len(shape.owners) == 1 and shape.is_foreign_to(scope):
+                    (owner,) = shape.owners
+                    if _is_external_owner(owner):
+                        target_owners.add(owner)
+        if not target_owners:
+            return {}
+        builtins_owner = builtins.__name__
+        needs_builtins = builtins_owner in target_owners
+        owner_tokens = sorted(
+            {
+                owner.partition(".")[0]
+                for owner in target_owners
+                if owner != builtins_owner
+            }
+        )
+        owner_pattern = (
+            re.compile(
+                r"\b(?:" + "|".join(re.escape(tok) for tok in owner_tokens) + r")\b"
+            )
+            if owner_tokens
+            else None
+        )
+        type_test_tokens = (
+            BuiltinCallName.ISINSTANCE.value,
+            BuiltinCallName.ISSUBCLASS.value,
+            f"{BuiltinCallName.TYPE.value}(",
+            "match ",
+        )
+        req_mods = set(scope_context.target_module_names)
+        for mod_name, source in scope_context.sources_by_mod.items():
+            if mod_name in req_mods:
+                continue
+            if not any(tok in source for tok in type_test_tokens):
+                continue
+            if not needs_builtins and (
+                owner_pattern is None or owner_pattern.search(source) is None
+            ):
+                continue
+            req_mods.add(mod_name)
+        return {TypeTestModuleFamily: frozenset(req_mods)}
 
     def detect_focused_report_scope(
         self,
