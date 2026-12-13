@@ -78,6 +78,7 @@ from nominal_refactor_advisor.ast_projection import (
 from nominal_refactor_advisor.ast_tools import (
     CompactModuleIdentity,
     CollectedFamily,
+    suspend_cyclic_gc,
     CollectedFamilyDemand,
     LexicalSyntaxScope,
     ModuleAnnotationEvaluationMode,
@@ -2081,9 +2082,10 @@ class CompactModuleClassHeader(CompactModuleIdentity):
         modules: tuple[ParsedModule, ...],
     ) -> tuple[CompactModuleClassHeader, ...]:
         """Join original declarations with the repository's namespace proof."""
-        return repository_settled_projections(
-            tuple(CompactModuleClassHeader.from_module(module) for module in modules)
-        )
+        with suspend_cyclic_gc():
+            return repository_settled_projections(
+                tuple(CompactModuleClassHeader.from_module(module) for module in modules)
+            )
 
     @staticmethod
     def from_module(parsed_module: ParsedModule) -> CompactModuleClassHeader:

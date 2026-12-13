@@ -38,7 +38,7 @@ class ImplementationSource:
             path_stat = path.stat()
         except OSError:
             return cls(module_name, _text_signature(str(path)), str(path))
-        path_text = str(path.resolve())
+        path_text = _resolved_source_path(source_path)
         return cls(
             module_name,
             _source_signature(
@@ -349,12 +349,17 @@ def _closure_dependencies(function: object) -> tuple[object, ...]:
 
 
 def _descriptor_dependencies(value: object) -> tuple[object, ...]:
-    return tuple(
-        dependency
-        for attribute_name in ("func", "fget", "fset", "fdel", "__wrapped__")
-        if (dependency := getattr(value, attribute_name, None)) is not None
-        and dependency is not value
-    )
+    dependencies: list[object] = []
+    for attribute_name in ("func", "fget", "fset", "fdel", "__wrapped__"):
+        dependency = getattr(value, attribute_name, None)
+        if dependency is not None and dependency is not value:
+            dependencies.append(dependency)
+    return tuple(dependencies)
+
+
+@cache
+def _resolved_source_path(source_path: str) -> str:
+    return str(Path(source_path).resolve())
 
 
 def _text_signature(value: str) -> str:

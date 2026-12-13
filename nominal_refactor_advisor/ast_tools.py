@@ -26,7 +26,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from enum import Enum, StrEnum
-from functools import cached_property
+from functools import cache, cached_property
 from pathlib import Path, PurePath
 from types import EllipsisType
 from typing import (
@@ -204,12 +204,21 @@ class CollectedFamilyImplementationIdentity:
         cls,
         family: type[CollectedFamily[object]],
     ) -> CollectedFamilyImplementationIdentity:
-        return cls(
-            tuple(
-                CollectedFamilyImplementationSource.from_module_name(module_name)
-                for module_name in _collected_family_implementation_module_names(family)
-            )
+        return _cached_family_implementation_identity(family)
+
+
+@cache
+def _cached_family_implementation_identity(
+    family: type[CollectedFamily[object]],
+) -> CollectedFamilyImplementationIdentity:
+    """Process-cached alongside `_declaration_implementation_module_names`: imported
+    NRA declarations and their files cannot change inside a live process."""
+    return CollectedFamilyImplementationIdentity(
+        tuple(
+            CollectedFamilyImplementationSource.from_module_name(module_name)
+            for module_name in _collected_family_implementation_module_names(family)
         )
+    )
 
 
 @dataclass(frozen=True, repr=False)
@@ -286,7 +295,6 @@ class CollectedFamilySchemaIdentity(CachedDataclassRepresentation):
             cls._worker_schemas.reset(token)
 
     @classmethod
-    @ScanCache.cached
     def from_family(
         cls,
         family: type[CollectedFamily[object]],
@@ -296,15 +304,24 @@ class CollectedFamilySchemaIdentity(CachedDataclassRepresentation):
             cached = precomputed.get(family)
             if cached is not None:
                 return cached
-        item_type = family.item_type
-        return cls(
-            family_module=family.__module__,
-            family_qualname=family.__qualname__,
-            item_type_module=item_type.__module__,
-            item_type_qualname=item_type.__qualname__,
-            item_schema_signature=cls.schema_signature_of(item_type),
-            implementation_signature=family.implementation_identity().signature,
-        )
+        return _cached_family_schema_identity(family)
+
+
+@cache
+def _cached_family_schema_identity(
+    family: type[CollectedFamily[object]],
+) -> CollectedFamilySchemaIdentity:
+    """Process-cached family schema identity: avoids recomputing item schema and
+    re-statting imported NRA sources per module when called outside `ScanCache.scope()`."""
+    item_type = family.item_type
+    return CollectedFamilySchemaIdentity(
+        family_module=family.__module__,
+        family_qualname=family.__qualname__,
+        item_type_module=item_type.__module__,
+        item_type_qualname=item_type.__qualname__,
+        item_schema_signature=CollectedFamilySchemaIdentity.schema_signature_of(item_type),
+        implementation_signature=family.implementation_identity().signature,
+    )
 
 
 @dataclass(frozen=True)
@@ -3680,9 +3697,9 @@ def _parse_module_roots(
                 semantic_hash = semantic_python_source_hash(source_module.source)
                 cached_hashes[source_signature] = semantic_hash
                 missing_hashes.append((source_signature, semantic_hash))
-            modules.append(
-                source_module.parsed_module(module, semantic_hash=semantic_hash)
-            )
+            parsed = source_module.parsed_module(module, semantic_hash=semantic_hash)
+            parsed.__dict__["source_signature"] = source_signature
+            modules.append(parsed)
         store.store_many(missing_hashes)
     return modules
 

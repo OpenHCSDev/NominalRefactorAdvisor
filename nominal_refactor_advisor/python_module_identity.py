@@ -11,6 +11,7 @@ from functools import cached_property, lru_cache
 from os.path import abspath
 from pathlib import Path, PurePath
 
+from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.source_identity import (
     PACKAGE_INIT_FILE_NAME,
     SourceFileIdentity,
@@ -137,25 +138,7 @@ class PythonModulePathIdentity(
         is no valid name part (`.github`): no dotted name passes it, so the root
         is the deepest such directory."""
 
-        package_directory = path.parent
-        import_root: Path | None = None
-        while (package_directory / PACKAGE_INIT_FILE_NAME).is_file():
-            import_root = package_directory.parent
-            package_directory = package_directory.parent
-        if import_root is not None:
-            return _namespace_package_import_root(import_root)
-        try:
-            parts = Path(abspath(path.parent)).relative_to(
-                Path(abspath(analysis_root))
-            ).parts
-        except ValueError:
-            return analysis_root
-        unnameable = [
-            index for index, part in enumerate(parts) if not python_module_name_is_importable(part)
-        ]
-        if unnameable:
-            return analysis_root.joinpath(*parts[: unnameable[-1] + 1])
-        return _namespace_package_import_root(analysis_root)
+        return _directory_import_root(path.parent, analysis_root)
 
     @property
     def declared_source_relative_path(self) -> Path:
@@ -214,6 +197,29 @@ class PythonStubPackageModulePathIdentity(PythonModulePathIdentity):
 
 
 _PROJECT_ROOT_MARKERS = ("pyproject.toml", "setup.py", "setup.cfg", ".git")
+
+
+@ScanCache.cached
+def _directory_import_root(package_directory: Path, analysis_root: Path) -> Path:
+    cursor = package_directory
+    import_root: Path | None = None
+    while (cursor / PACKAGE_INIT_FILE_NAME).is_file():
+        import_root = cursor.parent
+        cursor = cursor.parent
+    if import_root is not None:
+        return _namespace_package_import_root(import_root)
+    try:
+        parts = Path(abspath(package_directory)).relative_to(
+            Path(abspath(analysis_root))
+        ).parts
+    except ValueError:
+        return analysis_root
+    unnameable = [
+        index for index, part in enumerate(parts) if not python_module_name_is_importable(part)
+    ]
+    if unnameable:
+        return analysis_root.joinpath(*parts[: unnameable[-1] + 1])
+    return _namespace_package_import_root(analysis_root)
 
 
 def _is_project_root(directory: Path) -> bool:
