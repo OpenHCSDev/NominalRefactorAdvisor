@@ -999,14 +999,27 @@ class AnalysisCacheIdentity(AnalysisOrchestrationContext):
             if source_signature_cache is not None
             else tuple(SourceFileSignature.from_path(path) for path in source_paths)
         )
-        source_files = tuple(
-            SourceFileSignature(
-                path=checkout_relative_path(source_file.path, roots),
-                source_hash=source_file.source_hash,
-                declared_python=DeclaredInterpreter.of(Path(source_file.path)).lowest,
+        declared_python_by_dir: dict[Path, tuple[int, int] | None] = {}
+        source_file_list: list[SourceFileSignature] = []
+        for source_file in absolute_source_files:
+            file_path = Path(source_file.path)
+            if file_path.is_absolute():
+                parent = file_path.parent
+                if parent in declared_python_by_dir:
+                    declared_python = declared_python_by_dir[parent]
+                else:
+                    declared_python = DeclaredInterpreter.of(file_path).lowest
+                    declared_python_by_dir[parent] = declared_python
+            else:
+                declared_python = DeclaredInterpreter.of(file_path).lowest
+            source_file_list.append(
+                SourceFileSignature(
+                    path=checkout_relative_path(source_file.path, roots),
+                    source_hash=source_file.source_hash,
+                    declared_python=declared_python,
+                )
             )
-            for source_file in absolute_source_files
-        )
+        source_files = tuple(source_file_list)
         return cls(
             config=config,
             detector_registry=DetectorRegistrySignature.current(
