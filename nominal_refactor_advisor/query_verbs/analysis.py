@@ -548,6 +548,22 @@ def _find_parallel_method_contracts(
         if len(distinct_modules) < 2 and not target_leaf:
             continue
 
+        # Also collapse overrides rooted in an installed/upstream external base class
+        # (e.g. vendored `external/*/src` or site-packages hierarchies). Checked after the
+        # cheap local threshold so repositories without candidate clusters never load
+        # external module sources.
+        root_entries = [
+            entry
+            for entry in root_entries
+            if index.resolve_external_mro_member(entry[0], m_name) is None
+        ]
+        if len(root_entries) < effective_min:
+            continue
+
+        distinct_modules = {cls_rec.owner_module for cls_rec, _m, _f in root_entries}
+        if len(distinct_modules) < 2 and not target_leaf:
+            continue
+
         # External consumer callers invoking `.m_name(...)` across the repo.
         root_fqns = {cls_rec.fqn for cls_rec, _m, _f in root_entries}
         consumer_counts: Counter[str] = Counter()
