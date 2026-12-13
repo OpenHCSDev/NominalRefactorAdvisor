@@ -6,7 +6,7 @@ import ast
 import heapq
 from pathlib import PurePosixPath
 import sys
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import (
     dataclass,
     field,
@@ -15,13 +15,18 @@ from dataclasses import (
 from functools import cached_property
 
 from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
-from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.ast_tools import (
+    CollectedFamily,
+    CollectedFamilyCacheContext,
+    ParsedModule,
+)
 from nominal_refactor_advisor.codemod_paths import (
     SourcePathCandidateSet,
     SourcePathResolutionAuthority,
 )
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.python_module_identity import (
+    PythonModulePathIdentity,
     python_module_name_is_importable,
 )
 from nominal_refactor_advisor.source_identity import PACKAGE_INIT_FILE_NAME
@@ -72,6 +77,75 @@ def _shortest_directed_path(
                 parent[nxt] = current
                 queue.append(nxt)
     return None
+
+
+@dataclass(frozen=True, slots=True)
+class _TopLevelRuntimeImportSpec:
+    """One per-module top-level runtime import specification cached per file."""
+
+    lineno: int
+    resolved_module: str
+    submodule_candidate: str
+
+
+class _RuntimeImportSpecsVisitor(ShallowAstNodeProbe):
+    """Collect per-module top-level runtime import specs for one statement."""
+
+    def __init__(self, identity: PythonModulePathIdentity, lineno: int) -> None:
+        self._identity = identity
+        self._lineno = lineno
+        self.specs: list[_TopLevelRuntimeImportSpec] = []
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            self.specs.append(_TopLevelRuntimeImportSpec(self._lineno, alias.name, ""))
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        resolved_module = self._identity.resolve_import_from_module(
+            imported_module=node.module,
+            level=node.level,
+        )
+        if resolved_module is None:
+            return
+        for alias in node.names:
+            submodule_candidate = (
+                f"{resolved_module}.{alias.name}" if alias.name != "*" else ""
+            )
+            self.specs.append(
+                _TopLevelRuntimeImportSpec(self._lineno, resolved_module, submodule_candidate)
+            )
+
+
+class TopLevelRuntimeImportSpecsFamily(CollectedFamily[_TopLevelRuntimeImportSpec]):
+    """Disk-cached top-level runtime import specs per module."""
+
+    item_type = _TopLevelRuntimeImportSpec
+
+    @classmethod
+    def collect(cls, parsed_module: ParsedModule) -> list[_TopLevelRuntimeImportSpec]:
+        identity = parsed_module.module_path_identity
+        specs: list[_TopLevelRuntimeImportSpec] = []
+        for statement in parsed_module.module.body:
+            visitor = _RuntimeImportSpecsVisitor(identity, statement.lineno)
+            visitor.visit(statement)
+            specs.extend(visitor.specs)
+        return specs
+
+
+class _LazyParsedModuleAstMap(Mapping[str, ast.Module]):
+    """Read-only lazy AST mapping so `of_modules` avoids waking untouched modules' ASTs."""
+
+    def __init__(self, parsed: tuple[ParsedModule, ...]) -> None:
+        self._by_path = {module.file_path: module for module in parsed}
+
+    def __getitem__(self, key: str) -> ast.Module:
+        return self._by_path[key].module
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._by_path)
+
+    def __len__(self) -> int:
+        return len(self._by_path)
 
 
 class _RuntimeStatementEdgesVisitor(ShallowAstNodeProbe):
@@ -146,6 +220,7 @@ class SourceModuleImportGraph:
     source_index: SourceIndex
     module_nodes_by_file_path: Mapping[str, ast.Module] = field(default_factory=dict)
     imported_modules_by_module: Mapping[str, frozenset[str]] | None = None
+    runtime_import_specs_by_file_path: Mapping[str, tuple[_TopLevelRuntimeImportSpec, ...]] | None = None
     _known_targets_cache: dict[str, frozenset[str]] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
@@ -156,9 +231,17 @@ class SourceModuleImportGraph:
         module name and top-level statements, so it needs no target index."""
 
         parsed = tuple(modules)
+        CollectedFamilyCacheContext.preload_family_batches(
+            parsed, TopLevelRuntimeImportSpecsFamily
+        )
+        specs_by_path = {
+            module.file_path: module.family_batch(TopLevelRuntimeImportSpecsFamily).items
+            for module in parsed
+        }
         return cls(
             source_index=SourceIndex(files=tuple(SourceFileDigest.from_module(module) for module in parsed)),
-            module_nodes_by_file_path={module.file_path: module.module for module in parsed},
+            module_nodes_by_file_path=_LazyParsedModuleAstMap(parsed),
+            runtime_import_specs_by_file_path=specs_by_path,
         )
 
     def with_edges(self, module_name: str, imported: frozenset[str]) -> SourceModuleImportGraph:
@@ -231,10 +314,42 @@ class SourceModuleImportGraph:
             for source_file in self.source_index.files
         }
 
+    def _edges_from_specs(
+        self,
+        source_file: SourceFileDigest,
+        specs: tuple[_TopLevelRuntimeImportSpec, ...],
+        line_by_edge: dict[tuple[str, str], int] | None = None,
+    ) -> frozenset[str]:
+        importer = source_file.module_name
+        ancestors = _strict_ancestor_packages(importer)
+        known = self.known_module_names
+        edges: set[str] = set()
+        for spec in specs:
+            explicit_target = (
+                spec.submodule_candidate
+                if spec.submodule_candidate and spec.submodule_candidate in known
+                else spec.resolved_module
+            )
+            targets = self._runtime_targets_for_reference(
+                importer_module=importer,
+                importer_ancestors=ancestors,
+                target_module=explicit_target,
+            )
+            if line_by_edge is not None:
+                for target in targets:
+                    line_by_edge.setdefault((importer, target), spec.lineno)
+            edges.update(targets)
+        return frozenset(edges)
+
     def import_edges_for_source_file(
         self,
         source_file: SourceFileDigest,
     ) -> frozenset[str]:
+        if self.runtime_import_specs_by_file_path is not None:
+            specs = self.runtime_import_specs_by_file_path.get(source_file.file_path)
+            if specs is not None:
+                return self._edges_from_specs(source_file, specs)
+            return frozenset()
         module_node = self.module_nodes_by_file_path.get(source_file.file_path)
         if module_node is None:
             return frozenset()
@@ -705,6 +820,16 @@ class SourceModuleImportGraph:
     ) -> tuple[dict[str, frozenset[str]], dict[tuple[str, str], int]]:
         edges_by_module: dict[str, frozenset[str]] = {}
         line_by_edge: dict[tuple[str, str], int] = {}
+        if self.runtime_import_specs_by_file_path is not None:
+            for source_file in self.source_index.files:
+                specs = self.runtime_import_specs_by_file_path.get(source_file.file_path)
+                if specs is None:
+                    edges_by_module[source_file.module_name] = frozenset()
+                    continue
+                edges_by_module[source_file.module_name] = self._edges_from_specs(
+                    source_file, specs, line_by_edge
+                )
+            return edges_by_module, line_by_edge
         for source_file in self.source_index.files:
             module_node = self.module_nodes_by_file_path.get(source_file.file_path)
             if module_node is None:
