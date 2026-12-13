@@ -322,32 +322,41 @@ def _pair_candidates(
     includes_path: Callable[[Path], bool] | None = None,
 ) -> Iterator[ForgottenCapabilityCandidate]:
     classes = class_index.classes_by_symbol
+    in_scope_paths: frozenset[str] | None = None
+    if includes_path is not None:
+        unique_paths = {c.file_path for c in classes.values()}
+        in_scope_paths = frozenset(p for p in unique_paths if includes_path(Path(p)))
+        if not in_scope_paths:
+            return
     base_data: list[tuple[str, tuple[str, ...], frozenset[str], bool]] = []
-    relevant_mixins: set[str] | None = set() if includes_path is not None else None
+    relevant_mixins: set[str] | None = set() if in_scope_paths is not None else None
     for base_symbol in sorted(classes):
         base_cls = classes[base_symbol]
         if not _is_family_base(base_cls):
+            continue
+        descendants = class_index.descendant_symbols(base_symbol)
+        if len(descendants) <= _MIN_HOLDERS:
             continue
         members = _family_members(class_index, base_symbol)
         if len(members) <= _MIN_HOLDERS:
             continue
         listed = frozenset(
             listed_base
-            for symbol in class_index.descendant_symbols(base_symbol)
+            for symbol in descendants
             if symbol in classes
             for listed_base in classes[symbol].resolved_base_symbols
         )
         touches = (
-            includes_path is None
-            or includes_path(Path(base_cls.file_path))
-            or any(includes_path(Path(classes[m].file_path)) for m in members)
+            in_scope_paths is None
+            or base_cls.file_path in in_scope_paths
+            or any(classes[m].file_path in in_scope_paths for m in members)
         )
-        if relevant_mixins is not None and includes_path is not None:
+        if relevant_mixins is not None and in_scope_paths is not None:
             if touches:
                 relevant_mixins.update(listed)
             else:
                 for m_sym in listed:
-                    if m_sym in classes and includes_path(Path(classes[m_sym].file_path)):
+                    if m_sym in classes and classes[m_sym].file_path in in_scope_paths:
                         relevant_mixins.add(m_sym)
         base_data.append((base_symbol, members, listed, touches))
 
