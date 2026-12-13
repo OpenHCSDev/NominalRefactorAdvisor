@@ -531,6 +531,11 @@ class ModuleSymbolTable:
             return (statement.name,)
         if isinstance(statement, ast.TypeAlias):
             return (statement.name.id,)
+        if isinstance(statement, ast.If):
+            probe = _ConditionalDeclarationProbe()
+            probe.visit(statement)
+            matched = probe.matched_conditional()
+            return () if matched is None else matched[1]
         return AssignmentStatementNameProjection(statement).names
 
     @cached_property
