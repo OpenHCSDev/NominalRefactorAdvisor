@@ -69,6 +69,8 @@ _CM_DECORATOR_NAMES = frozenset({"contextmanager", "asynccontextmanager"})
 def _decorator_leaf_names(
     function: ast.FunctionDef | ast.AsyncFunctionDef,
 ) -> frozenset[str]:
+    if not function.decorator_list:
+        return frozenset()
     return frozenset(
         ast.unparse(decorator).split("(", 1)[0].rsplit(".", 1)[-1]
         for decorator in function.decorator_list
@@ -144,6 +146,8 @@ class BorrowedContextManagerSiteFamily(RestatingSiteFamily[RestatingSiteModule])
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
+        if "with " not in parsed_module.source:
+            return
         for definition in scoped_definitions(parsed_module):
             node = definition.node
             decorators = _decorator_leaf_names(node)

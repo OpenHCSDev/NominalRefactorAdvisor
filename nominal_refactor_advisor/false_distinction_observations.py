@@ -1254,9 +1254,16 @@ class EmptySubclassIndex:
 
     @classmethod
     def from_projection_groups(
-        cls, projections_by_family: dict[type[CollectedFamily[Any]], Sequence[object]]
+        cls,
+        projections_by_family: dict[type[CollectedFamily[Any]], Sequence[object]],
+        *,
+        class_index: CompactClassFamilyIndex | None = None,
     ) -> EmptySubclassIndex:
-        class_index = CompactClassFamilyIndex.from_projection_groups(projections_by_family)
+        class_index = (
+            CompactClassFamilyIndex.from_projection_groups(projections_by_family)
+            if class_index is None
+            else class_index
+        )
         modules = EmptySubclassSiteFamily.modules_in(projections_by_family)
         if ScanCache.active() is not None:
             slot = _base_empty_subclass_slot()
@@ -1994,9 +2001,16 @@ class EnumMemberIndex:
 
     @classmethod
     def from_projection_groups(
-        cls, projections_by_family: dict[type[CollectedFamily[Any]], Sequence[object]]
+        cls,
+        projections_by_family: dict[type[CollectedFamily[Any]], Sequence[object]],
+        *,
+        class_index: CompactClassFamilyIndex | None = None,
     ) -> EnumMemberIndex:
-        class_index = CompactClassFamilyIndex.from_projection_groups(projections_by_family)
+        class_index = (
+            CompactClassFamilyIndex.from_projection_groups(projections_by_family)
+            if class_index is None
+            else class_index
+        )
         modules = EnumUseSiteFamily.modules_in(projections_by_family)
         member_uses: dict[str, list[EnumMemberUse]] = defaultdict(list)
         class_kinds: dict[str, set[EnumUseKind]] = defaultdict(set)

@@ -4786,32 +4786,25 @@ class CompactSemanticModuleProjectionFamily(
         )
         if not indexed_class_nodes:
             return ()
-        class_ids_by_direct_method_id: dict[int, tuple[int, ...]] = {}
-        for _qualname, class_node in indexed_class_nodes:
-            for statement in FunctionDefinition.within(class_node.body):
-                class_ids_by_direct_method_id[id(statement)] = (
-                    *class_ids_by_direct_method_id.get(id(statement), ()),
-                    id(class_node),
-                )
-
         constructed_type_names_by_class_id: dict[int, set[str]] = {}
-        syntax_index = parsed_module.syntax_index
-        for node_index, call in syntax_index.indexed_nodes_of_type(ast.Call):
-            type_names = (
-                PresentationAuthorityConstructionCollector.construction_type_names(
-                    call
-                )
-            )
-            if not type_names:
-                continue
-            scope = syntax_index.scopes[syntax_index.scope_ids[node_index]]
-            for function_node_index in scope.function_node_indices:
-                function = syntax_index.depth_first_nodes[function_node_index]
-                for class_id in class_ids_by_direct_method_id.get(id(function), ()):
-                    constructed_type_names_by_class_id.setdefault(
-                        class_id,
-                        set(),
-                    ).update(type_names)
+        for _qualname, class_node in indexed_class_nodes:
+            class_id = id(class_node)
+            for statement in class_node.body:
+                if not isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                for node in ast.walk(statement):
+                    if not isinstance(node, ast.Call):
+                        continue
+                    type_names = (
+                        PresentationAuthorityConstructionCollector.construction_type_names(
+                            node
+                        )
+                    )
+                    if type_names:
+                        constructed_type_names_by_class_id.setdefault(
+                            class_id,
+                            set(),
+                        ).update(type_names)
 
         return tuple(
             supplement

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -159,12 +159,39 @@ class ClassMethodStubProjectionFamily(RestatingSiteFamily[ClassMethodStubModule]
 
 def _resolved_c3_mros(
     class_index: CompactClassFamilyIndex,
+    symbols: Sequence[str] | None = None,
 ) -> dict[str, tuple[str, ...]]:
     authority = ClassMroAuthority(class_index.classes_by_symbol, DeclaredBases())
+    targets = class_index.classes_by_symbol if symbols is None else symbols
     return {
         symbol: tuple(decl.symbol for decl in authority.lookup_prefix(symbol)) or (symbol,)
-        for symbol in class_index.classes_by_symbol
+        for symbol in targets
     }
+
+
+def _is_overridden_in_subclasses(
+    class_index: CompactClassFamilyIndex,
+    winner: str,
+    method_name: str,
+    cache: dict[tuple[str, str], bool],
+) -> bool:
+    key = (winner, method_name)
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
+    classes = class_index.classes_by_symbol
+    found = False
+    for desc in class_index.descendant_symbols(winner):
+        desc_cls = classes.get(desc)
+        if (
+            desc_cls is not None
+            and method_name in desc_cls.method_names
+            and method_name not in desc_cls.abstract_method_names
+        ):
+            found = True
+            break
+    cache[key] = found
+    return found
 
 
 def _overridden_in_subclasses(
@@ -196,6 +223,7 @@ def _find_shadowed_sites_from_compact(
     stub_modules: Sequence[ClassMethodStubModule],
     *,
     candidate_symbols: Sequence[str] | None = None,
+    precomputed_mros: Mapping[str, tuple[str, ...]] | None = None,
 ) -> tuple[ShadowedSiblingMixinSite, ...]:
     methods_by_symbol: dict[str, dict[str, ClassMethodStubSite]] = defaultdict(dict)
     for mod in stub_modules:
@@ -203,14 +231,25 @@ def _find_shadowed_sites_from_compact(
             if site.class_symbol in class_index.classes_by_symbol:
                 methods_by_symbol[site.class_symbol][site.method_name] = site
 
-    c3_mros = _resolved_c3_mros(class_index)
-    overridden_in_subclasses = _overridden_in_subclasses(class_index, c3_mros)
-
     symbols_to_check = (
         sorted(candidate_symbols)
         if candidate_symbols is not None
         else sorted(class_index.classes_by_symbol)
     )
+    if precomputed_mros is not None:
+        c3_mros: Mapping[str, tuple[str, ...]] = precomputed_mros
+    elif candidate_symbols is not None:
+        c3_mros = _resolved_c3_mros(class_index, symbols_to_check)
+    else:
+        c3_mros = _resolved_c3_mros(class_index)
+
+    overridden_in_subclasses: set[tuple[str, str]] | None = (
+        None
+        if candidate_symbols is not None
+        else _overridden_in_subclasses(class_index, dict(c3_mros))
+    )
+    overridden_cache: dict[tuple[str, str], bool] = {}
+
     sites: list[ShadowedSiblingMixinSite] = []
     for sym in symbols_to_check:
         indexed_sub = class_index.classes_by_symbol[sym]
@@ -244,8 +283,12 @@ def _find_shadowed_sites_from_compact(
             winner_site = winner_methods[method_name]
             if not winner_site.is_noop_stub:
                 continue
-            winner_is_base = (
-                winner_cls.is_abstract or (winner, method_name) in overridden_in_subclasses
+            winner_is_base = winner_cls.is_abstract or (
+                (winner, method_name) in overridden_in_subclasses
+                if overridden_in_subclasses is not None
+                else _is_overridden_in_subclasses(
+                    class_index, winner, method_name, overridden_cache
+                )
             )
             if not winner_is_base:
                 continue
@@ -316,29 +359,45 @@ class BaseMethodShadowsSiblingMixinDetector(
         includes_path: Callable[[Path], bool],
     ) -> list[RefactorFinding]:
         del config
-        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        in_scope_paths = frozenset(
+            module.file_path for module in modules if includes_path(module.path)
+        )
+        if not in_scope_paths:
+            return []
+        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
+        classes = class_index.classes_by_symbol
         mi_symbols = [
             sym
-            for sym, cls in class_index.classes_by_symbol.items()
+            for sym, cls in classes.items()
             if len(cls.resolved_base_symbols) >= 2
         ]
         if not mi_symbols:
             return []
-        authority = ClassMroAuthority(class_index.classes_by_symbol, DeclaredBases())
+        authority = ClassMroAuthority(classes, DeclaredBases())
         relevant_mi: list[str] = []
+        precomputed_mros: dict[str, tuple[str, ...]] = {}
         needed_paths: set[str] = set()
         for sym in mi_symbols:
+            if (
+                classes[sym].file_path not in in_scope_paths
+                and not any(
+                    anc in classes and classes[anc].file_path in in_scope_paths
+                    for anc in class_index.ancestor_symbols(sym)
+                )
+            ):
+                continue
             mro_decls = authority.lookup_prefix(sym)
             mro_syms = tuple(decl.symbol for decl in mro_decls) or (sym,)
             if len(mro_syms) < 3:
                 continue
             mro_paths = {
-                class_index.classes_by_symbol[anc].file_path
+                classes[anc].file_path
                 for anc in mro_syms
-                if anc in class_index.classes_by_symbol
+                if anc in classes
             }
-            if any(includes_path(Path(p)) for p in mro_paths):
+            if mro_paths & in_scope_paths:
                 relevant_mi.append(sym)
+                precomputed_mros[sym] = mro_syms
                 needed_paths.update(mro_paths)
         if not relevant_mi:
             return []
@@ -350,7 +409,10 @@ class BaseMethodShadowsSiblingMixinDetector(
         )
         return self._findings_from_sites(
             _find_shadowed_sites_from_compact(
-                class_index, stub_modules, candidate_symbols=relevant_mi
+                class_index,
+                stub_modules,
+                candidate_symbols=relevant_mi,
+                precomputed_mros=precomputed_mros,
             )
         )
     finding_spec = finding_spec_template(

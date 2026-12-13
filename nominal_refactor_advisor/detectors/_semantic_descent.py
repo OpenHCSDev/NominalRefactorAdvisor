@@ -140,16 +140,15 @@ def _focused_semantic_descent_bundle(
             )
         )
     )
-    class_projections = tuple(
-        item
-        for module in modules
-        for item in collect_family_items(module, CompactModuleClassProjectionFamily)
-    )
+    class_index = CompactClassFamilyIndex.from_modules(modules.modules)
     projections_by_family: CompactProjectionGroups = {
         CompactSemanticModuleProjectionFamily: semantic_projections,
-        CompactModuleClassProjectionFamily: class_projections,
+        CompactModuleClassProjectionFamily: tuple(
+            item
+            for module in modules
+            for item in collect_family_items(module, CompactModuleClassProjectionFamily)
+        ),
     }
-    class_index = CompactClassFamilyIndex.from_projection_groups(projections_by_family)
     repository = CompactSemanticDescentRepository.from_projection_groups(
         projections_by_family,
         class_index=class_index,
@@ -179,11 +178,21 @@ class SemanticProjectionDetector(
         config: DetectorConfig,
         includes_path: Callable[[Path], bool],
     ) -> list[RefactorFinding]:
-        target_paths = frozenset(
-            module.file_path for module in modules if includes_path(module.path)
+        target_modules = tuple(
+            module for module in modules if includes_path(module.path)
         )
-        if not target_paths:
+        if not target_modules:
             return []
+        target_semantic = tuple(
+            item
+            for module in target_modules
+            for item in collect_family_items(
+                module, CompactSemanticModuleProjectionFamily
+            )
+        )
+        if not any(item.projections for item in target_semantic):
+            return []
+        target_paths = frozenset(module.file_path for module in target_modules)
         projections_by_family, repository = _focused_semantic_descent_bundle(
             modules, target_paths
         )

@@ -15,6 +15,7 @@ from nominal_refactor_advisor.ast_tools import (
     collect_family_items,
 )
 from nominal_refactor_advisor.class_index import (
+    CompactClassFamilyIndex,
     CompactModuleClassProjectionFamily,
     ModuleClassTypingProjection,
 )
@@ -175,18 +176,16 @@ class _FocusedNamedSiteDetectorMixin:
             source = module.source
             if any(name in source for name in watched):
                 all_site_items.extend(collect_family_items(module, site_family))
-        class_projections = tuple(
-            CompactModuleClassProjectionFamily._required_module_projection(module)
-            if module.has_family_batch(CompactModuleClassProjectionFamily)
-            else module.fact(ModuleClassTypingProjection).projection
-            for module in modules
-        )
+        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
         projections_by_family: dict[type[CollectedFamily], Sequence[object]] = {
             site_family: tuple(all_site_items),
-            CompactModuleClassProjectionFamily: class_projections,
         }
         builder = type(self).compact_shared_group_context_builder
-        context = builder(projections_by_family) if builder is not None else None
+        context = (
+            builder(projections_by_family, class_index=class_index)
+            if builder is not None
+            else None
+        )
         return self._findings_from_compact_projection_groups_context(
             projections_by_family, context, config
         )
