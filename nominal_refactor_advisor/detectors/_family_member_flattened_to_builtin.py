@@ -9,10 +9,15 @@ from __future__ import annotations
 
 import ast
 from collections import defaultdict
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.ast_tools import (
+    ParsedModule,
+    ParsedModuleSet,
+    collect_family_items,
+)
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactModuleClassProjectionFamily,
@@ -174,8 +179,11 @@ class _FunctionScope:
 class _ModuleProjection:
     """One module's walk, accumulating its family attributes, typed fields and coercions."""
 
-    def __init__(self, parsed_module: ParsedModule) -> None:
+    def __init__(
+        self, parsed_module: ParsedModule, *, collect_coercions: bool = True
+    ) -> None:
         self.parsed_module = parsed_module
+        self.collect_coercions = collect_coercions
         self.literals: list[FamilyLiteralSite] = []
         self.kinds: list[FamilyKindsSite] = []
         self.fields: list[TypedFieldSite] = []
@@ -201,7 +209,8 @@ class _ModuleProjection:
                     self.class_body(class_body, (*qualname, name))
                     self.walk(class_body, (*qualname, name))
                 case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name):
-                    self.function(statement, (*qualname, name))
+                    if self.collect_coercions:
+                        self.function(statement, (*qualname, name))
 
     def class_body(self, body: Sequence[ast.stmt], qualname: tuple[str, ...]) -> None:
         class_symbol = self.symbol(qualname)
@@ -295,10 +304,32 @@ def _member_values(
 
 
 def _collapses(
-    class_index: CompactClassFamilyIndex, modules: Sequence[FlatteningModule]
+    class_index: CompactClassFamilyIndex,
+    modules: Sequence[FlatteningModule],
+    *,
+    coercion_modules: Sequence[FlatteningModule] | None = None,
 ) -> Iterator[CollapsedMembers]:
-    literals = {(site.class_symbol, site.name): site for module in modules for site in module.sites}
-    declared = {*literals, *((site.class_symbol, site.name) for module in modules for site in module.kinds)}
+    active_coercion_modules = modules if coercion_modules is None else coercion_modules
+    active_attrs = frozenset(
+        coercion.attr for module in active_coercion_modules for coercion in module.coercions
+    )
+    if not active_attrs:
+        return
+    literals = {
+        (site.class_symbol, site.name): site
+        for module in modules
+        for site in module.sites
+        if site.name in active_attrs
+    }
+    declared = {
+        *literals,
+        *(
+            (site.class_symbol, site.name)
+            for module in modules
+            for site in module.kinds
+            if site.name in active_attrs
+        ),
+    }
     authority = class_index.declared_mro_authority
     roots: dict[str, list[str]] = defaultdict(list)
     for class_symbol, attr in sorted(declared):
@@ -313,12 +344,20 @@ def _collapses(
     symbols_by_leaf: dict[str, set[str]] = defaultdict(set)
     for symbol in class_index.classes_by_symbol:
         symbols_by_leaf[symbol.rpartition(".")[2]].add(symbol)
+    active_fields = frozenset(
+        coercion.receiver_field
+        for module in active_coercion_modules
+        for coercion in module.coercions
+        if not coercion.receiver_class and coercion.receiver_field
+    )
     field_classes: dict[str, set[str]] = defaultdict(set)
-    for module in modules:
-        for field in module.fields:
-            field_classes[field.name] |= symbols_by_leaf.get(field.class_leaf, set())
+    if active_fields:
+        for module in modules:
+            for field in module.fields:
+                if field.name in active_fields:
+                    field_classes[field.name] |= symbols_by_leaf.get(field.class_leaf, set())
 
-    for module in modules:
+    for module in active_coercion_modules:
         for coercion in module.coercions:
             receivers = (
                 symbols_by_leaf.get(coercion.receiver_class, set())
@@ -345,6 +384,7 @@ class FamilyMemberFlattenedToBuiltinDetector(CompactClassIndexMultiProjectionDet
     """Detect a builtin coercion of a family attribute that merges members of different kinds."""
 
     detector_id = "family_member_flattened_to_builtin"
+    supports_focused_report_scope = True
     module_projection_families = (
         FlatteningProjectionFamily,
         CompactModuleClassProjectionFamily,
@@ -363,17 +403,11 @@ class FamilyMemberFlattenedToBuiltinDetector(CompactClassIndexMultiProjectionDet
         (ObservationTag.CLASS_FAMILY,),
     )
 
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
+    def _findings_from_collapses(
+        self, collapses: Iterator[CollapsedMembers]
     ) -> list[RefactorFinding]:
-        del config
-        class_index = CompactClassFamilyIndex.require(context)
-        modules = FlatteningProjectionFamily.modules_in(projections_by_family)
         findings: list[RefactorFinding] = []
-        for collapse in _collapses(class_index, modules):
+        for collapse in collapses:
             spelled = ", ".join(
                 f"`{member.class_symbol.rpartition('.')[2]}` ({member.value!r})"
                 for member in collapse.members
@@ -385,3 +419,136 @@ class FamilyMemberFlattenedToBuiltinDetector(CompactClassIndexMultiProjectionDet
                 (collapse.site.location, *(member.location for member in collapse.members)),
             ))
         return findings
+
+    def _findings_from_compact_projection_groups_context(
+        self,
+        projections_by_family: CompactProjectionGroups,
+        context: object | None,
+        config: DetectorConfig,
+    ) -> list[RefactorFinding]:
+        del config
+        class_index = CompactClassFamilyIndex.require(context)
+        modules = FlatteningProjectionFamily.modules_in(projections_by_family)
+        return self._findings_from_collapses(_collapses(class_index, modules))
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        target_modules = tuple(m for m in modules if includes_path(m.path))
+        if not target_modules:
+            return []
+        target_flattening = tuple(
+            item
+            for module in target_modules
+            for item in collect_family_items(module, FlatteningProjectionFamily)
+        )
+        target_coercions = tuple(
+            c for mod in target_flattening for c in mod.coercions
+        )
+        target_literals = tuple(
+            s for mod in target_flattening for s in mod.sites
+        )
+        if not target_coercions and not target_literals:
+            return []
+
+        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        classes = class_index.classes_by_symbol
+        target_paths = frozenset(m.file_path for m in target_modules)
+
+        # Case B precheck: only collect non-target coercions if a target literal's
+        # family (including siblings under shared scanned ancestors) actually collapses
+        # two distinct scalar types under some builtin.
+        collapsing_attrs: set[str] = set()
+        class_only_cache: dict[str, FlatteningModule] = {}
+
+        def _class_only(module: ParsedModule) -> FlatteningModule:
+            cached = class_only_cache.get(module.file_path)
+            if cached is None:
+                cached = _ModuleProjection(module, collect_coercions=False).module()
+                class_only_cache[module.file_path] = cached
+            return cached
+
+        if target_literals:
+            target_literal_attrs = frozenset(lit.name for lit in target_literals)
+            candidate_roots: set[str] = set()
+            for lit in target_literals:
+                if lit.class_symbol in classes:
+                    candidate_roots.add(lit.class_symbol)
+                for anc in class_index.ancestor_symbols(lit.class_symbol):
+                    if anc in classes:
+                        candidate_roots.add(anc)
+            lineage_paths: set[str] = set(target_paths)
+            for root in candidate_roots:
+                indexed_root = classes.get(root)
+                if indexed_root is not None:
+                    lineage_paths.add(indexed_root.file_path)
+                for desc in class_index.descendant_symbols(root):
+                    indexed_desc = classes.get(desc)
+                    if indexed_desc is not None:
+                        lineage_paths.add(indexed_desc.file_path)
+            lineage_literals: dict[tuple[str, str], FamilyLiteralSite] = {}
+            for mod in target_flattening:
+                for site in mod.sites:
+                    lineage_literals[(site.class_symbol, site.name)] = site
+            non_target_lineage_paths = lineage_paths - target_paths
+            for module in modules:
+                if (
+                    module.file_path not in non_target_lineage_paths
+                    or "class " not in module.source
+                ):
+                    continue
+                for site in _class_only(module).sites:
+                    lineage_literals[(site.class_symbol, site.name)] = site
+            for root in candidate_roots:
+                for attr in target_literal_attrs:
+                    member_sites = tuple(
+                        _member_values(class_index, lineage_literals, root, attr)
+                    )
+                    if len({type(member.value) for member in member_sites}) <= 1:
+                        continue
+                    for coercion_fn in _COERCIONS.values():
+                        buckets: dict[tuple[type, Literal], set[type]] = defaultdict(set)
+                        for member in member_sites:
+                            try:
+                                result = coercion_fn(member.value)
+                            except (TypeError, ValueError):
+                                continue
+                            buckets[(type(result), result)].add(type(member.value))
+                        if any(len(types) > 1 for types in buckets.values()):
+                            collapsing_attrs.add(attr)
+                            break
+
+        if not target_coercions and not collapsing_attrs:
+            return []
+
+        # Collect class-body-only facts (zero function-body AST walks) for all
+        # non-target modules declaring classes, plus full projections only for
+        # target modules and modules mentioning collapsing_attrs.
+        class_modules_list: list[FlatteningModule] = list(target_flattening)
+        coercion_modules_list: list[FlatteningModule] = list(target_flattening)
+        for module in modules:
+            if module.file_path in target_paths:
+                continue
+            source = module.source
+            if collapsing_attrs and any(attr in source for attr in collapsing_attrs):
+                full_items = collect_family_items(module, FlatteningProjectionFamily)
+                class_modules_list.extend(full_items)
+                coercion_modules_list.extend(full_items)
+            elif "class " in source:
+                class_modules_list.append(_class_only(module))
+
+        findings = [
+            finding
+            for finding in self._findings_from_collapses(
+                _collapses(
+                    class_index,
+                    class_modules_list,
+                    coercion_modules=coercion_modules_list,
+                )
+            )
+            if any(includes_path(Path(loc.file_path)) for loc in finding.evidence)
+        ]
+        return self._normalize_findings(findings, config)

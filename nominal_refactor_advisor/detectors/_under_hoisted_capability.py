@@ -10,13 +10,17 @@ of sync (Paper 1 Thm 4.3, Thm 4.6; MEMB-2).
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
+from nominal_refactor_advisor.ast_tools import ParsedModuleSet, collect_family_items
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactClassReferenceResolver,
     CompactIndexedClass,
+    CompactModuleClassProjection,
+    CompactModuleClassProjectionFamily,
 )
 from nominal_refactor_advisor.class_references import ClassReferenceRole
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
@@ -29,7 +33,7 @@ from nominal_refactor_advisor.detectors._base import (
     high_confidence_spec,
 )
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
-from nominal_refactor_advisor.models import HierarchyCandidateMetrics
+from nominal_refactor_advisor.models import HierarchyCandidateMetrics, RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
@@ -80,9 +84,8 @@ class UnderHoistedCapabilityCandidate:
 
 
 def _concrete_leaf_symbols_by_base(
-    context: CompactClassRepositoryContext,
+    index: CompactClassFamilyIndex,
 ) -> dict[str, tuple[str, ...]]:
-    index = context.class_index
     classes = index.classes_by_symbol
     concrete_descendants: dict[str, list[str]] = defaultdict(list)
     for symbol, indexed in classes.items():
@@ -106,13 +109,25 @@ def _concrete_leaf_symbols_by_base(
 
 
 def _body_referenced_classes_by_owner(
-    context: CompactClassRepositoryContext,
+    projections: Sequence[CompactModuleClassProjection],
+    index: CompactClassFamilyIndex,
+    *,
+    allowed_owners: frozenset[str] | None = None,
 ) -> dict[str, set[str]]:
-    index = context.class_index
     classes = index.classes_by_symbol
-    resolver = CompactClassReferenceResolver.from_index(context.projections, index)
+    scoped_projections = projections
+    if allowed_owners is not None:
+        needed_files = {
+            classes[sym].file_path for sym in allowed_owners if sym in classes
+        }
+        scoped_projections = tuple(
+            p for p in projections if p.file_path in needed_files
+        )
+    if not scoped_projections:
+        return {}
+    resolver = CompactClassReferenceResolver.from_index(scoped_projections, index)
     referenced: dict[str, set[str]] = defaultdict(set)
-    for projection in context.projections:
+    for projection in scoped_projections:
         if is_test_module_path(projection.file_path):
             continue
         for ref in projection.class_references:
@@ -120,6 +135,8 @@ def _body_referenced_classes_by_owner(
                 continue
             owner_head = ref.consumer.split(".", 1)[0]
             owner_symbol = f"{projection.module_name}.{owner_head}"
+            if allowed_owners is not None and owner_symbol not in allowed_owners:
+                continue
             owner_class = classes.get(owner_symbol)
             if owner_class is None or ref.line <= owner_class.line:
                 continue
@@ -142,11 +159,10 @@ def _is_capability_mixin_candidate(indexed: CompactIndexedClass) -> bool:
 
 
 def _universal_registry_framework_roots(
-    context: CompactClassRepositoryContext,
+    index: CompactClassFamilyIndex,
 ) -> frozenset[str]:
     """Return universal registry framework bases (and their ancestors) that parent many independent families."""
 
-    index = context.class_index
     classes = index.classes_by_symbol
     direct_children: dict[str, list[str]] = defaultdict(list)
     for symbol, indexed in classes.items():
@@ -244,14 +260,69 @@ def _competes_on_shared_other_family(
     return not cap_methods.isdisjoint(leaf_methods)
 
 
-def _under_hoisted_capability_candidates(
-    context: CompactClassRepositoryContext,
+def _under_hoisted_capability_candidates_for_index(
+    index: CompactClassFamilyIndex,
+    projections_loader: Callable[[frozenset[str]], Sequence[CompactModuleClassProjection]],
+    *,
+    target_class_symbols: frozenset[str] | None = None,
 ) -> tuple[UnderHoistedCapabilityCandidate, ...]:
-    index = context.class_index
     classes = index.classes_by_symbol
-    leaves_by_base = _concrete_leaf_symbols_by_base(context)
-    framework_roots = _universal_registry_framework_roots(context)
-    referenced_by_owner = _body_referenced_classes_by_owner(context)
+    leaves_by_base = _concrete_leaf_symbols_by_base(index)
+    framework_roots = _universal_registry_framework_roots(index)
+
+    planned: list[
+        tuple[
+            str,
+            frozenset[str],
+            tuple[str, ...],
+            list[tuple[str, tuple[str, ...]]],
+        ]
+    ] = []
+    candidate_leaf_owners: set[str] = set()
+    for base_symbol, leaves in sorted(leaves_by_base.items()):
+        if base_symbol in framework_roots:
+            continue
+        base_ancestors = frozenset({base_symbol, *index.ancestor_symbols(base_symbol)})
+        inheritors_by_cap: dict[str, list[str]] = defaultdict(list)
+        for leaf in leaves:
+            for ancestor in index.ancestor_symbols(leaf):
+                if ancestor in classes and ancestor not in base_ancestors:
+                    inheritors_by_cap[ancestor].append(leaf)
+        cap_entries: list[tuple[str, tuple[str, ...]]] = []
+        for cap_symbol, inheriting_leaves in sorted(inheritors_by_cap.items()):
+            cap_class = classes[cap_symbol]
+            if base_symbol in index.ancestor_symbols(cap_symbol):
+                continue
+            if not _is_capability_mixin_candidate(cap_class):
+                continue
+            inheriting_set = frozenset(inheriting_leaves)
+            non_inheriting = [leaf for leaf in leaves if leaf not in inheriting_set]
+            if not non_inheriting:
+                continue
+            if target_class_symbols is not None:
+                cap_in_target = cap_symbol in target_class_symbols
+                leaf_in_target = any(
+                    leaf in target_class_symbols for leaf in non_inheriting
+                )
+                if not cap_in_target and not leaf_in_target:
+                    continue
+            cap_entries.append((cap_symbol, tuple(inheriting_leaves)))
+            candidate_leaf_owners.update(non_inheriting)
+        if cap_entries:
+            planned.append((base_symbol, base_ancestors, leaves, cap_entries))
+
+    if not planned:
+        return ()
+
+    owner_set = frozenset(candidate_leaf_owners)
+    referenced_by_owner = _body_referenced_classes_by_owner(
+        projections_loader(owner_set),
+        index,
+        allowed_owners=owner_set,
+    )
+    if not referenced_by_owner:
+        return ()
+
     external_bases_cache: dict[str, frozenset[str]] = {}
 
     def external_bases_of(symbol: str) -> frozenset[str]:
@@ -263,24 +334,12 @@ def _under_hoisted_capability_candidates(
 
     seen: set[tuple[str, frozenset[str], frozenset[str]]] = set()
     candidates: list[UnderHoistedCapabilityCandidate] = []
-    for base_symbol, leaves in sorted(leaves_by_base.items()):
-        if base_symbol in framework_roots:
-            continue
+    for base_symbol, base_ancestors, leaves, cap_entries in planned:
         base_class = classes[base_symbol]
-        base_ancestors = frozenset({base_symbol, *index.ancestor_symbols(base_symbol)})
-        inheritors_by_cap: dict[str, list[str]] = defaultdict(list)
-        for leaf in leaves:
-            for ancestor in index.ancestor_symbols(leaf):
-                if ancestor in classes and ancestor not in base_ancestors:
-                    inheritors_by_cap[ancestor].append(leaf)
-        for cap_symbol, inheriting_leaves in sorted(inheritors_by_cap.items()):
+        for cap_symbol, cap_inheriting_leaves in cap_entries:
             cap_class = classes[cap_symbol]
-            if base_symbol in index.ancestor_symbols(cap_symbol):
-                continue
-            if not _is_capability_mixin_candidate(cap_class):
-                continue
             cap_external_bases = external_bases_of(cap_symbol)
-            inheriting_set = frozenset(inheriting_leaves)
+            inheriting_set = frozenset(cap_inheriting_leaves)
             hand_wired: list[tuple[str, str, int]] = []
             hand_wired_symbols: list[str] = []
             for leaf in leaves:
@@ -314,12 +373,21 @@ def _under_hoisted_capability_candidates(
                     capability_file_path=cap_class.file_path,
                     capability_line=cap_class.line,
                     inheriting_names=sorted_tuple(
-                        classes[leaf].simple_name for leaf in inheriting_leaves
+                        classes[leaf].simple_name for leaf in cap_inheriting_leaves
                     ),
                     hand_wired_leaves=tuple(sorted(hand_wired)),
                 )
             )
     return tuple(candidates)
+
+
+def _under_hoisted_capability_candidates(
+    context: CompactClassRepositoryContext,
+) -> tuple[UnderHoistedCapabilityCandidate, ...]:
+    return _under_hoisted_capability_candidates_for_index(
+        context.class_index,
+        lambda _owners: context.projections,
+    )
 
 
 class UnderHoistedCapabilityDetector(
@@ -328,6 +396,7 @@ class UnderHoistedCapabilityDetector(
     """Capability class inherited by some family siblings while peers wire it by hand."""
 
     candidate_type = UnderHoistedCapabilityCandidate
+    supports_focused_report_scope = True
     finding_spec = high_confidence_spec(
         PatternId.UNDER_HOISTED_CAPABILITY,
         "Capability inherited by some family siblings and hand-wired by peers",
@@ -350,6 +419,52 @@ class UnderHoistedCapabilityDetector(
     ) -> Sequence[UnderHoistedCapabilityCandidate]:
         del config
         return _under_hoisted_capability_candidates(context)
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        target_modules = tuple(m for m in modules if includes_path(m.path))
+        if not target_modules or all("class " not in m.source for m in target_modules):
+            return []
+        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        target_class_symbols = frozenset(
+            sym
+            for sym, indexed in class_index.classes_by_symbol.items()
+            if includes_path(Path(indexed.file_path))
+        )
+        if not target_class_symbols:
+            return []
+        module_by_path = {m.file_path: m for m in modules}
+
+        def load_projections(
+            owners: frozenset[str],
+        ) -> tuple[CompactModuleClassProjection, ...]:
+            needed_files = {
+                class_index.classes_by_symbol[sym].file_path
+                for sym in owners
+                if sym in class_index.classes_by_symbol
+            }
+            return tuple(
+                proj
+                for fp in sorted(needed_files)
+                if (mod := module_by_path.get(fp)) is not None
+                for proj in collect_family_items(mod, CompactModuleClassProjectionFamily)
+            )
+
+        candidates = _under_hoisted_capability_candidates_for_index(
+            class_index,
+            load_projections,
+            target_class_symbols=target_class_symbols,
+        )
+        findings = [
+            self._finding_for_candidate(candidate)
+            for candidate in candidates
+            if any(includes_path(Path(loc.file_path)) for loc in candidate.evidence)
+        ]
+        return self._normalize_findings(findings, config)
 
 
 __all__ = [
