@@ -6,10 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet
-from nominal_refactor_advisor.class_index import (
-    CompactModuleClassProjectionFamily,
-    ModuleClassOverlapProjection,
-)
+from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
 from nominal_refactor_advisor.detectors._base import (
     CandidateFindingRenderer,
     CompactClassRepositoryContext,
@@ -19,11 +16,13 @@ from nominal_refactor_advisor.detectors._base import (
 from nominal_refactor_advisor.detectors._class_overlap import (
     FocusedClassOverlapDetectorBase,
     _focused_header_overlap_state,
+    _hydrate_overlap_verdicts,
 )
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.product_factorization import (
     ProductFactorizationCandidate,
+    focused_product_factorization_seed_symbols,
     product_factorization_candidates,
 )
 from nominal_refactor_advisor.refactors.product_mixins import (
@@ -65,25 +64,36 @@ class ManualProductEnumerationDetector(
         config: DetectorConfig,
         includes_path: Callable[[Path], bool],
     ) -> list[RefactorFinding]:
+        del config
         target_symbols = self._focused_target_symbols(modules, includes_path)
         if not target_symbols:
             return []
-        _light_projections, _class_index, bodies, _aliases = (
+        light_projections, class_index, bodies, _aliases = (
             _focused_header_overlap_state(modules)
         )
-        if not bodies.overlaps_sharing_with(target_symbols):
-            return []
-        projections = tuple(
-            CompactModuleClassProjectionFamily._required_module_projection(module)
-            if module.has_family_batch(CompactModuleClassProjectionFamily)
-            else module.fact(ModuleClassOverlapProjection).projection
-            for module in modules
+        light_verdicts = ClassOverlapVerdicts(light_projections, class_index)
+        light_verdicts.__dict__["bodies"] = bodies
+        pass1_seed, pass2_seed = focused_product_factorization_seed_symbols(
+            light_verdicts, target_symbols
         )
-        context = CompactClassRepositoryContext.from_projections(projections, config)
-        verdicts = self._verdicts_for_compact_context(context)
+        if not pass1_seed and not pass2_seed:
+            return []
+        if pass2_seed:
+            verdicts = _hydrate_overlap_verdicts(modules, pass2_seed)
+            reportable = verdicts.reportable_candidates_touching(pass2_seed)
+            combined_seed = pass1_seed | pass2_seed
+        else:
+            verdicts = light_verdicts
+            reportable = ()
+            combined_seed = pass1_seed
         candidates = tuple(
             candidate
-            for candidate in product_factorization_candidates(verdicts)
+            for candidate in product_factorization_candidates(
+                verdicts,
+                reportable_candidates=reportable,
+                seed_symbols=combined_seed,
+                pass2_symbols=pass2_seed,
+            )
             if candidate.class_symbols & target_symbols
         )
         return [

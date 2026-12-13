@@ -82,7 +82,11 @@ from nominal_refactor_advisor.relocation_observations import (
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from nominal_refactor_advisor.detectors._base import CompactProjectionGroups, DetectorConfig
+from nominal_refactor_advisor.detectors._base import (
+    CompactClassRepositoryContext,
+    CompactProjectionGroups,
+    DetectorConfig,
+)
 from nominal_refactor_advisor.detectors._restated_facts import (
     EVIDENCED_CONSUMERS,
     JoinedRestatedFactDetector,
@@ -1101,6 +1105,96 @@ class ChurchEncodedDispatchDetector(FamilyMemberRelocationDetector):
         ClassShapeFamily,
         ConsumerShapeFamily,
     )
+    supports_focused_report_scope = True
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        target_modules = tuple(
+            m for m in modules if includes_path(m.path) and "class " in m.source
+        )
+        if not target_modules:
+            return []
+        local_church = [
+            item
+            for m in target_modules
+            for item in collect_family_items(m, ChurchDispatchSiteFamily)
+        ]
+        target_sites = [site for item in local_church for site in item.sites]
+        if not target_sites:
+            return []
+        class_projs = CompactModuleClassProjectionFamily.collect_modules(modules)
+        class_index = CompactClassRepositoryContext.from_projections(
+            class_projs, config
+        ).class_index
+        classes = class_index.classes_by_symbol
+        needed_paths: set[str] = {m.file_path for m in target_modules}
+        seen_pairs: set[tuple[str, str]] = set()
+        for site in target_sites:
+            class_sym = site.detail[0]
+            member = site.group
+            pair = (class_sym, member)
+            if pair in seen_pairs:
+                continue
+            seen_pairs.add(pair)
+            lineage = (class_sym, *class_index.ancestor_symbols(class_sym))
+            declaring_ancestors = [
+                anc
+                for anc in lineage
+                if anc in classes
+                and member in classes[anc].method_names
+            ]
+            for anc in declaring_ancestors:
+                needed_paths.add(classes[anc].file_path)
+                for desc in class_index.descendant_symbols(anc):
+                    desc_cls = classes.get(desc)
+                    if (
+                        desc_cls is not None
+                        and member in desc_cls.method_names
+                    ):
+                        needed_paths.add(desc_cls.file_path)
+                        for desc_anc in class_index.ancestor_symbols(desc):
+                            desc_anc_cls = classes.get(desc_anc)
+                            if (
+                                desc_anc_cls is not None
+                                and member in desc_anc_cls.method_names
+                            ):
+                                needed_paths.add(desc_anc_cls.file_path)
+        target_paths = frozenset(m.file_path for m in target_modules)
+        all_church = list(local_church)
+        all_shapes = [
+            item
+            for m in target_modules
+            for item in collect_family_items(m, ClassShapeFamily)
+        ]
+        for m in modules:
+            if m.file_path in target_paths or m.file_path not in needed_paths:
+                continue
+            all_church.extend(collect_family_items(m, ChurchDispatchSiteFamily))
+            all_shapes.extend(collect_family_items(m, ClassShapeFamily))
+        shapes = {
+            shape.symbol: shape
+            for item in all_shapes
+            for shape in item.classes
+        }
+        context = RelocationIndex(
+            MemberFamilies(class_index, shapes),
+            {},
+            {},
+            DeclaredReceiverTyping.from_projections((), class_index),
+            {},
+        )
+        return [
+            finding
+            for finding in self.findings_from_sites(
+                (site for item in all_church for site in item.sites),
+                context,
+            )
+            if any(includes_path(Path(loc.file_path)) for loc in finding.evidence)
+        ]
     restated = RestatedFact(
         fact="The method Church-encodes an `isinstance` branch across the family (`select_*(a, b)` or `when_<Subclass>(action)`): overrides never read receiver state and only pick or invoke caller-supplied branch arguments, so every caller still owns both branches outside the lattice.",
         owner="The owner is the class family: one domain method per consumer operation, with each subclass owning its actual work instead of selecting caller arguments.",

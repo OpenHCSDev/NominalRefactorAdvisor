@@ -358,25 +358,178 @@ class ModuleLexicalDependencyProjection:
         """Collect external name IDs referenced by one standalone statement
         without polluting the module-level WeakKeyDictionary cache."""
 
-        if isinstance(statement, (ast.Assign, ast.AnnAssign)):
-            names: set[str] = set()
-            for node in ast.walk(statement):
-                if isinstance(
-                    node,
-                    (
-                        ast.Lambda,
-                        ast.ListComp,
-                        ast.SetComp,
-                        ast.DictComp,
-                        ast.GeneratorExp,
-                        ast.NamedExpr,
-                    ),
-                ):
-                    break
-                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
-                    names.add(node.id)
+        ast_type = ast.AST
+        list_type = list
+        name_type = ast.Name
+        load_type = ast.Load
+        store_type = ast.Store
+        del_type = ast.Del
+        stmt_type = type(statement)
+
+        if stmt_type is ast.Assign or stmt_type is ast.AnnAssign:
+            complex_assign_types = (
+                ast.Lambda,
+                ast.ListComp,
+                ast.SetComp,
+                ast.DictComp,
+                ast.GeneratorExp,
+                ast.NamedExpr,
+            )
+            if (
+                stmt_type is ast.AnnAssign
+                and (
+                    isinstance(statement.annotation, ast.Constant)  # type: ignore[attr-defined]
+                    or (
+                        type(statement.annotation) is name_type  # type: ignore[attr-defined]
+                        and statement.annotation.id == "TypeAlias"  # type: ignore[attr-defined]
+                    )
+                )
+            ):
+                pass
             else:
-                return sorted(names)
+                names: set[str] = set()
+                stack: list[ast.AST] = [statement]
+                stack_pop = stack.pop
+                stack_append = stack.append
+                ok = True
+                while stack:
+                    cur = stack_pop()
+                    cur_type = type(cur)
+                    if cur_type is name_type:
+                        if type(cur.ctx) is load_type:  # type: ignore[attr-defined]
+                            names.add(cur.id)  # type: ignore[attr-defined]
+                        continue
+                    if cur_type in complex_assign_types:
+                        ok = False
+                        break
+                    node_dict = cur.__dict__
+                    for field_name in cur_type._fields:
+                        child = node_dict.get(field_name)
+                        if child is None:
+                            continue
+                        child_type = type(child)
+                        if child_type is list_type:
+                            for item in child:
+                                if isinstance(item, ast_type):
+                                    stack_append(item)
+                        elif isinstance(child, ast_type):
+                            stack_append(child)
+                if ok:
+                    return sorted(names)
+        elif (
+            (stmt_type is ast.FunctionDef or stmt_type is ast.AsyncFunctionDef)
+            and not statement.type_params  # type: ignore[attr-defined]
+            and statement.returns is None  # type: ignore[attr-defined]
+        ):
+            fn_args = statement.args  # type: ignore[attr-defined]
+            all_args = (
+                *fn_args.posonlyargs,
+                *fn_args.args,
+                *fn_args.kwonlyargs,
+                *(
+                    (fn_args.vararg,)
+                    if fn_args.vararg is not None
+                    else ()
+                ),
+                *(
+                    (fn_args.kwarg,)
+                    if fn_args.kwarg is not None
+                    else ()
+                ),
+            )
+            if all(arg.annotation is None for arg in all_args):
+                complex_fn_types = (
+                    ast.FunctionDef,
+                    ast.AsyncFunctionDef,
+                    ast.ClassDef,
+                    ast.Lambda,
+                    ast.ListComp,
+                    ast.SetComp,
+                    ast.DictComp,
+                    ast.GeneratorExp,
+                    ast.Import,
+                    ast.ImportFrom,
+                    ast.Global,
+                    ast.Nonlocal,
+                    ast.Match,
+                    ast.TypeAlias,
+                )
+                except_type = ast.ExceptHandler
+                ann_assign_type = ast.AnnAssign
+                const_type = ast.Constant
+                outer_reads: set[str] = set()
+                outer_stack: list[ast.AST] = list(statement.decorator_list)  # type: ignore[attr-defined]
+                outer_stack.extend(fn_args.defaults)
+                for kw_default in fn_args.kw_defaults:
+                    if kw_default is not None:
+                        outer_stack.append(kw_default)
+                ok = True
+                while outer_stack:
+                    cur = outer_stack.pop()
+                    cur_type = type(cur)
+                    if cur_type is name_type:
+                        if type(cur.ctx) is load_type:  # type: ignore[attr-defined]
+                            outer_reads.add(cur.id)  # type: ignore[attr-defined]
+                        continue
+                    if cur_type in complex_fn_types:
+                        ok = False
+                        break
+                    node_dict = cur.__dict__
+                    for field_name in cur_type._fields:
+                        child = node_dict.get(field_name)
+                        if child is None:
+                            continue
+                        child_type = type(child)
+                        if child_type is list_type:
+                            for item in child:
+                                if isinstance(item, ast_type):
+                                    outer_stack.append(item)
+                        elif isinstance(child, ast_type):
+                            outer_stack.append(child)
+                if ok:
+                    bound: set[str] = {arg.arg for arg in all_args}
+                    body_reads: set[str] = set()
+                    body_stack: list[ast.AST] = list(statement.body)  # type: ignore[attr-defined]
+                    b_pop = body_stack.pop
+                    b_append = body_stack.append
+                    while body_stack:
+                        cur = b_pop()
+                        cur_type = type(cur)
+                        if cur_type is name_type:
+                            ctx_type = type(cur.ctx)  # type: ignore[attr-defined]
+                            if ctx_type is load_type:
+                                body_reads.add(cur.id)  # type: ignore[attr-defined]
+                            elif ctx_type is store_type or ctx_type is del_type:
+                                bound.add(cur.id)  # type: ignore[attr-defined]
+                            continue
+                        if cur_type in complex_fn_types:
+                            ok = False
+                            break
+                        if cur_type is except_type:
+                            if cur.name:  # type: ignore[attr-defined]
+                                bound.add(cur.name)  # type: ignore[attr-defined]
+                        elif cur_type is ann_assign_type:
+                            ann = cur.annotation  # type: ignore[attr-defined]
+                            if type(ann) is const_type or (
+                                type(ann) is name_type and ann.id == "TypeAlias"
+                            ):
+                                ok = False
+                                break
+                        node_dict = cur.__dict__
+                        for field_name in cur_type._fields:
+                            child = node_dict.get(field_name)
+                            if child is None:
+                                continue
+                            child_type = type(child)
+                            if child_type is list_type:
+                                for item in child:
+                                    if isinstance(item, ast_type):
+                                        b_append(item)
+                            elif isinstance(child, ast_type):
+                                b_append(child)
+                    if ok:
+                        return sorted(outer_reads | (body_reads - bound))
+
         collector = _DeclarationDependencyCollector()
         collector.visit(ast.Module(body=[statement], type_ignores=[]))
         return sorted(

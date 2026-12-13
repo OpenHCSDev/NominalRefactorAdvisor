@@ -25,7 +25,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
     declared_annotations,
     variadic_parameters,
 )
-from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.ast_tools import ParsedModule, fast_ast_dump
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.class_namespace import PROMOTABLE_METHOD_DECORATOR_IDENTITIES
 from nominal_refactor_advisor.class_symbols import (
@@ -229,32 +229,47 @@ class ClassMethodReceiverSteps:
         alias_targets_by_source: dict[str, set[str]] = defaultdict(set)
         attribute_reads: list[tuple[str, str]] = []
         call_callees: list[ast.Attribute] = []
-        stack: list[ast.AST] = [method]
+        stack: list[ast.AST] = list(method.body)
+        ast_type = ast.AST
+        list_type = list
+        attr_type = ast.Attribute
+        name_type = ast.Name
+        call_type = ast.Call
+        assign_type = ast.Assign
+        ann_assign_type = ast.AnnAssign
+        named_expr_type = ast.NamedExpr
+        stack_pop = stack.pop
+        stack_append = stack.append
         while stack:
-            node = stack.pop()
-            if isinstance(node, ast.Attribute):
-                if isinstance(node.value, ast.Name):
-                    attribute_reads.append((node.value.id, node.attr))
-            elif isinstance(node, ast.Call):
-                if isinstance(node.func, ast.Attribute):
-                    call_callees.append(node.func)
-            elif isinstance(node, ast.Assign):
-                if isinstance(node.value, ast.Name):
-                    source_targets = alias_targets_by_source[node.value.id]
-                    for target in node.targets:
-                        if isinstance(target, ast.Name):
+            node = stack_pop()
+            node_type = type(node)
+            if node_type is attr_type:
+                if type(node.value) is name_type:  # type: ignore[attr-defined]
+                    attribute_reads.append((node.value.id, node.attr))  # type: ignore[attr-defined]
+            elif node_type is call_type:
+                if type(node.func) is attr_type:  # type: ignore[attr-defined]
+                    call_callees.append(node.func)  # type: ignore[attr-defined]
+            elif node_type is assign_type:
+                if type(node.value) is name_type:  # type: ignore[attr-defined]
+                    source_targets = alias_targets_by_source[node.value.id]  # type: ignore[attr-defined]
+                    for target in node.targets:  # type: ignore[attr-defined]
+                        if type(target) is name_type:
                             source_targets.add(target.id)
-            elif isinstance(node, ast.AnnAssign | ast.NamedExpr):
-                if isinstance(node.target, ast.Name) and isinstance(node.value, ast.Name):
-                    alias_targets_by_source[node.value.id].add(node.target.id)
-            for field_name in node._fields:
-                child = getattr(node, field_name, None)
-                if isinstance(child, ast.AST):
-                    stack.append(child)
-                elif isinstance(child, list):
+            elif node_type is ann_assign_type or node_type is named_expr_type:
+                if type(node.target) is name_type and type(node.value) is name_type:  # type: ignore[attr-defined]
+                    alias_targets_by_source[node.value.id].add(node.target.id)  # type: ignore[attr-defined]
+            node_dict = node.__dict__
+            for field_name in node_type._fields:
+                child = node_dict.get(field_name)
+                if child is None:
+                    continue
+                child_type = type(child)
+                if child_type is list_type:
                     for item in child:
-                        if isinstance(item, ast.AST):
-                            stack.append(item)
+                        if isinstance(item, ast_type):
+                            stack_append(item)
+                elif isinstance(child, ast_type):
+                    stack_append(child)
         if receiver_name in alias_targets_by_source:
             aliases_set = {receiver_name}
             pending = deque((receiver_name,))
@@ -559,8 +574,7 @@ class _CompactClassMethodSemanticSkeletonNormalizer(ast.NodeTransformer):
 
 def _compact_class_method_statement_skeleton(statement: ast.stmt) -> str:
     normalized = _CompactClassMethodSemanticSkeletonNormalizer().visit(statement)
-    ast.fix_missing_locations(normalized)
-    return ast.dump(normalized, include_attributes=False)
+    return fast_ast_dump(normalized)
 
 
 def _compact_class_method_coordinates(
@@ -707,7 +721,7 @@ def _compact_class_methods(
     method_names: frozenset[str] | None = None,
 ) -> tuple[CompactClassMethod, ...]:
     methods: list[CompactClassMethod] = []
-    source_lines = tuple(parsed_module.source.splitlines(keepends=True))
+    source_lines = parsed_module.source_segments.lines
     cache = _cached_class_methods() if ScanCache.active() is not None else None
     for qualname, node in indexed_class_nodes:
         class_symbol = f"{parsed_module.module_name}.{qualname}"

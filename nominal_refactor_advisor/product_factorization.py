@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from nominal_refactor_advisor.class_body import ClassBodyDeclarationIdentity
 from nominal_refactor_advisor.class_index import CompactIndexedClass
 from nominal_refactor_advisor.class_overlap import (
+    ClassOverlapCandidate,
     ClassOverlapVerdicts,
     top_subpackage,
 )
@@ -534,8 +535,95 @@ def _deduplicate_subsumed(
     return tuple(kept)
 
 
+def focused_product_factorization_seed_symbols(
+    verdicts: ClassOverlapVerdicts,
+    target_symbols: frozenset[str],
+) -> tuple[frozenset[str], frozenset[str]]:
+    """Derive `(pass1_seed, pass2_seed)`: Pass-1 domain-family symbols (which only
+    read `bodies` + `class_index`, needing zero reference hydration) and Pass-2
+    uninherited/sibling overlap symbols touching `target_symbols`."""
+
+    if not target_symbols:
+        return (frozenset(), frozenset())
+    classes_by_symbol = verdicts.bodies.classes_by_symbol
+    framework_roots = _framework_root_ancestors(verdicts)
+
+    # Pass 1: non-framework domain families with >= 3 descendants touching target_symbols.
+    target_domain_ancestors: set[str] = set()
+    for sym in target_symbols:
+        if sym in classes_by_symbol:
+            for anc in verdicts.class_index.ancestor_symbols(sym):
+                if anc not in framework_roots:
+                    target_domain_ancestors.add(anc)
+    pass1_descendants: dict[str, set[str]] = defaultdict(set)
+    if target_domain_ancestors:
+        for symbol in classes_by_symbol:
+            for anc in verdicts.class_index.ancestor_symbols(symbol):
+                if anc in target_domain_ancestors:
+                    pass1_descendants[anc].add(symbol)
+    pass1_seed: set[str] = set()
+    for raw_descendants in pass1_descendants.values():
+        if len(raw_descendants) >= 3:
+            pass1_seed.update(raw_descendants)
+
+    # Pass 2: overlap pairs + exact concrete non-dunder method holders (same module or shared domain ancestor).
+    coarse_adj: dict[str, set[str]] = defaultdict(set)
+    for overlap in verdicts.bodies.overlaps:
+        left = overlap.first.symbol
+        right = overlap.second.symbol
+        coarse_adj[left].add(right)
+        coarse_adj[right].add(left)
+
+    method_identities = _non_dunder_method_identities(verdicts)
+    for identity, raw_holders in verdicts.bodies.holders.items():
+        if (
+            identity not in method_identities
+            or len(raw_holders) < 2
+            or len(raw_holders) > _MAX_METHOD_HOLDERS
+        ):
+            continue
+        unique_holders = tuple(dict.fromkeys(raw_holders))
+        for i, left_sym in enumerate(unique_holders):
+            left_cls = classes_by_symbol.get(left_sym)
+            if left_cls is None:
+                continue
+            left_ancestors = frozenset(verdicts.class_index.ancestor_symbols(left_sym))
+            left_domain_ancestors = left_ancestors - framework_roots
+            for right_sym in unique_holders[i + 1 :]:
+                right_cls = classes_by_symbol.get(right_sym)
+                if right_cls is None:
+                    continue
+                right_ancestors = frozenset(
+                    verdicts.class_index.ancestor_symbols(right_sym)
+                )
+                if left_sym in right_ancestors or right_sym in left_ancestors:
+                    continue
+                if (
+                    left_cls.module_name != right_cls.module_name
+                    and not (left_domain_ancestors & right_ancestors)
+                ):
+                    continue
+                coarse_adj[left_sym].add(right_sym)
+                coarse_adj[right_sym].add(left_sym)
+
+    reachable: set[str] = set()
+    stack = [sym for sym in target_symbols if sym in coarse_adj]
+    while stack:
+        cur = stack.pop()
+        if cur in reachable:
+            continue
+        reachable.add(cur)
+        stack.extend(coarse_adj[cur] - reachable)
+    pass2_seed = frozenset(reachable) if len(reachable) >= 3 else frozenset()
+    return (frozenset(pass1_seed), pass2_seed)
+
+
 def product_factorization_candidates(
     verdicts: ClassOverlapVerdicts,
+    *,
+    reportable_candidates: Sequence[ClassOverlapCandidate] | None = None,
+    seed_symbols: frozenset[str] | None = None,
+    pass2_symbols: frozenset[str] | None = None,
 ) -> tuple[ProductFactorizationCandidate, ...]:
     """Compute crossing capability-product candidates across one scan's classes."""
 
@@ -561,6 +649,8 @@ def product_factorization_candidates(
         if len(raw_descendants) < 3:
             continue
         family_set = frozenset(raw_descendants)
+        if seed_symbols is not None and not (family_set & seed_symbols):
+            continue
         if family_set in seen_family_sets:
             continue
         seen_family_sets.add(family_set)
@@ -572,6 +662,9 @@ def product_factorization_candidates(
             out=results,
         )
 
+    if pass2_symbols is not None and not pass2_symbols:
+        return _deduplicate_subsumed(results)
+
     # Pass 2: uninherited / sibling crossing pass over ClassOverlapVerdicts +
     # proved same-module / same-family concrete methods for classes not already
     # covered by a Pass 1 cohesive domain-family finding (catches uninherited
@@ -580,10 +673,19 @@ def product_factorization_candidates(
         sym for cand in results for sym in cand.class_symbols
     )
     adjacency: dict[str, set[str]] = defaultdict(set)
-    for candidate in verdicts.reportable_candidates:
+    candidates_for_pass2 = (
+        verdicts.reportable_candidates
+        if reportable_candidates is None
+        else reportable_candidates
+    )
+    for candidate in candidates_for_pass2:
         left_sym = candidate.overlap.first.symbol
         right_sym = candidate.overlap.second.symbol
         if left_sym in covered_by_family or right_sym in covered_by_family:
+            continue
+        if pass2_symbols is not None and (
+            left_sym not in pass2_symbols or right_sym not in pass2_symbols
+        ):
             continue
         has_unrelated = any(
             receipt.kind is OverlapReceiptKind.UNRELATED_PACKAGES
@@ -607,7 +709,10 @@ def product_factorization_candidates(
         ):
             continue
         unique_holders = tuple(
-            sym for sym in dict.fromkeys(raw_holders) if sym not in covered_by_family
+            sym
+            for sym in dict.fromkeys(raw_holders)
+            if sym not in covered_by_family
+            and (pass2_symbols is None or sym in pass2_symbols)
         )
         for i, left_sym in enumerate(unique_holders):
             left_cls = classes_by_symbol.get(left_sym)
@@ -637,6 +742,10 @@ def product_factorization_candidates(
                 adjacency[right_sym].add(left_sym)
 
     for component_symbols in _connected_components(adjacency):
+        if seed_symbols is not None and not (
+            frozenset(component_symbols) & seed_symbols
+        ):
+            continue
         comp_modules = {
             classes_by_symbol[sym].module_name
             for sym in component_symbols
@@ -662,5 +771,6 @@ __all__ = (
     "ProductFactorizationCandidate",
     "ProductFactorizationMetrics",
     "certify_crossing_gap",
+    "focused_product_factorization_seed_symbols",
     "product_factorization_candidates",
 )

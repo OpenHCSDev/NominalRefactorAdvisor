@@ -3773,18 +3773,109 @@ class LexicalSyntaxScope:
     executable_function_index: int = -1
 
 
+_REVERSED_AST_FIELDS: dict[type[ast.AST], tuple[str, ...]] = {}
+_FAST_AST_DUMP_MISSING = object()
+_FAST_AST_DUMP_SPECS: dict[
+    type[ast.AST], tuple[str, tuple[tuple[str, str, bool, bool], ...]]
+] = {}
+
+
+def fast_ast_dump(node: ast.AST) -> str:
+    """Bit-for-bit equivalent of `ast.dump(node, include_attributes=False)` without per-node flag/getattr overhead."""
+
+    ast_type = ast.AST
+    list_type = list
+    missing = _FAST_AST_DUMP_MISSING
+    specs = _FAST_AST_DUMP_SPECS
+    spec_get = specs.get
+
+    def _fmt(value: object) -> str:
+        if isinstance(value, list):
+            if not value:
+                return "[]"
+            return "[" + ", ".join(_fmt(item) for item in value) + "]"
+        if not isinstance(value, ast_type):
+            return repr(value)
+        val_type: type[ast.AST] = type(value)
+        spec = spec_get(val_type)
+        if spec is None:
+            field_types = getattr(val_type, "_field_types", {})
+            field_specs = tuple(
+                (
+                    field_name,
+                    f"{field_name}=",
+                    getattr(val_type, field_name, missing) is None,
+                    getattr(field_types.get(field_name, object), "__origin__", None)
+                    is list_type,
+                )
+                for field_name in val_type._fields
+            )
+            spec = (val_type.__name__, field_specs)
+            specs[val_type] = spec
+        cls_name, field_specs = spec
+        if not field_specs:
+            return f"{cls_name}()"
+        node_dict = value.__dict__
+        parts: list[str] = []
+        parts_append = parts.append
+        for field_name, eq_prefix, omit_none, omit_empty_list in field_specs:
+            field_val = node_dict.get(field_name, missing)
+            if field_val is missing:
+                if omit_none:
+                    continue
+                field_val = getattr(value, field_name, missing)
+                if field_val is missing:
+                    continue
+            if field_val is None and omit_none:
+                continue
+            if isinstance(field_val, list):
+                if not field_val:
+                    if omit_empty_list:
+                        continue
+                    parts_append(eq_prefix + "[]")
+                else:
+                    parts_append(
+                        eq_prefix
+                        + "["
+                        + ", ".join(_fmt(item) for item in field_val)
+                        + "]"
+                    )
+            elif isinstance(field_val, ast_type):
+                parts_append(eq_prefix + _fmt(field_val))
+            else:
+                parts_append(eq_prefix + repr(field_val))
+        return f"{cls_name}({', '.join(parts)})"
+
+    if not isinstance(node, ast_type):
+        raise TypeError(f"expected AST, got {type(node).__name__!r}")
+    return _fmt(node)
+
+
 @dataclass(frozen=True)
 class ModuleSyntaxIndex:
     """One module traversal authority shared by syntax-derived detector views."""
 
     module: ast.Module
     depth_first_nodes: tuple[ast.AST, ...]
-    breadth_first_nodes: tuple[ast.AST, ...]
+    node_depths: array
     parent_indices: array
     scope_ids: array
     node_indices_by_type: dict[type[ast.AST], array]
     scopes: tuple[LexicalSyntaxScope, ...]
     named_functions: tuple[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef], ...]
+
+    @cached_property
+    def breadth_first_nodes(self) -> tuple[ast.AST, ...]:
+        """Nodes ordered by ascending depth, built lazily on first access."""
+
+        if not self.depth_first_nodes:
+            return ()
+        nodes_by_depth: list[list[ast.AST]] = []
+        for node, depth in zip(self.depth_first_nodes, self.node_depths):
+            while depth >= len(nodes_by_depth):
+                nodes_by_depth.append([])
+            nodes_by_depth[depth].append(node)
+        return tuple(node for level_nodes in nodes_by_depth for node in level_nodes)
 
     @cached_property
     def parent_index(self) -> AstParentIndex:
@@ -3927,27 +4018,29 @@ class ModuleSyntaxIndex:
     @classmethod
     def build(cls, module: ast.Module) -> ModuleSyntaxIndex:
         nodes: list[ast.AST] = []
+        node_depths = array("H")
         parent_indices = array("i")
         scope_ids = array("I")
         node_indices_by_type: dict[type[ast.AST], array] = {}
         scopes = [LexicalSyntaxScope()]
         named_functions: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]] = []
-        nodes_by_depth: list[list[ast.AST]] = []
         ast_type = ast.AST
         list_type = list
         class_def_type = ast.ClassDef
-        func_def_types = (ast.FunctionDef, ast.AsyncFunctionDef)
+        func_def_type = ast.FunctionDef
+        async_func_def_type = ast.AsyncFunctionDef
         stack: list[tuple[ast.AST, int, int, int]] = [(module, -1, 0, 0)]
         nodes_append = nodes.append
+        depth_append = node_depths.append
         parent_append = parent_indices.append
         scope_append = scope_ids.append
         stack_pop = stack.pop
         stack_append = stack.append
         bucket_get = node_indices_by_type.get
+        rev_fields_get = _REVERSED_AST_FIELDS.get
         while stack:
             node, parent_index, scope_id, depth = stack_pop()
             node_index = len(nodes)
-            scope = scopes[scope_id]
             nodes_append(node)
             node_type = type(node)
             bucket = bucket_get(node_type)
@@ -3955,38 +4048,36 @@ class ModuleSyntaxIndex:
                 bucket = array("I")
                 node_indices_by_type[node_type] = bucket
             bucket.append(node_index)
-            if depth == len(nodes_by_depth):
-                nodes_by_depth.append([])
-            nodes_by_depth[depth].append(node)
+            depth_append(depth)
             parent_append(parent_index)
             scope_append(scope_id)
 
             child_scope_id = scope_id
             if node_type is class_def_type:
-                assert isinstance(node, ast.ClassDef)
+                scope = scopes[scope_id]
                 child_scope_id = len(scopes)
                 scopes.append(
                     LexicalSyntaxScope(
                         owner_node_index=node_index,
-                        names=(*scope.names, node.name),
-                        class_names=(*scope.class_names, node.name),
+                        names=(*scope.names, node.name),  # type: ignore[attr-defined]
+                        class_names=(*scope.class_names, node.name),  # type: ignore[attr-defined]
                         function_names=scope.function_names,
                         function_node_indices=scope.function_node_indices,
                         executable_function_index=-1,
                     )
                 )
-            elif node_type in func_def_types:
-                assert isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            elif node_type is func_def_type or node_type is async_func_def_type:
+                scope = scopes[scope_id]
                 named_functions.append(
-                    (".".join((*scope.class_names, node.name)), node)
+                    (".".join((*scope.class_names, node.name)), node)  # type: ignore[attr-defined,arg-type]
                 )
                 child_scope_id = len(scopes)
                 scopes.append(
                     LexicalSyntaxScope(
                         owner_node_index=node_index,
-                        names=(*scope.names, node.name),
+                        names=(*scope.names, node.name),  # type: ignore[attr-defined]
                         class_names=scope.class_names,
-                        function_names=(*scope.function_names, node.name),
+                        function_names=(*scope.function_names, node.name),  # type: ignore[attr-defined]
                         function_node_indices=(
                             *scope.function_node_indices,
                             node_index,
@@ -3996,22 +4087,25 @@ class ModuleSyntaxIndex:
                 )
             next_depth = depth + 1
             node_dict = node.__dict__
-            for field_name in reversed(node._fields):
+            rev_fields = rev_fields_get(node_type)
+            if rev_fields is None:
+                rev_fields = tuple(reversed(node_type._fields))
+                _REVERSED_AST_FIELDS[node_type] = rev_fields
+            for field_name in rev_fields:
                 value = node_dict.get(field_name)
                 if value is None:
                     continue
-                if isinstance(value, ast_type):
-                    stack_append((value, node_index, child_scope_id, next_depth))
-                elif type(value) is list_type:
+                val_type = type(value)
+                if val_type is list_type:
                     for item in reversed(value):
                         if isinstance(item, ast_type):
                             stack_append((item, node_index, child_scope_id, next_depth))
+                elif isinstance(value, ast_type):
+                    stack_append((value, node_index, child_scope_id, next_depth))
         return cls(
             module=module,
             depth_first_nodes=tuple(nodes),
-            breadth_first_nodes=tuple(
-                node for level_nodes in nodes_by_depth for node in level_nodes
-            ),
+            node_depths=node_depths,
             parent_indices=parent_indices,
             scope_ids=scope_ids,
             node_indices_by_type=node_indices_by_type,

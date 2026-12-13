@@ -930,6 +930,8 @@ def _compact_class_member_declarations(
 def _compact_sorted_key_calls(
     parsed_module: ParsedModule,
 ) -> tuple[CompactSortedKeyCall, ...]:
+    if "sorted" not in parsed_module.source or "key" not in parsed_module.source:
+        return ()
     calls: list[CompactSortedKeyCall] = []
     for node in parsed_module.syntax_index.breadth_first_nodes:
         if not (
