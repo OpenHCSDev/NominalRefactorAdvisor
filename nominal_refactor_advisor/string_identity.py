@@ -338,7 +338,9 @@ def string_identity_written(
     """The three rules over `modules` (repository-relative path, parse); a site counts when its
     file is in `changed` and its line's text is absent from that file's base copy."""
 
-    parsed_sites = [(module, StringIdentitySites.of(path, module)) for path, module in modules]
+    if not changed:
+        return ()
+    all_modules = list(modules)
     base_lines = {
         path: frozenset(line.strip() for line in source.splitlines())
         for path, source in base_sources.items()
@@ -347,33 +349,80 @@ def string_identity_written(
     def written(site: TextSite) -> bool:
         return site.path in changed and site.text not in base_lines.get(site.path, frozenset())
 
-    repository = SourceProductFlowRepository(tuple(module for module, _ in parsed_sites))
-    # Only keyed writes can emit a family finding. When one is new, retain
-    # every module's nominal evidence so its complete family spread survives.
-    keyed_by_path = (
-        {
-            sites.path: tuple(sites.nominal_keyed_values(module, repository))
-            for module, sites in parsed_sites
-        }
-        if any(written(value.site) for _, sites in parsed_sites for value in sites.keyed)
-        else {sites.path: () for _, sites in parsed_sites}
+    changed_sites = [
+        (module, StringIdentitySites.of(path, module))
+        for path, module in all_modules
+        if path in changed
+    ]
+    has_written_keyed = any(
+        written(value.site) for _, sites in changed_sites for value in sites.keyed
     )
-    sites = [sites for _, sites in parsed_sites]
+    written_compared_literals = frozenset(
+        literal
+        for _, sites in changed_sites
+        for literal, site in sites.compared
+        if written(site)
+    )
+
+    if not has_written_keyed:
+        findings: list[DiffGateFinding] = [
+            DeclaredNameFlattenedToText(site, name)
+            for _, sites in changed_sites
+            for site, name in sites.flattened.items()
+            if written(site)
+        ]
+        if not written_compared_literals:
+            return tuple(findings)
+        returners: dict[str, set[str]] = defaultdict(set)
+        for _, sites in changed_sites:
+            for key in sites.returned_keys:
+                if key in written_compared_literals:
+                    returners[key].add(sites.path)
+        for path, module in all_modules:
+            if path in changed:
+                continue
+            source = module.source
+            if not any(literal in source for literal in written_compared_literals):
+                continue
+            for key in StringIdentitySites.of(path, module).returned_keys:
+                if key in written_compared_literals:
+                    returners[key].add(path)
+        for _, sites in changed_sites:
+            findings.extend(
+                ComparesReturnedKey(site, literal, tuple(sorted(returners[literal])))
+                for literal, site in sites.compared
+                if literal in returners and written(site)
+            )
+        return tuple(findings)
+
+    changed_by_path = {sites.path: (module, sites) for module, sites in changed_sites}
+    parsed_sites = [
+        changed_by_path[path]
+        if path in changed_by_path
+        else (module, StringIdentitySites.of(path, module))
+        for path, module in all_modules
+    ]
+    repository = SourceProductFlowRepository(tuple(module for module, _ in parsed_sites))
+    keyed_by_path = {
+        sites.path: tuple(sites.nominal_keyed_values(module, repository))
+        for module, sites in parsed_sites
+    }
+    all_sites = [site_record for _, site_record in parsed_sites]
     keys_by_class: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
-    returners: dict[str, set[str]] = defaultdict(set)
-    for module in sites:
-        for keyed in keyed_by_path[module.path]:
+    returners = defaultdict(set)
+    for site_record in all_sites:
+        for keyed in keyed_by_path[site_record.path]:
             keys_by_class[keyed.value_class][keyed.value.key].add(keyed.value.site.path)
-        for key in module.returned_keys:
-            returners[key].add(module.path)
-    findings: list[DiffGateFinding] = []
-    for module in sites:
+        for key in site_record.returned_keys:
+            returners[key].add(site_record.path)
+    findings = []
+    for site_record in all_sites:
         findings.extend(
             DeclaredNameFlattenedToText(site, name)
-            for site, name in module.flattened.items()
+            for site, name in site_record.flattened.items()
             if written(site)
         )
-        for keyed in keyed_by_path[module.path]:
+        for keyed in keyed_by_path[site_record.path]:
             family = keys_by_class[keyed.value_class]
             spread = sorted({path for paths in family.values() for path in paths})
             if len(spread) >= 2 and written(keyed.value.site):
@@ -385,7 +434,7 @@ def string_identity_written(
                 )
         findings.extend(
             ComparesReturnedKey(site, literal, tuple(sorted(returners[literal])))
-            for literal, site in module.compared
+            for literal, site in site_record.compared
             if literal in returners and written(site)
         )
     return tuple(findings)

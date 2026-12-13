@@ -700,6 +700,9 @@ def collect_functions(modules: Iterable[tuple[str, str, ast.Module]]) -> list[Fu
     return functions
 
 
+_INFERENCE_SOURCE_MARKERS = (*INFERENCE_SCOPES, ".eval(")
+
+
 def repeated_measurements_written(
     modules: Iterable[tuple[str, ParsedModule]],
     changed: frozenset[str],
@@ -709,9 +712,27 @@ def repeated_measurements_written(
     measurement graph is built over every module, the report kept to what the diff wrote."""
 
     parsed = list(modules)
-    graph = MeasurementGraph(
-        collect_functions((path, module.module_name, module.module) for path, module in parsed)
+    if not changed:
+        return ()
+    inference_candidates = [
+        (path, module)
+        for path, module in parsed
+        if any(marker in module.source for marker in _INFERENCE_SOURCE_MARKERS)
+    ]
+    if not inference_candidates:
+        return ()
+    candidate_facts = collect_functions(
+        (path, module.module_name, module.module) for path, module in inference_candidates
     )
+    if not any(facts.measures for facts in candidate_facts):
+        return ()
+    candidate_paths = frozenset(path for path, _ in inference_candidates)
+    remaining_facts = collect_functions(
+        (path, module.module_name, module.module)
+        for path, module in parsed
+        if path not in candidate_paths
+    )
+    graph = MeasurementGraph((*candidate_facts, *remaining_facts))
     lines = {path: module.source.splitlines() for path, module in parsed if path in changed}
     base_lines = {
         path: frozenset(line.strip() for line in source.splitlines())
