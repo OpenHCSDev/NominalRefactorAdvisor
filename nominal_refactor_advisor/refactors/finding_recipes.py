@@ -498,34 +498,6 @@ class SingleSourcePathFindingMixin:
         return next(iter(file_paths))
 
 
-class EnvironmentBooleanAuthorityDriftFindingRecipeEvaluator(
-    PrimaryEvidenceActionKeysMixin,
-    FindingRecipeEvaluator,
-):
-    """Preserve the exact proof gap for environment-boolean drift findings."""
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        del context
-        metrics = finding.metrics
-        if not isinstance(metrics, EnvironmentBooleanDriftMetrics):
-            return self.rejected_evaluation(
-                "environment-boolean drift finding lacks typed drift evidence",
-                (NeededInput.PROOF,),
-            )
-        authority_location = finding.authority_evidence
-        if authority_location is None:
-            return self.rejected_evaluation(
-                metrics.recipe_rejection_reason(None),
-                (NeededInput.SOURCE_CHANGE,),
-            )
-        return self.rejected_evaluation(
-            metrics.recipe_rejection_reason(authority_location.symbol),
-            (metrics.proven_authority_need,),
-        )
 
 
 class ExactMethodRoleFindingRecipeSynthesizer(

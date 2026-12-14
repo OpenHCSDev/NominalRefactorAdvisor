@@ -735,7 +735,6 @@ from nominal_refactor_advisor.refactor_concepts import (
     ConstructorKwargCarrierProjectionConcept as ConstructorKwargCarrierProjectionConcept,
     ConstructorKwargCollapseConcept as ConstructorKwargCollapseConcept,
     DataclassPayloadProjectionConcept as DataclassPayloadProjectionConcept,
-    DerivedProjectionConcept as DerivedProjectionConcept,
     NominalBoundaryConcept as NominalBoundaryConcept,
     RefactorConcept as RefactorConcept,
     SemanticCarrierConcept as SemanticCarrierConcept,

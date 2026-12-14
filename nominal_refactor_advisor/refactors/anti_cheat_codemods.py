@@ -27,6 +27,11 @@ from nominal_refactor_advisor.codemod_source_edits import (
 )
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from nominal_refactor_advisor.refactors.collapse_mixin import (
+    _cross_file_import_transfer_edits,
+    _remove_name_from_dunder_all_edit,
+    _remove_name_from_import_edits,
+)
 from nominal_refactor_advisor.refactors.class_overlap import (
     OverlapClass,
     source_rewrite_target,
@@ -191,99 +196,167 @@ def _find_direct_wrapper_calls(
     wrapper_name: str,
     method_names: frozenset[str],
     expected_ctor_args: int,
-) -> list[tuple[str, int, str, str]]:
-    """Find all references to `wrapper_name` across `snapshot`.
+) -> tuple[list[tuple[str, int, str, str]], list[tuple[str, int, int]]]:
+    """Find every reference to `wrapper_name` across the repo and rewrite safe call sites.
 
-    Returns `(file_path, lineno, old_line, new_line)` edits when every single reference
-    is a single-line direct `Wrapper(owner[, arg]).method(...)` call; otherwise raises
-    `NeedsInput(PROOF)`.
+    Supports both chained calls (`Wrapper(owner[, extra]).m(args)`) and non-escaping
+    local-variable-bound instances (`w = Wrapper(owner[, extra]); w.m1(a); w.m2(b)`).
     """
     replacements_by_line: dict[tuple[str, int], list[tuple[int, int, str]]] = {}
-    for parsed in snapshot.parsed_modules:
-        if wrapper_name not in parsed.source:
-            continue
-        file_path = parsed.file_path
-        src_lines = parsed.source.splitlines(keepends=True)
-        # Collect parent map so we can verify every `Name(wrapper_name)` is part of a
-        # direct `Wrapper(...).method(...)` call.
-        tree = parsed.module
-        if not isinstance(tree, ast.Module):
+    line_deletions: list[tuple[str, int, int]] = []
+
+    for file_path, tree in snapshot.module_nodes_by_file_path.items():
+        raw_src = snapshot.sources_by_file_path.get(file_path, "")
+        if wrapper_name not in raw_src:
             continue
         parents: dict[ast.AST, ast.AST] = {}
         for parent in ast.walk(tree):
             for child in ast.iter_child_nodes(parent):
                 parents[child] = parent
 
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ClassDef):
-                if file_path == wrapper_file_path and node.name == wrapper_name:
-                    continue
-            if isinstance(node, ast.ImportFrom):
-                if any(a.name == wrapper_name or a.asname == wrapper_name for a in node.names):
-                    raise NeedsInput(
-                        f"`{wrapper_name}` is imported in `{file_path}`; reconcile cross-module callers manually.",
-                        NeededInput.PROOF,
-                    )
+        handled_ctor_nodes: set[int] = set()
+        for fn_node in ast.walk(tree):
+            if not isinstance(fn_node, ast.FunctionDef | ast.AsyncFunctionDef):
                 continue
-            if isinstance(node, ast.Constant) and node.value == wrapper_name:
-                raise NeedsInput(
-                    f"`{wrapper_name}` appears as a string/export literal in `{file_path}`.",
-                    NeededInput.PROOF,
+            var_bindings: dict[str, tuple[ast.Assign | ast.AnnAssign, ast.Call]] = {}
+            all_stores: dict[str, int] = {}
+            for sub in ast.walk(fn_node):
+                if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
+                    all_stores[sub.id] = all_stores.get(sub.id, 0) + 1
+            for sub in ast.walk(fn_node):
+                target_id: str | None = None
+                val: ast.expr | None = None
+                if (
+                    isinstance(sub, ast.Assign)
+                    and len(sub.targets) == 1
+                    and isinstance(sub.targets[0], ast.Name)
+                ):
+                    target_id = sub.targets[0].id
+                    val = sub.value
+                elif (
+                    isinstance(sub, ast.AnnAssign)
+                    and isinstance(sub.target, ast.Name)
+                    and sub.value is not None
+                ):
+                    target_id = sub.target.id
+                    val = sub.value
+                if (
+                    target_id is not None
+                    and isinstance(val, ast.Call)
+                    and isinstance(val.func, ast.Name)
+                    and val.func.id == wrapper_name
+                    and not val.keywords
+                    and len(val.args) == expected_ctor_args
+                    and all_stores.get(target_id, 0) == 1
+                ):
+                    if isinstance(sub, ast.Assign | ast.AnnAssign):
+                        var_bindings[target_id] = (sub, val)
+
+            for var_name, (assign_stmt, ctor_call) in var_bindings.items():
+                uses: list[tuple[ast.Call, ast.Attribute]] = []
+                safe = True
+                for sub in ast.walk(fn_node):
+                    if not (
+                        isinstance(sub, ast.Name)
+                        and sub.id == var_name
+                        and isinstance(sub.ctx, ast.Load)
+                    ):
+                        continue
+                    p1 = parents.get(sub)
+                    p2 = parents.get(p1) if p1 is not None else None
+                    if (
+                        isinstance(p1, ast.Attribute)
+                        and p1.value is sub
+                        and p1.attr in method_names
+                        and isinstance(p2, ast.Call)
+                        and p2.func is p1
+                        and p2.lineno == p2.end_lineno
+                        and p2.end_col_offset is not None
+                    ):
+                        uses.append((p2, p1))
+                    else:
+                        safe = False
+                        break
+                if not safe or not uses:
+                    continue
+                owner_src = ast.unparse(ctor_call.args[0])
+                bound_arg_src = ast.unparse(ctor_call.args[1]) if expected_ctor_args == 2 else None
+                for outer_call, attr_node in uses:
+                    end_col = outer_call.end_col_offset
+                    if end_col is None:
+                        continue
+                    call_args = [ast.unparse(a) for a in outer_call.args]
+                    call_kws = [
+                        f"{kw.arg}={ast.unparse(kw.value)}" if kw.arg else f"**{ast.unparse(kw.value)}"
+                        for kw in outer_call.keywords
+                    ]
+                    all_args = (
+                        [bound_arg_src, *call_args, *call_kws]
+                        if bound_arg_src is not None
+                        else [*call_args, *call_kws]
+                    )
+                    replacement = f"{owner_src}.{attr_node.attr}({', '.join(all_args)})"
+                    replacements_by_line.setdefault((file_path, outer_call.lineno), []).append(
+                        (outer_call.col_offset, end_col, replacement)
+                    )
+                line_deletions.append(
+                    (file_path, assign_stmt.lineno, assign_stmt.end_lineno or assign_stmt.lineno)
                 )
+                handled_ctor_nodes.add(id(ctor_call.func))
+
+        for node in ast.walk(tree):
             if not (isinstance(node, ast.Name) and node.id == wrapper_name):
                 continue
-            ctor_call = parents.get(node)
-            if not (isinstance(ctor_call, ast.Call) and ctor_call.func is node):
+            if id(node) in handled_ctor_nodes:
+                continue
+            parent_n = parents.get(node)
+            if isinstance(parent_n, ast.ClassDef) and parent_n.name == wrapper_name:
+                continue
+            if not (isinstance(parent_n, ast.Call) and parent_n.func is node):
                 raise NeedsInput(
-                    f"`{wrapper_name}` is referenced outside a direct constructor call at `{file_path}:{node.lineno}`.",
+                    f"`{wrapper_name}` has non-call reference at `{file_path}:{node.lineno}`; manual migration required.",
                     NeededInput.PROOF,
                 )
+            ctor_call = parent_n
             if ctor_call.keywords or len(ctor_call.args) != expected_ctor_args:
                 raise NeedsInput(
-                    f"`{wrapper_name}(...)` call at `{file_path}:{ctor_call.lineno}` uses keywords or unexpected arity.",
+                    f"constructor call to `{wrapper_name}` at `{file_path}:{ctor_call.lineno}` "
+                    "does not match positional `(owner[, bound_arg])` form.",
                     NeededInput.PROOF,
                 )
-            attr_node = parents.get(ctor_call)
+            attr_n = parents.get(ctor_call)
+            outer_n = parents.get(attr_n) if attr_n is not None else None
             if not (
-                isinstance(attr_node, ast.Attribute)
-                and attr_node.value is ctor_call
-                and attr_node.attr in method_names
+                isinstance(attr_n, ast.Attribute)
+                and attr_n.value is ctor_call
+                and attr_n.attr in method_names
+                and isinstance(outer_n, ast.Call)
+                and outer_n.func is attr_n
             ):
                 raise NeedsInput(
-                    f"`{wrapper_name}(...)` instance at `{file_path}:{ctor_call.lineno}` is stored or passed rather than immediately invoked.",
+                    f"`{wrapper_name}` instance at `{file_path}:{ctor_call.lineno}` escapes or calls a non-inlined method.",
                     NeededInput.PROOF,
                 )
-            outer_call = parents.get(attr_node)
-            if not (isinstance(outer_call, ast.Call) and outer_call.func is attr_node):
+            if outer_n.lineno != outer_n.end_lineno or outer_n.end_col_offset is None:
                 raise NeedsInput(
-                    f"`{wrapper_name}(...).{attr_node.attr}` at `{file_path}:{attr_node.lineno}` is not immediately called.",
+                    f"multi-line chained call to `{wrapper_name}` at `{file_path}:{outer_n.lineno}` cannot be rewritten safely.",
                     NeededInput.PROOF,
                 )
-            if outer_call.lineno != outer_call.end_lineno:
-                raise NeedsInput(
-                    f"multi-line `{wrapper_name}(...).{attr_node.attr}(...)` call at `{file_path}:{outer_call.lineno}` requires manual inline.",
-                    NeededInput.PROOF,
-                )
-            end_col = outer_call.end_col_offset
-            if end_col is None:
-                raise NeedsInput(
-                    f"missing column span for `{wrapper_name}` call at `{file_path}:{outer_call.lineno}`.",
-                    NeededInput.PROOF,
-                )
+            end_col = outer_n.end_col_offset
             owner_src = ast.unparse(ctor_call.args[0])
-            call_args = [ast.unparse(a) for a in outer_call.args]
+            call_args = [ast.unparse(a) for a in outer_n.args]
             call_kws = [
                 f"{kw.arg}={ast.unparse(kw.value)}" if kw.arg else f"**{ast.unparse(kw.value)}"
-                for kw in outer_call.keywords
+                for kw in outer_n.keywords
             ]
             if expected_ctor_args == 2:
                 bound_arg_src = ast.unparse(ctor_call.args[1])
                 all_args = [bound_arg_src, *call_args, *call_kws]
             else:
                 all_args = [*call_args, *call_kws]
-            replacement = f"{owner_src}.{attr_node.attr}({', '.join(all_args)})"
-            replacements_by_line.setdefault((file_path, outer_call.lineno), []).append(
-                (outer_call.col_offset, end_col, replacement)
+            replacement = f"{owner_src}.{attr_n.attr}({', '.join(all_args)})"
+            replacements_by_line.setdefault((file_path, outer_n.lineno), []).append(
+                (outer_n.col_offset, end_col, replacement)
             )
 
     edits: list[tuple[str, int, str, str]] = []
@@ -293,8 +366,7 @@ def _find_direct_wrapper_calls(
         for start_col, end_col, repl in sorted(spans, reverse=True):
             new_line = new_line[:start_col] + repl + new_line[end_col:]
         edits.append((file_path, lineno, line, new_line))
-    return edits
-
+    return edits, line_deletions
 
 @dataclass(frozen=True, kw_only=True)
 class InlineDelegatingWrapperOperation(RepositorySourceReprovedOperation):
@@ -336,11 +408,7 @@ class InlineDelegatingWrapperOperation(RepositorySourceReprovedOperation):
                 NeededInput.PROOF,
             )
         owner = OverlapClass.for_symbol(snapshot, owner_syms[0])
-        if owner.file_path != wrapper.file_path:
-            raise NeedsInput(
-                f"wrapper `{wrapper.qualname}` and owner `{owner.qualname}` are in different files.",
-                NeededInput.PROOF,
-            )
+
 
         methods = [
             stmt
@@ -362,7 +430,7 @@ class InlineDelegatingWrapperOperation(RepositorySourceReprovedOperation):
             )
 
         method_names = frozenset(m.name for m in methods)
-        call_edits = _find_direct_wrapper_calls(
+        call_edits, line_deletions = _find_direct_wrapper_calls(
             snapshot,
             wrapper.file_path,
             wrapper.facts.simple_name,
@@ -425,6 +493,52 @@ class InlineDelegatingWrapperOperation(RepositorySourceReprovedOperation):
                     rationale=rationale,
                 )
             )
+        for d_path, d_start, d_end in line_deletions:
+            edits.append(
+                SourceSpanEdit.from_replacement_lines(
+                    file_path=d_path,
+                    start_line=d_start,
+                    end_line=d_end,
+                    replacement_lines=(),
+                    rationale=rationale,
+                )
+            )
+        if owner.file_path != wrapper.file_path:
+            edits.extend(
+                _cross_file_import_transfer_edits(
+                    snapshot,
+                    wrapper,
+                    owner,
+                    rationale,
+                )
+            )
+        wrapper_simple = wrapper.facts.simple_name
+        for fp, tree in snapshot.module_nodes_by_file_path.items():
+            if fp == wrapper.file_path:
+                all_ed = _remove_name_from_dunder_all_edit(
+                    fp,
+                    tree,
+                    wrapper_simple,
+                    snapshot.sources_by_file_path[fp].splitlines(keepends=True),
+                    rationale,
+                )
+                if all_ed is not None:
+                    edits.append(all_ed)
+                continue
+            if fp == owner.file_path:
+                continue
+            if wrapper_simple not in snapshot.sources_by_file_path.get(fp, ""):
+                continue
+            edits.extend(_remove_name_from_import_edits(fp, tree, wrapper_simple, rationale))
+            all_ed = _remove_name_from_dunder_all_edit(
+                fp,
+                tree,
+                wrapper_simple,
+                snapshot.sources_by_file_path[fp].splitlines(keepends=True),
+                rationale,
+            )
+            if all_ed is not None:
+                edits.append(all_ed)
         return tuple(edits)
 
 

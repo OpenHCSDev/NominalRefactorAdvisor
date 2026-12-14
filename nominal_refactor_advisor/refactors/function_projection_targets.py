@@ -229,20 +229,6 @@ ReturnCollectionProjectionTarget: TypeAlias = (
 )
 
 
-class ReturnDictFieldValueExtractor:
-    """Shared extraction of selected string-key fields from return dictionaries."""
-
-    finding: RefactorFinding
-
-    def field_values(self, dict_node: ast.Dict) -> tuple[ReturnDictFieldValue, ...]:
-        return ReturnDictProjectionTargetAuthority.field_values(
-            dict_node,
-            self.finding.metrics.plan_field_names,
-        )
-
-    @staticmethod
-    def string_key_value(node: ast.expr | None) -> str | None:
-        return ReturnDictProjectionTargetAuthority.string_key_value(node)
 
 
 class ReturnDictProjectionTargetAuthority:

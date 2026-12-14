@@ -44,9 +44,9 @@ from nominal_refactor_advisor.codemod_source_edits import (
 )
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.models import RefactorFinding
-from nominal_refactor_advisor.refactor_concepts import DerivedProjectionConcept
 from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
 from nominal_refactor_advisor.source_index import AstTargetDigest
+from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 
 
 @dataclass(frozen=True)
@@ -348,7 +348,7 @@ class DeriveEnumSubsetOperation(SourceDerivedAuthorityProjectionOperation):
 @dataclass(frozen=True, kw_only=True)
 class EnumSubsetSemanticMirrorRecipeBuilder(
     MappingSemanticMirrorRecipeBuilder,
-    DerivedProjectionConcept,
+    NominalBoundaryConcept,
 ):
     """Build a source-derived enum subset recipe."""
 

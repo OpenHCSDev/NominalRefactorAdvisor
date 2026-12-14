@@ -32,7 +32,6 @@ from nominal_refactor_advisor.refactors.false_distinctions import (
     FoldEnumMembersOperation,
     EmptySubclassFindingRecipeSynthesizer,
     RedirectEmptySubclassOperation,
-    IdenticalArmsFindingRecipeSynthesizer,
     MergeTypeTestArmsOperation,
     UndistinguishedTypeTestFindingRecipeSynthesizer,
 )
@@ -53,10 +52,12 @@ from nominal_refactor_advisor.detectors._restated_facts import (
     SingleFamilyRestatedFactDetector,
     _listed,
 )
+from nominal_refactor_advisor.refactors.false_distinctions import ScopeBranchFindingRecipeSynthesizer
 
 
 class IdenticalArmsDetector(
-    SingleFamilyRestatedFactDetector, IdenticalArmsFindingRecipeSynthesizer
+    SingleFamilyRestatedFactDetector,
+    ScopeBranchFindingRecipeSynthesizer,
 ):
     """A branch whose every arm is the same code."""
 
@@ -101,6 +102,10 @@ class IdenticalArmsDetector(
             for site in sites
         )
         return f"`{sites[0].symbol}` branches with identical arms: {branches}."
+
+    operation_type = CollapseIdenticalArmsOperation
+
+    recipe_reason = "Every arm runs the same code; the branch becomes that code."
 
 
 class UndistinguishedTypeTestDetector(

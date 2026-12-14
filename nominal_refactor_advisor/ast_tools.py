@@ -4113,21 +4113,6 @@ class RegisteredSpecCollectedFamily(
         )
 
 
-class SingleSpecCollectedFamily(CollectedFamily[ShapeItemT], Generic[ShapeItemT]):
-    """Collected family driven by one explicit spec instance."""
-
-    _registry_skip = True
-    spec: ClassVar[ModuleShapeSpec[ShapeItemT]]
-
-    @classmethod
-    def collect(cls, parsed_module: ParsedModule) -> list[ShapeItemT]:
-        return [
-            item
-            for item in COLLECTED_ITEM_PROJECTION.flatten(
-                cls.spec.collect(parsed_module)
-            )
-            if isinstance(item, cls.item_type)
-        ]
 
 
 class ScopedShapeSpec(

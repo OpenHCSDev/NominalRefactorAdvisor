@@ -122,8 +122,6 @@ class DataclassPayloadProjectionConcept(TupleDictReturnNominalizationConcept):
     """Derive payload items from a dataclass declaration."""
 
 
-class DerivedProjectionConcept(NominalBoundaryConcept):
-    """Derive a repeated projection from its existing nominal authority."""
 
 
 class ClassFamilyAuthorityConcept(NominalBoundaryConcept):

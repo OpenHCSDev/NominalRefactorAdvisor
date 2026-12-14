@@ -7,7 +7,6 @@ from nominal_refactor_advisor.refactors.function_projection_targets import (
     DictProjectionTarget,
     FunctionReturnProjectionTarget,
     ResolvedFunctionProjectionTarget,
-    ReturnDictFieldValueExtractor,
     ReturnDictProjectionTargetAuthority,
 )
 from nominal_refactor_advisor.refactors.dataclass_projection import (
@@ -36,6 +35,7 @@ from nominal_refactor_advisor.models import (
     RefactorFinding,
 )
 from nominal_refactor_advisor.refactor_concepts import DataclassPayloadProjectionConcept
+from nominal_refactor_advisor.refactors.function_projection_targets import ReturnDictFieldValue
 
 
 @dataclass(frozen=True)
@@ -199,11 +199,7 @@ class DeriveDataclassPayloadProjectionOperation(
 
 @dataclass(frozen=True, kw_only=True)
 class DataclassPayloadProjectionMappingRecipeBuilder(
-    ReturnDictFieldValueExtractor,
-    DataclassAuthorityMappingRecipeBuilder[
-        DictProjectionTarget,
-        SourceDerivedDataclassProjectionRecipeParts[DictProjectionTarget],
-    ],
+    DataclassAuthorityMappingRecipeBuilder[DictProjectionTarget, SourceDerivedDataclassProjectionRecipeParts[DictProjectionTarget]],
     DataclassPayloadProjectionConcept,
 ):
     """Derive an exhaustive direct-instance mapping from dataclass fields."""
@@ -301,3 +297,13 @@ class DataclassPayloadProjectionMappingRecipeBuilder(
             authority=authority,
             operation=operation,
         )
+
+    def field_values(self, dict_node: ast.Dict) -> tuple[ReturnDictFieldValue, ...]:
+        return ReturnDictProjectionTargetAuthority.field_values(
+            dict_node,
+            self.finding.metrics.plan_field_names,
+        )
+
+    @staticmethod
+    def string_key_value(node: ast.expr | None) -> str | None:
+        return ReturnDictProjectionTargetAuthority.string_key_value(node)

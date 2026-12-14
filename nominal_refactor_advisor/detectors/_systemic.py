@@ -44,7 +44,6 @@ from nominal_refactor_advisor.class_index import (
 from nominal_refactor_advisor.refactors.candidate_collector import (
     CandidateCollectorBoilerplateFindingRecipeSynthesizer,
     DeclarativeDetectorClassFindingRecipeSynthesizer,
-    DirectBuildFindingRendererFindingRecipeSynthesizer,
 )
 from nominal_refactor_advisor.refactors.collection_projection_property import (
     CollectionProjectionPropertyFamilyFindingRecipeSynthesizer,
@@ -189,6 +188,9 @@ from nominal_refactor_advisor.detectors._substrate_support import (
 from nominal_refactor_advisor.detectors._finding_spec_defaults import (
     FindingSpecConstructionCandidateCollector,
 )
+from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
+from nominal_refactor_advisor.refactors.candidate_collector import DeclareCandidateFindingRendererOperation
+from nominal_refactor_advisor.refactors.candidate_collector import SourceReprovedLineWitnessFindingRecipeSynthesizer
 
 
 @dataclass(frozen=True)
@@ -4111,9 +4113,12 @@ declare_candidate_rule_detector(
 
 class DirectBuildFindingRendererDetectorBase(
     ModuleCollectorCandidateDetector[DirectBuildFindingRendererCandidate],
-    DirectBuildFindingRendererFindingRecipeSynthesizer,
+    SourceReprovedLineWitnessFindingRecipeSynthesizer,
+    ClassFamilyAuthorityConcept,
 ):
     """Compose direct-renderer detection with its executable replacement."""
+
+    operation_type = DeclareCandidateFindingRendererOperation
 
 
 DirectBuildFindingRendererDetector = declare_candidate_rule_detector(

@@ -107,15 +107,6 @@ class PatternMeasure(NodeCount):
     def matches(cls, node: ast.AST) -> bool: ...
 
 
-class ForeignAbsenceSyntax:
-    """Select explicit None comparisons; truth-value negation does not prove absence."""
-
-    @staticmethod
-    def attribute(node: ast.AST) -> ast.Attribute | None:
-        match node:
-            case ast.Compare(left=ast.Attribute() as attribute, ops=[ast.Is() | ast.IsNot()], comparators=[ast.Constant(value=None)]):
-                return attribute
-        return None
 
 
 class ForeignNegationSyntax:

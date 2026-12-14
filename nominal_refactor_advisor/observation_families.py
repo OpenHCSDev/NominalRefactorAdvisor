@@ -89,7 +89,6 @@ from nominal_refactor_advisor.ast_tools import (
     ScopedAstObservation,
     SharedRegistryRootBase,
     ShapeEmission,
-    SingleSpecCollectedFamily,
     SourceModule,
     REGISTRATION_CALL_FAMILY,
     REGISTRATION_DECORATOR_FAMILY,
@@ -108,6 +107,9 @@ from nominal_refactor_advisor.ast_tools import (
     _sentinel_type_observation,
     _sentinel_type_usage_observations,
 )
+from nominal_refactor_advisor.ast_tools import COLLECTED_ITEM_PROJECTION
+from nominal_refactor_advisor.ast_tools import ModuleShapeSpec
+from nominal_refactor_advisor.ast_tools import ShapeItemT
 
 FamilyItemT = TypeVar("FamilyItemT")
 
@@ -886,10 +888,24 @@ class InitAssignmentFieldObservationSpec(ClassObservationSpec):
 
 
 class BuilderCallShapeFamily(
-    SingleSpecCollectedFamily[BuilderCallShape], ShapeFamily[BuilderCallShape]
+    ShapeFamily[BuilderCallShape],
+    CollectedFamily[ShapeItemT],
+    Generic[ShapeItemT],
 ):
     item_type = BuilderCallShape
     spec = _BUILDER_CALL_SHAPE_SPEC
+
+    _registry_skip = True
+
+    @classmethod
+    def collect(cls, parsed_module: ParsedModule) -> list[ShapeItemT]:
+        return [
+            item
+            for item in COLLECTED_ITEM_PROJECTION.flatten(
+                cls.spec.collect(parsed_module)
+            )
+            if isinstance(item, cls.item_type)
+        ]
 
 
 class SentinelTypeObservationFamily(

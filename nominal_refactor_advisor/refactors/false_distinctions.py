@@ -221,9 +221,6 @@ class ScopeBranchFindingRecipeSynthesizer(
         return self.executable_evaluation(recipe)
 
 
-class IdenticalArmsFindingRecipeSynthesizer(ScopeBranchFindingRecipeSynthesizer):
-    operation_type = CollapseIdenticalArmsOperation
-    recipe_reason = "Every arm runs the same code; the branch becomes that code."
 
 
 class UndistinguishedTypeTestFindingRecipeSynthesizer(

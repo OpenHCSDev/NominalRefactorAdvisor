@@ -150,7 +150,6 @@ from nominal_refactor_advisor.refactors.answered_method import (
 from nominal_refactor_advisor.dispatch_receiver import (
     ClassDispatchReceiver,
     DispatchReceiver,
-    InstanceDispatchReceiver,
 )
 from nominal_refactor_advisor.refactors.class_overlap import (
     is_typing_self_qualified_name,
@@ -201,7 +200,7 @@ class DispatchKind(DispatchReceiver, ABC):
 
 
 @dataclass(frozen=True)
-class InstanceDispatchKind(InstanceDispatchReceiver, DispatchKind):
+class InstanceDispatchKind(DispatchKind, DispatchReceiver):
     """Instance dispatch: plain method with `self`."""
 
     def unwrap_annotation(self, annotation: ast.expr) -> ast.expr | None:
@@ -245,6 +244,8 @@ class InstanceDispatchKind(InstanceDispatchReceiver, DispatchKind):
                             return None
             return ("@property",)
         return None
+
+    receiver = "self"
 
 
 @dataclass(frozen=True)

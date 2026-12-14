@@ -594,11 +594,6 @@ class DeclareDetectorClassOperation(
         )
 
 
-class DirectBuildFindingRendererFindingRecipeSynthesizer(
-    SourceReprovedLineWitnessFindingRecipeSynthesizer,
-    ClassFamilyAuthorityConcept,
-):
-    operation_type = DeclareCandidateFindingRendererOperation
 
 
 class DeclarativeDetectorClassFindingRecipeSynthesizer(

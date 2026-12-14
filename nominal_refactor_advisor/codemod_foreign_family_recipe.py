@@ -135,18 +135,6 @@ class ForeignFamilySiteFindingRecipeSynthesizer(
         return operation
 
 
-class ForeignFamilyRoutableFilterFindingRecipeSynthesizer(
-    ForeignFamilySiteFindingRecipeSynthesizer, ForeignFamilyRoutingConcept
-):
-    """Route each evidenced filter's function through the family its finding names."""
-
-    operation_type = RouteForeignFamilyFilterOperation
-    site_family = ForeignFamilyFilterModuleFamily
-    recipe_id_suffix = "route-foreign-family-filter"
-    recipe_reason = (
-        "Filters testing exactly a declared family's classes iterate "
-        "`Family.within(...)` instead of restating the type test."
-    )
 
 
 class ForeignAdapterBindChainFindingRecipeSynthesizer(

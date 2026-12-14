@@ -66,7 +66,6 @@ from nominal_refactor_advisor.refactors.class_family_collection import (
     ClassFamilyCollectionCandidate,
     ClassFamilyCollectionMembershipProjection,
     ClassFamilyCollectionProjection,
-    ClassFamilyCollectionSemanticMirrorRecipeBuilder,
     ClassFamilyCollectionSite,
     PositionalCollectionReads,
 )
@@ -74,6 +73,14 @@ from nominal_refactor_advisor.refactors.class_overlap import (
     DeclaredIntermediateBaseMixin,
 )
 from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
+from nominal_refactor_advisor.source_index import AstTargetNodeKind
+from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
+from nominal_refactor_advisor.models import DeclaredBasePick
+from nominal_refactor_advisor.refactors.class_family_collection import DeriveClassFamilyCollectionOperation
+from nominal_refactor_advisor.models import RegistrationMetrics
+from nominal_refactor_advisor.refactors.semantic_mirror import RegistrationSemanticMirrorRecipeBuilder
+from nominal_refactor_advisor.refactors.semantic_mirror import SemanticMirrorOperationTargets
+from nominal_refactor_advisor.codemod_target_selectors import SourceIndexTargetSelector
 
 
 @dataclass(frozen=True)
@@ -546,7 +553,10 @@ class DeclareSubsetFamilyBaseOperation(SourceDerivedAuthorityProjectionOperation
         )
 
 
-class SubsetFamilyBaseRecipeBuilder(ClassFamilyCollectionSemanticMirrorRecipeBuilder):
+class SubsetFamilyBaseRecipeBuilder(
+    RegistrationSemanticMirrorRecipeBuilder,
+    ClassFamilyAuthorityConcept,
+):
     """Build the declared-base recipe for a roster whose finding carries a picked base."""
 
     @classmethod
@@ -605,6 +615,71 @@ class SubsetFamilyBaseRecipeBuilder(ClassFamilyCollectionSemanticMirrorRecipeBui
 
     def rejection_reason(self) -> str:
         return "subset family base is available" if self.refusal is None else str(self.refusal)
+
+    @classmethod
+    def _base_pick_for(cls, finding: RefactorFinding) -> DeclaredBasePick | None:
+        metrics = finding.metrics
+        return metrics.base_pick if isinstance(metrics, RegistrationMetrics) else None
+
+    @property
+    def base_pick(self) -> DeclaredBasePick | None:
+        return self._base_pick_for(self.finding)
+
+    @cached_property
+    def targets(self) -> SemanticMirrorOperationTargets | None:
+        return SemanticMirrorOperationTargets.from_finding(self, self.finding)
+
+    @cached_property
+    def candidate_operation(self) -> DeriveClassFamilyCollectionOperation | None:
+        if self.targets is None:
+            return None
+        return DeriveClassFamilyCollectionOperation(
+            target=SourceRewriteTarget(
+                target_id=self.targets.authority.target_id
+            ),
+            projection_target=SourceRewriteTarget(target_id=self.projection_target_id),
+        )
+
+    @cached_property
+    def projection_target_id(self) -> str:
+        """The top-level class whose body holds the finding's literal, else its module."""
+
+        assert self.targets is not None
+        module_target = self.targets.projection_module
+        projection = self.finding.projection_evidence
+        module = self.module_nodes_by_file_path.get(module_target.file_path)
+        holder = next(
+            (
+                statement
+                for statement in (module.body if module is not None else ())
+                if isinstance(statement, ast.ClassDef)
+                and projection is not None
+                and statement.lineno < projection.line <= (statement.end_lineno or statement.lineno)
+            ),
+            None,
+        )
+        if holder is None:
+            return module_target.target_id
+        target_ids = SourceIndexTargetSelector(
+            node_kinds=(AstTargetNodeKind.CLASS,),
+            file_paths=(module_target.file_path,),
+            qualnames=(holder.name,),
+        ).target_ids(self)
+        return target_ids[0] if len(target_ids) == 1 else module_target.target_id
+
+    @cached_property
+    def proven_operation(self) -> DeriveClassFamilyCollectionOperation | None:
+        operation = self.candidate_operation
+        if operation is None:
+            return None
+        try:
+            operation.required_derivation(self)
+        except ValueError:
+            return None
+        return operation
+
+    def rejection_needs(self) -> tuple[NeededInput, ...]:
+        return self.refusal.needs if isinstance(self.refusal, NeedsInput) else ()
 
 
 __all__ = (

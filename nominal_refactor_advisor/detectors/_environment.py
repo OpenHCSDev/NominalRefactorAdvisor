@@ -32,9 +32,6 @@ from nominal_refactor_advisor.ast_tools import (
     collect_family_items,
     walk_function_body_nodes,
 )
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    EnvironmentBooleanAuthorityDriftFindingRecipeEvaluator,
-)
 from nominal_refactor_advisor.models import (
     EnvironmentBooleanDriftMetrics,
     EnvironmentReadKind,
@@ -53,6 +50,11 @@ from nominal_refactor_advisor.detectors._base import (
     SemanticMirrorIssueDetector,
     high_confidence_spec,
 )
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluator
+from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceActionKeysMixin
 
 _BOOLEAN_TOKEN_VOCABULARY = frozenset(
     (
@@ -1569,7 +1571,8 @@ def _fixed_key_authority_wrapper_sites_from_facts(
 class EnvironmentBooleanAuthorityDriftDetector(
     CompactModuleProjectionDetectorMixin[_EnvironmentBooleanModuleProjection],
     SemanticMirrorIssueDetector,
-    EnvironmentBooleanAuthorityDriftFindingRecipeEvaluator,
+    PrimaryEvidenceActionKeysMixin,
+    FindingRecipeEvaluator,
 ):
     """Detect local environment flag semantics outside a declared authority."""
 
@@ -1686,6 +1689,29 @@ class EnvironmentBooleanAuthorityDriftDetector(
                 ),
             )
         ]
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        del context
+        metrics = finding.metrics
+        if not isinstance(metrics, EnvironmentBooleanDriftMetrics):
+            return self.rejected_evaluation(
+                "environment-boolean drift finding lacks typed drift evidence",
+                (NeededInput.PROOF,),
+            )
+        authority_location = finding.authority_evidence
+        if authority_location is None:
+            return self.rejected_evaluation(
+                metrics.recipe_rejection_reason(None),
+                (NeededInput.SOURCE_CHANGE,),
+            )
+        return self.rejected_evaluation(
+            metrics.recipe_rejection_reason(authority_location.symbol),
+            (metrics.proven_authority_need,),
+        )
 
 
 __all__ = ("EnvironmentBooleanAuthorityDriftDetector",)

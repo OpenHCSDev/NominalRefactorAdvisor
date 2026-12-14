@@ -10,6 +10,9 @@ Never replaces a mixin with a 1-caller pass-through facade.
 from __future__ import annotations
 
 import ast
+import builtins
+import re
+from pathlib import Path
 from dataclasses import dataclass
 
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
@@ -188,6 +191,613 @@ def _has_annassign_fields(node: ast.ClassDef) -> bool:
     return any(isinstance(stmt, ast.AnnAssign) for stmt in node.body)
 
 
+
+_BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins)) | frozenset(
+    {"self", "cls", "__name__", "__file__", "__doc__", "__all__", "__annotations__"}
+)
+
+
+def _is_dataclass_decorated(node: ast.ClassDef) -> bool:
+    for dec in node.decorator_list:
+        if isinstance(dec, ast.Name) and dec.id == "dataclass":
+            return True
+        if isinstance(dec, ast.Attribute) and dec.attr == "dataclass":
+            return True
+        if isinstance(dec, ast.Call):
+            fn = dec.func
+            if isinstance(fn, ast.Name) and fn.id == "dataclass":
+                return True
+            if isinstance(fn, ast.Attribute) and fn.attr == "dataclass":
+                return True
+    return False
+
+
+def _is_classvar_annotation(ann: ast.expr) -> bool:
+    if isinstance(ann, ast.Name):
+        return ann.id == "ClassVar"
+    if isinstance(ann, ast.Attribute):
+        return ann.attr == "ClassVar"
+    if isinstance(ann, ast.Subscript):
+        return _is_classvar_annotation(ann.value)
+    return False
+
+
+def _has_instance_annassign_fields(node: ast.ClassDef) -> bool:
+    return any(
+        isinstance(stmt, ast.AnnAssign)
+        and isinstance(stmt.target, ast.Name)
+        and not _is_classvar_annotation(stmt.annotation)
+        for stmt in node.body
+    )
+
+
+def _is_type_checking_guard(stmt: ast.stmt) -> bool:
+    if not isinstance(stmt, ast.If):
+        return False
+    test = stmt.test
+    if isinstance(test, ast.Name) and test.id == "TYPE_CHECKING":
+        return True
+    return isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
+
+
+def _module_name_for_file(file_path: str, snapshot: CodemodSourceSnapshot) -> str | None:
+    fp = Path(file_path).resolve()
+    parts: list[str] = []
+    if fp.stem != "__init__":
+        parts.append(fp.stem)
+    cur = fp.parent
+    while (cur / "__init__.py").is_file():
+        parts.append(cur.name)
+        cur = cur.parent
+    if not parts:
+        return None
+    return ".".join(reversed(parts))
+
+
+def _collect_module_bindings(
+    tree: ast.Module,
+) -> tuple[dict[str, str], dict[str, str], set[str], set[str]]:
+    runtime_imports: dict[str, str] = {}
+    tc_imports: dict[str, str] = {}
+    local_defs: set[str] = set()
+    imported_modules: set[str] = set()
+
+    def _record_import(stmt: ast.Import | ast.ImportFrom, target: dict[str, str]) -> None:
+        if isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                bound = alias.asname or alias.name.split(".")[0]
+                stmt_src = (
+                    f"import {alias.name} as {alias.asname}"
+                    if alias.asname
+                    else f"import {alias.name}"
+                )
+                target[bound] = stmt_src
+                imported_modules.add(alias.name)
+        else:
+            mod = "." * stmt.level + (stmt.module or "")
+            if stmt.module:
+                imported_modules.add(stmt.module)
+            for alias in stmt.names:
+                if alias.name == "*":
+                    continue
+                bound = alias.asname or alias.name
+                if alias.asname:
+                    target[bound] = f"from {mod} import {alias.name} as {alias.asname}"
+                else:
+                    target[bound] = f"from {mod} import {alias.name}"
+
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Import | ast.ImportFrom):
+            _record_import(stmt, runtime_imports)
+        elif _is_type_checking_guard(stmt) and isinstance(stmt, ast.If):
+            for sub in stmt.body:
+                if isinstance(sub, ast.Import | ast.ImportFrom):
+                    _record_import(sub, tc_imports)
+        elif isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            local_defs.add(stmt.name)
+        elif isinstance(stmt, ast.Assign):
+            for tgt in stmt.targets:
+                if isinstance(tgt, ast.Name):
+                    local_defs.add(tgt.id)
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+            local_defs.add(stmt.target.id)
+    return runtime_imports, tc_imports, local_defs, imported_modules
+
+
+def _collect_expr_loads(node: ast.AST, bound: set[str], free: set[str]) -> None:
+    comp_bound: set[str] = set()
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.comprehension):
+            for n in ast.walk(sub.target):
+                if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+                    comp_bound.add(n.id)
+        elif isinstance(sub, ast.Lambda):
+            for a in (*sub.args.posonlyargs, *sub.args.args, *sub.args.kwonlyargs):
+                comp_bound.add(a.arg)
+        elif isinstance(sub, ast.NamedExpr):
+            comp_bound.add(sub.target.id)
+    effective_bound = bound | comp_bound
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load):
+            if sub.id not in effective_bound:
+                free.add(sub.id)
+
+
+def _collect_free_names_in_class(node: ast.ClassDef) -> set[str]:
+    locally_defined: set[str] = {node.name}
+    for stmt in node.body:
+        name = _statement_name(stmt)
+        if name:
+            locally_defined.add(name)
+    free: set[str] = set()
+    for base in node.bases:
+        for sub in ast.walk(base):
+            if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load):
+                free.add(sub.id)
+
+    def _walk_scope(stmts: list[ast.stmt], bound: set[str]) -> None:
+        local_bound = set(bound)
+        for st in stmts:
+            if isinstance(st, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                local_bound.add(st.name)
+            elif isinstance(st, ast.Import):
+                for al in st.names:
+                    local_bound.add(al.asname or al.name.split(".")[0])
+            elif isinstance(st, ast.ImportFrom):
+                for al in st.names:
+                    local_bound.add(al.asname or al.name)
+            elif isinstance(st, ast.Assign):
+                for tgt in st.targets:
+                    for n in ast.walk(tgt):
+                        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+                            local_bound.add(n.id)
+            elif isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name):
+                local_bound.add(st.target.id)
+            elif isinstance(st, ast.For | ast.AsyncFor):
+                for n in ast.walk(st.target):
+                    if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+                        local_bound.add(n.id)
+            elif isinstance(st, ast.With | ast.AsyncWith):
+                for item in st.items:
+                    if item.optional_vars is not None:
+                        for n in ast.walk(item.optional_vars):
+                            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+                                local_bound.add(n.id)
+            elif isinstance(st, ast.Try):
+                for h in st.handlers:
+                    if h.name:
+                        local_bound.add(h.name)
+
+        for st in stmts:
+            if isinstance(st, ast.FunctionDef | ast.AsyncFunctionDef):
+                for dec in st.decorator_list:
+                    _collect_expr_loads(dec, local_bound, free)
+                for expr in (
+                    *st.args.defaults,
+                    *(d for d in st.args.kw_defaults if d is not None),
+                ):
+                    _collect_expr_loads(expr, local_bound, free)
+                all_args = (*st.args.posonlyargs, *st.args.args, *st.args.kwonlyargs)
+                for a in all_args:
+                    if a.annotation is not None:
+                        _collect_expr_loads(a.annotation, local_bound, free)
+                if st.args.vararg and st.args.vararg.annotation is not None:
+                    _collect_expr_loads(st.args.vararg.annotation, local_bound, free)
+                if st.args.kwarg and st.args.kwarg.annotation is not None:
+                    _collect_expr_loads(st.args.kwarg.annotation, local_bound, free)
+                if st.returns is not None:
+                    _collect_expr_loads(st.returns, local_bound, free)
+                fn_bound = set(local_bound)
+                for a in all_args:
+                    fn_bound.add(a.arg)
+                if st.args.vararg:
+                    fn_bound.add(st.args.vararg.arg)
+                if st.args.kwarg:
+                    fn_bound.add(st.args.kwarg.arg)
+                _walk_scope(st.body, fn_bound)
+            else:
+                _collect_expr_loads(st, local_bound, free)
+
+    _walk_scope(node.body, locally_defined)
+    return {n for n in free if n not in _BUILTIN_NAMES and n not in locally_defined}
+
+
+def _import_insertion_line(tree: ast.Module) -> int:
+    last_import = 0
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Import | ast.ImportFrom):
+            last_import = stmt.end_lineno or stmt.lineno
+        elif _is_string_expr_stmt(stmt) and last_import == 0:
+            last_import = stmt.end_lineno or stmt.lineno
+        elif _is_type_checking_guard(stmt):
+            continue
+        else:
+            break
+    return last_import
+
+
+def _remove_name_from_import_spans(
+    tree: ast.Module,
+    name_to_remove: str,
+) -> list[tuple[int, int, tuple[str, ...]]]:
+    spans: list[tuple[int, int, tuple[str, ...]]] = []
+    for stmt in tree.body:
+        stmts_to_check: list[tuple[ast.ImportFrom, str]] = []
+        if isinstance(stmt, ast.ImportFrom):
+            stmts_to_check.append((stmt, ""))
+        elif _is_type_checking_guard(stmt) and isinstance(stmt, ast.If):
+            for sub in stmt.body:
+                if isinstance(sub, ast.ImportFrom):
+                    stmts_to_check.append((sub, "    "))
+        for imp, indent in stmts_to_check:
+            matching = [
+                a
+                for a in imp.names
+                if (a.asname or a.name) == name_to_remove or a.name == name_to_remove
+            ]
+            if not matching:
+                continue
+            remaining = [a for a in imp.names if a not in matching]
+            start = imp.lineno
+            end = imp.end_lineno or imp.lineno
+            if not remaining:
+                spans.append((start, end, ()))
+            else:
+                mod = "." * imp.level + (imp.module or "")
+                rendered = [
+                    f"{a.name} as {a.asname}" if a.asname else a.name for a in remaining
+                ]
+                one_line = f"{indent}from {mod} import {', '.join(rendered)}\n"
+                if len(one_line) <= 88:
+                    repl: tuple[str, ...] = (one_line,)
+                else:
+                    repl = (
+                        f"{indent}from {mod} import (\n",
+                        *(f"{indent}    {r},\n" for r in rendered),
+                        f"{indent})\n",
+                    )
+                spans.append((start, end, repl))
+    return spans
+
+
+def _remove_name_from_import_edits(
+    file_path: str,
+    tree: ast.Module,
+    name_to_remove: str,
+    rationale: str,
+) -> list[NominalSourceEdit]:
+    return [
+        SourceSpanEdit.from_replacement_lines(
+            file_path=file_path,
+            start_line=start,
+            end_line=end,
+            replacement_lines=repl,
+            rationale=rationale,
+        )
+        for start, end, repl in _remove_name_from_import_spans(tree, name_to_remove)
+    ]
+
+
+def _remove_name_from_dunder_all_edit(
+    file_path: str,
+    tree: ast.Module,
+    name_to_remove: str,
+    source_lines: list[str],
+    rationale: str,
+) -> NominalSourceEdit | None:
+    for stmt in tree.body:
+        if not isinstance(stmt, ast.Assign):
+            continue
+        if len(stmt.targets) != 1 or not isinstance(stmt.targets[0], ast.Name):
+            continue
+        if stmt.targets[0].id != "__all__":
+            continue
+        if not isinstance(stmt.value, ast.List | ast.Tuple):
+            continue
+        elts = stmt.value.elts
+        kept = [
+            e
+            for e in elts
+            if not (isinstance(e, ast.Constant) and e.value == name_to_remove)
+        ]
+        if len(kept) == len(elts):
+            continue
+        start = stmt.lineno
+        end = stmt.end_lineno or stmt.lineno
+        raw = "".join(source_lines[start - 1 : end])
+        updated = re.sub(
+            rf"""[ \t]*['"]{re.escape(name_to_remove)}['"][ \t]*,?[ \t]*\n?""",
+            "",
+            raw,
+        )
+        return SourceSpanEdit.from_replacement_lines(
+            file_path=file_path,
+            start_line=start,
+            end_line=end,
+            replacement_lines=tuple(updated.splitlines(keepends=True)),
+            rationale=rationale,
+        )
+    return None
+
+
+def _insert_imports_edit(
+    file_path: str,
+    tree: ast.Module,
+    source_lines: list[str],
+    import_lines: list[str],
+    rationale: str,
+) -> NominalSourceEdit:
+    ins_line = _import_insertion_line(tree)
+    if ins_line >= 1 and ins_line <= len(source_lines):
+        anchor = source_lines[ins_line - 1]
+        if not anchor.endswith("\n"):
+            anchor = f"{anchor}\n"
+        return SourceSpanEdit.from_replacement_lines(
+            file_path=file_path,
+            start_line=ins_line,
+            end_line=ins_line,
+            replacement_lines=(anchor, *import_lines),
+            rationale=rationale,
+        )
+    first = source_lines[0] if source_lines else ""
+    if first and not first.endswith("\n"):
+        first = f"{first}\n"
+    return SourceSpanEdit.from_replacement_lines(
+        file_path=file_path,
+        start_line=1,
+        end_line=1,
+        replacement_lines=(*import_lines, first) if first else tuple(import_lines),
+        rationale=rationale,
+    )
+
+
+def _reconcile_import_edits(
+    file_path: str,
+    tree: ast.Module,
+    source_lines: list[str],
+    name_to_remove: str | None,
+    imports_to_add: list[str],
+    rationale: str,
+) -> list[NominalSourceEdit]:
+    """Emit non-overlapping import removal and insertion edits for one file."""
+    spans = (
+        _remove_name_from_import_spans(tree, name_to_remove)
+        if name_to_remove is not None
+        else []
+    )
+    ins_line = _import_insertion_line(tree)
+    merged_insert = False
+    edits: list[NominalSourceEdit] = []
+    for start, end, repl in spans:
+        if imports_to_add and not merged_insert and start <= ins_line <= end:
+            repl = (*repl, *imports_to_add)
+            merged_insert = True
+        edits.append(
+            SourceSpanEdit.from_replacement_lines(
+                file_path=file_path,
+                start_line=start,
+                end_line=end,
+                replacement_lines=repl,
+                rationale=rationale,
+            )
+        )
+    if imports_to_add and not merged_insert:
+        edits.append(
+            _insert_imports_edit(file_path, tree, source_lines, imports_to_add, rationale)
+        )
+    return edits
+
+
+def _cross_file_import_transfer_edits(
+    snapshot: CodemodSourceSnapshot,
+    mixin: OverlapClass,
+    owner: OverlapClass,
+    rationale: str,
+) -> list[NominalSourceEdit]:
+    mixin_tree = snapshot.module_node_for_source_path(mixin.file_path)
+    owner_tree = snapshot.module_node_for_source_path(owner.file_path)
+    if mixin_tree is None or owner_tree is None:
+        raise NeedsInput("unable to parse mixin or owner module for import transfer.", NeededInput.PROOF)
+    mixin_rt, mixin_tc, mixin_locals, mixin_imp_mods = _collect_module_bindings(mixin_tree)
+    owner_rt, owner_tc, owner_locals, _ = _collect_module_bindings(owner_tree)
+    owner_known = set(owner_rt) | set(owner_tc) | owner_locals
+    owner_simple = owner.facts.simple_name
+    mixin_simple = mixin.facts.simple_name
+    free_names = _collect_free_names_in_class(mixin.node)
+    missing = sorted(
+        n for n in free_names if n not in owner_known and n not in (owner_simple, mixin_simple)
+    )
+    mixin_module = _module_name_for_file(mixin.file_path, snapshot)
+    owner_module = _module_name_for_file(owner.file_path, snapshot)
+    imports_to_add: list[str] = []
+    seen: set[str] = set()
+    for sym in missing:
+        if sym in mixin_rt:
+            imp_line = mixin_rt[sym]
+        elif sym in mixin_tc:
+            imp_line = mixin_tc[sym]
+        elif sym in mixin_locals:
+            if mixin_module is None:
+                raise NeedsInput(
+                    f"cannot resolve module path for `{mixin.file_path}` to import `{sym}`.",
+                    NeededInput.PROOF,
+                )
+            if owner_module and owner_module in mixin_imp_mods:
+                raise NeedsInput(
+                    f"importing `{sym}` from `{mixin_module}` into `{owner_module}` would introduce a circular import.",
+                    NeededInput.PROOF,
+                )
+            imp_line = f"from {mixin_module} import {sym}"
+        else:
+            raise NeedsInput(
+                f"free symbol `{sym}` used by `{mixin.qualname}` could not be resolved in `{mixin.file_path}`.",
+                NeededInput.PROOF,
+            )
+        if imp_line not in seen:
+            seen.add(imp_line)
+            imports_to_add.append(f"{imp_line}\n")
+    owner_lines = snapshot.sources_by_file_path[owner.file_path].splitlines(keepends=True)
+    return _reconcile_import_edits(
+        owner.file_path,
+        owner_tree,
+        owner_lines,
+        mixin_simple,
+        imports_to_add,
+        rationale,
+    )
+
+
+def _external_reference_edits(
+    snapshot: CodemodSourceSnapshot,
+    mixin: OverlapClass,
+    owner: OverlapClass,
+    rationale: str,
+) -> list[NominalSourceEdit]:
+    edits: list[NominalSourceEdit] = []
+    mixin_name = mixin.facts.simple_name
+    owner_name = owner.facts.simple_name
+    owner_module = _module_name_for_file(owner.file_path, snapshot)
+
+    for fp, tree in snapshot.module_nodes_by_file_path.items():
+        if fp != mixin.file_path and fp != owner.file_path and mixin_name not in snapshot.sources_by_file_path.get(fp, ""):
+            continue
+        if fp == mixin.file_path:
+            parents: dict[ast.AST, ast.AST] = {}
+            for parent in ast.walk(tree):
+                for child in ast.iter_child_nodes(parent):
+                    parents[child] = parent
+            for node in ast.walk(tree):
+                if not (isinstance(node, ast.Name) and node.id == mixin_name):
+                    continue
+                cur: ast.AST | None = node
+                inside_ok = False
+                while cur is not None:
+                    if cur is mixin.node:
+                        inside_ok = True
+                        break
+                    if fp == owner.file_path and cur is owner.node:
+                        if any(node in ast.walk(b) for b in owner.node.bases):
+                            inside_ok = True
+                            break
+                    cur = parents.get(cur)
+                if not inside_ok:
+                    raise NeedsInput(
+                        f"`{mixin.qualname}` is referenced at `{fp}:{node.lineno}` outside `{owner.qualname}`'s base list.",
+                        NeededInput.PROOF,
+                    )
+            continue
+
+        if fp == owner.file_path:
+            parents_o: dict[ast.AST, ast.AST] = {}
+            for parent in ast.walk(tree):
+                for child in ast.iter_child_nodes(parent):
+                    parents_o[child] = parent
+            for node in ast.walk(tree):
+                if not (isinstance(node, ast.Name) and node.id == mixin_name):
+                    continue
+                cur_o: ast.AST | None = node
+                in_owner_base = False
+                while cur_o is not None:
+                    if cur_o is owner.node and any(node in ast.walk(b) for b in owner.node.bases):
+                        in_owner_base = True
+                        break
+                    cur_o = parents_o.get(cur_o)
+                if not in_owner_base:
+                    raise NeedsInput(
+                        f"`{mixin.qualname}` is referenced at `{fp}:{node.lineno}` outside `{owner.qualname}`'s base list.",
+                        NeededInput.PROOF,
+                    )
+            continue
+
+        has_mention = False
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and node.id == mixin_name:
+                has_mention = True
+                break
+            if isinstance(node, ast.ImportFrom) and any(
+                a.name == mixin_name or a.asname == mixin_name for a in node.names
+            ):
+                has_mention = True
+                break
+            if isinstance(node, ast.Constant) and node.value == mixin_name:
+                has_mention = True
+                break
+        if not has_mention:
+            continue
+
+        parents_e: dict[ast.AST, ast.AST] = {}
+        for parent in ast.walk(tree):
+            for child in ast.iter_child_nodes(parent):
+                parents_e[child] = parent
+
+        used_in_code = False
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Name) and node.id == mixin_name):
+                continue
+            parent_e = parents_e.get(node)
+            if isinstance(parent_e, ast.Call) and parent_e.func is node:
+                raise NeedsInput(
+                    f"`{mixin.qualname}` is instantiated at `{fp}:{node.lineno}`; manual migration required.",
+                    NeededInput.PROOF,
+                )
+            if isinstance(parent_e, ast.ClassDef) and node in parent_e.bases:
+                raise NeedsInput(
+                    f"`{mixin.qualname}` is subclassed by `{parent_e.name}` at `{fp}:{node.lineno}`.",
+                    NeededInput.PROOF,
+                )
+            if isinstance(parent_e, ast.Attribute) and parent_e.value is node:
+                raise NeedsInput(
+                    f"`{mixin.qualname}.{parent_e.attr}` attribute access at `{fp}:{node.lineno}` prevents automatic fold.",
+                    NeededInput.PROOF,
+                )
+            used_in_code = True
+
+        src_lines = snapshot.sources_by_file_path[fp].splitlines(keepends=True)
+        if not used_in_code:
+            edits.extend(_remove_name_from_import_edits(fp, tree, mixin_name, rationale))
+            all_edit = _remove_name_from_dunder_all_edit(fp, tree, mixin_name, src_lines, rationale)
+            if all_edit is not None:
+                edits.append(all_edit)
+            continue
+
+        if owner_module is None:
+            raise NeedsInput(
+                f"`{mixin.qualname}` is referenced in `{fp}` and owner module path could not be resolved.",
+                NeededInput.PROOF,
+            )
+        rt_imp, tc_imp, local_defs, _ = _collect_module_bindings(tree)
+        add_owner = (
+            [f"from {owner_module} import {owner_name}\n"]
+            if owner_name not in rt_imp and owner_name not in tc_imp and owner_name not in local_defs
+            else []
+        )
+        edits.extend(
+            _reconcile_import_edits(fp, tree, src_lines, mixin_name, add_owner, rationale)
+        )
+        name_lines = {
+            node.lineno
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Name) and node.id == mixin_name
+        }
+        for ln in sorted(name_lines):
+            orig = src_lines[ln - 1]
+            rewritten = re.sub(rf"\b{re.escape(mixin_name)}\b", owner_name, orig)
+            if rewritten != orig:
+                edits.append(
+                    SourceSpanEdit.from_replacement_lines(
+                        file_path=fp,
+                        start_line=ln,
+                        end_line=ln,
+                        replacement_lines=(rewritten,),
+                        rationale=rationale,
+                    )
+                )
+        all_edit = _remove_name_from_dunder_all_edit(fp, tree, mixin_name, src_lines, rationale)
+        if all_edit is not None:
+            edits.append(all_edit)
+    return edits
+
+
 @dataclass(frozen=True, kw_only=True)
 class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
     """Fold a single-consumer mixin back into its sole concrete owner and delete the mixin."""
@@ -210,25 +820,14 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
                 NeededInput.SOURCE_CHANGE,
             )
         owner = OverlapClass.for_symbol(snapshot, concrete_descendants[0].symbol)
-        if mixin.file_path != owner.file_path:
-            raise NeedsInput(
-                f"cross-file mixin `{mixin.qualname}` -> `{owner.qualname}` requires manual import reconciliation.",
-                NeededInput.PROOF,
-            )
-        if _has_external_mixin_references(
-            snapshot,
-            mixin.file_path,
-            mixin.facts.simple_name,
-            owner.file_path,
-            owner.node,
+        if (
+            _is_dataclass_decorated(mixin.node)
+            and _is_dataclass_decorated(owner.node)
+            and _has_instance_annassign_fields(mixin.node)
+            and _has_instance_annassign_fields(owner.node)
         ):
             raise NeedsInput(
-                f"`{mixin.qualname}` is referenced outside `{owner.qualname}`'s base list.",
-                NeededInput.PROOF,
-            )
-        if _has_annassign_fields(mixin.node) and _has_annassign_fields(owner.node):
-            raise NeedsInput(
-                f"both `{mixin.qualname}` and `{owner.qualname}` declare annotated fields; check dataclass field ordering before collapsing.",
+                f"both `{mixin.qualname}` and `{owner.qualname}` are dataclasses with annotated fields; check dataclass field ordering before collapsing.",
                 NeededInput.PROOF,
             )
         owner_source = snapshot.sources_by_file_path[owner.file_path]
@@ -329,13 +928,36 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
 
         if owner.file_path != mixin.file_path:
             edits.extend(
-                obsolete_import_edits(
+                _cross_file_import_transfer_edits(
                     snapshot,
-                    owner.file_path,
-                    dropped_bases,
+                    mixin,
+                    owner,
                     rationale,
                 )
             )
+        edits.extend(
+            _external_reference_edits(
+                snapshot,
+                mixin,
+                owner,
+                rationale,
+            )
+        )
+        mixin_tree = snapshot.module_node_for_source_path(mixin.file_path)
+        mixin_lines = mixin_source.splitlines(keepends=True)
+        mixin_all_edit = (
+            _remove_name_from_dunder_all_edit(
+                mixin.file_path,
+                mixin_tree,
+                mixin_simple,
+                mixin_lines,
+                rationale,
+            )
+            if mixin_tree is not None
+            else None
+        )
+        if mixin_all_edit is not None:
+            edits.append(mixin_all_edit)
         return tuple(edits)
 
 

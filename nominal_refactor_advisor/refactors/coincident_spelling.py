@@ -294,82 +294,9 @@ class RealignCoincidentSpellingOperation(RepositorySourceReprovedOperation):
             )
 
 
-class CoincidentSpellingFindingRecipeSynthesizer(
-    SingleEvidenceSiteFindingRecipeSynthesizer,
-    CoincidentSpellingConcept,
-):
-    """Offer `realign_coincident_spelling` when exactly one family spells every name
-    a consumer compares; one recipe per module, family and coincident set."""
-
-    missing_context_reason: ClassVar[str] = (
-        "realigning spellings needs source context and the consumer's location"
-    )
-
-    def _recipe_for_evidence_site(
-        self,
-        finding: RefactorFinding,
-        site: SourceLocation,
-        snapshot: CodemodSourceSnapshot,
-    ) -> RefactorRecipe:
-        source_path = SourceRewriteTarget(file_path=site.file_path).required_file_path(
-            snapshot.source_index
-        )
-        spellings = ModuleSpellings(snapshot.parsed_module_for_source_path(source_path))
-        compared = frozenset(comparison.symbol for comparison in spellings.in_consumer(site.symbol))
-        family = self.owning_family(snapshot, compared)
-        operation = RealignCoincidentSpellingOperation(
-            target=SourceRewriteTarget(file_path=site.file_path),
-            family=class_target(snapshot, family.family_symbol),
-            coincident=tuple(
-                class_target(snapshot, symbol)
-                for symbol in sorted(compared - family.members)
-            ),
-        )
-        return RefactorRecipe(
-            recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-            reason=(
-                f"Name `{family.family_symbol}` members in `{site.symbol}`'s declared-name "
-                "comparisons, where the spelling coincides with another family's."
-            ),
-        ).with_proved_operation(operation, snapshot)
-
-    @staticmethod
-    def owning_family(snapshot: CodemodSourceSnapshot, compared: frozenset[str]) -> SpellingOwner:
-        """The one abstract family, among the compared classes' ancestors, with a
-        member for every spelling compared and no covering ancestor of its own."""
-
-        index = snapshot.compact_class_index
-        classes = index.classes_by_symbol
-        wanted = {declared_spelling(snapshot, symbol) for symbol in compared}
-        if not compared or None in wanted:
-            raise NeedsInput("a compared class declares no literal spelling", NeededInput.PROOF)
-        candidates = {
-            ancestor
-            for symbol in compared
-            for ancestor in index.ancestor_symbols(symbol)
-            if ancestor in classes and classes[ancestor].is_abstract
-        }
-        covering = {
-            family: SpellingOwner(snapshot, family)
-            for family in sorted(candidates)
-            if wanted <= SpellingOwner(snapshot, family).by_spelling.keys()
-        }
-        topmost = tuple(
-            owner
-            for family, owner in covering.items()
-            if not any(ancestor in covering for ancestor in index.ancestor_symbols(family))
-        )
-        if len(topmost) != 1:
-            raise NeedsInput(
-                f"{len(topmost)} families spell every compared name "
-                f"({', '.join(owner.family_symbol for owner in topmost) or 'none'})",
-                NeededInput.OWNER_PICK,
-            )
-        return topmost[0]
 
 
 __all__ = (
-    "CoincidentSpellingFindingRecipeSynthesizer",
     "ModuleSpellings",
     "RealignCoincidentSpellingOperation",
     "SpelledComparison",

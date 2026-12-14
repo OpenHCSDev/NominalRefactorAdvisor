@@ -80,7 +80,6 @@ from nominal_refactor_advisor.codemod_static_projection_source import (
 from nominal_refactor_advisor.codemod_foreign_family_recipe import (
     ForeignAdapterBindChainFindingRecipeSynthesizer,
     StaticProjectionAdapterFindingRecipeSynthesizer,
-    ForeignFamilyRoutableFilterFindingRecipeSynthesizer,
     ForeignFamilySiteFindingRecipeSynthesizer,
 )
 from nominal_refactor_advisor.codemod_foreign_family_source import (
@@ -198,6 +197,8 @@ from nominal_refactor_advisor.detectors._helpers import (
 )
 from nominal_refactor_advisor.detectors._substrate_support import _constant_string
 from nominal_refactor_advisor.detectors._base import high_confidence_certified_spec
+from nominal_refactor_advisor.codemod import ForeignFamilyRoutingConcept
+from nominal_refactor_advisor.refactors.function_operations import RouteForeignFamilyFilterOperation
 
 
 class LiteralDispatchFindingFactory:
@@ -4207,7 +4208,9 @@ class ForeignFamilySiteDetector(
 
 
 class ForeignFamilyRoutableFilterDetector(
-    ForeignFamilySiteDetector, ForeignFamilyRoutableFilterFindingRecipeSynthesizer
+    ForeignFamilySiteDetector,
+    ForeignFamilySiteFindingRecipeSynthesizer,
+    ForeignFamilyRoutingConcept,
 ):
     """Find filters that restate the classes a declared foreign family owns."""
 
@@ -4227,6 +4230,17 @@ class ForeignFamilyRoutableFilterDetector(
         "loop or comprehension filters whose tested class set equals one declared concrete family's members",
         (CapabilityTag.PROVENANCE,),
         (ObservationTag.PARTIAL_VIEW,),
+    )
+
+    operation_type = RouteForeignFamilyFilterOperation
+
+    site_family = ForeignFamilyFilterModuleFamily
+
+    recipe_id_suffix = "route-foreign-family-filter"
+
+    recipe_reason = (
+        "Filters testing exactly a declared family's classes iterate "
+        "`Family.within(...)` instead of restating the type test."
     )
 
 
