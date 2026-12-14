@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from typing import ClassVar
 
 from nominal_refactor_advisor.codemod_declaration_source import (
-    DeclarationDecoratorsSourceAuthority,
     DeclarationRegionSourceAuthority,
 )
 from nominal_refactor_advisor.codemod_payload import (
@@ -16,6 +15,7 @@ from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import PhysicalSourceEdit
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
+from nominal_refactor_advisor.codemod_declaration_source import FunctionDecoratorsSourceAuthority
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -65,4 +65,4 @@ class ReplaceDeclarationDecoratorsOperation(
 ):
     """Replace class or function decorators while retaining the header and suite."""
 
-    source_authority = DeclarationDecoratorsSourceAuthority
+    source_authority = FunctionDecoratorsSourceAuthority

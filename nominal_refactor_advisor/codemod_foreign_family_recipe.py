@@ -137,55 +137,5 @@ class ForeignFamilySiteFindingRecipeSynthesizer(
 
 
 
-class ForeignAdapterBindChainFindingRecipeSynthesizer(
-    ForeignFamilySiteFindingRecipeSynthesizer, ForeignAdapterBindChainConcept
-):
-    """Fold each evidenced bind chain's function into its adapter family."""
-
-    operation_type = FoldAdapterBindChainOperation
-    site_family = ForeignAdapterBindChainModuleFamily
-    recipe_id_suffix = "fold-adapter-bind-chain"
-    recipe_reason = (
-        "Bindings read class by class from foreign nodes become property reads "
-        "of the adapter family that already implements them."
-    )
 
 
-class StaticProjectionAdapterFindingRecipeSynthesizer(
-    ForeignFamilySiteFindingRecipeSynthesizer, StaticProjectionAdapterConcept
-):
-    """Rewrite each evidenced module's static projection calls onto their family."""
-
-    operation_type = ProjectStaticCallsToAdapterOperation
-    site_family = StaticProjectionCallModuleFamily
-    recipe_id_suffix = "project-static-calls-to-adapter"
-    recipe_reason = (
-        "Calls of a static projection class read the property of the same "
-        "name on the adapter family that already answers that question."
-    )
-
-    @classmethod
-    def operation_scope(
-        cls, file_path: str, site: ForeignFamilySiteShape
-    ) -> tuple[str, ...]:
-        """One operation per module and projector: it owns the module's imports."""
-
-        return (file_path, site.projector, site.family)
-
-    @classmethod
-    def checked_operation(
-        cls,
-        snapshot: CodemodSelectorContext,
-        file_path: str,
-        site: StaticProjectionSiteShape,
-    ) -> SourceReprovedOperation:
-        (target_id,) = SourceIndexTargetSelector(
-            node_kinds=(AstTargetNodeKind.MODULE,), file_paths=(file_path,)
-        ).target_ids(snapshot)
-        operation = cls.operation_type(
-            target=SourceRewriteTarget(target_id=target_id),
-            projector=site.projector,
-            family=site.family,
-        )
-        operation.source_edits_from_snapshot(snapshot.execution_snapshot())
-        return operation

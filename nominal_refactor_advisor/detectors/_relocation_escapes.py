@@ -40,9 +40,6 @@ from nominal_refactor_advisor.detectors._restated_facts import (
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactors.restated_fact_recipes import (
-    AttributeAliasMethodFindingRecipeSynthesizer,
-)
 from nominal_refactor_advisor.relocation_escape_observations import (
     AttributeAliasSiteFamily,
     ClassMethods,
@@ -59,6 +56,19 @@ from nominal_refactor_advisor.relocation_escape_observations import (
     SingleSiteModuleUses,
 )
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.class_overlap import FoldSharedDeclarationsIntoBaseOperation
+from nominal_refactor_advisor.refactors.function_operations import InlineForwarderOperation
+from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.refactors.finding_recipes import PrewarmTypeCheckerMixin
+from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
+from nominal_refactor_advisor.refactors.sibling_overrides import SiblingOverrideFindingRecipeSynthesizer
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
+from nominal_refactor_advisor.refactors.sibling_overrides import sibling_override_candidates
+from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 
 
 class ScanJoinedEscapeDetector(
@@ -476,7 +486,10 @@ class MethodDeclarations:
 
 class AttributeAliasMethodDetector(
     ScanJoinedEscapeDetector[RestatingSite, tuple[ClassMethods, ...], MethodDeclarations],
-    AttributeAliasMethodFindingRecipeSynthesizer,
+    PrewarmTypeCheckerMixin,
+    FindingEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    NominalBoundaryConcept,
 ):
     """A method that only returns one attribute of its receiver under another name,
     either spelled the same way by several classes or declared no other way
@@ -665,3 +678,128 @@ class AttributeAliasMethodDetector(
             f"`{sites[0].group}` only returns the receiver's `{sites[0].detail[0]}` in "
             f"{len(sites)} class(es): {_listed(f'`{site.detail[1]}`' for site in sites)}."
         )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None or not finding.evidence:
+            return self.rejected_evaluation(
+                "factoring an attribute-alias method requires source context and member evidence",
+                (NeededInput.PROOF,),
+            )
+        if len(finding.evidence) == 1:
+            return self._evaluate_lone_alias(finding, context)
+        return self._evaluate_repeated_alias(finding, context)
+
+    def _evaluate_lone_alias(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext,
+    ) -> FindingRecipeEvaluation:
+        member = finding.evidence[0]
+        operation = InlineForwarderOperation(
+            target=SourceRewriteTarget(file_path=member.file_path, qualname=member.symbol),
+            rationale=f"Read the receiver attribute directly instead of calling alias `{member.symbol}`.",
+        )
+        try:
+            recipe = RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+                reason=f"Consumers read the aliased attribute directly; `{member.symbol}` is deleted.",
+            ).with_proved_operation(operation, context)
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)
+
+    def _evaluate_repeated_alias(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext,
+    ) -> FindingRecipeEvaluation:
+        snapshot = context.execution_snapshot()
+        evidence_keys = frozenset(
+            (location.file_path, location.symbol) for location in finding.evidence
+        )
+        override_candidate = next(
+            (
+                cand
+                for cand in sibling_override_candidates(snapshot.class_overlap_verdicts)
+                if frozenset(
+                    (indexed.file_path, f"{indexed.qualname}.{cand.name}")
+                    for indexed, _line in cand.answering
+                )
+                == evidence_keys
+            ),
+            None,
+        )
+        if override_candidate is not None:
+            return override_candidate.evaluate_override_recipe(
+                finding, context, SiblingOverrideFindingRecipeSynthesizer()
+            )
+        index = snapshot.overlap_class_index
+        member_names = {
+            location.symbol.rsplit(".", 1)[-1]
+            for location in finding.evidence
+            if "." in location.symbol
+        }
+        if len(member_names) != 1:
+            return self.rejected_evaluation(
+                "repeated attribute-alias evidence does not name a single member",
+                (NeededInput.PROOF,),
+            )
+        (method_name,) = tuple(member_names)
+        declaring_classes = []
+        for location in finding.evidence:
+            class_qualname = location.symbol.rsplit(".", 1)[0]
+            class_symbol = index.symbol_for(
+                file_path=location.file_path, qualname=class_qualname
+            )
+            if class_symbol is None:
+                return self.rejected_evaluation(
+                    f"`{location.symbol}` left the source",
+                    (NeededInput.PROOF,),
+                )
+            declaring_classes.append(index.classes_by_symbol[class_symbol])
+        shared_direct_bases = set.intersection(
+            *(
+                {
+                    base
+                    for base in indexed.resolved_base_symbols
+                    if base in index.classes_by_symbol
+                }
+                for indexed in declaring_classes
+            )
+        )
+        if len(shared_direct_bases) != 1:
+            names = ", ".join(f"`{indexed.qualname}`" for indexed in declaring_classes)
+            return self.rejected_evaluation(
+                f"repeated attribute alias `{method_name}` across {names} has no single "
+                "shared direct scanned base; declare or pick a shared base",
+                (NeededInput.OWNER_PICK,),
+            )
+        base = index.classes_by_symbol[next(iter(shared_direct_bases))]
+        operation = FoldSharedDeclarationsIntoBaseOperation(
+            target=SourceRewriteTarget(
+                file_path=base.file_path,
+                qualname=base.qualname,
+            ),
+            member_names=(method_name,),
+            rationale=(
+                f"Declare `{method_name}` once on `{base.qualname}` and delete the "
+                "repeated aliases on its subclasses."
+            ),
+        )
+        try:
+            recipe = RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+                reason=(
+                    f"Every subclass of `{base.qualname}` declares `{method_name}` "
+                    "identically; hoist it onto the shared base."
+                ),
+            ).with_proved_operation(operation, context)
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)
+
+    search_nice = 5

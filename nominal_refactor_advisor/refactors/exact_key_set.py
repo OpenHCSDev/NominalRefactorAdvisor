@@ -493,100 +493,11 @@ class DeriveExactKeySetOperation(RepositorySourceReprovedOperation):
         return proof.edits(snapshot, self.rationale_text(proof.rationale()))
 
 
-class ExactKeySetFindingRecipeSynthesizer(
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    ExactKeySetConcept,
-):
-    """Synthesize `derive_exact_key_set` recipes when a scanned dataclass or `DeclaredFamily` owns the exact key set."""
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None or not finding.evidence:
-            return self.rejected_evaluation(
-                "deriving an exact key set needs source context and evidence location",
-                (NeededInput.PROOF,),
-            )
-        site_loc = finding.evidence[0]
-        snapshot = context.execution_snapshot()
-        module_node = snapshot.module_nodes_by_file_path.get(site_loc.file_path)
-        if module_node is None:
-            return self.rejected_evaluation(
-                f"source for {site_loc.file_path} is unavailable",
-                (NeededInput.PROOF,),
-            )
-        enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(
-            site_loc.file_path,
-            site_loc.line,
-            site_loc.line,
-        )
-        enclosing_node = (
-            snapshot.ast_target_nodes_by_id.get(enclosing.target_id)
-            if enclosing is not None
-            else None
-        )
-        scope_nodes: Iterable[ast.AST] = (
-            walk_function_body_nodes(enclosing_node.body)
-            if isinstance(enclosing_node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            else ast.walk(module_node)
-        )
-        extracted = _extract_set_literal_node(scope_nodes, site_loc.line)
-        if extracted is None:
-            return self.rejected_evaluation(
-                f"no unique literal set of 2+ string keys found at {site_loc.file_path}:{site_loc.line}; "
-                "declare a record class or family for these keys",
-                (NeededInput.SOURCE_CHANGE,),
-            )
-        _lit_node, _container_kind, key_set = extracted
-        class_index = snapshot.overlap_class_index
-        df_matches = matching_declared_family_authorities(snapshot, class_index, key_set)
-        dc_matches = matching_dataclass_authorities(class_index, key_set)
-        candidates = df_matches if len(df_matches) == 1 else (
-            dc_matches if len(dc_matches) == 1 and not df_matches else ()
-        )
-        if not candidates:
-            all_matches = (*df_matches, *dc_matches)
-            if len(all_matches) > 1:
-                names = ", ".join(c.qualname for c in all_matches[:4])
-                return self.rejected_evaluation(
-                    f"multiple scanned authorities match key set {sorted(key_set)} ({names}); "
-                    "pick the owning declaration",
-                    (NeededInput.OWNER_PICK,),
-                )
-            return self.rejected_evaluation(
-                f"no scanned dataclass or DeclaredFamily owns exact key set {sorted(key_set)}; "
-                "declare a record class or family for these keys",
-                (NeededInput.SOURCE_CHANGE,),
-            )
-        owner = candidates[0]
-        owner_target = source_rewrite_target(owner)
-        try:
-            proof = ExactKeySetDerivationProof.proved(
-                snapshot,
-                site_loc.file_path,
-                site_loc.line,
-                owner_target,
-            )
-            operation = DeriveExactKeySetOperation(
-                target=owner_target,
-                site=site_loc.line_reference,
-            )
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=proof.rationale(),
-            ).with_proved_operation(operation, snapshot)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
 
 
 __all__ = (
     "DeriveExactKeySetOperation",
     "ExactKeySetDerivationProof",
-    "ExactKeySetFindingRecipeSynthesizer",
     "import_dataclasses_edit",
     "import_edit_for_symbol",
     "matching_dataclass_authorities",

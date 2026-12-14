@@ -489,128 +489,14 @@ class FindingEvidenceActionKeysMixin:
         )
 
 
-class SingleSourcePathFindingMixin:
-    @staticmethod
-    def source_path(finding: RefactorFinding) -> str | None:
-        file_paths = frozenset(evidence.file_path for evidence in finding.evidence)
-        if len(file_paths) != 1:
-            return None
-        return next(iter(file_paths))
 
 
 
 
-class ExactMethodRoleFindingRecipeSynthesizer(
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    ClassFamilyAuthorityConcept,
-):
-    """Expose the proved operation while leaving its semantic name explicit."""
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        del finding, context
-        return self.rejected_evaluation(
-            "Exact-method role factoring requires an explicit semantic authority "
-            "name; author factor_exact_method_role against any evidence method",
-            (NeededInput.OWNER_PICK,),
-        )
 
 
-class ExactLeafMethodAncestorPromotionFindingRecipeSynthesizer(
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    ClassFamilyAuthorityConcept,
-):
-    """Promote exact methods only to a source-proven existing authority."""
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None:
-            return self.rejected_evaluation(
-                "closed-family method promotion requires source context",
-                (NeededInput.PROOF,),
-            )
-        authority_location = finding.authority_evidence
-        if authority_location is None:
-            return self.rejected_evaluation(
-                "closed-family method promotion lacks authority evidence",
-                (NeededInput.PROOF,),
-            )
-        try:
-            authority_target = context.required_class_target_for_authority_evidence(
-                authority_location
-            )
-        except ValueError as error:
-            return self.stopped_evaluation(error)
-        operation = PromoteExactLeafMethodsToAncestorOperation(
-            target=SourceRewriteTarget(target_id=authority_target.target_id),
-            rationale="",
-        )
-        recipe = (
-            RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-promote-exact-leaf-methods",
-                reason=(
-                    "Move the complete exact method set to its proved existing "
-                    "nominal authority."
-                ),
-            )
-            .with_authority_claim(AstTargetAuthorityClaim.from_target(authority_target))
-            .with_operation(operation)
-        )
-        return self.executable_evaluation(recipe)
 
 
-class ParallelMirroredLeafFamilyFindingRecipeSynthesizer(
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    ClassFamilyAuthorityConcept,
-):
-    """Factor a currently proved parallel leaf family through MI role axes."""
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None:
-            return self.rejected_evaluation(
-                "parallel leaf-family factoring requires source context",
-                (NeededInput.PROOF,),
-            )
-        authority_location = finding.authority_evidence
-        if authority_location is None:
-            return self.rejected_evaluation(
-                "parallel leaf-family finding lacks authority evidence",
-                (NeededInput.PROOF,),
-            )
-        try:
-            snapshot = context.execution_snapshot()
-            authority_target = snapshot.required_class_target_for_authority_evidence(
-                authority_location
-            )
-        except ValueError as error:
-            return self.stopped_evaluation(error)
-        return self.executable_evaluation(
-            RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-factor-parallel-leaf-family",
-                reason=(
-                    "Move exact role behavior to one authority per role and compose "
-                    "each domain leaf through MRO."
-                ),
-            ).with_operation(
-                FactorParallelMirroredLeafFamilyOperation(
-                    target=SourceRewriteTarget(target_id=authority_target.target_id),
-                    rationale="",
-                )
-            )
-        )
 
 
 class DescentFindingRecipeSynthesizer(
@@ -692,58 +578,10 @@ class DescentFindingRecipeSynthesizer(
         return self.rejected_evaluation("; ".join(refusals), typed_needs or tuple(needs))
 
 
-class TypedMirrorFindingRecipeSynthesizer(
-    DescentFindingRecipeSynthesizer,
-    ClassFamilyAuthorityConcept,
-):
-    """Behavior keyed by a family's own classes descends onto those classes."""
-
-    descent_types = (TypedMirror,)
-    recipe_reason = (
-        "Move behavior from the external type-keyed projection onto "
-        "the nominal hierarchy that already owns its dispatch."
-    )
-
-    def target_evidence(
-        self, finding: RefactorFinding, authority: SourceLocation
-    ) -> SourceLocation:
-        """The projection root the finding's first evidence names."""
-
-        if not finding.evidence:
-            raise ValueError("typed_mirror finding lacks projection-root evidence")
-        return finding.evidence[0]
 
 
-class KeyedMirrorFindingRecipeSynthesizer(
-    DescentFindingRecipeSynthesizer,
-    ClassFamilyAuthorityConcept,
-):
-    """An enum keying one map onto a family is the family restated: delete it."""
-
-    descent_types = (KeyedMirror,)
-    recipe_reason = (
-        "Delete the enum and its map; the class family they restate answers "
-        "every lookup and reverse query."
-    )
 
 
-class CasesFindingRecipeSynthesizer(
-    DescentFindingRecipeSynthesizer,
-    ClassFamilyAuthorityConcept,
-):
-    """An enum branched on outside itself becomes a class family.
-
-    Held by one class and data only, it folds into that holder's family; an
-    enum that declares behaviour becomes the family itself.
-    """
-
-    recipe_reason = (
-        "Members become subclasses and each branch on them becomes one "
-        "override per class it decides."
-    )
-
-    def resolved_descent_types(self) -> tuple[type[Descent], ...]:
-        return Cases.leaf_operations()
 
 
 class SourceDesignLeadRecipeSynthesizer(

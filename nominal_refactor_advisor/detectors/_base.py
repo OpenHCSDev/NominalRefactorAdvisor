@@ -3167,24 +3167,36 @@ class PreparedGroupedShapeAnalysis(
         return self.detector._findings_for_shapes(self.shapes, self.config)
 
 
-class CompactGroupedShapeIssueDetector(
+
+
+
+
+class CompactFiberCollectedShapeIssueDetector(
     CompactModuleProjectionDetectorMixin[ShapeT],
     GroupedShapeIssueDetector[ShapeT, GroupKeyT],
 ):
-    """Grouped detector whose complete input is one compact fact family."""
+    """Fiber-grouped detector backed entirely by compact module projections."""
 
     def _findings_from_compact_projections(
         self,
         projections: tuple[ShapeT, ...],
         config: DetectorConfig,
     ) -> list[RefactorFinding]:
-        return self._findings_for_shapes(projections, config)
+        included_shapes = tuple(
+            shape for shape in projections if self._include_shape(shape, config)
+        )
+        grouped_shapes = SUPPORT_PROJECTION_AUTHORITY.fiber_grouped_shapes(
+            cast(tuple[object, ...], included_shapes),
+            self.observation_kind,
+            self.execution_level,
+        )
+        return self._findings_for_shapes(
+            [cast(ShapeT, shape) for group in grouped_shapes for shape in group],
+            config,
+        )
 
-
-class FiberCollectedShapeIssueDetector(
-    GroupedShapeIssueDetector[ShapeT, GroupKeyT]
-):
     observation_kind: ObservationKind
+
     execution_level: StructuralExecutionLevel = StructuralExecutionLevel.FUNCTION_BODY
 
     def _collect_shapes(
@@ -3210,31 +3222,6 @@ class FiberCollectedShapeIssueDetector(
     @abstractmethod
     def _include_shape(self, shape: ShapeT, config: DetectorConfig) -> bool:
         raise NotImplementedError
-
-
-class CompactFiberCollectedShapeIssueDetector(
-    CompactModuleProjectionDetectorMixin[ShapeT],
-    FiberCollectedShapeIssueDetector[ShapeT, GroupKeyT],
-):
-    """Fiber-grouped detector backed entirely by compact module projections."""
-
-    def _findings_from_compact_projections(
-        self,
-        projections: tuple[ShapeT, ...],
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        included_shapes = tuple(
-            shape for shape in projections if self._include_shape(shape, config)
-        )
-        grouped_shapes = SUPPORT_PROJECTION_AUTHORITY.fiber_grouped_shapes(
-            cast(tuple[object, ...], included_shapes),
-            self.observation_kind,
-            self.execution_level,
-        )
-        return self._findings_for_shapes(
-            [cast(ShapeT, shape) for group in grouped_shapes for shape in group],
-            config,
-        )
 
 
 CollectedItemT = TypeVar("CollectedItemT")
@@ -6455,9 +6442,6 @@ class ClassNameWitnessNameMixin(WitnessNameAliasMixin):
     witness_name = AliasProperty[str]("class_name")
 
 
-class QualnameWitnessNameMixin(WitnessNameAliasMixin):
-    qualname: str
-    witness_name = AliasProperty[str]("qualname")
 
 
 @dataclass(frozen=True)
@@ -6590,14 +6574,8 @@ class WitnessCarrierCandidate(LineWitnessCandidate):
     class_name = AliasProperty[str]("subject_name")
 
 
-class NameFamilyClassNamesMixin(ABC):
-    name_family: tuple[str, ...]
-    class_names = AliasProperty[tuple[str, ...]]("name_family")
 
 
-class SubjectNameFunctionNameMixin(ABC):
-    subject_name: str
-    function_name = AliasProperty[str]("subject_name")
 
 
 @dataclass(frozen=True)
@@ -6817,8 +6795,10 @@ class ConcreteConfigFieldProbeCandidate(ClassLineWitnessCandidate):
 
 
 @dataclass(frozen=True)
-class QualnameLineWitnessCandidate(QualnameWitnessNameMixin, LineWitnessCandidate):
+class QualnameLineWitnessCandidate(LineWitnessCandidate, WitnessNameAliasMixin):
     qualname: str
+
+    witness_name = AliasProperty[str]("qualname")
 
 
 @dataclass(frozen=True)
@@ -8071,11 +8051,17 @@ class ManualFiberTagCandidate(WitnessCarrierCandidate):
 
 
 @dataclass(frozen=True)
-class StructuralConfusabilityCandidate(
-    WitnessCarrierCandidate, NameFamilyClassNamesMixin, SubjectNameFunctionNameMixin
-):
+class StructuralConfusabilityCandidate(WitnessCarrierCandidate):
     parameter_name: str
     observed_method_names: tuple[str, ...]
+
+    name_family: tuple[str, ...]
+
+    class_names = AliasProperty[tuple[str, ...]]("name_family")
+
+    subject_name: str
+
+    function_name = AliasProperty[str]("subject_name")
 
 
 @dataclass(frozen=True)

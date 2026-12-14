@@ -1203,8 +1203,10 @@ def member_source_span(tree: ast.Module, member_line: int) -> tuple[int, int]:
     return visitor.span
 
 
-class _RuntimeClassBases(_ModuleSyntaxProbe):
-    """The bases each `type(name, (base, ...), namespace)` call in a module names."""
+
+
+class _ModuleSyntaxFacts(_FirstUseIndex, _ModuleSyntaxProbe):
+    """Original use positions and dynamic class bases share one syntax walk."""
 
     def __init__(self, tree: ast.Module) -> None:
         super().__init__(tree)
@@ -1218,10 +1220,6 @@ class _RuntimeClassBases(_ModuleSyntaxProbe):
     def visit_Call(self, node: ast.Call) -> None:
         self._bases.extend(BuiltinCall.decoded(node).created_class_bases)
         super().visit_Call(node)
-
-
-class _ModuleSyntaxFacts(_FirstUseIndex, _RuntimeClassBases):
-    """Original use positions and dynamic class bases share one syntax walk."""
 
 
 def compile_summary_request(request: PendingModuleSummary) -> CompiledModuleSummary:

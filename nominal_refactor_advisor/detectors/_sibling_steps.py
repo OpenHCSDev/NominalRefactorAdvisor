@@ -25,16 +25,27 @@ from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.sibling_override_steps import (
     OmittedStep,
     SiblingOverrideStepCandidate,
-    SiblingOverrideStepFindingRecipeSynthesizer,
     focused_sibling_override_step_candidates,
     sibling_override_step_candidates,
 )
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.sibling_override_steps import HoistSiblingOverrideStepOperation
+from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
+from nominal_refactor_advisor.refactor_concepts import SiblingOverrideStepConcept
+from nominal_refactor_advisor.refactors.sibling_override_steps import _snapshot_sibling_override_step_by_evidence
+from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
 
 
 class SiblingOverrideStepDetector(
     CompactClassRepositoryCandidateDetector[SiblingOverrideStepCandidate],
-    SiblingOverrideStepFindingRecipeSynthesizer,
+    FindingEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    SiblingOverrideStepConcept,
 ):
     """Two or more classes overriding one inherited method differently, with a step in common.
 
@@ -167,6 +178,47 @@ class SiblingOverrideStepDetector(
                 step_count=len(candidate.restated) + len(candidate.omitted),
             ),
         )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None or not finding.evidence:
+            return self.rejected_evaluation(
+                "hoisting a sibling override step needs source context and sibling evidence",
+                (NeededInput.PROOF,),
+            )
+        snapshot = context.execution_snapshot()
+        evidence_keys = frozenset(
+            (location.file_path, location.symbol) for location in finding.evidence
+        )
+        candidate = _snapshot_sibling_override_step_by_evidence(snapshot).get(
+            evidence_keys
+        )
+        if candidate is None:
+            return self.rejected_evaluation(
+                "the sibling override step left the source",
+                (NeededInput.PROOF,),
+            )
+        hook_name = f"_{candidate.name}_step"
+        operation = HoistSiblingOverrideStepOperation(
+            target=source_rewrite_target(candidate.declaring),
+            member_name=candidate.name,
+            hook_name=hook_name,
+        )
+        try:
+            recipe = RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+                reason=(
+                    f"Every override of `{candidate.declaring.qualname}.{candidate.name}` "
+                    f"shares hoistable step(s); move them once into "
+                    f"`{candidate.declaring.qualname}.{candidate.name}` calling `{hook_name}`."
+                ),
+            ).with_proved_operation(operation, context)
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)
 
 
 __all__ = ("OmittedStep", "SiblingOverrideStepCandidate", "SiblingOverrideStepDetector")

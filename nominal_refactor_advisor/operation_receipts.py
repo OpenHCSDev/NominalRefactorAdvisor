@@ -149,18 +149,6 @@ class NoRemoteWork(RunReceipt):
         return self
 
 
-class ReapedExecution(NoRemoteWork):
-    """The execution owner confirmed queued removal or active-worker reaping."""
-
-    @property
-    def execution_reaped(self) -> bool:
-        return True
-
-    def reaping_description(self) -> str:
-        return 'reaped'
-
-    def require_reaped(self) -> None:
-        return None
 
 
 @dataclass(frozen=True)
@@ -270,8 +258,18 @@ class TerminalRun(AnsweredRun, AdmittedExecution):
         return HeavyAnswer.of(self.record)
 
 
-class ReapedRun(ReapedExecution, TerminalRun):
+class ReapedRun(TerminalRun, NoRemoteWork):
     """The zygote removed the queued job or reaped its active worker."""
+
+    @property
+    def execution_reaped(self) -> bool:
+        return True
+
+    def reaping_description(self) -> str:
+        return 'reaped'
+
+    def require_reaped(self) -> None:
+        return None
 
 
 @dataclass(frozen=True)

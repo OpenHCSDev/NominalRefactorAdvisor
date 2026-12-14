@@ -1383,82 +1383,11 @@ class HoistRepeatedLeafMixinOperation(RepositorySourceReprovedOperation):
         return proof.all_edits(snapshot, rationale)
 
 
-class RepeatedLeafMixinFindingRecipeSynthesizer(
-    PrimaryEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    RepeatedLeafMixinConcept,
-):
-    """Synthesize a direct hoist or cycle-breaking relocate + hoist recipe."""
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None:
-            return self.rejected_evaluation(
-                "hoisting a repeated leaf mixin requires source context",
-                (NeededInput.PROOF,),
-            )
-        return self._evaluate_hoist(finding, finding.evidence, context)
-
-    def _evaluate_hoist(
-        self,
-        finding: RefactorFinding,
-        evidence_items: tuple[SourceLocation, ...],
-        context: CodemodSelectorContext,
-    ) -> FindingRecipeEvaluation:
-        if len(evidence_items) < 2:
-            return self.rejected_evaluation(
-                "hoisting a repeated leaf mixin requires base and mixin evidence",
-                (NeededInput.PROOF,),
-            )
-        snapshot = context.execution_snapshot()
-        index = snapshot.overlap_class_index
-        base_ev = evidence_items[0]
-        mixin_ev = evidence_items[1]
-        base_sym = index.symbol_for(file_path=base_ev.file_path, qualname=base_ev.symbol)
-        mixin_sym = index.symbol_for(file_path=mixin_ev.file_path, qualname=mixin_ev.symbol)
-        if base_sym is None or mixin_sym is None:
-            return self.rejected_evaluation(
-                f"`{base_ev.symbol}` or `{mixin_ev.symbol}` left the source",
-                (NeededInput.PROOF,),
-            )
-        base_cls = index.classes_by_symbol[base_sym]
-        mixin_cls = index.classes_by_symbol[mixin_sym]
-        covered_targets = tuple(
-            source_rewrite_target(index.classes_by_symbol[sym])
-            for ev in evidence_items[2:]
-            if (sym := index.symbol_for(file_path=ev.file_path, qualname=ev.symbol))
-            is not None
-        )
-        if not covered_targets:
-            return self.rejected_evaluation(
-                f"no covered leaf subclasses remain for `{mixin_cls.qualname}` under `{base_cls.qualname}`",
-                (NeededInput.PROOF,),
-            )
-        operation = HoistRepeatedLeafMixinOperation(
-            target=source_rewrite_target(base_cls),
-            mixin_target=source_rewrite_target(mixin_cls),
-            covered_targets=covered_targets,
-        )
-        try:
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=(
-                    f"Hoist `{mixin_cls.qualname}` onto `{base_cls.qualname}` so covered leaves "
-                    "inherit it once from their shared base."
-                ),
-            ).with_proved_operation(operation, context)
-        except (NeedsInput, ValueError) as error:
-            return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
 
 
 __all__ = (
     "HoistRepeatedLeafMixinOperation",
     "RepeatedLeafMixinCandidate",
-    "RepeatedLeafMixinFindingRecipeSynthesizer",
     "RepeatedLeafMixinHoistProof",
     "repeated_leaf_mixin_candidates",
 )

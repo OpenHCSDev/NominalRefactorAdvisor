@@ -4236,53 +4236,6 @@ class HoistSiblingOverrideStepOperation(RepositorySourceReprovedOperation):
         return hoist.edits(snapshot, self.rationale_text(hoist.rationale()))
 
 
-class SiblingOverrideStepFindingRecipeSynthesizer(
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    SiblingOverrideStepConcept,
-):
-    """Hoist shared leading or trailing steps of sibling overrides into their ancestor."""
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None or not finding.evidence:
-            return self.rejected_evaluation(
-                "hoisting a sibling override step needs source context and sibling evidence",
-                (NeededInput.PROOF,),
-            )
-        snapshot = context.execution_snapshot()
-        evidence_keys = frozenset(
-            (location.file_path, location.symbol) for location in finding.evidence
-        )
-        candidate = _snapshot_sibling_override_step_by_evidence(snapshot).get(
-            evidence_keys
-        )
-        if candidate is None:
-            return self.rejected_evaluation(
-                "the sibling override step left the source",
-                (NeededInput.PROOF,),
-            )
-        hook_name = f"_{candidate.name}_step"
-        operation = HoistSiblingOverrideStepOperation(
-            target=source_rewrite_target(candidate.declaring),
-            member_name=candidate.name,
-            hook_name=hook_name,
-        )
-        try:
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=(
-                    f"Every override of `{candidate.declaring.qualname}.{candidate.name}` "
-                    f"shares hoistable step(s); move them once into "
-                    f"`{candidate.declaring.qualname}.{candidate.name}` calling `{hook_name}`."
-                ),
-            ).with_proved_operation(operation, context)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
 
 
 __all__ = (
@@ -4319,7 +4272,6 @@ __all__ = (
     "SiblingBodyTemplate",
     "SiblingHookBody",
     "SiblingOverrideStepCandidate",
-    "SiblingOverrideStepFindingRecipeSynthesizer",
     "SiblingOverrideStepHoist",
     "SiblingRewrite",
     "TrailingGuardedStepTemplate",

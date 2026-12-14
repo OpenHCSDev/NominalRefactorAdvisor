@@ -140,8 +140,6 @@ class AutoRegisterStrategyFamilyConcept(AutoRegisterConcept):
     """Replace closed dispatch with an automatically registered strategy family."""
 
 
-class AutoRegisterMroOrderingConcept(AutoRegisterConcept):
-    """Derive registered-family precedence from a declared MRO composition."""
 
 
 class ClassBodyCompositionConcept(ClassFamilyAuthorityConcept):
@@ -190,8 +188,6 @@ class TypeTestDispatchConcept(ClassFamilyAuthorityConcept):
     """Push a type test on a scanned class family onto a polymorphic method of that family."""
 
 
-class ConstantSubtypeAnswerConcept(ClassFamilyAuthorityConcept):
-    """Push branches on a family's constant subtype answer onto polymorphic methods of that family."""
 
 
 class HiddenImportPromotionConcept(NominalBoundaryConcept):
@@ -231,8 +227,6 @@ class LatentImplementationRosterConcept(ClassFamilyAuthorityConcept):
     """Derive a manual class-family roster directly from its family registry authority."""
 
 
-class CollectionProjectionPropertyFamilyConcept(NominalBoundaryConcept):
-    """Replace repeated collection-attribute projection properties with one reusable descriptor."""
 
 
 class NamedAttributeConcept(NominalBoundaryConcept):
@@ -247,8 +241,6 @@ class TypeErasedParameterConcept(NominalBoundaryConcept):
     """Tighten a type-erased `object`/`Any` parameter annotation to its asserted nominal class."""
 
 
-class AbsentAttributeProbeConcept(NominalBoundaryConcept):
-    """Fold or remove `getattr`/`hasattr`/`vars().get` probes whose target attribute is provably absent."""
 
 
 class ManualWireCodecConcept(NominalBoundaryConcept):
@@ -271,8 +263,6 @@ class DomainDesignSourceChangeConcept(NominalBoundaryConcept):
     """Route open domain-modeling and boundary-design findings to explicit source changes."""
 
 
-class CatchRaisedFamilyErrorConcept(NominalBoundaryConcept):
-    """Catch the error a family member lookup raises instead of a `KeyError` it never does."""
 
 
 class ExactKeySetConcept(NominalBoundaryConcept):
@@ -283,8 +273,6 @@ class UnmodeledRecordShapeConcept(NominalBoundaryConcept):
     """Extract a declared frozen dataclass for closed read-only raw mapping accesses."""
 
 
-class MappingReadDecodeConcept(NominalBoundaryConcept):
-    """Decode raw mapping reads into the already-declared nominal dataclass at the boundary."""
 
 
 class OmittedOptionalCapabilityArgConcept(NominalBoundaryConcept):
@@ -303,12 +291,8 @@ class OwnerDefaultLiteralOverrideConcept(NominalBoundaryConcept):
     """Drop redundant or bare-literal call-site overrides of an owner class's declared default constant."""
 
 
-class CoincidentSpellingConcept(NominalBoundaryConcept):
-    """Name the owning family's member in every declared-name comparison of one consumer."""
 
 
-class ErasedDecodeRecordConcept(NominalBoundaryConcept):
-    """Type an erased private decode record from proved behaviour-preserving consumer coercions."""
 
 
 class RepeatedLiteralRosterConcept(NominalBoundaryConcept):
@@ -343,18 +327,10 @@ class ForwarderInlineConcept(NominalBoundaryConcept):
     search_nice = 5
 
 
-class AttributeAliasMethodConcept(NominalBoundaryConcept):
-    """Read an aliased attribute directly, or lift a repeated alias onto its shared base."""
-
-    search_nice = 5
 
 
-class DeadModuleDissolutionConcept(NominalBoundaryConcept):
-    """Delete a module nothing imports, its consumers following the owners of its names."""
 
 
-class DeclarationReferenceConcept(NominalBoundaryConcept):
-    """Write a spelled declaration as the reference it spells."""
 
 
 class HiddenImportCutConcept(NominalBoundaryConcept):
@@ -379,5 +355,3 @@ class PackageMoveConcept(RefactorConcept):
         return max(declared, 2 * target_count)
 
 
-class DeadPrivateFunctionConcept(RefactorConcept):
-    """Delete an unreferenced undecorated top-level private helper."""

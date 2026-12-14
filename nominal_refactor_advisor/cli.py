@@ -3294,12 +3294,6 @@ class CodemodExecutionModeCliCommand(ABC):
         return True
 
 
-class CodemodApplyExecutionModeCliCommand(ABC):
-    """Nominal family accepting default, simulate, and apply execution modes."""
-
-    @classmethod
-    def accepts_apply_execution_mode(cls) -> bool:
-        return True
 
 
 @dataclass(frozen=True)
@@ -4226,37 +4220,9 @@ class CodemodSynthesisExecutionCliCommand(
         raise NotImplementedError
 
 
-class CodemodSynthesizePlanCliCommand(CodemodSynthesisExecutionCliCommand):
-    """Emit finding-backed executable codemod recipes."""
-
-    command_id = "codemod_synthesize_plan"
-
-    @classmethod
-    def requested(cls, args: argparse.Namespace) -> bool:
-        return args.codemod_synthesize_plan
-
-    def build_synthesis_execution(
-        self,
-        *,
-        snapshot: CodemodSourceSnapshot,
-        findings: tuple[RefactorFinding, ...],
-        detector_ids: tuple[str, ...],
-        workflow_scan: CodemodWorkflowScan,
-    ) -> FindingRecipePlanSynthesisExecution:
-        return FindingRecipePlanSynthesisExecution(
-            snapshot=snapshot,
-            execution_request=self.execution_request,
-            plan_out=self.args.codemod_plan_out,
-            workflow_scan=workflow_scan,
-            plan=snapshot.plan_from_findings(
-                findings,
-                detector_ids=detector_ids,
-            ),
-            owner_picks_template_out=self.args.emit_owner_picks_template,
-        )
 
 
-class CodemodFixCliCommand(CodemodSynthesizePlanCliCommand):
+class CodemodFixCliCommand(CodemodSynthesisExecutionCliCommand):
     """`nra fix FILE:LINE`: the finding anchored there, synthesized and applied
     through the same plan `--codemod-synthesize-plan` builds."""
 
@@ -4338,6 +4304,26 @@ class CodemodFixCliCommand(CodemodSynthesizePlanCliCommand):
         if exit_code == 0 and not execution.finding_plan.document.has_recipes:
             return 1
         return exit_code
+
+    def build_synthesis_execution(
+        self,
+        *,
+        snapshot: CodemodSourceSnapshot,
+        findings: tuple[RefactorFinding, ...],
+        detector_ids: tuple[str, ...],
+        workflow_scan: CodemodWorkflowScan,
+    ) -> FindingRecipePlanSynthesisExecution:
+        return FindingRecipePlanSynthesisExecution(
+            snapshot=snapshot,
+            execution_request=self.execution_request,
+            plan_out=self.args.codemod_plan_out,
+            workflow_scan=workflow_scan,
+            plan=snapshot.plan_from_findings(
+                findings,
+                detector_ids=detector_ids,
+            ),
+            owner_picks_template_out=self.args.emit_owner_picks_template,
+        )
 
 
 class CodemodSynthesizeClassPlanCliCommand(CodemodSynthesisExecutionCliCommand):
@@ -4721,7 +4707,6 @@ class CodemodTargetSourceCliCommand(CodemodSelectorQueryCliCommand):
 
 class CodemodRefactorGoalCliCommand(
     CodemodPlanConsumingCliCommand,
-    CodemodApplyExecutionModeCliCommand,
     CodemodPlanProducingCliCommand,
     CodemodScanCliCommand,
 ):
@@ -4807,6 +4792,10 @@ class CodemodRefactorGoalCliCommand(
         else:
             print(format_codemod_refactor_goal_markdown(report))
         return 0 if report.stop_reason.completed else 1
+
+    @classmethod
+    def accepts_apply_execution_mode(cls) -> bool:
+        return True
 
 
 @dataclass(frozen=True)

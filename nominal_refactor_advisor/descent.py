@@ -1566,12 +1566,448 @@ def _drop_call_argument(
     rewrite.span(module, start, end, "")
 
 
-class Fold(Cases):
-    """End state: the enum's sole holder becomes the family; members are its subclasses.
 
-    Constructions name the member class, field reads become the instance's type,
-    and a guard chain over the enum becomes one override per class it decides.
+
+@dataclass(frozen=True)
+class ModuleNames:
+    """Local names one module binds to the enum and to the family root.
+
+    ``reexported`` arrive through another module's name; ``exported`` are names
+    another module imports through this one, so they stay bound here.
     """
+
+    enum: frozenset[str]
+    root: frozenset[str]
+    reexported: frozenset[str] = frozenset()
+    exported: frozenset[str] = frozenset()
+
+    @property
+    def direct(self) -> frozenset[str]:
+        """Enum locals imported from the enum's own module."""
+
+        return self.enum - self.reexported
+
+
+def _is_any_name(node: ast.AST, names: Iterable[str]) -> bool:
+    return isinstance(node, ast.Name) and node.id in set(names)
+
+
+def _annotations(node: ast.AST) -> tuple[ast.expr, ...]:
+    if isinstance(node, ast.arg):
+        return declared_annotations(node)
+    if isinstance(node, ast.AnnAssign):
+        return (node.annotation,)
+    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+        return declared_annotations(node)
+    return ()
+
+
+def _enum_typed_names(tree: ast.Module, enum_names: frozenset[str]) -> frozenset[str]:
+    """Parameters annotated with the enum: values that become member classes."""
+
+    return frozenset(
+        node.arg
+        for node in ast.walk(tree)
+        if isinstance(node, ast.arg) and _is_any_name(node.annotation, enum_names)
+    )
+
+
+def _reads_enum(
+    function: ast.FunctionDef, enum: EnumDeclaration, holder: Holder
+) -> bool:
+    return any(
+        (isinstance(node, ast.Attribute) and _is_name(node.value, enum.node.name))
+        or (
+            isinstance(node, ast.Attribute)
+            and node.attr in enum.data_fields
+            and isinstance(node.value, ast.Attribute)
+            and node.value.attr == holder.field_name
+        )
+        for statement in function.body
+        if isinstance(statement, ast.If)
+        for node in ast.walk(statement.test)
+    )
+
+
+@dataclass
+class KeyedMap:
+    """A classmethod map from each enum member to one class, with its queries."""
+
+    module: ParsedModule
+    owner: ast.ClassDef
+    method: ast.FunctionDef
+    values: dict[str, str]
+    root: str
+    components: tuple[EnumKeyedDerivedMapFacadeComponent, ...]
+
+    @property
+    def site(self) -> str:
+        return f"{self.module.file_path}:{self.method.lineno}"
+
+    def reverse_queries(self) -> Iterator[tuple[ast.FunctionDef, str, str]]:
+        """Each reverse query with its key and value variable names."""
+
+        for component in self.components:
+            for statement in self.owner.body:
+                if (
+                    isinstance(statement, ast.FunctionDef)
+                    and statement.name == component.reverse_method_name
+                ):
+                    yield (
+                        statement,
+                        component.key_variable_name,
+                        component.value_variable_name,
+                    )
+
+    def consumers(self) -> Iterator[ast.Subscript]:
+        """``Owner.map()[key]`` reads, located where the component found them."""
+
+        found = {
+            (consumer.line, consumer.column)
+            for component in self.components
+            for consumer in component.consumers
+        }
+        for node in ast.walk(self.module.module):
+            if (
+                isinstance(node, ast.Subscript)
+                and (node.lineno, node.col_offset) in found
+            ):
+                yield node
+
+
+
+
+@dataclass(frozen=True)
+class FamilyRoot:
+    """The top-level class whose family a mirrored map restates."""
+
+    file_path: str
+    qualname: str
+
+
+class Mirror(Descent):
+    """End state: a map keyed one to one by a family restates it; the family replaces it."""
+
+    def claims(self, snapshot: CodemodSourceSnapshot) -> tuple[AuthorityClaim, ...]:
+        root = self.family_root(snapshot)
+        return (
+            AuthorityClaim(
+                claimed_symbol=root.qualname,
+                authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
+                file_path=root.file_path,
+                qualname=root.qualname,
+            ),
+        )
+
+    @abstractmethod
+    def family_root(self, snapshot: CodemodSourceSnapshot) -> FamilyRoot:
+        raise NotImplementedError
+
+
+def _scope_names(
+    scope: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda,
+) -> frozenset[str]:
+    arguments = scope.args
+    parameters = {
+        argument.arg
+        for argument in (
+            *arguments.posonlyargs,
+            *arguments.args,
+            *arguments.kwonlyargs,
+            *(argument for argument in (arguments.vararg, arguments.kwarg) if argument),
+        )
+    }
+    body = scope.body if isinstance(scope.body, list) else [scope.body]
+    return frozenset(parameters) | LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(body)
+
+
+def _postponed_annotations(module: ParsedModule) -> bool:
+    return any(
+        isinstance(statement, ast.ImportFrom)
+        and statement.module == "__future__"
+        and any(alias.name == "annotations" for alias in statement.names)
+        for statement in module.module.body
+    )
+
+
+class KeyedMirror(Mirror, Enumerated):
+    """An enum whose one map pairs each member with a class of one family.
+
+    The map, its enum and its key are the family restated: indexing the map
+    becomes the key itself, and reverse queries iterate the family, read from
+    the hierarchy by a ``family()`` classmethod on the root, never a roster.
+    """
+
+    family_method = "family"
+
+    def family_root(self, snapshot: CodemodSourceSnapshot) -> FamilyRoot:
+        keyed = self.keyed(snapshot, self.enum(snapshot))
+        return FamilyRoot(keyed.module.file_path, keyed.root)
+
+    def mirrored(
+        self,
+        snapshot: CodemodSourceSnapshot,
+        module: ParsedModule,
+        root: str,
+        values: Iterable[str],
+        site: str,
+    ) -> Family:
+        """The root's family, required to equal ``values`` in declaration order."""
+
+        family = Family.declared(module, root)
+        order = family.preorder(root)
+        if tuple(values) != order:
+            raise NeedsInput(
+                f"handback: {site}: values {tuple(values)} do not mirror {root}'s "
+                f"family {order} one to one in declaration order",
+                NeededInput.PROOF,
+            )
+        if any(family.classes[name].method(self.family_method) for name in order):
+            raise NeedsInput(
+                f"{root}'s family already declares {self.family_method}()",
+                NeededInput.SOURCE_CHANGE,
+            )
+        symbols = {f"{module.module_name}.{name}" for name in order}
+        modules = {other.file_path: other for other in snapshot.parsed_modules}
+        for projection in CompactModuleClassProjectionFamily.collect_modules(
+            snapshot.parsed_modules
+        ):
+            local = {
+                name for name, symbol in projection.import_aliases if symbol in symbols
+            }
+            if local and any(
+                isinstance(statement, ast.ClassDef)
+                and any(_is_any_name(base, local) for base in statement.bases)
+                for statement in ast.walk(modules[projection.file_path].module)
+            ):
+                raise NeedsInput(
+                    f"handback: {projection.file_path}: subclasses {root}'s family "
+                    "outside its module; the closed set is not module-local",
+                    NeededInput.PROOF,
+                )
+        return family
+
+    def emit_family(
+        self, rewrite: Rewrite, module: ParsedModule, root: ast.ClassDef
+    ) -> None:
+        indent = " " * root.body[0].col_offset
+        returns = f"tuple[type[{root.name}], ...]"
+        if not _postponed_annotations(module):
+            returns = f'"{returns}"'
+        source = (
+            f"@classmethod\n"
+            f"def {self.family_method}(cls) -> {returns}:\n"
+            f"    return (\n"
+            f"        cls,\n"
+            f"        *(\n"
+            f"            member\n"
+            f"            for subclass in cls.__subclasses__()\n"
+            f"            for member in subclass.{self.family_method}()\n"
+            f"        ),\n"
+            f"    )\n"
+        )
+        body = [
+            statement
+            for statement in root.body
+            if not (
+                isinstance(statement, ast.Expr)
+                and isinstance(statement.value, ast.Constant)
+            )
+        ]
+        if len(body) == 1 and isinstance(body[0], ast.Pass):
+            rewrite.replace(module, body[0], textwrap.indent(source, indent).strip())
+            return
+        end = rewrite.geometry(module).required_node_offsets(root)[1]
+        rewrite.span(
+            module, end, end, "\n\n" + textwrap.indent(source, indent).rstrip("\n")
+        )
+
+    def prepare_enum_rewrite(
+        self,
+        snapshot: CodemodSourceSnapshot,
+        enum: EnumDeclaration,
+    ) -> PreparedEnumRewrite:
+        keyed = self.keyed(snapshot, enum)
+        if set(keyed.values) != set(enum.members_by_name):
+            raise NeedsInput(
+                f"{keyed.site}: map does not key every member of {enum.name}",
+                NeededInput.PROOF,
+            )
+        family = self.mirrored(
+            snapshot, keyed.module, keyed.root, keyed.values.values(), keyed.site
+        )
+
+        def apply(rewrite: Rewrite, aliases: dict[ParsedModule, ModuleNames]) -> None:
+            handled = {id(node) for node in ast.walk(enum.node)}
+            handled.update(id(node) for node in ast.walk(keyed.method))
+            rewrite.delete_statement(keyed.module, keyed.method)
+            rewrite.delete_statement(enum.module, enum.node)
+            for subscript in keyed.consumers():
+                rewrite.replace(
+                    keyed.module,
+                    subscript,
+                    ast.get_source_segment(keyed.module.source, subscript.slice),
+                )
+                handled.update(id(node) for node in ast.walk(subscript.value))
+            for method, key, value in keyed.reverse_queries():
+                self.iterate_family(rewrite, keyed, method, key, value, handled)
+            root = family.classes[keyed.root].node
+            self.emit_family(rewrite, keyed.module, root)
+            for module, names in aliases.items():
+                self.mirror_reads(rewrite, module, names, enum, keyed, handled)
+
+        return PreparedEnumRewrite(keyed.module, keyed.root, apply)
+
+    def iterate_family(
+        self,
+        rewrite: Rewrite,
+        keyed: KeyedMap,
+        method: ast.FunctionDef,
+        key: str,
+        value: str,
+        handled: set[int],
+    ) -> None:
+        """``(k for k, v in cls.map().items() if p(v))`` iterates the family as ``v``."""
+
+        generator = next(
+            node for node in ast.walk(method) if isinstance(node, ast.GeneratorExp)
+        )
+        loop = generator.generators[0]
+        rewrite.replace(keyed.module, loop.target, value)
+        rewrite.replace(keyed.module, loop.iter, f"{keyed.root}.{self.family_method}()")
+        for node in (
+            generator.elt,
+            *(child for test in loop.ifs for child in ast.walk(test)),
+        ):
+            if isinstance(node, ast.Name) and node.id == key:
+                rewrite.replace(keyed.module, node, value)
+        handled.update(id(node) for node in ast.walk(generator))
+
+    def mirror_reads(
+        self,
+        rewrite: Rewrite,
+        module: ParsedModule,
+        names: ModuleNames,
+        enum: EnumDeclaration,
+        keyed: KeyedMap,
+        handled: set[int],
+    ) -> None:
+        parents = module.fact(ModuleNodeIndex).parents
+        annotations = {
+            id(node)
+            for annotated in ast.walk(module.module)
+            for annotation in _annotations(annotated)
+            for node in ast.walk(annotation)
+        }
+        shadowed = self.shadowed(module, names.enum)
+        for node in ast.walk(module.module):
+            if id(node) in handled:
+                continue
+            if (
+                isinstance(node, ast.Attribute)
+                and node.attr == keyed.method.name
+                and isinstance(node.ctx, ast.Load)
+            ):
+                raise NeedsInput(
+                    f"handback: {module.file_path}:{node.lineno}: map "
+                    f"{keyed.method.name} read outside an index or reverse query",
+                    NeededInput.SOURCE_CHANGE,
+                )
+            if isinstance(node, ast.Name) and node.id in names.enum:
+                self.enum_read(
+                    rewrite,
+                    module,
+                    node,
+                    parents.get(node),
+                    id(node) in annotations,
+                    keyed.values,
+                    keyed.root,
+                    shadowed,
+                )
+
+    def keyed(self, snapshot: CodemodSourceSnapshot, enum: EnumDeclaration) -> KeyedMap:
+        components = tuple(
+            component
+            for component in EnumKeyedDerivedMapFacadeComponentBuilder(
+                enum.module, snapshot.parsed_modules
+            ).proven_components()
+            if component.enum_symbol == enum.symbol
+        )
+        maps = {
+            (component.map_owner_symbol, component.map_method_name)
+            for component in components
+        }
+        if len(maps) != 1:
+            raise NeedsInput(
+                f"{enum.name} keys {len(maps)} proven map(s); a mirror needs exactly one",
+                NeededInput.OPERATION,
+            )
+        component = components[0]
+        owner = next(
+            statement
+            for statement in enum.module.module.body
+            if isinstance(statement, ast.ClassDef)
+            and f"{enum.module.module_name}.{statement.name}"
+            == component.map_owner_symbol
+        )
+        method = next(
+            statement
+            for statement in owner.body
+            if isinstance(statement, ast.FunctionDef)
+            and statement.name == component.map_method_name
+        )
+        site = f"{enum.module.file_path}:{method.lineno}"
+        body = [
+            statement
+            for statement in method.body
+            if not (
+                isinstance(statement, ast.Expr)
+                and isinstance(statement.value, ast.Constant)
+            )
+        ]
+        literal = (
+            body[0].value
+            if len(body) == 1 and isinstance(body[0], ast.Return)
+            else None
+        )
+        if not isinstance(literal, ast.Dict) or None in literal.keys:
+            raise NeedsInput(
+                f"{site}: map is not one returned dict literal",
+                NeededInput.OPERATION,
+            )
+        values: dict[str, str] = {}
+        for key, value in zip(literal.keys, literal.values, strict=True):
+            members = enum.member_refs(key)
+            if members is None or len(members) != 1 or not isinstance(value, ast.Name):
+                raise NeedsInput(
+                    f"{site}: map entry {ast.unparse(key)!r} is not member: class",
+                    NeededInput.OPERATION,
+                )
+            values[next(iter(members))] = value.id
+        value_annotation = ast.parse(
+            component.value_annotation_source, mode="eval"
+        ).body
+        if not (
+            isinstance(value_annotation, ast.Subscript)
+            and _is_name(value_annotation.value, "type")
+            and isinstance(value_annotation.slice, ast.Name)
+        ):
+            raise NeedsInput(
+                f"{site}: map values are not declared as type[Root]",
+                NeededInput.PROOF,
+            )
+        return KeyedMap(
+            enum.module,
+            owner,
+            method,
+            values,
+            value_annotation.slice.id,
+            components,
+        )
+
+
+class CasesFold(Cases):
+    """An enum held by one class, branched on through member identity or member data."""
 
     def claims(self, snapshot: CodemodSourceSnapshot) -> tuple[AuthorityClaim, ...]:
         holder = self.holder(snapshot, self.enum(snapshot))
@@ -2187,447 +2623,3 @@ class Fold(Cases):
             _is_field_read(child, test.args[0].id, field_name)
             for child in ast.walk(following.test)
         )
-
-
-@dataclass(frozen=True)
-class ModuleNames:
-    """Local names one module binds to the enum and to the family root.
-
-    ``reexported`` arrive through another module's name; ``exported`` are names
-    another module imports through this one, so they stay bound here.
-    """
-
-    enum: frozenset[str]
-    root: frozenset[str]
-    reexported: frozenset[str] = frozenset()
-    exported: frozenset[str] = frozenset()
-
-    @property
-    def direct(self) -> frozenset[str]:
-        """Enum locals imported from the enum's own module."""
-
-        return self.enum - self.reexported
-
-
-def _is_any_name(node: ast.AST, names: Iterable[str]) -> bool:
-    return isinstance(node, ast.Name) and node.id in set(names)
-
-
-def _annotations(node: ast.AST) -> tuple[ast.expr, ...]:
-    if isinstance(node, ast.arg):
-        return declared_annotations(node)
-    if isinstance(node, ast.AnnAssign):
-        return (node.annotation,)
-    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-        return declared_annotations(node)
-    return ()
-
-
-def _enum_typed_names(tree: ast.Module, enum_names: frozenset[str]) -> frozenset[str]:
-    """Parameters annotated with the enum: values that become member classes."""
-
-    return frozenset(
-        node.arg
-        for node in ast.walk(tree)
-        if isinstance(node, ast.arg) and _is_any_name(node.annotation, enum_names)
-    )
-
-
-def _reads_enum(
-    function: ast.FunctionDef, enum: EnumDeclaration, holder: Holder
-) -> bool:
-    return any(
-        (isinstance(node, ast.Attribute) and _is_name(node.value, enum.node.name))
-        or (
-            isinstance(node, ast.Attribute)
-            and node.attr in enum.data_fields
-            and isinstance(node.value, ast.Attribute)
-            and node.value.attr == holder.field_name
-        )
-        for statement in function.body
-        if isinstance(statement, ast.If)
-        for node in ast.walk(statement.test)
-    )
-
-
-@dataclass
-class KeyedMap:
-    """A classmethod map from each enum member to one class, with its queries."""
-
-    module: ParsedModule
-    owner: ast.ClassDef
-    method: ast.FunctionDef
-    values: dict[str, str]
-    root: str
-    components: tuple[EnumKeyedDerivedMapFacadeComponent, ...]
-
-    @property
-    def site(self) -> str:
-        return f"{self.module.file_path}:{self.method.lineno}"
-
-    def reverse_queries(self) -> Iterator[tuple[ast.FunctionDef, str, str]]:
-        """Each reverse query with its key and value variable names."""
-
-        for component in self.components:
-            for statement in self.owner.body:
-                if (
-                    isinstance(statement, ast.FunctionDef)
-                    and statement.name == component.reverse_method_name
-                ):
-                    yield (
-                        statement,
-                        component.key_variable_name,
-                        component.value_variable_name,
-                    )
-
-    def consumers(self) -> Iterator[ast.Subscript]:
-        """``Owner.map()[key]`` reads, located where the component found them."""
-
-        found = {
-            (consumer.line, consumer.column)
-            for component in self.components
-            for consumer in component.consumers
-        }
-        for node in ast.walk(self.module.module):
-            if (
-                isinstance(node, ast.Subscript)
-                and (node.lineno, node.col_offset) in found
-            ):
-                yield node
-
-
-class Keyed(Enumerated):
-    """Input form: an enum whose members key one classmethod map onto classes."""
-
-    def keyed(self, snapshot: CodemodSourceSnapshot, enum: EnumDeclaration) -> KeyedMap:
-        components = tuple(
-            component
-            for component in EnumKeyedDerivedMapFacadeComponentBuilder(
-                enum.module, snapshot.parsed_modules
-            ).proven_components()
-            if component.enum_symbol == enum.symbol
-        )
-        maps = {
-            (component.map_owner_symbol, component.map_method_name)
-            for component in components
-        }
-        if len(maps) != 1:
-            raise NeedsInput(
-                f"{enum.name} keys {len(maps)} proven map(s); a mirror needs exactly one",
-                NeededInput.OPERATION,
-            )
-        component = components[0]
-        owner = next(
-            statement
-            for statement in enum.module.module.body
-            if isinstance(statement, ast.ClassDef)
-            and f"{enum.module.module_name}.{statement.name}"
-            == component.map_owner_symbol
-        )
-        method = next(
-            statement
-            for statement in owner.body
-            if isinstance(statement, ast.FunctionDef)
-            and statement.name == component.map_method_name
-        )
-        site = f"{enum.module.file_path}:{method.lineno}"
-        body = [
-            statement
-            for statement in method.body
-            if not (
-                isinstance(statement, ast.Expr)
-                and isinstance(statement.value, ast.Constant)
-            )
-        ]
-        literal = (
-            body[0].value
-            if len(body) == 1 and isinstance(body[0], ast.Return)
-            else None
-        )
-        if not isinstance(literal, ast.Dict) or None in literal.keys:
-            raise NeedsInput(
-                f"{site}: map is not one returned dict literal",
-                NeededInput.OPERATION,
-            )
-        values: dict[str, str] = {}
-        for key, value in zip(literal.keys, literal.values, strict=True):
-            members = enum.member_refs(key)
-            if members is None or len(members) != 1 or not isinstance(value, ast.Name):
-                raise NeedsInput(
-                    f"{site}: map entry {ast.unparse(key)!r} is not member: class",
-                    NeededInput.OPERATION,
-                )
-            values[next(iter(members))] = value.id
-        value_annotation = ast.parse(
-            component.value_annotation_source, mode="eval"
-        ).body
-        if not (
-            isinstance(value_annotation, ast.Subscript)
-            and _is_name(value_annotation.value, "type")
-            and isinstance(value_annotation.slice, ast.Name)
-        ):
-            raise NeedsInput(
-                f"{site}: map values are not declared as type[Root]",
-                NeededInput.PROOF,
-            )
-        return KeyedMap(
-            enum.module,
-            owner,
-            method,
-            values,
-            value_annotation.slice.id,
-            components,
-        )
-
-
-@dataclass(frozen=True)
-class FamilyRoot:
-    """The top-level class whose family a mirrored map restates."""
-
-    file_path: str
-    qualname: str
-
-
-class Mirror(Descent):
-    """End state: a map keyed one to one by a family restates it; the family replaces it."""
-
-    def claims(self, snapshot: CodemodSourceSnapshot) -> tuple[AuthorityClaim, ...]:
-        root = self.family_root(snapshot)
-        return (
-            AuthorityClaim(
-                claimed_symbol=root.qualname,
-                authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
-                file_path=root.file_path,
-                qualname=root.qualname,
-            ),
-        )
-
-    @abstractmethod
-    def family_root(self, snapshot: CodemodSourceSnapshot) -> FamilyRoot:
-        raise NotImplementedError
-
-
-def _scope_names(
-    scope: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda,
-) -> frozenset[str]:
-    arguments = scope.args
-    parameters = {
-        argument.arg
-        for argument in (
-            *arguments.posonlyargs,
-            *arguments.args,
-            *arguments.kwonlyargs,
-            *(argument for argument in (arguments.vararg, arguments.kwarg) if argument),
-        )
-    }
-    body = scope.body if isinstance(scope.body, list) else [scope.body]
-    return frozenset(parameters) | LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(body)
-
-
-def _postponed_annotations(module: ParsedModule) -> bool:
-    return any(
-        isinstance(statement, ast.ImportFrom)
-        and statement.module == "__future__"
-        and any(alias.name == "annotations" for alias in statement.names)
-        for statement in module.module.body
-    )
-
-
-class KeyedMirror(Mirror, Keyed):
-    """An enum whose one map pairs each member with a class of one family.
-
-    The map, its enum and its key are the family restated: indexing the map
-    becomes the key itself, and reverse queries iterate the family, read from
-    the hierarchy by a ``family()`` classmethod on the root, never a roster.
-    """
-
-    family_method = "family"
-
-    def family_root(self, snapshot: CodemodSourceSnapshot) -> FamilyRoot:
-        keyed = self.keyed(snapshot, self.enum(snapshot))
-        return FamilyRoot(keyed.module.file_path, keyed.root)
-
-    def mirrored(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        module: ParsedModule,
-        root: str,
-        values: Iterable[str],
-        site: str,
-    ) -> Family:
-        """The root's family, required to equal ``values`` in declaration order."""
-
-        family = Family.declared(module, root)
-        order = family.preorder(root)
-        if tuple(values) != order:
-            raise NeedsInput(
-                f"handback: {site}: values {tuple(values)} do not mirror {root}'s "
-                f"family {order} one to one in declaration order",
-                NeededInput.PROOF,
-            )
-        if any(family.classes[name].method(self.family_method) for name in order):
-            raise NeedsInput(
-                f"{root}'s family already declares {self.family_method}()",
-                NeededInput.SOURCE_CHANGE,
-            )
-        symbols = {f"{module.module_name}.{name}" for name in order}
-        modules = {other.file_path: other for other in snapshot.parsed_modules}
-        for projection in CompactModuleClassProjectionFamily.collect_modules(
-            snapshot.parsed_modules
-        ):
-            local = {
-                name for name, symbol in projection.import_aliases if symbol in symbols
-            }
-            if local and any(
-                isinstance(statement, ast.ClassDef)
-                and any(_is_any_name(base, local) for base in statement.bases)
-                for statement in ast.walk(modules[projection.file_path].module)
-            ):
-                raise NeedsInput(
-                    f"handback: {projection.file_path}: subclasses {root}'s family "
-                    "outside its module; the closed set is not module-local",
-                    NeededInput.PROOF,
-                )
-        return family
-
-    def emit_family(
-        self, rewrite: Rewrite, module: ParsedModule, root: ast.ClassDef
-    ) -> None:
-        indent = " " * root.body[0].col_offset
-        returns = f"tuple[type[{root.name}], ...]"
-        if not _postponed_annotations(module):
-            returns = f'"{returns}"'
-        source = (
-            f"@classmethod\n"
-            f"def {self.family_method}(cls) -> {returns}:\n"
-            f"    return (\n"
-            f"        cls,\n"
-            f"        *(\n"
-            f"            member\n"
-            f"            for subclass in cls.__subclasses__()\n"
-            f"            for member in subclass.{self.family_method}()\n"
-            f"        ),\n"
-            f"    )\n"
-        )
-        body = [
-            statement
-            for statement in root.body
-            if not (
-                isinstance(statement, ast.Expr)
-                and isinstance(statement.value, ast.Constant)
-            )
-        ]
-        if len(body) == 1 and isinstance(body[0], ast.Pass):
-            rewrite.replace(module, body[0], textwrap.indent(source, indent).strip())
-            return
-        end = rewrite.geometry(module).required_node_offsets(root)[1]
-        rewrite.span(
-            module, end, end, "\n\n" + textwrap.indent(source, indent).rstrip("\n")
-        )
-
-    def prepare_enum_rewrite(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        enum: EnumDeclaration,
-    ) -> PreparedEnumRewrite:
-        keyed = self.keyed(snapshot, enum)
-        if set(keyed.values) != set(enum.members_by_name):
-            raise NeedsInput(
-                f"{keyed.site}: map does not key every member of {enum.name}",
-                NeededInput.PROOF,
-            )
-        family = self.mirrored(
-            snapshot, keyed.module, keyed.root, keyed.values.values(), keyed.site
-        )
-
-        def apply(rewrite: Rewrite, aliases: dict[ParsedModule, ModuleNames]) -> None:
-            handled = {id(node) for node in ast.walk(enum.node)}
-            handled.update(id(node) for node in ast.walk(keyed.method))
-            rewrite.delete_statement(keyed.module, keyed.method)
-            rewrite.delete_statement(enum.module, enum.node)
-            for subscript in keyed.consumers():
-                rewrite.replace(
-                    keyed.module,
-                    subscript,
-                    ast.get_source_segment(keyed.module.source, subscript.slice),
-                )
-                handled.update(id(node) for node in ast.walk(subscript.value))
-            for method, key, value in keyed.reverse_queries():
-                self.iterate_family(rewrite, keyed, method, key, value, handled)
-            root = family.classes[keyed.root].node
-            self.emit_family(rewrite, keyed.module, root)
-            for module, names in aliases.items():
-                self.mirror_reads(rewrite, module, names, enum, keyed, handled)
-
-        return PreparedEnumRewrite(keyed.module, keyed.root, apply)
-
-    def iterate_family(
-        self,
-        rewrite: Rewrite,
-        keyed: KeyedMap,
-        method: ast.FunctionDef,
-        key: str,
-        value: str,
-        handled: set[int],
-    ) -> None:
-        """``(k for k, v in cls.map().items() if p(v))`` iterates the family as ``v``."""
-
-        generator = next(
-            node for node in ast.walk(method) if isinstance(node, ast.GeneratorExp)
-        )
-        loop = generator.generators[0]
-        rewrite.replace(keyed.module, loop.target, value)
-        rewrite.replace(keyed.module, loop.iter, f"{keyed.root}.{self.family_method}()")
-        for node in (
-            generator.elt,
-            *(child for test in loop.ifs for child in ast.walk(test)),
-        ):
-            if isinstance(node, ast.Name) and node.id == key:
-                rewrite.replace(keyed.module, node, value)
-        handled.update(id(node) for node in ast.walk(generator))
-
-    def mirror_reads(
-        self,
-        rewrite: Rewrite,
-        module: ParsedModule,
-        names: ModuleNames,
-        enum: EnumDeclaration,
-        keyed: KeyedMap,
-        handled: set[int],
-    ) -> None:
-        parents = module.fact(ModuleNodeIndex).parents
-        annotations = {
-            id(node)
-            for annotated in ast.walk(module.module)
-            for annotation in _annotations(annotated)
-            for node in ast.walk(annotation)
-        }
-        shadowed = self.shadowed(module, names.enum)
-        for node in ast.walk(module.module):
-            if id(node) in handled:
-                continue
-            if (
-                isinstance(node, ast.Attribute)
-                and node.attr == keyed.method.name
-                and isinstance(node.ctx, ast.Load)
-            ):
-                raise NeedsInput(
-                    f"handback: {module.file_path}:{node.lineno}: map "
-                    f"{keyed.method.name} read outside an index or reverse query",
-                    NeededInput.SOURCE_CHANGE,
-                )
-            if isinstance(node, ast.Name) and node.id in names.enum:
-                self.enum_read(
-                    rewrite,
-                    module,
-                    node,
-                    parents.get(node),
-                    id(node) in annotations,
-                    keyed.values,
-                    keyed.root,
-                    shadowed,
-                )
-
-
-class CasesFold(Fold):
-    """An enum held by one class, branched on through member identity or member data."""

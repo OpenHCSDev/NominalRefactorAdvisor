@@ -34,7 +34,6 @@ from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.detectors._base import (
     CANDIDATE_COLLECTION_AUTHORITY,
-    CompactGroupedShapeIssueDetector,
     CompactMultiModuleProjectionDetectorMixin,
     CompactProjectionGroups,
     DetectorConfig,
@@ -64,15 +63,37 @@ from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.finding_recipes import (
     SourceDesignLeadRecipeSynthesizer,
 )
-from nominal_refactor_advisor.refactors.repeated_literal_roster import (
-    RepeatedLiteralRosterFindingRecipeSynthesizer,
-)
-from nominal_refactor_advisor.refactors.repeated_module_expression import (
-    RepeatedModuleExpressionFindingRecipeSynthesizer,
-)
 from nominal_refactor_advisor.semantic_algebra import UndirectedGraph, VertexIndexEdge
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.refactors.repeated_literal_roster import DeriveRepeatedLiteralRosterOperation
+from nominal_refactor_advisor.refactors.repeated_literal_roster import DeriveRepeatedLiteralRosterProof
+from nominal_refactor_advisor.refactors.repeated_literal_roster import ExtractRepeatedLiteralRosterOperation
+from nominal_refactor_advisor.refactors.repeated_literal_roster import ExtractRepeatedLiteralRosterProof
+from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
+from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
+from nominal_refactor_advisor.refactor_concepts import RepeatedLiteralRosterConcept
+from nominal_refactor_advisor.refactors.repeated_literal_roster import _LiteralRosterContainerKind
+from nominal_refactor_advisor.refactors.repeated_literal_roster import _choose_roster_constant_name
+from nominal_refactor_advisor.refactors.repeated_literal_roster import _parent_map
+from nominal_refactor_advisor.refactors.repeated_literal_roster import _resolve_finding_roster
+import json
+from nominal_refactor_advisor.refactors.exact_key_set import matching_dataclass_authorities
+from nominal_refactor_advisor.refactors.exact_key_set import matching_declared_family_authorities
+from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
+from nominal_refactor_advisor.refactor_concepts import RepeatedModuleExpressionConcept
+from nominal_refactor_advisor.refactors.repeated_module_expression import ReuseModuleExpressionConstantOperation
+from nominal_refactor_advisor.refactors.repeated_module_expression import ReuseModuleExpressionConstantProof
+from nominal_refactor_advisor.refactors.repeated_module_expression import _resolve_expression_key_from_finding
+from nominal_refactor_advisor.refactors.repeated_module_expression import _top_level_constant_declarations_for_expression
+from nominal_refactor_advisor.detectors._base import CompactModuleProjectionDetectorMixin
+from nominal_refactor_advisor.detectors._base import GroupKeyT
+from nominal_refactor_advisor.detectors._base import GroupedShapeIssueDetector
+from nominal_refactor_advisor.detectors._base import ShapeT
 
 T = TypeVar("T")
 
@@ -237,8 +258,10 @@ class RepeatedLiteralRosterMetrics(AggregateSiteCountMetrics):
 
 
 class RepeatedLiteralRosterLeadDetector(
-    RepeatedLiteralRosterFindingRecipeSynthesizer,
     PerModuleIssueDetector,
+    FindingEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    RepeatedLiteralRosterConcept,
 ):
     """Find exact repeated literal containers without inferring a domain family."""
 
@@ -315,14 +338,111 @@ class RepeatedLiteralRosterLeadDetector(
             )
         return findings
 
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None or not finding.evidence:
+            return self.rejected_evaluation(
+                "resolving a repeated literal roster needs source context and evidence locations",
+                (NeededInput.PROOF,),
+            )
+        site_file_path = finding.evidence[0].file_path
+        snapshot = context.execution_snapshot()
+        module_node = snapshot.module_nodes_by_file_path.get(site_file_path)
+        if module_node is None:
+            return self.rejected_evaluation(
+                f"source for {site_file_path} is unavailable",
+                (NeededInput.PROOF,),
+            )
+        resolved = _resolve_finding_roster(finding, module_node)
+        if resolved is None:
+            return self.rejected_evaluation(
+                f"repeated literal roster at {site_file_path} could not be matched uniquely in AST",
+                (NeededInput.SOURCE_CHANGE,),
+            )
+        container_kind, literals, occurrences = resolved
+
+        literals_json = json.dumps(list(literals))
+        if container_kind == "Set":
+            key_set = frozenset(literals)
+            class_index = snapshot.overlap_class_index
+            df_matches = matching_declared_family_authorities(
+                snapshot, class_index, key_set
+            )
+            dc_matches = matching_dataclass_authorities(class_index, key_set)
+            candidates = (
+                df_matches
+                if len(df_matches) == 1
+                else (dc_matches if len(dc_matches) == 1 and not df_matches else ())
+            )
+            if candidates:
+                owner = candidates[0]
+                owner_target = source_rewrite_target(owner)
+                try:
+                    derive_proof = DeriveRepeatedLiteralRosterProof.proved(
+                        snapshot,
+                        site_file_path,
+                        literals,
+                        owner_target,
+                    )
+                    derive_op = DeriveRepeatedLiteralRosterOperation(
+                        target=owner_target,
+                        site_file_path=site_file_path,
+                        literals_json=literals_json,
+                    )
+                    recipe = RefactorRecipe(
+                        recipe_id=f"{finding.stable_id}-{derive_op.operation_key()}",
+                        reason=derive_proof.rationale(),
+                    ).with_proved_operation(derive_op, snapshot)
+                except ValueError as error:
+                    return self.stopped_evaluation(error)
+                return self.executable_evaluation(recipe)
+
+        parents = _parent_map(module_node)
+        kind = _LiteralRosterContainerKind.require(container_kind)
+        existing_name = kind.existing_constant_name(
+            module_node, occurrences, parents, literals
+        )
+        constant_name = (
+            existing_name
+            if existing_name is not None
+            else _choose_roster_constant_name(module_node, container_kind, literals)
+        )
+        try:
+            proof = ExtractRepeatedLiteralRosterProof.proved(
+                snapshot,
+                site_file_path,
+                container_kind,
+                literals,
+                constant_name,
+            )
+            operation = ExtractRepeatedLiteralRosterOperation(
+                site_file_path=site_file_path,
+                container_kind=container_kind,
+                literals_json=literals_json,
+                constant_name=constant_name,
+            )
+            recipe = RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+                reason=proof.rationale(),
+            ).with_proved_operation(operation, snapshot)
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)
+
 
 _EXPRESSION_KEY_TOKEN_RE = re.compile(r"(?:attr|id)='([^']+)'")
 
 
 class RepeatedModuleExpressionLeadDetector(
     RequireAnyTargetProjectionMixin,
-    RepeatedModuleExpressionFindingRecipeSynthesizer,
-    CompactGroupedShapeIssueDetector[ModuleExpressionShape, str],
+    FindingEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    RepeatedModuleExpressionConcept,
+    CompactModuleProjectionDetectorMixin[ShapeT],
+    GroupedShapeIssueDetector[ShapeT, GroupKeyT],
 ):
     """Find one module-attribute expression written out across modules."""
 
@@ -446,6 +566,76 @@ class RepeatedModuleExpressionLeadDetector(
                 module_count=len(modules),
             ),
         )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None or not finding.evidence:
+            return self.rejected_evaluation(
+                "resolving a repeated module expression needs source context and evidence locations",
+                (NeededInput.PROOF,),
+            )
+        snapshot = context.execution_snapshot()
+        resolved = _resolve_expression_key_from_finding(finding, snapshot)
+        if resolved is None:
+            return self.rejected_evaluation(
+                "repeated module expression could not be matched uniquely in source AST",
+                (NeededInput.SOURCE_CHANGE,),
+            )
+        expression_key, expression_text = resolved
+        evidence_files = tuple(
+            dict.fromkeys(loc.file_path for loc in finding.evidence)
+        )
+        declarations: list[tuple[str, str]] = []
+        for file_path in sorted(snapshot.module_nodes_by_file_path):
+            module_node = snapshot.module_nodes_by_file_path[file_path]
+            for decl_fp, decl_name, _stmt, _val in _top_level_constant_declarations_for_expression(
+                module_node, file_path, expression_key
+            ):
+                if len(evidence_files) == 1 or not decl_name.startswith("_"):
+                    declarations.append((decl_fp, decl_name))
+        if len(declarations) > 1:
+            names = ", ".join(f"`{name}` ({fp})" for fp, name in declarations[:4])
+            return self.rejected_evaluation(
+                f"multiple top-level constants declare `{expression_text}` ({names}); "
+                "pick the owning declaration",
+                (NeededInput.OWNER_PICK,),
+            )
+        if not declarations:
+            return self.rejected_evaluation(
+                f"no top-level module constant owns `{expression_text}` yet; "
+                "declare one constant owner for this expression",
+                (NeededInput.SOURCE_CHANGE,),
+            )
+        owner_file_path, constant_name = declarations[0]
+        try:
+            proof = ReuseModuleExpressionConstantProof.proved(
+                snapshot,
+                owner_file_path,
+                constant_name,
+                expression_key,
+            )
+            operation = ReuseModuleExpressionConstantOperation(
+                owner_file_path=owner_file_path,
+                constant_name=constant_name,
+                expression_key=expression_key,
+            )
+            recipe = RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+                reason=proof.rationale(),
+            ).with_proved_operation(operation, snapshot)
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)
+
+    def _findings_from_compact_projections(
+        self,
+        projections: tuple[ShapeT, ...],
+        config: DetectorConfig,
+    ) -> list[RefactorFinding]:
+        return self._findings_for_shapes(projections, config)
 
 
 @dataclass(frozen=True)

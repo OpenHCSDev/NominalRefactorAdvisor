@@ -353,20 +353,19 @@ class ProjectFunctionParameterOperation(FunctionBindingProjectionOperationABC):
     binding_name = AliasProperty[str]("parameter_name")
 
 
-@dataclass(frozen=True, kw_only=True)
-class ProjectFunctionLocalOperation(FunctionBindingProjectionOperationABC):
-    """Rewrite a single-assignment local's reads onto a parameter access path."""
-
-    local_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    binding_type = FunctionLocalBinding
-    binding_name = AliasProperty[str]("local_name")
 
 
 @dataclass(frozen=True, kw_only=True)
-class ProjectFunctionLocalExpressionOperation(ProjectFunctionLocalOperation):
+class ProjectFunctionLocalExpressionOperation(FunctionBindingProjectionOperationABC):
     """Substitute an authored expression; evaluation/effect equivalence is author-owned."""
 
     read_projection_type = AuthoredExpressionReadProjection
+
+    local_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+
+    binding_type = FunctionLocalBinding
+
+    binding_name = AliasProperty[str]("local_name")
 
 
 @dataclass(frozen=True, kw_only=True)

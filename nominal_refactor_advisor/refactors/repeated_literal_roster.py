@@ -1216,106 +1216,6 @@ class ExtractRepeatedLiteralRosterOperation(RepositorySourceReprovedOperation):
         return proof.edits(snapshot, self.rationale_text(proof.rationale()))
 
 
-class RepeatedLiteralRosterFindingRecipeSynthesizer(
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    RepeatedLiteralRosterConcept,
-):
-    """Synthesize derivation or immutable module-constant extraction for repeated string literal rosters."""
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None or not finding.evidence:
-            return self.rejected_evaluation(
-                "resolving a repeated literal roster needs source context and evidence locations",
-                (NeededInput.PROOF,),
-            )
-        site_file_path = finding.evidence[0].file_path
-        snapshot = context.execution_snapshot()
-        module_node = snapshot.module_nodes_by_file_path.get(site_file_path)
-        if module_node is None:
-            return self.rejected_evaluation(
-                f"source for {site_file_path} is unavailable",
-                (NeededInput.PROOF,),
-            )
-        resolved = _resolve_finding_roster(finding, module_node)
-        if resolved is None:
-            return self.rejected_evaluation(
-                f"repeated literal roster at {site_file_path} could not be matched uniquely in AST",
-                (NeededInput.SOURCE_CHANGE,),
-            )
-        container_kind, literals, occurrences = resolved
-
-        literals_json = json.dumps(list(literals))
-        if container_kind == "Set":
-            key_set = frozenset(literals)
-            class_index = snapshot.overlap_class_index
-            df_matches = matching_declared_family_authorities(
-                snapshot, class_index, key_set
-            )
-            dc_matches = matching_dataclass_authorities(class_index, key_set)
-            candidates = (
-                df_matches
-                if len(df_matches) == 1
-                else (dc_matches if len(dc_matches) == 1 and not df_matches else ())
-            )
-            if candidates:
-                owner = candidates[0]
-                owner_target = source_rewrite_target(owner)
-                try:
-                    derive_proof = DeriveRepeatedLiteralRosterProof.proved(
-                        snapshot,
-                        site_file_path,
-                        literals,
-                        owner_target,
-                    )
-                    derive_op = DeriveRepeatedLiteralRosterOperation(
-                        target=owner_target,
-                        site_file_path=site_file_path,
-                        literals_json=literals_json,
-                    )
-                    recipe = RefactorRecipe(
-                        recipe_id=f"{finding.stable_id}-{derive_op.operation_key()}",
-                        reason=derive_proof.rationale(),
-                    ).with_proved_operation(derive_op, snapshot)
-                except ValueError as error:
-                    return self.stopped_evaluation(error)
-                return self.executable_evaluation(recipe)
-
-        parents = _parent_map(module_node)
-        kind = _LiteralRosterContainerKind.require(container_kind)
-        existing_name = kind.existing_constant_name(
-            module_node, occurrences, parents, literals
-        )
-        constant_name = (
-            existing_name
-            if existing_name is not None
-            else _choose_roster_constant_name(module_node, container_kind, literals)
-        )
-        try:
-            proof = ExtractRepeatedLiteralRosterProof.proved(
-                snapshot,
-                site_file_path,
-                container_kind,
-                literals,
-                constant_name,
-            )
-            operation = ExtractRepeatedLiteralRosterOperation(
-                site_file_path=site_file_path,
-                container_kind=container_kind,
-                literals_json=literals_json,
-                constant_name=constant_name,
-            )
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=proof.rationale(),
-            ).with_proved_operation(operation, snapshot)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
 
 
 __all__ = (
@@ -1323,5 +1223,4 @@ __all__ = (
     "DeriveRepeatedLiteralRosterProof",
     "ExtractRepeatedLiteralRosterOperation",
     "ExtractRepeatedLiteralRosterProof",
-    "RepeatedLiteralRosterFindingRecipeSynthesizer",
 )

@@ -791,9 +791,14 @@ class FunctionAliasSourceAuthority(FunctionRegionSourceAuthority):
 _LINE_BREAK_CHARS = ("\n", "\r")
 
 
+
+
 @dataclass(frozen=True)
-class DeclarationDecoratorsSourceAuthority(DeclarationRegionSourceAuthority):
-    """Own only the decorator block preceding an unchanged declaration header."""
+class FunctionDecoratorsSourceAuthority(
+    FunctionRegionSourceAuthority,
+    DeclarationRegionSourceAuthority,
+):
+    """Function-only refinement of the shared decorator source region."""
 
     def replacement(self, decorators_source: str, /) -> SourceTextSpanReplacement:
         first_line = self.geometry.node_start_line(SourceNodeSpan(self.node, Include))
@@ -821,13 +826,6 @@ class DeclarationDecoratorsSourceAuthority(DeclarationRegionSourceAuthority):
                 rendered.splitlines(keepends=True)[: module.body[0].lineno - 1]
             ),
         )
-
-
-@dataclass(frozen=True)
-class FunctionDecoratorsSourceAuthority(
-    FunctionRegionSourceAuthority, DeclarationDecoratorsSourceAuthority
-):
-    """Function-only refinement of the shared decorator source region."""
 
 
 @dataclass(frozen=True)

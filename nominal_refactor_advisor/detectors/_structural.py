@@ -17,13 +17,6 @@ from nominal_refactor_advisor.class_index import (
     CompactModuleClassProjection,
     CompactModuleClassProjectionFamily,
 )
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    ExactLeafMethodAncestorPromotionFindingRecipeSynthesizer,
-    ExactMethodRoleFindingRecipeSynthesizer,
-)
-from nominal_refactor_advisor.refactors.semantic_overlap_method import (
-    SemanticOverlapMethodFindingRecipeSynthesizer,
-)
 from nominal_refactor_advisor.exact_method_authority import (
     ExactLeafMethodAncestorPromotionComponent,
     ExactMethodRoleComponent,
@@ -91,6 +84,21 @@ from nominal_refactor_advisor.detectors._structural_step_regex_extractor import 
     RegexGroupExtractorFamilyCandidate,
 )
 from nominal_refactor_advisor.detectors._helpers import _property_alias_hook_groups
+from nominal_refactor_advisor.codemod_authority_claims import AstTargetAuthorityClaim
+from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
+from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.refactors.class_member_authority import PromoteExactLeafMethodsToAncestorOperation
+from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
+from nominal_refactor_advisor.refactors.semantic_overlap_method import FactorSemanticOverlapMethodOperation
+from nominal_refactor_advisor.refactor_concepts import SemanticOverlapMethodConcept
+from nominal_refactor_advisor.refactors.semantic_overlap_method import SemanticOverlapMethodProof
+from nominal_refactor_advisor.refactors.semantic_overlap_method import _common_lowest_base_symbol
+from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
 
 _REFLECTIVE_ATTRIBUTE_CONTRACT_REPLACEMENT_SHAPE = ObjectFamilyShape(
     shared_objects=("nominal_attribute_contract",)
@@ -259,24 +267,171 @@ class _CompactMethodFamilyDetectorBase(
 
 
 class _CompactExactTinyMethodRoleDetectorBase(
-    ExactMethodRoleFindingRecipeSynthesizer,
     _CompactMethodFamilyDetectorBase[ExactMethodRoleComponent],
+    FindingEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    ClassFamilyAuthorityConcept,
 ):
     """Compose compact exact-role detection with its executable refactor."""
 
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        del finding, context
+        return self.rejected_evaluation(
+            "Exact-method role factoring requires an explicit semantic authority "
+            "name; author factor_exact_method_role against any evidence method",
+            (NeededInput.OWNER_PICK,),
+        )
+
 
 class _CompactExactLeafMethodAncestorPromotionDetectorBase(
-    ExactLeafMethodAncestorPromotionFindingRecipeSynthesizer,
     _CompactMethodFamilyDetectorBase[ExactLeafMethodAncestorPromotionComponent],
+    FindingEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    ClassFamilyAuthorityConcept,
 ):
     """Compose closed-leaf detection with its executable promotion refactor."""
 
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None:
+            return self.rejected_evaluation(
+                "closed-family method promotion requires source context",
+                (NeededInput.PROOF,),
+            )
+        authority_location = finding.authority_evidence
+        if authority_location is None:
+            return self.rejected_evaluation(
+                "closed-family method promotion lacks authority evidence",
+                (NeededInput.PROOF,),
+            )
+        try:
+            authority_target = context.required_class_target_for_authority_evidence(
+                authority_location
+            )
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        operation = PromoteExactLeafMethodsToAncestorOperation(
+            target=SourceRewriteTarget(target_id=authority_target.target_id),
+            rationale="",
+        )
+        recipe = (
+            RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-promote-exact-leaf-methods",
+                reason=(
+                    "Move the complete exact method set to its proved existing "
+                    "nominal authority."
+                ),
+            )
+            .with_authority_claim(AstTargetAuthorityClaim.from_target(authority_target))
+            .with_operation(operation)
+        )
+        return self.executable_evaluation(recipe)
+
 
 class _CompactSemanticOverlapMethodDetectorBase(
-    SemanticOverlapMethodFindingRecipeSynthesizer,
     _CompactMethodFamilyDetectorBase[SemanticOverlapMethodCandidate],
+    FindingEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    SemanticOverlapMethodConcept,
 ):
     """Compose semantic-overlap method detection with its constant-residue ClassVar hoisting refactor."""
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None or not isinstance(finding.metrics, RepeatedMethodMetrics):
+            return self.rejected_evaluation(
+                "factoring a semantic-overlap method needs source context and repeated-method metrics",
+                (NeededInput.PROOF,),
+            )
+        method_names = {
+            symbol.rpartition(".")[2]
+            for symbol in finding.metrics.method_symbols
+            if "." in symbol
+        }
+        if len(method_names) != 1:
+            return self.rejected_evaluation(
+                "semantic-overlap finding must name exactly one method",
+                (NeededInput.PROOF,),
+            )
+        (method_name,) = tuple(method_names)
+        if len(finding.evidence) < 2:
+            return self.rejected_evaluation(
+                "semantic-overlap finding carries fewer than 2 sibling locations",
+                (NeededInput.PROOF,),
+            )
+
+        snapshot = context.execution_snapshot()
+        classes = snapshot.overlap_class_index.classes_by_symbol
+        sibling_targets: list[SourceRewriteTarget] = []
+        sibling_symbols: list[str] = []
+        for location in finding.evidence:
+            matches = [
+                indexed
+                for indexed in classes.values()
+                if indexed.file_path == location.file_path
+                and (
+                    indexed.qualname == location.symbol
+                    or indexed.simple_name == location.symbol
+                )
+                and abs(indexed.line - location.line) <= 5
+            ]
+            if len(matches) != 1:
+                matches = [
+                    indexed
+                    for indexed in classes.values()
+                    if indexed.file_path == location.file_path
+                    and (
+                        indexed.qualname == location.symbol
+                        or indexed.simple_name == location.symbol
+                    )
+                ]
+            if len(matches) != 1:
+                return self.rejected_evaluation(
+                    f"sibling class `{location.symbol}` at {location.file_path}:{location.line} "
+                    "does not resolve uniquely",
+                    (NeededInput.PROOF,),
+                )
+            sibling_targets.append(source_rewrite_target(matches[0]))
+            sibling_symbols.append(matches[0].symbol)
+
+        base_symbol = _common_lowest_base_symbol(snapshot, tuple(sibling_symbols))
+        if base_symbol is None:
+            return self.rejected_evaluation(
+                "overlapping siblings have no unique lowest scanned base class",
+                (NeededInput.PROOF,),
+            )
+        base_target = source_rewrite_target(classes[base_symbol])
+
+        try:
+            proof = SemanticOverlapMethodProof.proved(
+                snapshot,
+                base_target,
+                method_name,
+                tuple(sibling_targets),
+            )
+            operation = FactorSemanticOverlapMethodOperation(
+                target=base_target,
+                method_name=method_name,
+                sibling_targets=tuple(sibling_targets),
+                classvar_names=proof.classvar_names,
+            )
+            recipe = RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+                reason=proof.rationale(),
+            ).with_proved_operation(operation, snapshot)
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)
 
 
 declare_candidate_rule_detector(

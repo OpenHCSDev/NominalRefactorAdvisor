@@ -34,7 +34,6 @@ from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.omitted_optional_arg import (
-    OmittedOptionalArgFindingRecipeSynthesizer,
     OptionalKwargMethodCatalog,
     _block_always_exits,
     _calls_in_statement_without_nested_defs,
@@ -57,6 +56,16 @@ from nominal_refactor_advisor.restated_fact_observations import (
 )
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeActionKey
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
+from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.refactor_concepts import OmittedOptionalCapabilityArgConcept
+from nominal_refactor_advisor.refactors.omitted_optional_arg import PassAvailableOptionalArgOperation
+from nominal_refactor_advisor.refactors.omitted_optional_arg import PassAvailableOptionalArgProof
+from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 
 
 @dataclass(frozen=True)
@@ -579,9 +588,10 @@ class OptionalKwargMethodCatalogFamily(
 
 
 class OmittedOptionalCapabilityArgDetector(
-    OmittedOptionalArgFindingRecipeSynthesizer,
     CompactClassIndexMultiProjectionDetector,
     IssueDetector,
+    FindingRecipeSynthesizer,
+    OmittedOptionalCapabilityArgConcept,
 ):
     """Detect calls to class/static helpers that omit an already-bound `*, param=None` kwarg."""
 
@@ -850,6 +860,61 @@ class OmittedOptionalCapabilityArgDetector(
             includes_path=includes_path,
         )
         return self._normalize_findings(findings, config)
+
+    def action_keys_for_finding(
+        self,
+        finding: RefactorFinding,
+    ) -> tuple[FindingRecipeActionKey, ...]:
+        if not finding.evidence:
+            return ()
+        caller = finding.evidence[0]
+        return FindingRecipeActionKey.from_finding_file_subjects(
+            finding,
+            ((caller.file_path, f"{caller.symbol}@{caller.line}"),),
+        )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None or len(finding.evidence) < 2:
+            return self.rejected_evaluation(
+                "omitted optional arg synthesis needs source context and call/callee locations",
+                (NeededInput.PROOF,),
+            )
+        call_loc = finding.evidence[0]
+        file_path = call_loc.file_path
+        param_name = call_loc.symbol.rsplit(".", 1)[-1]
+        snapshot = context.execution_snapshot()
+        enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(
+            file_path,
+            call_loc.line,
+            call_loc.line,
+        )
+        if enclosing is not None:
+            target = SourceRewriteTarget(target_id=enclosing.target_id)
+        else:
+            target = SourceRewriteTarget(file_path=file_path)
+        try:
+            proof = PassAvailableOptionalArgProof.proved(
+                snapshot,
+                target,
+                call_loc.line,
+                param_name,
+            )
+            operation = PassAvailableOptionalArgOperation(
+                target=target,
+                call_line=call_loc.line,
+                param_name=param_name,
+            )
+            recipe = RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+                reason=proof.rationale(),
+            ).with_proved_operation(operation, snapshot)
+            return self.executable_evaluation(recipe)
+        except ValueError as error:
+            return self.stopped_evaluation(error)
 
 
 __all__ = (

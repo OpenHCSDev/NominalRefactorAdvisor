@@ -440,44 +440,10 @@ class MergeTwinClassesOperation(ClassRedirectOperationABC):
         )
 
 
-class TwinClassMergeFindingRecipeSynthesizer(ClassOverlapFindingRecipeSynthesizer):
-    """A duplicate class whose verdict ladder deletes and redirects merges the
-    twins when no use tells them apart beyond a subclass test; any other verdict,
-    or a merge that refuses, keeps the overlap's own recipe."""
-
-    @staticmethod
-    def preferred_operations(
-        metrics: ClassOverlapMetrics, context: CodemodSelectorContext
-    ) -> Iterator[RepositorySourceReprovedOperation]:
-        snapshot = context.execution_snapshot()
-        verdicts = snapshot.class_overlap_verdicts
-        pair = frozenset((metrics.owner_symbol, *metrics.restating_symbols))
-        merged = any(
-            candidate.move.merges_twins
-            and frozenset((candidate.owner.symbol, *candidate.restating_symbols)) == pair
-            for candidate in verdicts.candidates_touching(pair)
-        )
-        twins = tuple(
-            indexed
-            for symbol in sorted(pair)
-            if (indexed := verdicts.class_index.class_for(symbol)) is not None
-        )
-        for first, second in zip(twins[:1], twins[1:]):
-            if not merged or first.file_path != second.file_path:
-                continue
-            try:
-                operation = MergeTwinClassesOperation.between(
-                    snapshot, first.file_path, first.qualname, second.qualname
-                )
-                operation.source_edits(context)
-            except NeedsInput:
-                continue
-            yield operation
 
 
 __all__ = (
     "MergeTwinClassesOperation",
-    "TwinClassMergeFindingRecipeSynthesizer",
     "TwinClasses",
     "TwinIdentityUses",
 )

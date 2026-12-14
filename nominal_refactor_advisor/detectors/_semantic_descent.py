@@ -15,7 +15,6 @@ from nominal_refactor_advisor.refactors.registration_collection_mirror import (
 )
 from nominal_refactor_advisor.refactors.mapping_read_decode import (
     MappingReadDecodeRecipeBuilder,
-    UnmodeledRecordShapeFindingRecipeSynthesizer,
 )
 from nominal_refactor_advisor.detectors._base import (
     CompactClassIndexMultiProjectionDetector,
@@ -63,6 +62,21 @@ from nominal_refactor_advisor.semantic_descent import (
     normalized_name_variants,
 )
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.refactors.mapping_read_decode import ExtractUnmodeledRecordOperation
+from nominal_refactor_advisor.finding_recipe_actions import FindingRecipeActionKey
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.mapping_read_decode import MappingReadSiteSpec
+from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.needed_input import NeedsInput
+from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
+from nominal_refactor_advisor.refactor_concepts import UnmodeledRecordShapeConcept
+from nominal_refactor_advisor.refactors.mapping_read_decode import _pick_declaring_file
+from nominal_refactor_advisor.refactors.mapping_read_decode import _pick_record_name
+from nominal_refactor_advisor.refactors.mapping_read_decode import _prove_mapping_read_site
+from nominal_refactor_advisor.refactors.mapping_read_decode import _unify_multi_site_schema
 
 
 class AliasOverlapClassKeySourceResolver:
@@ -421,7 +435,8 @@ class SemanticMirrorWithoutDescentDetector(
 
 class UnmodeledRecordShapeDetector(
     SemanticProjectionDetector,
-    UnmodeledRecordShapeFindingRecipeSynthesizer,
+    FindingRecipeSynthesizer,
+    UnmodeledRecordShapeConcept,
 ):
     """Aggregate raw key sets which have no declared schema owner."""
 
@@ -522,3 +537,84 @@ class UnmodeledRecordShapeDetector(
             )
             for keys, sites in sorted(groups.items())
         ]
+
+    def action_keys_for_finding(
+        self,
+        finding: RefactorFinding,
+    ) -> tuple[FindingRecipeActionKey, ...]:
+        return FindingRecipeActionKey.from_finding_file_subjects(
+            finding,
+            sorted(
+                {
+                    (evidence.file_path, f"{evidence.symbol}@{evidence.line}")
+                    for evidence in finding.evidence
+                }
+            ),
+        )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None or not finding.evidence:
+            return self.rejected_evaluation(
+                "extracting an unmodeled record needs source context and evidence locations",
+                (NeededInput.PROOF,),
+            )
+        snapshot = context.execution_snapshot()
+        specs: list[MappingReadSiteSpec] = []
+        for loc in finding.evidence:
+            try:
+                resolved = context.resolve_source_paths((loc.file_path,))
+            except ValueError:
+                return self.rejected_evaluation(
+                    f"source path `{loc.file_path}` could not be resolved",
+                    (NeededInput.PROOF,),
+                )
+            if len(resolved) != 1:
+                return self.rejected_evaluation(
+                    f"source path `{loc.file_path}` did not resolve uniquely",
+                    (NeededInput.PROOF,),
+                )
+            spec = MappingReadSiteSpec.from_source_location(loc, next(iter(resolved)))
+            if spec is None:
+                return self.rejected_evaluation(
+                    f"evidence symbol `{loc.symbol}` is not a function:subject mapping read",
+                    (NeededInput.PROOF,),
+                )
+            specs.append(spec)
+
+        unique_specs = tuple(dict.fromkeys(specs))
+        try:
+            site_proofs = tuple(
+                _prove_mapping_read_site(snapshot, spec, allow_conditional_required=True)
+                for spec in unique_specs
+            )
+            _unify_multi_site_schema(site_proofs)
+            if sum(len(proof.scopes) for proof in site_proofs) == 1:
+                raise NeedsInput(
+                    "the record would be built at one site only, with every field typed "
+                    "`object`: it would restate that site's keys one-for-one "
+                    f"({PatternId.ERASED_DECODE_RECORD.display_name}); decode the mapping "
+                    "through the family that owns its shape, or declare the shape's types",
+                    NeededInput.SOURCE_CHANGE,
+                )
+            declaring_file = _pick_declaring_file(snapshot, unique_specs)
+            record_name = _pick_record_name(snapshot, declaring_file, site_proofs)
+            operation = ExtractUnmodeledRecordOperation(
+                target=SourceRewriteTarget(file_path=declaring_file),
+                record_name=record_name,
+                sites=unique_specs,
+            )
+            keys_label = ", ".join(ks.key for ks in site_proofs[0].key_specs)
+            recipe = RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+                reason=(
+                    f"Declare frozen dataclass `{record_name}` for unmodeled keys "
+                    f"({keys_label}) and decode raw mapping reads at the boundary."
+                ),
+            ).with_proved_operation(operation, snapshot)
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)

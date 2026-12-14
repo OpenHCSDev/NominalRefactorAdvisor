@@ -38,7 +38,6 @@ from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.restated_overrides import (
-    RestatedOverrideFindingRecipeSynthesizer,
     inherited_restatements,
 )
 from nominal_refactor_advisor.restated_fact_observations import (
@@ -47,6 +46,16 @@ from nominal_refactor_advisor.restated_fact_observations import (
 )
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.refactors.restated_overrides import DeleteRestatedOverridesOperation
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
+from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.refactors.finding_recipes import PrewarmTypeCheckerMixin
+from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceActionKeysMixin
+from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
+from nominal_refactor_advisor.refactor_concepts import RestatedOverrideConcept
+from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
 
 
 @ScanCache.cached
@@ -155,7 +164,10 @@ class OwnDictKeyReadProjectionFamily(RestatingSiteFamily[OwnDictKeyReadModule]):
 class RestatedOverrideDetector(
     ClassRestatementDetector[object, RestatedOverrideCandidate],
     CompactMultiProjectionCandidateDetector[RestatedOverrideCandidate],
-    RestatedOverrideFindingRecipeSynthesizer,
+    PrimaryEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    PrewarmTypeCheckerMixin,
+    RestatedOverrideConcept,
 ):
     """A class restating a member it would inherit unchanged."""
 
@@ -446,6 +458,36 @@ class RestatedOverrideDetector(
             + ": lookup reaches the same declaration without it.",
             candidate.evidence,
         )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        evidence = finding.primary_evidence
+        if context is None or evidence is None:
+            return self.rejected_evaluation(
+                "deleting a restated member needs source context and its class",
+                (NeededInput.PROOF,),
+            )
+        snapshot = context.execution_snapshot()
+        index = snapshot.overlap_class_index
+        symbol = index.symbol_for(file_path=evidence.file_path, qualname=evidence.symbol)
+        indexed = None if symbol is None else index.classes_by_symbol.get(symbol)
+        if indexed is None:
+            return self.rejected_evaluation(
+                f"`{evidence.symbol}` left the source",
+                (NeededInput.PROOF,),
+            )
+        operation = DeleteRestatedOverridesOperation(target=source_rewrite_target(indexed))
+        try:
+            recipe = RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+                reason="The class inherits the same declaration: every lookup reaches an identical copy.",
+            ).with_proved_operation(operation, context)
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)
 
 
 __all__ = (

@@ -21,7 +21,6 @@ from nominal_refactor_advisor.refactors.class_member_authority import (
 from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
-    SingleSourcePathFindingMixin,
 )
 from nominal_refactor_advisor.refactors.function_projection_targets import (
     ResolvedFunctionProjectionTarget,
@@ -105,7 +104,6 @@ from nominal_refactor_advisor.models import (
 from nominal_refactor_advisor.refactor_concepts import (
     AutoRegisterClassRegistryConcept,
     AutoRegisterConcept,
-    AutoRegisterMroOrderingConcept,
 )
 from nominal_refactor_advisor.registry_identity import (
     AUTOREGISTER_CONFIGURATION_ATTRIBUTE_NAMES,
@@ -698,63 +696,6 @@ class ConvertManualRegistryToAutoregisterOperation(
         return f"{component.registry_name} = {value_source}"
 
 
-class InheritedAutoRegisterConfigBoilerplateFindingRecipeSynthesizer(
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    AutoRegisterConcept,
-):
-    """Delete AutoRegister protocol fields repeated from inherited bases."""
-
-    recipe_id_suffix = "delete-inherited-autoregister-config"
-    recipe_reason = (
-        "Delete AutoRegister registry protocol assignments already inherited "
-        "from a nominal base."
-    )
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None:
-            return self.rejected_evaluation(
-                "inherited AutoRegister cleanup requires source context",
-                (NeededInput.PROOF,),
-            )
-        evidence = finding.primary_evidence
-        if evidence is None:
-            return self.rejected_evaluation(
-                "inherited AutoRegister cleanup lacks class evidence",
-                (NeededInput.PROOF,),
-            )
-        try:
-            snapshot = context.execution_snapshot()
-            target_ids = SourceIndexTargetSelector(
-                node_kinds=(AstTargetNodeKind.CLASS,),
-                file_paths=(evidence.file_path,),
-                qualnames=(evidence.symbol,),
-            ).target_ids(snapshot)
-            if len(target_ids) != 1:
-                raise ValueError(
-                    "Inherited AutoRegister evidence must resolve one exact class"
-                )
-            target = snapshot.source_index.target_by_id[target_ids[0]]
-            operation = DeleteInheritedAutoRegisterConfigurationOperation(
-                target=SourceRewriteTarget(target_id=target.target_id),
-                rationale="",
-            )
-            operation.source_edits_from_snapshot(snapshot)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
-        recipe = (
-            RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{self.recipe_id_suffix}",
-                reason=self.recipe_reason,
-            )
-            .with_authority_claim(AstTargetAuthorityClaim.from_target(target))
-            .with_operation(operation)
-        )
-        return self.executable_evaluation(recipe)
 
 
 @dataclass(frozen=True)
@@ -1244,88 +1185,6 @@ class DeriveAutoRegisterMroOrderingOperation(DerivationBackedReprovedOperationAB
         )
 
 
-class AutoRegisterExplicitPriorityOrderingFindingRecipeSynthesizer(
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    AutoRegisterMroOrderingConcept,
-    SingleSourcePathFindingMixin,
-):
-    """Batch an explicit registered priority axis into one nominal MRO view."""
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None:
-            return self.rejected_evaluation(
-                "MRO ordering extraction requires a source selector context",
-                (NeededInput.PROOF,),
-            )
-        return self.recipe_for_finding(finding, context)
-
-    def recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext,
-    ) -> FindingRecipeEvaluation:
-        source_path = self.source_path(finding)
-        evidence = finding.primary_evidence
-        if source_path is None or evidence is None:
-            return self.rejected_evaluation(
-                "MRO ordering extraction requires one source file and root",
-                (NeededInput.PROOF,),
-            )
-        if not isinstance(finding.metrics, MappingMetrics):
-            return self.rejected_evaluation(
-                "MRO ordering extraction requires mapping metrics",
-                (NeededInput.PROOF,),
-            )
-        if len(finding.metrics.plan_field_names) != 1:
-            return self.rejected_evaluation(
-                "MRO ordering extraction requires one priority field",
-                (NeededInput.PROOF,),
-            )
-        root = ClassMemberPromotionTargets.optional_class_target(
-            context.source_index,
-            context.ast_target_nodes_by_id,
-            source_path=source_path,
-            class_name=evidence.symbol,
-        )
-        if root is None:
-            return self.rejected_evaluation(
-                "MRO ordering extraction cannot resolve the family root",
-                (NeededInput.PROOF,),
-            )
-        root_target = root
-        try:
-            derivation = AutoRegisterMroOrderingDerivation.discover(
-                context,
-                SourceRewriteTarget(target_id=root_target.target_id),
-            )
-        except ValueError as error:
-            return self.stopped_evaluation(error)
-        if derivation.ordering_field_name != finding.metrics.plan_field_names[0]:
-            return self.rejected_evaluation(
-                "MRO ordering extraction axis differs from finding evidence",
-                (NeededInput.PROOF,),
-            )
-        if len(derivation.ordering_axis_targets) != finding.metrics.mapping_site_count:
-            return self.rejected_evaluation(
-                "MRO ordering extraction priority sites do not match finding evidence",
-                (NeededInput.PROOF,),
-            )
-        operation = DeriveAutoRegisterMroOrderingOperation(
-            target=SourceRewriteTarget(target_id=root_target.target_id),
-            rationale="Derive registered-family precedence from its nominal MRO.",
-        )
-        recipe = RefactorRecipe(
-            recipe_id=f"{finding.stable_id}-derive-mro-ordering",
-            reason=(
-                "Derive registered-family precedence from one nominal MRO composition."
-            ),
-        ).with_operation(operation)
-        return self.executable_evaluation(recipe)
 
 
 @dataclass(frozen=True)

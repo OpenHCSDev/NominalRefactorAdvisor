@@ -4119,95 +4119,6 @@ class ThreadedAbsenceToFamilyOperation(NewNominalFamilyOperationABC):
         return proof.edits(snapshot, self.rationale_text(proof.rationale()))
 
 
-class ThreadedAbsenceFindingRecipeSynthesizer(
-    FindingEvidenceActionKeysMixin,
-    PrewarmTypeCheckerMixin,
-    FindingRecipeSynthesizer,
-    ThreadedAbsenceFamilyConcept,
-):
-    """Turn a proved threaded-absence finding into an owner-picked Held/Absent family codemod."""
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None or not finding.evidence:
-            return self.rejected_evaluation(
-                "threaded-absence refactoring requires source context and finding evidence",
-                (NeededInput.PROOF,),
-            )
-        if not isinstance(finding.metrics, ThreadedAbsenceMetrics):
-            return self.rejected_evaluation(
-                "threaded-absence finding is missing structured metrics",
-                (NeededInput.PROOF,),
-            )
-        metrics = finding.metrics
-        snapshot = context.execution_snapshot()
-        primary = finding.evidence[0]
-        target = SourceRewriteTarget(
-            file_path=primary.file_path, qualname=primary.symbol
-        )
-        probe_line = metrics.probe_lines[0] if metrics.probe_lines else primary.line
-        pick = metrics.picked_base
-        if pick is None:
-            try:
-                probe_proof = ThreadedAbsenceProof.proved(
-                    snapshot,
-                    target,
-                    metrics.parameter_name,
-                    probe_line,
-                    "__NraThreadedAbsenceFamily",
-                    "Nominal held/absent family.",
-                    "__nra_threaded_absence_method",
-                )
-            except ValueError as error:
-                return self.stopped_evaluation(error)
-            default_method_hint = (
-                f" (defaults to `{probe_proof.function.name}` if `hoisted_name` is omitted)"
-                if probe_proof.site.is_whole_function
-                else "; also supply `hoisted_name` for the method name"
-            )
-            return self.stopped_evaluation(
-                NeedsInput(
-                    f"threaded absence on `{metrics.parameter_name}` in `{metrics.function_symbol}` "
-                    f"can become a held/absent family; supply `owner` `{metrics.function_symbol}` "
-                    f"with `name` (family base class) and `judgement` (one-line docstring)"
-                    f"{default_method_hint} in `--codemod-owner-picks`",
-                    NeededInput.OWNER_PICK,
-                )
-            )
-        family_name = pick.name
-        family_docstring = pick.judgement
-        method_name = pick.hoisted_name or primary.symbol.rsplit(".", 1)[-1]
-        method_docstring = pick.hoisted_judgement
-        try:
-            proof = ThreadedAbsenceProof.proved(
-                snapshot,
-                target,
-                metrics.parameter_name,
-                probe_line,
-                family_name,
-                family_docstring,
-                method_name,
-                method_docstring,
-            )
-            operation = ThreadedAbsenceToFamilyOperation(
-                target=target,
-                parameter_name=metrics.parameter_name,
-                probe_line=probe_line,
-                family_name=family_name,
-                family_docstring=family_docstring,
-                method_name=method_name,
-                method_docstring=method_docstring,
-            )
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=proof.rationale(),
-            ).with_proved_operation(operation, snapshot)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
 
 
 __all__ = (
@@ -4217,7 +4128,6 @@ __all__ = (
     "ReturningThreadedSite",
     "TernaryThreadedSite",
     "ThreadedAbsenceBranchSite",
-    "ThreadedAbsenceFindingRecipeSynthesizer",
     "ThreadedAbsenceProof",
     "ThreadedAbsenceToFamilyOperation",
     "VoidThreadedSite",

@@ -46,7 +46,6 @@ from nominal_refactor_advisor.lexical_bindings import (
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.observation_families import TypeArgumentResolver
-from nominal_refactor_advisor.refactor_concepts import ErasedDecodeRecordConcept
 from nominal_refactor_advisor.refactors.finding_recipes import (
     SingleEvidenceSiteFindingRecipeSynthesizer,
 )
@@ -821,39 +820,8 @@ class TypeErasedDecodeRecordOperation(RepositorySourceReprovedOperation):
         )
 
 
-class ErasedDecodeRecordFindingRecipeSynthesizer(
-    SingleEvidenceSiteFindingRecipeSynthesizer,
-    ErasedDecodeRecordConcept,
-):
-    """Offer `type_erased_decode_record` when every field's consumer coercion is provably
-    behaviour-preserving."""
-
-    missing_context_reason: ClassVar[str] = (
-        "typing an erased decode record needs source context and the record location"
-    )
-
-    def _recipe_for_evidence_site(
-        self,
-        finding: RefactorFinding,
-        site: SourceLocation,
-        snapshot: CodemodSourceSnapshot,
-    ) -> RefactorRecipe:
-        operation = TypeErasedDecodeRecordOperation(
-            target=SourceRewriteTarget(
-                file_path=site.file_path,
-                qualname=site.symbol,
-            ),
-        )
-        return RefactorRecipe(
-            recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-            reason=(
-                f"Fold proved straight-line consumer coercions onto `{site.symbol}` "
-                "and replace its erased `object` annotations with concrete types."
-            ),
-        ).with_proved_operation(operation, snapshot)
 
 
 __all__ = (
-    "ErasedDecodeRecordFindingRecipeSynthesizer",
     "TypeErasedDecodeRecordOperation",
 )

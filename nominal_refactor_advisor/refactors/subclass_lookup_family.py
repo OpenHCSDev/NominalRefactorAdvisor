@@ -718,74 +718,9 @@ class SubclassLookupToDeclaredFamilyOperation(RepositorySourceReprovedOperation)
         return proof.edits(snapshot, self.rationale_text(proof.rationale()))
 
 
-class SubclassLookupFamilyFindingRecipeSynthesizer(
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    SubclassLookupFamilyConcept,
-):
-    """Synthesize `DeclaredFamily` migration codemods for `subclass_lookup_family` findings."""
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None or not finding.evidence:
-            return self.rejected_evaluation(
-                "subclass lookup migration needs source context and class evidence",
-                (NeededInput.PROOF,),
-            )
-        match = _SUMMARY_SYMBOL_RE.match(finding.summary)
-        if match is None:
-            return self.rejected_evaluation(
-                "could not parse lookup symbol and key attribute from finding summary",
-                (NeededInput.PROOF,),
-            )
-        full_symbol, key_attr = match.group(1), match.group(2)
-        if "." not in full_symbol:
-            return self.rejected_evaluation(
-                f"unexpected lookup symbol `{full_symbol}`",
-                (NeededInput.PROOF,),
-            )
-        _root_name, lookup_method_name = full_symbol.rsplit(".", 1)
-        class_loc = finding.evidence[0]
-        snapshot = context.execution_snapshot()
-        enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(
-            class_loc.file_path,
-            class_loc.line,
-            class_loc.line,
-        )
-        target = (
-            SourceRewriteTarget(target_id=enclosing.target_id)
-            if enclosing is not None
-            else SourceRewriteTarget(
-                file_path=class_loc.file_path,
-                target_qualname=class_loc.symbol,
-            )
-        )
-        try:
-            proof = SubclassLookupToDeclaredFamilyProof.proved(
-                snapshot,
-                target,
-                lookup_method_name,
-                key_attr,
-            )
-            operation = SubclassLookupToDeclaredFamilyOperation(
-                target=target,
-                lookup_method_name=lookup_method_name,
-                key_attr=key_attr,
-            )
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=proof.rationale(),
-            ).with_proved_operation(operation, snapshot)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
 
 
 __all__ = (
-    "SubclassLookupFamilyFindingRecipeSynthesizer",
     "SubclassLookupToDeclaredFamilyOperation",
     "SubclassLookupToDeclaredFamilyProof",
 )

@@ -596,17 +596,5 @@ class DeclareDetectorClassOperation(
 
 
 
-class DeclarativeDetectorClassFindingRecipeSynthesizer(
-    SourceReprovedLineWitnessFindingRecipeSynthesizer,
-    ClassFamilyAuthorityConcept,
-):
-    operation_type = DeclareDetectorClassOperation
 
 
-class CandidateCollectorBoilerplateFindingRecipeSynthesizer(
-    SourceReprovedLineWitnessFindingRecipeSynthesizer,
-    ClassFamilyAuthorityConcept,
-):
-    """Compile a forwarding-method finding through its current source witness."""
-
-    operation_type = DeriveCandidateCollectorOperation

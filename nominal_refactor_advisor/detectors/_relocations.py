@@ -57,20 +57,16 @@ from nominal_refactor_advisor.models import (
 )
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.constant_subtype_answer import (
-    ConstantSubtypeAnswerFindingRecipeSynthesizer,
     DeleteConstantSubtypeAnswerOperation,
     PushConstantSubtypeAnswerOperation,
 )
 from nominal_refactor_advisor.refactors.own_state_branch_answer import (
-    OwnStateBranchAnswerFindingRecipeSynthesizer,
     OwnStateBranchAnswerOperation,
 )
 from nominal_refactor_advisor.refactors.threaded_absence import (
-    ThreadedAbsenceFindingRecipeSynthesizer,
     ThreadedAbsenceToFamilyOperation,
 )
 from nominal_refactor_advisor.refactors.zero_one_tuple import (
-    ZeroOneTupleFindingRecipeSynthesizer,
     ZeroOneTupleToFamilyOperation,
 )
 from nominal_refactor_advisor.relocation_observations import (
@@ -114,6 +110,34 @@ from nominal_refactor_advisor.detectors._restated_facts import (
     _listed,
     family_class_symbols,
 )
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.refactors.constant_subtype_answer import ConstantAnswerFamily
+from nominal_refactor_advisor.refactors.constant_subtype_answer import ConstantAnswerPushConsumer
+from nominal_refactor_advisor.refactors.constant_subtype_answer import ConstantAnswerPushProof
+from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.type_test_dispatch import InstanceDispatchKind
+from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.needed_input import NeedsInput
+from nominal_refactor_advisor.refactors.finding_recipes import PrewarmTypeCheckerMixin
+from nominal_refactor_advisor.ast_tools import PythonSourcePathPolicy
+from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
+from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
+from nominal_refactor_advisor.refactors.type_test_dispatch import TypeTestDispatchProof
+import ast
+from nominal_refactor_advisor.refactors.constant_subtype_answer import find_answer_dispatch_site
+from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
+from nominal_refactor_advisor.refactor_concepts import OwnStateBranchAnswerConcept
+from nominal_refactor_advisor.refactors.own_state_branch_answer import OwnStateBranchAnswerProof
+from nominal_refactor_advisor.codemod_source_edits import SourceTextGeometry
+from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
+from nominal_refactor_advisor.refactor_concepts import ThreadedAbsenceFamilyConcept
+from nominal_refactor_advisor.refactors.threaded_absence import ThreadedAbsenceProof
+from nominal_refactor_advisor.refactor_concepts import ZeroOneTupleFamilyConcept
+from nominal_refactor_advisor.refactors.zero_one_tuple import ZeroOneTupleProof
+from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 
 
 UseT = TypeVar("UseT", bound=MemberUse)
@@ -743,7 +767,10 @@ class FamilyMemberRelocationDetector(RelocationDetector):
 
 class ConstantSubtypeAnswerDetector(
     FamilyMemberRelocationDetector,
-    ConstantSubtypeAnswerFindingRecipeSynthesizer,
+    FindingEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    PrewarmTypeCheckerMixin,
+    ClassFamilyAuthorityConcept,
 ):
     """Every member of a family answers one zero-argument question with a constant."""
 
@@ -848,10 +875,261 @@ class ConstantSubtypeAnswerDetector(
             *self.consumers(sites, context).locations(),
         )
 
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None or not isinstance(finding.metrics, ConstantSubtypeAnswerMetrics):
+            return self.rejected_evaluation(
+                "pushing a constant subtype answer needs source context and family metrics",
+                (NeededInput.PROOF,),
+            )
+        metrics = finding.metrics
+        if not metrics.consumer_locations:
+            return self.rejected_evaluation(
+                "finding carries no branch-read consumers",
+                (NeededInput.PROOF,),
+            )
+        if metrics.declaring_family.startswith("open ") or ", " in metrics.declaring_family:
+            return self.stopped_evaluation(
+                NeedsInput(
+                    f"family `{metrics.declaring_family}` is open or spans multiple roots",
+                    NeededInput.PROOF,
+                )
+            )
+        snapshot = context.execution_snapshot()
+        classes = snapshot.overlap_class_index.classes_by_symbol
+        base_indexed = classes.get(metrics.declaring_family)
+        if base_indexed is None:
+            return self.rejected_evaluation(
+                f"declaring family `{metrics.declaring_family}` left the source",
+                (NeededInput.PROOF,),
+            )
+        base_target = source_rewrite_target(base_indexed)
+        try:
+            family = ConstantAnswerFamily.resolve(snapshot, base_target, metrics.member_name)
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+
+        pick = finding.metrics.picked_base
+        family_bound_names: frozenset[str] = frozenset(
+            name
+            for sym in family.family_symbols
+            for indexed in (classes[sym],)
+            for name in ResolvedClassTarget.from_rewrite_target(
+                snapshot,
+                SourceRewriteTarget(
+                    file_path=indexed.file_path, qualname=indexed.qualname
+                ),
+            ).bound_names
+        )
+        resolved_consumers: list[
+            tuple[
+                object,
+                SourceRewriteTarget,
+                ast.FunctionDef | ast.AsyncFunctionDef,
+                object,
+                bool,
+            ]
+        ] = []
+        skipped_test_consumers = 0
+        for consumer in metrics.consumer_locations:
+            if PythonSourcePathPolicy.crosses_test_to_production_boundary(
+                consumer.file_path, base_indexed.file_path
+            ):
+                skipped_test_consumers += 1
+                continue
+            consumer_target = SourceRewriteTarget(
+                file_path=consumer.file_path, qualname=consumer.symbol
+            )
+            try:
+                _path, enclosure, function = TypeTestDispatchProof.locate_function(
+                    snapshot, consumer_target
+                )
+            except ValueError as error:
+                return self.stopped_evaluation(error)
+            raw_site = find_answer_dispatch_site(
+                function, consumer.line, metrics.member_name, InstanceDispatchKind()
+            )
+            if raw_site is None:
+                return self.stopped_evaluation(
+                    NeedsInput(
+                        f"branch on `{metrics.member_name}` at {consumer.file_path}:{consumer.line} "
+                        "is not a pushable dispatch shape",
+                        NeededInput.SOURCE_CHANGE,
+                    )
+                )
+            is_dunder = function.name.startswith("__") and function.name.endswith("__")
+            positional = (*function.args.posonlyargs, *function.args.args)
+            first_param = positional[0].arg if positional else None
+            enclosure_symbol = enclosure.class_receiver_symbol(snapshot)
+            in_place_candidate = (
+                enclosure_symbol is not None
+                and enclosure_symbol in family.family_symbols
+                and isinstance(raw_site.dispatch.subject, ast.Name)
+                and raw_site.dispatch.subject.id == first_param
+                and raw_site.dispatch.is_whole_function
+            )
+            name_already_bound = (
+                not in_place_candidate and function.name in family_bound_names
+            )
+            needs_pick = (
+                not (raw_site.dispatch.is_whole_function and not is_dunder)
+                or name_already_bound
+            )
+            resolved_consumers.append(
+                (consumer, consumer_target, function, raw_site, needs_pick)
+            )
+
+        if not resolved_consumers and skipped_test_consumers > 0:
+            return self.stopped_evaluation(
+                NeedsInput(
+                    f"test-module consumer(s) cannot push `{metrics.member_name}` onto "
+                    f"production family `{base_indexed.qualname}` in {base_indexed.file_path}",
+                    NeededInput.SOURCE_CHANGE,
+                )
+            )
+
+        whole_name_counts = Counter(
+            function.name
+            for _c, _t, function, _s, needs_pick in resolved_consumers
+            if not needs_pick
+        )
+        resolved_consumers = [
+            (
+                consumer,
+                consumer_target,
+                function,
+                raw_site,
+                needs_pick or whole_name_counts[function.name] > 1,
+            )
+            for consumer, consumer_target, function, raw_site, needs_pick in resolved_consumers
+        ]
+
+        embedded_consumers = [
+            consumer for consumer, _t, _f, _s, needs_pick in resolved_consumers if needs_pick
+        ]
+        embedded_count = len(embedded_consumers)
+        existing_dispatches = family.existing_dispatch_summary(snapshot)
+        consumers: list[ConstantAnswerPushConsumer] = []
+        for consumer, consumer_target, function, _raw_site, needs_pick in resolved_consumers:
+            if not needs_pick:
+                method_name = function.name
+                docstring: str | None = ast.get_docstring(function)
+            elif pick is not None and pick.consumer_methods:
+                matched = [
+                    entry
+                    for entry in pick.consumer_methods
+                    if entry.line == consumer.line
+                    and (entry.symbol is None or entry.symbol == consumer.symbol)
+                ]
+                if len(matched) == 1:
+                    method_name = matched[0].name
+                    docstring = matched[0].judgement
+                else:
+                    return self.stopped_evaluation(
+                        NeedsInput(
+                            f"embedded branch on `{metrics.member_name}` at "
+                            f"{consumer.symbol}:{consumer.line} needs one matching entry in "
+                            "`consumer_methods` (found "
+                            f"{len(matched)})" + existing_dispatches,
+                            NeededInput.OWNER_PICK,
+                        )
+                    )
+            elif pick is not None and embedded_count == 1:
+                method_name = pick.name
+                docstring = pick.judgement
+            else:
+                probe_name = "__nra_probe_answer_method"
+                try:
+                    ConstantAnswerPushProof.proved(
+                        snapshot,
+                        consumer_target,
+                        consumer.line,
+                        base_target,
+                        metrics.member_name,
+                        probe_name,
+                        None,
+                        family=family,
+                    )
+                except ValueError as error:
+                    return self.stopped_evaluation(error)
+                if embedded_count > 1:
+                    sites = ", ".join(
+                        f"{site.symbol}:{site.line}" for site in embedded_consumers
+                    )
+                    return self.stopped_evaluation(
+                        NeedsInput(
+                            f"multiple embedded branches ({embedded_count}) on `{metrics.member_name}` "
+                            f"can push onto `{base_indexed.qualname}` ({sites}); supply `owner` "
+                            f"`{metrics.consumer_symbol}` with `consumer_methods` entries "
+                            "(`line`, `name`, `judgement`) in `--codemod-owner-picks`"
+                            + existing_dispatches,
+                            NeededInput.OWNER_PICK,
+                        )
+                    )
+                return self.stopped_evaluation(
+                    NeedsInput(
+                        f"embedded branch on `{metrics.member_name}` in `{consumer.symbol}` "
+                        f"can push onto `{base_indexed.qualname}`; supply `owner` "
+                        f"`{metrics.consumer_symbol}` with a method name and one-line judgement "
+                        "in `--codemod-owner-picks`" + existing_dispatches,
+                        NeededInput.OWNER_PICK,
+                    )
+                )
+            consumers.append(
+                ConstantAnswerPushConsumer(
+                    target=consumer_target,
+                    test_line=consumer.line,
+                    method_name=method_name,
+                    docstring=docstring,
+                )
+            )
+        chosen_names = [entry.method_name for entry in consumers]
+        if len(set(chosen_names)) != len(chosen_names):
+            return self.stopped_evaluation(
+                NeedsInput(
+                    f"pushed method names for `{metrics.member_name}` on `{base_indexed.qualname}` "
+                    f"must be distinct (got {chosen_names})",
+                    NeededInput.OWNER_PICK,
+                )
+            )
+
+        operation = PushConstantSubtypeAnswerOperation(
+            target=base_target,
+            member_name=metrics.member_name,
+            consumers=tuple(consumers),
+            delete_if_unread=True,
+        )
+        recipe = RefactorRecipe(
+            recipe_id=f"{finding.stable_id}-push-constant-subtype-answer",
+            reason=(
+                f"Pushes branch consumer(s) of `{base_indexed.qualname}.{metrics.member_name}` "
+                "onto polymorphic methods on the family." + existing_dispatches
+            ),
+        ).with_operation(operation)
+        try:
+            sim = recipe.simulate(snapshot)
+            if not sim.is_clean:
+                return self.stopped_evaluation(
+                    NeedsInput(
+                        f"pushing `{metrics.member_name}` consumers produced conflicting edits",
+                        NeededInput.SOURCE_CHANGE,
+                    )
+                )
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+
+        return self.executable_evaluation(recipe)
+
 
 class OwnStateBranchAnswerDetector(
     RelocationDetector,
-    OwnStateBranchAnswerFindingRecipeSynthesizer,
+    FindingEvidenceActionKeysMixin,
+    PrewarmTypeCheckerMixin,
+    FindingRecipeSynthesizer,
+    OwnStateBranchAnswerConcept,
 ):
     """A frozen record's `-> bool` derived from its own state, and branches on it."""
 
@@ -940,6 +1218,181 @@ class OwnStateBranchAnswerDetector(
             *super().evidence(sites, context),
             *self.consumers(sites, context).locations(),
         )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None or not isinstance(
+            finding.metrics, OwnStateBranchAnswerMetrics
+        ):
+            return self.rejected_evaluation(
+                "splitting an own-state branch answer needs source context and structured metrics",
+                (NeededInput.PROOF,),
+            )
+        metrics = finding.metrics
+        if not metrics.consumer_locations:
+            return self.rejected_evaluation(
+                "finding carries no branch-read consumers",
+                (NeededInput.PROOF,),
+            )
+        snapshot = context.execution_snapshot()
+        classes = snapshot.overlap_class_index.classes_by_symbol
+        record_indexed = classes.get(metrics.record_symbol)
+        if record_indexed is None:
+            return self.rejected_evaluation(
+                f"record `{metrics.record_symbol}` left the source",
+                (NeededInput.PROOF,),
+            )
+        record_target = source_rewrite_target(record_indexed)
+        pick = metrics.picked_base
+
+        # Inspect consumers to see which ones are auto-named whole functions vs embedded,
+        # deduplicating two same-predicate tests that share the exact same replaced span
+        # (e.g. `self.has_weights() or other.has_weights()`).
+        embedded_indices: list[int] = []
+        consumer_entries: list[tuple[SourceRewriteTarget, int, str | None, str | None]] = []
+        seen_spans: set[tuple[str, int, int]] = set()
+        for consumer in metrics.consumer_locations:
+            consumer_target = SourceRewriteTarget(
+                file_path=consumer.file_path, qualname=consumer.symbol
+            )
+            try:
+                _path, _enclosure, function = TypeTestDispatchProof.locate_function(
+                    snapshot, consumer_target, test_line=consumer.line
+                )
+            except ValueError as error:
+                return self.stopped_evaluation(error)
+            raw_site = find_answer_dispatch_site(
+                function, consumer.line, metrics.member_name, InstanceDispatchKind()
+            )
+            if raw_site is None:
+                return self.stopped_evaluation(
+                    NeedsInput(
+                        f"branch on `{metrics.member_name}` at {consumer.file_path}:{consumer.line} "
+                        "is not a pushable dispatch shape",
+                        NeededInput.SOURCE_CHANGE,
+                    )
+                )
+            span_geom = SourceTextGeometry(
+                snapshot.sources_by_file_path[consumer.file_path]
+            )
+            rep_start, rep_end = raw_site.dispatch.replaced_offsets(span_geom)
+            span_key = (consumer.file_path, rep_start, rep_end)
+            if span_key in seen_spans:
+                continue
+            seen_spans.add(span_key)
+            is_dunder = function.name.startswith("__") and function.name.endswith("__")
+            if raw_site.dispatch.is_whole_function and not is_dunder:
+                consumer_entries.append(
+                    (consumer_target, consumer.line, function.name, ast.get_docstring(function))
+                )
+            else:
+                embedded_indices.append(len(consumer_entries))
+                consumer_entries.append((consumer_target, consumer.line, None, None))
+
+        needs_method_name = bool(embedded_indices)
+        if pick is None or (needs_method_name and not pick.hoisted_name):
+            probe_consumers = tuple(
+                ConstantAnswerPushConsumer(
+                    target=c_target,
+                    test_line=c_line,
+                    method_name=c_name or f"__nra_own_state_method_{idx}",
+                    docstring=c_doc,
+                )
+                for idx, (c_target, c_line, c_name, c_doc) in enumerate(consumer_entries)
+            )
+            try:
+                OwnStateBranchAnswerProof.proved(
+                    snapshot,
+                    record_target,
+                    metrics.member_name,
+                    "__NraOwnStateSubtype",
+                    "Nominal state subtype.",
+                    probe_consumers,
+                )
+            except ValueError as error:
+                return self.stopped_evaluation(error)
+            if len(embedded_indices) > 1:
+                return self.stopped_evaluation(
+                    NeedsInput(
+                        f"`{metrics.record_qualname}.{metrics.member_name}` has {len(embedded_indices)} "
+                        "embedded branch consumers; supply per-consumer method names via JSON replay",
+                        NeededInput.OWNER_PICK,
+                    )
+                )
+            method_hint = (
+                " and `hoisted_name` (pushed method name)"
+                if needs_method_name
+                else ""
+            )
+            return self.stopped_evaluation(
+                NeedsInput(
+                    f"own-state predicate `{metrics.record_qualname}.{metrics.member_name}` can split into a subtype; "
+                    f"supply `owner` `{metrics.record_qualname}.{metrics.member_name}` with `name` (True-state subtype class), "
+                    f"`judgement` (one-line docstring){method_hint} in `--codemod-owner-picks`",
+                    NeededInput.OWNER_PICK,
+                )
+            )
+
+        used_method_names: set[str] = set(record_indexed.member_binding_names)
+        for desc_symbol in snapshot.overlap_class_index.descendant_symbols(metrics.record_symbol):
+            desc = classes.get(desc_symbol)
+            if desc is not None:
+                used_method_names.update(desc.member_binding_names)
+        for _t, _l, c_name, _d in consumer_entries:
+            if c_name is not None:
+                used_method_names.add(c_name)
+
+        def _allocate_embedded_name(base_name: str) -> str:
+            candidate = require_fresh_declaration_name(
+                base_name,
+                used_method_names,
+                kind="method",
+            )
+            used_method_names.add(candidate)
+            return candidate
+
+        try:
+            resolved_consumers = tuple(
+                ConstantAnswerPushConsumer(
+                    target=c_target,
+                    test_line=c_line,
+                    method_name=(
+                        c_name
+                        if c_name is not None
+                        else _allocate_embedded_name(pick.hoisted_name or "")
+                    ),
+                    docstring=c_doc if c_name is not None else pick.hoisted_judgement,
+                )
+                for c_target, c_line, c_name, c_doc in consumer_entries
+            )
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        operation = OwnStateBranchAnswerOperation(
+            target=record_target,
+            member_name=metrics.member_name,
+            subtype_name=pick.name,
+            subtype_docstring=pick.judgement,
+            consumers=resolved_consumers,
+        )
+        try:
+            proof = OwnStateBranchAnswerProof.proved(
+                snapshot,
+                record_target,
+                metrics.member_name,
+                pick.name,
+                pick.judgement,
+                resolved_consumers,
+            )
+            recipe = RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+                reason=proof.rationale(),
+            ).with_proved_operation(operation, snapshot)
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)
 
 
 class LambdaFoldDetector(FamilyMemberRelocationDetector):
@@ -1122,7 +1575,10 @@ class _ZeroOneOverrideContext:
 
 class ZeroOneTupleDetector(
     JoinedRestatedFactDetector[_ZeroOneOverrideContext, RestatingSite],
-    ZeroOneTupleFindingRecipeSynthesizer,
+    FindingEvidenceActionKeysMixin,
+    PrewarmTypeCheckerMixin,
+    FindingRecipeSynthesizer,
+    ZeroOneTupleFamilyConcept,
 ):
     """A function whose returns are all `()` or `(x,)`, with both."""
 
@@ -1294,10 +1750,80 @@ class ZeroOneTupleDetector(
         del context
         return f"`{sites[0].symbol}` encodes absence as a 0/1 tuple: it returns `()` on one path and `(x,)` on another."
 
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None or not finding.evidence:
+            return self.rejected_evaluation(
+                "0/1 tuple refactoring requires source context and finding evidence",
+                (NeededInput.PROOF,),
+            )
+        if not isinstance(finding.metrics, ZeroOneTupleMetrics):
+            return self.rejected_evaluation(
+                "0/1 tuple finding is missing structured metrics",
+                (NeededInput.PROOF,),
+            )
+        metrics = finding.metrics
+        snapshot = context.execution_snapshot()
+        target = self.primary_evidence_target(finding)
+        pick = metrics.picked_base
+        if pick is None:
+            try:
+                probe_proof = ZeroOneTupleProof.proved(
+                    snapshot,
+                    target,
+                    "_NraZeroOneTupleFamily",
+                    "Nominal held/absent family.",
+                    "apply",
+                )
+            except ValueError as error:
+                return self.stopped_evaluation(error)
+            loop_hint = probe_proof.pushed_loop_plan.owner_pick_hint()
+            return self.stopped_evaluation(
+                NeedsInput(
+                    f"0/1 tuple return in `{metrics.function_symbol}` can become a held/absent family; "
+                    f"supply `owner` `{metrics.function_symbol}` with `name` (family base class) "
+                    f"and `judgement` (one-line docstring){loop_hint} in `--codemod-owner-picks`",
+                    NeededInput.OWNER_PICK,
+                )
+            )
+        family_name = pick.name
+        family_docstring = pick.judgement
+        method_name = pick.hoisted_name or "apply"
+        method_docstring = pick.hoisted_judgement
+        try:
+            proof = ZeroOneTupleProof.proved(
+                snapshot,
+                target,
+                family_name,
+                family_docstring,
+                method_name,
+                method_docstring,
+            )
+            operation = ZeroOneTupleToFamilyOperation(
+                target=target,
+                family_name=family_name,
+                family_docstring=family_docstring,
+                method_name=method_name,
+                method_docstring=method_docstring,
+            )
+            recipe = RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+                reason=proof.rationale(),
+            ).with_proved_operation(operation, snapshot)
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)
+
 
 class ThreadedAbsenceDetector(
     JoinedRestatedFactDetector[frozenset[str], RestatingSite],
-    ThreadedAbsenceFindingRecipeSynthesizer,
+    FindingEvidenceActionKeysMixin,
+    PrewarmTypeCheckerMixin,
+    FindingRecipeSynthesizer,
+    ThreadedAbsenceFamilyConcept,
 ):
     """An undefaulted `X | None` parameter compared with None in its own body, or
     the `None` default its private callees are passed."""
@@ -1368,6 +1894,88 @@ class ThreadedAbsenceDetector(
             f"{sites[0].symbol} takes `{sites[0].group}` as `X | None` and probes it "
             f"{len(sites)} time(s): {probes}."
         )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None or not finding.evidence:
+            return self.rejected_evaluation(
+                "threaded-absence refactoring requires source context and finding evidence",
+                (NeededInput.PROOF,),
+            )
+        if not isinstance(finding.metrics, ThreadedAbsenceMetrics):
+            return self.rejected_evaluation(
+                "threaded-absence finding is missing structured metrics",
+                (NeededInput.PROOF,),
+            )
+        metrics = finding.metrics
+        snapshot = context.execution_snapshot()
+        primary = finding.evidence[0]
+        target = SourceRewriteTarget(
+            file_path=primary.file_path, qualname=primary.symbol
+        )
+        probe_line = metrics.probe_lines[0] if metrics.probe_lines else primary.line
+        pick = metrics.picked_base
+        if pick is None:
+            try:
+                probe_proof = ThreadedAbsenceProof.proved(
+                    snapshot,
+                    target,
+                    metrics.parameter_name,
+                    probe_line,
+                    "__NraThreadedAbsenceFamily",
+                    "Nominal held/absent family.",
+                    "__nra_threaded_absence_method",
+                )
+            except ValueError as error:
+                return self.stopped_evaluation(error)
+            default_method_hint = (
+                f" (defaults to `{probe_proof.function.name}` if `hoisted_name` is omitted)"
+                if probe_proof.site.is_whole_function
+                else "; also supply `hoisted_name` for the method name"
+            )
+            return self.stopped_evaluation(
+                NeedsInput(
+                    f"threaded absence on `{metrics.parameter_name}` in `{metrics.function_symbol}` "
+                    f"can become a held/absent family; supply `owner` `{metrics.function_symbol}` "
+                    f"with `name` (family base class) and `judgement` (one-line docstring)"
+                    f"{default_method_hint} in `--codemod-owner-picks`",
+                    NeededInput.OWNER_PICK,
+                )
+            )
+        family_name = pick.name
+        family_docstring = pick.judgement
+        method_name = pick.hoisted_name or primary.symbol.rsplit(".", 1)[-1]
+        method_docstring = pick.hoisted_judgement
+        try:
+            proof = ThreadedAbsenceProof.proved(
+                snapshot,
+                target,
+                metrics.parameter_name,
+                probe_line,
+                family_name,
+                family_docstring,
+                method_name,
+                method_docstring,
+            )
+            operation = ThreadedAbsenceToFamilyOperation(
+                target=target,
+                parameter_name=metrics.parameter_name,
+                probe_line=probe_line,
+                family_name=family_name,
+                family_docstring=family_docstring,
+                method_name=method_name,
+                method_docstring=method_docstring,
+            )
+            recipe = RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+                reason=proof.rationale(),
+            ).with_proved_operation(operation, snapshot)
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)
 
 
 class ChurchEncodedDispatchDetector(FamilyMemberRelocationDetector):

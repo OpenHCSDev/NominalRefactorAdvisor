@@ -78,22 +78,16 @@ from nominal_refactor_advisor.codemod_static_projection_source import (
     StaticProjectionCallModuleFamily,
 )
 from nominal_refactor_advisor.codemod_foreign_family_recipe import (
-    ForeignAdapterBindChainFindingRecipeSynthesizer,
-    StaticProjectionAdapterFindingRecipeSynthesizer,
     ForeignFamilySiteFindingRecipeSynthesizer,
 )
 from nominal_refactor_advisor.codemod_foreign_family_source import (
     ForeignFamilyFilterModuleFamily,
 )
 from nominal_refactor_advisor.refactors.finding_recipes import (
-    KeyedMirrorFindingRecipeSynthesizer,
-    ParallelMirroredLeafFamilyFindingRecipeSynthesizer,
     SemanticMirrorFindingRecipeEvaluator,
     SourceDesignLeadRecipeSynthesizer,
-    TypedMirrorFindingRecipeSynthesizer,
 )
 from nominal_refactor_advisor.refactors.latent_roster import (
-    LatentImplementationRosterFindingRecipeSynthesizer,
     concrete_descendants_of,
     is_effectively_abstract_class,
 )
@@ -116,13 +110,9 @@ from nominal_refactor_advisor.refactors.autoregister import (
 )
 from nominal_refactor_advisor.refactors.dispatch_polymorphism import (
     LiteralDispatchLeadRecipeSynthesizer,
-    NumericLiteralDispatchFindingRecipeSynthesizer,
 )
 from nominal_refactor_advisor.refactors.hand_rolled_registration import (
     HandRolledRegistrationFindingRecipeSynthesizer,
-)
-from nominal_refactor_advisor.refactors.repeated_builder import (
-    RepeatedBuilderCallFindingRecipeSynthesizer,
 )
 from nominal_refactor_advisor.registration_facets import CompactManualSubclassRosterRoot
 from nominal_refactor_advisor.semantic_identity import (
@@ -169,7 +159,6 @@ from nominal_refactor_advisor.detectors._base import (
     CompactClassRepositoryCandidateDetector,
     CompactClassRepositoryContext,
     CompactContextCandidateDetector,
-    CompactGroupedShapeIssueDetector,
     CompactModuleProjectionDetectorMixin,
     CompactMultiProjectionCandidateDetector,
     CompactProjectionGroups,
@@ -199,6 +188,43 @@ from nominal_refactor_advisor.detectors._substrate_support import _constant_stri
 from nominal_refactor_advisor.detectors._base import high_confidence_certified_spec
 from nominal_refactor_advisor.codemod import ForeignFamilyRoutingConcept
 from nominal_refactor_advisor.refactors.function_operations import RouteForeignFamilyFilterOperation
+from nominal_refactor_advisor.refactors.function_operations import FoldAdapterBindChainOperation
+from nominal_refactor_advisor.codemod import ForeignAdapterBindChainConcept
+from nominal_refactor_advisor.source_index import AstTargetNodeKind
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.refactors.function_operations import ProjectStaticCallsToAdapterOperation
+from nominal_refactor_advisor.codemod_target_selectors import SourceIndexTargetSelector
+from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
+from nominal_refactor_advisor.codemod import StaticProjectionAdapterConcept
+from nominal_refactor_advisor.observation_shapes import StaticProjectionSiteShape
+from nominal_refactor_advisor.refactors.dispatch_polymorphism import LiteralDispatchFindingRecipeSynthesizer
+from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
+from nominal_refactor_advisor.refactors.finding_recipes import DescentFindingRecipeSynthesizer
+from nominal_refactor_advisor.descent import KeyedMirror
+from nominal_refactor_advisor.refactors.class_member_authority import FactorParallelMirroredLeafFamilyOperation
+from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
+from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
+from nominal_refactor_advisor.refactors.projection_descent import TypedMirror
+from nominal_refactor_advisor.refactors.latent_roster import DeriveLatentImplementationRosterOperation
+from nominal_refactor_advisor.refactor_concepts import LatentImplementationRosterConcept
+from nominal_refactor_advisor.refactors.latent_roster import LatentRosterDerivationProof
+from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
+from nominal_refactor_advisor.codemod_authority_claims import AstTargetAuthorityClaim
+from nominal_refactor_advisor.source_index import AstTargetDigest
+from nominal_refactor_advisor.ast_projection import CallKeywords
+from nominal_refactor_advisor.refactor_concepts import ConstructorKwargCollapseConcept
+from nominal_refactor_advisor.codemod_runtime import DelegatedRecipeDeclaration
+from nominal_refactor_advisor.refactors.repeated_builder import DeriveRepeatedBuilderAuthorityOperation
+from nominal_refactor_advisor.codemod_runtime import ExecutableRecipeEvaluation
+from nominal_refactor_advisor.finding_recipe_actions import FindingRecipeActionKey
+from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.needed_input import NeedsInput
+from nominal_refactor_advisor.refactors.repeated_builder import RepeatedBuilderAuthorityRecipeParts
+from nominal_refactor_advisor.codemod_paths import SourcePathResolutionAuthority
 
 
 class LiteralDispatchFindingFactory:
@@ -1727,8 +1753,10 @@ class KeywordBundle:
 class RepeatedBuilderCallDetector(
     CompactClassIndexMultiProjectionDetector,
     SsotAuthorityBoundaryDetector,
-    RepeatedBuilderCallFindingRecipeSynthesizer,
     IssueDetector,
+    DelegatedRecipeDeclaration,
+    FindingRecipeSynthesizer,
+    ConstructorKwargCollapseConcept,
 ):
     module_projection_families = (
         RepeatedBuilderCallShapeProjectionFamily,
@@ -1988,6 +2016,259 @@ class RepeatedBuilderCallDetector(
                     name for name in first.identity_field_names if name in bundle.field_names
                 ),
             ),
+        )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None:
+            return self.rejected_evaluation(
+                "repeated-builder authority extraction requires a source selector context",
+                (NeededInput.PROOF,),
+            )
+        if context.class_family_index is None:
+            context = context.execution_snapshot()
+        parts, rejection_error = self.recipe_parts_for_finding(finding, context)
+        if rejection_error is not None:
+            return self.stopped_evaluation(rejection_error)
+        if parts is None:
+            return self.rejected_evaluation(
+                "repeated-builder authority extraction found no recipe parts",
+                (NeededInput.OPERATION,),
+            )
+        return ExecutableRecipeEvaluation(
+            executable_recipe=parts.recipe_for(finding),
+            evaluation_declaration_type=parts.derivation.executable_declaration_type,
+        )
+
+    def recipe_parts_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext,
+    ) -> tuple[RepeatedBuilderAuthorityRecipeParts | None, ValueError | None]:
+        try:
+            expected_constructor = (
+                finding.metrics.plan_mapping_name
+                if isinstance(finding.metrics, MappingMetrics)
+                else None
+            )
+            evidence_targets = tuple(
+                self.evidence_target(
+                    context,
+                    evidence,
+                    constructor_name=expected_constructor,
+                )
+                for evidence in finding.evidence
+            )
+            constructor_symbols = frozenset(
+                context.class_reference_resolver_for_source_path(
+                    target.file_path
+                ).symbol_for_reference(call.func)
+                for target, call in evidence_targets
+            )
+            if None in constructor_symbols or len(constructor_symbols) != 1:
+                raise NeedsInput(
+                    "Repeated-builder evidence must resolve one nominal constructor",
+                    NeededInput.OPERATION,
+                )
+            constructor_symbol = cast(str, next(iter(constructor_symbols)))
+            indexed_class = context.required_class_family_index.class_for(
+                constructor_symbol
+            )
+            if indexed_class is None:
+                raise NeedsInput(
+                    "Repeated-builder constructor is absent from the class index",
+                    NeededInput.OPERATION,
+                )
+            authority_target_ids = SourceIndexTargetSelector(
+                node_kinds=(AstTargetNodeKind.CLASS,),
+                file_paths=(indexed_class.file_path,),
+                qualnames=(indexed_class.qualname,),
+            ).target_ids(context)
+            if len(authority_target_ids) != 1:
+                raise NeedsInput(
+                    "Repeated-builder constructor must resolve to one exact class",
+                    NeededInput.OPERATION,
+                )
+            constructor_target = context.source_index.target_by_id[
+                authority_target_ids[0]
+            ]
+            projection_target = self.unique_constructor_participant(
+                context,
+                evidence_targets,
+                constructor_symbol,
+            )
+            operation = DeriveRepeatedBuilderAuthorityOperation(
+                target=SourceRewriteTarget(target_id=constructor_target.target_id),
+                projection_target=SourceRewriteTarget.from_semantic_target(
+                    projection_target
+                ),
+            )
+            derivation = operation.required_derivation(context)
+            evidence_source_identities = frozenset(
+                (target.target_id, call.lineno, call.col_offset)
+                for target, call in evidence_targets
+            )
+            if not evidence_source_identities.issubset(
+                frozenset(
+                    call_site.source_identity for call_site in derivation.call_sites
+                )
+            ):
+                raise NeedsInput(
+                    "Repeated-builder evidence does not belong to the unique "
+                    "current proven family",
+                    NeededInput.OPERATION,
+                )
+            derivation.required_source_edits(context)
+        except ValueError as error:
+            return None, error
+        return (
+            RepeatedBuilderAuthorityRecipeParts(
+                authority_claim=AstTargetAuthorityClaim.from_target(
+                    derivation.authority_target(context),
+                    authority_kind=derivation.authority_kind,
+                ),
+                operation=operation,
+                derivation=derivation,
+            ),
+            None,
+        )
+
+    @staticmethod
+    def evidence_target(
+        context: CodemodSelectorContext,
+        evidence: SourceLocation,
+        *,
+        constructor_name: str | None = None,
+    ) -> tuple[AstTargetDigest, ast.Call]:
+        source_path = SourcePathResolutionAuthority.from_source_index(
+            evidence.file_path,
+            context.source_index,
+        ).required_path()
+        target_ids = SourceIndexTargetSelector.for_function_or_method(
+            file_path=source_path,
+            qualname=evidence.subject_symbol,
+        ).target_ids(context)
+        if len(target_ids) != 1:
+            raise NeedsInput(
+                "Repeated-builder evidence must resolve one exact participant",
+                NeededInput.OPERATION,
+            )
+        target = context.source_index.target_by_id[target_ids[0]]
+        node = context.ast_target_nodes_by_id.get(target.target_id)
+        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            raise NeedsInput(
+                "Repeated-builder participant must be a function",
+                NeededInput.OPERATION,
+            )
+        resolver = context.class_reference_resolver_for_source_path(source_path)
+        nominal_calls = tuple(
+            child
+            for child in walk_function_body_nodes(node.body)
+            if isinstance(child, ast.Call)
+            and child.lineno == evidence.line
+            and resolver.symbol_for_reference(child.func) is not None
+        )
+        if len(nominal_calls) > 1 and constructor_name is not None:
+            matched_by_name = tuple(
+                call
+                for call in nominal_calls
+                if (symbol := resolver.symbol_for_reference(call.func)) is not None
+                and symbol.rsplit(".", 1)[-1] == constructor_name
+            )
+            if len(matched_by_name) == 1:
+                nominal_calls = matched_by_name
+        if len(nominal_calls) != 1:
+            raise NeedsInput(
+                "Repeated-builder evidence line must identify one nominal "
+                "constructor call",
+                NeededInput.OPERATION,
+            )
+        return target, nominal_calls[0]
+
+    @staticmethod
+    def unique_constructor_participant(
+        context: CodemodSelectorContext,
+        evidence_targets: tuple[tuple[AstTargetDigest, ast.Call], ...],
+        constructor_symbol: str,
+    ) -> AstTargetDigest:
+        participants = tuple(
+            dict.fromkeys(target for target, _call in evidence_targets)
+        )
+        candidates = tuple(
+            target
+            for target in participants
+            for node in FunctionDefinition.within(
+                (context.ast_target_nodes_by_id.get(target.target_id),)
+            )
+            if sum(
+                1
+                for call in walk_function_body_nodes(node.body)
+                if isinstance(call, ast.Call)
+                and context.class_reference_resolver_for_source_path(
+                    target.file_path
+                ).symbol_for_reference(call.func)
+                == constructor_symbol
+            )
+            == 1
+        )
+        if not candidates:
+            schema_candidates: list[AstTargetDigest] = []
+            for target in participants:
+                for node in FunctionDefinition.within(
+                    (context.ast_target_nodes_by_id.get(target.target_id),)
+                ):
+                    resolver = context.class_reference_resolver_for_source_path(
+                        target.file_path
+                    )
+                    matched_calls = tuple(
+                        call
+                        for call in walk_function_body_nodes(node.body)
+                        if isinstance(call, ast.Call)
+                        and resolver.symbol_for_reference(call.func)
+                        == constructor_symbol
+                    )
+                    if not matched_calls:
+                        continue
+                    schemas = {
+                        CallKeywords.of(call.keywords).names
+                        for call in matched_calls
+                        if not call.args and not CallKeywords.of(call.keywords).splats
+                    }
+                    if len(schemas) == 1 and len(matched_calls) == sum(
+                        1
+                        for call in matched_calls
+                        if not call.args and not CallKeywords.of(call.keywords).splats
+                    ):
+                        schema_candidates.append(target)
+            candidates = tuple(schema_candidates)
+        if not candidates:
+            raise NeedsInput(
+                "Repeated-builder evidence has no participant with one nominal "
+                "constructor call",
+                NeededInput.OPERATION,
+            )
+        return candidates[0]
+
+    def action_keys_for_finding(
+        self,
+        finding: RefactorFinding,
+    ) -> tuple[FindingRecipeActionKey, ...]:
+        if not isinstance(finding.metrics, MappingMetrics):
+            return ()
+        constructor_name = finding.metrics.plan_mapping_name
+        if constructor_name is None:
+            return ()
+        subjects = {
+            (evidence.file_path, evidence.subject_symbol)
+            for evidence in finding.evidence
+        }
+        subjects.add((finding.evidence[0].file_path, constructor_name))
+        return FindingRecipeActionKey.from_finding_file_subjects(
+            finding,
+            sorted(subjects),
         )
 
 
@@ -2455,8 +2736,10 @@ class LatentRosterObservationFamily(CollectedFamily[LatentRosterObservation]):
 
 
 class LatentImplementationRosterDetector(
-    LatentImplementationRosterFindingRecipeSynthesizer,
     _CompactConcreteFamilyDetectorBase[LatentImplementationRosterCandidate],
+    FindingEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    LatentImplementationRosterConcept,
 ):
     supports_focused_report_scope = True
     compact_report_context_promotion_predicate = staticmethod(_target_has_latent_roster)
@@ -2586,6 +2869,63 @@ class LatentImplementationRosterDetector(
                 class_names=roster_candidate.concrete_class_names,
             ),
         )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if (
+            context is None
+            or not isinstance(finding.metrics, RegistrationMetrics)
+            or len(finding.evidence) < 2
+        ):
+            return self.rejected_evaluation(
+                "deriving a latent implementation roster needs source context, roster location, and base class location",
+                (NeededInput.PROOF,),
+            )
+        roster_loc = finding.evidence[0]
+        base_loc = finding.evidence[1]
+        roster_name = finding.metrics.registry_name or roster_loc.symbol
+        snapshot = context.execution_snapshot()
+        classes = snapshot.overlap_class_index.classes_by_symbol
+        base_matches = [
+            indexed
+            for indexed in classes.values()
+            if indexed.file_path == base_loc.file_path
+            and (
+                indexed.qualname == base_loc.symbol
+                or indexed.simple_name == base_loc.symbol
+            )
+            and abs(indexed.line - base_loc.line) <= 5
+        ]
+        if len(base_matches) != 1:
+            return self.rejected_evaluation(
+                f"base class `{base_loc.symbol}` at {base_loc.file_path}:{base_loc.line} "
+                "does not resolve uniquely",
+                (NeededInput.PROOF,),
+            )
+        base_target = source_rewrite_target(base_matches[0])
+        try:
+            proof = LatentRosterDerivationProof.proved(
+                snapshot,
+                roster_loc.file_path,
+                roster_name,
+                roster_loc.line,
+                base_target,
+            )
+            operation = DeriveLatentImplementationRosterOperation(
+                target=base_target,
+                roster=roster_loc.line_reference,
+                roster_name=roster_name,
+            )
+            recipe = RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+                reason=proof.rationale(),
+            ).with_proved_operation(operation, snapshot)
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)
 
 
 def _compact_class_display_name(
@@ -3190,7 +3530,9 @@ class PredicateSelectedConcreteFamilyDetector(
 
 class ParallelMirroredLeafFamilyDetector(
     _CompactConcreteFamilyDetectorBase[ParallelMirroredLeafFamilyComponent],
-    ParallelMirroredLeafFamilyFindingRecipeSynthesizer,
+    FindingEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    ClassFamilyAuthorityConcept,
 ):
     supports_focused_report_scope = True
     finding_spec = high_confidence_spec(
@@ -3299,11 +3641,50 @@ class ParallelMirroredLeafFamilyDetector(
             ),
         )
 
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None:
+            return self.rejected_evaluation(
+                "parallel leaf-family factoring requires source context",
+                (NeededInput.PROOF,),
+            )
+        authority_location = finding.authority_evidence
+        if authority_location is None:
+            return self.rejected_evaluation(
+                "parallel leaf-family finding lacks authority evidence",
+                (NeededInput.PROOF,),
+            )
+        try:
+            snapshot = context.execution_snapshot()
+            authority_target = snapshot.required_class_target_for_authority_evidence(
+                authority_location
+            )
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(
+            RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-factor-parallel-leaf-family",
+                reason=(
+                    "Move exact role behavior to one authority per role and compose "
+                    "each domain leaf through MRO."
+                ),
+            ).with_operation(
+                FactorParallelMirroredLeafFamilyOperation(
+                    target=SourceRewriteTarget(target_id=authority_target.target_id),
+                    rationale="",
+                )
+            )
+        )
+
 
 class TypeKeyedBehaviorProjectionDetector(
     CompactClassRepositoryCandidateDetector[TypeKeyedBehaviorProjectionComponent],
     SsotAuthorityBoundaryDetector,
-    TypedMirrorFindingRecipeSynthesizer,
+    DescentFindingRecipeSynthesizer,
+    ClassFamilyAuthorityConcept,
 ):
     supports_focused_report_scope = True
     finding_spec = high_confidence_spec(
@@ -3384,11 +3765,28 @@ class TypeKeyedBehaviorProjectionDetector(
             authority_evidence=component.authority_evidence,
         )
 
+    descent_types = (TypedMirror,)
+
+    recipe_reason = (
+        "Move behavior from the external type-keyed projection onto "
+        "the nominal hierarchy that already owns its dispatch."
+    )
+
+    def target_evidence(
+        self, finding: RefactorFinding, authority: SourceLocation
+    ) -> SourceLocation:
+        """The projection root the finding's first evidence names."""
+
+        if not finding.evidence:
+            raise ValueError("typed_mirror finding lacks projection-root evidence")
+        return finding.evidence[0]
+
 
 class EnumKeyedDerivedMapFacadeDetector(
     CompactMultiProjectionCandidateDetector[EnumKeyedDerivedMapFacadeComponent],
     SsotAuthorityBoundaryDetector,
-    KeyedMirrorFindingRecipeSynthesizer,
+    DescentFindingRecipeSynthesizer,
+    ClassFamilyAuthorityConcept,
 ):
     finding_spec = high_confidence_spec(
         PatternId.NOMINAL_BOUNDARY,
@@ -3469,6 +3867,13 @@ class EnumKeyedDerivedMapFacadeDetector(
             projection_evidence=component.projection_evidence,
             authority_evidence=component.authority_evidence,
         )
+
+    descent_types = (KeyedMirror,)
+
+    recipe_reason = (
+        "Delete the enum and its map; the class family they restate answers "
+        "every lookup and reverse query."
+    )
 
 
 class ConcreteConfigFieldProbeDetector(
@@ -3930,7 +4335,7 @@ class GuardedStringCaseOwnershipLeadDetector(
 
 class NumericLiteralDispatchDetector(
     PerModuleIssueDetector,
-    NumericLiteralDispatchFindingRecipeSynthesizer,
+    LiteralDispatchFindingRecipeSynthesizer,
 ):
     finding_spec = certified_spec(
         PatternId.CLOSED_FAMILY_DISPATCH,
@@ -4245,7 +4650,9 @@ class ForeignFamilyRoutableFilterDetector(
 
 
 class ForeignAdapterBindChainDetector(
-    ForeignFamilySiteDetector, ForeignAdapterBindChainFindingRecipeSynthesizer
+    ForeignFamilySiteDetector,
+    ForeignFamilySiteFindingRecipeSynthesizer,
+    ForeignAdapterBindChainConcept,
 ):
     """Find bind chains that restate what a declared adapter family computes."""
 
@@ -4266,9 +4673,22 @@ class ForeignAdapterBindChainDetector(
         (ObservationTag.PARTIAL_VIEW,),
     )
 
+    operation_type = FoldAdapterBindChainOperation
+
+    site_family = ForeignAdapterBindChainModuleFamily
+
+    recipe_id_suffix = "fold-adapter-bind-chain"
+
+    recipe_reason = (
+        "Bindings read class by class from foreign nodes become property reads "
+        "of the adapter family that already implements them."
+    )
+
 
 class StaticProjectionAdapterCallDetector(
-    ForeignFamilySiteDetector, StaticProjectionAdapterFindingRecipeSynthesizer
+    ForeignFamilySiteDetector,
+    ForeignFamilySiteFindingRecipeSynthesizer,
+    StaticProjectionAdapterConcept,
 ):
     """Find static projection calls that a declared adapter family answers."""
 
@@ -4288,3 +4708,40 @@ class StaticProjectionAdapterCallDetector(
         (CapabilityTag.PROVENANCE,),
         (ObservationTag.PARTIAL_VIEW,),
     )
+
+    operation_type = ProjectStaticCallsToAdapterOperation
+
+    site_family = StaticProjectionCallModuleFamily
+
+    recipe_id_suffix = "project-static-calls-to-adapter"
+
+    recipe_reason = (
+        "Calls of a static projection class read the property of the same "
+        "name on the adapter family that already answers that question."
+    )
+
+    @classmethod
+    def operation_scope(
+        cls, file_path: str, site: ForeignFamilySiteShape
+    ) -> tuple[str, ...]:
+        """One operation per module and projector: it owns the module's imports."""
+
+        return (file_path, site.projector, site.family)
+
+    @classmethod
+    def checked_operation(
+        cls,
+        snapshot: CodemodSelectorContext,
+        file_path: str,
+        site: StaticProjectionSiteShape,
+    ) -> SourceReprovedOperation:
+        (target_id,) = SourceIndexTargetSelector(
+            node_kinds=(AstTargetNodeKind.MODULE,), file_paths=(file_path,)
+        ).target_ids(snapshot)
+        operation = cls.operation_type(
+            target=SourceRewriteTarget(target_id=target_id),
+            projector=site.projector,
+            family=site.family,
+        )
+        operation.source_edits_from_snapshot(snapshot.execution_snapshot())
+        return operation

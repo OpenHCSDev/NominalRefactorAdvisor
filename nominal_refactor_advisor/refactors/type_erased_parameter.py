@@ -350,63 +350,11 @@ class TightenTypeErasedParameterOperation(RepositorySourceReprovedOperation):
         return proof.render_edits(snapshot, self.rationale_text(proof.rationale()))
 
 
-class TypeErasedParameterFindingRecipeSynthesizer(
-    FindingEvidenceActionKeysMixin,
-    PrewarmTypeCheckerMixin,
-    FindingRecipeSynthesizer,
-    TypeErasedParameterConcept,
-):
-    """Synthesize parameter-tightening codemods for `type_erased_parameter` findings."""
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None or len(finding.evidence) < 2:
-            return self.rejected_evaluation(
-                "type-erased parameter synthesis needs source context and signature/assert locations",
-                (NeededInput.PROOF,),
-            )
-        param_loc = finding.evidence[0]
-        assert_loc = finding.evidence[1]
-        file_path = param_loc.file_path
-        param_name = param_loc.symbol.rsplit(".", 1)[-1]
-        snapshot = context.execution_snapshot()
-        enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(
-            file_path,
-            param_loc.line,
-            assert_loc.line,
-        )
-        if enclosing is not None:
-            target = SourceRewriteTarget(target_id=enclosing.target_id)
-        else:
-            target = SourceRewriteTarget(file_path=file_path)
-        try:
-            proof = TightenTypeErasedParameterProof.proved(
-                snapshot,
-                target,
-                param_name,
-                assert_loc.line,
-            )
-            operation = TightenTypeErasedParameterOperation(
-                target=target,
-                param_name=param_name,
-                assert_line=assert_loc.line,
-            )
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=proof.rationale(),
-            ).with_proved_operation(operation, snapshot)
-            return self.executable_evaluation(recipe)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
 
 
 __all__ = (
     "TightenTypeErasedParameterOperation",
     "TightenTypeErasedParameterProof",
-    "TypeErasedParameterFindingRecipeSynthesizer",
     "TypeErasedParameterSite",
     "find_type_erased_parameters_in_module",
 )

@@ -51,18 +51,21 @@ class InsertClassMemberOperation(SourceReprovedOperation, SourcePayloadOperation
         )
 
 
+
+
 @dataclass(frozen=True, kw_only=True)
-class RemoveFieldMetadataKeywordsOperation(
-    DeclaredCallSelection, RepositorySourceReprovedOperation
+class PruneFieldMetadataKeywordsOperation(
+    DeclaredCallSelection,
+    RepositorySourceReprovedOperation,
 ):
-    """Remove inert keyword expressions, retaining an emptied metadata constructor."""
+    """Remove inert keywords and elide metadata whose empty constructor is redundant."""
+
+    source_authority = PrunedFieldMetadataKeywordRemoval
 
     field_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+
     keyword_names: tuple[str, ...] = codemod_payload_field(
         StringArrayPayloadValueCodec()
-    )
-    source_authority: ClassVar[type[FieldMetadataKeywordRemoval]] = (
-        FieldMetadataKeywordRemoval
     )
 
     def __post_init__(self) -> None:
@@ -106,10 +109,3 @@ class RemoveFieldMetadataKeywordsOperation(
                 f"Remove selected metadata keywords from {owner.qualname}.{self.field_name}."
             ),
         )
-
-
-@dataclass(frozen=True, kw_only=True)
-class PruneFieldMetadataKeywordsOperation(RemoveFieldMetadataKeywordsOperation):
-    """Remove inert keywords and elide metadata whose empty constructor is redundant."""
-
-    source_authority = PrunedFieldMetadataKeywordRemoval

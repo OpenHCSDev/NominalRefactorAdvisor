@@ -31,7 +31,6 @@ from nominal_refactor_advisor.detectors._base import (
 from nominal_refactor_advisor.restated_fact_observations import RestatingSiteModule
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.refactors.declaration_reference import (
-    DeclarationReferenceFindingRecipeSynthesizer,
     ReferenceClassNameOperation,
     ReferenceEnumMemberOperation,
     ReferenceImportedModuleOperation,
@@ -54,6 +53,18 @@ from nominal_refactor_advisor.detectors._restated_facts import (
     RestatedFact,
     _listed,
 )
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
+from nominal_refactor_advisor.models import DeclarationReferenceMetrics
+from nominal_refactor_advisor.refactors.declaration_reference import DeclarationReferenceOperation
+from nominal_refactor_advisor.finding_recipe_actions import FindingRecipeActionKey
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
+from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.needed_input import NeedsInput
+from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
+from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 
 
 @dataclass(frozen=True)
@@ -132,7 +143,8 @@ def _module_declarations_semantically_equal(
 
 class RestatedIdentityDetector(
     JoinedRestatedFactDetector[DeclaredIdentities, RestatingSite],
-    DeclarationReferenceFindingRecipeSynthesizer,
+    FindingRecipeSynthesizer,
+    NominalBoundaryConcept,
 ):
     """A string literal that spells a declared class, module, family member or enum value in a position that uses it."""
 
@@ -482,6 +494,108 @@ class RestatedIdentityDetector(
         if site_kinds:
             return {"metrics": StoppedReferenceRewrites(site_kinds)}
         return {}
+
+    @classmethod
+    def reference_operations(cls) -> tuple[type[DeclarationReferenceOperation], ...]:
+        collected: list[type[DeclarationReferenceOperation]] = []
+        pending: list[type[DeclarationReferenceOperation]] = list(
+            DeclarationReferenceOperation.__subclasses__()
+        )
+        while pending:
+            candidate = pending.pop(0)
+            if candidate.position_tags:
+                collected.append(candidate)
+            pending.extend(candidate.__subclasses__())
+        return tuple(collected)
+
+    @classmethod
+    def prewarm_parallel_synthesis(
+        cls,
+        snapshot: CodemodSourceSnapshot,
+        findings: Sequence[RefactorFinding],
+    ) -> None:
+        if any(
+            isinstance(finding.metrics, DeclarationReferenceMetrics)
+            and finding.metrics.carried_rewrites
+            for finding in findings
+        ):
+            _ = snapshot.declared_identities
+
+    @staticmethod
+    def reference_metrics(finding: RefactorFinding) -> DeclarationReferenceMetrics:
+        """How the finding stands toward the scan's reference rewrites; a finding the detector gave no such record carries and is covered by none."""
+
+        metrics = finding.metrics
+        if isinstance(metrics, DeclarationReferenceMetrics):
+            return metrics
+        return DeclarationReferenceMetrics()
+
+    def carried(
+        self, finding: RefactorFinding
+    ) -> tuple[tuple[type[DeclarationReferenceOperation], tuple[str, ...]], ...]:
+        return tuple(
+            (operation, files)
+            for kind, files in self.reference_metrics(finding).carried_rewrites
+            for operation in self.reference_operations()
+            if kind in operation.position_tags
+        )
+
+    def action_keys_for_finding(
+        self, finding: RefactorFinding
+    ) -> tuple[FindingRecipeActionKey, ...]:
+        evidence = finding.primary_evidence
+        if evidence is None:
+            return ()
+        return FindingRecipeActionKey.from_finding_file_subjects(
+            finding,
+            tuple(
+                (evidence.file_path, f"<{operation.operation_key()}>")
+                for operation, _files in self.carried(finding)
+            ),
+        )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        evidence = finding.primary_evidence
+        if context is None or evidence is None:
+            return self.rejected_evaluation(
+                "a declaration reference needs the current source and a primary witness",
+                (NeededInput.PROOF,),
+            )
+        carried = self.carried(finding)
+        if not carried:
+            return self.reference_metrics(finding).uncarried_evaluation(self)
+        recipe = RefactorRecipe(
+            recipe_id=f"{finding.stable_id}-declaration-references",
+            reason="Write the scan's spelled declarations as the references they spell.",
+        )
+        for operation_type, files in carried:
+            for file_path in files:
+                operation = operation_type(
+                    target=SourceRewriteTarget(file_path=file_path)
+                )
+                try:
+                    rewritten = operation.rewritten_lines(context)
+                except SyntaxError as error:
+                    return self.rejected_evaluation(
+                        f"{operation_type.__name__} on {file_path}: {error}",
+                        (NeededInput.SOURCE_CHANGE,),
+                    )
+                except ValueError as error:
+                    return self.rejected_evaluation(
+                        f"{operation_type.__name__} on {file_path}: {error}",
+                        NeedsInput.needs_of(error),
+                    )
+                if not rewritten:
+                    return self.rejected_evaluation(
+                        f"{operation_type.__name__} no longer rewrites {file_path}",
+                        (NeededInput.PROOF,),
+                    )
+                recipe = recipe.with_operation(operation)
+        return self.executable_evaluation(recipe)
 
 
 __all__ = ("RestatedIdentityDetector",)

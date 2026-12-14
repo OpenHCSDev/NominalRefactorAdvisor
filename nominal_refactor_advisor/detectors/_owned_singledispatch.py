@@ -26,15 +26,21 @@ from nominal_refactor_advisor.detectors._base import (
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactors.owned_single_dispatch import (
-    OwnedSingleDispatchFindingRecipeSynthesizer,
-)
 from nominal_refactor_advisor.restated_fact_observations import (
     RestatingSiteFamily,
     RestatingSiteModule,
 )
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
+from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.refactors.owned_single_dispatch import OwnedSingleDispatchProof
+from nominal_refactor_advisor.refactors.owned_single_dispatch import PushOwnedSingleDispatchOperation
+from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
+from nominal_refactor_advisor.refactor_concepts import TypeTestDispatchConcept
 
 
 _DISPATCH_DECORATOR_NAMES = frozenset({"singledispatch", "singledispatchmethod"})
@@ -238,7 +244,9 @@ class OwnedSingleDispatchProjectionFamily(
 
 class OwnedSingleDispatchDetector(
     CompactMultiProjectionCandidateDetector[OwnedSingleDispatchCandidate],
-    OwnedSingleDispatchFindingRecipeSynthesizer,
+    FindingEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    TypeTestDispatchConcept,
 ):
     """Detect `@singledispatch` / `@singledispatchmethod` dispatching over owned classes."""
 
@@ -373,6 +381,35 @@ class OwnedSingleDispatchDetector(
                 ),
             ),
         )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None or not finding.evidence:
+            return self.rejected_evaluation(
+                "pushing an owned `@singledispatch` onto its class family needs source context and evidence",
+                (NeededInput.SOURCE_CHANGE,),
+            )
+        snapshot = context.execution_snapshot()
+        target = self.primary_evidence_target(finding)
+        try:
+            proof = OwnedSingleDispatchProof.require(snapshot, target)
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        operation = PushOwnedSingleDispatchOperation(
+            target=target,
+            method_name=proof.method_name,
+        )
+        try:
+            recipe = RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+                reason=proof.rationale(),
+            ).with_proved_operation(operation, context)
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)
 
 
 __all__ = (

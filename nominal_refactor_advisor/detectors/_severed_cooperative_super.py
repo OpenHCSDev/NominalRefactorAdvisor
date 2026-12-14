@@ -33,7 +33,6 @@ from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.severed_cooperative_super import (
-    SeveredCooperativeSuperFindingRecipeSynthesizer,
     SeveredCooperativeSuperSite,
     SeveredCooperativeSuperSpec,
     _is_abstract_method,
@@ -45,6 +44,18 @@ from nominal_refactor_advisor.restated_fact_observations import (
 )
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.codemod_authority_claims import AstTargetAuthorityClaim
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeActionKey
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
+from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
+from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
+from nominal_refactor_advisor.refactors.severed_cooperative_super import RestoreCooperativeSuperOperation
+from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
+from nominal_refactor_advisor.refactor_concepts import SeveredCooperativeSuperConcept
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 
 
 @dataclass(frozen=True)
@@ -337,9 +348,10 @@ def _find_severed_supers_from_compact(
 
 
 class SeveredCooperativeSuperDetector(
-    SeveredCooperativeSuperFindingRecipeSynthesizer,
     CompactClassIndexMultiProjectionDetector,
     IssueDetector,
+    FindingRecipeSynthesizer,
+    SeveredCooperativeSuperConcept,
 ):
     """Detect concrete subclass overrides that sever an inherited pure cooperative mixin `super()` chain."""
 
@@ -525,6 +537,82 @@ class SeveredCooperativeSuperDetector(
         return self._findings_from_sites(
             _find_severed_supers_from_compact(class_index, method_modules)
         )
+
+    def action_keys_for_finding(
+        self,
+        finding: RefactorFinding,
+    ) -> tuple[FindingRecipeActionKey, ...]:
+        primary = finding.evidence[0]
+        return FindingRecipeActionKey.from_finding_file_subjects(
+            finding,
+            ((primary.file_path, f"{primary.symbol}@{primary.line}"),),
+        )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None or len(finding.evidence) < 2:
+            return self.rejected_evaluation(
+                "restoring cooperative super() requires subclass and mixin evidence locations",
+                (NeededInput.PROOF,),
+            )
+        sub_loc = finding.evidence[0]
+        mixin_loc = finding.evidence[1]
+        if "." not in sub_loc.symbol or "." not in mixin_loc.symbol:
+            return self.rejected_evaluation(
+                "evidence symbols must name `Class.method` for subclass and mixin",
+                (NeededInput.PROOF,),
+            )
+        subclass_qualname, method_name = sub_loc.symbol.rsplit(".", 1)
+        mixin_qualname, _ = mixin_loc.symbol.rsplit(".", 1)
+        snapshot = context.execution_snapshot()
+        try:
+            sub_resolved = context.resolve_source_paths((sub_loc.file_path,))
+            mixin_resolved = context.resolve_source_paths((mixin_loc.file_path,))
+        except ValueError:
+            return self.rejected_evaluation(
+                "source paths for subclass or mixin could not be resolved",
+                (NeededInput.PROOF,),
+            )
+        if len(sub_resolved) != 1 or len(mixin_resolved) != 1:
+            return self.rejected_evaluation(
+                "source paths did not resolve uniquely",
+                (NeededInput.PROOF,),
+            )
+        sub_path = next(iter(sub_resolved))
+        mixin_path = next(iter(mixin_resolved))
+        mixin_target = SourceRewriteTarget.for_symbol(mixin_path, mixin_qualname)
+        site_spec = SeveredCooperativeSuperSpec(
+            file_path=sub_path,
+            line=sub_loc.line,
+            subclass_qualname=subclass_qualname,
+            method_name=method_name,
+            mixin_qualname=mixin_qualname,
+        )
+        operation = RestoreCooperativeSuperOperation(target=mixin_target, site=site_spec)
+        try:
+            resolved_mixin = ResolvedClassTarget.from_rewrite_target(snapshot, mixin_target)
+            recipe = (
+                RefactorRecipe(
+                    recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+                    reason=(
+                        f"Restore cooperative `super().{method_name}()` in `{subclass_qualname}` "
+                        f"to preserve `{mixin_qualname}` in C3 MRO."
+                    ),
+                )
+                .with_authority_claim(
+                    AstTargetAuthorityClaim.from_target(
+                        resolved_mixin,
+                        authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
+                    )
+                )
+                .with_proved_operation(operation, snapshot)
+            )
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)
 
 
 __all__ = (

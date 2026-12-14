@@ -37,7 +37,6 @@ from nominal_refactor_advisor.codemod_source_edits import (
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.probe_owner import ReceiverSpan
-from nominal_refactor_advisor.refactor_concepts import AbsentAttributeProbeConcept
 from nominal_refactor_advisor.refactors.direct_attribute_access import (
     _NONE_WORD_RE,
     _AttributeProbeOperation,
@@ -413,72 +412,9 @@ class FoldAbsentAttributeProbeOperation(_AttributeProbeOperation):
         return proof.edits(snapshot, self.rationale_text(proof.rationale()))
 
 
-class AbsentAttributeProbeFindingRecipeSynthesizer(
-    FindingEvidenceActionKeysMixin,
-    PrewarmTypeCheckerMixin,
-    FindingRecipeSynthesizer,
-    AbsentAttributeProbeConcept,
-):
-    """Synthesize dead-probe fold codemods for `absent_attribute_probe` findings."""
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None or not finding.evidence:
-            return self.rejected_evaluation(
-                "absent attribute probe folding needs source context and evidence locations",
-                (NeededInput.PROOF,),
-            )
-        match = _ABSENT_SUMMARY_GROUP_RE.match(finding.summary)
-        if match is None:
-            return self.rejected_evaluation(
-                "could not extract receiver expression from absent_attribute_probe summary",
-                (NeededInput.PROOF,),
-            )
-        receiver_source = match.group(1)
-        primary = finding.evidence[0]
-        file_path = primary.file_path
-        site_lines = tuple(
-            dict.fromkeys(
-                loc.line for loc in finding.evidence if loc.file_path == file_path
-            )
-        )
-        snapshot = context.execution_snapshot()
-        enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(
-            file_path,
-            min(site_lines),
-            max(site_lines),
-        )
-        target = (
-            SourceRewriteTarget(target_id=enclosing.target_id)
-            if enclosing is not None
-            else SourceRewriteTarget(file_path=file_path)
-        )
-        try:
-            proof = FoldAbsentAttributeProbeProof.proved(
-                snapshot,
-                target,
-                receiver_source,
-                site_lines,
-            )
-            operation = FoldAbsentAttributeProbeOperation(
-                target=target,
-                receiver_source=receiver_source,
-                site_lines=site_lines,
-            )
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=proof.rationale(),
-            ).with_proved_operation(operation, snapshot)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
 
 
 __all__ = (
-    "AbsentAttributeProbeFindingRecipeSynthesizer",
     "FoldAbsentAttributeProbeOperation",
     "FoldAbsentAttributeProbeProof",
 )

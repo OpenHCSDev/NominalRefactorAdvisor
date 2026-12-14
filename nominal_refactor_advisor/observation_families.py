@@ -183,43 +183,10 @@ class ModuleOnlyFunctionObservationSpec(
         return observation.emit_module_function(self, parsed_module, function)
 
 
-class ClassOnlyFunctionObservationSpec(
-    ScopeFilteredFunctionObservationSpec[FamilyItemT],
-    Generic[FamilyItemT],
-):
-    def build_from_function(
-        self,
-        parsed_module: ParsedModule,
-        function: ast.FunctionDef | ast.AsyncFunctionDef,
-        observation: ScopedAstObservation,
-    ) -> ShapeEmission[FamilyItemT] | None:
-        return observation.emit_class_function(self, parsed_module, function)
 
 
-class ScopeFilteredAssignObservationSpec(
-    AssignObservationSpec[FamilyItemT], Generic[FamilyItemT]
-):
-    @abstractmethod
-    def build_scoped_assign(
-        self,
-        parsed_module: ParsedModule,
-        node: ast.Assign,
-        observation: ScopedAstObservation,
-    ) -> ShapeEmission[FamilyItemT] | None:
-        raise NotImplementedError
 
 
-class ModuleOnlyAssignObservationSpec(
-    ScopeFilteredAssignObservationSpec[FamilyItemT],
-    Generic[FamilyItemT],
-):
-    def build_from_assign(
-        self,
-        parsed_module: ParsedModule,
-        node: ast.Assign,
-        observation: ScopedAstObservation,
-    ) -> ShapeEmission[FamilyItemT] | None:
-        return observation.emit_module_assign(self, parsed_module, node)
 
 
 class FunctionAcceptanceMixin(ABC):
@@ -253,23 +220,6 @@ class ShapeHelperBackedSpec(Generic[FamilyItemT], ABC):
         return value
 
 
-class HelperBackedFunctionObservationSpec(
-    FunctionAcceptanceMixin,
-    ShapeHelperBackedSpec[FamilyItemT],
-    FunctionObservationSpec[FamilyItemT],
-    Generic[FamilyItemT],
-):
-    def build_from_function(
-        self,
-        parsed_module: ParsedModule,
-        function: ast.FunctionDef | ast.AsyncFunctionDef,
-        observation: ScopedAstObservation,
-    ) -> ShapeEmission[FamilyItemT] | None:
-        if not self.accepts_function(function, observation):
-            return None
-        return type(self).wrap_helper_result(
-            type(self).shape_helper(parsed_module, function)
-        )
 
 
 class HelperBackedScopedFunctionObservationSpec(
@@ -293,8 +243,8 @@ class HelperBackedScopedFunctionObservationSpec(
 
 class ClassNamedFunctionHelperObservationSpec(
     ShapeHelperBackedSpec[FamilyItemT],
-    ClassOnlyFunctionObservationSpec[FamilyItemT],
     Generic[FamilyItemT],
+    ScopeFilteredFunctionObservationSpec[FamilyItemT],
 ):
     def build_scoped_function(
         self,
@@ -309,20 +259,15 @@ class ClassNamedFunctionHelperObservationSpec(
             type(self).shape_helper(parsed_module, class_name, function)
         )
 
-
-class HelperBackedScopedAssignObservationSpec(
-    ShapeHelperBackedSpec[FamilyItemT],
-    ScopeFilteredAssignObservationSpec[FamilyItemT],
-    Generic[FamilyItemT],
-):
-    def build_scoped_assign(
+    def build_from_function(
         self,
         parsed_module: ParsedModule,
-        node: ast.Assign,
+        function: ast.FunctionDef | ast.AsyncFunctionDef,
         observation: ScopedAstObservation,
     ) -> ShapeEmission[FamilyItemT] | None:
-        del observation
-        return type(self).shape_helper(parsed_module, node)
+        return observation.emit_class_function(self, parsed_module, function)
+
+
 
 
 class SentinelTypeObservationSpec(
@@ -333,10 +278,28 @@ class SentinelTypeObservationSpec(
 
 class SentinelTypeAssignmentObservationSpec(
     SentinelTypeObservationSpec,
-    ModuleOnlyAssignObservationSpec[SentinelTypeObservation],
-    HelperBackedScopedAssignObservationSpec[SentinelTypeObservation],
+    ShapeHelperBackedSpec[FamilyItemT],
+    Generic[FamilyItemT],
+    AssignObservationSpec[FamilyItemT],
 ):
     shape_helper = staticmethod(_sentinel_type_observation)
+
+    def build_scoped_assign(
+        self,
+        parsed_module: ParsedModule,
+        node: ast.Assign,
+        observation: ScopedAstObservation,
+    ) -> ShapeEmission[FamilyItemT] | None:
+        del observation
+        return type(self).shape_helper(parsed_module, node)
+
+    def build_from_assign(
+        self,
+        parsed_module: ParsedModule,
+        node: ast.Assign,
+        observation: ScopedAstObservation,
+    ) -> ShapeEmission[FamilyItemT] | None:
+        return observation.emit_module_assign(self, parsed_module, node)
 
 
 class DynamicMethodInjectionObservationSpec(
@@ -348,9 +311,24 @@ class DynamicMethodInjectionObservationSpec(
 
 class StandardDynamicMethodInjectionObservationSpec(
     DynamicMethodInjectionObservationSpec,
-    HelperBackedFunctionObservationSpec[DynamicMethodInjectionObservation],
+    FunctionAcceptanceMixin,
+    ShapeHelperBackedSpec[FamilyItemT],
+    FunctionObservationSpec[FamilyItemT],
+    Generic[FamilyItemT],
 ):
     shape_helper = staticmethod(_dynamic_method_injection_observations)
+
+    def build_from_function(
+        self,
+        parsed_module: ParsedModule,
+        function: ast.FunctionDef | ast.AsyncFunctionDef,
+        observation: ScopedAstObservation,
+    ) -> ShapeEmission[FamilyItemT] | None:
+        if not self.accepts_function(function, observation):
+            return None
+        return type(self).wrap_helper_result(
+            type(self).shape_helper(parsed_module, function)
+        )
 
 
 class SentinelTypeUsageObservationSpec(SentinelTypeObservationSpec):

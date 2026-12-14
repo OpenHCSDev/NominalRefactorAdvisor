@@ -4312,73 +4312,6 @@ class OpenNativeAnnotationOrder(NativeAnnotationOrder):
         visitor.visit_unordered_annotations(roots)
 
 
-class EagerAnnotationOrderBackend(NativeCreationBackend):
-    """Admitted compiler's uniform kind-group emission, checked without execution."""
-
-    @classmethod
-    @lru_cache(maxsize=None)
-    def annotation_order(cls) -> NativeAnnotationOrder:
-        compilation = NativeAnnotationOrder.probe_compilation()
-        try:
-            code = compilation.compile()
-        except SyntaxError:
-            return OpenNativeAnnotationOrder(
-                compilation.identity,
-                NativeAnnotationOrderUnavailable.COMPILATION_REJECTED,
-            )
-        function = LexicalScopeBindingAuthority.single_synchronous_function(
-            ast.parse(compilation.source).body
-        )
-        if function is None:
-            return OpenNativeAnnotationOrder(
-                compilation.identity,
-                NativeAnnotationOrderUnavailable.COMPILATION_REJECTED,
-            )
-        parameters = FunctionArgumentSource.from_arguments(function.args)
-        roots = FunctionArgumentSource.annotation_roots(parameters, function)
-        if len(roots) != len(parameters) + 1:
-            return OpenNativeAnnotationOrder(
-                compilation.identity,
-                NativeAnnotationOrderUnavailable.INCOMPLETE_EMISSION,
-            )
-        offsets = UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle(
-            (
-                instruction
-                for instruction in cls().instructions(code)
-                if None not in instruction.positions
-            ),
-            lambda instruction: SourceByteSpan(
-                instruction.positions.lineno - 1,
-                instruction.positions.end_lineno - 1,
-                instruction.positions.col_offset,
-                instruction.positions.end_col_offset,
-            ),
-        )
-        spans = tuple(SourceByteSpan.require_node(root) for root in roots)
-        if any(span not in offsets for span in spans):
-            return OpenNativeAnnotationOrder(
-                compilation.identity,
-                NativeAnnotationOrderUnavailable.INCOMPLETE_EMISSION,
-            )
-        order = tuple(
-            sorted(range(len(spans)), key=lambda index: offsets[spans[index]].offset)
-        )
-        groups = tuple(
-            dict.fromkeys(
-                parameters[index].kind for index in order if index < len(parameters)
-            )
-        )
-        expected = tuple(
-            index
-            for kind in groups
-            for index, parameter in enumerate(parameters)
-            if parameter.kind is kind
-        ) + (len(parameters),)
-        if order != expected or set(groups) != set(CompactParameterKind):
-            return OpenNativeAnnotationOrder(
-                compilation.identity, NativeAnnotationOrderUnavailable.NONUNIFORM_GROUPS
-            )
-        return ExactNativeAnnotationOrder(compilation.identity, groups)
 
 
 class ContiguousNativeCreationBackend(NativeCreationBackend):
@@ -5219,19 +5152,84 @@ class CPythonTypingConstruction(NativeCreationBackend):
 
 class CPython311CreationBackend(
     CPythonValueLifetime,
-    EagerAnnotationOrderBackend,
     ContiguousNativeCreationBackend,
     SpanOnlyCreationBackend,
     CPythonClassConstruction,
     CPythonFunctionConstruction,
     CPythonContainerConstruction,
     CPythonTypingConstruction,
+    NativeCreationBackend,
 ):
     compiler_identity = CompilerIdentity("cpython", PythonVersion(3, 11))
     attribute_flags = frozenset()
     application_prelude = (PrepareNativeDefinitionApplication,)
 
     call_operand_order = NativeCallOperandOrder.NULL_CALLEE
+
+    @classmethod
+    @lru_cache(maxsize=None)
+    def annotation_order(cls) -> NativeAnnotationOrder:
+        compilation = NativeAnnotationOrder.probe_compilation()
+        try:
+            code = compilation.compile()
+        except SyntaxError:
+            return OpenNativeAnnotationOrder(
+                compilation.identity,
+                NativeAnnotationOrderUnavailable.COMPILATION_REJECTED,
+            )
+        function = LexicalScopeBindingAuthority.single_synchronous_function(
+            ast.parse(compilation.source).body
+        )
+        if function is None:
+            return OpenNativeAnnotationOrder(
+                compilation.identity,
+                NativeAnnotationOrderUnavailable.COMPILATION_REJECTED,
+            )
+        parameters = FunctionArgumentSource.from_arguments(function.args)
+        roots = FunctionArgumentSource.annotation_roots(parameters, function)
+        if len(roots) != len(parameters) + 1:
+            return OpenNativeAnnotationOrder(
+                compilation.identity,
+                NativeAnnotationOrderUnavailable.INCOMPLETE_EMISSION,
+            )
+        offsets = UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle(
+            (
+                instruction
+                for instruction in cls().instructions(code)
+                if None not in instruction.positions
+            ),
+            lambda instruction: SourceByteSpan(
+                instruction.positions.lineno - 1,
+                instruction.positions.end_lineno - 1,
+                instruction.positions.col_offset,
+                instruction.positions.end_col_offset,
+            ),
+        )
+        spans = tuple(SourceByteSpan.require_node(root) for root in roots)
+        if any(span not in offsets for span in spans):
+            return OpenNativeAnnotationOrder(
+                compilation.identity,
+                NativeAnnotationOrderUnavailable.INCOMPLETE_EMISSION,
+            )
+        order = tuple(
+            sorted(range(len(spans)), key=lambda index: offsets[spans[index]].offset)
+        )
+        groups = tuple(
+            dict.fromkeys(
+                parameters[index].kind for index in order if index < len(parameters)
+            )
+        )
+        expected = tuple(
+            index
+            for kind in groups
+            for index, parameter in enumerate(parameters)
+            if parameter.kind is kind
+        ) + (len(parameters),)
+        if order != expected or set(groups) != set(CompactParameterKind):
+            return OpenNativeAnnotationOrder(
+                compilation.identity, NativeAnnotationOrderUnavailable.NONUNIFORM_GROUPS
+            )
+        return ExactNativeAnnotationOrder(compilation.identity, groups)
 
 
 class CPythonGeneratedClassBinding(StrEnum):

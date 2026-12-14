@@ -50,12 +50,8 @@ from nominal_refactor_advisor.detectors._base import (
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactors.class_base import (
-    PartialSiblingCapabilityFindingRecipeSynthesizer,
-)
 from nominal_refactor_advisor.refactors.forgotten_capability import (
     ForgottenCapabilityCandidate,
-    ForgottenCapabilityFindingRecipeSynthesizer,
     forgotten_capability_candidates,
 )
 from nominal_refactor_advisor.restated_fact_observations import (
@@ -66,6 +62,19 @@ from nominal_refactor_advisor.semantic_algebra import ObjectFamilyShape
 from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.class_base import HoistSharedBaseOperation
+from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.needed_input import NeedsInput
+from nominal_refactor_advisor.refactor_concepts import PartialSiblingCapabilityConcept
+from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceActionKeysMixin
+from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
+from nominal_refactor_advisor.refactor_concepts import ForgottenCapabilityConcept
+from nominal_refactor_advisor.refactors.forgotten_capability import HoistForgottenCapabilityOperation
+from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
 
 _MIN_BASE_LEAVES = 2
 _MIN_DIRECT_LEAF_MI_SITES = 2
@@ -477,7 +486,9 @@ def partial_sibling_capability_candidates(
 
 class PartialSiblingCapabilityInheritanceDetector(
     CompactClassRepositoryCandidateDetector[PartialSiblingCapabilityCandidate],
-    PartialSiblingCapabilityFindingRecipeSynthesizer,
+    PrimaryEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    PartialSiblingCapabilityConcept,
 ):
     """Detect under-hoisted behavior-bearing capability mixins repeated on a partial majority of sibling leaves."""
 
@@ -529,10 +540,86 @@ class PartialSiblingCapabilityInheritanceDetector(
             focused_symbols=context.focused_class_symbols,
         )
 
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None:
+            return self.rejected_evaluation(
+                "hoisting a shared base onto a partial sibling capability mixin requires source context",
+                (NeededInput.PROOF,),
+            )
+        evidence_items = finding.evidence
+        if len(evidence_items) < 2:
+            return self.rejected_evaluation(
+                "partial sibling capability synthesis requires base and mixin evidence",
+                (NeededInput.PROOF,),
+            )
+        snapshot = context.execution_snapshot()
+        index = snapshot.overlap_class_index
+        base_ev = evidence_items[0]
+        mixin_ev = evidence_items[1]
+        base_sym = index.symbol_for(file_path=base_ev.file_path, qualname=base_ev.symbol)
+        mixin_sym = index.symbol_for(
+            file_path=mixin_ev.file_path, qualname=mixin_ev.symbol
+        )
+        if base_sym is None or mixin_sym is None:
+            return self.rejected_evaluation(
+                f"`{base_ev.symbol}` or `{mixin_ev.symbol}` left the source",
+                (NeededInput.PROOF,),
+            )
+        base_cls = index.classes_by_symbol[base_sym]
+        mixin_cls = index.classes_by_symbol[mixin_sym]
+        family_index = snapshot.required_class_family_index
+        base_descendants = frozenset(family_index.descendant_symbols(base_sym))
+        mixin_descendants = frozenset(family_index.descendant_symbols(mixin_sym))
+        outside_leaves = tuple(
+            sorted(
+                desc
+                for desc in mixin_descendants
+                if desc not in base_descendants
+                and desc in index.classes_by_symbol
+                and not index.classes_by_symbol[desc].is_abstract
+                and not family_index.descendant_symbols(desc)
+            )
+        )
+        if outside_leaves:
+            return self.rejected_evaluation(
+                f"`{mixin_cls.qualname}` also serves concrete leaves outside `{base_cls.qualname}` "
+                f"({', '.join(outside_leaves[:3])}); crossing MI cannot fold into "
+                f"`{mixin_cls.qualname}({base_cls.simple_name})`",
+                (NeededInput.PROOF,),
+            )
+        operation = HoistSharedBaseOperation(
+            target=SourceRewriteTarget(
+                file_path=mixin_cls.file_path,
+                qualname=mixin_cls.qualname,
+            ),
+            hoisted_base=SourceRewriteTarget(
+                file_path=base_cls.file_path,
+                qualname=base_cls.qualname,
+            ),
+        )
+        try:
+            recipe = RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+                reason=(
+                    f"Make `{mixin_cls.qualname}` inherit `{base_cls.qualname}` and prune redundant "
+                    f"`{base_cls.simple_name}` from leaf headers so edit locations drop to 1 "
+                    "without adding the mixin to omitted siblings."
+                ),
+            ).with_proved_operation(operation, context)
+        except (NeedsInput, ValueError) as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)
+
 
 class ForgottenCapabilityMixinDetector(
     CompactClassRepositoryCandidateDetector[ForgottenCapabilityCandidate],
-    ForgottenCapabilityFindingRecipeSynthesizer,
+    PrimaryEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    ForgottenCapabilityConcept,
 ):
     """Report each family member that forgot the capability mixin nearly all its siblings inherit."""
 
@@ -583,6 +670,58 @@ class ForgottenCapabilityMixinDetector(
             context.class_index,
             focused_symbols=context.focused_class_symbols,
         )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None:
+            return self.rejected_evaluation(
+                "hoisting a forgotten capability onto its family base requires source context",
+                (NeededInput.PROOF,),
+            )
+        if len(finding.evidence) < 2:
+            return self.rejected_evaluation(
+                "a forgotten capability finding names its family base and capability",
+                (NeededInput.PROOF,),
+            )
+        snapshot = context.execution_snapshot()
+        index = snapshot.overlap_class_index
+        base_ev, mixin_ev = finding.evidence[0], finding.evidence[1]
+        base_symbol = index.symbol_for(file_path=base_ev.file_path, qualname=base_ev.symbol)
+        mixin_symbol = index.symbol_for(
+            file_path=mixin_ev.file_path, qualname=mixin_ev.symbol
+        )
+        candidate = (
+            None
+            if base_symbol is None or mixin_symbol is None
+            else ForgottenCapabilityCandidate.for_pair(index, base_symbol, mixin_symbol)
+        )
+        if candidate is None:
+            return self.rejected_evaluation(
+                f"`{base_ev.symbol}` no longer has members that forgot `{mixin_ev.symbol}`",
+                (NeededInput.PROOF,),
+            )
+        operation = HoistForgottenCapabilityOperation(
+            target=source_rewrite_target(candidate.base),
+            mixin_target=source_rewrite_target(candidate.mixin),
+            covered_targets=tuple(
+                source_rewrite_target(listing) for listing in candidate.covered
+            ),
+        )
+        forgot = ", ".join(f"`{leaf.qualname}`" for leaf in candidate.forgetters)
+        try:
+            recipe = RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+                reason=(
+                    f"`{candidate.base.qualname}` inherits `{candidate.mixin.qualname}` once, "
+                    f"so {forgot} get it and no future member can forget it."
+                ),
+            ).with_proved_operation(operation, context)
+        except (NeedsInput, ValueError) as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)
 
 
 @dataclass(frozen=True)

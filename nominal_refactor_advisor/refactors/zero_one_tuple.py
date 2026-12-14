@@ -1625,84 +1625,9 @@ class ZeroOneTupleToFamilyOperation(NewNominalFamilyOperationABC):
         return proof.edits(snapshot, self.rationale_text(proof.rationale()))
 
 
-class ZeroOneTupleFindingRecipeSynthesizer(
-    FindingEvidenceActionKeysMixin,
-    PrewarmTypeCheckerMixin,
-    FindingRecipeSynthesizer,
-    ZeroOneTupleFamilyConcept,
-):
-    """Turn a proved 0/1 tuple finding into an owner-picked Held/Absent family codemod."""
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None or not finding.evidence:
-            return self.rejected_evaluation(
-                "0/1 tuple refactoring requires source context and finding evidence",
-                (NeededInput.PROOF,),
-            )
-        if not isinstance(finding.metrics, ZeroOneTupleMetrics):
-            return self.rejected_evaluation(
-                "0/1 tuple finding is missing structured metrics",
-                (NeededInput.PROOF,),
-            )
-        metrics = finding.metrics
-        snapshot = context.execution_snapshot()
-        target = self.primary_evidence_target(finding)
-        pick = metrics.picked_base
-        if pick is None:
-            try:
-                probe_proof = ZeroOneTupleProof.proved(
-                    snapshot,
-                    target,
-                    "_NraZeroOneTupleFamily",
-                    "Nominal held/absent family.",
-                    "apply",
-                )
-            except ValueError as error:
-                return self.stopped_evaluation(error)
-            loop_hint = probe_proof.pushed_loop_plan.owner_pick_hint()
-            return self.stopped_evaluation(
-                NeedsInput(
-                    f"0/1 tuple return in `{metrics.function_symbol}` can become a held/absent family; "
-                    f"supply `owner` `{metrics.function_symbol}` with `name` (family base class) "
-                    f"and `judgement` (one-line docstring){loop_hint} in `--codemod-owner-picks`",
-                    NeededInput.OWNER_PICK,
-                )
-            )
-        family_name = pick.name
-        family_docstring = pick.judgement
-        method_name = pick.hoisted_name or "apply"
-        method_docstring = pick.hoisted_judgement
-        try:
-            proof = ZeroOneTupleProof.proved(
-                snapshot,
-                target,
-                family_name,
-                family_docstring,
-                method_name,
-                method_docstring,
-            )
-            operation = ZeroOneTupleToFamilyOperation(
-                target=target,
-                family_name=family_name,
-                family_docstring=family_docstring,
-                method_name=method_name,
-                method_docstring=method_docstring,
-            )
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=proof.rationale(),
-            ).with_proved_operation(operation, snapshot)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
 
 
 __all__ = (
-    "ZeroOneTupleFindingRecipeSynthesizer",
     "ZeroOneTupleProof",
     "ZeroOneTupleToFamilyOperation",
 )

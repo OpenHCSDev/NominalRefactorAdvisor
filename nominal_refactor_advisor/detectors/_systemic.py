@@ -22,10 +22,6 @@ from nominal_refactor_advisor.class_syntax_facets import (
     CompactSortedKeyCall,
 )
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
-from nominal_refactor_advisor.refactors.autoregister import (
-    AutoRegisterExplicitPriorityOrderingFindingRecipeSynthesizer,
-    InheritedAutoRegisterConfigBoilerplateFindingRecipeSynthesizer,
-)
 from nominal_refactor_advisor.semantic_algebra import ObjectFamilyShape
 from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
 from nominal_refactor_advisor.ast_tools import (
@@ -40,16 +36,6 @@ from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactClassMappingKeyAuthority,
     CompactIndexedClass,
-)
-from nominal_refactor_advisor.refactors.candidate_collector import (
-    CandidateCollectorBoilerplateFindingRecipeSynthesizer,
-    DeclarativeDetectorClassFindingRecipeSynthesizer,
-)
-from nominal_refactor_advisor.refactors.collection_projection_property import (
-    CollectionProjectionPropertyFamilyFindingRecipeSynthesizer,
-)
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    CasesFindingRecipeSynthesizer,
 )
 from nominal_refactor_advisor.native_syntax import NativePythonSyntaxIndex
 from nominal_refactor_advisor.registry_identity import (
@@ -191,6 +177,30 @@ from nominal_refactor_advisor.detectors._finding_spec_defaults import (
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 from nominal_refactor_advisor.refactors.candidate_collector import DeclareCandidateFindingRendererOperation
 from nominal_refactor_advisor.refactors.candidate_collector import SourceReprovedLineWitnessFindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.autoregister import AutoRegisterMroOrderingDerivation
+from nominal_refactor_advisor.refactors.class_member_authority import ClassMemberPromotionTargets
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.refactors.autoregister import DeriveAutoRegisterMroOrderingOperation
+from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
+from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
+from nominal_refactor_advisor.codemod_authority_claims import AstTargetAuthorityClaim
+from nominal_refactor_advisor.source_index import AstTargetNodeKind
+from nominal_refactor_advisor.refactor_concepts import AutoRegisterConcept
+from nominal_refactor_advisor.refactors.target_deletion import DeleteInheritedAutoRegisterConfigurationOperation
+from nominal_refactor_advisor.codemod_target_selectors import SourceIndexTargetSelector
+from nominal_refactor_advisor.refactors.candidate_collector import DeriveCandidateCollectorOperation
+from nominal_refactor_advisor.refactors.candidate_collector import DeclareDetectorClassOperation
+from nominal_refactor_advisor.refactors.collection_projection_property import CollectionProjectionDescriptorProof
+from nominal_refactor_advisor.refactors.collection_projection_property import DeriveCollectionProjectionDescriptorOperation
+from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
+from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
+from nominal_refactor_advisor.descent import Cases
+from nominal_refactor_advisor.descent import Descent
+from nominal_refactor_advisor.refactors.finding_recipes import DescentFindingRecipeSynthesizer
 
 
 @dataclass(frozen=True)
@@ -1024,10 +1034,63 @@ def _collection_projection_property_family_candidates(
 
 
 class CollectionProjectionPropertyFamilyDetectorBase(
-    CollectionProjectionPropertyFamilyFindingRecipeSynthesizer,
     ModuleCollectorCandidateDetector[CollectionProjectionPropertyFamilyCandidate],
+    FindingEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    NominalBoundaryConcept,
 ):
     """Detector base pairing collection-projection detection with descriptor derivation."""
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None or not finding.evidence:
+            return self.rejected_evaluation(
+                "deriving a collection-projection descriptor needs source context and property evidence",
+                (NeededInput.PROOF,),
+            )
+        if not isinstance(finding.metrics, MappingMetrics) or "." not in finding.metrics.mapping_name:
+            return self.rejected_evaluation(
+                "deriving a collection-projection descriptor needs class and collection mapping metrics",
+                (NeededInput.PROOF,),
+            )
+        class_name, collection_name = finding.metrics.mapping_name.rsplit(".", 1)
+        file_path = finding.evidence[0].file_path
+        first_prop_line = finding.evidence[0].line
+        snapshot = context.execution_snapshot()
+        classes = snapshot.overlap_class_index.classes_by_symbol
+        matches = [
+            indexed
+            for indexed in classes.values()
+            if indexed.file_path == file_path
+            and (indexed.qualname == class_name or indexed.simple_name == class_name)
+            and indexed.line <= first_prop_line
+        ]
+        if len(matches) != 1:
+            return self.rejected_evaluation(
+                f"class `{class_name}` in {file_path} does not resolve uniquely",
+                (NeededInput.PROOF,),
+            )
+        target = source_rewrite_target(matches[0])
+        try:
+            proof = CollectionProjectionDescriptorProof.proved(
+                snapshot,
+                target,
+                collection_name,
+            )
+            operation = DeriveCollectionProjectionDescriptorOperation(
+                target=target,
+                collection_name=collection_name,
+            )
+            recipe = RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+                reason=proof.rationale(),
+            ).with_proved_operation(operation, snapshot)
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)
 
 
 declare_candidate_rule_detector(
@@ -1643,7 +1706,8 @@ def _target_has_external_enum_case_recovery(
 class ExternalEnumCaseRecoveryDetector(
     SemanticMirrorIssueDetector,
     CompactClassRepositoryCandidateDetector[ExternalEnumCaseRecoveryCandidate],
-    CasesFindingRecipeSynthesizer,
+    DescentFindingRecipeSynthesizer,
+    ClassFamilyAuthorityConcept,
 ):
     """Find closed enum case semantics recovered outside their declaration."""
 
@@ -1802,6 +1866,14 @@ class ExternalEnumCaseRecoveryDetector(
             ),
         )
 
+    recipe_reason = (
+        "Members become subclasses and each branch on them becomes one "
+        "override per class it decides."
+    )
+
+    def resolved_descent_types(self) -> tuple[type[Descent], ...]:
+        return Cases.leaf_operations()
+
 
 class ParallelKeyedAxisFamilyDetector(
     CompactClassRepositoryCandidateDetector[ParallelKeyedAxisFamilyCandidate],
@@ -1958,7 +2030,9 @@ class ParallelKeyedTableAndFamilyDetector(
 
 class InheritedAutoRegisterConfigBoilerplateDetector(
     CompactModuleProjectionDetectorMixin[CompactModuleClassProjection],
-    InheritedAutoRegisterConfigBoilerplateFindingRecipeSynthesizer,
+    FindingEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    AutoRegisterConcept,
 ):
     module_projection_family = CompactModuleClassProjectionFamily
     compact_shared_context_builder = staticmethod(
@@ -2060,6 +2134,58 @@ class InheritedAutoRegisterConfigBoilerplateDetector(
             )
         return findings
 
+    recipe_id_suffix = "delete-inherited-autoregister-config"
+
+    recipe_reason = (
+        "Delete AutoRegister registry protocol assignments already inherited "
+        "from a nominal base."
+    )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None:
+            return self.rejected_evaluation(
+                "inherited AutoRegister cleanup requires source context",
+                (NeededInput.PROOF,),
+            )
+        evidence = finding.primary_evidence
+        if evidence is None:
+            return self.rejected_evaluation(
+                "inherited AutoRegister cleanup lacks class evidence",
+                (NeededInput.PROOF,),
+            )
+        try:
+            snapshot = context.execution_snapshot()
+            target_ids = SourceIndexTargetSelector(
+                node_kinds=(AstTargetNodeKind.CLASS,),
+                file_paths=(evidence.file_path,),
+                qualnames=(evidence.symbol,),
+            ).target_ids(snapshot)
+            if len(target_ids) != 1:
+                raise ValueError(
+                    "Inherited AutoRegister evidence must resolve one exact class"
+                )
+            target = snapshot.source_index.target_by_id[target_ids[0]]
+            operation = DeleteInheritedAutoRegisterConfigurationOperation(
+                target=SourceRewriteTarget(target_id=target.target_id),
+                rationale="",
+            )
+            operation.source_edits_from_snapshot(snapshot)
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        recipe = (
+            RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-{self.recipe_id_suffix}",
+                reason=self.recipe_reason,
+            )
+            .with_authority_claim(AstTargetAuthorityClaim.from_target(target))
+            .with_operation(operation)
+        )
+        return self.executable_evaluation(recipe)
+
 
 _EXPLICIT_CLASS_ORDER_AXIS_NAMES = ("priority", "precedence", "rank", "order")
 
@@ -2119,7 +2245,9 @@ class _CompactClassIndexDetectorBase(
 
 class AutoRegisterExplicitPriorityOrderingDetector(
     _CompactClassIndexDetectorBase,
-    AutoRegisterExplicitPriorityOrderingFindingRecipeSynthesizer,
+    FindingEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    AutoRegisterConcept,
 ):
     detector_id = "autoregister_explicit_priority_ordering"
     supports_focused_report_scope = True
@@ -2317,6 +2445,88 @@ class AutoRegisterExplicitPriorityOrderingDetector(
             for projection in projections
             for call in projection.sorted_key_calls
         )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None:
+            return self.rejected_evaluation(
+                "MRO ordering extraction requires a source selector context",
+                (NeededInput.PROOF,),
+            )
+        return self.recipe_for_finding(finding, context)
+
+    def recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext,
+    ) -> FindingRecipeEvaluation:
+        source_path = self.source_path(finding)
+        evidence = finding.primary_evidence
+        if source_path is None or evidence is None:
+            return self.rejected_evaluation(
+                "MRO ordering extraction requires one source file and root",
+                (NeededInput.PROOF,),
+            )
+        if not isinstance(finding.metrics, MappingMetrics):
+            return self.rejected_evaluation(
+                "MRO ordering extraction requires mapping metrics",
+                (NeededInput.PROOF,),
+            )
+        if len(finding.metrics.plan_field_names) != 1:
+            return self.rejected_evaluation(
+                "MRO ordering extraction requires one priority field",
+                (NeededInput.PROOF,),
+            )
+        root = ClassMemberPromotionTargets.optional_class_target(
+            context.source_index,
+            context.ast_target_nodes_by_id,
+            source_path=source_path,
+            class_name=evidence.symbol,
+        )
+        if root is None:
+            return self.rejected_evaluation(
+                "MRO ordering extraction cannot resolve the family root",
+                (NeededInput.PROOF,),
+            )
+        root_target = root
+        try:
+            derivation = AutoRegisterMroOrderingDerivation.discover(
+                context,
+                SourceRewriteTarget(target_id=root_target.target_id),
+            )
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        if derivation.ordering_field_name != finding.metrics.plan_field_names[0]:
+            return self.rejected_evaluation(
+                "MRO ordering extraction axis differs from finding evidence",
+                (NeededInput.PROOF,),
+            )
+        if len(derivation.ordering_axis_targets) != finding.metrics.mapping_site_count:
+            return self.rejected_evaluation(
+                "MRO ordering extraction priority sites do not match finding evidence",
+                (NeededInput.PROOF,),
+            )
+        operation = DeriveAutoRegisterMroOrderingOperation(
+            target=SourceRewriteTarget(target_id=root_target.target_id),
+            rationale="Derive registered-family precedence from its nominal MRO.",
+        )
+        recipe = RefactorRecipe(
+            recipe_id=f"{finding.stable_id}-derive-mro-ordering",
+            reason=(
+                "Derive registered-family precedence from one nominal MRO composition."
+            ),
+        ).with_operation(operation)
+        return self.executable_evaluation(recipe)
+
+    @staticmethod
+    def source_path(finding: RefactorFinding) -> str | None:
+        file_paths = frozenset(evidence.file_path for evidence in finding.evidence)
+        if len(file_paths) != 1:
+            return None
+        return next(iter(file_paths))
 
 
 def _class_order_axis_label(axis_names: tuple[str, ...]) -> str:
@@ -3812,9 +4022,12 @@ declare_candidate_rule_detector(
 
 class CandidateCollectorBoilerplateDetectorBase(
     ModuleCollectorCandidateDetector[CandidateCollectorBoilerplateCandidate],
-    CandidateCollectorBoilerplateFindingRecipeSynthesizer,
+    SourceReprovedLineWitnessFindingRecipeSynthesizer,
+    ClassFamilyAuthorityConcept,
 ):
     """Compose collector-boilerplate detection with its proved refactor."""
+
+    operation_type = DeriveCandidateCollectorOperation
 
 
 declare_candidate_rule_detector(
@@ -3878,9 +4091,12 @@ declare_candidate_rule_detector(
 
 class DeclarativeDetectorClassDetectorBase(
     ModuleCollectorCandidateDetector[DeclarativeDetectorClassCandidate],
-    DeclarativeDetectorClassFindingRecipeSynthesizer,
+    SourceReprovedLineWitnessFindingRecipeSynthesizer,
+    ClassFamilyAuthorityConcept,
 ):
     """Compose declarative-shell detection with its executable replacement."""
+
+    operation_type = DeclareDetectorClassOperation
 
 
 DeclarativeDetectorClassDetector = declare_candidate_rule_detector(

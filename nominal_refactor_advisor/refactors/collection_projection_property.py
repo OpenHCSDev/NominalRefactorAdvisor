@@ -40,9 +40,6 @@ from nominal_refactor_advisor.models import MappingMetrics, RefactorFinding
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactor_concepts import (
-    CollectionProjectionPropertyFamilyConcept,
-)
 from nominal_refactor_advisor.refactors.class_overlap import (
     obsolete_import_edits,
     source_rewrite_target,
@@ -398,67 +395,9 @@ class DeriveCollectionProjectionDescriptorOperation(RepositorySourceReprovedOper
         return proof.edits(snapshot, self.rationale_text(proof.rationale()))
 
 
-class CollectionProjectionPropertyFamilyFindingRecipeSynthesizer(
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    CollectionProjectionPropertyFamilyConcept,
-):
-    """Turn a `collection_projection_property_family` finding into a descriptor-derivation codemod."""
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None or not finding.evidence:
-            return self.rejected_evaluation(
-                "deriving a collection-projection descriptor needs source context and property evidence",
-                (NeededInput.PROOF,),
-            )
-        if not isinstance(finding.metrics, MappingMetrics) or "." not in finding.metrics.mapping_name:
-            return self.rejected_evaluation(
-                "deriving a collection-projection descriptor needs class and collection mapping metrics",
-                (NeededInput.PROOF,),
-            )
-        class_name, collection_name = finding.metrics.mapping_name.rsplit(".", 1)
-        file_path = finding.evidence[0].file_path
-        first_prop_line = finding.evidence[0].line
-        snapshot = context.execution_snapshot()
-        classes = snapshot.overlap_class_index.classes_by_symbol
-        matches = [
-            indexed
-            for indexed in classes.values()
-            if indexed.file_path == file_path
-            and (indexed.qualname == class_name or indexed.simple_name == class_name)
-            and indexed.line <= first_prop_line
-        ]
-        if len(matches) != 1:
-            return self.rejected_evaluation(
-                f"class `{class_name}` in {file_path} does not resolve uniquely",
-                (NeededInput.PROOF,),
-            )
-        target = source_rewrite_target(matches[0])
-        try:
-            proof = CollectionProjectionDescriptorProof.proved(
-                snapshot,
-                target,
-                collection_name,
-            )
-            operation = DeriveCollectionProjectionDescriptorOperation(
-                target=target,
-                collection_name=collection_name,
-            )
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=proof.rationale(),
-            ).with_proved_operation(operation, snapshot)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
 
 
 __all__ = (
     "CollectionProjectionDescriptorProof",
-    "CollectionProjectionPropertyFamilyFindingRecipeSynthesizer",
     "DeriveCollectionProjectionDescriptorOperation",
 )

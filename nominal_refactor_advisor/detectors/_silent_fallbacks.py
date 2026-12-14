@@ -55,21 +55,38 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
     SourceDesignLeadRecipeSynthesizer,
 )
 from nominal_refactor_advisor.refactors.manual_wire_codec import (
-    ManualWireCodecFindingRecipeSynthesizer,
     _PureFromPayloadRepair,
     _PureFromWireRepair,
     _PureToWireRepair,
     _RedundantCoerceWireFieldRepair,
 )
 from nominal_refactor_advisor.refactors.silent_exception_fallback import (
-    SilentExceptionFallbackFindingRecipeSynthesizer,
     caught_exception_names,
-)
-from nominal_refactor_advisor.refactors.subclass_lookup_family import (
-    SubclassLookupFamilyFindingRecipeSynthesizer,
 )
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.refactors.manual_wire_codec import DeriveWireRecordOperation
+from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
+from nominal_refactor_advisor.refactor_concepts import ManualWireCodecConcept
+from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
+from nominal_refactor_advisor.refactors.manual_wire_codec import _SUMMARY_SYMBOL_RE
+from nominal_refactor_advisor.refactors.manual_wire_codec import _prove_manual_wire_codec
+from nominal_refactor_advisor.refactors.silent_exception_fallback import NarrowImportExceptionOperation
+from nominal_refactor_advisor.refactors.silent_exception_fallback import NarrowImportExceptionProof
+from nominal_refactor_advisor.refactors.finding_recipes import PrewarmTypeCheckerMixin
+from nominal_refactor_advisor.refactor_concepts import SilentExceptionFallbackConcept
+from nominal_refactor_advisor.refactors.silent_exception_fallback import UnwrapProvedAttributeTryOperation
+from nominal_refactor_advisor.refactors.silent_exception_fallback import UnwrapProvedAttributeTryProof
+from nominal_refactor_advisor.refactors.silent_exception_fallback import _locate_try_and_handler
+from nominal_refactor_advisor.refactors.silent_exception_fallback import _scope_for_target
+from nominal_refactor_advisor.refactor_concepts import SubclassLookupFamilyConcept
+from nominal_refactor_advisor.refactors.subclass_lookup_family import SubclassLookupToDeclaredFamilyOperation
+from nominal_refactor_advisor.refactors.subclass_lookup_family import SubclassLookupToDeclaredFamilyProof
 
 
 @dataclass(frozen=True)
@@ -860,8 +877,11 @@ class SilentMissingPathFallbackDetector(
 
 
 class SilentExceptionFallbackDetector(
-    SilentExceptionFallbackFindingRecipeSynthesizer,
     PerModuleIssueDetector,
+    FindingEvidenceActionKeysMixin,
+    PrewarmTypeCheckerMixin,
+    FindingRecipeSynthesizer,
+    SilentExceptionFallbackConcept,
 ):
     """Detect EAFP `AttributeError` (`BOUND-7` bypass) and broad silent `except` swallowers."""
 
@@ -897,6 +917,69 @@ class SilentExceptionFallbackDetector(
                 )
             )
         return findings
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None or not finding.evidence:
+            return self.rejected_evaluation(
+                "silent exception fallback synthesis needs source context and evidence locations",
+                (NeededInput.PROOF,),
+            )
+        primary = finding.evidence[0]
+        file_path = primary.file_path
+        handler_line = primary.line
+        snapshot = context.execution_snapshot()
+        enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(
+            file_path,
+            handler_line,
+            handler_line,
+        )
+        if enclosing is not None:
+            target = SourceRewriteTarget(target_id=enclosing.target_id)
+        else:
+            target = SourceRewriteTarget(file_path=file_path)
+
+        try:
+            _fp, _mod, _src, _func, scope_nodes = _scope_for_target(snapshot, target)
+            _try_node, handler = _locate_try_and_handler(scope_nodes, handler_line)
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+
+        names = caught_exception_names(handler)
+        is_broad = "bare except" in names or bool(set(names) & _BROAD_EXCEPTION_NAMES)
+
+        try:
+            if is_broad:
+                narrow_proof = NarrowImportExceptionProof.proved(
+                    snapshot, target, handler_line
+                )
+                narrow_op = NarrowImportExceptionOperation(
+                    target=target,
+                    handler_line=handler_line,
+                )
+                recipe = RefactorRecipe(
+                    recipe_id=f"{finding.stable_id}-{narrow_op.operation_key()}",
+                    reason=narrow_proof.rationale(),
+                ).with_proved_operation(narrow_op, snapshot)
+                return self.executable_evaluation(recipe)
+
+            unwrap_proof = UnwrapProvedAttributeTryProof.proved(
+                snapshot, target, handler_line
+            )
+            unwrap_op = UnwrapProvedAttributeTryOperation(
+                target=target,
+                handler_line=handler_line,
+            )
+            recipe = RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-{unwrap_op.operation_key()}",
+                reason=unwrap_proof.rationale(),
+            ).with_proved_operation(unwrap_op, snapshot)
+            return self.executable_evaluation(recipe)
+        except ValueError as error:
+            return self.stopped_evaluation(error)
 
 
 @dataclass(frozen=True)
@@ -1074,8 +1157,10 @@ def _method_scans_subclasses_by_key(func: ast.FunctionDef) -> str | None:
 
 
 class SubclassLookupFamilyDetector(
-    SubclassLookupFamilyFindingRecipeSynthesizer,
     PerModuleIssueDetector,
+    FindingEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    SubclassLookupFamilyConcept,
 ):
     """Detect non-`DeclaredFamily` bases that scan `cls.__subclasses__()` by a key attribute."""
 
@@ -1121,6 +1206,64 @@ class SubclassLookupFamilyDetector(
                     )
                 )
         return findings
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None or not finding.evidence:
+            return self.rejected_evaluation(
+                "subclass lookup migration needs source context and class evidence",
+                (NeededInput.PROOF,),
+            )
+        match = _SUMMARY_SYMBOL_RE.match(finding.summary)
+        if match is None:
+            return self.rejected_evaluation(
+                "could not parse lookup symbol and key attribute from finding summary",
+                (NeededInput.PROOF,),
+            )
+        full_symbol, key_attr = match.group(1), match.group(2)
+        if "." not in full_symbol:
+            return self.rejected_evaluation(
+                f"unexpected lookup symbol `{full_symbol}`",
+                (NeededInput.PROOF,),
+            )
+        _root_name, lookup_method_name = full_symbol.rsplit(".", 1)
+        class_loc = finding.evidence[0]
+        snapshot = context.execution_snapshot()
+        enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(
+            class_loc.file_path,
+            class_loc.line,
+            class_loc.line,
+        )
+        target = (
+            SourceRewriteTarget(target_id=enclosing.target_id)
+            if enclosing is not None
+            else SourceRewriteTarget(
+                file_path=class_loc.file_path,
+                target_qualname=class_loc.symbol,
+            )
+        )
+        try:
+            proof = SubclassLookupToDeclaredFamilyProof.proved(
+                snapshot,
+                target,
+                lookup_method_name,
+                key_attr,
+            )
+            operation = SubclassLookupToDeclaredFamilyOperation(
+                target=target,
+                lookup_method_name=lookup_method_name,
+                key_attr=key_attr,
+            )
+            recipe = RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+                reason=proof.rationale(),
+            ).with_proved_operation(operation, snapshot)
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)
 
 
 _WIRE_CODEC_OWNER_NAMES = frozenset(
@@ -1238,8 +1381,10 @@ _WIRE_CODEC_METHOD_CHECKERS: tuple[
 
 
 class ManualWireCodecDetector(
-    ManualWireCodecFindingRecipeSynthesizer,
     PerModuleIssueDetector,
+    FindingEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    ManualWireCodecConcept,
 ):
     """Detect dataclasses hand-rolling `to_wire`, `_coerce_wire_field`, or `from_payload`/`from_wire`."""
 
@@ -1284,6 +1429,52 @@ class ManualWireCodecDetector(
                         )
                         break
         return findings
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None or not finding.evidence:
+            return self.rejected_evaluation(
+                "manual wire codec derivation needs source context and method evidence",
+                (NeededInput.PROOF,),
+            )
+        match = _SUMMARY_SYMBOL_RE.match(finding.summary)
+        if match is None:
+            return self.rejected_evaluation(
+                "could not extract class and method name from manual_wire_codec summary",
+                (NeededInput.PROOF,),
+            )
+        _class_name, method_name = match.group(1), match.group(2)
+        loc = finding.evidence[0]
+        snapshot = context.execution_snapshot()
+        enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(
+            loc.file_path,
+            loc.line,
+            loc.line,
+        )
+        target = (
+            SourceRewriteTarget(target_id=enclosing.target_id)
+            if enclosing is not None
+            else SourceRewriteTarget(
+                file_path=loc.file_path,
+                target_qualname=loc.symbol,
+            )
+        )
+        try:
+            proof = _prove_manual_wire_codec(snapshot, target, method_name)
+            operation = DeriveWireRecordOperation(
+                target=target,
+                method_name=method_name,
+            )
+            recipe = RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+                reason=proof.rationale(),
+            ).with_proved_operation(operation, snapshot)
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)
 
 
 __all__ = (

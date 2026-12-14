@@ -422,79 +422,9 @@ class ReuseModuleExpressionConstantOperation(RepositorySourceReprovedOperation):
         return proof.edits(snapshot, self.rationale_text(proof.rationale()))
 
 
-class RepeatedModuleExpressionFindingRecipeSynthesizer(
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    RepeatedModuleExpressionConcept,
-):
-    """Synthesize `reuse_module_expression_constant` when a unique top-level constant owns a repeated module expression."""
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None or not finding.evidence:
-            return self.rejected_evaluation(
-                "resolving a repeated module expression needs source context and evidence locations",
-                (NeededInput.PROOF,),
-            )
-        snapshot = context.execution_snapshot()
-        resolved = _resolve_expression_key_from_finding(finding, snapshot)
-        if resolved is None:
-            return self.rejected_evaluation(
-                "repeated module expression could not be matched uniquely in source AST",
-                (NeededInput.SOURCE_CHANGE,),
-            )
-        expression_key, expression_text = resolved
-        evidence_files = tuple(
-            dict.fromkeys(loc.file_path for loc in finding.evidence)
-        )
-        declarations: list[tuple[str, str]] = []
-        for file_path in sorted(snapshot.module_nodes_by_file_path):
-            module_node = snapshot.module_nodes_by_file_path[file_path]
-            for decl_fp, decl_name, _stmt, _val in _top_level_constant_declarations_for_expression(
-                module_node, file_path, expression_key
-            ):
-                if len(evidence_files) == 1 or not decl_name.startswith("_"):
-                    declarations.append((decl_fp, decl_name))
-        if len(declarations) > 1:
-            names = ", ".join(f"`{name}` ({fp})" for fp, name in declarations[:4])
-            return self.rejected_evaluation(
-                f"multiple top-level constants declare `{expression_text}` ({names}); "
-                "pick the owning declaration",
-                (NeededInput.OWNER_PICK,),
-            )
-        if not declarations:
-            return self.rejected_evaluation(
-                f"no top-level module constant owns `{expression_text}` yet; "
-                "declare one constant owner for this expression",
-                (NeededInput.SOURCE_CHANGE,),
-            )
-        owner_file_path, constant_name = declarations[0]
-        try:
-            proof = ReuseModuleExpressionConstantProof.proved(
-                snapshot,
-                owner_file_path,
-                constant_name,
-                expression_key,
-            )
-            operation = ReuseModuleExpressionConstantOperation(
-                owner_file_path=owner_file_path,
-                constant_name=constant_name,
-                expression_key=expression_key,
-            )
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=proof.rationale(),
-            ).with_proved_operation(operation, snapshot)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
 
 
 __all__ = (
-    "RepeatedModuleExpressionFindingRecipeSynthesizer",
     "ReuseModuleExpressionConstantOperation",
     "ReuseModuleExpressionConstantProof",
 )

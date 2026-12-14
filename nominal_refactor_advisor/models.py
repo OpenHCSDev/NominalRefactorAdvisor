@@ -763,8 +763,6 @@ class MappingFindingMetrics(FindingMetrics):
     pass
 
 
-class RegistrationFindingMetrics(FindingMetrics):
-    pass
 
 
 class DispatchFindingMetrics(FindingMetrics):
@@ -1775,7 +1773,7 @@ class ZeroOneTupleMetrics(FunctionBasePickMetrics):
 
 
 @dataclass(frozen=True)
-class RegistrationMetrics(RegistrationFindingMetrics, DeclaredBasePickMetrics):
+class RegistrationMetrics(DeclaredBasePickMetrics, FindingMetrics):
     """Metrics for manual or duplicated class-registration surfaces."""
 
     registration_site_count: int

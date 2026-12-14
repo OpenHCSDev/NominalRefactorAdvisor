@@ -837,73 +837,11 @@ class DirectAttributeAccessOperation(_AttributeProbeOperation):
         return proof.edits(snapshot, self.rationale_text(proof.rationale()))
 
 
-class NamedAttributeFindingRecipeSynthesizer(
-    FindingEvidenceActionKeysMixin,
-    PrewarmTypeCheckerMixin,
-    FindingRecipeSynthesizer,
-    NamedAttributeConcept,
-):
-    """Synthesize direct-attribute access codemods for provably-present `named_attribute` probes."""
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None or not finding.evidence:
-            return self.rejected_evaluation(
-                "direct attribute access needs source context and evidence locations",
-                (NeededInput.PROOF,),
-            )
-        match = _SUMMARY_GROUP_RE.match(finding.summary)
-        if match is None:
-            return self.rejected_evaluation(
-                "could not extract receiver expression from named_attribute finding summary",
-                (NeededInput.PROOF,),
-            )
-        receiver_source = match.group(1)
-        primary = finding.evidence[0]
-        file_path = primary.file_path
-        site_lines = tuple(
-            dict.fromkeys(
-                loc.line for loc in finding.evidence if loc.file_path == file_path
-            )
-        )
-        snapshot = context.execution_snapshot()
-        enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(
-            file_path,
-            min(site_lines),
-            max(site_lines),
-        )
-        if enclosing is not None:
-            target = SourceRewriteTarget(target_id=enclosing.target_id)
-        else:
-            target = SourceRewriteTarget(file_path=file_path)
-        try:
-            proof = DirectAttributeAccessProof.proved(
-                snapshot,
-                target,
-                receiver_source,
-                site_lines,
-            )
-            operation = DirectAttributeAccessOperation(
-                target=target,
-                receiver_source=receiver_source,
-                site_lines=site_lines,
-            )
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=proof.rationale(),
-            ).with_proved_operation(operation, snapshot)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
 
 
 __all__ = (
     "DirectAttributeAccessOperation",
     "DirectAttributeAccessProof",
-    "NamedAttributeFindingRecipeSynthesizer",
     "name_is_shadowed_in_scope",
     "verify_guaranteed_receiver_attribute",
 )

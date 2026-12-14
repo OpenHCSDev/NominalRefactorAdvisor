@@ -439,82 +439,11 @@ class UnwrapProvedAttributeTryOperation(RepositorySourceReprovedOperation):
         return proof.edits(snapshot, self.rationale_text(proof.rationale()))
 
 
-class SilentExceptionFallbackFindingRecipeSynthesizer(
-    FindingEvidenceActionKeysMixin,
-    PrewarmTypeCheckerMixin,
-    FindingRecipeSynthesizer,
-    SilentExceptionFallbackConcept,
-):
-    """Synthesize pure-import narrowing or proved-attribute unwrapping for `silent_exception_fallback`."""
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None or not finding.evidence:
-            return self.rejected_evaluation(
-                "silent exception fallback synthesis needs source context and evidence locations",
-                (NeededInput.PROOF,),
-            )
-        primary = finding.evidence[0]
-        file_path = primary.file_path
-        handler_line = primary.line
-        snapshot = context.execution_snapshot()
-        enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(
-            file_path,
-            handler_line,
-            handler_line,
-        )
-        if enclosing is not None:
-            target = SourceRewriteTarget(target_id=enclosing.target_id)
-        else:
-            target = SourceRewriteTarget(file_path=file_path)
-
-        try:
-            _fp, _mod, _src, _func, scope_nodes = _scope_for_target(snapshot, target)
-            _try_node, handler = _locate_try_and_handler(scope_nodes, handler_line)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
-
-        names = caught_exception_names(handler)
-        is_broad = "bare except" in names or bool(set(names) & _BROAD_EXCEPTION_NAMES)
-
-        try:
-            if is_broad:
-                narrow_proof = NarrowImportExceptionProof.proved(
-                    snapshot, target, handler_line
-                )
-                narrow_op = NarrowImportExceptionOperation(
-                    target=target,
-                    handler_line=handler_line,
-                )
-                recipe = RefactorRecipe(
-                    recipe_id=f"{finding.stable_id}-{narrow_op.operation_key()}",
-                    reason=narrow_proof.rationale(),
-                ).with_proved_operation(narrow_op, snapshot)
-                return self.executable_evaluation(recipe)
-
-            unwrap_proof = UnwrapProvedAttributeTryProof.proved(
-                snapshot, target, handler_line
-            )
-            unwrap_op = UnwrapProvedAttributeTryOperation(
-                target=target,
-                handler_line=handler_line,
-            )
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{unwrap_op.operation_key()}",
-                reason=unwrap_proof.rationale(),
-            ).with_proved_operation(unwrap_op, snapshot)
-            return self.executable_evaluation(recipe)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
 
 
 __all__ = (
     "NarrowImportExceptionOperation",
     "NarrowImportExceptionProof",
-    "SilentExceptionFallbackFindingRecipeSynthesizer",
     "UnwrapProvedAttributeTryOperation",
     "UnwrapProvedAttributeTryProof",
     "caught_exception_names",

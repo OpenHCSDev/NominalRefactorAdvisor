@@ -157,8 +157,6 @@ class FunctionBodyExecutionMixin(StaticExecutionLevelMixin):
     OBSERVATION_EXECUTION_LEVEL = StructuralExecutionLevel.FUNCTION_BODY
 
 
-class ModuleBodyExecutionMixin(StaticExecutionLevelMixin):
-    OBSERVATION_EXECUTION_LEVEL = StructuralExecutionLevel.MODULE_BODY
 
 
 class LineObservationMixin(ABC):
@@ -193,18 +191,8 @@ class LineSymbolObservationMixin(
     file_path: str
 
 
-class FunctionBodyLineSymbolObservationMixin(
-    FunctionBodyExecutionMixin,
-    LineSymbolObservationMixin,
-):
-    pass
 
 
-class ModuleBodyLineSymbolObservationMixin(
-    ModuleBodyExecutionMixin,
-    LineSymbolObservationMixin,
-):
-    pass
 
 
 class LinenoSymbolObservationMixin(
@@ -253,9 +241,6 @@ class FunctionNameOwnerMixin(ABC):
     owner_symbol = AliasProperty[str]("function_name")
 
 
-class ClassNameNominalWitnessMixin(ABC):
-    class_name: str
-    nominal_witness = AliasProperty[str]("class_name")
 
 
 class FunctionNameNominalWitnessMixin(ABC):
@@ -273,7 +258,6 @@ class FieldObservation(
     ExecutionLevelObservationMixin,
     LinenoObservationMixin,
     SymbolOwnerMixin,
-    ClassNameNominalWitnessMixin,
     StructuralObservationTemplate,
 ):
     OBSERVATION_KIND = ObservationKind.FIELD
@@ -293,6 +277,8 @@ class FieldObservation(
 
     observed_name: ClassVar[AliasProperty[str]] = AliasProperty("field_name")
     fiber_key: ClassVar[AliasProperty[str]] = AliasProperty("field_name")
+
+    nominal_witness = AliasProperty[str]("class_name")
 
 
 @dataclass(frozen=True)
@@ -328,8 +314,9 @@ class LiteralDispatchObservation(
 
 @dataclass(frozen=True)
 class SentinelTypeObservation(
-    ModuleBodyLineSymbolObservationMixin,
     StructuralObservationTemplate,
+    LineSymbolObservationMixin,
+    StaticExecutionLevelMixin,
 ):
     OBSERVATION_KIND = ObservationKind.SENTINEL_TYPE
     line: int
@@ -339,11 +326,14 @@ class SentinelTypeObservation(
     observed_name: ClassVar[AliasProperty[str]] = AliasProperty("sentinel_name")
     fiber_key: ClassVar[AliasProperty[str]] = AliasProperty("sentinel_name")
 
+    OBSERVATION_EXECUTION_LEVEL = StructuralExecutionLevel.MODULE_BODY
+
 
 @dataclass(frozen=True)
 class DynamicMethodInjectionObservation(
-    FunctionBodyLineSymbolObservationMixin,
     StructuralObservationTemplate,
+    FunctionBodyExecutionMixin,
+    LineSymbolObservationMixin,
 ):
     OBSERVATION_KIND = ObservationKind.DYNAMIC_METHOD_INJECTION
     line: int

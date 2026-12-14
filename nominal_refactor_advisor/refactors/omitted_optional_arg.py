@@ -948,70 +948,9 @@ class PassAvailableOptionalArgOperation(RepositorySourceReprovedOperation):
         return proof.render_edits(snapshot, self.rationale_text(proof.rationale()))
 
 
-class OmittedOptionalArgFindingRecipeSynthesizer(
-    FindingRecipeSynthesizer,
-    OmittedOptionalCapabilityArgConcept,
-):
-    """Synthesize kwarg-forwarding codemods for `omitted_optional_capability_arg` findings."""
-
-    def action_keys_for_finding(
-        self,
-        finding: RefactorFinding,
-    ) -> tuple[FindingRecipeActionKey, ...]:
-        if not finding.evidence:
-            return ()
-        caller = finding.evidence[0]
-        return FindingRecipeActionKey.from_finding_file_subjects(
-            finding,
-            ((caller.file_path, f"{caller.symbol}@{caller.line}"),),
-        )
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None or len(finding.evidence) < 2:
-            return self.rejected_evaluation(
-                "omitted optional arg synthesis needs source context and call/callee locations",
-                (NeededInput.PROOF,),
-            )
-        call_loc = finding.evidence[0]
-        file_path = call_loc.file_path
-        param_name = call_loc.symbol.rsplit(".", 1)[-1]
-        snapshot = context.execution_snapshot()
-        enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(
-            file_path,
-            call_loc.line,
-            call_loc.line,
-        )
-        if enclosing is not None:
-            target = SourceRewriteTarget(target_id=enclosing.target_id)
-        else:
-            target = SourceRewriteTarget(file_path=file_path)
-        try:
-            proof = PassAvailableOptionalArgProof.proved(
-                snapshot,
-                target,
-                call_loc.line,
-                param_name,
-            )
-            operation = PassAvailableOptionalArgOperation(
-                target=target,
-                call_line=call_loc.line,
-                param_name=param_name,
-            )
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=proof.rationale(),
-            ).with_proved_operation(operation, snapshot)
-            return self.executable_evaluation(recipe)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
 
 
 __all__ = (
-    "OmittedOptionalArgFindingRecipeSynthesizer",
     "OmittedOptionalArgSite",
     "OptionalKwargMethodCatalog",
     "PassAvailableOptionalArgOperation",

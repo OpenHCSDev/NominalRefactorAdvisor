@@ -47,7 +47,6 @@ from nominal_refactor_advisor.refactors.declaration_operations import (
 from nominal_refactor_advisor.codemod_statement_source import PythonBlockSource
 from nominal_refactor_advisor.refactors.class_operations import (
     InsertClassMemberOperation as InsertClassMemberOperation,
-    RemoveFieldMetadataKeywordsOperation as RemoveFieldMetadataKeywordsOperation,
     PruneFieldMetadataKeywordsOperation as PruneFieldMetadataKeywordsOperation,
 )
 from nominal_refactor_advisor.refactors.assignment_operations import (
@@ -130,7 +129,6 @@ from nominal_refactor_advisor.refactors.function_operations import (
     FunctionMutationOperationABC as FunctionMutationOperationABC,
     InlineForwarderOperation as InlineForwarderOperation,
     PrependFunctionBodyOperation as PrependFunctionBodyOperation,
-    ProjectFunctionLocalOperation as ProjectFunctionLocalOperation,
     ProjectFunctionLocalExpressionOperation as ProjectFunctionLocalExpressionOperation,
     ProjectFunctionParameterOperation as ProjectFunctionParameterOperation,
     ReplaceDeclaredCallArgumentsOperation as ReplaceDeclaredCallArgumentsOperation,
@@ -367,7 +365,6 @@ from nominal_refactor_advisor.codemod_declaration_source import (
     ClassBodySourceAuthority as ClassBodySourceAuthority,
     ClassMemberInsertion as ClassMemberInsertion,
     ClassMemberSource as ClassMemberSource,
-    DeclarationDecoratorsSourceAuthority as DeclarationDecoratorsSourceAuthority,
     DeclarationRegionSourceAuthority as DeclarationRegionSourceAuthority,
     FunctionAliasSourceAuthority as FunctionAliasSourceAuthority,
     FunctionBindingProjectionSourceAuthority as FunctionBindingProjectionSourceAuthority,
@@ -722,11 +719,9 @@ from nominal_refactor_advisor.source_index import (
 from nominal_refactor_advisor.refactor_concepts import (
     AutoRegisterClassRegistryConcept as AutoRegisterClassRegistryConcept,
     AutoRegisterConcept as AutoRegisterConcept,
-    AutoRegisterMroOrderingConcept as AutoRegisterMroOrderingConcept,
     ForeignAdapterBindChainConcept as ForeignAdapterBindChainConcept,
     ForeignFamilyRoutingConcept as ForeignFamilyRoutingConcept,
     LegacyPathErasureConcept as LegacyPathErasureConcept,
-    DeclarationReferenceConcept as DeclarationReferenceConcept,
     StaticProjectionAdapterConcept as StaticProjectionAdapterConcept,
     AutoRegisterStrategyFamilyConcept as AutoRegisterStrategyFamilyConcept,
     CallMappingAuthorityConcept as CallMappingAuthorityConcept,

@@ -3954,10 +3954,6 @@ class LiteralDispatchFindingRecipeSynthesizer(
         )
 
 
-class NumericLiteralDispatchFindingRecipeSynthesizer(
-    LiteralDispatchFindingRecipeSynthesizer
-):
-    """Build recipes for closed numeric-literal dispatch functions."""
 
 
 class LiteralDispatchLeadRecipeSynthesizer(

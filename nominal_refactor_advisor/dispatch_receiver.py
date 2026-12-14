@@ -11,6 +11,3 @@ class DispatchReceiver:
 
 
 
-class ClassDispatchReceiver(DispatchReceiver):
-    receiver = "cls"
-    decorators = ("@classmethod",)

@@ -147,10 +147,7 @@ from nominal_refactor_advisor.refactors.answered_method import (
     AnsweredMethod,
     closed_parameter_call_argument_spans,
 )
-from nominal_refactor_advisor.dispatch_receiver import (
-    ClassDispatchReceiver,
-    DispatchReceiver,
-)
+from nominal_refactor_advisor.dispatch_receiver import DispatchReceiver
 from nominal_refactor_advisor.refactors.class_overlap import (
     is_typing_self_qualified_name,
     obsolete_import_edits,
@@ -249,7 +246,7 @@ class InstanceDispatchKind(DispatchKind, DispatchReceiver):
 
 
 @dataclass(frozen=True)
-class ClassDispatchKind(ClassDispatchReceiver, DispatchKind):
+class ClassDispatchKind(DispatchKind, DispatchReceiver):
     """Class dispatch: `@classmethod` with `cls`."""
 
     def unwrap_annotation(self, annotation: ast.expr) -> ast.expr | None:
@@ -293,6 +290,10 @@ class ClassDispatchKind(ClassDispatchReceiver, DispatchKind):
         return resolver.class_symbol(
             source_path, subject, cast(dict[ast.AST, ast.AST], parents)
         )
+
+    receiver = "cls"
+
+    decorators = ("@classmethod",)
 
 
 @dataclass(frozen=True)

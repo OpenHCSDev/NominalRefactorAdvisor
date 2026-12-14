@@ -644,45 +644,9 @@ class PushOwnedSingleDispatchOperation(RepositorySourceReprovedOperation):
         return proof.edits(snapshot, self.rationale_text(proof.rationale()))
 
 
-class OwnedSingleDispatchFindingRecipeSynthesizer(
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    TypeTestDispatchConcept,
-):
-    """Push an `OWNED_SINGLEDISPATCH` dispatcher onto its scanned class family when proved safe."""
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None or not finding.evidence:
-            return self.rejected_evaluation(
-                "pushing an owned `@singledispatch` onto its class family needs source context and evidence",
-                (NeededInput.SOURCE_CHANGE,),
-            )
-        snapshot = context.execution_snapshot()
-        target = self.primary_evidence_target(finding)
-        try:
-            proof = OwnedSingleDispatchProof.require(snapshot, target)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
-        operation = PushOwnedSingleDispatchOperation(
-            target=target,
-            method_name=proof.method_name,
-        )
-        try:
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=proof.rationale(),
-            ).with_proved_operation(operation, context)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
 
 
 __all__ = (
-    "OwnedSingleDispatchFindingRecipeSynthesizer",
     "OwnedSingleDispatchProof",
     "PushOwnedSingleDispatchOperation",
 )
