@@ -825,13 +825,22 @@ class _NraFixToolHandler(_McpToolHandler):
             "name": cls.tool_name,
             "description": (
                 "Synthesize and optionally apply the proved 1-command global refactor for a "
-                "specific NRA finding (`nra fix FILE:LINE [--apply]`). Dry-run by default; "
+                "specific NRA finding (`nra fix FILE:LINE [--apply]`) or the top multi-finding "
+                "refactor frontier slice (`nra fix --frontier [--apply]`). Dry-run by default; "
                 "set apply=true to rewrite all affected sites across the repo in one pass."
             ),
             "inputSchema": {
                 "type": "object",
-                "required": ["target"],
                 "properties": {
+                    "frontier": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": (
+                            "When true, synthesize/apply the top multi-finding refactor frontier "
+                            "plan across root (`nra fix --frontier [--apply]`) instead of a single "
+                            "FILE:LINE target."
+                        ),
+                    },
                     "target": {
                         "type": "string",
                         "description": "FILE:LINE anchor from an NRA finding (e.g. 'pkg/mod.py:42').",
@@ -1263,12 +1272,17 @@ class NraMcpServer:
 
     def execute_nra_fix(self, raw_args: Mapping[str, object]) -> dict[str, object]:
         try:
+            frontier = _optional_bool(raw_args, "frontier", False)
             target = _optional_str(raw_args, "target", "").strip()
-            if not target:
-                raise ValueError("target (FILE:LINE) is required")
+            if frontier and target:
+                raise ValueError("pass either target (FILE:LINE) or frontier=true, not both")
+            if not frontier and not target:
+                raise ValueError("target (FILE:LINE) is required unless frontier=true")
             root = _optional_str(raw_args, "root", ".").strip() or "."
             apply = _optional_bool(raw_args, "apply", False)
             pick = _optional_str(raw_args, "pick", "").strip()
+            if frontier and pick:
+                raise ValueError("pick only applies to a single target (FILE:LINE), not frontier=true")
             with_roots = _optional_str_tuple(raw_args, "with_roots")
             output_format = _McpOutputFormat.decode(_optional_str(raw_args, "format", ""))
         except ValueError as exc:
@@ -1277,7 +1291,7 @@ class NraMcpServer:
                 "isError": True,
             }
 
-        argv: list[str] = ["nra", "fix", target]
+        argv: list[str] = ["nra", "fix", "--frontier"] if frontier else ["nra", "fix", target]
         if apply:
             argv.append("--apply")
         if pick:
@@ -1286,7 +1300,11 @@ class NraMcpServer:
             argv.extend(("--with", extra_root))
         argv.extend(output_format.codemod_cli_flags())
         return self._run_cli_in_root(
-            "nra_fix", root, argv, apply=apply, meta_extra={"target": target}
+            "nra_fix",
+            root,
+            argv,
+            apply=apply,
+            meta_extra={"frontier": frontier, "target": target},
         )
 
     def dispatch_raw(self, raw_message: object) -> dict[str, object] | None:

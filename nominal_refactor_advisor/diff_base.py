@@ -1293,7 +1293,8 @@ class DiffBaseReport(DataclassJsonReport):
             ):
                 lines.append(
                     "  -> Rank compounding multi-step refactors via lookahead search: "
-                    "`nra --search-refactors .`"
+                    "`nra --search-refactors .` | apply top frontier in 1 command: "
+                    "`nra fix --frontier .` (preview, then add `--apply`)"
                 )
         if self.new_findings:
             lines.append("")

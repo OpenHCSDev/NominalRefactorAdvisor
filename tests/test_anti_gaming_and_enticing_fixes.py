@@ -214,7 +214,7 @@ def test_structural_overlap_mute_flags_nuked_and_mcp_power_tools_wired() -> None
     assert "nra_fix" in _McpToolHandler.__registry__
     fix_schema = _NraFixToolHandler.descriptor()["inputSchema"]
     assert isinstance(fix_schema, dict)
-    assert fix_schema["required"] == ["target"]
+    assert "frontier" in fix_schema["properties"]
     assert {"target", "root", "apply", "pick", "with_roots", "format"} <= set(fix_schema["properties"])
 
 
@@ -693,3 +693,52 @@ def test_factor_cluster_relation_trims_symbol_whitespace() -> None:
     )
     cert = _factor_cluster_relation((f1,))
     assert cert is not None
+
+
+
+def test_nra_fix_frontier_cli_routes_to_codemod_synthesize_plan(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import nominal_refactor_advisor.cli as cli_mod
+
+    pkg_dir = tmp_path / "pkg"
+    pkg_dir.mkdir()
+    sib_dir = tmp_path / "sibling_repo"
+    sib_dir.mkdir()
+    captured: list[tuple[str, ...]] = []
+
+    def _fake_main(invocation: CliArguments) -> int:
+        captured.append(invocation.argv)
+        return 0
+
+    monkeypatch.setattr(cli_mod, "_main_without_deadline", _fake_main)
+    rc = cli_mod.run_fix_argv(
+        ("--frontier", str(pkg_dir), "--apply", "--with", str(sib_dir), "--json")
+    )
+    assert rc == 0
+    assert captured == [
+        (str(pkg_dir), "--codemod-synthesize-plan", "--with", str(sib_dir), "--codemod-apply", "--json")
+    ]
+
+
+def test_nra_fix_mcp_frontier_mode_and_validation() -> None:
+    from nominal_refactor_advisor.mcp_server import NraMcpServer, _NraFixToolHandler
+
+    desc = _NraFixToolHandler.descriptor()
+    assert "frontier" in desc["inputSchema"]["properties"]
+    assert "required" not in desc["inputSchema"]
+
+    server = NraMcpServer.__new__(NraMcpServer)
+    both_err = server.execute_nra_fix({"target": "a.py:1", "frontier": True})
+    assert both_err.get("isError") is True
+
+    neither_err = server.execute_nra_fix({})
+    assert neither_err.get("isError") is True
+
+    captured: list[tuple[str, list[str], bool]] = []
+    server._run_cli_in_root = lambda name, root, argv, *, apply=False, meta_extra=None: (  # type: ignore[method-assign]
+        captured.append((root, list(argv), apply)) or {"content": [{"type": "text", "text": "ok"}]}
+    )
+    res = server.execute_nra_fix({"frontier": True, "root": "pkg", "apply": True, "with_roots": ["sib"]})
+    assert not res.get("isError")
+    assert captured == [("pkg", ["nra", "fix", "--frontier", "--apply", "--with", "sib"], True)]
