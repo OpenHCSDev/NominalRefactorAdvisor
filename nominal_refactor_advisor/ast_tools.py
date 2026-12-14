@@ -1981,7 +1981,8 @@ class _CollectedFamilyCacheMetadata(ABC):
         self,
         *,
         content_signature: str,
-        tail: bytes,
+        raw_bytes: bytes,
+        stream: io.BytesIO,
         context: CollectedFamilyCacheContext,
     ) -> tuple[object, ...]: ...
 
@@ -2000,10 +2001,11 @@ class CollectedFamilyCachePayload(_CollectedFamilyCacheMetadata, Generic[ShapeIt
         self,
         *,
         content_signature: str,
-        tail: bytes,
+        raw_bytes: bytes,
+        stream: io.BytesIO,
         context: CollectedFamilyCacheContext,
     ) -> tuple[object, ...]:
-        del content_signature, tail, context
+        del content_signature, raw_bytes, stream, context
         return self.items
 
 
@@ -2015,14 +2017,18 @@ class _SplitCollectedFamilyCacheHeader(_CollectedFamilyCacheMetadata):
         self,
         *,
         content_signature: str,
-        tail: bytes,
+        raw_bytes: bytes,
+        stream: io.BytesIO,
         context: CollectedFamilyCacheContext,
     ) -> tuple[object, ...]:
         if content_signature == _EMPTY_TUPLE_CACHE_DIGEST.signature:
             return ()
         if self.checkout_root is not None:
-            return cast(tuple[object, ...], pickle.loads(tail))
-        return cast(tuple[object, ...], context.decode_portable_bytes(tail))
+            return cast(tuple[object, ...], pickle.load(stream))
+        return cast(
+            tuple[object, ...],
+            context.decode_portable_stream(raw_bytes, stream),
+        )
 
 
 @dataclass(frozen=True)
@@ -3393,10 +3399,15 @@ class CollectedFamilyCacheContext(ModulePathRecord):
             return metadata.is_portable
         return metadata.accepts_relocation(self.relocation)
 
-    def decode_portable_bytes(self, data: bytes) -> object:
-        if self.relocation is None:
-            return pickle.loads(data)
-        return self.relocation.load_bytes(data)
+    def decode_portable_stream(
+        self, raw_bytes: bytes, stream: io.BytesIO
+    ) -> object:
+        if (
+            self.relocation is None
+            or raw_bytes.find(b"checkout", stream.tell()) == -1
+        ):
+            return pickle.load(stream)
+        return self.relocation.load(stream)
 
     def read_signature(self, path: Path) -> str | None:
         with path.open("rb") as handle:
@@ -3470,8 +3481,8 @@ class CollectedFamilyCacheContext(ModulePathRecord):
             if len(raw_bytes) <= self.SIGNATURE_BYTES:
                 return None
             content_signature = raw_bytes[: self.SIGNATURE_BYTES].decode("ascii")
-            body = raw_bytes[self.SIGNATURE_BYTES :]
-            buf = io.BytesIO(body)
+            buf = io.BytesIO(raw_bytes)
+            buf.seek(self.SIGNATURE_BYTES)
             with suspend_cyclic_gc():
                 loaded: object = (
                     pickle.load(buf)
@@ -3484,7 +3495,8 @@ class CollectedFamilyCacheContext(ModulePathRecord):
                     return None
                 items = loaded.decode_cached_items(
                     content_signature=content_signature,
-                    tail=body[buf.tell() :],
+                    raw_bytes=raw_bytes,
+                    stream=buf,
                     context=self,
                 )
         except (

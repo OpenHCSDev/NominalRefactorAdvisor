@@ -2646,6 +2646,66 @@ class BoundedCompactProjectionManifest:
         return sum(self._materialized_source_counts.values())
 
 
+class _DeferredTargetFamilyMap(Mapping[type[CollectedFamily], tuple[object, ...]]):
+    """Lazily decode cached target-scope family batches only when accessed in prep."""
+
+    def __init__(
+        self,
+        manifest: BoundedCompactProjectionManifest,
+        slots_by_family: dict[
+            type[CollectedFamily],
+            list[
+                tuple[
+                    CompactProjectionCacheSource,
+                    EncodedFamilyBatchEntry | tuple[object, ...],
+                ]
+            ],
+        ],
+    ) -> None:
+        self._manifest = manifest
+        self._slots_by_family = slots_by_family
+        self._resolved: dict[type[CollectedFamily], tuple[object, ...]] = {}
+
+    def __getitem__(self, family: type[CollectedFamily]) -> tuple[object, ...]:
+        cached = self._resolved.get(family)
+        if cached is not None:
+            return cached
+        slots = self._slots_by_family[family]
+        items: list[object] = []
+        manifest = self._manifest
+        for source, slot in slots:
+            if isinstance(slot, EncodedFamilyBatchEntry):
+                batch = slot.decode()
+                if batch is None:
+                    decoded_items = manifest._source_family_items(
+                        source, family, derive_content_identity=True
+                    )
+                else:
+                    decoded_items = batch.items
+                    manifest.runtime_projections[
+                        family, source.resolved_path_text
+                    ] = decoded_items
+                    if batch.content_signature is not None:
+                        manifest._record_content_signature(
+                            source,
+                            family,
+                            batch.content_signature,
+                            persist=False,
+                        )
+                items.extend(decoded_items)
+            else:
+                items.extend(slot)
+        result = tuple(items)
+        self._resolved[family] = result
+        return result
+
+    def __iter__(self) -> Iterator[type[CollectedFamily]]:
+        return iter(self._slots_by_family)
+
+    def __len__(self) -> int:
+        return len(self._slots_by_family)
+
+
 class DeferredCompactProjectionFamily(DeferredBatchSequence[object]):
     """One stable source inventory with validated family batches loaded on demand."""
 
@@ -3254,9 +3314,16 @@ def _analyze_compact_roots_with_cache_body(
     demand_families = projection_manifest.projection_families
     if demand_families and report_scope is not None and report_scope.has_report_filter:
         target_families = projection_manifest.projection_families
-        target_items_by_family: dict[type[CollectedFamily], list[object]] = {
-            family: [] for family in target_families
-        }
+        target_slots_by_family: dict[
+            type[CollectedFamily],
+            list[
+                tuple[
+                    CompactProjectionCacheSource,
+                    EncodedFamilyBatchEntry | tuple[object, ...],
+                ]
+            ],
+        ] = {family: [] for family in target_families}
+        target_slot_index: dict[tuple[type[CollectedFamily], Path], int] = {}
         target_entries: list[
             tuple[
                 Path,
@@ -3314,8 +3381,10 @@ def _analyze_compact_roots_with_cache_body(
             for _norm, target_source, _loc in target_entries
             for family in target_families
         ]
-        cached_target_batches = CollectedFamilyCacheContext.load_batches_for_contexts(
-            cache_query_entries
+        cached_target_entries = (
+            CollectedFamilyCacheContext.load_encoded_batches_for_contexts(
+                cache_query_entries
+            )
         )
         target_build_requests: list[CompactProjectionBuildRequest] = []
         target_source_by_path: dict[Path, CompactProjectionCacheSource] = {}
@@ -3327,20 +3396,16 @@ def _analyze_compact_roots_with_cache_body(
             missing_target_families: list[type[CollectedFamily]] = []
             base_offset = entry_idx * num_target_families
             for fam_idx, family in enumerate(target_families):
-                cached_batch = cached_target_batches.get(base_offset + fam_idx)
-                if cached_batch is not None:
-                    target_items_by_family[family].extend(cached_batch.items)
-                    projection_manifest.runtime_projections[
-                        family, target_source.resolved_path_text
-                    ] = cached_batch.items
-                    if cached_batch.content_signature is not None:
-                        projection_manifest._record_content_signature(
-                            target_source,
-                            family,
-                            cached_batch.content_signature,
-                            persist=False,
-                        )
+                cached_entry = cached_target_entries.get(base_offset + fam_idx)
+                if cached_entry is not None:
+                    target_slots_by_family[family].append(
+                        (target_source, cached_entry)
+                    )
                 else:
+                    target_slot_index[family, normalized_path] = len(
+                        target_slots_by_family[family]
+                    )
+                    target_slots_by_family[family].append((target_source, ()))
                     missing_target_families.append(family)
             if missing_target_families or target_local_detectors:
                 target_build_requests.append(
@@ -3401,10 +3466,21 @@ def _analyze_compact_roots_with_cache_body(
                 for batch in result.projection_batches:
                     batch.add_to(projection_manifest, target_source)
                     if isinstance(batch, CompactFamilyProjectionBatch):
-                        target_items_by_family[batch.family].extend(batch.items)
-        target_projections_by_family = {
-            family: tuple(items) for family, items in target_items_by_family.items()
-        }
+                        slot_pos = target_slot_index.get(
+                            (batch.family, normalized_path)
+                        )
+                        if slot_pos is not None:
+                            target_slots_by_family[batch.family][slot_pos] = (
+                                target_source,
+                                batch.items,
+                            )
+                        else:
+                            target_slots_by_family[batch.family].append(
+                                (target_source, batch.items)
+                            )
+        target_projections_by_family: Mapping[
+            type[CollectedFamily], tuple[object, ...]
+        ] = _DeferredTargetFamilyMap(projection_manifest, target_slots_by_family)
         if missing_global_detector_types:
             context_promotion_by_detector = {
                 detector_type: cast(
@@ -3472,9 +3548,18 @@ def _analyze_compact_roots_with_cache_body(
                     missing_global_detector_types
                 )
             demand_families = projection_manifest.projection_families
+        base_report_demand = CollectedFamily.report_demand.__func__
         for family in demand_families:
+            if family.report_demand.__func__ is base_report_demand:
+                if family.focused_report_local_only:
+                    demand = family.report_demand((), config)
+                    if demand is not None:
+                        report_family_demands[family] = demand
+                    continue
+                if family.report_presence_predicate is None:
+                    continue
             demand = family.report_demand(
-                tuple(target_items_by_family[family]),
+                target_projections_by_family[family],
                 config,
             )
             if demand is not None:
@@ -3790,10 +3875,7 @@ def _analyze_compact_roots_with_cache_body(
             target_file_paths=target_file_paths,
             sources_by_mod=sources_by_mod,
             file_path_by_mod=file_path_by_mod,
-            target_items_by_family={
-                family: tuple(items)
-                for family, items in target_items_by_family.items()
-            },
+            target_items_by_family=target_projections_by_family,
             config=config,
             roots=roots,
         )
