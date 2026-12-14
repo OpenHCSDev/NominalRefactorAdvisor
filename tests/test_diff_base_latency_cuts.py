@@ -9,6 +9,15 @@ from nominal_refactor_advisor.ast_tools import (
     parse_python_module_roots,
 )
 from nominal_refactor_advisor.scan_cache import ScanCache
+from nominal_refactor_advisor.analysis import (
+    AnalysisPathScope,
+    _prewarm_compact_families,
+    analyze_modules_with_cache,
+)
+from nominal_refactor_advisor.class_index import (
+    CompactModuleClassProjectionFamily,
+)
+from nominal_refactor_advisor.worker_plan import _fork_map_batches
 from nominal_refactor_advisor.detectors._base import DetectorConfig
 from nominal_refactor_advisor.detectors._carrier_collapse import (
     ClosedParameterConveyorDetector,
@@ -138,3 +147,124 @@ def test_carrier_collapse_focused_modules_cached_in_scan_cache(
     assert plan is not None
     assert len(focused) >= 1
     assert calls == 1
+
+
+def test_prewarm_compact_families_preloads_disk_cache_without_forking(
+    tmp_path: Path,
+) -> None:
+    modules = _parse_tmp_pkg(
+        tmp_path,
+        {
+            f"mod_{idx}.py": (
+                f"class Sample{idx}:\n"
+                f"    def value(self) -> int:\n"
+                f"        return {idx}\n"
+            )
+            for idx in range(8)
+        },
+    )
+    cache_dir = tmp_path / "family_cache"
+    cache_dir.mkdir()
+    pkg = tmp_path / "demo_pkg"
+    warmed = parse_python_module_roots((pkg,), cache_dir=cache_dir)
+    for mod in warmed:
+        mod.family_batch(CompactModuleClassProjectionFamily)
+
+    fresh = parse_python_module_roots((pkg,), cache_dir=cache_dir)
+    assert all(
+        not mod.has_family_batch(CompactModuleClassProjectionFamily) for mod in fresh
+    )
+    with patch(
+        "nominal_refactor_advisor.analysis._fork_map_batches",
+        side_effect=AssertionError("should not fork when disk cache satisfies all modules"),
+    ):
+        _prewarm_compact_families(
+            fresh,
+            (CompactModuleClassProjectionFamily,),
+            analysis_workers=4,
+        )
+    assert all(
+        mod.has_family_batch(CompactModuleClassProjectionFamily) for mod in fresh
+    )
+
+
+def test_fork_map_batches_runs_parent_task_and_preserves_order() -> None:
+    parent_ran: list[str] = []
+
+    def _run_parent() -> None:
+        parent_ran.append("done")
+
+    results = _fork_map_batches(
+        [10, 20, 30, 40],
+        2,
+        lambda batch: [item * 3 for item in batch],
+        parent_task=_run_parent,
+    )
+    assert results == [30, 60, 90, 120]
+    assert parent_ran == ["done"]
+
+
+def test_fork_map_batches_runs_parent_task_on_single_item() -> None:
+    parent_ran: list[str] = []
+
+    results = _fork_map_batches(
+        [7],
+        1,
+        lambda batch: [item + 1 for item in batch],
+        parent_task=lambda: parent_ran.append("single"),
+    )
+    assert results == [8]
+    assert parent_ran == ["single"]
+
+
+def test_focused_analysis_parallel_overlapped_matches_serial_parity(
+    tmp_path: Path,
+) -> None:
+    modules = _parse_tmp_pkg(
+        tmp_path,
+        {
+            "owner.py": (
+                "class Owner:\n"
+                "    def __init__(self, label: str | None) -> None:\n"
+                "        self.label = label\n"
+                "    def format(self) -> str:\n"
+                "        return self.label or ''\n"
+            ),
+            "caller.py": (
+                "from demo_pkg.owner import Owner\n"
+                "def read_label(o: Owner) -> str:\n"
+                "    if o.label is None:\n"
+                "        return 'missing'\n"
+                "    return o.label\n"
+            ),
+        },
+    )
+    caller_path = (tmp_path / "demo_pkg" / "caller.py").resolve()
+    config = DetectorConfig()
+    report_scope = AnalysisPathScope(
+        analysis_roots=(tmp_path / "demo_pkg",),
+        report_roots=(caller_path,),
+    )
+    serial_res = analyze_modules_with_cache(
+        (tmp_path / "demo_pkg",),
+        modules,
+        config,
+        analysis_cache_dir=tmp_path / "cache_serial",
+        analysis_workers=1,
+        report_scope=report_scope,
+    )
+    parallel_res = analyze_modules_with_cache(
+        (tmp_path / "demo_pkg",),
+        modules,
+        config,
+        analysis_cache_dir=tmp_path / "cache_parallel",
+        analysis_workers=4,
+        report_scope=report_scope,
+    )
+    serial_keys = sorted(
+        (f.detector_id or '', f.title, f.summary) for f in serial_res.findings
+    )
+    parallel_keys = sorted(
+        (f.detector_id or '', f.title, f.summary) for f in parallel_res.findings
+    )
+    assert parallel_keys == serial_keys
