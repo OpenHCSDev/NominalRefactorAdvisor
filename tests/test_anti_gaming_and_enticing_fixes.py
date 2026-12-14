@@ -216,3 +216,88 @@ def test_structural_overlap_mute_flags_nuked_and_mcp_power_tools_wired() -> None
     assert isinstance(fix_schema, dict)
     assert fix_schema["required"] == ["target"]
     assert {"target", "root", "apply", "pick", "with_roots", "format"} <= set(fix_schema["properties"])
+
+
+def test_blast_radius_growth_ratchets_existing_finding_to_new() -> None:
+    from nominal_refactor_advisor.diff_base import _diff_normalized_findings
+
+    any_pattern = next(iter(PatternId))
+    base_finding = RefactorFinding(
+        pattern_id=any_pattern,
+        detector_id="stale_member_reference",
+        title="Existing debt",
+        summary="Original 1-site debt",
+        evidence=(SourceLocation(file_path="pkg/a.py", line=10, symbol="A.x"),),
+        why="Debt",
+        capability_gap="Fix",
+        relation_context="A.x",
+    )
+    grown_finding = RefactorFinding(
+        pattern_id=any_pattern,
+        detector_id="stale_member_reference",
+        title="Existing debt",
+        summary="Original 1-site debt",
+        evidence=(
+            SourceLocation(file_path="pkg/a.py", line=10, symbol="A.x"),
+            SourceLocation(file_path="pkg/b.py", line=22, symbol="B.x"),
+        ),
+        why="Debt",
+        capability_gap="Fix",
+        relation_context="A.x",
+    )
+    new_findings, gone_findings, unchanged_findings = _diff_normalized_findings(
+        (grown_finding,),
+        (base_finding,),
+        changed_files=frozenset({"pkg/a.py", "pkg/b.py"}),
+    )
+    assert len(new_findings) == 1
+    assert not gone_findings
+    assert not unchanged_findings
+    assert "blast radius grew in diff: 1->2 site(s), 1->2 file(s)" in new_findings[0].summary
+
+
+def test_partial_class_survivors_rendered_and_fail_on_new() -> None:
+    from typing import Any, cast
+    from nominal_refactor_advisor.cli import DiffBaseCliCommand
+    from nominal_refactor_advisor.diff_base import DiffBaseReport
+
+    any_pattern = next(iter(PatternId))
+    covered_detector = next(iter(sorted(codemod_detector_ids())))
+    survivor = RefactorFinding(
+        pattern_id=any_pattern,
+        detector_id=covered_detector,
+        title="Unfixed sibling",
+        summary="Left behind in touched file",
+        evidence=(
+            SourceLocation(file_path="pkg/a.py", line=15, symbol="A.y"),
+            SourceLocation(file_path="pkg/a.py", line=30, symbol="A.z"),
+        ),
+        why="Sibling",
+        capability_gap="Fix whole class",
+        relation_context="A",
+    )
+    report = DiffBaseReport(
+        base_ref="origin/main",
+        base_commit="deadbeef",
+        repo_root="/tmp/repo",
+        changed_files=("pkg/a.py",),
+        head_finding_count=1,
+        base_finding_count=2,
+        unchanged_count=1,
+        new_findings=(),
+        gone_findings=(),
+        head_seconds=0.1,
+        base_seconds=0.1,
+        total_seconds=0.2,
+        inputs=cast(Any, None),
+        partial_class_survivors=(survivor,),
+    )
+    md = report.format_markdown()
+    assert "## PARTIAL CLASS FIX — REMAINING SIBLINGS IN TOUCHED FILES (1;" in md
+    assert "Fastest global fix" in md
+    assert "nra --class" in md
+
+    invocation = CliArguments.from_argv((".", "--diff-base", "origin/main", "--fail-on-new"))
+    cmd = DiffBaseCliCommand(parser=invocation.parser, args=invocation.args, argv=invocation.argv)
+    cmd.__dict__["report"] = report
+    assert cmd.exit_code == 1
