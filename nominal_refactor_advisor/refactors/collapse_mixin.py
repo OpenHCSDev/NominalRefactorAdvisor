@@ -880,6 +880,22 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
             )
         owner_source = snapshot.sources_by_file_path[owner.file_path]
         mixin_source = snapshot.sources_by_file_path[mixin.file_path]
+        # Guard: if owner explicitly inherits Generic[...] and mixin promotes any
+        # subscripted base, Python's _generic_init_subclass rejects unlisted TypeVars.
+        owner_has_explicit_generic = any(
+            isinstance(b, ast.Subscript) and _base_simple_name(b) == "Generic"
+            for b in owner.node.bases
+        )
+        mixin_has_subscripted_base = any(
+            isinstance(b, ast.Subscript) and _base_simple_name(b) not in _TRIVIAL_BASES
+            for b in mixin.node.bases
+        )
+        if owner_has_explicit_generic and mixin_has_subscripted_base:
+            raise NeedsInput(
+                f"promoting generic base(s) from `{mixin.qualname}` onto `{owner.qualname}` "
+                "which explicitly inherits `Generic[...]` requires updating `Generic[...]` TypeVars.",
+                NeededInput.PROOF,
+            )
         owner_header = ClassHeaderSpanSourceAuthority(owner.node, owner_source)
         if not owner_header.can_rewrite:
             raise NeedsInput(
