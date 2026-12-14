@@ -3896,7 +3896,7 @@ class TypeErrors:
                     f"mypy baseline build did not produce SQLite cache at {staged_db}"
                 )
             _checkpoint_sqlite_cache(staged_db)
-            os.chmod(staged_db, 0o444)
+            os.chmod(staged_db, 0o644)
             os.replace(staged_db, destination_db)
         return errors
 
@@ -4120,11 +4120,18 @@ class TypeErrors:
             options.cache_dir = head_dir
             options.fine_grained_incremental = True
             options.use_fine_grained_cache = True
-            options.cache_fine_grained = True
+            options.cache_fine_grained = False
             target_db = Path(head_dir) / _mypy_cache_db_relative_path(options)
             target_db.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(baseline_db, target_db)
-            os.chmod(target_db, 0o644)
+            linked = False
+            try:
+                if not os.access(baseline_db, os.W_OK):
+                    os.chmod(baseline_db, 0o644)
+                os.symlink(baseline_db, target_db)
+                linked = True
+            except OSError:
+                shutil.copyfile(baseline_db, target_db)
+                os.chmod(target_db, 0o644)
 
             policy = IncrementalCacheBuildPolicy(
                 namespace_scope=namespace_scope,
@@ -4138,12 +4145,25 @@ class TypeErrors:
                 TypeCheckerSession.compiler_filesystem(), options,
                 cache_policy=policy,
             )
-            with suspend_cyclic_gc(), _quiet_mypy():
-                result = build.build(
-                    compiler_sources.entries, options,
-                    fscache=compiler_sources.filesystem,
-                    extra_plugins=list(_deserialized_builtins_plugins(options)),
-                )
+            try:
+                with suspend_cyclic_gc(), _quiet_mypy():
+                    result = build.build(
+                        compiler_sources.entries, options,
+                        fscache=compiler_sources.filesystem,
+                        extra_plugins=list(_deserialized_builtins_plugins(options)),
+                    )
+            except sqlite3.OperationalError:
+                if not linked:
+                    raise
+                target_db.unlink(missing_ok=True)
+                shutil.copyfile(baseline_db, target_db)
+                os.chmod(target_db, 0o644)
+                with suspend_cyclic_gc(), _quiet_mypy():
+                    result = build.build(
+                        compiler_sources.entries, options,
+                        fscache=compiler_sources.filesystem,
+                        extra_plugins=list(_deserialized_builtins_plugins(options)),
+                    )
             if not result.used_cache:
                 return None
 
