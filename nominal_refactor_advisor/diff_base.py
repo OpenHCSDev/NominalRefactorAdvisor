@@ -2155,7 +2155,7 @@ def _newly_introduced_adoption_and_factory_findings(
     return tuple(findings), tuple(unverified_zero_callers)
 
 
-class _KeywordParameters(ast.NodeVisitor):
+class _KeywordParameters:
     """The parameter names each function of one module accepts by keyword, keyed by its
     qualified name, as they were before the diff."""
 
@@ -2163,24 +2163,36 @@ class _KeywordParameters(ast.NodeVisitor):
         self._scope = [module_name]
         self.by_function: dict[str, frozenset[str]] = {}
 
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._scope.append(node.name)
-        self.generic_visit(node)
-        self._scope.pop()
+    def visit(self, node: ast.Module) -> None:
+        self._visit_stmts(node.body)
 
-    def _function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        self._scope.append(node.name)
-        self.by_function[".".join(self._scope)] = frozenset(
-            arg.arg for arg in (*node.args.args, *node.args.kwonlyargs)
-        )
-        self.generic_visit(node)
-        self._scope.pop()
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._function(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._function(node)
+    def _visit_stmts(self, stmts: Sequence[ast.stmt]) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, ast.ClassDef):
+                self._scope.append(stmt.name)
+                self._visit_stmts(stmt.body)
+                self._scope.pop()
+            elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                self._scope.append(stmt.name)
+                self.by_function[".".join(self._scope)] = frozenset(
+                    arg.arg for arg in (*stmt.args.args, *stmt.args.kwonlyargs)
+                )
+                self._visit_stmts(stmt.body)
+                self._scope.pop()
+            elif isinstance(stmt, (ast.If, ast.For, ast.AsyncFor, ast.While)):
+                self._visit_stmts(stmt.body)
+                self._visit_stmts(stmt.orelse)
+            elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+                self._visit_stmts(stmt.body)
+            elif isinstance(stmt, (ast.Try, ast.TryStar)):
+                self._visit_stmts(stmt.body)
+                for handler in stmt.handlers:
+                    self._visit_stmts(handler.body)
+                self._visit_stmts(stmt.orelse)
+                self._visit_stmts(stmt.finalbody)
+            elif isinstance(stmt, ast.Match):
+                for case in stmt.cases:
+                    self._visit_stmts(case.body)
 
 
 class _DeclaredMemberNames(ast.NodeVisitor):
