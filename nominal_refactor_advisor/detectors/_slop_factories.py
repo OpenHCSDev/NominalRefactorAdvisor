@@ -812,3 +812,4 @@ class SingleConsumerMixinFindingRecipeSynthesizer(
         return evaluate_collapse_mixin_finding(self, finding, context)
 
 from nominal_refactor_advisor.refactors import inheritance_family_recipes as _inheritance_family_recipes  # noqa: F401
+from nominal_refactor_advisor.refactors import dispatch_registry_family_recipes as _dispatch_registry_family_recipes  # noqa: F401
