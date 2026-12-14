@@ -946,7 +946,10 @@ class ClassCompleteAuditReport(DataclassJsonReport):
             lines.append(
                 f"## CLASS-COMPLETE SURVIVORS ({len(self.survivors)}; {self.class_tally()})"
             )
-            for finding in self.survivors:
+            batch_banner = _batch_fix_banner(self.survivors)
+            if batch_banner is not None:
+                lines.append(batch_banner)
+            for finding in sorted(self.survivors, key=finding_leverage_sort_key):
                 loc = finding.primary_evidence
                 where = f"{loc.file_path}:{loc.line}" if loc is not None else ""
                 symbol = f"`{loc.symbol}` " if loc is not None and loc.symbol else ""
@@ -1104,6 +1107,7 @@ class DiffBaseReport(DataclassJsonReport):
     )
     touched_symbol_existing: tuple[RefactorFinding, ...] = ()
     touched_family_contexts: tuple[TouchedClassFamilyContext, ...] = ()
+    omitted_changed_files: tuple[str, ...] = ()
     class_complete: ClassCompleteAuditReport | None = None
     unverified_zero_caller_candidates: tuple[UnverifiedZeroCallerCandidate, ...] = ()
     uncovered_context_roots: tuple[str, ...] = ()
@@ -1114,6 +1118,36 @@ class DiffBaseReport(DataclassJsonReport):
         if self.new_findings:
             return False
         return self.class_complete is None or not self.class_complete.survivors
+
+    @classmethod
+    def empty(
+        cls,
+        *,
+        base_ref: str,
+        base_commit: str,
+        repo_root: str,
+        total_seconds: float,
+        class_complete: ClassCompleteAuditReport | None,
+        omitted_changed_files: tuple[str, ...],
+        inputs: DiffInputReceipt,
+    ) -> DiffBaseReport:
+        return cls(
+            base_ref=base_ref,
+            base_commit=base_commit,
+            repo_root=repo_root,
+            changed_files=(),
+            head_finding_count=0,
+            base_finding_count=0,
+            unchanged_count=0,
+            new_findings=(),
+            gone_findings=(),
+            head_seconds=0.0,
+            base_seconds=0.0,
+            total_seconds=total_seconds,
+            class_complete=class_complete,
+            omitted_changed_files=omitted_changed_files,
+            inputs=inputs,
+        )
 
     def format_markdown(self) -> str:
         touched_note = (
@@ -1180,10 +1214,28 @@ class DiffBaseReport(DataclassJsonReport):
                     f"`nra codemod hoist-base` | "
                     f"`nra --codemod-synthesize-class-plan {sample_files} --plan-out plan.json`"
                 )
+        if self.omitted_changed_files:
+            lines.append("")
+            lines.append(
+                f"## OMITTED CHANGED FILES ({len(self.omitted_changed_files)})"
+            )
+            lines.append(
+                f"Positional paths excluded {len(self.omitted_changed_files)} changed Python "
+                f"file(s) from `--diff-base {self.base_ref}` (`--fail-on-new` fails until "
+                "all changed files are audited):"
+            )
+            for omitted_path in self.omitted_changed_files:
+                lines.append(f"- `{omitted_path}`")
+            lines.append(
+                f"  -> Audit the full diff: `nra . --diff-base {self.base_ref} --fail-on-new`"
+            )
         if self.new_findings:
             lines.append("")
             lines.append(f"## NEW ({len(self.new_findings)})")
-            for finding in self.new_findings:
+            batch_banner = _batch_fix_banner(self.new_findings)
+            if batch_banner is not None:
+                lines.append(batch_banner)
+            for finding in sorted(self.new_findings, key=finding_leverage_sort_key):
                 lines.append(_finding_line(finding))
                 lines.append(_fix_line(finding))
         if self.unverified_zero_caller_candidates:
@@ -1209,7 +1261,12 @@ class DiffBaseReport(DataclassJsonReport):
             lines.append(
                 f"## TOUCHED-SYMBOL EXISTING ({len(self.touched_symbol_existing)})"
             )
-            for finding in self.touched_symbol_existing:
+            batch_banner = _batch_fix_banner(self.touched_symbol_existing)
+            if batch_banner is not None:
+                lines.append(batch_banner)
+            for finding in sorted(
+                self.touched_symbol_existing, key=finding_leverage_sort_key
+            ):
                 lines.append(_finding_line(finding))
                 lines.append(_fix_line(finding))
         if self.gone_findings:
@@ -1224,6 +1281,49 @@ def _finding_line(finding: RefactorFinding) -> str:
     loc = finding.primary_evidence
     where = f"{loc.file_path}:{loc.line}" if loc is not None else ""
     return f"- [{finding.detector_id}] `{where}` {finding.title} — {finding.summary}"
+
+
+def finding_leverage_sort_key(
+    finding: RefactorFinding,
+) -> tuple[int, int, int, str, str]:
+    """Order highest-leverage global refactors first: widest file/site blast radius,
+    then 1-command codemod-covered findings, then stable detector/location tie-break."""
+
+    files = len({loc.file_path for loc in finding.evidence})
+    sites = len(finding.evidence)
+    has_codemod = (
+        finding.detector_id in codemod_detector_ids()
+        and FixAnchor.of_finding(finding) is not None
+    )
+    primary = finding.primary_evidence
+    where = f"{primary.file_path}:{primary.line}" if primary is not None else ""
+    return (-files, -sites, 0 if has_codemod else 1, finding.detector_id, where)
+
+
+def _batch_fix_banner(findings: Sequence[RefactorFinding]) -> str | None:
+    """One copy-pasteable global refactor command covering all codemod-ready findings."""
+
+    covered_ids = codemod_detector_ids()
+    covered = [
+        finding
+        for finding in findings
+        if finding.detector_id in covered_ids and FixAnchor.of_finding(finding) is not None
+    ]
+    if not covered:
+        return None
+    total_sites = sum(len(finding.evidence) for finding in covered)
+    unique_files = sorted(
+        {loc.file_path for finding in covered for loc in finding.evidence}
+    )
+    if len(covered) <= 1 and total_sites <= 1:
+        return None
+    targets = " ".join(unique_files) if 0 < len(unique_files) <= 4 else "."
+    return (
+        f"Fastest global fix ({len(covered)} finding(s), {total_sites} sites across "
+        f"{len(unique_files)} file(s) in 1 pass): "
+        f"`nra --codemod-synthesize-plan {targets} --plan-out plan.json && "
+        f"nra --codemod-plan plan.json --codemod-apply`"
+    )
 
 
 def _fix_line(finding: RefactorFinding) -> str:
@@ -2662,20 +2762,13 @@ def run_diff_base_analysis(
                 survivors=(),
                 audit_seconds=0.0,
             )
-        return DiffBaseReport(
+        return DiffBaseReport.empty(
             base_ref=base_ref,
             base_commit=base_commit,
             repo_root=str(repo_root),
-            changed_files=(),
-            head_finding_count=0,
-            base_finding_count=0,
-            unchanged_count=0,
-            new_findings=(),
-            gone_findings=(),
-            head_seconds=0.0,
-            base_seconds=0.0,
             total_seconds=round(time.perf_counter() - t_start, 3),
             class_complete=empty_class_complete,
+            omitted_changed_files=diff_scope.omitted_changed_files,
             inputs=DiffInputReceipt(
                 invocation=invocation, environment=environment, analysis_roots=(),
                 head=None, base=None, project_declarations_identity=None,
@@ -3056,6 +3149,7 @@ def run_diff_base_analysis(
                     structural_delta=structural_delta,
                     touched_symbol_existing=touched_symbol_existing,
                     touched_family_contexts=touched_family_contexts,
+                    omitted_changed_files=diff_scope.omitted_changed_files,
                     class_complete=class_complete_report,
                     unverified_zero_caller_candidates=unverified_zero_callers,
                     uncovered_context_roots=tuple(

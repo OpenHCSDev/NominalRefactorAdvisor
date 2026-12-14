@@ -2439,13 +2439,10 @@ class CodemodInvocation(ParsedAnalysisInvocation):
                 str(inputs.normalized_path(Path(root)))
                 for root in (self.args.root if self.args.root else (".",))
             ),
-            source_policy=PythonSourcePathPolicy(include_tests=not bool(self.args.exclude_tests)),
+            source_policy=PythonSourcePathPolicy(include_tests=True),
             verb=self.verb_cls,
             auto_context=True,
-            exclude_paths=tuple(
-                str(inputs.normalized_path(Path(path)))
-                for path in (self.args.exclude_path if self.args.exclude_path else ())
-            ),
+            exclude_paths=(), 
             apply=bool(self.args.apply), json=bool(self.args.json), diff=bool(self.args.diff),
         )
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from nominal_refactor_advisor.cli import CliArguments
@@ -73,3 +75,122 @@ def test_fix_line_and_class_complete_surface_blast_radius_and_command() -> None:
     assert "Allowed:" not in md
     assert "nra fix pkg/a.py:10" in md
     assert "3 sites across 2 file(s)" in md
+
+
+
+
+def test_no_plans_and_codemod_exclude_flags_are_nuked() -> None:
+    with pytest.raises(SystemExit):
+        CliArguments.from_argv(("--no-plans", "."))
+
+    codemod_parser = _build_codemod_parser()
+    for removed_flag in (["hoist-base", "--exclude-tests"], ["hoist-base", "--exclude-path", "foo"]):
+        with pytest.raises(SystemExit):
+            codemod_parser.parse_args(removed_flag)
+
+    codemod_schema = _NraCodemodToolHandler.descriptor()["inputSchema"]
+    assert isinstance(codemod_schema, dict)
+    assert "exclude_tests" not in codemod_schema["properties"]
+
+
+def test_scan_budget_seconds_rejected_with_gating_flags() -> None:
+    for argv in (
+        (".", "--diff-base", "HEAD", "--fail-on-new", "--scan-budget-seconds", "0.1"),
+        (".", "--diff-base", "HEAD", "--class-complete", "--scan-budget-seconds", "0.1"),
+        (".", "--class", "P042", "--expect-zero", "--scan-budget-seconds", "0.1"),
+    ):
+        with pytest.raises(SystemExit) as exc_info:
+            CliArguments.from_argv(argv)
+        assert exc_info.value.code == 2
+
+
+def test_cherry_picked_diff_base_fail_on_new_fails_loudly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+    from nominal_refactor_advisor.cli import DiffBaseCliCommand
+
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=tmp_path, check=True)
+    (tmp_path / "clean.py").write_text("VALUE = 1\n")
+    (tmp_path / "dirty.py").write_text("OTHER = 1\n")
+    subprocess.run(["git", "add", "clean.py", "dirty.py"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=tmp_path, check=True)
+
+    # Modify dirty.py without passing it on the command line
+    (tmp_path / "dirty.py").write_text("OTHER = 2\n")
+    monkeypatch.chdir(tmp_path)
+
+    invocation = CliArguments.from_argv(("clean.py", "--diff-base", "HEAD", "--fail-on-new"))
+    command = DiffBaseCliCommand(
+        parser=invocation.parser, args=invocation.args, argv=invocation.argv
+    )
+    assert command.report.omitted_changed_files == ("dirty.py",)
+    assert "## OMITTED CHANGED FILES (1)" in command.markdown
+    assert "`dirty.py`" in command.markdown
+    assert command.exit_code == 1
+
+
+def test_high_leverage_sorting_and_batch_fix_banner_come_first() -> None:
+    from typing import Any, cast
+    from nominal_refactor_advisor.cli import StandardMarkdownReportRenderer
+    from nominal_refactor_advisor.diff_base import DiffBaseReport, finding_leverage_sort_key
+
+    any_pattern = next(iter(PatternId))
+    covered_detector = next(iter(sorted(codemod_detector_ids())))
+
+    small = RefactorFinding(
+        pattern_id=any_pattern,
+        detector_id=covered_detector,
+        title="Small single-site finding",
+        summary="One local site",
+        evidence=(SourceLocation(file_path="pkg/one.py", line=10, symbol="One.x"),),
+        why="Local",
+        capability_gap="Fix locally",
+        relation_context="One.x",
+    )
+    big = RefactorFinding(
+        pattern_id=any_pattern,
+        detector_id=covered_detector,
+        title="Big cross-file finding",
+        summary="Spans 3 files and 4 sites",
+        evidence=(
+            SourceLocation(file_path="pkg/a.py", line=1, symbol="A.x"),
+            SourceLocation(file_path="pkg/b.py", line=2, symbol="B.x"),
+            SourceLocation(file_path="pkg/c.py", line=3, symbol="C.x"),
+            SourceLocation(file_path="pkg/c.py", line=9, symbol="C.y"),
+        ),
+        why="Global",
+        capability_gap="Fix globally",
+        relation_context="A.x",
+    )
+    assert finding_leverage_sort_key(big) < finding_leverage_sort_key(small)
+
+    report = DiffBaseReport(
+        base_ref="origin/main",
+        base_commit="deadbeef",
+        repo_root="/tmp/repo",
+        changed_files=("pkg/a.py", "pkg/one.py"),
+        head_finding_count=2,
+        base_finding_count=0,
+        unchanged_count=0,
+        new_findings=(small, big),
+        gone_findings=(),
+        head_seconds=0.1,
+        base_seconds=0.1,
+        total_seconds=0.2,
+        inputs=cast(Any, None),
+        omitted_changed_files=("pkg/hidden.py",),
+    )
+    md = report.format_markdown()
+    assert "## OMITTED CHANGED FILES (1)" in md
+    assert "`pkg/hidden.py`" in md
+    assert "Fastest global fix (2 finding(s), 5 sites across 4 file(s) in 1 pass):" in md
+    assert "nra --codemod-synthesize-plan" in md
+    assert md.index("Big cross-file finding") < md.index("Small single-site finding")
+
+    regular_md = StandardMarkdownReportRenderer().findings([small, big])
+    assert "Fastest global fix (2 finding(s), 5 sites across 4 file(s) in 1 pass):" in regular_md
+    assert regular_md.index("Big cross-file finding") < regular_md.index("Small single-site finding")
+    assert "1-command global refactor — 4 sites across 3 file(s)" in regular_md
