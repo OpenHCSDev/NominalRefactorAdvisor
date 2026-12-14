@@ -1986,7 +1986,8 @@ def format_plans_markdown(frontier: RefactorPlanFrontier) -> str:
     ):
         lines.append(
             "   - Multi-step lookahead search (ranks compounding refactors across files): "
-            "`nra --search-refactors .`"
+            "`nra --search-refactors .` | apply top frontier in 1 command: "
+            "`nra fix --frontier .` (preview, then add `--apply`)"
         )
     for index, plan in enumerate(plans, start=1):
         observed_patterns = ", ".join(
@@ -5722,12 +5723,22 @@ def run_fix_argv(argv: tuple[str, ...]) -> int:
             "command that applies it."
         ),
     )
-    parser.add_argument("anchor", metavar="FILE:LINE")
+    parser.add_argument(
+        "anchor",
+        nargs="?",
+        metavar="FILE:LINE|ROOT",
+        help="Finding anchor (FILE:LINE), or optional ROOT path when --frontier is set (default '.').",
+    )
+    parser.add_argument(
+        "--frontier",
+        action="store_true",
+        help="Synthesize and optionally apply the top multi-finding refactor frontier plan across ROOT in one pass.",
+    )
     parser.add_argument("--apply", action="store_true", help="Write the fix to disk.")
     parser.add_argument(
         "--detector",
         metavar="ID",
-        help="Fix this detector's finding when several sit at FILE:LINE.",
+        help="Fix this detector's finding when several sit at FILE:LINE (or focus --frontier on one detector).",
     )
     parser.add_argument(
         "--pick",
@@ -5736,20 +5747,38 @@ def run_fix_argv(argv: tuple[str, ...]) -> int:
         metavar="NAME=VALUE",
         help="An owner pick the fix asks for (owner, because, name, judgement, ...).",
     )
+    parser.add_argument(
+        "--with",
+        dest="with_roots",
+        action="append",
+        default=[],
+        metavar="ROOT",
+        help="Additional sibling repository root to include when rewriting cross-repo callers.",
+    )
     parser.add_argument("--json", action="store_true", help="Print the plan JSON alone.")
     args = parser.parse_args(argv)
-    try:
-        anchor = FixAnchor.parse(args.anchor)
-    except ValueError as error:
-        parser.error(str(error))
-    malformed = [pick for pick in args.pick if "=" not in pick]
-    if malformed:
-        parser.error(f"--pick takes NAME=VALUE, got {', '.join(malformed)}")
-    scan_argv = [str(anchor.file_path), "--codemod-fix-at", args.anchor]
+    if args.frontier:
+        if args.pick:
+            parser.error("--pick only applies to a single FILE:LINE anchor, not --frontier")
+        root_target = args.anchor if args.anchor is not None else "."
+        scan_argv = [root_target, "--codemod-synthesize-plan"]
+    else:
+        if args.anchor is None:
+            parser.error("FILE:LINE anchor is required unless --frontier is set")
+        try:
+            anchor = FixAnchor.parse(args.anchor)
+        except ValueError as error:
+            parser.error(str(error))
+        malformed = [pick for pick in args.pick if "=" not in pick]
+        if malformed:
+            parser.error(f"--pick takes NAME=VALUE, got {', '.join(malformed)}")
+        scan_argv = [str(anchor.file_path), "--codemod-fix-at", args.anchor]
+        for pick in args.pick:
+            scan_argv.extend(("--codemod-fix-pick", pick))
     if args.detector is not None:
         scan_argv.extend(("--codemod-goal-detector", args.detector))
-    for pick in args.pick:
-        scan_argv.extend(("--codemod-fix-pick", pick))
+    for extra_root in args.with_roots:
+        scan_argv.extend(("--with", extra_root))
     if args.apply:
         scan_argv.append("--codemod-apply")
     if args.json:
