@@ -1981,6 +1981,13 @@ def format_plans_markdown(frontier: RefactorPlanFrontier) -> str:
         lines.extend(execution.markdown_summary_lines())
     for turn in frontier.lookahead:
         lines.append(MARKDOWN_RENDERER.refactor_search(turn))
+    if not frontier.lookahead and (
+        frontier.has_high_leverage_moves() or len(plans) >= 2
+    ):
+        lines.append(
+            "   - Multi-step lookahead search (ranks compounding refactors across files): "
+            "`nra --search-refactors .`"
+        )
     for index, plan in enumerate(plans, start=1):
         observed_patterns = ", ".join(
             (
@@ -2241,6 +2248,8 @@ class MarkdownReportRenderer(ABC):
         semantic_gate_report = self.semantic_gate_report(findings)
         if semantic_gate_report.active:
             sections.append(semantic_gate_report.markdown())
+        if plans is not None and plans:
+            sections.append(format_plans_markdown(RefactorPlanFrontier.from_plans(plans)))
         if not semantic_gate_report.active:
             if findings:
                 sections.append(self.findings(findings))
@@ -2248,7 +2257,7 @@ class MarkdownReportRenderer(ABC):
                 sections.append("No refactoring findings.")
         if execution_plan is not None:
             sections.append(format_execution_plan_markdown(execution_plan))
-        if plans is not None:
+        if plans is not None and not plans:
             sections.append(format_plans_markdown(RefactorPlanFrontier.from_plans(plans)))
         if economics is not None:
             sections.append(format_economics_markdown(economics, change_budget))
