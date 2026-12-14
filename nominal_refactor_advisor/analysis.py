@@ -3080,10 +3080,13 @@ def analyze_compact_roots_with_cache(
     """Run the complete detector set while retaining only compact global facts."""
 
     normalized_roots = tuple(lexical_absolute_path(root) for root in roots)
-    with InstalledModule.cached_for_parse_cache(
-        parse_cache_dir=cache_dir,
-        use_parse_cache=use_parse_cache,
-        scanned=normalized_roots[0] if normalized_roots else None,
+    with (
+        suspend_cyclic_gc(),
+        InstalledModule.cached_for_parse_cache(
+            parse_cache_dir=cache_dir,
+            use_parse_cache=use_parse_cache,
+            scanned=normalized_roots[0] if normalized_roots else None,
+        ),
     ):
         return _analyze_compact_roots_with_cache_body(
             normalized_roots,

@@ -17,6 +17,7 @@ from time import monotonic, sleep
 from types import TracebackType
 from typing import BinaryIO, Generic, TypeAlias, TypeVar
 
+from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.cache_tokens import ReprCacheTokenMixin
 from nominal_refactor_advisor.interpreter import PythonVersion
 from nominal_refactor_advisor.ast_tools import (
@@ -1598,7 +1599,13 @@ class AnalysisCacheStorage:
         return self.cache_file_path(f"source-file-signatures-{shard}.pickle")
 
     def detector_registry_signature_path(self) -> Path:
-        return self.cache_file_path("detector-implementation-hashes.pickle")
+        package_root = str(Path(__file__).resolve().parent)
+        root_digest = hashlib.blake2s(package_root.encode(), digest_size=8).hexdigest()
+        return (
+            advisor_cache_layout.persistent_cache_home()
+            / "detector-implementation-hashes"
+            / f"{root_digest}.pickle"
+        )
 
     def rebuild_lock_path(self, identity: AnalysisCacheIdentity) -> Path:
         return self.cache_file_path(f"{identity.cache_token}.lock")
@@ -1754,7 +1761,7 @@ class AnalysisCacheStorage:
         cache_path: Path,
         payload: AnalysisCacheStoragePayloadT,
     ) -> None:
-        self.ensure_directory()
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
         started = monotonic()
         temp_path = cache_path.with_name(
             f".{cache_path.name}.{os.getpid()}.{started:.9f}.tmp"

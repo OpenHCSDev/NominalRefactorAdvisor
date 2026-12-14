@@ -1775,12 +1775,19 @@ class RepeatedBuilderCallDetector(
             return {}
         matching: set[str] = set(scope_context.target_module_names)
         sources_by_mod = scope_context.sources_by_mod
+        watched_pattern = (
+            re.compile("|".join(re.escape(name) for name in sorted(watched_names)))
+            if watched_names
+            else None
+        )
         for proj in class_projections:
             mod_name = proj.module_name
             if mod_name in matching:
                 continue
             src = sources_by_mod.get(mod_name, "")
-            if any(name in src for name in watched_names) or proj.star_import_origins:
+            if (
+                watched_pattern is not None and watched_pattern.search(src) is not None
+            ) or proj.star_import_origins:
                 matching.add(mod_name)
                 continue
             for local_name, _target in proj.import_aliases:

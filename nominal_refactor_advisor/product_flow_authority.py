@@ -2691,32 +2691,48 @@ _PRIV_DEF_RE = re.compile(
     r"^[ \t]*(?:async[ \t]+)?def[ \t]+(_[A-Za-z0-9_]+)[ \t]*\(",
     re.MULTILINE,
 )
+_PARAM_DELIM_RE = re.compile(r"[()\[\]{},]")
+
+
+@ScanCache.cached
+def _private_multi_param_names_cache() -> dict[int, tuple[str, frozenset[str]]]:
+    return {}
 
 
 def _private_multi_param_names_from_source(source: str) -> frozenset[str]:
     """Conservative linear scan for non-dunder `def _name(a, b, ...)` names without AST parsing."""
+    if ScanCache.active() is not None:
+        cache = _private_multi_param_names_cache()
+        cached = cache.get(id(source))
+        if cached is not None and cached[0] is source:
+            return cached[1]
+    else:
+        cache = None
     names: set[str] = set()
-    src_len = len(source)
     for match in _PRIV_DEF_RE.finditer(source):
         fn_name = match.group(1)
         if fn_name.startswith("__") and fn_name.endswith("__"):
             continue
-        pos = match.end()
         depth = 1
         has_comma = False
-        while pos < src_len and depth > 0:
-            ch = source[pos]
-            if ch == "(" or ch == "[" or ch == "{":
+        for delim in _PARAM_DELIM_RE.finditer(source, match.end()):
+            ch = delim.group(0)
+            if ch == ",":
+                if depth == 1:
+                    has_comma = True
+                    break
+            elif ch == "(" or ch == "[" or ch == "{":
                 depth += 1
-            elif ch == ")" or ch == "]" or ch == "}":
+            else:
                 depth -= 1
-            elif ch == "," and depth == 1:
-                has_comma = True
-                break
-            pos += 1
+                if depth <= 0:
+                    break
         if has_comma:
             names.add(fn_name)
-    return frozenset(names)
+    result = frozenset(names)
+    if cache is not None:
+        cache[id(source)] = (source, result)
+    return result
 
 
 @dataclass(frozen=True, slots=True)
