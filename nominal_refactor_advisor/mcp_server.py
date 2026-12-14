@@ -764,20 +764,30 @@ class _NraCheckToolHandler(_McpToolHandler):
                         "default": False,
                         "description": "Include all raw findings alongside semantic boundary groups.",
                     },
-                    "no_structural_overlap": {
-                        "type": "boolean",
-                        "default": False,
-                        "description": "Skip structural-overlap pass for faster focused audits.",
+                    "with_roots": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Optional sibling repository roots to include via --with for cross-repo caller resolution.",
                     },
                     "synthesize_plan": {
                         "type": "boolean",
                         "default": False,
                         "description": "Synthesize a proof-checked codemod plan directly from findings.",
                     },
+                    "synthesize_class_plan": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "Synthesize a whole-class family codemod plan across touched hierarchies.",
+                    },
+                    "search_refactors": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "Run multi-move global refactor search (--search-refactors) to find highest-leverage sequences.",
+                    },
                     "apply": {
                         "type": "boolean",
                         "default": False,
-                        "description": "Apply synthesized proved codemods to disk (requires synthesize_plan=true; default false = dry-run).",
+                        "description": "Apply synthesized proved codemods to disk (requires synthesize_plan=true or synthesize_class_plan=true; default false = dry-run).",
                     },
                     "extra_args": {
                         "type": "array",
@@ -801,6 +811,67 @@ class _NraCheckToolHandler(_McpToolHandler):
         server: NraMcpServer,
     ) -> dict[str, object]:
         return server.execute_nra_check(raw_args)
+
+
+class _NraFixToolHandler(_McpToolHandler):
+    """One-call global refactor for a specific NRA finding anchor (`nra fix FILE:LINE`)."""
+
+    tool_name = "nra_fix"
+
+    @classmethod
+    def descriptor(cls) -> dict[str, object]:
+        format_names = sorted(_McpOutputFormat.__registry__)
+        return {
+            "name": cls.tool_name,
+            "description": (
+                "Synthesize and optionally apply the proved 1-command global refactor for a "
+                "specific NRA finding (`nra fix FILE:LINE [--apply]`). Dry-run by default; "
+                "set apply=true to rewrite all affected sites across the repo in one pass."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "required": ["target"],
+                "properties": {
+                    "target": {
+                        "type": "string",
+                        "description": "FILE:LINE anchor from an NRA finding (e.g. 'pkg/mod.py:42').",
+                    },
+                    "root": {
+                        "type": "string",
+                        "default": ".",
+                        "description": "Repository root directory to run from.",
+                    },
+                    "apply": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "Apply the proved global refactor to disk (default false = preview).",
+                    },
+                    "pick": {
+                        "type": "string",
+                        "description": "Optional JSON payload for --pick (owner/name/judgement for OWNER_PICK findings).",
+                    },
+                    "with_roots": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Optional sibling repository roots to include via --with.",
+                    },
+                    "format": {
+                        "type": "string",
+                        "enum": format_names,
+                        "default": _TextOutputFormat.format_name,
+                        "description": "Render output as text or JSON.",
+                    },
+                },
+            },
+        }
+
+    @classmethod
+    def execute(
+        cls,
+        raw_args: Mapping[str, object],
+        server: NraMcpServer,
+    ) -> dict[str, object]:
+        return server.execute_nra_fix(raw_args)
 
 
 class _McpMethodHandler(ABC, metaclass=AutoRegisterMeta):
@@ -1068,70 +1139,27 @@ class NraMcpServer:
             },
         }
 
-    def execute_nra_check(self, raw_args: Mapping[str, object]) -> dict[str, object]:
+    def _run_cli_in_root(
+        self,
+        tool_label: str,
+        root: str,
+        argv: list[str],
+        *,
+        apply: bool,
+        meta_extra: dict[str, object],
+    ) -> dict[str, object]:
         t0 = time.perf_counter()
-        try:
-            paths = _optional_str_tuple(raw_args, "paths")
-            root = _optional_str(raw_args, "root", ".").strip() or "."
-            diff_base = _optional_str(raw_args, "diff_base", "").strip()
-            raw_fail_on_new = raw_args.get("fail_on_new")
-            fail_on_new = (
-                bool(diff_base)
-                if raw_fail_on_new is None
-                else _optional_bool(raw_args, "fail_on_new", False)
-            )
-            class_complete = _optional_bool(raw_args, "class_complete", False)
-            pattern_classes = _optional_str_tuple(raw_args, "pattern_classes")
-            expect_zero = _optional_bool(raw_args, "expect_zero", False)
-            raw_findings = _optional_bool(raw_args, "raw_findings", False)
-            no_structural_overlap = _optional_bool(
-                raw_args, "no_structural_overlap", False
-            )
-            synthesize_plan = _optional_bool(raw_args, "synthesize_plan", False)
-            apply = _optional_bool(raw_args, "apply", False)
-            extra_args = _optional_str_tuple(raw_args, "extra_args")
-            output_format = _McpOutputFormat.decode(_optional_str(raw_args, "format", ""))
-            if apply and not synthesize_plan:
-                raise ValueError("apply=true requires synthesize_plan=true")
-        except ValueError as exc:
-            return {
-                "content": [{"type": "text", "text": f"nra_check error: {exc}"}],
-                "isError": True,
-            }
-
         root_path = Path(root).resolve()
         if not root_path.is_dir():
             return {
                 "content": [
                     {
                         "type": "text",
-                        "text": f"nra_check error: root directory does not exist: {root_path}",
+                        "text": f"{tool_label} error: root directory does not exist: {root_path}",
                     }
                 ],
                 "isError": True,
             }
-
-        argv: list[str] = ["nra", *paths]
-        if diff_base:
-            argv.extend(("--diff-base", diff_base))
-        if fail_on_new:
-            argv.append("--fail-on-new")
-        if class_complete:
-            argv.append("--class-complete")
-        if pattern_classes:
-            argv.extend(("--class", ",".join(pattern_classes)))
-        if expect_zero:
-            argv.append("--expect-zero")
-        if raw_findings:
-            argv.append("--raw-findings")
-        if no_structural_overlap:
-            argv.append("--no-structural-overlap")
-        if synthesize_plan:
-            argv.append("--codemod-synthesize-plan")
-        if apply:
-            argv.append("--codemod-apply")
-        argv.extend(output_format.codemod_cli_flags())
-        argv.extend(extra_args)
 
         stdout_buf = io.StringIO()
         stderr_buf = io.StringIO()
@@ -1150,11 +1178,10 @@ class NraMcpServer:
                 except SystemExit as exc:
                     exit_code = ExitStatus.of(exc)
         finally:
-            sys.argv = prev_argv
             os.chdir(prev_cwd)
-
-        if apply and exit_code == 0:
-            self._index_cache.clear()
+            sys.argv = prev_argv
+            if apply and exit_code == 0:
+                self._index_cache.clear()
 
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         out_text = stdout_buf.getvalue()
@@ -1166,12 +1193,101 @@ class NraMcpServer:
             "content": [{"type": "text", "text": combined.strip() or "(no output)"}],
             "isError": exit_code != 0,
             "_meta": {
-                "diff_base": diff_base,
+                **meta_extra,
                 "applied": apply and exit_code == 0,
                 "elapsed_ms": round(elapsed_ms, 2),
                 "exit_code": exit_code,
             },
         }
+
+    def execute_nra_check(self, raw_args: Mapping[str, object]) -> dict[str, object]:
+        try:
+            paths = _optional_str_tuple(raw_args, "paths")
+            root = _optional_str(raw_args, "root", ".").strip() or "."
+            diff_base = _optional_str(raw_args, "diff_base", "").strip()
+            raw_fail_on_new = raw_args.get("fail_on_new")
+            fail_on_new = (
+                bool(diff_base)
+                if raw_fail_on_new is None
+                else _optional_bool(raw_args, "fail_on_new", False)
+            )
+            class_complete = _optional_bool(raw_args, "class_complete", False)
+            pattern_classes = _optional_str_tuple(raw_args, "pattern_classes")
+            expect_zero = _optional_bool(raw_args, "expect_zero", False)
+            raw_findings = _optional_bool(raw_args, "raw_findings", False)
+            with_roots = _optional_str_tuple(raw_args, "with_roots")
+            synthesize_plan = _optional_bool(raw_args, "synthesize_plan", False)
+            synthesize_class_plan = _optional_bool(raw_args, "synthesize_class_plan", False)
+            search_refactors = _optional_bool(raw_args, "search_refactors", False)
+            apply = _optional_bool(raw_args, "apply", False)
+            extra_args = _optional_str_tuple(raw_args, "extra_args")
+            output_format = _McpOutputFormat.decode(_optional_str(raw_args, "format", ""))
+            if apply and not (synthesize_plan or synthesize_class_plan):
+                raise ValueError(
+                    "apply=true requires synthesize_plan=true or synthesize_class_plan=true"
+                )
+        except ValueError as exc:
+            return {
+                "content": [{"type": "text", "text": f"nra_check error: {exc}"}],
+                "isError": True,
+            }
+
+        argv: list[str] = ["nra", *paths]
+        if diff_base:
+            argv.extend(("--diff-base", diff_base))
+        if fail_on_new:
+            argv.append("--fail-on-new")
+        if class_complete:
+            argv.append("--class-complete")
+        if pattern_classes:
+            argv.extend(("--class", ",".join(pattern_classes)))
+        if expect_zero:
+            argv.append("--expect-zero")
+        if raw_findings:
+            argv.append("--raw-findings")
+        for extra_root in with_roots:
+            argv.extend(("--with", extra_root))
+        if synthesize_plan:
+            argv.append("--codemod-synthesize-plan")
+        if synthesize_class_plan:
+            argv.append("--codemod-synthesize-class-plan")
+        if search_refactors:
+            argv.append("--search-refactors")
+        if apply:
+            argv.append("--codemod-apply")
+        argv.extend(output_format.codemod_cli_flags())
+        argv.extend(extra_args)
+        return self._run_cli_in_root(
+            "nra_check", root, argv, apply=apply, meta_extra={"diff_base": diff_base}
+        )
+
+    def execute_nra_fix(self, raw_args: Mapping[str, object]) -> dict[str, object]:
+        try:
+            target = _optional_str(raw_args, "target", "").strip()
+            if not target:
+                raise ValueError("target (FILE:LINE) is required")
+            root = _optional_str(raw_args, "root", ".").strip() or "."
+            apply = _optional_bool(raw_args, "apply", False)
+            pick = _optional_str(raw_args, "pick", "").strip()
+            with_roots = _optional_str_tuple(raw_args, "with_roots")
+            output_format = _McpOutputFormat.decode(_optional_str(raw_args, "format", ""))
+        except ValueError as exc:
+            return {
+                "content": [{"type": "text", "text": f"nra_fix error: {exc}"}],
+                "isError": True,
+            }
+
+        argv: list[str] = ["nra", "fix", target]
+        if apply:
+            argv.append("--apply")
+        if pick:
+            argv.extend(("--pick", pick))
+        for extra_root in with_roots:
+            argv.extend(("--with", extra_root))
+        argv.extend(output_format.codemod_cli_flags())
+        return self._run_cli_in_root(
+            "nra_fix", root, argv, apply=apply, meta_extra={"target": target}
+        )
 
     def dispatch_raw(self, raw_message: object) -> dict[str, object] | None:
         try:

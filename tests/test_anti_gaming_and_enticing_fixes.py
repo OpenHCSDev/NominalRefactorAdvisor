@@ -194,3 +194,25 @@ def test_high_leverage_sorting_and_batch_fix_banner_come_first() -> None:
     assert "Fastest global fix (2 finding(s), 5 sites across 4 file(s) in 1 pass):" in regular_md
     assert regular_md.index("Big cross-file finding") < regular_md.index("Small single-site finding")
     assert "1-command global refactor — 4 sites across 3 file(s)" in regular_md
+
+
+def test_structural_overlap_mute_flags_nuked_and_mcp_power_tools_wired() -> None:
+    from nominal_refactor_advisor.mcp_server import _McpToolHandler, _NraFixToolHandler
+
+    for removed in (("--no-structural-overlap", "."), ("--structural-overlap-min-findings", "999", ".")):
+        with pytest.raises(SystemExit):
+            CliArguments.from_argv(removed)
+
+    check_schema = _NraCheckToolHandler.descriptor()["inputSchema"]
+    assert isinstance(check_schema, dict)
+    check_props = check_schema["properties"]
+    assert "no_structural_overlap" not in check_props
+    assert "with_roots" in check_props
+    assert "synthesize_class_plan" in check_props
+    assert "search_refactors" in check_props
+
+    assert "nra_fix" in _McpToolHandler.__registry__
+    fix_schema = _NraFixToolHandler.descriptor()["inputSchema"]
+    assert isinstance(fix_schema, dict)
+    assert fix_schema["required"] == ["target"]
+    assert {"target", "root", "apply", "pick", "with_roots", "format"} <= set(fix_schema["properties"])
