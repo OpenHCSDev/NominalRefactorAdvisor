@@ -488,6 +488,13 @@ class ExpressionExtractionScope(ABC):
     ) -> list[BuildSource]:
         raise NotImplementedError
 
+    def cache_policy(
+        self,
+        unique: Sequence[tuple[str, BuildSource]],
+    ) -> SourceBuildCachePolicy:
+        del unique
+        return _DEFAULT_SOURCE_BUILD_POLICY
+
     @abstractmethod
     def extract(
         self,
@@ -629,6 +636,22 @@ class RequestedSpanExpressions(ExpressionExtractionScope):
             {path: tuple(sorted(line_ranges)) for path, line_ranges in ranges.items()},
         )
 
+    @staticmethod
+    def _cache_root_key(unique: Sequence[tuple[str, BuildSource]]) -> str:
+        try:
+            common = os.path.commonpath([str(Path(path).parent) for path, _ in unique])
+        except ValueError:
+            common = str(Path(unique[0][0]).parent)
+        mypy_version = getattr(
+            importlib.import_module("mypy.version"), "__version__", "unknown"
+        )
+        return hashlib.blake2s(
+            f"{common}|{sys.version_info[0]}.{sys.version_info[1]}|{mypy_version}".encode(
+                "utf-8"
+            ),
+            digest_size=8,
+        ).hexdigest()
+
     def configure_options(
         self,
         options: Options,
@@ -640,19 +663,7 @@ class RequestedSpanExpressions(ExpressionExtractionScope):
             if path in self.file_paths:
                 options.per_module_options[source.module] = {"check_untyped_defs": True}
         if unique:
-            try:
-                common = os.path.commonpath([str(Path(path).parent) for path, _ in unique])
-            except ValueError:
-                common = str(Path(unique[0][0]).parent)
-            mypy_version = getattr(
-                importlib.import_module("mypy.version"), "__version__", "unknown"
-            )
-            root_key = hashlib.blake2s(
-                f"{common}|{sys.version_info[0]}.{sys.version_info[1]}|{mypy_version}".encode(
-                    "utf-8"
-                ),
-                digest_size=8,
-            ).hexdigest()
+            root_key = self._cache_root_key(unique)
             span_cache_dir = (
                 advisor_cache_layout.type_baseline_cache_dir()
                 / "span-cache-v1"
@@ -668,6 +679,17 @@ class RequestedSpanExpressions(ExpressionExtractionScope):
             options.fixed_format_cache = True
             options.cache_dir = str(span_cache_dir)
 
+    def cache_policy(
+        self,
+        unique: Sequence[tuple[str, BuildSource]],
+    ) -> SourceBuildCachePolicy:
+        if not unique:
+            return _DEFAULT_SOURCE_BUILD_POLICY
+        return SpanIncrementalCacheBuildPolicy(
+            namespace_scope=f"span-{self._cache_root_key(unique)}",
+            inline_paths=self.file_paths,
+        )
+
     def prepare_sources(
         self,
         unique: Sequence[tuple[str, BuildSource]],
@@ -675,7 +697,6 @@ class RequestedSpanExpressions(ExpressionExtractionScope):
     ) -> list[BuildSource]:
         build_source = importlib.import_module("mypy.modulefinder").BuildSource
         trees = parsed_trees or {}
-        eval_nonce = uuid4().hex
         prepared: list[BuildSource] = []
         for path, source in unique:
             if path not in self.file_paths:
@@ -694,11 +715,10 @@ class RequestedSpanExpressions(ExpressionExtractionScope):
             elided = _elide_unrequested_annotated_bodies(
                 raw, self.line_ranges_by_file.get(path, ()), trees.get(path)
             )
-            # Trailing comment changes `source_hash` (so mypy always type-checks
-            # span files and populates `result.types`) without shifting any line
-            # numbers or altering the module's cached `interface_hash`.
-            tagged = f"{elided}\n# __nra_span_eval__:{eval_nonce}\n"
-            prepared.append(build_source(source.path, source.module, text=tagged))
+            # Passing `text=elided` inline via `SpanIncrementalCacheBuildPolicy`
+            # makes mypy type-check span files and populate `result.types` without
+            # mutating non-span cache entries or needing a random nonce comment.
+            prepared.append(build_source(source.path, source.module, text=elided))
         return prepared
 
     def extract(
@@ -853,6 +873,19 @@ class IncrementalCacheBuildPolicy(SourceBuildCachePolicy):
 
     def entry_text(self, source: BuildSource) -> str | None:
         del source
+        return None
+
+
+@dataclass(frozen=True)
+class SpanIncrementalCacheBuildPolicy(IncrementalCacheBuildPolicy):
+    """Validate unmodified non-span dependencies against `span-cache-v1` while
+    passing elided span files inline so mypy always populates `result.types` for them."""
+
+    inline_paths: frozenset[str] = frozenset()
+
+    def entry_text(self, source: BuildSource) -> str | None:
+        if source.path is not None and source.path in self.inline_paths:
+            return source.text
         return None
 
 
@@ -1158,7 +1191,11 @@ class TypeCheckerSession(ABC):
         scope.configure_options(options, unique)
         build_sources = scope.prepare_sources(unique, sources.parsed_trees())
         compiler_sources = CompilerNamespaceSources.prepared(
-            unique, build_sources, TypeCheckerSession.compiler_filesystem(), options,
+            unique,
+            build_sources,
+            TypeCheckerSession.compiler_filesystem(),
+            options,
+            cache_policy=scope.cache_policy(unique),
         )
         CodemodProgress.phase(f"typing receivers: mypy over {len(build_sources)} files")
         started = perf_counter()
