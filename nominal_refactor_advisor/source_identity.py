@@ -10,7 +10,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
-from functools import cached_property
+from functools import cached_property, lru_cache
 from os import PathLike, fspath
 from pathlib import Path, PurePath
 
@@ -139,6 +139,20 @@ def canonical_source_mapping(
     return canonical_sources
 
 
+@lru_cache(maxsize=16384)
+def _is_test_path_text(path_text: str) -> bool:
+    path = Path(path_text)
+    parts = path.parts
+    if any(part.lower() in {"test", "tests"} for part in parts):
+        return True
+    if "src" in parts[:-1]:
+        return False
+    file_name = path.name.lower()
+    return any(
+        fnmatchcase(file_name, pattern) for pattern in ("test_*.py", "*_test.py")
+    )
+
+
 @dataclass(frozen=True)
 class PythonSourcePathPolicy(SemanticRecord):
     """Decide which Python source files belong to one scan."""
@@ -180,14 +194,7 @@ class PythonSourcePathPolicy(SemanticRecord):
         Product modules such as src/package/test_environment.py describe test
         infrastructure without belonging to the test suite.
         """
-        if any(cls.is_test_directory_name(part) for part in path.parts):
-            return True
-        if "src" in path.parts[:-1]:
-            return False
-        file_name = path.name.lower()
-        return any(
-            fnmatchcase(file_name, pattern) for pattern in ("test_*.py", "*_test.py")
-        )
+        return _is_test_path_text(fspath(path))
 
     @classmethod
     def crosses_test_to_production_boundary(
@@ -197,8 +204,8 @@ class PythonSourcePathPolicy(SemanticRecord):
     ) -> bool:
         """Whether a test module would push declarations or methods into a production module."""
 
-        return cls.is_test_path(Path(source_path)) and not cls.is_test_path(
-            Path(target_path)
+        return _is_test_path_text(fspath(source_path)) and not _is_test_path_text(
+            fspath(target_path)
         )
 
 

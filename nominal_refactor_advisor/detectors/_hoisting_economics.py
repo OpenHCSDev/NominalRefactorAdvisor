@@ -209,21 +209,33 @@ def partial_sibling_capability_candidates(
     class_index: CompactClassFamilyIndex,
     *,
     includes_path: Callable[[Path], bool] | None = None,
+    focused_symbols: frozenset[str] | None = None,
 ) -> tuple[PartialSiblingCapabilityCandidate, ...]:
     """Find under-hoisted behavior-bearing capabilities attached via MI on partial majorities."""
 
     classes = class_index.classes_by_symbol
     unique_paths = {c.file_path for c in classes.values()}
     in_scope_paths: frozenset[str] | None = None
+    in_scope_syms: set[str] | None = None
     relevant_bases: set[str] | None = None
     relevant_syms: set[str] | None = None
-    if includes_path is not None:
+    if focused_symbols is not None:
+        if not focused_symbols:
+            return ()
+        in_scope_syms = {sym for sym in focused_symbols if sym in classes}
+        if not in_scope_syms:
+            return ()
+        in_scope_paths = frozenset(classes[sym].file_path for sym in in_scope_syms)
+    elif includes_path is not None:
         in_scope_paths = frozenset(p for p in unique_paths if includes_path(Path(p)))
         if not in_scope_paths:
             return ()
-        in_scope_syms = {sym for sym, c in classes.items() if c.file_path in in_scope_paths}
+        in_scope_syms = {
+            sym for sym, c in classes.items() if c.file_path in in_scope_paths
+        }
         if not in_scope_syms:
             return ()
+    if in_scope_syms is not None:
         touching_nodes = set(in_scope_syms)
         for sym in in_scope_syms:
             touching_nodes.update(class_index.descendant_symbols(sym))
@@ -300,15 +312,13 @@ def partial_sibling_capability_candidates(
         base_leaves = desc & concrete_leaves
         if len(base_leaves) < _MIN_BASE_LEAVES:
             continue
-        if in_scope_paths is not None and not (
-            base_decl.file_path in in_scope_paths
+        if in_scope_syms is not None and not (
+            base_sym in in_scope_syms
+            or not desc.isdisjoint(in_scope_syms)
             or any(
-                classes[leaf].file_path in in_scope_paths
-                or any(
-                    b in classes and classes[b].file_path in in_scope_paths
-                    for b in classes[leaf].resolved_base_symbols
-                )
+                b in in_scope_syms
                 for leaf in base_leaves
+                for b in classes[leaf].resolved_base_symbols
             )
         ):
             continue
@@ -514,7 +524,10 @@ class PartialSiblingCapabilityInheritanceDetector(
         config: DetectorConfig,
     ) -> tuple[PartialSiblingCapabilityCandidate, ...]:
         del config
-        return partial_sibling_capability_candidates(context.class_index)
+        return partial_sibling_capability_candidates(
+            context.class_index,
+            focused_symbols=context.focused_class_symbols,
+        )
 
 
 class ForgottenCapabilityMixinDetector(
@@ -566,7 +579,10 @@ class ForgottenCapabilityMixinDetector(
         config: DetectorConfig,
     ) -> tuple[ForgottenCapabilityCandidate, ...]:
         del config
-        return forgotten_capability_candidates(context.class_index)
+        return forgotten_capability_candidates(
+            context.class_index,
+            focused_symbols=context.focused_class_symbols,
+        )
 
 
 @dataclass(frozen=True)
