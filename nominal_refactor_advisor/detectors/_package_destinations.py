@@ -21,6 +21,7 @@ from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.detectors._base import (
     CompactModuleProjectionDetectorMixin,
+    ImpureFocusedCompactProjectionMixin,
     DetectorConfig,
     IssueDetector,
     high_confidence_certified_spec,
@@ -28,14 +29,13 @@ from nominal_refactor_advisor.detectors._base import (
 
 
 class FlatModulePackageDestinationDetector(
+    ImpureFocusedCompactProjectionMixin,
     PackageMoveFindingRecipeSynthesizer,
     CompactModuleProjectionDetectorMixin[CompactModuleClassProjection],
 ):
     """One finding per flat module the run's destination tables send somewhere."""
 
     module_projection_family = CompactModuleClassProjectionFamily
-    pure_compact_projection_function = False
-    supports_focused_report_scope = True
 
     def detect_focused_report_scope(
         self,
@@ -66,26 +66,6 @@ class FlatModulePackageDestinationDetector(
             for destination in table.destinations(identities)
             if destination.source_path in target_paths
         ]
-
-    @classmethod
-    def carry_forward_projection_families(
-        cls,
-        *,
-        same_report_roots: bool,
-    ) -> tuple[type[CollectedFamily], ...]:
-        del same_report_roots
-        return ()
-    finding_spec = high_confidence_certified_spec(
-        PatternId.FLAT_MODULE_WITH_DECLARED_PACKAGE,
-        "A flat module belongs in the package its destination table declares",
-        "The destination table declares the package this module's behaviour "
-        "belongs to, so the flat path restates an ownership the table already owns.",
-        "the module's declarations in its package and the flat module dissolved",
-        "a flat module of a root package that a destination-table row names by "
-        "file or by a class it alone declares",
-        (CapabilityTag.PROVENANCE,),
-        (ObservationTag.PARTIAL_VIEW,),
-    )
 
     @classmethod
     def prebuild_in_memory_shared_context(

@@ -123,6 +123,23 @@ def _focused_product_flow_repository(
 
 
 @ScanCache.cached
+def _cached_focused_product_flow_modules(
+    modules: ParsedModuleSet,
+    target_names: frozenset[str],
+    include_return_factories: bool,
+) -> tuple[ParsedModule, ...]:
+    selected_names = CompactProductFlowRepository.focused_module_names(
+        class_index=CompactClassFamilyIndex.from_modules(modules.modules),
+        bindings_by_mod=_header_import_bindings_by_module(modules),
+        sources_by_mod={module.module_name: module.source for module in modules},
+        target_names=target_names,
+        include_return_factories=include_return_factories,
+        parsed_by_mod={module.module_name: module for module in modules},
+    )
+    return tuple(module for module in modules if module.module_name in selected_names)
+
+
+@ScanCache.cached
 def _header_import_bindings_by_module(
     modules: ParsedModuleSet,
 ) -> dict[str, tuple[frozenset[str], dict[str, frozenset[str]]]]:
@@ -176,16 +193,10 @@ class CarrierCollapseCandidateDetector(
         )
         if not target_names:
             return ()
-        selected_names = CompactProductFlowRepository.focused_module_names(
-            class_index=CompactClassFamilyIndex.from_modules(modules.modules),
-            bindings_by_mod=_header_import_bindings_by_module(modules),
-            sources_by_mod={module.module_name: module.source for module in modules},
-            target_names=target_names,
-            include_return_factories=cls.include_return_factories,
-            parsed_by_mod={module.module_name: module for module in modules},
-        )
-        return tuple(
-            module for module in modules if module.module_name in selected_names
+        return _cached_focused_product_flow_modules(
+            modules,
+            target_names,
+            cls.include_return_factories,
         )
 
     @classmethod
