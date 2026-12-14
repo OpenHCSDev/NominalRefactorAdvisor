@@ -472,24 +472,69 @@ def _has_more_specific_common_base(
 
 def _collect_sibling_method_duplication_candidates(
     class_index: CompactClassFamilyIndex,
+    *,
+    focused_symbols: frozenset[str] | None = None,
 ) -> tuple[SiblingMethodDuplicationCandidate, ...]:
+    classes = class_index.classes_by_symbol
+    candidate_bases: list[str]
+    if focused_symbols is not None:
+        if not focused_symbols:
+            return ()
+        touching_bases: set[str] = set()
+        for base_sym in classes:
+            raw_desc = class_index.descendant_symbols(base_sym)
+            if len(raw_desc) < _MIN_SIBLING_METHOD_COUNT:
+                continue
+            if base_sym in focused_symbols or not focused_symbols.isdisjoint(raw_desc):
+                touching_bases.add(base_sym)
+        if not touching_bases:
+            return ()
+        relevant_bases = set(touching_bases)
+        seen_subs: set[str] = set()
+        for base_sym in touching_bases:
+            for sub_sym in class_index.descendant_symbols(base_sym):
+                if sub_sym in seen_subs:
+                    continue
+                seen_subs.add(sub_sym)
+                for anc_sym in class_index.ancestor_symbols(sub_sym):
+                    if (
+                        anc_sym not in relevant_bases
+                        and anc_sym in classes
+                        and len(class_index.descendant_symbols(anc_sym))
+                        >= _MIN_SIBLING_METHOD_COUNT
+                    ):
+                        relevant_bases.add(anc_sym)
+        candidate_bases = sorted(relevant_bases)
+    else:
+        candidate_bases = sorted(classes)
+
     best_group_by_sub_method: dict[
         tuple[str, str],
         tuple[int, str, CompactIndexedClass, tuple[CompactIndexedClass, ...]],
     ] = {}
     unscanned = CompactRepositoryPublicExposureIndex(())
     ext_members_cache: dict[str, InstalledAncestry | None] = {}
-    for base_sym, base_cls in sorted(class_index.classes_by_symbol.items()):
+    concrete_cache: dict[str, bool] = {}
+
+    def _is_concrete(sym: str) -> bool:
+        cached = concrete_cache.get(sym)
+        if cached is not None:
+            return cached
+        cls_decl = classes.get(sym)
+        val = cls_decl is not None and _is_non_test_concrete_class(cls_decl)
+        concrete_cache[sym] = val
+        return val
+
+    for base_sym in candidate_bases:
+        raw_desc = class_index.descendant_symbols(base_sym)
+        if len(raw_desc) < _MIN_SIBLING_METHOD_COUNT:
+            continue
+        base_cls = classes[base_sym]
         if PythonSourcePathPolicy.is_test_path(Path(base_cls.file_path)):
             continue
         if _is_visitor_class(base_cls, class_index):
             continue
-        desc_syms = sorted(
-            sym
-            for sym in class_index.descendant_symbols(base_sym)
-            if sym in class_index.classes_by_symbol
-            and _is_non_test_concrete_class(class_index.classes_by_symbol[sym])
-        )
+        desc_syms = sorted(sym for sym in raw_desc if _is_concrete(sym))
         if len(desc_syms) < _MIN_SIBLING_METHOD_COUNT:
             continue
         by_method: dict[str, list[str]] = defaultdict(list)
@@ -603,7 +648,10 @@ class SiblingMethodDuplicationDetector(
         config: DetectorConfig,
     ) -> Sequence[SiblingMethodDuplicationCandidate]:
         del config
-        return _collect_sibling_method_duplication_candidates(context.class_index)
+        return _collect_sibling_method_duplication_candidates(
+            context.class_index,
+            focused_symbols=context.focused_class_symbols,
+        )
 
 
 # ---------------------------------------------------------------------------

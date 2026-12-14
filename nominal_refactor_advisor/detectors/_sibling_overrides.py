@@ -69,6 +69,17 @@ class SiblingOverrideDetector(
         config: DetectorConfig,
     ) -> tuple[SiblingOverrideCandidate, ...]:
         del config
+        if context.focused_class_symbols is not None:
+            if not context.focused_class_symbols:
+                return ()
+            verdicts = context.cached(
+                ClassOverlapVerdicts,
+                lambda: ClassOverlapVerdicts(tuple(context.projections), context.class_index),
+            )
+            return focused_sibling_override_candidates(
+                verdicts,
+                context.focused_class_symbols,
+            )
         verdicts = context.cached(
             ClassOverlapVerdicts,
             lambda: ClassOverlapVerdicts(tuple(context.projections), context.class_index),
