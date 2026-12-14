@@ -4123,6 +4123,24 @@ class FindingRecipeEvaluator(AnswerFreeDeclaration, ABC):
         return detector_types[0]
 
     @classmethod
+    def target_detector_types(cls) -> tuple[type[IssueDetector], ...]:
+        """Detector classes handled by a standalone recipe evaluator."""
+        return ()
+
+    @classmethod
+    def _standalone_evaluator_type(
+        cls,
+        detector_type: type[IssueDetector],
+    ) -> type[Self] | None:
+        stack: list[type[FindingRecipeEvaluator]] = list(cls.__subclasses__())
+        while stack:
+            sub = stack.pop()
+            if detector_type in sub.target_detector_types():
+                return cast(type[Self], sub)
+            stack.extend(sub.__subclasses__())
+        return None
+
+    @classmethod
     def for_finding(
         cls,
         finding: RefactorFinding,
@@ -4130,9 +4148,14 @@ class FindingRecipeEvaluator(AnswerFreeDeclaration, ABC):
         detector_type = IssueDetector.registered_detector_type_for_id(
             finding.detector_id
         )
-        if detector_type is None or not issubclass(detector_type, cls):
+        if detector_type is None:
             return None
-        return cast(Self, detector_type())
+        if issubclass(detector_type, cls):
+            return cast(Self, detector_type())
+        standalone = cls._standalone_evaluator_type(detector_type)
+        if standalone is not None:
+            return standalone()
+        return None
 
     @abstractmethod
     def evaluate_recipe_for_finding(

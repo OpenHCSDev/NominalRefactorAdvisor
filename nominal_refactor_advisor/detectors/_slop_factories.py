@@ -42,7 +42,22 @@ from nominal_refactor_advisor.detectors._base import (
 )
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.refactors.anti_cheat_codemods import (
+    evaluate_inline_delegating_wrapper_finding,
+)
+from nominal_refactor_advisor.refactors.collapse_mixin import (
+    evaluate_collapse_mixin_finding,
+)
+from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.refactors.collapse_mixin import evaluate_collapse_mixin_finding
+from nominal_refactor_advisor.refactors.finding_recipes import (
+    FindingRecipeSynthesizer,
+    PrimaryEvidenceActionKeysMixin,
+)
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_graph import FastSlottedState
 
@@ -483,6 +498,7 @@ class SingleConsumerMixinDetector(_SlopFactoryDetector):
         return matches
 
 
+
 class MroDepthCeilingDetector(_SlopFactoryDetector):
     """Enforce a hard MRO depth ceiling (> 8 repository-declared bases) on concrete classes."""
 
@@ -607,6 +623,7 @@ class CeremonyBoundWrapperDetector(_SlopFactoryDetector):
         return matches
 
 
+
 __all__ = (
     "CeremonyBoundWrapperDetector",
     "ClassInstantiationRecord",
@@ -616,3 +633,27 @@ __all__ = (
     "SlopFactoryModuleFamily",
     "SlopFactoryModuleProjection",
 )
+
+
+class SingleConsumerMixinFindingRecipeSynthesizer(
+    PrimaryEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+):
+    """Standalone proof-bearing synthesizer for P141 single-consumer mixins."""
+
+    @classmethod
+    def target_detector_types(cls) -> tuple[type[SingleConsumerMixinDetector], ...]:
+        return (SingleConsumerMixinDetector,)
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None:
+            return self.rejected_evaluation(
+                "collapsing a single-consumer mixin requires source context",
+                (NeededInput.PROOF,),
+            )
+        return evaluate_collapse_mixin_finding(self, finding, context)
+

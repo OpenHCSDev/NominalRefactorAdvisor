@@ -34,7 +34,24 @@ from nominal_refactor_advisor.detectors._slop_factories import (
     SlopFactoryModuleProjection,
 )
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.refactors.anti_cheat_codemods import (
+    evaluate_inline_delegating_wrapper_finding,
+    evaluate_move_free_functions_finding,
+)
+from nominal_refactor_advisor.detectors._slop_factories import CeremonyBoundWrapperDetector
+from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.refactors.anti_cheat_codemods import (
+    evaluate_inline_delegating_wrapper_finding,
+    evaluate_move_free_functions_finding,
+)
+from nominal_refactor_advisor.refactors.finding_recipes import (
+    FindingRecipeSynthesizer,
+    PrimaryEvidenceActionKeysMixin,
+)
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_graph import FastSlottedState
@@ -963,6 +980,24 @@ def _is_excluded_hierarchy_class(
     return False
 
 
+_AST_VISITOR_BASE_MARKERS = frozenset({"NodeVisitor", "NodeTransformer"})
+
+
+def _is_ast_visitor_class(
+    cls: CompactIndexedClass, class_index: CompactClassFamilyIndex
+) -> bool:
+    own_bases = {b.rsplit(".", 1)[-1] for b in cls.declared_base_names}
+    if own_bases & _AST_VISITOR_BASE_MARKERS:
+        return True
+    for anc_sym in class_index.ancestor_symbols(cls.symbol):
+        anc = class_index.classes_by_symbol.get(anc_sym)
+        if anc is None:
+            continue
+        if {b.rsplit(".", 1)[-1] for b in anc.declared_base_names} & _AST_VISITOR_BASE_MARKERS:
+            return True
+    return False
+
+
 def _path_outside_scope(
     paths: Sequence[str], in_scope_paths: frozenset[str]
 ) -> bool:
@@ -1111,6 +1146,7 @@ class SingleOwnerPassthroughFacadeDetector(_AntiCheatSealDetector):
         return matches
 
 
+
 class PrivateAttrFreeFunctionDumpDetector(_AntiCheatSealDetector):
     """P149: Top-level free-function cluster reaching into a repo class's private `_` state."""
 
@@ -1162,6 +1198,7 @@ class PrivateAttrFreeFunctionDumpDetector(_AntiCheatSealDetector):
                 evidence = tuple(r.location for r in recs[:4])
                 matches.append((summary, evidence))
         return matches
+
 
 
 class NominalReflectionEscapeDetector(_AntiCheatSealDetector):
@@ -1341,6 +1378,8 @@ class BaseClassVarDiscriminantOrNoopOptOutDetector(_AntiCheatSealDetector):
                     continue
                 if mname in _NOOP_LIFECYCLE_METHODS:
                     continue
+                if mname.startswith("visit_") and _is_ast_visitor_class(base_cls, class_index):
+                    continue
                 for desc_sym in sorted(descendants):
                     desc_cls = class_index.classes_by_symbol.get(desc_sym)
                     if desc_cls is None or _is_excluded_hierarchy_class(desc_cls, class_index):
@@ -1379,3 +1418,53 @@ __all__ = (
     "SilentExceptSiteRecord",
     "SingleOwnerPassthroughFacadeDetector",
 )
+
+
+class InlineDelegatingWrapperFindingRecipeSynthesizer(
+    PrimaryEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+):
+    """Standalone proof-bearing synthesizer for P143 and P148 delegating wrappers."""
+
+    @classmethod
+    def target_detector_types(
+        cls,
+    ) -> tuple[type[CeremonyBoundWrapperDetector] | type[SingleOwnerPassthroughFacadeDetector], ...]:
+        return (CeremonyBoundWrapperDetector, SingleOwnerPassthroughFacadeDetector)
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None:
+            return self.rejected_evaluation(
+                "inlining a delegating wrapper requires source context",
+                (NeededInput.PROOF,),
+            )
+        return evaluate_inline_delegating_wrapper_finding(self, finding, context)
+
+
+class PrivateAttrFreeFunctionDumpFindingRecipeSynthesizer(
+    PrimaryEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+):
+    """Standalone proof-bearing synthesizer for P149 private-attr free-function dumps."""
+
+    @classmethod
+    def target_detector_types(
+        cls,
+    ) -> tuple[type[PrivateAttrFreeFunctionDumpDetector], ...]:
+        return (PrivateAttrFreeFunctionDumpDetector,)
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None:
+            return self.rejected_evaluation(
+                "moving free functions onto their owner class requires source context",
+                (NeededInput.PROOF,),
+            )
+        return evaluate_move_free_functions_finding(self, finding, context)

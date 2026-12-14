@@ -92,8 +92,8 @@ _UNIT_FAMILIES: tuple[tuple[str, frozenset[str]], ...] = (
 _OPPOSING_SCOPE_GROUPS: tuple[tuple[str, frozenset[str], frozenset[str]], ...] = (
     (
         "estimate_vs_observed",
-        frozenset({"pred", "predicted", "est", "estimated", "forecast", "expected", "budget", "target"}),
-        frozenset({"actual", "elapsed", "measured", "observed", "obs", "true", "real"}),
+        frozenset({"pred", "predicted", "est", "estimated", "forecast"}),
+        frozenset({"elapsed", "measured", "observed", "obs", "true", "real"}),
     ),
     (
         "data_split",
@@ -897,7 +897,7 @@ class StringlyTypedWireReadDetector(_IdenBoundaryDetector):
                 if best_schema is None:
                     continue
                 overlap_ratio = best_overlap / len(read_set)
-                is_wire_hit = group.is_wire_decoded and best_overlap >= 1
+                is_wire_hit = group.is_wire_decoded and best_overlap >= 2
                 is_multi_key_hit = (
                     best_overlap >= _MIN_MULTI_KEY_SCHEMA_MATCH
                     and overlap_ratio >= _MIN_SCHEMA_OVERLAP_RATIO
