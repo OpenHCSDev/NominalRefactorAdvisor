@@ -2653,6 +2653,9 @@ class _FamilySqliteStore[ValueT]:
                 _ensure_cache_dir(cache_dir)
             conn = sqlite3.connect(str(db_path), timeout=15.0, isolation_level=None)
             conn.execute("PRAGMA busy_timeout=15000")
+            conn.execute("PRAGMA mmap_size=536870912")
+            conn.execute("PRAGMA cache_size=-65536")
+            conn.execute("PRAGMA temp_store=MEMORY")
             if create:
                 cls._ensure_schema(conn, key)
             cls._conns[key] = conn
@@ -2886,8 +2889,12 @@ class _FamilyEntryStore(_FamilySqliteStore[bytes]):
         return value
 
     @classmethod
+    def lookup_many_encoded(cls, cache_dir: Path, tokens: Sequence[str]) -> dict[str, bytes]:
+        return super().lookup_many(cache_dir, tokens)
+
+    @classmethod
     def lookup_many(cls, cache_dir: Path, tokens: Sequence[str]) -> dict[str, bytes]:
-        raw = super().lookup_many(cache_dir, tokens)
+        raw = cls.lookup_many_encoded(cache_dir, tokens)
         return {tok: cls._decode_value(val) for tok, val in raw.items()}
 
     @classmethod
@@ -3881,6 +3888,46 @@ class CollectedFamilyCacheContext(ModulePathRecord):
         return loaded
 
     @classmethod
+    def load_encoded_batches_for_contexts(
+        cls,
+        entries: Sequence[
+            tuple[CollectedFamilyCacheContext, type[CollectedFamily[object]], str]
+        ],
+    ) -> dict[int, EncodedFamilyBatchEntry]:
+        """Batch-fetch raw encoded cache payloads without decompressing or unpickling."""
+
+        loaded: dict[int, EncodedFamilyBatchEntry] = {}
+        by_dir = cls._group_entries_by_cache_dir(entries)
+        if not by_dir:
+            return loaded
+        for cache_dir, dir_entries in by_dir.items():
+            hits = _FamilyEntryStore.lookup_many_encoded(
+                cache_dir, [token for _idx, _c, _f, _id, token in dir_entries]
+            )
+            shard_dirs: frozenset[str] | None = None
+            for idx, cache, family, identity, token in dir_entries:
+                encoded = hits.get(token)
+                if encoded is not None:
+                    loaded[idx] = EncodedFamilyBatchEntry(
+                        cache, family, identity, encoded, from_legacy=False
+                    )
+                    continue
+                if shard_dirs is None:
+                    shard_dirs = cls._legacy_shard_dirs(cache_dir)
+                if not shard_dirs or token[:2] not in shard_dirs:
+                    continue
+                try:
+                    raw_bytes = _collected_family_cache_path(
+                        cache_dir, identity
+                    ).read_bytes()
+                except OSError:
+                    continue
+                loaded[idx] = EncodedFamilyBatchEntry(
+                    cache, family, identity, raw_bytes, from_legacy=True
+                )
+        return loaded
+
+    @classmethod
     def load_signatures_for_contexts(
         cls,
         entries: Sequence[
@@ -4156,6 +4203,36 @@ class CollectedFamilyBatch(Generic[ShapeItemT]):
 
     items: tuple[ShapeItemT, ...]
     content_signature: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class EncodedFamilyBatchEntry:
+    """One deferred raw family cache payload awaiting on-demand decode."""
+
+    context: CollectedFamilyCacheContext
+    family: type[CollectedFamily[object]]
+    identity: CollectedFamilyCacheIdentity
+    encoded_bytes: bytes
+    from_legacy: bool = False
+
+    def decode(self) -> CollectedFamilyBatch[object] | None:
+        raw_bytes = (
+            self.encoded_bytes
+            if self.from_legacy
+            else _FamilyEntryStore._decode_value(self.encoded_bytes)
+        )
+        batch = self.context._decode_raw_batch(raw_bytes, self.family, self.identity)
+        if (
+            batch is not None
+            and self.from_legacy
+            and self.context.family_cache_dir is not None
+        ):
+            _FamilyEntryStore.record_one(
+                self.context.family_cache_dir,
+                self.identity.cache_token,
+                raw_bytes,
+            )
+        return batch
 
 
 def collect_family_items(
