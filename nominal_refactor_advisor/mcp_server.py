@@ -554,13 +554,12 @@ class _NraQueryToolHandler(_McpToolHandler):
         return {
             "name": cls.tool_name,
             "description": (
-                "Fast warm static Python query (<15ms, zero import tax). Use BEFORE "
-                "read_file/grep to run `leverage` (1-shot blast-radius levers), `mro`, "
-                "`symbol` (polymorphic + `--all-sources`), `sinks` (inter-procedural "
-                "in-loop vs outside-loop disk/cuda/proc/net chains), `parallel-paths` "
-                "(unrooted contracts + convergent motif clusters), `adoption-matrix`, "
-                "`family-keys`, `argv-builders`, `file-context` (with MRO alerts), "
-                "`deps`, `external-deps`, and `slice`."
+                "[FAST LANE: <15ms warm, Turn-0 default BEFORE grep/rg/read_file — NOT heavy-audit] "
+                "Indexed Python brain with zero import tax. Top verbs: "
+                "`symbol` (def + callers + `--source` + member-read coverage), "
+                "`mro` (bases/subclasses/overrides), `stale-members` (instant AttributeError finder), "
+                "`shared-members` (duplicate blocks across classes), `file-context` (MRO alerts), "
+                "`leverage`, `slice`, `sinks`, `parallel-paths`, `family-keys`, `deps`."
             ),
             "inputSchema": {
                 "type": "object",
@@ -588,10 +587,10 @@ class _NraQueryBatchToolHandler(_McpToolHandler):
         return {
             "name": cls.tool_name,
             "description": (
-                "Run multiple heterogeneous `nra_query` calls (e.g. mro + symbol --source "
-                "+ family-keys + field + file-context) in ONE <30ms warm round-trip over "
-                "the shared in-memory repository index. Top-level `root`, `include_tests`, "
-                "and `format` act as defaults for each query entry."
+                "[FAST LANE: <30ms warm, Turn-0 batch — NOT heavy-audit] "
+                "Run multiple `nra_query` calls (e.g. mro + symbol --source + stale-members + "
+                "file-context) in ONE round-trip over the shared in-memory repository index. "
+                "Top-level `root`, `include_tests`, and `format` act as defaults per entry."
             ),
             "inputSchema": {
                 "type": "object",
@@ -650,13 +649,13 @@ class _NraCodemodToolHandler(_McpToolHandler):
         return {
             "name": cls.tool_name,
             "description": (
-                "Proof-checked repo-wide Python structural codemod (DRY-RUN by default; "
-                "pass apply=true to write, zero TIME-3 shims). Groups: "
-                "Carve & Move (extract, move, move-package, dissolve) | "
-                "Rename & Rewrite (rename-member, rename-param, replace-pattern) | "
-                "Hoist & Collapse (hoist-base, introduce-param-object). "
-                "Example: verb='extract', args=['pkg/monolith.py', 'pkg/wire.py', '--roots', 'WireCodec'], "
-                "root='.', apply=false, diff=true. Pass args=['--help'] for any verb's exact flags."
+                "[FAST LANE: ~8s preflight, atomic refactor — NOT heavy-audit] "
+                "Proof-checked repo-wide Python codemod (DRY-RUN by default; pass apply=true to write, "
+                "zero TIME-3 shims). Groups: Carve & Move (extract, move, move-package, dissolve) | "
+                "Mixins & Bases (extract-mixin, collapse-mixin, hoist-base, compose-bases) | "
+                "Rename & Rewrite (rename-member, rename-param, replace-pattern). "
+                "Example: verb='extract-mixin', args=['--members', 'a,b', '--from', 'A,B', '--to', 'mod.py:Mix'], "
+                "root='.', apply=false, diff=true. Pass args=['--help'] for exact flags."
             ),
             "inputSchema": {
                 "type": "object",
@@ -730,10 +729,9 @@ class _NraCheckToolHandler(_McpToolHandler):
         return {
             "name": cls.tool_name,
             "description": (
-                "Run NRA structural audit, pre-merge `--diff-base` gate, whole-class "
-                "`--class-complete` / `--class ... --expect-zero` check, or automatic "
-                "`--codemod-synthesize-plan` (DRY-RUN by default; pass apply=true to "
-                "apply proved refactors directly from findings). Zero CLI flag memorization."
+                "[HEAVY MERGE GATE — run before merge, NOT for Turn-0 lookup (use nra_query first)] "
+                "Full-repo structural audit, `--diff-base origin/main --fail-on-new` gate, "
+                "`--class-complete` / `--class ... --expect-zero`, or `--codemod-synthesize-plan`."
             ),
             "inputSchema": {
                 "type": "object",

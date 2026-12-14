@@ -2681,12 +2681,16 @@ class CliArguments(ParsedAnalysisInvocation):
             ),
             formatter_class=argparse.RawDescriptionHelpFormatter,
             description=(
-                "NominalRefactorAdvisor: understand, change and gate Python code from a cached\n"
-                "static index. Use it before reading or grepping Python: it answers in under a\n"
-                "second without importing anything, changes every site of a structure in one\n"
-                "proved step, and tells you whether a diff added a defect.\n"
-                "Attached as MCP? `nra-mcp` serves the same verbs warm (nra_query, nra_query_batch,\n"
-                "nra_codemod).\n\n"
+                "NominalRefactorAdvisor — TWO SPEEDS (do not confuse them):\n"
+                "  FAST LANE (Turn 0, before grep/rg — 0.2-13s, <15ms via nra-mcp, NO heavy-audit queue):\n"
+                "    nra query symbol <Name> . --source    # def + callers + member-read coverage\n"
+                "    nra query mro <Class> .               # full MRO, bases, subclasses, overrides\n"
+                "    nra query stale-members .             # instant AttributeError / stale-kwarg finder\n"
+                "    nra query shared-members .            # duplicate blocks ready for extract-mixin\n"
+                "    nra codemod <extract|move|extract-mixin|collapse-mixin> ... [--apply]\n"
+                "  HEAVY MERGE GATE (pre-merge only — [heavy-audit] full-repo diff check):\n"
+                "    nra --diff-base origin/main --fail-on-new .\n"
+                "Attached as MCP? `nra-mcp` exposes `nra_query`, `nra_query_batch`, `nra_codemod`, `nra_check`.\n\n"
                 + render_sections((UNDERSTAND, CHANGE, GATE))
                 + "\n\nMore: `nra query --help`, `nra codemod --help`, or VERB --help."
             ),

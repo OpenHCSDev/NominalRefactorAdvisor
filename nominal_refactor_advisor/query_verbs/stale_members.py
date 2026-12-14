@@ -51,6 +51,19 @@ _ABC_META_MEMBERS = frozenset(
 
 _ABC_BASE_SIMPLE_NAMES = frozenset({"ABC", "ABCMeta"})
 
+_DYNAMIC_ATTRIBUTE_BAG_BASES = frozenset(
+    {"argparse.Namespace", "types.SimpleNamespace"}
+)
+"""Stdlib base classes whose contract populates arbitrary instance attributes at run time."""
+
+_DESCRIPTOR_OBJECT_MEMBERS = frozenset(
+    name
+    for descriptor_obj in (property(), cached_property(lambda _self: None))
+    for name in dir(descriptor_obj)
+    if not (name.startswith("__") and name.endswith("__"))
+)
+"""Non-dunder attributes of descriptor objects (`property`, `cached_property`) accessed on a class."""
+
 
 @dataclass(frozen=True)
 class StaleReference(QueryReportRow, DiffGateFinding):
@@ -341,7 +354,10 @@ class StaleReferences:
         }
         for cls in external:
             ancestry = installed_external_ancestry(cls, self._unscanned, self._external)
-            if ancestry is None:
+            if ancestry is None or any(
+                ancestor in _DYNAMIC_ATTRIBUTE_BAG_BASES
+                for ancestor in ancestry.qualified_names
+            ):
                 entry = (scanned, _FamilyMembers(frozenset(), open_ended=True))
                 self._static_families[receiver] = entry
                 return entry
@@ -396,6 +412,38 @@ class StaleReferences:
             for hook in _DYNAMIC_ATTRIBUTE_HOOKS
         )
 
+    @cached_property
+    def _classes_by_simple_name(self) -> dict[str, tuple[str, ...]]:
+        grouped: dict[str, list[str]] = defaultdict(list)
+        for fqn in self.index.classes_by_fqn:
+            grouped[fqn.rsplit(".", 1)[-1]].append(fqn)
+        return {name: tuple(fqns) for name, fqns in grouped.items()}
+
+    def _is_class_descriptor_member_read(self, hint: str, name: str) -> bool:
+        """Return True when `hint.name` reads a descriptor attribute (e.g. `Cls.prop.attrname`
+        or `Cls.prop.fget`) on a class-level `@property` / `@cached_property` descriptor."""
+        if name not in _DESCRIPTOR_OBJECT_MEMBERS:
+            return False
+        owner_part, sep, prop_name = hint.rpartition(".")
+        if not sep or not owner_part or not prop_name:
+            return False
+        index = self.index
+        candidate_fqns: tuple[str, ...]
+        if owner_part in index.classes_by_fqn:
+            candidate_fqns = (owner_part,)
+        else:
+            simple = owner_part.rsplit(".", 1)[-1]
+            candidate_fqns = self._classes_by_simple_name.get(simple, ())
+        for cls_fqn in candidate_fqns:
+            for ancestor in index.c3_mro(cls_fqn):
+                record = index.classes_by_fqn.get(ancestor)
+                if record is None:
+                    continue
+                for member in record.members:
+                    if member[0] == prop_name and member[1] == "property":
+                        return True
+        return False
+
     def _family_lacks(self, receiver: str, name: str) -> bool:
         """Check static declarations first, then per-name `WriteAccess` sites without
         materializing repo-wide `_assigned` across thousands of unrelated write names."""
@@ -423,7 +471,10 @@ class StaleReferences:
             coverage: ReadCoverage = UnresolvedReceiverReadCoverage()
             mro: tuple[str, ...] = ()
             if receiver in index.classes_by_fqn:
-                coverage = self.family(receiver).read_coverage(name)
+                if self._is_class_descriptor_member_read(hint, name):
+                    coverage = DeclaredFamilyReadCoverage()
+                else:
+                    coverage = self.family(receiver).read_coverage(name)
                 mro = index.c3_mro(receiver)
             reads.append(MemberReadCoverage(
                 location=f"{index.relpath(path)}:{line}", scope=scope,
@@ -463,7 +514,7 @@ class StaleReferences:
                     receiver = index.resolve_access_receiver(site)
                     if receiver not in index.classes_by_fqn:
                         continue
-                    if self._family_lacks(receiver, name):
+                    if self._family_lacks(receiver, name) and not self._is_class_descriptor_member_read(hint, name):
                         found.append(self._build_read(path, line, scope, hint, name, receiver))
             return tuple(sorted(found, key=lambda read: read.location))
         for name, sites in index.accesses_by_name(ReadAccess).items():
@@ -472,7 +523,7 @@ class StaleReferences:
             for path, line, scope, _mode, hint, _loop, receiver in sites:
                 if receiver not in index.classes_by_fqn:
                     continue
-                if self.family(receiver).lacks(name):
+                if self.family(receiver).lacks(name) and not self._is_class_descriptor_member_read(hint, name):
                     found.append(self._build_read(path, line, scope, hint, name, receiver))
         return tuple(sorted(found, key=lambda read: read.location))
 
