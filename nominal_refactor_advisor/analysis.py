@@ -69,7 +69,6 @@ from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
     CollectedFamilyCacheContext,
     EncodedFamilyBatchEntry,
-    CollectedFamilyContentSignatureIndex,
     CollectedFamilyDemand,
     CollectedFamilyModuleSubsetDemand,
     CollectedFamilyPresenceDemand,
@@ -1795,9 +1794,6 @@ class BoundedCompactProjectionManifest:
         init=False,
         repr=False,
     )
-    _content_signature_indexes: dict[Path, CollectedFamilyContentSignatureIndex] = (
-        field(default_factory=dict, init=False, repr=False)
-    )
 
     _projection_family_selection: tuple[
         tuple[type[IssueDetector], ...], tuple[type[CollectedFamily], ...]
@@ -1949,19 +1945,6 @@ class BoundedCompactProjectionManifest:
         self._selected_projection_families = tuple(families)
         return self._selected_projection_families
 
-    def _content_signature_index(
-        self,
-        source: CompactProjectionCacheSource,
-    ) -> CollectedFamilyContentSignatureIndex | None:
-        cache_dir = source.family_cache_dir
-        if cache_dir is None:
-            return None
-        index = self._content_signature_indexes.get(cache_dir)
-        if index is None:
-            index = CollectedFamilyContentSignatureIndex.load(cache_dir)
-            self._content_signature_indexes[cache_dir] = index
-        return index
-
     def _content_signature_demand(
         self,
         source: CompactProjectionCacheSource,
@@ -1981,14 +1964,9 @@ class BoundedCompactProjectionManifest:
         source: CompactProjectionCacheSource,
         family: type[CollectedFamily],
     ) -> str | None:
-        index = self._content_signature_index(source)
-        if index is None:
-            return None
-        return index.lookup(
-            source.identity(
-                family,
-                self._content_signature_demand(source, family) or "",
-            )
+        return source.load_content_signature(
+            family,
+            self._content_signature_demand(source, family) or "",
         )
 
     def _record_content_signature(
@@ -1996,26 +1974,23 @@ class BoundedCompactProjectionManifest:
         source: CompactProjectionCacheSource,
         family: type[CollectedFamily],
         signature: str,
+        *,
+        persist: bool = True,
     ) -> None:
         key = family, source.resolved_path_text
         if self._source_projection_signatures.get(key) != signature:
             self._projection_signatures_by_family.pop(family, None)
             self._missing_fast_projection_signatures.discard(family)
         self._source_projection_signatures[key] = signature
-        index = self._content_signature_index(source)
-        if index is None:
-            return
-        index.record(
-            source.identity(
+        if persist:
+            source.record_content_signature(
                 family,
+                signature,
                 self._content_signature_demand(source, family) or "",
-            ),
-            content_signature=signature,
-        )
+            )
 
     def store_content_signature_indexes(self) -> None:
-        for index in self._content_signature_indexes.values():
-            index.store_if_dirty()
+        flush_family_sqlite_stores()
 
     def cache_entry_exists(
         self,
@@ -2138,10 +2113,6 @@ class BoundedCompactProjectionManifest:
                 ):
                     self._source_projection_signatures[key] = empty_signature
                     continue
-                indexed = self._indexed_content_signature(source, family)
-                if indexed is not None:
-                    self._record_content_signature(source, family, indexed)
-                    continue
                 sig_demand = demand_sig if (is_context_demand and not uses_base) else ""
                 query_entries.append(
                     (source, cast(type[CollectedFamily[object]], family), sig_demand)
@@ -2153,7 +2124,7 @@ class BoundedCompactProjectionManifest:
         for idx, (family, source, _is_demand) in enumerate(query_meta):
             hit = hits.get(idx)
             if hit is not None:
-                self._record_content_signature(source, family, hit)
+                self._record_content_signature(source, family, hit, persist=False)
 
     def fast_projection_signature(
         self,
@@ -2194,11 +2165,6 @@ class BoundedCompactProjectionManifest:
                     self._source_projection_signatures[key] = empty_signature
                     resolved_signatures[idx] = empty_signature
                     continue
-                signature = self._indexed_content_signature(source, family)
-                if signature is not None:
-                    self._record_content_signature(source, family, signature)
-                    resolved_signatures[idx] = signature
-                    continue
                 if is_context_demand and demand is not None and not uses_base:
                     pending_demand.append((idx, source))
                 else:
@@ -2215,7 +2181,7 @@ class BoundedCompactProjectionManifest:
             for req_idx, (src_idx, source) in enumerate(pending_demand):
                 hit = demand_hits.get(req_idx)
                 if hit is not None:
-                    self._record_content_signature(source, family, hit)
+                    self._record_content_signature(source, family, hit, persist=False)
                     resolved_signatures[src_idx] = hit
                 else:
                     pending_base.append((src_idx, source, True))
@@ -2248,7 +2214,7 @@ class BoundedCompactProjectionManifest:
                     self._record_content_signature(source, family, resolved)
                     resolved_signatures[src_idx] = resolved
                 else:
-                    self._record_content_signature(source, family, hit)
+                    self._record_content_signature(source, family, hit, persist=False)
                     resolved_signatures[src_idx] = hit
         if any(sig is None for sig in resolved_signatures):
             self._missing_fast_projection_signatures.add(family)
@@ -3311,7 +3277,10 @@ def _analyze_compact_roots_with_cache_body(
                     ] = cached_batch.items
                     if cached_batch.content_signature is not None:
                         projection_manifest._record_content_signature(
-                            target_source, family, cached_batch.content_signature
+                            target_source,
+                            family,
+                            cached_batch.content_signature,
+                            persist=False,
                         )
                 else:
                     missing_target_families.append(family)

@@ -173,13 +173,6 @@ class CollectedFamilyCacheSchema:
 
 
 @dataclass(frozen=True)
-class CollectedFamilyContentSignatureIndexSchema:
-    """Schema for the derived, consolidated family-signature lookup."""
-
-    version: int = 2
-
-
-@dataclass(frozen=True)
 class CollectedFamilyImplementationSource(ImplementationSource):
     """Content identity of one module that can determine a family projection."""
 
@@ -345,39 +338,6 @@ class CollectedFamilyProjectionIdentity:
         )
 
 
-@dataclass(frozen=True)
-class CollectedFamilyContentSignatureIndexKey:
-    """Stable lookup key for one source-family content signature."""
-
-    path_text: str
-    module_name: str
-    projection: CollectedFamilyProjectionIdentity
-
-    @classmethod
-    def from_identity(
-        cls,
-        identity: CollectedFamilyCacheIdentity,
-    ) -> CollectedFamilyContentSignatureIndexKey:
-        return cls(
-            path_text=identity.path,
-            module_name=identity.module_name,
-            projection=CollectedFamilyProjectionIdentity.from_identity(identity),
-        )
-
-
-@dataclass(frozen=True)
-class CollectedFamilyContentSignatureIndexPayload:
-    """Derived view of the latest content signature for each source family."""
-
-    schema: CollectedFamilyContentSignatureIndexSchema
-    family_cache_schema: CollectedFamilyCacheSchema
-    python_version: PythonVersion
-    entries: tuple[
-        tuple[CollectedFamilyContentSignatureIndexKey, str, str],
-        ...,
-    ]
-
-
 @dataclass(frozen=True, repr=False)
 class CollectedFamilyCacheIdentity(StoredDataclassState):
     """Invalidation identity for one collected family in one parsed module."""
@@ -434,139 +394,6 @@ class CollectedFamilyDemandCacheIdentity(CollectedFamilyCacheIdentity):
 
 
 collected_family_cache_schema = CollectedFamilyCacheSchema()
-collected_family_content_signature_index_schema = (
-    CollectedFamilyContentSignatureIndexSchema()
-)
-
-
-class CollectedFamilyContentSignatureIndex:
-    """One-read derived view over per-source family signature receipts."""
-
-    _file_name = "content-signature-index-v1.pickle"
-
-    def __init__(
-        self,
-        cache_dir: Path,
-        entries: dict[CollectedFamilyContentSignatureIndexKey, tuple[str, str]],
-    ) -> None:
-        self.cache_dir = cache_dir
-        self._entries = entries
-        self._dirty = False
-        # The schema each family answered under in this scan; an entry under an
-        # older schema of the same family can never be looked up again here.
-        self._live_schemas: dict[tuple[str, str], CollectedFamilySchemaIdentity] = {}
-
-    @staticmethod
-    def _decode_entry(
-        key: object,
-        source_signature: object,
-        content_signature: object,
-    ) -> tuple[CollectedFamilyContentSignatureIndexKey, str, str] | None:
-        if (
-            isinstance(key, CollectedFamilyContentSignatureIndexKey)
-            and isinstance(source_signature, str)
-            and isinstance(content_signature, str)
-        ):
-            return key, source_signature, content_signature
-        return None
-
-    @classmethod
-    def load(cls, cache_dir: Path) -> CollectedFamilyContentSignatureIndex:
-        entries: dict[CollectedFamilyContentSignatureIndexKey, tuple[str, str]] = {}
-        try:
-            with (cache_dir / cls._file_name).open("rb") as handle:
-                payload: object = pickle.load(handle)
-        except (
-            FileNotFoundError,
-            OSError,
-            pickle.PickleError,
-            EOFError,
-            TypeError,
-            ValueError,
-            AttributeError,
-            ImportError,
-        ):
-            return cls(cache_dir, entries)
-        if (
-            isinstance(payload, CollectedFamilyContentSignatureIndexPayload)
-            and payload.schema == collected_family_content_signature_index_schema
-            and payload.family_cache_schema == collected_family_cache_schema
-            and payload.python_version
-            == PythonVersion.running()
-        ):
-            for raw_key, raw_source_signature, raw_content_signature in payload.entries:
-                decoded = cls._decode_entry(
-                    raw_key,
-                    raw_source_signature,
-                    raw_content_signature,
-                )
-                if decoded is not None:
-                    key, source_signature, content_signature = decoded
-                    entries[key] = (source_signature, content_signature)
-        return cls(cache_dir, entries)
-
-    def lookup(
-        self,
-        identity: CollectedFamilyCacheIdentity,
-    ) -> str | None:
-        self._live(identity)
-        entry = self._entries.get(
-            CollectedFamilyContentSignatureIndexKey.from_identity(identity)
-        )
-        if entry is None or entry[0] != identity.source_signature:
-            return None
-        return entry[1]
-
-    def record(
-        self,
-        identity: CollectedFamilyCacheIdentity,
-        content_signature: str,
-    ) -> None:
-        self._live(identity)
-        key = CollectedFamilyContentSignatureIndexKey.from_identity(identity)
-        entry = identity.source_signature, content_signature
-        if self._entries.get(key) == entry:
-            return
-        self._entries[key] = entry
-        self._dirty = True
-
-    def _live(self, identity: CollectedFamilyCacheIdentity) -> None:
-        schema = identity.family_schema
-        self._live_schemas[schema.family] = schema
-
-    def _current(self, key: CollectedFamilyContentSignatureIndexKey) -> bool:
-        """False for an entry under a schema this scan's family has superseded."""
-        schema = key.projection.family_schema
-        return self._live_schemas.get(schema.family, schema) == schema
-
-    def store_if_dirty(self) -> None:
-        current = {
-            key: entry for key, entry in self._entries.items() if self._current(key)
-        }
-        if not self._dirty and len(current) == len(self._entries):
-            return
-        self._entries = current
-        payload = CollectedFamilyContentSignatureIndexPayload(
-            schema=collected_family_content_signature_index_schema,
-            family_cache_schema=collected_family_cache_schema,
-            python_version=PythonVersion.running(),
-            # `load` rebuilds a dict, so order carries nothing; sorting every
-            # key by its repr cost each one-edit scan a pass over all entries.
-            entries=tuple((key, *entry) for key, entry in self._entries.items()),
-        )
-        temp_path = self.cache_dir / f".{self._file_name}.{os.getpid()}.tmp"
-        try:
-            self.cache_dir.mkdir(parents=True, exist_ok=True)
-            with temp_path.open("wb") as handle:
-                pickle.dump(payload, handle, protocol=pickle.HIGHEST_PROTOCOL)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temp_path, self.cache_dir / self._file_name)
-            self._dirty = False
-        except (OSError, pickle.PickleError, TypeError, AttributeError):
-            temp_path.unlink(missing_ok=True)
-
-
 class CollectedFamilyDemand:
     """Base type for report-derived projection demands on a `CollectedFamily`."""
 
@@ -3994,6 +3821,21 @@ class CollectedFamilyCacheContext(ModulePathRecord):
         if sig is not None:
             _FamilySignatureIndex.record_one(self.family_cache_dir, token, sig)
         return sig
+
+    def record_content_signature(
+        self,
+        family: type[CollectedFamily[object]],
+        content_signature: str,
+        demand_signature: str = "",
+    ) -> None:
+        if self.family_cache_dir is None:
+            return
+        identity = self.identity(family, demand_signature)
+        _FamilySignatureIndex.record_one(
+            self.family_cache_dir,
+            identity.cache_token,
+            content_signature,
+        )
 
     @classmethod
     def load_content_signatures_batch(
