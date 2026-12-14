@@ -197,7 +197,7 @@ def _collect_missing_module_families(
 
 
 def _prewarm_compact_families(
-    modules: ParsedModuleSet,
+    modules: Sequence[ParsedModule],
     families: tuple[type[CollectedFamily], ...],
     analysis_workers: int,
 ) -> None:
@@ -205,6 +205,8 @@ def _prewarm_compact_families(
 
     if not families or not modules:
         return
+    for family in families:
+        CollectedFamilyCacheContext.preload_family_batches(modules, family)
     tasks: list[tuple[int, tuple[type[CollectedFamily], ...]]] = []
     for index, module in enumerate(modules):
         missing = tuple(
@@ -5873,13 +5875,30 @@ class IncrementalAnalysisCacheResolver:
             focused_results: list[
                 tuple[GlobalDetectorAnalysisCacheIdentity, list[RefactorFinding]]
             ] = []
+            serial_results: list[
+                tuple[GlobalDetectorAnalysisCacheIdentity, list[RefactorFinding]]
+            ] = []
+            includes_report_path = self._report_scope.includes_report_path
+
+            def _run_serial_focused() -> None:
+                for detector_type, identity, _projection_identity in serial_focused:
+                    serial_results.append(
+                        (
+                            identity,
+                            detector_type().detect_focused_report_scope(
+                                self._modules,
+                                self._config,
+                                includes_report_path,
+                            ),
+                        )
+                    )
+
             if can_fork_focused:
                 if ScanCache.active() is not None:
                     CompactClassFamilyIndex.from_modules(self._modules.modules)
                     DeclaredReceiverTyping.from_modules(self._modules)
                 module_context = self._modules
                 config = self._config
-                includes_report_path = self._report_scope.includes_report_path
                 focused_results.extend(
                     _fork_map_batches(
                         parallel_focused,
@@ -5895,8 +5914,10 @@ class IncrementalAnalysisCacheResolver:
                             )
                             for detector_type, identity, _projection_identity in batch
                         ],
+                        parent_task=_run_serial_focused if serial_focused else None,
                     )
                 )
+                focused_results.extend(serial_results)
             else:
                 for detector_type, identity, _projection_identity in parallel_focused:
                     focused_results.append(
@@ -5905,21 +5926,12 @@ class IncrementalAnalysisCacheResolver:
                             detector_type().detect_focused_report_scope(
                                 self._modules,
                                 self._config,
-                                self._report_scope.includes_report_path,
+                                includes_report_path,
                             ),
                         )
                     )
-            for detector_type, identity, _projection_identity in serial_focused:
-                focused_results.append(
-                    (
-                        identity,
-                        detector_type().detect_focused_report_scope(
-                            self._modules,
-                            self._config,
-                            self._report_scope.includes_report_path,
-                        ),
-                    )
-                )
+                _run_serial_focused()
+                focused_results.extend(serial_results)
             for identity, detector_findings in focused_results:
                 self._analysis_cache.store(identity, detector_findings)
                 findings.extend(detector_findings)
@@ -5945,55 +5957,63 @@ class IncrementalAnalysisCacheResolver:
         missing_entries: Sequence[_MissingContextualGlobalDetector],
     ) -> None:
         module_context = self._modules
-        if self._analysis_workers != 1:
-            non_focused_families = tuple(
-                dict.fromkeys(
-                    family
-                    for entry in missing_entries
-                    if not entry.focused_scope_detector
-                    for family in entry.detector_type.compact_projection_families()
-                    if not family.focused_report_local_only
-                )
-            )
-            if non_focused_families:
-                _prewarm_compact_families(
-                    module_context,
-                    non_focused_families,
-                    self._analysis_workers,
-                )
-            if self._report_scope is not None:
-                grouped_plans: dict[
-                    tuple[int, ...], tuple[ParsedModuleSet, list[type[CollectedFamily]]]
-                ] = {}
-                for entry in missing_entries:
-                    if not entry.focused_scope_detector:
-                        continue
-                    prewarm_plan = entry.detector_type.focused_prewarm_plan(
-                        module_context,
-                        self._report_scope.includes_report_path,
-                    )
-                    if prewarm_plan is None:
-                        continue
-                    plan_modules, plan_families = prewarm_plan
-                    plan_key = tuple(id(module) for module in plan_modules)
-                    bucket = grouped_plans.setdefault(
-                        plan_key, (plan_modules, [])
-                    )
-                    bucket[1].extend(plan_families)
-                for plan_modules, grouped_families in grouped_plans.values():
-                    unique_families = tuple(dict.fromkeys(grouped_families))
-                    if unique_families:
-                        _prewarm_compact_families(
-                            plan_modules,
-                            unique_families,
-                            self._analysis_workers,
-                        )
         needs_class_context = any(
-            not entry.focused_scope_detector
-            and CompactModuleClassProjectionFamily
+            CompactModuleClassProjectionFamily
             in entry.detector_type.compact_projection_families()
             for entry in missing_entries
         )
+        full_repo_families_list: list[type[CollectedFamily]] = [
+            family
+            for entry in missing_entries
+            if not entry.focused_scope_detector
+            for family in entry.detector_type.compact_projection_families()
+            if not family.focused_report_local_only
+        ]
+        if needs_class_context:
+            full_repo_families_list.append(CompactModuleClassProjectionFamily)
+        full_repo_families = tuple(dict.fromkeys(full_repo_families_list))
+        if full_repo_families:
+            _prewarm_compact_families(
+                module_context,
+                full_repo_families,
+                self._analysis_workers,
+            )
+        if self._report_scope is not None:
+            modules_by_family: dict[type[CollectedFamily], dict[int, ParsedModule]] = {}
+            full_repo_family_set = frozenset(full_repo_families)
+            for entry in missing_entries:
+                if not entry.focused_scope_detector:
+                    continue
+                prewarm_plan = entry.detector_type.focused_prewarm_plan(
+                    module_context,
+                    self._report_scope.includes_report_path,
+                )
+                if prewarm_plan is None:
+                    continue
+                plan_modules, plan_families = prewarm_plan
+                for family in plan_families:
+                    if family in full_repo_family_set:
+                        continue
+                    mod_map = modules_by_family.setdefault(family, {})
+                    for module in plan_modules:
+                        mod_map.setdefault(id(module), module)
+            grouped_plans: dict[
+                tuple[int, ...], tuple[tuple[ParsedModule, ...], list[type[CollectedFamily]]]
+            ] = {}
+            for family, mod_map in modules_by_family.items():
+                if not mod_map:
+                    continue
+                plan_key = tuple(mod_map.keys())
+                bucket = grouped_plans.setdefault(
+                    plan_key, (tuple(mod_map.values()), [])
+                )
+                bucket[1].append(family)
+            for plan_modules_tuple, grouped_families in grouped_plans.values():
+                _prewarm_compact_families(
+                    plan_modules_tuple,
+                    tuple(grouped_families),
+                    self._analysis_workers,
+                )
         if needs_class_context and ScanCache.active() is not None:
             class_projections = tuple(
                 cast(CompactModuleClassProjection, projection)

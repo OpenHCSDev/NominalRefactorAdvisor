@@ -125,14 +125,18 @@ def _fork_map_batches(
     *,
     parent_batch_count: int = ParentBatchAllocation().parent_batch_count,
     memory_cost: WorkerMemoryCost | None = None,
+    parent_task: Callable[[], None] | None = None,
 ) -> list[WorkResultT]:
     """Distribute work dynamically between the parent and its admitted forked children."""
 
     w = min(worker_count, len(items))
-    if w <= 1:
-        single_results = run_batch(tuple(items))
+    if w <= 0 or (w <= 1 and parent_task is None):
+        single_results = run_batch(tuple(items)) if items else []
+        if parent_task is not None:
+            parent_task()
         flush_family_sqlite_stores()
         return single_results
+    effective_parent_batch_count = 0 if parent_task is not None else parent_batch_count
     chunks: tuple[tuple[WorkItemT, ...], ...]
     if len(items) <= w:
         chunks = tuple((item,) for item in items)
@@ -169,7 +173,7 @@ def _fork_map_batches(
     try:
         sys.stdout.flush()
         sys.stderr.flush()
-        for offset in range(parent_batch_count, w):
+        for offset in range(effective_parent_batch_count, w):
             reader, writer = os.pipe()
             pid = os.fork()
             if pid == 0:
@@ -199,7 +203,9 @@ def _fork_map_batches(
             os.close(writer)
             children[reader] = (offset, pid, bytearray())
 
-        if parent_batch_count > 0:
+        if parent_task is not None:
+            parent_task()
+        elif effective_parent_batch_count > 0:
             chunk_results.extend(_run_dynamic())
         os.close(work_r)
         work_r_open = False
