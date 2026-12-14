@@ -20,7 +20,6 @@ def add_shared_codemod_flags(parser: argparse.ArgumentParser, *, suppress_defaul
     parser.add_argument("--json", action="store_true", default=_default(False), help="Emit structured JSON execution report")
     parser.add_argument("--exclude-tests", action="store_true", default=_default(False), help="Skip test files when rewriting imports (default: include tests)")
     parser.add_argument("--exclude-path", action="append", default=_default([]), help="Path(s) or directory subtrees to exclude from the codemod snapshot")
-    parser.add_argument("--no-auto-context", action="store_true", default=_default(False), help="Disable automatic widening of selected --root read paths to enclosing package roots. Admission still includes enclosing repositories as reader inputs. This does not discharge outside-observer, member or C3 proof obligations, or guarantee lower capacity requirements.")
 
 
 def add_annotation_import_flags(parser: argparse.ArgumentParser) -> None:

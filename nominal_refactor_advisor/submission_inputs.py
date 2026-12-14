@@ -54,7 +54,6 @@ class DiffInvocation(DataclassJsonReport):
     context_roots: tuple[str, ...]
     auto_context_root: bool
     class_complete: bool
-    class_complete_allow: tuple[str, ...]
     target_class_tokens: tuple[str, ...]
     use_parse_cache: bool
     cache_dir: str | None

@@ -495,7 +495,6 @@ class DetectorConfig(SemanticRecord):
         2,
         "Minimum shared substantial regex literals before surfacing a local syntax-authority finding.",
     )
-    excluded_pattern_ids: tuple = ()
     included_detector_ids: tuple[str, ...] = ()
     package_destination_tables: tuple = ()
     """Markdown destination tables, as text, that declare where flat modules go."""
@@ -514,33 +513,12 @@ class DetectorConfig(SemanticRecord):
                 for detector_type in selected
                 if detector_type.detector_id in included
             )
-        if self.excluded_pattern_ids:
-            excluded = frozenset(self.excluded_pattern_ids)
-            selected = tuple(
-                detector_type
-                for detector_type in selected
-                if detector_type.required_relation_pattern_id() not in excluded
-            )
         return selected
 
     @classmethod
     def from_namespace(cls, namespace: argparse.Namespace) -> DetectorConfig:
-        namespace_values = vars(namespace)
-        config_values: dict[str, object] = {}
-        for config_field in fields(cls):
-            if config_field.default is not MISSING:
-                default = config_field.default
-            elif config_field.default_factory is not MISSING:
-                default = config_field.default_factory()
-            else:
-                raise TypeError(f"{cls.__name__}.{config_field.name} has no default")
-            value = namespace_values.get(config_field.name, default)
-            if isinstance(default, int):
-                value = int(value)
-            elif isinstance(default, tuple):
-                value = tuple(value or ())
-            config_values[config_field.name] = value
-        return cls(**config_values)
+        del namespace
+        return cls()
 
 
 class DetectorCacheGranularity(StrEnum):
@@ -874,10 +852,6 @@ class IssueDetector(
     ) -> list[RefactorFinding]:
         """Apply the common detector output contract to one finding stream."""
 
-        if config.excluded_pattern_ids:
-            findings = [
-                f for f in findings if f.pattern_id not in config.excluded_pattern_ids
-            ]
         return sorted(
             findings,
             key=lambda finding: (finding.pattern_id, finding.title, finding.summary),

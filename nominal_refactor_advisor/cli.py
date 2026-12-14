@@ -340,21 +340,6 @@ def destination_table_text(path: str) -> str:
     return Path(path).read_text(encoding="utf-8")
 
 
-def _config_argument_specs() -> tuple[CliArgumentSpec, ...]:
-    return tuple(
-        (
-            CliArgumentSpec(
-                flags=(f"--{config_field.name.replace('_', '-')}",),
-                value_type=int,
-                default=config_field.default,
-                help=str(config_field.metadata["cli_help"]),
-            )
-            for config_field in fields(DetectorConfig)
-            if "cli_help" in config_field.metadata
-        )
-    )
-
-
 _CLI_ARGUMENT_SPECS = (
     (
         CliArgumentSpec(
@@ -439,13 +424,6 @@ _CLI_ARGUMENT_SPECS = (
             ),
         ),
         CliArgumentSpec(
-            flags=("--no-auto-context-root",),
-            action="store_false",
-            dest="auto_context_root",
-            default=True,
-            help=("Do not infer package-level context roots for file-only scans."),
-        ),
-        CliArgumentSpec(
             flags=("--no-cache",),
             action="store_false",
             dest="use_parse_cache",
@@ -479,18 +457,6 @@ _CLI_ARGUMENT_SPECS = (
                 "With --diff-base, rescan the whole package for every pattern class "
                 "that had >= 1 GONE finding in the diff and fail if any unallowed "
                 "survivor remains."
-            ),
-        ),
-        CliArgumentSpec(
-            flags=("--class-complete-allow",),
-            action="append",
-            dest="class_complete_allow",
-            value_type=str,
-            default=[],
-            help=(
-                "Repeatable boundary-decoder escape hatch for --class-complete / "
-                "--expect-zero, formatted as PATTERN:file:line (e.g. "
-                "P37:train_offbox/foo.py:42 or family_flattened:train_offbox/foo.py:42)."
             ),
         ),
         CliArgumentSpec(
@@ -913,7 +879,6 @@ _CLI_ARGUMENT_SPECS = (
             ),
         ),
     )
-    + _config_argument_specs()
     + (
         CliArgumentSpec(
             flags=("--package-destination-table",),
@@ -926,14 +891,6 @@ _CLI_ARGUMENT_SPECS = (
                 "its owners and modules | ...) that --codemod-refactor-goal "
                 "package_move moves flat modules by (can be repeated)."
             ),
-        ),
-        CliArgumentSpec(
-            flags=("--exclude-pattern",),
-            action="append",
-            dest="excluded_pattern_ids",
-            value_type=int,
-            default=[],
-            help="Pattern ID to exclude from findings (can be specified multiple times).",
         ),
     )
 )
@@ -2767,7 +2724,7 @@ class CliArguments(ParsedAnalysisInvocation):
         return AnalysisPathScope.from_requested_roots(
             self.requested_paths,
             tuple(self.args.context_roots),
-            auto_context=self.args.auto_context_root,
+            auto_context=True,
         )
 
     @property
@@ -3032,9 +2989,8 @@ class DiffBaseCliCommand(NativeSourceCliCommand, CliReportCommand):
             requested_paths=tuple(str(path) for path in self.requested_paths),
             working_directory=str(Path.cwd()),
             context_roots=tuple(str(path) for path in self.args.context_roots),
-            auto_context_root=self.args.auto_context_root,
+            auto_context_root=True,
             class_complete=self.args.class_complete,
-            class_complete_allow=tuple(self.args.class_complete_allow or ()),
             target_class_tokens=tuple(self.args.target_classes or ()),
             use_parse_cache=self.args.use_parse_cache,
             cache_dir=str(cache_dir) if cache_dir is not None else None,
@@ -3069,9 +3025,8 @@ class DiffBaseCliCommand(NativeSourceCliCommand, CliReportCommand):
                 cache_dir=self.configured_parse_cache_dir,
                 use_parse_cache=self.args.use_parse_cache,
                 analysis_workers=self.args.analysis_workers,
-                auto_context_root=self.args.auto_context_root,
+                auto_context_root=True,
                 class_complete=self.args.class_complete,
-                class_complete_allow=tuple(self.args.class_complete_allow or ()),
                 target_class_tokens=tuple(self.args.target_classes or ()),
             )
         except DiffBaseArgumentError as error:
@@ -3124,12 +3079,11 @@ class ClassZeroCliCommand(CliReportCommand):
                 requested_paths,
                 context_roots=tuple(self.args.context_roots),
                 target_class_tokens=tuple(self.args.target_classes),
-                class_complete_allow=tuple(self.args.class_complete_allow or ()),
                 config=self.detector_config,
                 source_policy=self.source_policy,
                 cache_dir=self.configured_parse_cache_dir,
                 use_parse_cache=self.args.use_parse_cache,
-                auto_context_root=self.args.auto_context_root,
+                auto_context_root=True,
             )
         except DiffBaseArgumentError as error:
             self.parser.error(str(error))
@@ -5404,7 +5358,7 @@ def _scan_main(
             json_enabled=args.json,
             payload_profile=json_payload_profile,
             has_report_filter=path_scope.has_report_filter,
-            auto_context_enabled=args.auto_context_root,
+            auto_context_enabled=True,
             explicit_context_roots=bool(args.context_roots),
             requires_full_analysis=(
                 args.include_structural_overlap

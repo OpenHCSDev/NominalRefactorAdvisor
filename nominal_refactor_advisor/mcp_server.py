@@ -695,11 +695,6 @@ class _NraCodemodToolHandler(_McpToolHandler):
                         "default": False,
                         "description": "Skip test files when rewriting imports (default false).",
                     },
-                    "no_auto_context": {
-                        "type": "boolean",
-                        "default": False,
-                        "description": "Keep exact root paths without widening to enclosing packages.",
-                    },
                     "format": {
                         "type": "string",
                         "enum": format_names,
@@ -758,11 +753,6 @@ class _NraCheckToolHandler(_McpToolHandler):
                         "type": "boolean",
                         "default": False,
                         "description": "With diff_base, fail if any touched pattern class still has survivors in the package.",
-                    },
-                    "class_complete_allow": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "Explicit PATTERN:file:line exceptions for --class-complete.",
                     },
                     "pattern_classes": {
                         "type": "array",
@@ -1032,7 +1022,6 @@ class NraMcpServer:
             apply = _optional_bool(raw_args, "apply", False)
             diff = _optional_bool(raw_args, "diff", False)
             exclude_tests = _optional_bool(raw_args, "exclude_tests", False)
-            no_auto_context = _optional_bool(raw_args, "no_auto_context", False)
             output_format = _McpOutputFormat.decode(_optional_str(raw_args, "format", ""))
         except ValueError as exc:
             return {
@@ -1053,8 +1042,6 @@ class NraMcpServer:
                 argv.append("--diff")
             if exclude_tests:
                 argv.append("--exclude-tests")
-            if no_auto_context:
-                argv.append("--no-auto-context")
             argv.extend(output_format.codemod_cli_flags())
 
         stdout_buf = io.StringIO()
@@ -1102,9 +1089,6 @@ class NraMcpServer:
                 else _optional_bool(raw_args, "fail_on_new", False)
             )
             class_complete = _optional_bool(raw_args, "class_complete", False)
-            class_complete_allow = _optional_str_tuple(
-                raw_args, "class_complete_allow"
-            )
             pattern_classes = _optional_str_tuple(raw_args, "pattern_classes")
             expect_zero = _optional_bool(raw_args, "expect_zero", False)
             raw_findings = _optional_bool(raw_args, "raw_findings", False)
@@ -1142,8 +1126,6 @@ class NraMcpServer:
             argv.append("--fail-on-new")
         if class_complete:
             argv.append("--class-complete")
-        for allow_entry in class_complete_allow:
-            argv.extend(("--class-complete-allow", allow_entry))
         if pattern_classes:
             argv.extend(("--class", ",".join(pattern_classes)))
         if expect_zero:
