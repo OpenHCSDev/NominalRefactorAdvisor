@@ -1,0 +1,1189 @@
+"""IDEN boundary law detectors (P144-P147) enforcing nominal wire decoding, carrier forwarding,
+unit/scope separation, and protocol/subtype capability dispatch.
+
+All four detectors are 100% structural and generic over any Python codebase:
+1. `StringlyTypedWireReadDetector` (P144 / IDEN-3): flags raw dict subscripting or `.get("...")`
+   on wire/JSON rows, heterogeneous `Mapping[str, object]`/`dict[str, object]` parameters, or
+   multi-key schema dicts when a repository nominal record already declares that schema.
+2. `DroppedCarrierFieldDetector` (P145): flags (a) fields written/accumulated on an intermediate
+   carrier class with zero production reads, (b) dead local variables derived from carrier fields,
+   and (c) never-populated optional (`= None`) fields on an emitted nominal record when the
+   constructing function computes/reads a matching carrier/local variable and omits the field.
+3. `BarePrimitiveUnitScopeConflationDetector` (P146 / IDEN-4): flags comparisons, ratios, or
+   deltas between bare primitive operands carrying distinct physical unit suffixes or opposing
+   measurement/split scope qualifiers over the same metric stem.
+4. `BooleanCapabilityPatchDetector` (P147 / IDEN-2): flags `ClassVar[bool]` / class-level boolean
+   opt-out flags on a base hierarchy that subclasses flip and consumers branch on instead of
+   distinct nominal subtypes or protocols.
+"""
+
+from __future__ import annotations
+
+import ast
+from abc import abstractmethod
+from collections import defaultdict
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from enum import Enum, IntEnum, StrEnum
+from pathlib import Path
+from typing import NamedTuple, Protocol
+
+from nominal_refactor_advisor.ast_tools import (
+    CollectedFamily,
+    ParsedModule,
+    ParsedModuleSet,
+    collect_family_items,
+)
+from nominal_refactor_advisor.class_index import (
+    CompactClassFamilyIndex,
+    CompactModuleClassProjectionFamily,
+)
+from nominal_refactor_advisor.declared_family import DeclaredFamily
+from nominal_refactor_advisor.detectors._base import (
+    CompactClassIndexMultiProjectionDetector,
+    CompactProjectionGroups,
+    DetectorConfig,
+    finding_spec_template,
+)
+from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
+from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
+from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.value_graph import FastSlottedState
+
+_MIN_RECORD_SCHEMA_FIELDS = 3
+_MIN_MULTI_KEY_SCHEMA_MATCH = 3
+_MIN_SCHEMA_OVERLAP_RATIO = 0.6
+_MAX_AMBIGUOUS_WIRE_KEY_CLASSES = 30
+_MIN_EMISSION_KWARGS = 5
+_MIN_PRODUCER_TOKEN_OVERLAP = 2
+
+_DECODER_NAME_PREFIXES = ("from_", "decode", "parse", "deserialize", "load", "read_")
+_WIRE_DECODE_CALL_NAMES = frozenset(
+    {"loads", "load", "safe_load", "json_loads", "read_json", "read_jsonl", "iter_jsonl"}
+)
+_REFLECTION_CALL_NAMES = frozenset({"asdict", "fields", "vars", "getattr", "model_dump", "to_dict"})
+_NON_CARRIER_BASES = frozenset(
+    {
+        DeclaredFamily.__name__,
+        Protocol.__name__,
+        Enum.__name__,
+        IntEnum.__name__,
+        StrEnum.__name__,
+        BaseException.__name__,
+    }
+)
+_NOMINAL_RECORD_BASES = frozenset({NamedTuple.__name__, "TypedDict", "BaseModel"})
+_MAPPING_TYPE_NAMES = frozenset({"Mapping", "MutableMapping", "dict", "Dict"})
+_UNTYPED_VALUE_NAMES = frozenset({"object", "Any"})
+_COMMON_STOP_TOKENS = frozenset(
+    {"step", "row", "rows", "val", "value", "values", "count", "sum", "mean", "avg", "total", "num", "max", "min", "is", "has", "get", "set"}
+)
+
+_UNIT_FAMILIES: tuple[tuple[str, frozenset[str]], ...] = (
+    ("time", frozenset({"ns", "us", "ms", "s", "sec", "secs", "min", "mins", "hr", "hrs"})),
+    ("bytes", frozenset({"bytes", "kb", "kib", "mb", "mib", "gb", "gib"})),
+    ("length", frozenset({"nm", "um", "mm", "cm", "km", "px"})),
+    ("angle", frozenset({"deg", "rad"})),
+    ("frequency", frozenset({"hz", "khz", "mhz", "ghz"})),
+    ("proportion", frozenset({"pct", "percent", "bps", "ratio", "frac"})),
+)
+
+_OPPOSING_SCOPE_GROUPS: tuple[tuple[str, frozenset[str], frozenset[str]], ...] = (
+    (
+        "estimate_vs_observed",
+        frozenset({"pred", "predicted", "est", "estimated", "forecast", "expected", "budget", "target"}),
+        frozenset({"actual", "elapsed", "measured", "observed", "obs", "true", "real"}),
+    ),
+    (
+        "data_split",
+        frozenset({"train", "tr"}),
+        frozenset({"val", "valid", "eval", "test", "unseen", "heldout", "ood"}),
+    ),
+    (
+        "clock_domain",
+        frozenset({"wall"}),
+        frozenset({"cpu", "gpu", "sys", "user"}),
+    ),
+    (
+        "scale_domain",
+        frozenset({"raw", "unscaled"}),
+        frozenset({"norm", "normalized", "scaled", "log"}),
+    ),
+)
+
+_NUMERIC_WRAPPER_CALLS = frozenset({"float", "int", "abs"})
+
+
+@dataclass(frozen=True, slots=True)
+class NominalSchemaRecord(FastSlottedState):
+    """A repository-declared nominal record class and its declared / optional-None fields."""
+
+    schema_symbol: str
+    location: SourceLocation
+    field_names: frozenset[str]
+    optional_none_fields: frozenset[str]
+
+
+@dataclass(frozen=True, slots=True)
+class DictKeyReadGroupRecord(FastSlottedState):
+    """String-key dict subscript / `.get()` reads on one receiver within a function."""
+
+    function_name: str
+    receiver_name: str
+    is_wire_decoded: bool
+    read_keys: tuple[str, ...]
+    location: SourceLocation
+
+
+@dataclass(frozen=True, slots=True)
+class CarrierClassRecord(FastSlottedState):
+    """A repository class declaring instance fields that may act as a mutable carrier."""
+
+    carrier_symbol: str
+    location: SourceLocation
+    declared_fields: tuple[str, ...]
+    is_excluded_carrier: bool
+    uses_reflection: bool
+
+
+@dataclass(frozen=True, slots=True)
+class DeadDerivedCarrierReadRecord(FastSlottedState):
+    """A carrier attribute read whose value is assigned only to a never-read local variable."""
+
+    function_name: str
+    local_name: str
+    source_attrs: tuple[str, ...]
+    location: SourceLocation
+
+
+@dataclass(frozen=True, slots=True)
+class RecordEmissionCallRecord(FastSlottedState):
+    """A keyword-rich constructor call emitting a nominal record inside a function."""
+
+    record_name: str
+    function_name: str
+    passed_kwargs: frozenset[str]
+    function_symbols: frozenset[str]
+    location: SourceLocation
+
+
+@dataclass(frozen=True, slots=True)
+class ClassBoolFlagRecord(FastSlottedState):
+    """A class-level boolean flag declaration or override on a repository class."""
+
+    owner_symbol: str
+    flag_name: str
+    bool_value: bool
+    is_classvar_bool: bool
+    location: SourceLocation
+
+
+@dataclass(frozen=True, slots=True)
+class UnitScopeConflationSiteRecord(FastSlottedState):
+    """A binary comparison, ratio, or delta mixing distinct unit or scope qualifiers."""
+
+    left_name: str
+    right_name: str
+    operator_label: str
+    mismatch_kind: str
+    mismatch_detail: str
+    location: SourceLocation
+
+
+@dataclass(frozen=True, slots=True)
+class IdenBoundaryModuleProjection(FastSlottedState):
+    """Per-module projection supporting P144-P147 IDEN boundary law detectors."""
+
+    file_path: str
+    module_name: str
+    nominal_schemas: tuple[NominalSchemaRecord, ...]
+    dict_read_groups: tuple[DictKeyReadGroupRecord, ...]
+    carrier_classes: tuple[CarrierClassRecord, ...]
+    dead_derived_reads: tuple[DeadDerivedCarrierReadRecord, ...]
+    emission_calls: tuple[RecordEmissionCallRecord, ...]
+    non_init_attr_writes: frozenset[str]
+    attr_load_reads: frozenset[str]
+    string_literals: frozenset[str]
+    reflected_class_names: frozenset[str]
+    class_bool_flags: tuple[ClassBoolFlagRecord, ...]
+    branched_attr_names: tuple[tuple[str, SourceLocation], ...]
+    unit_scope_sites: tuple[UnitScopeConflationSiteRecord, ...]
+
+
+def _base_simple_name(expr: ast.expr) -> str:
+    current: ast.expr = expr
+    if isinstance(current, ast.Subscript):
+        current = current.value
+    if isinstance(current, ast.Name):
+        return current.id
+    if isinstance(current, ast.Attribute):
+        return current.attr
+    return ""
+
+
+def _is_dataclass_decorated(decorators: Sequence[ast.expr]) -> bool:
+    for dec in decorators:
+        if isinstance(dec, ast.Name) and dec.id == "dataclass":
+            return True
+        if isinstance(dec, ast.Attribute) and dec.attr == "dataclass":
+            return True
+        if isinstance(dec, ast.Call) and _base_simple_name(dec.func) == "dataclass":
+            return True
+    return False
+
+
+def _is_classvar_annotation(annotation: ast.expr) -> bool:
+    if isinstance(annotation, ast.Subscript):
+        return _base_simple_name(annotation.value) == "ClassVar"
+    return _base_simple_name(annotation) == "ClassVar"
+
+
+def _is_classvar_bool_annotation(annotation: ast.expr) -> bool:
+    if not isinstance(annotation, ast.Subscript):
+        return False
+    if _base_simple_name(annotation.value) != "ClassVar":
+        return False
+    return _base_simple_name(annotation.slice) == "bool"
+
+
+def _is_untyped_str_mapping_annotation(annotation: ast.expr | None) -> bool:
+    if not isinstance(annotation, ast.Subscript):
+        return False
+    if _base_simple_name(annotation.value) not in _MAPPING_TYPE_NAMES:
+        return False
+    slc = annotation.slice
+    if not isinstance(slc, ast.Tuple) or len(slc.elts) != 2:
+        return False
+    return (
+        _base_simple_name(slc.elts[0]) == "str"
+        and _base_simple_name(slc.elts[1]) in _UNTYPED_VALUE_NAMES
+    )
+
+
+def _bool_constant_value(expr: ast.expr | None) -> bool | None:
+    if isinstance(expr, ast.Constant) and isinstance(expr.value, bool):
+        return expr.value
+    return None
+
+
+def _is_none_constant(expr: ast.expr | None) -> bool:
+    return isinstance(expr, ast.Constant) and expr.value is None
+
+
+def _string_constant_value(expr: ast.expr) -> str | None:
+    if not isinstance(expr, ast.Constant):
+        return None
+    val = expr.value
+    return val if isinstance(val, str) and val else None
+
+
+def _receiver_key(expr: ast.expr) -> str:
+    if isinstance(expr, ast.Name):
+        return expr.id
+    if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name):
+        return f"{expr.value.id}.{expr.attr}"
+    return ""
+
+
+def _single_numeric_cast_arg(expr: ast.expr) -> ast.expr | None:
+    if not isinstance(expr, ast.Call):
+        return None
+    if not isinstance(expr.func, ast.Name):
+        return None
+    if expr.func.id not in _NUMERIC_WRAPPER_CALLS or len(expr.args) != 1:
+        return None
+    return expr.args[0]
+
+
+def _unwrap_numeric_operand(expr: ast.expr) -> str:
+    current: ast.expr = expr
+    while (inner := _single_numeric_cast_arg(current)) is not None:
+        current = inner
+    if isinstance(current, ast.Name):
+        return current.id
+    if isinstance(current, ast.Attribute):
+        return current.attr
+    return ""
+
+
+def _split_identifier_tokens(name: str) -> tuple[str, ...]:
+    return tuple(tok for tok in name.strip("_").lower().split("_") if tok)
+
+
+def _meaningful_tokens(name: str) -> frozenset[str]:
+    return frozenset(
+        tok
+        for tok in _split_identifier_tokens(name)
+        if len(tok) >= 3 and tok not in _COMMON_STOP_TOKENS
+    )
+
+
+def _unit_family_for_tokens(tokens: tuple[str, ...]) -> tuple[str, str] | None:
+    if len(tokens) < 2:
+        return None
+    suffix = tokens[-1]
+    for family_name, units in _UNIT_FAMILIES:
+        if suffix in units:
+            return family_name, suffix
+    return None
+
+
+def _classify_unit_scope_pair(left_name: str, right_name: str) -> tuple[str, str] | None:
+    if not left_name or not right_name:
+        return None
+    if left_name == right_name:
+        return None
+    left_tokens = _split_identifier_tokens(left_name)
+    right_tokens = _split_identifier_tokens(right_name)
+    if len(left_tokens) < 2 or len(right_tokens) < 2:
+        return None
+
+    left_unit = _unit_family_for_tokens(left_tokens)
+    right_unit = _unit_family_for_tokens(right_tokens)
+    if left_unit is not None and right_unit is not None:
+        if left_unit[0] == right_unit[0] and left_unit[1] != right_unit[1]:
+            return (
+                "unit_mismatch",
+                f"{left_unit[0]} units `_{left_unit[1]}` vs `_{right_unit[1]}`",
+            )
+
+    left_prefix, left_stem = left_tokens[0], left_tokens[1:]
+    right_prefix, right_stem = right_tokens[0], right_tokens[1:]
+    if left_stem != right_stem or not left_stem:
+        return None
+    for group_name, side_a, side_b in _OPPOSING_SCOPE_GROUPS:
+        if (left_prefix in side_a and right_prefix in side_b) or (
+            left_prefix in side_b and right_prefix in side_a
+        ):
+            stem = "_".join(left_stem)
+            return (
+                "scope_conflation",
+                f"{group_name} scopes `{left_prefix}_*` vs `{right_prefix}_*` on `{stem}`",
+            )
+    return None
+
+
+def _op_label(op: ast.AST) -> str:
+    if isinstance(op, ast.Sub):
+        return "-"
+    if isinstance(op, ast.Div):
+        return "/"
+    if isinstance(op, ast.Lt):
+        return "<"
+    if isinstance(op, ast.LtE):
+        return "<="
+    if isinstance(op, ast.Gt):
+        return ">"
+    if isinstance(op, ast.GtE):
+        return ">="
+    if isinstance(op, ast.Eq):
+        return "=="
+    if isinstance(op, ast.NotEq):
+        return "!="
+    return ""
+
+
+def _collect_unit_scope_sites(
+    module: ast.Module, file_path: str
+) -> list[UnitScopeConflationSiteRecord]:
+    sites: list[UnitScopeConflationSiteRecord] = []
+    seen: set[tuple[int, str, str]] = set()
+
+    def record(left_expr: ast.expr, right_expr: ast.expr, op: ast.AST, lineno: int) -> None:
+        left_name = _unwrap_numeric_operand(left_expr)
+        right_name = _unwrap_numeric_operand(right_expr)
+        classified = _classify_unit_scope_pair(left_name, right_name)
+        if classified is None:
+            return
+        label = _op_label(op)
+        if not label:
+            return
+        dedup_key = (lineno, min(left_name, right_name), max(left_name, right_name))
+        if dedup_key in seen:
+            return
+        seen.add(dedup_key)
+        sites.append(
+            UnitScopeConflationSiteRecord(
+                left_name=left_name,
+                right_name=right_name,
+                operator_label=label,
+                mismatch_kind=classified[0],
+                mismatch_detail=classified[1],
+                location=SourceLocation(file_path, lineno, f"{left_name} {label} {right_name}"),
+            )
+        )
+
+    for node in ast.walk(module):
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Sub, ast.Div)):
+            record(node.left, node.right, node.op, node.lineno)
+        elif isinstance(node, ast.Compare):
+            left = node.left
+            for op, comparator in zip(node.ops, node.comparators):
+                if isinstance(op, (ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.Eq, ast.NotEq)):
+                    record(left, comparator, op, node.lineno)
+                left = comparator
+    return sites
+
+
+def _is_wire_decode_call(expr: ast.expr) -> bool:
+    if not isinstance(expr, ast.Call):
+        return False
+    called = _base_simple_name(expr.func)
+    return called in _WIRE_DECODE_CALL_NAMES
+
+
+def _collect_dead_derived_reads(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef, file_path: str
+) -> list[DeadDerivedCarrierReadRecord]:
+    loaded_names: set[str] = set()
+    assigned_from_attrs: list[tuple[str, tuple[str, ...], int]] = []
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            loaded_names.add(node.id)
+        elif isinstance(node, ast.Assign) and len(node.targets) == 1:
+            tgt = node.targets[0]
+            if isinstance(tgt, ast.Name) and not tgt.id.startswith("_"):
+                attrs = tuple(
+                    dict.fromkeys(
+                        sub.attr
+                        for sub in ast.walk(node.value)
+                        if isinstance(sub, ast.Attribute)
+                        and isinstance(sub.ctx, ast.Load)
+                        and isinstance(sub.value, ast.Name)
+                        and sub.value.id != "self"
+                    )
+                )
+                if attrs:
+                    assigned_from_attrs.append((tgt.id, attrs, node.lineno))
+
+    dead: list[DeadDerivedCarrierReadRecord] = []
+    for local_name, attrs, lineno in assigned_from_attrs:
+        if local_name not in loaded_names:
+            dead.append(
+                DeadDerivedCarrierReadRecord(
+                    function_name=fn.name,
+                    local_name=local_name,
+                    source_attrs=attrs,
+                    location=SourceLocation(file_path, lineno, local_name),
+                )
+            )
+    return dead
+
+
+def _collect_emission_calls(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef, file_path: str
+) -> list[RecordEmissionCallRecord]:
+    fn_symbols: set[str] = set()
+    raw_calls: list[tuple[str, frozenset[str], int]] = []
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Name):
+            fn_symbols.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            fn_symbols.add(node.attr)
+        elif isinstance(node, ast.Call):
+            called = _base_simple_name(node.func)
+            stripped = called.lstrip("_")
+            if stripped and stripped[0].isupper():
+                kw_names = frozenset(kw.arg for kw in node.keywords if kw.arg is not None)
+                if len(kw_names) >= _MIN_EMISSION_KWARGS:
+                    raw_calls.append((called, kw_names, node.lineno))
+    frozen_syms = frozenset(fn_symbols)
+    return [
+        RecordEmissionCallRecord(
+            record_name=rec_name,
+            function_name=fn.name,
+            passed_kwargs=kw_names,
+            function_symbols=frozen_syms,
+            location=SourceLocation(file_path, lineno, rec_name),
+        )
+        for rec_name, kw_names, lineno in raw_calls
+    ]
+
+
+def _collect_dict_reads_in_function(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    file_path: str,
+    inside_record_class: bool,
+) -> list[DictKeyReadGroupRecord]:
+    if inside_record_class:
+        return []
+    lower_name = fn.name.lower()
+    if any(lower_name.startswith(prefix) for prefix in _DECODER_NAME_PREFIXES):
+        return []
+
+    wire_vars: set[str] = set()
+    all_args = (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)
+    for arg in all_args:
+        if _is_untyped_str_mapping_annotation(arg.annotation):
+            wire_vars.add(arg.arg)
+
+    reads_by_receiver: dict[str, list[tuple[str, int]]] = defaultdict(list)
+
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Assign) and _is_wire_decode_call(node.value):
+            for target in node.targets:
+                key = _receiver_key(target)
+                if key:
+                    wire_vars.add(key)
+        elif isinstance(node, ast.AnnAssign):
+            if node.value is not None and _is_wire_decode_call(node.value):
+                key = _receiver_key(node.target)
+                if key:
+                    wire_vars.add(key)
+        elif isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
+            recv = _receiver_key(node.value)
+            key_str = _string_constant_value(node.slice)
+            if recv and key_str is not None:
+                reads_by_receiver[recv].append((key_str, node.lineno))
+        elif isinstance(node, ast.Call) and node.args:
+            func = node.func
+            if isinstance(func, ast.Attribute) and func.attr == "get":
+                recv = _receiver_key(func.value)
+                key_str = _string_constant_value(node.args[0])
+                if recv and key_str is not None:
+                    reads_by_receiver[recv].append((key_str, node.lineno))
+
+    groups: list[DictKeyReadGroupRecord] = []
+    for recv, items in reads_by_receiver.items():
+        distinct_keys = tuple(dict.fromkeys(k for k, _ in items))
+        is_wire = recv in wire_vars
+        if is_wire or len(distinct_keys) >= _MIN_MULTI_KEY_SCHEMA_MATCH:
+            groups.append(
+                DictKeyReadGroupRecord(
+                    function_name=fn.name,
+                    receiver_name=recv,
+                    is_wire_decoded=is_wire,
+                    read_keys=distinct_keys,
+                    location=SourceLocation(file_path, items[0][1], fn.name),
+                )
+            )
+    return groups
+
+
+def _extract_branched_attr_names(
+    test_expr: ast.expr, file_path: str, out: list[tuple[str, SourceLocation]]
+) -> None:
+    for node in ast.walk(test_expr):
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
+            if not (node.attr.startswith("__") and node.attr.endswith("__")):
+                out.append((node.attr, SourceLocation(file_path, node.lineno, node.attr)))
+
+
+def _collect_class_info(
+    stmt: ast.ClassDef,
+    *,
+    class_symbol: str,
+    file_path: str,
+    nominal_schemas: list[NominalSchemaRecord],
+    carrier_classes: list[CarrierClassRecord],
+    class_bool_flags: list[ClassBoolFlagRecord],
+) -> bool:
+    base_names = {_base_simple_name(base) for base in stmt.bases}
+    is_dataclass = _is_dataclass_decorated(stmt.decorator_list)
+    is_nominal_record = is_dataclass or bool(base_names & _NOMINAL_RECORD_BASES)
+    is_excluded_carrier = bool(base_names & _NON_CARRIER_BASES) or any(
+        kw.arg == "declared_name" for kw in stmt.keywords
+    )
+
+    instance_fields: list[str] = []
+    optional_none_fields: set[str] = set()
+    uses_reflection = False
+
+    for item in stmt.body:
+        if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
+            name = item.target.id
+            if _is_classvar_annotation(item.annotation):
+                bval = _bool_constant_value(item.value)
+                if bval is not None and _is_classvar_bool_annotation(item.annotation):
+                    class_bool_flags.append(
+                        ClassBoolFlagRecord(
+                            owner_symbol=class_symbol,
+                            flag_name=name,
+                            bool_value=bval,
+                            is_classvar_bool=True,
+                            location=SourceLocation(file_path, item.lineno, f"{stmt.name}.{name}"),
+                        )
+                    )
+            elif not (name.startswith("__") and name.endswith("__")):
+                instance_fields.append(name)
+                if _is_none_constant(item.value):
+                    optional_none_fields.add(name)
+        elif isinstance(item, ast.Assign) and len(item.targets) == 1:
+            target = item.targets[0]
+            bval = _bool_constant_value(item.value)
+            if isinstance(target, ast.Name) and bval is not None:
+                if not (target.id.startswith("__") and target.id.endswith("__")):
+                    class_bool_flags.append(
+                        ClassBoolFlagRecord(
+                            owner_symbol=class_symbol,
+                            flag_name=target.id,
+                            bool_value=bval,
+                            is_classvar_bool=False,
+                            location=SourceLocation(file_path, item.lineno, f"{stmt.name}.{target.id}"),
+                        )
+                    )
+        elif isinstance(item, ast.FunctionDef) and item.name == "__init__":
+            for sub in ast.walk(item):
+                if isinstance(sub, ast.Assign):
+                    for tgt in sub.targets:
+                        if not isinstance(tgt, ast.Attribute):
+                            continue
+                        if isinstance(tgt.value, ast.Name) and tgt.value.id == "self":
+                            if tgt.attr not in instance_fields:
+                                instance_fields.append(tgt.attr)
+
+    for node in ast.walk(stmt):
+        if isinstance(node, ast.Call) and _base_simple_name(node.func) in _REFLECTION_CALL_NAMES:
+            uses_reflection = True
+            break
+        if isinstance(node, ast.Attribute) and node.attr == "__dict__":
+            uses_reflection = True
+            break
+
+    if is_nominal_record and len(instance_fields) >= _MIN_RECORD_SCHEMA_FIELDS:
+        nominal_schemas.append(
+            NominalSchemaRecord(
+                schema_symbol=class_symbol,
+                location=SourceLocation(file_path, stmt.lineno, stmt.name),
+                field_names=frozenset(instance_fields),
+                optional_none_fields=frozenset(optional_none_fields),
+            )
+        )
+
+    if len(instance_fields) >= 2:
+        carrier_classes.append(
+            CarrierClassRecord(
+                carrier_symbol=class_symbol,
+                location=SourceLocation(file_path, stmt.lineno, stmt.name),
+                declared_fields=tuple(dict.fromkeys(instance_fields)),
+                is_excluded_carrier=is_excluded_carrier,
+                uses_reflection=uses_reflection,
+            )
+        )
+
+    return is_nominal_record
+
+
+class IdenBoundaryModuleFamily(CollectedFamily[IdenBoundaryModuleProjection]):
+    """Per-module projection for IDEN boundary law detectors (P144-P147)."""
+
+    item_type = IdenBoundaryModuleProjection
+    focused_report_local_only = False
+
+    @classmethod
+    def collect(cls, parsed_module: ParsedModule) -> list[IdenBoundaryModuleProjection]:
+        if is_test_module_path(parsed_module.file_path):
+            return []
+
+        nominal_schemas: list[NominalSchemaRecord] = []
+        dict_read_groups: list[DictKeyReadGroupRecord] = []
+        carrier_classes: list[CarrierClassRecord] = []
+        dead_derived_reads: list[DeadDerivedCarrierReadRecord] = []
+        emission_calls: list[RecordEmissionCallRecord] = []
+        class_bool_flags: list[ClassBoolFlagRecord] = []
+        non_init_attr_writes: set[str] = set()
+        attr_load_reads: set[str] = set()
+        string_literals: set[str] = set()
+        reflected_class_names: set[str] = set()
+        branched_attr_names: list[tuple[str, SourceLocation]] = []
+
+        def visit_body(
+            statements: Sequence[ast.stmt],
+            class_stack: tuple[str, ...],
+            inside_record_class: bool,
+        ) -> None:
+            for stmt in statements:
+                if isinstance(stmt, ast.ClassDef):
+                    next_stack = (*class_stack, stmt.name)
+                    class_symbol = f"{parsed_module.module_name}.{'.'.join(next_stack)}"
+                    is_rec = _collect_class_info(
+                        stmt,
+                        class_symbol=class_symbol,
+                        file_path=parsed_module.file_path,
+                        nominal_schemas=nominal_schemas,
+                        carrier_classes=carrier_classes,
+                        class_bool_flags=class_bool_flags,
+                    )
+                    visit_body(stmt.body, next_stack, is_rec)
+                elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    dict_read_groups.extend(
+                        _collect_dict_reads_in_function(
+                            stmt, parsed_module.file_path, inside_record_class
+                        )
+                    )
+                    dead_derived_reads.extend(
+                        _collect_dead_derived_reads(stmt, parsed_module.file_path)
+                    )
+                    emission_calls.extend(
+                        _collect_emission_calls(stmt, parsed_module.file_path)
+                    )
+                    is_init = bool(class_stack) and stmt.name == "__init__"
+                    for sub in ast.walk(stmt):
+                        if isinstance(sub, ast.Attribute) and isinstance(sub.ctx, ast.Load):
+                            attr_load_reads.add(sub.attr)
+                        elif not is_init:
+                            if isinstance(sub, ast.AugAssign) and isinstance(sub.target, ast.Attribute):
+                                non_init_attr_writes.add(sub.target.attr)
+                            elif isinstance(sub, ast.Assign):
+                                for tgt in sub.targets:
+                                    if isinstance(tgt, ast.Attribute):
+                                        non_init_attr_writes.add(tgt.attr)
+
+        visit_body(parsed_module.module.body, (), False)
+
+        for node in ast.walk(parsed_module.module):
+            if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
+                attr_load_reads.add(node.attr)
+            elif isinstance(node, ast.Constant):
+                val = node.value
+                if isinstance(val, str) and val and len(val) <= 64 and " " not in val:
+                    string_literals.add(val)
+            elif isinstance(node, (ast.If, ast.IfExp, ast.While)):
+                _extract_branched_attr_names(node.test, parsed_module.file_path, branched_attr_names)
+            elif isinstance(node, ast.Call):
+                called = _base_simple_name(node.func)
+                if called in _REFLECTION_CALL_NAMES and node.args:
+                    arg_name = _base_simple_name(node.args[0])
+                    if arg_name:
+                        reflected_class_names.add(arg_name)
+
+        unit_scope_sites = tuple(_collect_unit_scope_sites(parsed_module.module, parsed_module.file_path))
+
+        return [
+            IdenBoundaryModuleProjection(
+                file_path=parsed_module.file_path,
+                module_name=parsed_module.module_name,
+                nominal_schemas=tuple(nominal_schemas),
+                dict_read_groups=tuple(dict_read_groups),
+                carrier_classes=tuple(carrier_classes),
+                dead_derived_reads=tuple(dead_derived_reads),
+                emission_calls=tuple(emission_calls),
+                non_init_attr_writes=frozenset(non_init_attr_writes),
+                attr_load_reads=frozenset(attr_load_reads),
+                string_literals=frozenset(string_literals),
+                reflected_class_names=frozenset(reflected_class_names),
+                class_bool_flags=tuple(class_bool_flags),
+                branched_attr_names=tuple(branched_attr_names),
+                unit_scope_sites=unit_scope_sites,
+            )
+        ]
+
+
+def _path_outside_scope(paths: tuple[str, ...], in_scope_paths: frozenset[str]) -> bool:
+    return bool(in_scope_paths) and not any(path in in_scope_paths for path in paths)
+
+
+class _IdenBoundaryDetector(CompactClassIndexMultiProjectionDetector):
+    """Shared substrate for IDEN boundary law detectors."""
+
+    supports_focused_report_scope = True
+    module_projection_families = (
+        IdenBoundaryModuleFamily,
+        CompactModuleClassProjectionFamily,
+    )
+
+    @abstractmethod
+    def _match_specs(
+        self,
+        class_index: CompactClassFamilyIndex,
+        projections: Sequence[IdenBoundaryModuleProjection],
+        in_scope_paths: frozenset[str],
+    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
+        raise NotImplementedError
+
+    def _build_all(
+        self,
+        class_index: CompactClassFamilyIndex,
+        projections: Sequence[IdenBoundaryModuleProjection],
+        in_scope_paths: frozenset[str],
+    ) -> list[RefactorFinding]:
+        return [
+            self.build_finding(summary, evidence)
+            for summary, evidence in self._match_specs(class_index, projections, in_scope_paths)
+        ]
+
+    def _findings_from_compact_projection_groups_context(
+        self,
+        projections_by_family: CompactProjectionGroups,
+        context: object | None,
+        config: DetectorConfig,
+    ) -> list[RefactorFinding]:
+        del config
+        class_index = CompactClassFamilyIndex.require(context)
+        projections = IdenBoundaryModuleFamily.modules_in(projections_by_family)
+        return self._build_all(class_index, projections, frozenset())
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        del config
+        in_scope_paths = frozenset(
+            module.file_path for module in modules if includes_path(module.path)
+        )
+        if not in_scope_paths:
+            return []
+        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
+        projections = tuple(
+            projection
+            for module in modules.modules
+            for projection in collect_family_items(module, IdenBoundaryModuleFamily)
+        )
+        return self._build_all(class_index, projections, in_scope_paths)
+
+
+class StringlyTypedWireReadDetector(_IdenBoundaryDetector):
+    """IDEN-3: Flag raw dict subscripting / `.get()` on wire rows when a nominal record declares that schema."""
+
+    detector_id = "stringly_typed_wire_read"
+
+    finding_spec = finding_spec_template(
+        PatternId.STRINGLY_TYPED_WIRE_READ,
+        "Stringly-typed wire/dict read bypasses an existing nominal record schema",
+        "Reading raw string keys via `d[...]` or `d.get(...)` on wire/JSON rows or schema dicts "
+        "when a nominal record class already declares those fields silently hides key renames and "
+        "wrong-key defaults. Decode once at the boundary into the nominal record and read typed "
+        "attributes.",
+        "boundary decode into the declared nominal record followed by typed attribute access",
+        "raw string-key dict subscripting or `.get()` matching a declared nominal record schema",
+        (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.FAIL_LOUD_CONTRACTS),
+        (ObservationTag.CLASS_FAMILY,),
+    )
+
+    def _match_specs(
+        self,
+        class_index: CompactClassFamilyIndex,
+        projections: Sequence[IdenBoundaryModuleProjection],
+        in_scope_paths: frozenset[str],
+    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
+        del class_index
+        schemas: list[NominalSchemaRecord] = [
+            schema for proj in projections for schema in proj.nominal_schemas
+        ]
+        if not schemas:
+            return []
+
+        schemas_by_key: dict[str, list[NominalSchemaRecord]] = defaultdict(list)
+        for schema in schemas:
+            for key in schema.field_names:
+                schemas_by_key[key].append(schema)
+
+        matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
+        for proj in sorted(projections, key=lambda item: item.file_path):
+            if _path_outside_scope((proj.file_path,), in_scope_paths):
+                continue
+            for group in proj.dict_read_groups:
+                read_set = frozenset(group.read_keys)
+                best_schema: NominalSchemaRecord | None = None
+                best_overlap = 0
+                candidate_counts: dict[str, tuple[NominalSchemaRecord, int]] = {}
+                for key in read_set:
+                    holders = schemas_by_key.get(key, ())
+                    if group.is_wire_decoded and len(holders) > _MAX_AMBIGUOUS_WIRE_KEY_CLASSES:
+                        continue
+                    for schema in holders:
+                        prev = candidate_counts.get(schema.schema_symbol)
+                        count = (prev[1] + 1) if prev is not None else 1
+                        candidate_counts[schema.schema_symbol] = (schema, count)
+
+                for schema, count in candidate_counts.values():
+                    if count > best_overlap:
+                        best_overlap = count
+                        best_schema = schema
+
+                if best_schema is None:
+                    continue
+                overlap_ratio = best_overlap / len(read_set)
+                is_wire_hit = group.is_wire_decoded and best_overlap >= 1
+                is_multi_key_hit = (
+                    best_overlap >= _MIN_MULTI_KEY_SCHEMA_MATCH
+                    and overlap_ratio >= _MIN_SCHEMA_OVERLAP_RATIO
+                )
+                if not (is_wire_hit or is_multi_key_hit):
+                    continue
+
+                keys_preview = ", ".join(repr(k) for k in group.read_keys[:4])
+                mode = "wire/JSON-decoded row" if group.is_wire_decoded else "raw dict"
+                summary = (
+                    f"`{group.function_name}` reads {mode} `{group.receiver_name}` with string keys "
+                    f"({keys_preview}) overlapping nominal record `{best_schema.location.symbol}` "
+                    f"({best_overlap}/{len(read_set)} keys): decode into `{best_schema.location.symbol}` "
+                    "at the boundary and read typed attributes instead of raw dict keys."
+                )
+                matches.append((summary, (group.location, best_schema.location)))
+        return matches
+
+
+class DroppedCarrierFieldDetector(_IdenBoundaryDetector):
+    """Flag fields accumulated on an intermediate carrier or omitted at record emission."""
+
+    detector_id = "dropped_carrier_field"
+
+    finding_spec = finding_spec_template(
+        PatternId.DROPPED_CARRIER_FIELD,
+        "Intermediate carrier or emitted record field is computed/declared but dropped downstream",
+        "A field written on an intermediate carrier with zero production reads, reduced into a "
+        "dead unforwarded local, or declared as an optional `= None` field on an emitted record "
+        "that is never passed to the constructor despite matching in-function carrier symbols is "
+        "silently dropped. Wire the field into the emitted record or delete the dead computation.",
+        "every computed carrier field forwarded into its emitted downstream record or deleted",
+        "a dropped carrier field or never-populated emitted record field matching producer symbols",
+        (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.PROVENANCE),
+        (ObservationTag.CLASS_FAMILY,),
+    )
+
+    def _match_specs(
+        self,
+        class_index: CompactClassFamilyIndex,
+        projections: Sequence[IdenBoundaryModuleProjection],
+        in_scope_paths: frozenset[str],
+    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
+        all_reads: set[str] = set()
+        all_writes: set[str] = set()
+        all_strings: set[str] = set()
+        reflected_names: set[str] = set()
+        carrier_fields_by_name: dict[str, list[CarrierClassRecord]] = defaultdict(list)
+        schemas_by_simple_name: dict[str, list[NominalSchemaRecord]] = defaultdict(list)
+        opt_none_by_symbol: dict[str, frozenset[str]] = {}
+        passed_kwargs_by_record: dict[str, set[str]] = defaultdict(set)
+
+        for proj in projections:
+            all_reads.update(proj.attr_load_reads)
+            all_writes.update(proj.non_init_attr_writes)
+            all_strings.update(proj.string_literals)
+            reflected_names.update(proj.reflected_class_names)
+            for carrier in proj.carrier_classes:
+                if carrier.is_excluded_carrier or carrier.uses_reflection:
+                    continue
+                for field in carrier.declared_fields:
+                    carrier_fields_by_name[field].append(carrier)
+            for schema in proj.nominal_schemas:
+                schemas_by_simple_name[schema.location.symbol].append(schema)
+                opt_none_by_symbol[schema.schema_symbol] = schema.optional_none_fields
+            for call in proj.emission_calls:
+                passed_kwargs_by_record[call.record_name].update(call.passed_kwargs)
+
+        matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
+        for proj in sorted(projections, key=lambda item: item.file_path):
+            if _path_outside_scope((proj.file_path,), in_scope_paths):
+                continue
+
+            # Case A: Carrier writes/accumulates a field with zero production reads
+            for carrier in proj.carrier_classes:
+                if carrier.is_excluded_carrier or carrier.uses_reflection:
+                    continue
+                if carrier.location.symbol in reflected_names:
+                    continue
+                indexed = class_index.classes_by_symbol.get(carrier.carrier_symbol)
+                if indexed is not None and indexed.is_abstract:
+                    continue
+                read_fields = [f for f in carrier.declared_fields if f in all_reads]
+                if not read_fields:
+                    continue
+                dropped_fields = [
+                    f
+                    for f in carrier.declared_fields
+                    if f in all_writes and f not in all_reads
+                ]
+                if not dropped_fields:
+                    continue
+                dropped_list = ", ".join(f"`{f}`" for f in dropped_fields[:4])
+                summary = (
+                    f"Carrier `{carrier.location.symbol}` writes/accumulates {dropped_list} "
+                    "with zero production attribute reads (silently dropped before downstream "
+                    "emission): forward into the emitted record or remove the dead field."
+                )
+                matches.append((summary, (carrier.location,)))
+
+            # Case B: Dead local variable computed from carrier attributes and never read
+            for dead in proj.dead_derived_reads:
+                matched_carriers = [
+                    c
+                    for attr in dead.source_attrs
+                    if attr in all_writes
+                    for c in carrier_fields_by_name.get(attr, ())
+                    if c.location.symbol not in reflected_names
+                ]
+                if not matched_carriers:
+                    continue
+                carrier = matched_carriers[0]
+                attrs_str = ", ".join(f"`{a}`" for a in dead.source_attrs[:3])
+                summary = (
+                    f"`{dead.function_name}` computes `{dead.local_name}` from carrier "
+                    f"`{carrier.location.symbol}` ({attrs_str}) but never reads or forwards "
+                    f"`{dead.local_name}` downstream: wire it into the emitted record or delete it."
+                )
+                matches.append((summary, (dead.location, carrier.location)))
+
+            # Case C: Emitted record declares optional `= None` field never populated anywhere,
+            # while the constructing function computes/reads a matching carrier/local symbol
+            for call in proj.emission_calls:
+                schemas = schemas_by_simple_name.get(call.record_name, ())
+                if len(schemas) != 1:
+                    continue
+                schema = schemas[0]
+                populated = passed_kwargs_by_record.get(call.record_name, set())
+                inherited_opt: set[str] = set(schema.optional_none_fields)
+                for anc_sym in class_index.ancestor_symbols(schema.schema_symbol):
+                    inherited_opt.update(opt_none_by_symbol.get(anc_sym, ()))
+                for opt_field in sorted(inherited_opt):
+                    if opt_field in populated or opt_field in all_writes:
+                        continue
+                    if opt_field in proj.string_literals:
+                        continue
+                    field_tokens = _meaningful_tokens(opt_field)
+                    if len(field_tokens) < _MIN_PRODUCER_TOKEN_OVERLAP:
+                        continue
+                    matching_sym = next(
+                        (
+                            sym
+                            for sym in sorted(call.function_symbols)
+                            if sym != opt_field
+                            and len(field_tokens & _meaningful_tokens(sym)) >= _MIN_PRODUCER_TOKEN_OVERLAP
+                        ),
+                        None,
+                    )
+                    if matching_sym is None:
+                        continue
+                    summary = (
+                        f"`{call.function_name}` emits `{call.record_name}(...)` without passing "
+                        f"optional field `{opt_field}` (never populated anywhere in production) "
+                        f"despite computing/reading `{matching_sym}` in the same scope: forward "
+                        f"`{opt_field}` into `{call.record_name}` or delete the dead field."
+                    )
+                    matches.append((summary, (call.location, schema.location)))
+        return matches
+
+
+class BarePrimitiveUnitScopeConflationDetector(_IdenBoundaryDetector):
+    """IDEN-4: Flag comparisons, ratios, or deltas mixing distinct bare-primitive units or scopes."""
+
+    detector_id = "bare_primitive_unit_scope_conflation"
+
+    finding_spec = finding_spec_template(
+        PatternId.BARE_PRIMITIVE_UNIT_SCOPE_CONFLATION,
+        "Bare-primitive comparison, ratio, or delta conflates distinct unit or scope qualifiers",
+        "Comparing, dividing, or subtracting two bare `float`/`int` fields or variables carrying "
+        "distinct unit suffixes or opposing measurement/split scope qualifiers invites silent unit "
+        "or scope conflation. Wrap distinct units and scopes in nominal types with explicit "
+        "conversion methods.",
+        "distinct nominal unit/scope types with explicit conversion methods",
+        "a comparison, ratio, or delta between bare primitives with distinct unit or scope qualifiers",
+        (CapabilityTag.UNIT_RATE_COHERENCE, CapabilityTag.NOMINAL_IDENTITY),
+        (ObservationTag.CLASS_FAMILY,),
+    )
+
+    def _match_specs(
+        self,
+        class_index: CompactClassFamilyIndex,
+        projections: Sequence[IdenBoundaryModuleProjection],
+        in_scope_paths: frozenset[str],
+    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
+        del class_index
+        matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
+        for proj in sorted(projections, key=lambda item: item.file_path):
+            if _path_outside_scope((proj.file_path,), in_scope_paths):
+                continue
+            for site in proj.unit_scope_sites:
+                summary = (
+                    f"Bare-primitive `{site.left_name} {site.operator_label} {site.right_name}` "
+                    f"mixes {site.mismatch_detail}: introduce distinct nominal unit/scope types "
+                    "with explicit conversion instead of comparing bare numbers."
+                )
+                matches.append((summary, (site.location,)))
+        return matches
+
+
+class BooleanCapabilityPatchDetector(_IdenBoundaryDetector):
+    """IDEN-2: Flag `ClassVar[bool]` / class-level boolean opt-out flags on base hierarchies."""
+
+    detector_id = "boolean_capability_patch"
+
+    finding_spec = finding_spec_template(
+        PatternId.BOOLEAN_CAPABILITY_PATCH,
+        "Base hierarchy boolean opt-out flag patched onto subtypes instead of nominal dispatch",
+        "Declaring a `ClassVar[bool]` or class-level boolean flag on a base hierarchy that "
+        "subclasses flip and consumers branch on (`if x.<flag>:`) patches around a capability "
+        "mismatch instead of modeling distinct nominal subtypes or protocols. Replace the boolean "
+        "flag with subtype methods or a dedicated capability protocol.",
+        "distinct nominal subtypes or capability protocols without boolean opt-out flags",
+        "a base-class boolean flag flipped by subclasses and branched on by consumers",
+        (CapabilityTag.CAPABILITY_MARKER_IDENTITY, CapabilityTag.CLOSED_FAMILY_DISPATCH),
+        (ObservationTag.CLASS_FAMILY,),
+    )
+
+    def _match_specs(
+        self,
+        class_index: CompactClassFamilyIndex,
+        projections: Sequence[IdenBoundaryModuleProjection],
+        in_scope_paths: frozenset[str],
+    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
+        flags_by_class: dict[str, dict[str, ClassBoolFlagRecord]] = defaultdict(dict)
+        branch_sites_by_attr: dict[str, list[SourceLocation]] = defaultdict(list)
+        for proj in projections:
+            for rec in proj.class_bool_flags:
+                flags_by_class[rec.owner_symbol][rec.flag_name] = rec
+            for attr, loc in proj.branched_attr_names:
+                branch_sites_by_attr[attr].append(loc)
+
+        matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
+        for base_sym in sorted(flags_by_class):
+            descendants = class_index.descendant_symbols(base_sym)
+            if not descendants:
+                continue
+            base_cls = class_index.classes_by_symbol.get(base_sym)
+            if base_cls is None or is_test_module_path(base_cls.file_path):
+                continue
+
+            for flag_name, base_flag in sorted(flags_by_class[base_sym].items()):
+                branch_locs = branch_sites_by_attr.get(flag_name, ())
+                if not branch_locs:
+                    continue
+                flipped_subs = [
+                    flags_by_class[desc_sym][flag_name]
+                    for desc_sym in sorted(descendants)
+                    if flag_name in flags_by_class.get(desc_sym, {})
+                    and flags_by_class[desc_sym][flag_name].bool_value != base_flag.bool_value
+                ]
+                if not flipped_subs:
+                    continue
+                involved_paths = (
+                    base_flag.location.file_path,
+                    *(sub.location.file_path for sub in flipped_subs),
+                    *(loc.file_path for loc in branch_locs[:3]),
+                )
+                if _path_outside_scope(involved_paths, in_scope_paths):
+                    continue
+                summary = (
+                    f"Base `{base_cls.simple_name}` declares boolean capability flag `{flag_name}` "
+                    f"(default `{base_flag.bool_value}`, flipped in {len(flipped_subs)} subclass(es) "
+                    f"and branched on at {len(branch_locs)} site(s)): push the divergent behavior "
+                    "onto distinct nominal subtypes or a capability protocol and delete the flag."
+                )
+                evidence = (
+                    base_flag.location,
+                    flipped_subs[0].location,
+                    branch_locs[0],
+                )
+                matches.append((summary, evidence))
+        return matches
+
+
+__all__ = (
+    "BarePrimitiveUnitScopeConflationDetector",
+    "BooleanCapabilityPatchDetector",
+    "CarrierClassRecord",
+    "ClassBoolFlagRecord",
+    "DeadDerivedCarrierReadRecord",
+    "DictKeyReadGroupRecord",
+    "DroppedCarrierFieldDetector",
+    "IdenBoundaryModuleFamily",
+    "IdenBoundaryModuleProjection",
+    "NominalSchemaRecord",
+    "RecordEmissionCallRecord",
+    "StringlyTypedWireReadDetector",
+    "UnitScopeConflationSiteRecord",
+)

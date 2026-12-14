@@ -1880,6 +1880,49 @@ class PatternId(IntEnum):
         witness_capabilities=(CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.TYPE_LINEAGE),
     )
 
+    STRINGLY_TYPED_WIRE_READ = _pattern(
+        stable_id=144,
+        display_name="Stringly-Typed Wire or Dict Read Bypassing Nominal Record Schema",
+        required_relation=(
+            "Wire/JSON rows and schema dicts must be decoded once at the boundary into the "
+            "declared nominal record class and read via typed attributes rather than raw "
+            "string-key subscripting or `.get(...)`."
+        ),
+        witness_capabilities=(CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.FAIL_LOUD_CONTRACTS),
+    )
+    DROPPED_CARRIER_FIELD = _pattern(
+        stable_id=145,
+        display_name="Intermediate Carrier Field Written But Never Read Downstream",
+        required_relation=(
+            "Every field written or accumulated on a read-back intermediate carrier class must "
+            "be read and forwarded into its downstream consumer or deleted."
+        ),
+        witness_capabilities=(CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.PROVENANCE),
+    )
+    BARE_PRIMITIVE_UNIT_SCOPE_CONFLATION = _pattern(
+        stable_id=146,
+        display_name="Bare-Primitive Comparison, Ratio, or Delta Mixing Distinct Units or Scopes",
+        required_relation=(
+            "Comparisons, ratios, and error deltas must not mix bare primitive operands carrying "
+            "distinct physical unit suffixes or opposing measurement/split scope qualifiers; wrap "
+            "distinct units and scopes in nominal types with explicit conversions."
+        ),
+        witness_capabilities=(CapabilityTag.UNIT_RATE_COHERENCE, CapabilityTag.NOMINAL_IDENTITY),
+    )
+    BOOLEAN_CAPABILITY_PATCH = _pattern(
+        stable_id=147,
+        display_name="Base Hierarchy Boolean Opt-Out Flag Patched Onto Subtypes",
+        required_relation=(
+            "Base hierarchies must not add `ClassVar[bool]` or class-level boolean opt-out flags "
+            "that subclasses flip and consumers branch on; push divergent behavior onto distinct "
+            "nominal subtypes or capability protocols."
+        ),
+        witness_capabilities=(
+            CapabilityTag.CAPABILITY_MARKER_IDENTITY,
+            CapabilityTag.CLOSED_FAMILY_DISPATCH,
+        ),
+    )
+
     def __new__(
         cls,
         stable_id: int,
