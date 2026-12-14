@@ -1875,8 +1875,10 @@ class LegacyMarkerSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
             return "decorated so"
         docstring = ast.get_docstring(node)
         # The summary line says what the thing is; later lines may merely discuss the idea.
-        if docstring is not None and LegacyWord.in_prose(docstring.splitlines()[0]):
-            return "documented so"
+        if docstring:
+            summary_lines = docstring.splitlines()
+            if summary_lines and LegacyWord.in_prose(summary_lines[0]):
+                return "documented so"
         return None
 
     @staticmethod

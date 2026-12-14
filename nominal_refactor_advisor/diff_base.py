@@ -1010,6 +1010,10 @@ def _run_class_complete_audit_on_modules(
     detector_ids: Sequence[str],
     config: DetectorConfig,
     repo_root: Path,
+    analysis_roots: tuple[Path, ...] = (),
+    analysis_cache_dir: Path | None = None,
+    analysis_workers: int = 1,
+    source_policy: PythonSourcePathPolicy | None = None,
 ) -> ClassCompleteAuditReport:
     t_audit = time.perf_counter()
     target_ids = tuple(dict.fromkeys(detector_ids))
@@ -1026,11 +1030,23 @@ def _run_class_complete_audit_on_modules(
         )
         if detector_type.effective_detector_id() in target_ids
     )
-    raw_findings = analyze_detector_types(
-        head_modules,
-        config,
-        detector_types=selected_detectors,
-    )
+    if analysis_roots and analysis_cache_dir is not None:
+        focused_config = replace(config, included_detector_ids=target_ids)
+        raw_findings = analyze_modules_with_cache(
+            analysis_roots,
+            head_modules,
+            focused_config,
+            analysis_cache_dir=analysis_cache_dir,
+            analysis_workers=analysis_workers,
+            source_policy=source_policy,
+        ).findings
+    else:
+        raw_findings = analyze_detector_types(
+            head_modules,
+            config,
+            detector_types=selected_detectors,
+            analysis_workers=analysis_workers,
+        )
     survivors = [
         _normalize_finding_paths(finding, repo_root) for finding in raw_findings
     ]
@@ -2964,6 +2980,10 @@ def run_diff_base_analysis(
                 )
                 try:
                     t_head_analysis = time.perf_counter()
+                    head_analysis_cache_dir = ParseCacheDirectory(
+                        parse_cache_dir=cache_dir,
+                        use_parse_cache=use_parse_cache,
+                    ).analysis_cache_dir
 
                     head_findings_raw: tuple[RefactorFinding, ...] = ()
                     if head_scope is None:
@@ -2974,10 +2994,7 @@ def run_diff_base_analysis(
                             head_scope.analysis_roots,
                             head_modules,
                             config,
-                            analysis_cache_dir=ParseCacheDirectory(
-                                parse_cache_dir=cache_dir,
-                                use_parse_cache=use_parse_cache,
-                            ).analysis_cache_dir,
+                            analysis_cache_dir=head_analysis_cache_dir,
                             analysis_workers=analysis_workers,
                             source_policy=source_policy,
                             report_scope=head_scope,
@@ -3073,10 +3090,7 @@ def run_diff_base_analysis(
                         repo_root=repo_root,
                         changed_files=changed_file_set,
                         analysis_roots=anchor_scope.analysis_roots,
-                        analysis_cache_dir=ParseCacheDirectory(
-                            parse_cache_dir=cache_dir,
-                            use_parse_cache=use_parse_cache,
-                        ).analysis_cache_dir,
+                        analysis_cache_dir=head_analysis_cache_dir,
                         analysis_workers=analysis_workers,
                         source_policy=source_policy,
                     )
@@ -3102,7 +3116,11 @@ def run_diff_base_analysis(
                         detector_ids=audit_detector_ids,
                         config=config,
                         repo_root=repo_root,
-                        )
+                        analysis_roots=anchor_scope.analysis_roots,
+                        analysis_cache_dir=head_analysis_cache_dir,
+                        analysis_workers=analysis_workers,
+                        source_policy=source_policy,
+                    )
 
                 StructuralProgress('Inspecting touched symbols and class families').publish()
                 changed_lines_by_file, whole_files = submitted.changed_lines, submitted.whole_files

@@ -409,7 +409,6 @@ def test_milestone_4_inheritance_family_synthesizers_registered() -> None:
     covered = codemod_detector_ids()
     expected = {
         "single_consumer_mixin",
-        "mro_depth_ceiling",
         "single_field_marker_mixin",
         "orphaned_noop_hook",
         "duplicate_class_declaration",
@@ -496,7 +495,7 @@ def test_milestone_5_dispatch_registry_family_synthesizers_registered() -> None:
         "reflective_self_attribute_escape",
     }
     assert expected.issubset(covered), f"Missing: {expected - covered}"
-    assert len(covered) >= 134
+    assert len(covered) >= 133
 
 
 def test_milestone_5_standalone_evaluators_resolve_via_for_finding() -> None:
@@ -584,7 +583,7 @@ def test_milestone_6_wire_projection_builder_synthesizers_and_full_coverage_audi
         "dataclass_field_shadowed_by_descriptor",
     }
     assert expected.issubset(covered), f"Missing: {expected - covered}"
-    assert len(covered) >= 187
+    assert len(covered) >= 186
     assert len(covered) / len(all_ids) >= 0.95
 
 
@@ -614,3 +613,83 @@ def test_milestone_6_standalone_evaluators_resolve_via_for_finding() -> None:
         )
         evaluator = FindingRecipeEvaluator.for_finding(finding)
         assert evaluator is not None, f"No evaluator resolved for {det_id}"
+
+
+def test_mro_depth_ceiling_removed_and_deep_shared_ancestry_allowed() -> None:
+    from nominal_refactor_advisor.detectors._base import IssueDetector
+
+    registered_ids = {d.detector_id for d in IssueDetector.registered_detector_types()}
+    assert "mro_depth_ceiling" not in registered_ids
+
+
+def test_single_consumer_intermediate_layer_caught_at_any_depth(tmp_path: Path) -> None:
+    from nominal_refactor_advisor.analysis import (
+        DetectorConfig,
+        analyze_detector_types,
+        parse_python_module_roots,
+    )
+    from nominal_refactor_advisor.detectors._slop_factories import SingleConsumerMixinDetector
+
+    source = """
+class SharedRoot:
+    def run(self) -> int:
+        return 1
+
+class SiblingA(SharedRoot):
+    pass
+
+class PointlessMiddleLayer(SharedRoot):
+    def helper(self) -> int:
+        return 2
+
+class SoleConcreteLeaf(PointlessMiddleLayer):
+    def use(self) -> int:
+        return self.helper()
+"""
+    (tmp_path / "sample.py").write_text(source)
+    modules = parse_python_module_roots((tmp_path,))
+    findings = analyze_detector_types(
+        modules,
+        DetectorConfig(),
+        detector_types=(SingleConsumerMixinDetector,),
+    )
+    flagged_symbols = {
+        loc.symbol for f in findings for loc in f.evidence
+    }
+    assert any("PointlessMiddleLayer" in sym for sym in flagged_symbols), findings
+
+
+
+def test_empty_docstring_does_not_crash_legacy_word_check() -> None:
+    import ast
+    from nominal_refactor_advisor.restated_fact_observations import LegacyMarkerSiteFamily
+
+    tree = ast.parse('def f():\n    ""\n    return 1\n')
+    fn = tree.body[0]
+    assert isinstance(fn, ast.FunctionDef)
+    assert LegacyMarkerSiteFamily.reason(fn, set()) is None
+
+
+
+def test_factor_cluster_relation_trims_symbol_whitespace() -> None:
+    from nominal_refactor_advisor.models import PatternId, RefactorFinding, SourceLocation
+    from nominal_refactor_advisor.planner import _factor_cluster_relation
+
+    f1 = RefactorFinding(
+        detector_id="sample_detector",
+        pattern_id=PatternId(1),
+        title="t1",
+        why="w1",
+        capability_gap="g1",
+        relation_context="c1",
+        capability_tags=(),
+        observation_tags=(),
+        summary="s1",
+        evidence=(
+            SourceLocation(file_path="a.py", line=1, symbol="ConsumerA : Target1"),
+            SourceLocation(file_path="b.py", line=2, symbol="ConsumerB: Target2 "),
+        ),
+        metrics={},
+    )
+    cert = _factor_cluster_relation((f1,))
+    assert cert is not None
