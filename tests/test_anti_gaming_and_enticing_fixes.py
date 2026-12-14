@@ -403,3 +403,58 @@ def test_standard_markdown_report_renders_frontier_before_raw_findings() -> None
     assert "Refactor plans (ranked by compounding leverage" in rendered
     assert "nra --search-refactors ." in rendered
     assert rendered.index("Refactor plans (ranked by compounding leverage") < rendered.index("1. First finding")
+
+
+def test_milestone_4_inheritance_family_synthesizers_registered() -> None:
+    covered = codemod_detector_ids()
+    expected = {
+        "single_consumer_mixin",
+        "mro_depth_ceiling",
+        "single_field_marker_mixin",
+        "orphaned_noop_hook",
+        "duplicate_class_declaration",
+        "base_method_shadows_sibling_mixin",
+        "sibling_method_duplication",
+        "parallel_unrooted_family",
+        "under_hoisted_capability",
+        "repeated_property_alias_hooks",
+        "semantic_overlap_method_family",
+        "overlapping_inheritance_families",
+        "repeated_base_bundle",
+    }
+    assert expected.issubset(covered), f"Missing: {expected - covered}"
+    assert len(covered) >= 100
+
+
+def test_redundant_mixin_collapse_synthesizes_proved_recipe() -> None:
+    from nominal_refactor_advisor.codemod_runtime import (
+        CodemodSourceSnapshot,
+        FindingRecipeEvaluator,
+    )
+
+    source = (
+        "class EmptyHelperMixin:\n"
+        "    pass\n\n"
+        "class OnlyConsumer(EmptyHelperMixin):\n"
+        "    def run(self) -> int:\n"
+        "        return 1\n"
+    )
+    finding = RefactorFinding(
+        pattern_id=next(iter(PatternId)),
+        detector_id="single_consumer_mixin",
+        title="Single-consumer mixin",
+        summary="EmptyHelperMixin has only one consumer OnlyConsumer",
+        evidence=(
+            SourceLocation(file_path="sample.py", line=1, symbol="EmptyHelperMixin"),
+            SourceLocation(file_path="sample.py", line=4, symbol="OnlyConsumer"),
+        ),
+        why="Single consumer",
+        capability_gap="Collapse mixin",
+        relation_context="EmptyHelperMixin",
+    )
+    context = CodemodSourceSnapshot.from_source_mapping({"sample.py": source})
+    evaluator = FindingRecipeEvaluator.for_finding(finding)
+    assert evaluator is not None
+    evaluation = evaluator.evaluate_recipe_for_finding(finding, context)
+    assert evaluation.recipe is not None
+    assert evaluation.recipe.operations
