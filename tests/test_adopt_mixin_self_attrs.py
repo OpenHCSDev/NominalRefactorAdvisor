@@ -24,8 +24,8 @@ def _simulate_adopt(
     module.write_text(source, encoding="utf-8")
     snapshot = CodemodSourceSnapshot.from_source_mapping({str(path): path.read_text(encoding="utf-8") for path in sorted(tmp_path.rglob("*.py"))})
     op = AdoptMixinOperation(
-        target=SourceRewriteTarget(file_path=str(module), qualname=mixin_name),
-        adopters=(SourceRewriteTarget(file_path=str(module), qualname=adopter_name),),
+        target=SourceRewriteTarget.for_symbol(str(module), mixin_name),
+        adopters=(SourceRewriteTarget.for_symbol(str(module), adopter_name),),
         drop_members=drop_members,
     )
     recipe = RefactorRecipe(recipe_id="test-adopt").with_operation(op)

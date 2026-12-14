@@ -150,8 +150,8 @@ def make_rows() -> tuple[FirstRow, SecondRow]:
     snapshot = CodemodSourceSnapshot.from_source_mapping({str(path): path.read_text(encoding="utf-8") for path in sorted(tmp_path.rglob("*.py"))})
     models_path = str(tmp_path / "pkg" / "models.py")
     sources = (
-        SourceRewriteTarget(file_path=models_path, qualname="FirstRow"),
-        SourceRewriteTarget(file_path=models_path, qualname="SecondRow"),
+        SourceRewriteTarget.for_symbol(models_path, "FirstRow"),
+        SourceRewriteTarget.for_symbol(models_path, "SecondRow"),
     )
 
     # Without kwargify_callers, positional construction blocks extraction.

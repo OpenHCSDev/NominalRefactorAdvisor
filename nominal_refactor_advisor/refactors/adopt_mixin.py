@@ -11,6 +11,7 @@ import keyword as keyword_module
 from typing import ClassVar, TypeVar
 
 from nominal_refactor_advisor.ast_projection import (
+    AstNodeVisitor,
     ExpressionReference,
     ShallowAstNodeProbe,
 )
@@ -346,6 +347,8 @@ def _parse_replace_members(
 
 
 
+
+
 @dataclass(frozen=True)
 class _SelfAttributeRead:
     """One `self.<attr>` load inside an adopted mixin method."""
@@ -358,16 +361,27 @@ _NON_INSTANCE_METHOD_DECORATORS = frozenset(
     {"staticmethod", "classmethod", "abstractmethod"}
 )
 _DYNAMIC_GETATTR_MEMBERS = frozenset({"__getattr__", "__getattribute__"})
-_ABSTRACT_BASE_SYMBOLS = frozenset({"abc.ABC", "typing.Protocol", "typing_extensions.Protocol"})
+_SELF_SETATTR_CALLEES = frozenset({"setattr", "object.__setattr__"})
+_ABSTRACT_BASE_SYMBOLS = frozenset(
+    {"abc.ABC", "typing.Protocol", "typing_extensions.Protocol"}
+)
+
+
+class _DecoratorTargetProbe(ShallowAstNodeProbe):
+    """Unwrap `@dec(...)` to `dec` without foreign-type switching."""
+
+    def __init__(self, expr: ast.expr) -> None:
+        self.target: ast.expr = expr
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self.target = node.func
 
 
 def _decorator_simple_name(decorator: ast.expr) -> str | None:
-    target = decorator.func if isinstance(decorator, ast.Call) else decorator
-    if isinstance(target, ast.Name):
-        return target.id
-    if isinstance(target, ast.Attribute):
-        return target.attr
-    return None
+    probe = _DecoratorTargetProbe(decorator)
+    probe.visit(decorator)
+    qname = ExpressionReference.decoded(probe.target).qualified_name
+    return qname.rsplit(".", 1)[-1] if qname is not None else None
 
 
 def _self_parameter_name(
@@ -380,47 +394,48 @@ def _self_parameter_name(
     return positional[0].arg if positional else None
 
 
-def _setattr_attr_name(call: ast.Call, self_name: str) -> str | None:
-    is_setattr = (
-        isinstance(call.func, ast.Name) and call.func.id == "setattr"
-    ) or (
-        isinstance(call.func, ast.Attribute)
-        and call.func.attr == "__setattr__"
-        and isinstance(call.func.value, ast.Name)
-        and call.func.value.id == "object"
-    )
-    if not is_setattr or len(call.args) < 2:
-        return None
-    receiver, attr_expr = call.args[0], call.args[1]
-    if (
-        isinstance(receiver, ast.Name)
-        and receiver.id == self_name
-        and isinstance(attr_expr, ast.Constant)
-        and isinstance(attr_expr.value, str)
-    ):
-        return attr_expr.value
-    return None
+class _StringLiteralProbe(ShallowAstNodeProbe):
+    """Extract string literal(s) from a constant or sequence literal expression."""
+
+    def __init__(self) -> None:
+        self.values: list[str] = []
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        if node.value.__class__ is str:
+            self.values.append(str(node.value))
+
+    def _visit_sequence(self, node: ast.Tuple | ast.List | ast.Set) -> None:
+        for elt in node.elts:
+            self.visit(elt)
+
+    visit_Tuple = _visit_sequence
+    visit_List = _visit_sequence
+    visit_Set = _visit_sequence
 
 
-def _hasattr_attr_name(call: ast.Call, self_name: str) -> str | None:
-    if (
-        not isinstance(call.func, ast.Name)
-        or call.func.id != "hasattr"
-        or len(call.args) != 2
-    ):
-        return None
-    receiver, attr_expr = call.args[0], call.args[1]
-    if (
-        isinstance(receiver, ast.Name)
-        and receiver.id == self_name
-        and isinstance(attr_expr, ast.Constant)
-        and isinstance(attr_expr.value, str)
-    ):
-        return attr_expr.value
-    return None
+def _single_string_literal(expr: ast.expr) -> str | None:
+    probe = _StringLiteralProbe()
+    probe.visit(expr)
+    return probe.values[0] if len(probe.values) == 1 else None
 
 
-class _SelfAttributeAccessVisitor(ast.NodeVisitor):
+class _ContextRoleProbe(ShallowAstNodeProbe):
+    """Classify an `ast.expr_context` as load or store via visitor dispatch."""
+
+    def __init__(self) -> None:
+        self.is_load = False
+        self.is_store = False
+
+    def visit_Load(self, node: ast.Load) -> None:
+        del node
+        self.is_load = True
+
+    def visit_Store(self, node: ast.Store) -> None:
+        del node
+        self.is_store = True
+
+
+class _MethodSelfAccessCollector(AstNodeVisitor):
     """Collect `self.<attr>` loads, stores, and `hasattr(self, ...)` guards in one method scope."""
 
     def __init__(self, self_name: str) -> None:
@@ -429,88 +444,88 @@ class _SelfAttributeAccessVisitor(ast.NodeVisitor):
         self.writes: set[str] = set()
         self.guarded: set[str] = set()
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+    def _skip_nested_scope(self, node: ast.AST) -> None:
         del node
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        del node
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        del node
+    visit_FunctionDef = _skip_nested_scope
+    visit_AsyncFunctionDef = _skip_nested_scope
+    visit_ClassDef = _skip_nested_scope
 
     def visit_Call(self, node: ast.Call) -> None:
-        written = _setattr_attr_name(node, self._self_name)
-        if written is not None:
-            self.writes.add(written)
-        guarded = _hasattr_attr_name(node, self._self_name)
-        if guarded is not None:
-            self.guarded.add(guarded)
+        if len(node.args) >= 2 and ExpressionReference.decoded(node.args[0]).identifier == self._self_name:
+            attr = _single_string_literal(node.args[1])
+            if attr is not None:
+                callee = ExpressionReference.decoded(node.func).qualified_name
+                if callee == "hasattr" and len(node.args) == 2:
+                    self.guarded.add(attr)
+                elif callee in _SELF_SETATTR_CALLEES:
+                    self.writes.add(attr)
         self.generic_visit(node)
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        if isinstance(node.value, ast.Name) and node.value.id == self._self_name:
-            if isinstance(node.ctx, ast.Store):
+        if ExpressionReference.decoded(node.value).identifier == self._self_name:
+            role = _ContextRoleProbe()
+            role.visit(node.ctx)
+            if role.is_store:
                 self.writes.add(node.attr)
-            elif isinstance(node.ctx, ast.Load) and not (
+            elif role.is_load and not (
                 node.attr.startswith("__") and node.attr.endswith("__")
             ):
                 self.reads.append(_SelfAttributeRead(attr=node.attr, lineno=node.lineno))
         self.generic_visit(node)
 
 
-def _slots_names(value: ast.expr) -> tuple[str, ...]:
-    if isinstance(value, ast.Constant) and isinstance(value.value, str):
-        return (value.value,)
-    if isinstance(value, (ast.Tuple, ast.List, ast.Set)):
-        return tuple(
-            elt.value
-            for elt in value.elts
-            if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+class _ClassBodyAttributesCollector(ShallowAstNodeProbe):
+    """Collect attributes declared or assigned on `self` within one class body."""
+
+    def __init__(self, excluded_members: frozenset[str] = frozenset()) -> None:
+        self._excluded = excluded_members
+        self.provided: set[str] = set()
+        self.has_dynamic_getattr = False
+        self.has_abstractmethod = False
+        self.methods: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
+
+    def _record_method(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        if node.name in self._excluded:
+            return
+        self.provided.add(node.name)
+        self.methods[node.name] = node
+        if node.name in _DYNAMIC_GETATTR_MEMBERS:
+            self.has_dynamic_getattr = True
+        if any(_decorator_simple_name(dec) == "abstractmethod" for dec in node.decorator_list):
+            self.has_abstractmethod = True
+        self_name = _self_parameter_name(node)
+        if self_name is not None:
+            collector = _MethodSelfAccessCollector(self_name)
+            for body_stmt in node.body:
+                collector.visit(body_stmt)
+            self.provided.update(collector.writes)
+
+    visit_FunctionDef = _record_method
+    visit_AsyncFunctionDef = _record_method
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        if node.name not in self._excluded:
+            self.provided.add(node.name)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        name = ExpressionReference.decoded(node.target).identifier
+        if name is not None and name not in self._excluded:
+            self.provided.add(name)
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        names = tuple(
+            ident
+            for target in node.targets
+            if (ident := ExpressionReference.decoded(target).identifier) is not None
         )
-    return ()
-
-
-def _statement_declared_names(stmt: ast.stmt) -> tuple[str, ...]:
-    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-        return (stmt.name,)
-    if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
-        return (stmt.target.id,)
-    if isinstance(stmt, ast.Assign):
-        return tuple(
-            target.id for target in stmt.targets if isinstance(target, ast.Name)
-        )
-    return ()
-
-
-def _class_provided_attributes(
-    class_node: ast.ClassDef,
-    *,
-    excluded_members: frozenset[str] = frozenset(),
-) -> tuple[frozenset[str], bool]:
-    """Return `(attributes_provided_on_self, defines_dynamic_getattr)` for one class body."""
-
-    provided: set[str] = set()
-    has_dynamic_getattr = False
-    for stmt in class_node.body:
-        declared = _statement_declared_names(stmt)
-        if excluded_members and any(name in excluded_members for name in declared):
-            continue
-        provided.update(declared)
-        if any(name in _DYNAMIC_GETATTR_MEMBERS for name in declared):
-            has_dynamic_getattr = True
-        if isinstance(stmt, ast.Assign):
-            for target in stmt.targets:
-                if isinstance(target, ast.Name) and target.id == "__slots__":
-                    provided.update(_slots_names(stmt.value))
-        elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            self_name = _self_parameter_name(stmt)
-            if self_name is None:
-                continue
-            visitor = _SelfAttributeAccessVisitor(self_name)
-            for body_stmt in stmt.body:
-                visitor.visit(body_stmt)
-            provided.update(visitor.writes)
-    return frozenset(provided), has_dynamic_getattr
+        if self._excluded and any(name in self._excluded for name in names):
+            return
+        self.provided.update(names)
+        if "__slots__" in names:
+            slots = _StringLiteralProbe()
+            slots.visit(node.value)
+            self.provided.update(slots.values)
 
 
 class _AdoptedSelfAttributeContract:
@@ -535,6 +550,17 @@ class _AdoptedSelfAttributeContract:
         self._class_nodes[symbol] = node
         return node
 
+    def _collect_class(
+        self, symbol: str, *, excluded_members: frozenset[str] = frozenset()
+    ) -> _ClassBodyAttributesCollector | None:
+        node = self._class_node(symbol)
+        if node is None:
+            return None
+        collector = _ClassBodyAttributesCollector(excluded_members)
+        for stmt in node.body:
+            collector.visit(stmt)
+        return collector
+
     def _provided_for_order(
         self,
         order: tuple[str, ...],
@@ -550,21 +576,16 @@ class _AdoptedSelfAttributeContract:
             if NativeMroBase.for_qualified_name(symbol) is not None:
                 continue
             if symbol in classes:
-                node = self._class_node(symbol)
-                if node is None:
-                    return None
                 excluded = excluded_on_adopter if symbol == adopter_symbol else frozenset()
-                attrs, dynamic = _class_provided_attributes(node, excluded_members=excluded)
-                if dynamic:
+                collected = self._collect_class(symbol, excluded_members=excluded)
+                if collected is None or collected.has_dynamic_getattr:
                     return None
-                provided.update(attrs)
+                provided.update(collected.provided)
                 continue
             ancestry = installed_external_ancestry(
                 symbol, self._unscanned, self._installed_cache
             )
-            if ancestry is None:
-                return None
-            if ancestry.member_names & _DYNAMIC_GETATTR_MEMBERS:
+            if ancestry is None or (ancestry.member_names & _DYNAMIC_GETATTR_MEMBERS):
                 return None
             provided.update(ancestry.member_names)
         return frozenset(provided)
@@ -572,14 +593,8 @@ class _AdoptedSelfAttributeContract:
     def _is_abstract_class(self, symbol: str, order: tuple[str, ...] = ()) -> bool:
         if any(base in _ABSTRACT_BASE_SYMBOLS for base in order):
             return True
-        node = self._class_node(symbol)
-        if node is None:
-            return False
-        return any(
-            isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and any(_decorator_simple_name(dec) == "abstractmethod" for dec in stmt.decorator_list)
-            for stmt in node.body
-        )
+        collected = self._collect_class(symbol)
+        return collected is not None and collected.has_abstractmethod
 
     def _concrete_descendants_provide(
         self,
@@ -635,32 +650,30 @@ class _AdoptedSelfAttributeContract:
             if resolver.answer(member, old_order, own_before) == provider:
                 continue
             provider_indexed = classes.get(provider)
-            provider_node = self._class_node(provider)
-            if provider_indexed is None or provider_node is None:
+            provider_collected = self._collect_class(provider)
+            if provider_indexed is None or provider_collected is None:
                 continue
-            for stmt in provider_node.body:
-                if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            method_node = provider_collected.methods.get(member)
+            if method_node is None:
+                continue
+            self_name = _self_parameter_name(method_node)
+            if self_name is None:
+                continue
+            access = _MethodSelfAccessCollector(self_name)
+            for body_stmt in method_node.body:
+                access.visit(body_stmt)
+            for read in access.reads:
+                if read.attr in access.guarded or read.attr in access.writes:
                     continue
-                if stmt.name != member:
-                    continue
-                self_name = _self_parameter_name(stmt)
-                if self_name is None:
-                    continue
-                visitor = _SelfAttributeAccessVisitor(self_name)
-                for body_stmt in stmt.body:
-                    visitor.visit(body_stmt)
-                for read in visitor.reads:
-                    if read.attr in visitor.guarded or read.attr in visitor.writes:
-                        continue
-                    required_reads.append(
-                        (
-                            provider_indexed.qualname,
-                            provider_indexed.file_path,
-                            member,
-                            read.attr,
-                            read.lineno,
-                        )
+                required_reads.append(
+                    (
+                        provider_indexed.qualname,
+                        provider_indexed.file_path,
+                        member,
+                        read.attr,
+                        read.lineno,
                     )
+                )
         if not required_reads:
             return ()
         provided = self._provided_for_order(
@@ -690,7 +703,6 @@ class _AdoptedSelfAttributeContract:
                 "declare or assign"
             )
         return tuple(refusals)
-
 
 @dataclass(frozen=True, kw_only=True)
 class AdoptMixinOperation(RepositorySourceReprovedOperation):

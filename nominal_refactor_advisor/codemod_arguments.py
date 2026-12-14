@@ -135,14 +135,6 @@ class ExtractMixinArguments(CodemodArguments):
         parser.add_argument("--kwargify-callers", action="store_true", help="Rewrite positional constructions of `--from` classes (and their descendants) to explicit keyword arguments before extracting the mixin")
 
 
-class KwargifyCallersArguments(CodemodArguments):
-    verb_name = "kwargify-callers"
-    help_text = "Rewrite positional constructions of one or more classes to explicit keyword arguments using resolved parameter order, refusing *args, extra positional args, or bare generators"
-
-    @classmethod
-    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("targets", nargs="+", help="One or more classes whose positional constructions should be rewritten to keyword arguments (`Class`, `file.py:Class`, `pkg.mod:Class`, or `pkg.mod.Class`)")
-
 
 class ComposeBasesArguments(CodemodArguments):
     verb_name = "compose-bases"

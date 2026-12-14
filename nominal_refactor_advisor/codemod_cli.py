@@ -29,7 +29,6 @@ from nominal_refactor_advisor.codemod_arguments import (
     DEFAULT_CLOSURE_MAX_SYMBOLS,
     ExtractArguments,
     ExtractMixinArguments,
-    KwargifyCallersArguments,
     HoistBaseArguments,
     MoveArguments,
     MovePackageArguments,
@@ -1836,7 +1835,17 @@ class ExtractMixinCodemodVerb(ExtractMixinArguments, CodemodCliVerb):
         )
 
 
-class KwargifyCallersCodemodVerb(KwargifyCallersArguments, CodemodCliVerb):
+class KwargifyCallersCodemodVerb(CodemodCliVerb):
+    verb_name = "kwargify-callers"
+    help_text = "Rewrite positional constructions of one or more classes to explicit keyword arguments using resolved parameter order, refusing *args, extra positional args, or bare generators"
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument(
+            "targets",
+            nargs="+",
+            help="One or more classes whose positional constructions should be rewritten to keyword arguments (`Class`, `file.py:Class`, `pkg.mod:Class`, or `pkg.mod.Class`)",
+        )
 
     @classmethod
     def build_operations(
