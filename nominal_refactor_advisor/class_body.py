@@ -122,7 +122,9 @@ class ProvedClassBodyDeclaration(ClassBodyDeclaration):
 
     @property
     def identities(self) -> tuple[ClassBodyDeclarationIdentity, ...]:
-        return tuple(dict.fromkeys((self.identity, *self.field_identities)))
+        if self.field_identity is None or self.field_identity == self.identity:
+            return (self.identity,)
+        return (self.identity, self.field_identity)
 
     @property
     def field_identities(self) -> tuple[ClassBodyDeclarationIdentity, ...]:

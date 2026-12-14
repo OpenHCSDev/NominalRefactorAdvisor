@@ -2380,19 +2380,38 @@ class ClassOverlapVerdicts(DeclaredC3):
         """The verdicts on these overlaps, then on these inheriting pairs that
         share nothing of their own."""
 
+        direct_cache: dict[
+            tuple[str, str], tuple[ClassOverlapCandidate, ...] | None
+        ] = self.__dict__.setdefault("_judged_direct_pairs", {})
+        inh_cache: dict[
+            tuple[str, str], tuple[ClassOverlapCandidate, ...]
+        ] = self.__dict__.setdefault("_judged_inheriting_pairs", {})
         candidates: list[ClassOverlapCandidate] = []
         judged: set[tuple[str, str]] = set()
         for overlap in overlaps:
-            candidate = self.verdict(overlap)
-            if candidate is not None:
-                candidates.extend(candidate.rungs)
-                judged.add((overlap.first.symbol, overlap.second.symbol))
+            pair_key = (overlap.first.symbol, overlap.second.symbol)
+            if pair_key in direct_cache:
+                cached_rungs = direct_cache[pair_key]
+            else:
+                candidate = self.verdict(overlap)
+                cached_rungs = candidate.rungs if candidate is not None else None
+                direct_cache[pair_key] = cached_rungs
+            if cached_rungs is not None:
+                candidates.extend(cached_rungs)
+                judged.add(pair_key)
         floor_declarations = REPORTED.declarations
         for first, second in sorted(inheriting_pairs - judged):
+            pair_key = (first, second)
+            cached_inh = inh_cache.get(pair_key)
+            if cached_inh is not None:
+                if cached_inh:
+                    candidates.extend(cached_inh)
+                continue
             first_resolved = self.resolved_declarations(first)
             second_resolved = self.resolved_declarations(second)
             shared_names = first_resolved.keys() & second_resolved.keys()
             if not shared_names:
+                inh_cache[pair_key] = ()
                 continue
             first_own = self.bodies.declarations_of(first)
             second_own = self.bodies.declarations_of(second)
@@ -2401,6 +2420,7 @@ class ClassOverlapVerdicts(DeclaredC3):
                 and not (first_own.keys() <= shared_names)
                 and not (second_own.keys() <= shared_names)
             ):
+                inh_cache[pair_key] = ()
                 continue
             first_ancestors = self.class_index.ancestor_symbols(first)
             second_ancestors = self.class_index.ancestor_symbols(second)
@@ -2419,6 +2439,7 @@ class ClassOverlapVerdicts(DeclaredC3):
                 has_candidate_inherited = True
                 break
             if not has_candidate_inherited:
+                inh_cache[pair_key] = ()
                 continue
             overlap = self.bodies.overlap(first, second).with_inherited(
                 first_resolved,
@@ -2436,7 +2457,11 @@ class ClassOverlapVerdicts(DeclaredC3):
                 and not self._restated_through_an_ancestor(overlap)
                 and (candidate := self.verdict(overlap)) is not None
             ):
-                candidates.extend(candidate.rungs)
+                inh_rungs = candidate.rungs
+                inh_cache[pair_key] = inh_rungs
+                candidates.extend(inh_rungs)
+            else:
+                inh_cache[pair_key] = ()
         return tuple(candidates)
 
     def resolved_declarations(
@@ -2539,15 +2564,30 @@ class ClassOverlapVerdicts(DeclaredC3):
         make do not pair, as for own declarations.
         """
 
+        cached_by_symbol: dict[
+            str, tuple[tuple[str, str], ...]
+        ] = self.__dict__.setdefault("_inheriting_pairs_by_symbol", {})
         pairs: set[tuple[str, str]] = set()
+        missing: list[str] = []
+        for symbol in symbols:
+            hit = cached_by_symbol.get(symbol)
+            if hit is not None:
+                pairs.update(hit)
+            else:
+                missing.append(symbol)
+        if not missing:
+            return frozenset(pairs)
         class_index = self.class_index
         holder_limit = self.bodies.holder_limit
-        symbol_items: list[tuple[str, set[str], list[tuple[str, tuple[ClassBodyDeclarationIdentity, ...]]]]] = []
+        symbol_items: list[
+            tuple[str, set[str], list[tuple[str, tuple[ClassBodyDeclarationIdentity, ...]]]]
+        ] = []
         wanted_names: set[str] = set()
         wanted_identities: set[ClassBodyDeclarationIdentity] = set()
-        for symbol in symbols:
+        for symbol in missing:
             ancestors = class_index.ancestor_symbols(symbol)
             if not ancestors:
+                cached_by_symbol[symbol] = ()
                 continue
             family = {symbol, *ancestors, *class_index.descendant_symbols(symbol)}
             inherited_entries: list[tuple[str, tuple[ClassBodyDeclarationIdentity, ...]]] = []
@@ -2561,12 +2601,15 @@ class ClassOverlapVerdicts(DeclaredC3):
                     wanted_identities.update(identities)
             if inherited_entries:
                 symbol_items.append((symbol, family, inherited_entries))
+            else:
+                cached_by_symbol[symbol] = ()
         if not symbol_items:
-            return frozenset()
+            return frozenset(pairs)
         holders_map = self.bodies.holders_for_identities(
             frozenset(wanted_names), frozenset(wanted_identities)
         )
         for symbol, family, inherited_entries in symbol_items:
+            sym_pairs: set[tuple[str, str]] = set()
             for _name, identities in inherited_entries:
                 for identity in identities:
                     holders = holders_map.get(identity, ())
@@ -2575,7 +2618,11 @@ class ClassOverlapVerdicts(DeclaredC3):
                     for holder in holders:
                         if holder in family:
                             continue
-                        pairs.add((holder, symbol) if holder < symbol else (symbol, holder))
+                        sym_pairs.add(
+                            (holder, symbol) if holder < symbol else (symbol, holder)
+                        )
+            cached_by_symbol[symbol] = tuple(sym_pairs)
+            pairs.update(sym_pairs)
         return frozenset(pairs)
 
     def _inheritors_pairing_with(self, symbols: frozenset[str]) -> tuple[str, ...]:

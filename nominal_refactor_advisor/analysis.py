@@ -2295,6 +2295,78 @@ class BoundedCompactProjectionManifest:
             if retain_findings:
                 findings[detector_type] = list(detector_findings)
 
+        def _populate_class_contexts(
+            target: dict[Hashable, object],
+            class_sequence: Sequence[object],
+            *,
+            prewarm_typing: bool,
+        ) -> None:
+            raw_class_projections = cast(
+                tuple[CompactModuleClassProjection, ...],
+                tuple(class_sequence),
+            )
+            class_index = (
+                self._preloaded_class_index
+                if self._preloaded_class_index is not None
+                else build_compact_class_family_index(raw_class_projections)
+            )
+            settled_class_projections = repository_settled_projections(
+                raw_class_projections
+            )
+            focused_class_symbols = (
+                frozenset(
+                    symbol
+                    for symbol, indexed_cls in class_index.classes_by_symbol.items()
+                    if self.report_scope.includes_report_file_path(
+                        indexed_cls.file_path
+                    )
+                )
+                if self.report_scope is not None
+                and self.report_scope.has_report_filter
+                else None
+            )
+            class_context = CompactClassRepositoryContext(
+                projections=settled_class_projections,
+                config=config,
+                class_index=class_index,
+                focused_class_symbols=focused_class_symbols,
+            )
+            if prewarm_typing and ScanCache.active() is not None:
+                DeclaredReceiverTyping.from_projections(
+                    raw_class_projections,
+                    class_index,
+                )
+                if len(settled_class_projections) != len(raw_class_projections) or any(
+                    settled is not raw
+                    for settled, raw in zip(
+                        settled_class_projections, raw_class_projections
+                    )
+                ):
+                    DeclaredReceiverTyping.from_projections(
+                        settled_class_projections,
+                        class_index,
+                    )
+            target[
+                CompactProjectionContextCacheKey(
+                    CompactModuleClassProjectionFamily,
+                    cast(
+                        CompactProjectionContextBuilder,
+                        CompactClassRepositoryContext.from_projections,
+                    ),
+                )
+            ] = class_context
+            target[
+                CompactProjectionGroupContextCacheKey(
+                    CompactClassFamilyIndex.from_projection_groups
+                )
+            ] = class_index
+            if config == DetectorConfig():
+                target[
+                    CompactProjectionGroupContextCacheKey(
+                        CompactClassRepositoryContext.from_projection_groups
+                    )
+                ] = class_context
+
         group_plan = DetectorAnalysisWorkerPlan(
             requested_worker_count=worker_count,
             work_item_count=len(detector_types_by_families),
@@ -2407,53 +2479,33 @@ class BoundedCompactProjectionManifest:
                     and all(family in preloaded_families for family in families)
                 ):
                     chunk_size = max(3, (len(selected) + 7) // 8)
-                    for offset in range(0, len(selected), chunk_size):
+                    by_fact: dict[object, list[type[IssueDetector]]] = {}
+                    for detector_type in selected:
+                        fact: object = cast(
+                            type[CompactModuleProjectionDetectorMixin],
+                            detector_type,
+                        ).compact_class_projection_fact
+                        by_fact.setdefault(fact, []).append(detector_type)
+                    grouped_order: list[type[IssueDetector]] = []
+                    for fact, bucket in by_fact.items():
+                        if fact is not None and 2 <= len(bucket) <= chunk_size:
+                            split_groups.append((families, tuple(bucket)))
+                        else:
+                            grouped_order.extend(bucket)
+                    for offset in range(0, len(grouped_order), chunk_size):
                         split_groups.append(
-                            (families, selected[offset : offset + chunk_size])
+                            (families, tuple(grouped_order[offset : offset + chunk_size]))
                         )
                 else:
                     split_groups.append((families, selected))
             groups = tuple(split_groups)
             preloaded_contexts: dict[Hashable, object] = {}
             if CompactModuleClassProjectionFamily in preloaded_families:
-                class_sequence = preloaded_families[CompactModuleClassProjectionFamily]
-                class_index = (
-                    self._preloaded_class_index
-                    if self._preloaded_class_index is not None
-                    else build_compact_class_family_index(
-                        cast(Sequence[CompactModuleClassProjection], class_sequence)
-                    )
+                _populate_class_contexts(
+                    preloaded_contexts,
+                    preloaded_families[CompactModuleClassProjectionFamily],
+                    prewarm_typing=True,
                 )
-                class_context = CompactClassRepositoryContext(
-                    projections=repository_settled_projections(
-                        cast(
-                            tuple[CompactModuleClassProjection, ...],
-                            tuple(class_sequence),
-                        )
-                    ),
-                    config=config,
-                    class_index=class_index,
-                )
-                preloaded_contexts[
-                    CompactProjectionContextCacheKey(
-                        CompactModuleClassProjectionFamily,
-                        cast(
-                            CompactProjectionContextBuilder,
-                            CompactClassRepositoryContext.from_projections,
-                        ),
-                    )
-                ] = class_context
-                preloaded_contexts[
-                    CompactProjectionGroupContextCacheKey(
-                        CompactClassFamilyIndex.from_projection_groups
-                    )
-                ] = class_index
-                if config == DetectorConfig():
-                    preloaded_contexts[
-                        CompactProjectionGroupContextCacheKey(
-                            CompactClassRepositoryContext.from_projection_groups
-                        )
-                    ] = class_context
             CompactGroupWorkerState.install(
                 CompactGroupWorkerState(
                     self,
@@ -2477,6 +2529,12 @@ class BoundedCompactProjectionManifest:
             return findings
 
         shared_contexts: dict[Hashable, object] = {}
+        if CompactModuleClassProjectionFamily in self._preloaded_families:
+            _populate_class_contexts(
+                shared_contexts,
+                self._preloaded_families[CompactModuleClassProjectionFamily],
+                prewarm_typing=False,
+            )
 
         def materialize_family(
             family: type[CollectedFamily],

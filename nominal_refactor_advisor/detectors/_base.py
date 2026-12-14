@@ -1204,6 +1204,7 @@ class CompactClassRepositoryContext:
     projections: Sequence[CompactModuleClassProjection]
     config: DetectorConfig
     class_index: CompactClassFamilyIndex
+    focused_class_symbols: frozenset[str] | None = None
     _derived: dict[Hashable, object] = field(
         default_factory=dict,
         init=False,
