@@ -1,0 +1,381 @@
+"""Standalone finding-recipe synthesizers for inheritance, mixin, and sibling-duplication detectors."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+from nominal_refactor_advisor.codemod_runtime import (
+    FindingRecipeEvaluation,
+    RefactorRecipe,
+    RefactorRecipeOperation,
+)
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
+from nominal_refactor_advisor.detectors._base import IssueDetector
+from nominal_refactor_advisor.detectors._base_method_shadows_sibling_mixin import (
+    BaseMethodShadowsSiblingMixinDetector,
+)
+from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
+from nominal_refactor_advisor.refactors.class_base import (
+    CollapseIntermediateClassAuthorityOperation,
+    DeleteUnusedBaseOperation,
+    HoistSharedBaseOperation,
+)
+from nominal_refactor_advisor.refactors.class_member_authority import (
+    PromoteExactLeafMethodsToAncestorOperation,
+)
+from nominal_refactor_advisor.refactors.finding_recipes import (
+    FindingEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    ParallelMirroredLeafFamilyFindingRecipeSynthesizer,
+    PrimaryEvidenceActionKeysMixin,
+)
+from nominal_refactor_advisor.refactors.restated_fact_recipes import (
+    AttributeAliasMethodFindingRecipeSynthesizer,
+)
+from nominal_refactor_advisor.refactors.semantic_overlap_method import (
+    SemanticOverlapMethodFindingRecipeSynthesizer,
+)
+from nominal_refactor_advisor.refactors.target_deletion import DeleteTargetOperation
+
+_INERT_BASES: frozenset[str] = frozenset(
+    {
+        "builtins.object",
+        "object",
+        "abc.ABC",
+        "ABC",
+        "typing.Generic",
+        "Generic",
+        "typing.Protocol",
+        "Protocol",
+    }
+)
+
+
+def _class_qualname(symbol: str) -> str:
+    """Return the enclosing class qualname for a `Class.method` or `Class` evidence symbol."""
+
+    return symbol.rpartition(".")[0] if "." in symbol else symbol
+
+
+def _registered_detectors(*detector_ids: str) -> tuple[type[IssueDetector], ...]:
+    resolved: list[type[IssueDetector]] = []
+    for detector_id in detector_ids:
+        det = IssueDetector.registered_detector_type_for_id(detector_id)
+        if det is not None:
+            resolved.append(det)
+    return tuple(resolved)
+
+
+def _prove_operations_recipe(
+    synthesizer: FindingRecipeSynthesizer,
+    *,
+    recipe_id: str,
+    reason: str,
+    operations: Sequence[RefactorRecipeOperation],
+    context: CodemodSelectorContext,
+) -> FindingRecipeEvaluation:
+    recipe = RefactorRecipe(recipe_id=recipe_id, reason=reason)
+    try:
+        for operation in operations:
+            recipe = recipe.with_proved_operation(operation, context)
+    except (NeedsInput, ValueError) as error:
+        return synthesizer.stopped_evaluation(error)
+    return synthesizer.executable_evaluation(recipe)
+
+
+def _delete_base_op(target: SourceRewriteTarget, rationale: str) -> DeleteUnusedBaseOperation:
+    return DeleteUnusedBaseOperation(target=target, rationale=rationale)
+
+
+def _collapse_base_op(
+    target: SourceRewriteTarget,
+    replacement: SourceRewriteTarget,
+    rationale: str,
+) -> CollapseIntermediateClassAuthorityOperation:
+    return CollapseIntermediateClassAuthorityOperation(
+        target=target,
+        replacement_base=replacement,
+        rationale=rationale,
+    )
+
+
+class RedundantMixinCollapseFindingRecipeSynthesizer(
+    PrimaryEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    ClassFamilyAuthorityConcept,
+):
+    """Collapse redundant single-consumer, marker, or deep-MRO intermediate mixins."""
+
+    @classmethod
+    def target_detector_types(cls) -> tuple[type[IssueDetector], ...]:
+        return _registered_detectors(
+            "single_consumer_mixin",
+            "single_field_marker_mixin",
+            "mro_depth_ceiling",
+        )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None or not finding.evidence:
+            return self.rejected_evaluation(
+                "collapsing a redundant mixin requires source context and class evidence",
+                (NeededInput.PROOF,),
+            )
+        snapshot = context.execution_snapshot()
+        family_index = snapshot.required_class_family_index
+        index = snapshot.overlap_class_index
+        primary = finding.evidence[0]
+        sym = index.symbol_for(
+            file_path=primary.file_path, qualname=_class_qualname(primary.symbol)
+        )
+        if sym is None or sym not in family_index.classes_by_symbol:
+            return self.rejected_evaluation(
+                f"`{primary.symbol}` is not a scanned class in current source",
+                (NeededInput.PROOF,),
+            )
+        cls_info = family_index.classes_by_symbol[sym]
+        if finding.detector_id == "mro_depth_ceiling":
+            return self._evaluate_mro_collapse(finding, sym, context)
+        non_neutral = tuple(
+            base for base in cls_info.resolved_base_symbols if base not in _INERT_BASES
+        )
+        target = SourceRewriteTarget.for_symbol(cls_info.file_path, cls_info.qualname)
+        if not non_neutral:
+            op: RefactorRecipeOperation = _delete_base_op(target, (
+                    f"Delete redundant mixin `{cls_info.qualname}` and remove it "
+                    "from subclass base lists."
+                ))
+        elif len(non_neutral) == 1 and non_neutral[0] in family_index.classes_by_symbol:
+            parent_cls = family_index.classes_by_symbol[non_neutral[0]]
+            op = _collapse_base_op(target, SourceRewriteTarget.for_symbol(parent_cls.file_path, parent_cls.qualname), (
+                    f"Collapse single-parent mixin `{cls_info.qualname}` into "
+                    f"`{parent_cls.qualname}`."
+                ))
+        else:
+            return self.rejected_evaluation(
+                f"`{cls_info.qualname}` carries multiple non-neutral bases "
+                f"({', '.join(non_neutral)}); fold its members into its consumer directly",
+                (NeededInput.SOURCE_CHANGE,),
+            )
+        return _prove_operations_recipe(
+            self,
+            recipe_id=f"{finding.stable_id}-collapse-redundant-mixin",
+            reason=f"Collapse redundant mixin `{cls_info.qualname}` out of the hierarchy.",
+            operations=(op,),
+            context=context,
+        )
+
+    def _evaluate_mro_collapse(
+        self,
+        finding: RefactorFinding,
+        leaf_sym: str,
+        context: CodemodSelectorContext,
+    ) -> FindingRecipeEvaluation:
+        snapshot = context.execution_snapshot()
+        family_index = snapshot.required_class_family_index
+        operations: list[RefactorRecipeOperation] = []
+        for anc_sym in family_index.ancestor_symbols(leaf_sym):
+            if anc_sym == leaf_sym or anc_sym not in family_index.classes_by_symbol:
+                continue
+            anc_cls = family_index.classes_by_symbol[anc_sym]
+            non_neutral = tuple(
+                base
+                for base in anc_cls.resolved_base_symbols
+                if base not in _INERT_BASES
+            )
+            if len(non_neutral) != 1 or non_neutral[0] not in family_index.classes_by_symbol:
+                continue
+            parent_cls = family_index.classes_by_symbol[non_neutral[0]]
+            operations.append(
+                _collapse_base_op(SourceRewriteTarget.for_symbol(anc_cls.file_path, anc_cls.qualname), SourceRewriteTarget.for_symbol(parent_cls.file_path, parent_cls.qualname), (
+                        f"Collapse intermediate base `{anc_cls.qualname}` into "
+                        f"`{parent_cls.qualname}` to reduce MRO depth."
+                    ))
+            )
+        if not operations:
+            return self.rejected_evaluation(
+                "no behavior-free single-parent intermediate base found in MRO",
+                (NeededInput.SOURCE_CHANGE,),
+            )
+        return _prove_operations_recipe(
+            self,
+            recipe_id=f"{finding.stable_id}-collapse-mro-intermediates",
+            reason="Collapse behavior-free intermediate bases to bring MRO depth under ceiling.",
+            operations=operations,
+            context=context,
+        )
+
+
+class HierarchyDeadMemberFindingRecipeSynthesizer(
+    PrimaryEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    ClassFamilyAuthorityConcept,
+):
+    """Delete dead, shadowed, or orphaned members/declarations in a class hierarchy."""
+
+    @classmethod
+    def target_detector_types(cls) -> tuple[type[IssueDetector], ...]:
+        return _registered_detectors(
+            "orphaned_noop_hook",
+            "duplicate_class_declaration",
+            "base_method_shadows_sibling_mixin",
+        )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None or not finding.evidence:
+            return self.rejected_evaluation(
+                "deleting a dead or shadowed hierarchy member requires source context and evidence",
+                (NeededInput.PROOF,),
+            )
+        target_loc: SourceLocation = (
+            finding.evidence[1]
+            if finding.detector_id == BaseMethodShadowsSiblingMixinDetector.detector_id
+            and len(finding.evidence) >= 2
+            else finding.evidence[0]
+        )
+        operation = DeleteTargetOperation(
+            target=SourceRewriteTarget.for_symbol(target_loc.file_path, target_loc.symbol),
+            rationale=(
+                f"Delete dead/shadowed declaration `{target_loc.symbol}` proved safe "
+                "across the scanned snapshot."
+            ),
+        )
+        return _prove_operations_recipe(
+            self,
+            recipe_id=f"{finding.stable_id}-delete-hierarchy-member",
+            reason=f"Remove dead/shadowed hierarchy declaration `{target_loc.symbol}`.",
+            operations=(operation,),
+            context=context,
+        )
+
+
+class SiblingHierarchyHoistFindingRecipeSynthesizer(
+    FindingEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    ClassFamilyAuthorityConcept,
+):
+    """Hoist duplicated sibling methods or shared capabilities onto their proved common ancestor."""
+
+    @classmethod
+    def target_detector_types(cls) -> tuple[type[IssueDetector], ...]:
+        return _registered_detectors(
+            "sibling_method_duplication",
+            "under_hoisted_capability",
+            "repeated_base_bundle",
+        )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None or len(finding.evidence) < 2:
+            return self.rejected_evaluation(
+                "sibling hierarchy hoisting requires source context and at least 2 evidence sites",
+                (NeededInput.PROOF,),
+            )
+        snapshot = context.execution_snapshot()
+        family_index = snapshot.required_class_family_index
+        index = snapshot.overlap_class_index
+        resolved_syms: list[str] = []
+        for loc in finding.evidence:
+            sym = index.symbol_for(
+                file_path=loc.file_path, qualname=_class_qualname(loc.symbol)
+            )
+            if sym is not None and sym in family_index.classes_by_symbol:
+                if sym not in resolved_syms:
+                    resolved_syms.append(sym)
+        if len(resolved_syms) < 2:
+            return self.rejected_evaluation(
+                "fewer than 2 evidence classes resolved in current source snapshot",
+                (NeededInput.PROOF,),
+            )
+        if finding.detector_id == "under_hoisted_capability":
+            base_cls = family_index.classes_by_symbol[resolved_syms[0]]
+            cap_cls = family_index.classes_by_symbol[resolved_syms[1]]
+            op: RefactorRecipeOperation = HoistSharedBaseOperation(
+                target=SourceRewriteTarget.for_symbol(cap_cls.file_path, cap_cls.qualname),
+                hoisted_base=SourceRewriteTarget.for_symbol(base_cls.file_path, base_cls.qualname),
+                rationale=(
+                    f"Hoist shared base `{base_cls.qualname}` onto `{cap_cls.qualname}`."
+                ),
+            )
+            return _prove_operations_recipe(
+                self,
+                recipe_id=f"{finding.stable_id}-hoist-under-hoisted-capability",
+                reason=f"Hoist `{base_cls.qualname}` onto `{cap_cls.qualname}` across the family.",
+                operations=(op,),
+                context=context,
+            )
+        common_ancestors: set[str] | None = None
+        for sym in resolved_syms:
+            ancs = set(family_index.ancestor_symbols(sym)) - {sym}
+            ancs = {a for a in ancs if a in family_index.classes_by_symbol}
+            common_ancestors = ancs if common_ancestors is None else (common_ancestors & ancs)
+        if not common_ancestors:
+            return self.rejected_evaluation(
+                "sibling evidence classes share no repository-declared common ancestor",
+                (NeededInput.SOURCE_CHANGE,),
+            )
+        ancestor_sym = max(
+            common_ancestors,
+            key=lambda a: len(family_index.ancestor_symbols(a)),
+        )
+        ancestor_cls = family_index.classes_by_symbol[ancestor_sym]
+        promote_op = PromoteExactLeafMethodsToAncestorOperation(
+            target=SourceRewriteTarget.for_symbol(ancestor_cls.file_path, ancestor_cls.qualname),
+            rationale=(
+                f"Promote duplicated sibling methods onto common ancestor "
+                f"`{ancestor_cls.qualname}`."
+            ),
+        )
+        return _prove_operations_recipe(
+            self,
+            recipe_id=f"{finding.stable_id}-hoist-to-common-ancestor",
+            reason=f"Promote duplicated sibling members to `{ancestor_cls.qualname}`.",
+            operations=(promote_op,),
+            context=context,
+        )
+
+
+class SemanticOverlapFamilyStandaloneSynthesizer(
+    SemanticOverlapMethodFindingRecipeSynthesizer
+):
+    """Standalone synthesizer binding semantic-overlap family detectors without MRO bloat."""
+
+    @classmethod
+    def target_detector_types(cls) -> tuple[type[IssueDetector], ...]:
+        return _registered_detectors(
+            "semantic_overlap_method_family",
+            "overlapping_inheritance_families",
+        )
+
+
+class RepeatedPropertyAliasStandaloneSynthesizer(
+    AttributeAliasMethodFindingRecipeSynthesizer
+):
+    """Standalone synthesizer binding repeated property alias hooks without MRO bloat."""
+
+    @classmethod
+    def target_detector_types(cls) -> tuple[type[IssueDetector], ...]:
+        return _registered_detectors("repeated_property_alias_hooks")
+
+
+class ParallelUnrootedFamilyStandaloneSynthesizer(
+    ParallelMirroredLeafFamilyFindingRecipeSynthesizer
+):
+    """Standalone synthesizer binding parallel unrooted families without MRO bloat."""
+
+    @classmethod
+    def target_detector_types(cls) -> tuple[type[IssueDetector], ...]:
+        return _registered_detectors("parallel_unrooted_family")

@@ -35,15 +35,23 @@ from nominal_refactor_advisor.scan_cache import ScanCache
 
 @cache
 def codemod_detector_ids() -> frozenset[str]:
-    """The detectors that synthesize a codemod for their own findings. Listing the
-    detectors imports their modules, so it comes before walking the synthesizers."""
+    """The detectors with an executable finding-recipe synthesizer (either by
+    subclassing `FindingRecipeSynthesizer` or via a standalone `target_detector_types()`
+    synthesizer). Listing the detectors imports their modules first."""
 
     detectors = default_detector_types_for_analysis()
     synthesizers = frozenset(runtime_subclasses(FindingRecipeSynthesizer))
+    standalone_targets = frozenset(
+        target
+        for synth in synthesizers
+        if issubclass(synth, FindingRecipeSynthesizer)
+        for target in synth.target_detector_types()
+    )
+    covered_types = synthesizers | standalone_targets
     return frozenset(
         detector_id
         for detector in detectors
-        if detector in synthesizers
+        if detector in covered_types
         and (detector_id := detector.effective_detector_id()) is not None
     )
 
