@@ -2646,6 +2646,66 @@ class BoundedCompactProjectionManifest:
         return sum(self._materialized_source_counts.values())
 
 
+def _split_target_build_requests(
+    source: CompactProjectionCacheSource,
+    missing_families: list[type[CollectedFamily]],
+    config: DetectorConfig,
+    local_detector_types: tuple[type[IssueDetector], ...],
+    file_size: int,
+) -> list[CompactProjectionBuildRequest]:
+    """Shard a large edited target module across parallel workers by family chunk."""
+
+    if file_size < 64_000 or len(missing_families) < 16:
+        return [
+            CompactProjectionBuildRequest(
+                source=source,
+                missing_families=tuple(missing_families),
+                config=config,
+                local_detector_types=local_detector_types,
+                return_items=True,
+            )
+        ]
+    shards: list[CompactProjectionBuildRequest] = []
+    remaining: list[type[CollectedFamily]] = []
+    for family in missing_families:
+        if family.isolate_build_shard:
+            shards.append(
+                CompactProjectionBuildRequest(
+                    source=source,
+                    missing_families=(family,),
+                    config=config,
+                    local_detector_types=(),
+                    return_items=True,
+                )
+            )
+        else:
+            remaining.append(family)
+    if local_detector_types:
+        shards.append(
+            CompactProjectionBuildRequest(
+                source=source,
+                missing_families=(),
+                config=config,
+                local_detector_types=local_detector_types,
+                return_items=True,
+            )
+        )
+    if remaining:
+        chunk_count = min(4, max(2, file_size // 80_000 + 1))
+        chunk_size = (len(remaining) + chunk_count - 1) // chunk_count
+        for start in range(0, len(remaining), chunk_size):
+            shards.append(
+                CompactProjectionBuildRequest(
+                    source=source,
+                    missing_families=tuple(remaining[start : start + chunk_size]),
+                    config=config,
+                    local_detector_types=(),
+                    return_items=True,
+                )
+            )
+    return shards
+
+
 class _DeferredTargetFamilyMap(Mapping[type[CollectedFamily], tuple[object, ...]]):
     """Lazily decode cached target-scope family batches only when accessed in prep."""
 
@@ -3408,13 +3468,16 @@ def _analyze_compact_roots_with_cache_body(
                     target_slots_by_family[family].append((target_source, ()))
                     missing_target_families.append(family)
             if missing_target_families or target_local_detectors:
-                target_build_requests.append(
-                    CompactProjectionBuildRequest(
+                target_file_size = PythonModuleInputs.current().file_stat(
+                    target_source.path
+                ).size
+                target_build_requests.extend(
+                    _split_target_build_requests(
                         source=target_source,
-                        missing_families=tuple(missing_target_families),
+                        missing_families=missing_target_families,
                         config=config,
                         local_detector_types=target_local_detectors,
-                        return_items=True,
+                        file_size=target_file_size,
                     )
                 )
         if target_build_requests:
@@ -3427,7 +3490,21 @@ def _analyze_compact_roots_with_cache_body(
             ordered_target_requests = sorted(
                 target_build_requests,
                 key=lambda request: (
-                    -PythonModuleInputs.current().file_stat(request.source.path).size,
+                    -(
+                        PythonModuleInputs.current().file_stat(request.source.path).size
+                        * (
+                            100
+                            if any(
+                                family.isolate_build_shard
+                                for family in request.missing_families
+                            )
+                            else max(
+                                len(request.missing_families),
+                                len(request.local_detector_types),
+                                1,
+                            )
+                        )
+                    ),
                     str(request.source.path),
                 ),
             )
@@ -3446,23 +3523,13 @@ def _analyze_compact_roots_with_cache_body(
                 perf_counter() - target_build_started,
                 target_build_results,
             )
+            local_findings_by_path: dict[Path, list[RefactorFinding]] = defaultdict(list)
             for result in target_build_results:
                 normalized_path = PythonModuleInputs.current().normalized_path(result.path)
                 target_source = target_source_by_path[normalized_path]
-                local_identity = local_identity_by_path.get(normalized_path)
-                module_findings = list(result.local_findings)
-                local_findings.extend(module_findings)
-                if local_identity is not None:
-                    cached_findings_by_bundle = local_cached_findings_by_path[
-                        normalized_path
-                    ]
-                    analysis_cache.store_per_module_detector_bundles(
-                        local_identity,
-                        detector_bundle_plan.merged_finding_bundles(
-                            cached_findings_by_bundle,
-                            module_findings,
-                        ),
-                    )
+                if result.local_findings:
+                    local_findings_by_path[normalized_path].extend(result.local_findings)
+                    local_findings.extend(result.local_findings)
                 for batch in result.projection_batches:
                     batch.add_to(projection_manifest, target_source)
                     if isinstance(batch, CompactFamilyProjectionBatch):
@@ -3478,6 +3545,17 @@ def _analyze_compact_roots_with_cache_body(
                             target_slots_by_family[batch.family].append(
                                 (target_source, batch.items)
                             )
+            for normalized_path, local_identity in local_identity_by_path.items():
+                cached_findings_by_bundle = local_cached_findings_by_path[
+                    normalized_path
+                ]
+                analysis_cache.store_per_module_detector_bundles(
+                    local_identity,
+                    detector_bundle_plan.merged_finding_bundles(
+                        cached_findings_by_bundle,
+                        local_findings_by_path.get(normalized_path, []),
+                    ),
+                )
         target_projections_by_family: Mapping[
             type[CollectedFamily], tuple[object, ...]
         ] = _DeferredTargetFamilyMap(projection_manifest, target_slots_by_family)
@@ -3548,9 +3626,13 @@ def _analyze_compact_roots_with_cache_body(
                     missing_global_detector_types
                 )
             demand_families = projection_manifest.projection_families
-        base_report_demand = CollectedFamily.report_demand.__func__
         for family in demand_families:
-            if family.report_demand.__func__ is base_report_demand:
+            overrides_report_demand = any(
+                "report_demand" in base.__dict__
+                for base in family.__mro__
+                if base is not CollectedFamily
+            )
+            if not overrides_report_demand:
                 if family.focused_report_local_only:
                     demand = family.report_demand((), config)
                     if demand is not None:
