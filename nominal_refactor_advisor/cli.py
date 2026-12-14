@@ -729,11 +729,13 @@ _CLI_ARGUMENT_SPECS = (
             action="store_true",
             help=(
                 "Scan paths, cluster findings into graph-derived refactor classes, "
-                "and emit the executable typed DSL plan for each class."
+                "and emit the executable typed DSL plan for each class. Pair with "
+                "--plan-out <file> to write a ready-to-apply CodemodPlanDocument JSON, "
+                "or --codemod-apply to apply in one pass reusing the same snapshot."
             ),
         ),
         CliArgumentSpec(
-            flags=("--codemod-plan-out",),
+            flags=("--codemod-plan-out", "--plan-out"),
             value_type=Path,
             help=(
                 "With a plan-producing codemod command, write the reusable "
