@@ -597,20 +597,38 @@ def _touched_symbol_existing_findings(
 
     if not unchanged_findings:
         return ()
-    touched_spans_by_file: dict[str, tuple[tuple[int, int], ...]] = {}
-    for parsed in head_modules:
-        rel_path = _relative_posix(parsed.file_path, repo_root)
-        is_whole = rel_path in whole_files
-        changed_lines = changed_lines_by_file.get(rel_path, frozenset())
-        if not is_whole and not changed_lines:
+    needed_whole: set[str] = set()
+    needed_span_files: set[str] = set()
+    for finding in unchanged_findings:
+        loc = finding.primary_evidence
+        if loc is None:
             continue
-        collector = _DeclarationSpanCollector()
-        collector.visit(parsed.module)
-        touched_spans_by_file[rel_path] = tuple(
-            (start, stop)
-            for start, stop in collector.spans
-            if _line_overlaps_changed(start, stop, changed_lines, is_whole)
-        )
+        rel_path = loc.file_path
+        if rel_path in whole_files:
+            needed_whole.add(rel_path)
+            continue
+        changed_lines = changed_lines_by_file.get(rel_path)
+        if changed_lines and loc.line not in changed_lines:
+            needed_span_files.add(rel_path)
+
+    present_whole: set[str] = set()
+    touched_spans_by_file: dict[str, tuple[tuple[int, int], ...]] = {}
+    if needed_whole or needed_span_files:
+        for parsed in head_modules:
+            rel_path = _relative_posix(parsed.file_path, repo_root)
+            if rel_path in needed_whole:
+                present_whole.add(rel_path)
+                continue
+            if rel_path not in needed_span_files:
+                continue
+            changed_lines = changed_lines_by_file[rel_path]
+            collector = _DeclarationSpanCollector()
+            collector.visit(parsed.module)
+            touched_spans_by_file[rel_path] = tuple(
+                (start, stop)
+                for start, stop in collector.spans
+                if _line_overlaps_changed(start, stop, changed_lines, False)
+            )
 
     matched: list[RefactorFinding] = []
     for finding in unchanged_findings:
@@ -618,15 +636,15 @@ def _touched_symbol_existing_findings(
         if loc is None:
             continue
         rel_path = loc.file_path
-        spans = touched_spans_by_file.get(rel_path)
-        if spans is None:
-            continue
-        changed_lines = changed_lines_by_file.get(rel_path, frozenset())
-        if rel_path in whole_files:
+        if rel_path in present_whole:
             matched.append(finding)
             continue
+        changed_lines = changed_lines_by_file.get(rel_path)
+        if not changed_lines:
+            continue
         if loc.line in changed_lines or any(
-            start <= loc.line <= stop for start, stop in spans
+            start <= loc.line <= stop
+            for start, stop in touched_spans_by_file.get(rel_path, ())
         ):
             matched.append(finding)
     return tuple(matched)
@@ -2453,19 +2471,20 @@ def _newly_orphaned_attribute_read_findings(
         for record in (index.classes_by_fqn[receiver], *index.all_subclasses(receiver)):
             if is_effectively_abstract(record.fqn):
                 continue
-            if (
-                record.fqn != receiver
-                and receiver not in base_ancestors(record.fqn)
-            ):
-                continue
             mro = index.c3_mro(record.fqn)
             lost = {
                 owner
                 for owner, names in deleted_by_class.items()
                 if name in names and owner in mro
             }
-            if lost and not reaches_concrete(record.fqn, name):
-                owners |= lost
+            if not lost or reaches_concrete(record.fqn, name):
+                continue
+            if (
+                record.fqn != receiver
+                and receiver not in base_ancestors(record.fqn)
+            ):
+                continue
+            owners |= lost
         return tuple(sorted(owners))
 
     builtin_attr_owners: tuple[type[object], ...] = (
