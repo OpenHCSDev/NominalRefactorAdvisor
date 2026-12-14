@@ -16,7 +16,7 @@ from __future__ import annotations
 import ast
 from abc import abstractmethod
 from collections import defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Mapping, Callable, Sequence
 from dataclasses import dataclass
 from enum import Enum, IntEnum, StrEnum
 from pathlib import Path
@@ -24,6 +24,7 @@ from typing import Protocol
 
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
+    CollectedFamilyCacheContext,
     ParsedModule,
     ParsedModuleSet,
     collect_family_items,
@@ -110,6 +111,7 @@ class SlopFactoryModuleProjection(FastSlottedState):
     wrapper_candidates: tuple[DelegatingWrapperCandidateRecord, ...]
     instantiations: tuple[ClassInstantiationRecord, ...]
     open_extension_symbols: tuple[str, ...]
+    direct_value_references: tuple[tuple[str, str], ...] = ()
 
 
 def _base_simple_name(base: ast.expr) -> str:
@@ -279,21 +281,96 @@ class SlopFactoryModuleFamily(CollectedFamily[SlopFactoryModuleProjection]):
                     visit_body(stmt.body, next_stack)
 
         visit_body(parsed_module.module.body, ())
-        for node in ast.walk(parsed_module.module):
-            if not isinstance(node, ast.Call):
-                continue
-            called = _called_simple_name(node)
-            stripped = called.lstrip("_")
-            if stripped and stripped[0].isupper():
-                instantiations.append(
-                    ClassInstantiationRecord(
-                        called_name=called,
-                        location=SourceLocation(
-                            parsed_module.file_path, node.lineno, called
-                        ),
+        direct_refs: set[tuple[str, str]] = set()
+        module_name = parsed_module.module_name
+
+        class _RuntimeClassRefVisitor(ast.NodeVisitor):
+            def __init__(self) -> None:
+                self._class_stack: list[str] = []
+
+            def _enclosing(self) -> str:
+                if not self._class_stack:
+                    return ""
+                return f"{module_name}.{'.'.join(self._class_stack)}"
+
+            def visit_Import(self, node: ast.Import) -> None:
+                return
+
+            def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+                return
+
+            def visit_If(self, node: ast.If) -> None:
+                if ast.unparse(node.test).rsplit(".", 1)[-1] == "TYPE_CHECKING":
+                    for stmt in node.orelse:
+                        self.visit(stmt)
+                    return
+                self.generic_visit(node)
+
+            def visit_ClassDef(self, node: ast.ClassDef) -> None:
+                for dec in node.decorator_list:
+                    self.visit(dec)
+                self._class_stack.append(node.name)
+                for stmt in node.body:
+                    self.visit(stmt)
+                self._class_stack.pop()
+
+            def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+                if node.value:
+                    self.visit(node.value)
+
+            def visit_Assign(self, node: ast.Assign) -> None:
+                self.visit(node.value)
+
+            def visit_AugAssign(self, node: ast.AugAssign) -> None:
+                self.visit(node.value)
+
+            def visit_Delete(self, node: ast.Delete) -> None:
+                return
+
+            def _visit_func(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+                for dec in node.decorator_list:
+                    self.visit(dec)
+                for default in node.args.defaults:
+                    self.visit(default)
+                for kw_default in node.args.kw_defaults:
+                    if kw_default is not None:
+                        self.visit(kw_default)
+                for stmt in node.body:
+                    self.visit(stmt)
+
+            def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+                self._visit_func(node)
+
+            def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+                self._visit_func(node)
+
+            def visit_Call(self, node: ast.Call) -> None:
+                called = _called_simple_name(node)
+                stripped = called.lstrip("_")
+                if stripped and stripped[0].isupper():
+                    instantiations.append(
+                        ClassInstantiationRecord(
+                            called_name=called,
+                            location=SourceLocation(
+                                parsed_module.file_path, node.lineno, called
+                            ),
+                        )
                     )
-                )
-        if not any((wrappers, instantiations, open_ext)):
+                self.generic_visit(node)
+
+            def visit_Name(self, node: ast.Name) -> None:
+                stripped = node.id.lstrip("_")
+                if stripped and stripped[0].isupper():
+                    direct_refs.add((node.id, self._enclosing()))
+
+            def visit_Attribute(self, node: ast.Attribute) -> None:
+                stripped = node.attr.lstrip("_")
+                if stripped and stripped[0].isupper():
+                    direct_refs.add((node.attr, self._enclosing()))
+                self.visit(node.value)
+
+        _RuntimeClassRefVisitor().visit(parsed_module.module)
+        if not any((wrappers, instantiations, open_ext, direct_refs)):
             return []
         return [
             SlopFactoryModuleProjection(
@@ -302,6 +379,7 @@ class SlopFactoryModuleFamily(CollectedFamily[SlopFactoryModuleProjection]):
                 wrapper_candidates=tuple(wrappers),
                 instantiations=tuple(instantiations),
                 open_extension_symbols=tuple(open_ext),
+                direct_value_references=tuple(sorted(direct_refs)),
             )
         ]
 
@@ -322,12 +400,60 @@ def _is_declared_family_or_protocol(
     return False
 
 
+_FRAMEWORK_MRO_MARKERS = frozenset(
+    {
+        DeclaredFamily.__name__,
+        Enum.__name__,
+        IntEnum.__name__,
+        StrEnum.__name__,
+        "ExternalField",
+        "ExternalNullMember",
+        "FieldRepresentation",
+        "JsonSchemaOwner",
+        "MemberUnion",
+        "NullMember",
+        "SubclassUnion",
+        "TaggedPayload",
+        "WireValue",
+    }
+)
+
+
+def _non_framework_ancestor_depth(
+    cls_symbol: str, class_index: CompactClassFamilyIndex
+) -> int:
+    ancestors = class_index.ancestor_symbols(cls_symbol)
+    framework_ancestors: set[str] = set()
+    for anc_sym in ancestors:
+        anc = class_index.classes_by_symbol.get(anc_sym)
+        if anc is None:
+            continue
+        if anc.simple_name in _FRAMEWORK_MRO_MARKERS:
+            framework_ancestors.add(anc_sym)
+            framework_ancestors.update(class_index.ancestor_symbols(anc_sym))
+    return sum(
+        1
+        for anc_sym in ancestors
+        if anc_sym in class_index.classes_by_symbol
+        and anc_sym not in framework_ancestors
+    )
+
+
+def _is_indirect_abstract_base(
+    cls: CompactIndexedClass, sole_child: CompactIndexedClass
+) -> bool:
+    if not cls.is_abstract or "Mixin" in cls.simple_name:
+        return False
+    return cls.symbol not in sole_child.resolved_base_symbols
+
+
 def _is_single_consumer_mixin_candidate(
     cls: CompactIndexedClass,
     sole_child: CompactIndexedClass,
     class_index: CompactClassFamilyIndex,
     open_ext_symbols: frozenset[str],
     instantiated_names: frozenset[str],
+    value_ref_owners_by_name: Mapping[str, frozenset[str]],
 ) -> bool:
     if cls.symbol in open_ext_symbols:
         return False
@@ -337,9 +463,14 @@ def _is_single_consumer_mixin_candidate(
         return False
     if cls.simple_name in instantiated_names:
         return False
+    ref_owners = value_ref_owners_by_name.get(cls.simple_name, frozenset())
+    if any(owner not in {cls.symbol, sole_child.symbol} for owner in ref_owners):
+        return False
+    if _is_indirect_abstract_base(cls, sole_child):
+        return False
     if len(sole_child.declared_base_names) >= 2:
         return True
-    if len(class_index.ancestor_symbols(sole_child.symbol)) > _MAX_REPO_MRO_BASES:
+    if _non_framework_ancestor_depth(sole_child.symbol, class_index) > _MAX_REPO_MRO_BASES:
         return True
     return "Mixin" in cls.simple_name
 
@@ -347,11 +478,16 @@ def _is_single_consumer_mixin_candidate(
 def _inherits_only_deep_shared_base(
     cls: CompactIndexedClass, class_index: CompactClassFamilyIndex
 ) -> bool:
-    if len(cls.declared_base_names) != 1:
+    non_framework_bases = [
+        base.rsplit(".", 1)[-1]
+        for base in cls.declared_base_names
+        if base.rsplit(".", 1)[-1] not in _FRAMEWORK_MRO_MARKERS
+    ]
+    if len(non_framework_bases) != 1:
         return False
-    base_simple = cls.declared_base_names[0].rsplit(".", 1)[-1]
+    base_simple = non_framework_bases[0]
     for base_sym in class_index.symbols_by_simple_name.get(base_simple, ()):
-        if len(class_index.ancestor_symbols(base_sym)) < _MAX_REPO_MRO_BASES:
+        if _non_framework_ancestor_depth(base_sym, class_index) < _MAX_REPO_MRO_BASES:
             continue
         concrete_children = sum(
             1
@@ -424,6 +560,10 @@ class _SlopFactoryDetector(CompactClassIndexMultiProjectionDetector):
         if not in_scope_paths:
             return []
         class_index = CompactClassFamilyIndex.from_modules(modules.modules)
+        CollectedFamilyCacheContext.preload_family_batches(
+            modules.modules,
+            SlopFactoryModuleFamily,
+        )
         projections = tuple(
             projection
             for module in modules.modules
@@ -463,6 +603,15 @@ class SingleConsumerMixinDetector(_SlopFactoryDetector):
         instantiated_names = frozenset(
             inst.called_name for proj in projections for inst in proj.instantiations
         )
+        ref_owners_mut: dict[str, set[str]] = {}
+        for proj in projections:
+            if is_test_module_path(proj.file_path):
+                continue
+            for ref_name, owner_sym in proj.direct_value_references:
+                ref_owners_mut.setdefault(ref_name, set()).add(owner_sym)
+        value_ref_owners_by_name = {
+            name: frozenset(owners) for name, owners in ref_owners_mut.items()
+        }
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
         for sym in sorted(class_index.classes_by_symbol):
             cls = class_index.classes_by_symbol[sym]
@@ -481,7 +630,12 @@ class SingleConsumerMixinDetector(_SlopFactoryDetector):
             if _path_outside_scope((cls.file_path, sole_child.file_path), in_scope_paths):
                 continue
             if not _is_single_consumer_mixin_candidate(
-                cls, sole_child, class_index, open_ext, instantiated_names
+                cls,
+                sole_child,
+                class_index,
+                open_ext,
+                instantiated_names,
+                value_ref_owners_by_name,
             ):
                 continue
             summary = (
@@ -531,7 +685,7 @@ class MroDepthCeilingDetector(_SlopFactoryDetector):
                 continue
             if _path_outside_scope((cls.file_path,), in_scope_paths):
                 continue
-            depth = len(class_index.ancestor_symbols(sym))
+            depth = _non_framework_ancestor_depth(sym, class_index)
             if depth <= _MAX_REPO_MRO_BASES:
                 continue
             if _inherits_only_deep_shared_base(cls, class_index):

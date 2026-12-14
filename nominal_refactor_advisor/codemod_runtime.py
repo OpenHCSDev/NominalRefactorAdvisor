@@ -192,6 +192,7 @@ from nominal_refactor_advisor.source_index import (
     IndexedSourceAuthority,
     SourceIndex,
     SourceIndexBuildArtifacts,
+    build_lazy_source_index_artifacts,
     build_source_index_artifacts,
 )
 
@@ -641,7 +642,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
         return cls._from_modules_with_indexes(
             modules.modules,
             modules.existing_fact(ClassFamilyIndex),
-            build_source_index_artifacts(modules.modules, tuple(findings)),
+            build_lazy_source_index_artifacts(modules.modules, tuple(findings)),
         )
 
     @classmethod
@@ -660,7 +661,11 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
     ) -> CodemodSourceSnapshot:
         """Build from source and semantic indexes proved for that exact source."""
 
-        module_node_cache = {module.file_path: module.module for module in modules}
+        module_node_cache = {
+            module.file_path: module.__dict__["module"]
+            for module in modules
+            if "module" in module.__dict__
+        }
         snapshot = cls(
             source_index=source_index_artifacts.source_index,
             sources_by_file_path={

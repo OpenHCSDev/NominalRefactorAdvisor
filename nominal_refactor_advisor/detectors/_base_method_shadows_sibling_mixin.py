@@ -58,6 +58,28 @@ class ShadowedSiblingMixinSite:
     mixin_method_line: int
     mixin_qualname: str
 
+    def describe(self) -> str:
+        return (
+            f"`{self.subclass_qualname}.{self.method_name}` resolves in C3 MRO to "
+            f"no-op stub `{self.base_qualname}.{self.method_name}` BEFORE sibling mixin "
+            f"`{self.mixin_qualname}.{self.method_name}`, silently disabling the mixin; "
+            f"have `{self.mixin_qualname}` inherit from `{self.base_qualname}` (or place "
+            f"it ahead of `{self.base_qualname}` in the base list)."
+        )
+
+
+@dataclass(frozen=True)
+class FieldShadowedSiblingMixinSite(ShadowedSiblingMixinSite):
+    """One MI shadowing site where a dataclass field hides a sibling mixin method at runtime."""
+
+    def describe(self) -> str:
+        return (
+            f"`{self.subclass_qualname}.{self.method_name}` inherits dataclass field "
+            f"`{self.base_qualname}.{self.method_name}` which shadows sibling mixin method "
+            f"`{self.mixin_qualname}.{self.method_name}` at runtime (instance attribute "
+            f"hides callable); rename the field or the method."
+        )
+
 
 @dataclass(frozen=True)
 class ClassMethodStubSite(RestatingSite):
@@ -68,6 +90,7 @@ class ClassMethodStubSite(RestatingSite):
     is_abstract: bool
     is_noop_stub: bool
     is_raise_only: bool
+    is_property: bool = False
 
 
 @dataclass(frozen=True)
@@ -112,6 +135,16 @@ def _is_raise_only_body(func: FunctionNode) -> bool:
     return len(body) == 1 and isinstance(body[0], ast.Raise)
 
 
+_PROPERTY_DECORATOR_NAMES = frozenset({"property", "cached_property"})
+
+
+def _is_property_method(func: FunctionNode) -> bool:
+    return any(
+        ast.unparse(dec).rsplit(".", 1)[-1] in _PROPERTY_DECORATOR_NAMES
+        for dec in func.decorator_list
+    )
+
+
 class _ClassMethodStubCollector(ShallowMethodVisitor):
     """Collect per-method stub flags for all classes in one parsed module."""
 
@@ -143,6 +176,7 @@ class _ClassMethodStubCollector(ShallowMethodVisitor):
                 is_abstract=_is_abstract_method(node),
                 is_noop_stub=_is_noop_stub_body(node),
                 is_raise_only=_is_raise_only_body(node),
+                is_property=_is_property_method(node),
             )
         )
 
@@ -323,6 +357,62 @@ def _find_shadowed_sites_from_compact(
                     )
                 )
                 break
+
+        field_providers: dict[str, list[str]] = {}
+        for ancestor in ancestors:
+            anc_cls = class_index.classes_by_symbol.get(ancestor)
+            if anc_cls is None:
+                continue
+            dc_decl = anc_cls.dataclass_declaration
+            if not dc_decl:
+                continue
+            for field_decl in dc_decl.fields:
+                field_name = field_decl.name
+                if field_name.startswith("__") and field_name.endswith("__"):
+                    continue
+                field_providers.setdefault(field_name, []).append(ancestor)
+        for field_name, field_ancestors in sorted(field_providers.items()):
+            if field_name in own_methods:
+                continue
+            method_providers = providers_by_method.get(field_name)
+            if not method_providers:
+                continue
+            matched = False
+            for field_anc in field_ancestors:
+                field_cls = class_index.classes_by_symbol.get(field_anc)
+                if field_cls is None:
+                    continue
+                field_mro = frozenset(c3_mros.get(field_anc, (field_anc,)))
+                for method_anc in method_providers:
+                    if method_anc == field_anc:
+                        continue
+                    method_mro = frozenset(c3_mros.get(method_anc, (method_anc,)))
+                    if method_anc in field_mro or field_anc in method_mro:
+                        continue
+                    method_site = methods_by_symbol[method_anc][field_name]
+                    if method_site.is_property or method_site.is_abstract:
+                        continue
+                    method_cls = class_index.classes_by_symbol.get(method_anc)
+                    if method_cls is None:
+                        continue
+                    sites.append(
+                        FieldShadowedSiblingMixinSite(
+                            subclass_file_path=indexed_sub.file_path,
+                            subclass_line=indexed_sub.line,
+                            subclass_qualname=indexed_sub.qualname,
+                            method_name=field_name,
+                            base_file_path=field_cls.file_path,
+                            base_method_line=field_cls.line,
+                            base_qualname=field_cls.qualname,
+                            mixin_file_path=method_cls.file_path,
+                            mixin_method_line=method_site.lineno,
+                            mixin_qualname=method_cls.qualname,
+                        )
+                    )
+                    matched = True
+                    break
+                if matched:
+                    break
     return tuple(sites)
 
 
@@ -472,11 +562,7 @@ class BaseMethodShadowsSiblingMixinDetector(
         for site in sites:
             findings.append(
                 self.build_finding(
-                    f"`{site.subclass_qualname}.{site.method_name}` resolves in C3 MRO to "
-                    f"no-op stub `{site.base_qualname}.{site.method_name}` BEFORE sibling mixin "
-                    f"`{site.mixin_qualname}.{site.method_name}`, silently disabling the mixin; "
-                    f"have `{site.mixin_qualname}` inherit from `{site.base_qualname}` (or place "
-                    f"it ahead of `{site.base_qualname}` in the base list).",
+                    site.describe(),
                     (
                         SourceLocation(
                             site.subclass_file_path,

@@ -245,8 +245,11 @@ class CodemodSelectorContext(IndexedSourceAuthority, ABC):
     ) -> Mapping[str, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef]:
         if self.ast_target_node_cache is not None:
             if (
-                self.module_node_cache is None
-                or len(self.module_node_cache) == len(self.sources_by_file_path)
+                self.ast_target_node_cache
+                and (
+                    self.module_node_cache is None
+                    or len(self.module_node_cache) == len(self.sources_by_file_path)
+                )
             ):
                 return self.ast_target_node_cache
             return _LazyAstTargetNodeMapping(self, self.ast_target_node_cache)
