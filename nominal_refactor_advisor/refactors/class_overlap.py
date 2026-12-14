@@ -114,6 +114,7 @@ from nominal_refactor_advisor.codemod_declaration_source import (
 )
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_payload import (
+    BooleanPayloadValueCodec,
     OptionalStringPayloadValueCodec,
     PayloadRecordArrayValueCodec,
     PayloadRecordValueCodec,
@@ -5574,6 +5575,9 @@ class CreateMixinOperation(RelocationStep, RepositorySourceReprovedOperation):
     home_module: str | None = codemod_payload_field(
         OptionalStringPayloadValueCodec(), default=None
     )
+    kwargify_callers: bool = codemod_payload_field(
+        BooleanPayloadValueCodec(), default=False
+    )
     """The module the mixin is declared in when declaring it beside the anchor
     closes an import cycle: an existing module, or a new one in its package. The
     mixin is created beside the anchor, moved there, then composed."""
@@ -5627,7 +5631,7 @@ class CreateMixinOperation(RelocationStep, RepositorySourceReprovedOperation):
     def first_step(self) -> CreateMixinOperation:
         """The mixin declared beside its anchor, composed by nobody yet."""
 
-        return replace(self, composers=())
+        return replace(self, composers=(), kwargify_callers=False)
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot
@@ -5647,9 +5651,19 @@ class CreateMixinOperation(RelocationStep, RepositorySourceReprovedOperation):
         if move is not None:
             moves = (move,)
             mixin = SourceRewriteTarget(file_path=move.destination_path, qualname=mixin.qualname)
+        keywordings: tuple[RepositorySourceReprovedOperation, ...] = ()
+        if self.kwargify_callers:
+            verdicts = snapshot.class_overlap_verdicts
+            cured = self.keyword_cure(snapshot, only_when_keyword_only=False)
+            keywordings = tuple(
+                KeywordizeConstructionOperation(target=source_rewrite_target(indexed))
+                for symbol in cured
+                if (indexed := verdicts.class_index.class_for(symbol)) is not None
+            )
         return in_order_edits(
             snapshot,
             (
+                *keywordings,
                 self.first_step,
                 *moves,
                 *(
@@ -5661,13 +5675,19 @@ class CreateMixinOperation(RelocationStep, RepositorySourceReprovedOperation):
             rationale,
         )
 
-    def keyword_cure(self, snapshot: CodemodSourceSnapshot) -> tuple[str, ...]:
+    def keyword_cure(
+        self,
+        snapshot: CodemodSourceSnapshot,
+        *,
+        only_when_keyword_only: bool = True,
+    ) -> tuple[str, ...]:
         """The composers and descendants a call builds by position, among those
-        composing the keyword-only mixin makes keyword-only: each is bound by
-        keyword at an earlier stage. A family that hands its class on as a value
-        refuses here, before any rewrite."""
+        composing the keyword-only mixin makes keyword-only (or all composers
+        when `only_when_keyword_only=False`): each is bound by keyword at an
+        earlier stage. A family that hands its class on as a value refuses here,
+        before any rewrite."""
 
-        if not self.creation(snapshot).keyword_only:
+        if only_when_keyword_only and not self.creation(snapshot).keyword_only:
             return ()
         verdicts = snapshot.class_overlap_verdicts
         family = tuple(

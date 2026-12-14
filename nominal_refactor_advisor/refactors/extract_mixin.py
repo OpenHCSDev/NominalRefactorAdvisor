@@ -60,6 +60,7 @@ class ExtractMixinOperation(CreateMixinOperation):
         mixin_name: str,
         docstring: str,
         home_module: str | None = None,
+        kwargify_callers: bool = False,
     ) -> Self:
         """Select the real anchor and every composer once, for CLI and SDK calls."""
 
@@ -73,6 +74,7 @@ class ExtractMixinOperation(CreateMixinOperation):
             composers=sources,
             extracted_from=sources,
             home_module=home_module,
+            kwargify_callers=kwargify_callers,
         )
 
     def creation(self, snapshot: CodemodSourceSnapshot) -> MixinCreation:

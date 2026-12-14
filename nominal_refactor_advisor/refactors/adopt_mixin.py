@@ -43,7 +43,12 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceTextSpanReplacement,
 )
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from nominal_refactor_advisor.class_index import CompactRepositoryPublicExposureIndex
 from nominal_refactor_advisor.class_mro import NativeMroBase
+from nominal_refactor_advisor.installed_ancestry import (
+    InstalledAncestry,
+    installed_external_ancestry,
+)
 from nominal_refactor_advisor.refactors.answered_method import MroResolvedMember
 from nominal_refactor_advisor.refactors.class_base import (
     BASES_READ_AT_CREATION,
@@ -340,6 +345,353 @@ def _parse_replace_members(
     return tuple(pairs)
 
 
+
+@dataclass(frozen=True)
+class _SelfAttributeRead:
+    """One `self.<attr>` load inside an adopted mixin method."""
+
+    attr: str
+    lineno: int
+
+
+_NON_INSTANCE_METHOD_DECORATORS = frozenset(
+    {"staticmethod", "classmethod", "abstractmethod"}
+)
+_DYNAMIC_GETATTR_MEMBERS = frozenset({"__getattr__", "__getattribute__"})
+_ABSTRACT_BASE_SYMBOLS = frozenset({"abc.ABC", "typing.Protocol", "typing_extensions.Protocol"})
+
+
+def _decorator_simple_name(decorator: ast.expr) -> str | None:
+    target = decorator.func if isinstance(decorator, ast.Call) else decorator
+    if isinstance(target, ast.Name):
+        return target.id
+    if isinstance(target, ast.Attribute):
+        return target.attr
+    return None
+
+
+def _self_parameter_name(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> str | None:
+    for decorator in node.decorator_list:
+        if _decorator_simple_name(decorator) in _NON_INSTANCE_METHOD_DECORATORS:
+            return None
+    positional = (*node.args.posonlyargs, *node.args.args)
+    return positional[0].arg if positional else None
+
+
+def _setattr_attr_name(call: ast.Call, self_name: str) -> str | None:
+    is_setattr = (
+        isinstance(call.func, ast.Name) and call.func.id == "setattr"
+    ) or (
+        isinstance(call.func, ast.Attribute)
+        and call.func.attr == "__setattr__"
+        and isinstance(call.func.value, ast.Name)
+        and call.func.value.id == "object"
+    )
+    if not is_setattr or len(call.args) < 2:
+        return None
+    receiver, attr_expr = call.args[0], call.args[1]
+    if (
+        isinstance(receiver, ast.Name)
+        and receiver.id == self_name
+        and isinstance(attr_expr, ast.Constant)
+        and isinstance(attr_expr.value, str)
+    ):
+        return attr_expr.value
+    return None
+
+
+def _hasattr_attr_name(call: ast.Call, self_name: str) -> str | None:
+    if (
+        not isinstance(call.func, ast.Name)
+        or call.func.id != "hasattr"
+        or len(call.args) != 2
+    ):
+        return None
+    receiver, attr_expr = call.args[0], call.args[1]
+    if (
+        isinstance(receiver, ast.Name)
+        and receiver.id == self_name
+        and isinstance(attr_expr, ast.Constant)
+        and isinstance(attr_expr.value, str)
+    ):
+        return attr_expr.value
+    return None
+
+
+class _SelfAttributeAccessVisitor(ast.NodeVisitor):
+    """Collect `self.<attr>` loads, stores, and `hasattr(self, ...)` guards in one method scope."""
+
+    def __init__(self, self_name: str) -> None:
+        self._self_name = self_name
+        self.reads: list[_SelfAttributeRead] = []
+        self.writes: set[str] = set()
+        self.guarded: set[str] = set()
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        del node
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        del node
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        del node
+
+    def visit_Call(self, node: ast.Call) -> None:
+        written = _setattr_attr_name(node, self._self_name)
+        if written is not None:
+            self.writes.add(written)
+        guarded = _hasattr_attr_name(node, self._self_name)
+        if guarded is not None:
+            self.guarded.add(guarded)
+        self.generic_visit(node)
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if isinstance(node.value, ast.Name) and node.value.id == self._self_name:
+            if isinstance(node.ctx, ast.Store):
+                self.writes.add(node.attr)
+            elif isinstance(node.ctx, ast.Load) and not (
+                node.attr.startswith("__") and node.attr.endswith("__")
+            ):
+                self.reads.append(_SelfAttributeRead(attr=node.attr, lineno=node.lineno))
+        self.generic_visit(node)
+
+
+def _slots_names(value: ast.expr) -> tuple[str, ...]:
+    if isinstance(value, ast.Constant) and isinstance(value.value, str):
+        return (value.value,)
+    if isinstance(value, (ast.Tuple, ast.List, ast.Set)):
+        return tuple(
+            elt.value
+            for elt in value.elts
+            if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+        )
+    return ()
+
+
+def _statement_declared_names(stmt: ast.stmt) -> tuple[str, ...]:
+    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return (stmt.name,)
+    if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+        return (stmt.target.id,)
+    if isinstance(stmt, ast.Assign):
+        return tuple(
+            target.id for target in stmt.targets if isinstance(target, ast.Name)
+        )
+    return ()
+
+
+def _class_provided_attributes(
+    class_node: ast.ClassDef,
+    *,
+    excluded_members: frozenset[str] = frozenset(),
+) -> tuple[frozenset[str], bool]:
+    """Return `(attributes_provided_on_self, defines_dynamic_getattr)` for one class body."""
+
+    provided: set[str] = set()
+    has_dynamic_getattr = False
+    for stmt in class_node.body:
+        declared = _statement_declared_names(stmt)
+        if excluded_members and any(name in excluded_members for name in declared):
+            continue
+        provided.update(declared)
+        if any(name in _DYNAMIC_GETATTR_MEMBERS for name in declared):
+            has_dynamic_getattr = True
+        if isinstance(stmt, ast.Assign):
+            for target in stmt.targets:
+                if isinstance(target, ast.Name) and target.id == "__slots__":
+                    provided.update(_slots_names(stmt.value))
+        elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            self_name = _self_parameter_name(stmt)
+            if self_name is None:
+                continue
+            visitor = _SelfAttributeAccessVisitor(self_name)
+            for body_stmt in stmt.body:
+                visitor.visit(body_stmt)
+            provided.update(visitor.writes)
+    return frozenset(provided), has_dynamic_getattr
+
+
+class _AdoptedSelfAttributeContract:
+    """Verify every `self.<attr>` read by newly inherited mixin methods exists on the adopter."""
+
+    def __init__(self, snapshot: CodemodSourceSnapshot) -> None:
+        self._snapshot = snapshot
+        self._class_nodes: dict[str, ast.ClassDef] = {}
+        self._unscanned = CompactRepositoryPublicExposureIndex(())
+        self._installed_cache: dict[str, InstalledAncestry | None] = {}
+
+    def _class_node(self, symbol: str) -> ast.ClassDef | None:
+        if symbol in self._class_nodes:
+            return self._class_nodes[symbol]
+        indexed = self._snapshot.required_class_family_index.classes_by_symbol.get(symbol)
+        if indexed is None:
+            return None
+        node = ResolvedClassTarget.from_rewrite_target(
+            self._snapshot,
+            SourceRewriteTarget.for_symbol(indexed.file_path, indexed.qualname),
+        ).node
+        self._class_nodes[symbol] = node
+        return node
+
+    def _provided_for_order(
+        self,
+        order: tuple[str, ...],
+        *,
+        adopter_symbol: str,
+        excluded_on_adopter: frozenset[str],
+    ) -> frozenset[str] | None:
+        """All attributes known to exist on `self` along `order`, or None if unprovably dynamic."""
+
+        provided: set[str] = set()
+        classes = self._snapshot.required_class_family_index.classes_by_symbol
+        for symbol in order:
+            if NativeMroBase.for_qualified_name(symbol) is not None:
+                continue
+            if symbol in classes:
+                node = self._class_node(symbol)
+                if node is None:
+                    return None
+                excluded = excluded_on_adopter if symbol == adopter_symbol else frozenset()
+                attrs, dynamic = _class_provided_attributes(node, excluded_members=excluded)
+                if dynamic:
+                    return None
+                provided.update(attrs)
+                continue
+            ancestry = installed_external_ancestry(
+                symbol, self._unscanned, self._installed_cache
+            )
+            if ancestry is None:
+                return None
+            if ancestry.member_names & _DYNAMIC_GETATTR_MEMBERS:
+                return None
+            provided.update(ancestry.member_names)
+        return frozenset(provided)
+
+    def _is_abstract_class(self, symbol: str, order: tuple[str, ...] = ()) -> bool:
+        if any(base in _ABSTRACT_BASE_SYMBOLS for base in order):
+            return True
+        node = self._class_node(symbol)
+        if node is None:
+            return False
+        return any(
+            isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and any(_decorator_simple_name(dec) == "abstractmethod" for dec in stmt.decorator_list)
+            for stmt in node.body
+        )
+
+    def _concrete_descendants_provide(
+        self,
+        attr: str,
+        adopter_symbol: str,
+        overrides: dict[str, tuple[str, ...]],
+    ) -> bool:
+        family_index = self._snapshot.required_class_family_index
+        verdicts = self._snapshot.class_overlap_verdicts
+        concrete_descendants = [
+            descendant
+            for descendant in sorted(family_index.descendant_symbols(adopter_symbol))
+            if descendant in family_index.classes_by_symbol
+            and not self._is_abstract_class(descendant)
+        ]
+        if not concrete_descendants:
+            return False
+        for descendant in concrete_descendants:
+            try:
+                descendant_order = verdicts.linearized_with(descendant, overrides)
+            except (NeedsInput, ValueError):
+                return False
+            descendant_provided = self._provided_for_order(
+                descendant_order,
+                adopter_symbol="",
+                excluded_on_adopter=frozenset(),
+            )
+            if descendant_provided is not None and attr not in descendant_provided:
+                return False
+        return True
+
+    def missing_reads(
+        self,
+        *,
+        adopter_symbol: str,
+        old_order: tuple[str, ...],
+        new_order: tuple[str, ...],
+        overrides: dict[str, tuple[str, ...]],
+        own_before: frozenset[str],
+        own_after: frozenset[str],
+        excluded_on_adopter: frozenset[str],
+        offered: frozenset[str],
+        drop_members: frozenset[str],
+        mixin_lineage: frozenset[str],
+        resolver: MemberResolver,
+    ) -> tuple[str, ...]:
+        required_reads: list[tuple[str, str, str, str, int]] = []
+        classes = self._snapshot.required_class_family_index.classes_by_symbol
+        for member in sorted(offered | drop_members):
+            provider = resolver.answer(member, new_order, own_after)
+            if provider is None or provider not in mixin_lineage:
+                continue
+            if resolver.answer(member, old_order, own_before) == provider:
+                continue
+            provider_indexed = classes.get(provider)
+            provider_node = self._class_node(provider)
+            if provider_indexed is None or provider_node is None:
+                continue
+            for stmt in provider_node.body:
+                if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                if stmt.name != member:
+                    continue
+                self_name = _self_parameter_name(stmt)
+                if self_name is None:
+                    continue
+                visitor = _SelfAttributeAccessVisitor(self_name)
+                for body_stmt in stmt.body:
+                    visitor.visit(body_stmt)
+                for read in visitor.reads:
+                    if read.attr in visitor.guarded or read.attr in visitor.writes:
+                        continue
+                    required_reads.append(
+                        (
+                            provider_indexed.qualname,
+                            provider_indexed.file_path,
+                            member,
+                            read.attr,
+                            read.lineno,
+                        )
+                    )
+        if not required_reads:
+            return ()
+        provided = self._provided_for_order(
+            new_order,
+            adopter_symbol=adopter_symbol,
+            excluded_on_adopter=excluded_on_adopter,
+        )
+        if provided is None:
+            return ()
+        adopter_is_abstract = self._is_abstract_class(adopter_symbol, new_order)
+        refusals: list[str] = []
+        seen: set[tuple[str, str, str]] = set()
+        for provider_qualname, provider_file, member, attr, lineno in required_reads:
+            if attr in provided:
+                continue
+            if adopter_is_abstract and self._concrete_descendants_provide(
+                attr, adopter_symbol, overrides
+            ):
+                continue
+            key = (provider_qualname, member, attr)
+            if key in seen:
+                continue
+            seen.add(key)
+            refusals.append(
+                f"adopted `{provider_qualname}.{member}` reads `self.{attr}` "
+                f"({provider_file}:{lineno}), which `{adopter_symbol}` does not "
+                "declare or assign"
+            )
+        return tuple(refusals)
+
+
 @dataclass(frozen=True, kw_only=True)
 class AdoptMixinOperation(RepositorySourceReprovedOperation):
     """Add a shared mixin/capability base to multiple target classes, wire imports,
@@ -388,6 +740,7 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
         mixin_order = verdicts.linearized(mixin_symbol)
         mixin_lineage = frozenset(mixin_order)
         resolver = MemberResolver(snapshot)
+        self_attr_contract = _AdoptedSelfAttributeContract(snapshot)
         offered = resolver.offered_members(mixin_order)
         placements: dict[str, type[MixinPlacement]] = {}
         for adopter_class, adopter_symbol, own_members in adopters:
@@ -438,6 +791,24 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
                             reads.described(member, member in drop_members)
                             for member in observed
                         )
+                    )
+                    continue
+                missing_attrs = self_attr_contract.missing_reads(
+                    adopter_symbol=adopter_symbol,
+                    old_order=old_order,
+                    new_order=new_order,
+                    overrides=overrides,
+                    own_before=own_members,
+                    own_after=kept_members,
+                    excluded_on_adopter=drop_members | replaced_old_members,
+                    offered=offered,
+                    drop_members=drop_members,
+                    mixin_lineage=mixin_lineage,
+                    resolver=resolver,
+                )
+                if missing_attrs:
+                    refusals.append(
+                        f"{placement.label}: " + "; ".join(missing_attrs)
                     )
                     continue
                 for member in moved:
