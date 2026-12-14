@@ -13,7 +13,15 @@ import ast
 from dataclasses import dataclass
 
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
+from nominal_refactor_advisor.codemod_runtime import (
+    CodemodSourceSnapshot,
+    FindingRecipeEvaluation,
+    RefactorRecipe,
+)
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.models import RefactorFinding
+from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
 from nominal_refactor_advisor.codemod_source_edits import (
     NominalSourceEdit,
     SourceSpanEdit,
@@ -132,6 +140,54 @@ def _class_line_bounds(node: ast.ClassDef) -> tuple[int, int]:
     return start_line, end_line
 
 
+def _has_external_mixin_references(
+    snapshot: CodemodSourceSnapshot,
+    mixin_file_path: str,
+    mixin_name: str,
+    owner_file_path: str,
+    owner_node: ast.ClassDef,
+) -> bool:
+    """True when `mixin_name` is referenced outside its definition, owner base list, or owner import."""
+    for parsed in snapshot.parsed_modules:
+        if mixin_name not in parsed.source:
+            continue
+        file_path = parsed.file_path
+        tree = parsed.module
+        if not isinstance(tree, ast.Module):
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef):
+                if file_path == mixin_file_path and node.name == mixin_name:
+                    continue
+            if isinstance(node, ast.ImportFrom):
+                if file_path == owner_file_path:
+                    continue
+                if any(alias.name == mixin_name or alias.asname == mixin_name for alias in node.names):
+                    return True
+                continue
+            if isinstance(node, ast.Name) and node.id == mixin_name:
+                if file_path == owner_file_path and any(
+                    node is base or any(child is node for child in ast.walk(base))
+                    for base in owner_node.bases
+                ):
+                    continue
+                return True
+            if isinstance(node, ast.Attribute) and node.attr == mixin_name:
+                if file_path == owner_file_path and any(
+                    node is base or any(child is node for child in ast.walk(base))
+                    for base in owner_node.bases
+                ):
+                    continue
+                return True
+            if isinstance(node, ast.Constant) and node.value == mixin_name:
+                return True
+    return False
+
+
+def _has_annassign_fields(node: ast.ClassDef) -> bool:
+    return any(isinstance(stmt, ast.AnnAssign) for stmt in node.body)
+
+
 @dataclass(frozen=True, kw_only=True)
 class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
     """Fold a single-consumer mixin back into its sole concrete owner and delete the mixin."""
@@ -154,6 +210,27 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
                 NeededInput.SOURCE_CHANGE,
             )
         owner = OverlapClass.for_symbol(snapshot, concrete_descendants[0].symbol)
+        if mixin.file_path != owner.file_path:
+            raise NeedsInput(
+                f"cross-file mixin `{mixin.qualname}` -> `{owner.qualname}` requires manual import reconciliation.",
+                NeededInput.PROOF,
+            )
+        if _has_external_mixin_references(
+            snapshot,
+            mixin.file_path,
+            mixin.facts.simple_name,
+            owner.file_path,
+            owner.node,
+        ):
+            raise NeedsInput(
+                f"`{mixin.qualname}` is referenced outside `{owner.qualname}`'s base list.",
+                NeededInput.PROOF,
+            )
+        if _has_annassign_fields(mixin.node) and _has_annassign_fields(owner.node):
+            raise NeedsInput(
+                f"both `{mixin.qualname}` and `{owner.qualname}` declare annotated fields; check dataclass field ordering before collapsing.",
+                NeededInput.PROOF,
+            )
         owner_source = snapshot.sources_by_file_path[owner.file_path]
         mixin_source = snapshot.sources_by_file_path[mixin.file_path]
         owner_header = ClassHeaderSpanSourceAuthority(owner.node, owner_source)
@@ -262,4 +339,44 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
         return tuple(edits)
 
 
-__all__ = ("CollapseSingleConsumerMixinOperation",)
+def evaluate_collapse_mixin_finding(
+    synthesizer: FindingRecipeSynthesizer,
+    finding: RefactorFinding,
+    context: CodemodSelectorContext,
+) -> FindingRecipeEvaluation:
+    """Synthesize an executable collapse-mixin recipe for a P141 finding."""
+    if len(finding.evidence) < 2:
+        return synthesizer.rejected_evaluation(
+            "a single-consumer mixin finding names the mixin and its sole concrete owner",
+            (NeededInput.PROOF,),
+        )
+    snapshot = context.execution_snapshot()
+    index = snapshot.overlap_class_index
+    mixin_ev, owner_ev = finding.evidence[0], finding.evidence[1]
+    mixin_sym = index.symbol_for(file_path=mixin_ev.file_path, qualname=mixin_ev.symbol)
+    if mixin_sym is None or mixin_sym not in index.classes_by_symbol:
+        return synthesizer.rejected_evaluation(
+            f"`{mixin_ev.symbol}` is no longer present in the class index",
+            (NeededInput.PROOF,),
+        )
+    mixin_cls = index.classes_by_symbol[mixin_sym]
+    operation = CollapseSingleConsumerMixinOperation(
+        target=source_rewrite_target(mixin_cls),
+    )
+    try:
+        recipe = RefactorRecipe(
+            recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+            reason=(
+                f"Folds single-consumer mixin `{mixin_ev.symbol}` back into its sole "
+                f"concrete owner `{owner_ev.symbol}` and deletes `{mixin_ev.symbol}`."
+            ),
+        ).with_proved_operation(operation, context)
+    except (NeedsInput, ValueError) as error:
+        return synthesizer.stopped_evaluation(error)
+    return synthesizer.executable_evaluation(recipe)
+
+
+__all__ = (
+    "CollapseSingleConsumerMixinOperation",
+    "evaluate_collapse_mixin_finding",
+)
