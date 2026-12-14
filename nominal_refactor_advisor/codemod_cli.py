@@ -2441,7 +2441,7 @@ class CodemodInvocation(ParsedAnalysisInvocation):
             ),
             source_policy=PythonSourcePathPolicy(include_tests=not bool(self.args.exclude_tests)),
             verb=self.verb_cls,
-            auto_context=not bool(self.args.no_auto_context),
+            auto_context=True,
             exclude_paths=tuple(
                 str(inputs.normalized_path(Path(path)))
                 for path in (self.args.exclude_path if self.args.exclude_path else ())

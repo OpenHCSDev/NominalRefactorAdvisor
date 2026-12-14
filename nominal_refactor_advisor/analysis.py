@@ -4634,11 +4634,6 @@ def analyze_detector_types(
                 findings.extend(
                     detector._collect_findings_from_graph(graph, modules, config)
                 )
-    if config.excluded_pattern_ids:
-        excluded = frozenset(config.excluded_pattern_ids)
-        findings = [
-            finding for finding in findings if finding.pattern_id not in excluded
-        ]
     return SortedFindingsAuthority.sort(findings)
 
 
@@ -5540,11 +5535,6 @@ class IncrementalAnalysisCacheResolver:
                 *global_findings.findings,
             ]
         )
-        if self._config.excluded_pattern_ids:
-            excluded = frozenset(self._config.excluded_pattern_ids)
-            findings = [
-                finding for finding in findings if finding.pattern_id not in excluded
-            ]
         return IncrementalAnalysisResult(
             findings=(
                 findings

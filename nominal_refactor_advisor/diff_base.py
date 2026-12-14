@@ -869,60 +869,6 @@ def _build_touched_family_contexts(
     return tuple(contexts)
 
 
-@dataclass(frozen=True)
-class ClassCompleteAllowSpec:
-    """One `--class-complete-allow PATTERN:file:line` exception specification."""
-
-    raw: str
-    class_token: str
-    file_path: str
-    line: int
-
-    @classmethod
-    def parse(cls, raw: str) -> ClassCompleteAllowSpec:
-        text = raw.strip()
-        pattern_part, sep_first, rest = text.partition(":")
-        file_part, sep_last, line_part = rest.rpartition(":")
-        pattern_name = pattern_part.strip()
-        file_name = file_part.strip()
-        if not all((sep_first, sep_last, pattern_name, file_name)):
-            raise DiffBaseArgumentError(
-                f"invalid --class-complete-allow {raw!r}; expected PATTERN:file:line "
-                "(e.g. P37:train_offbox/foo.py:42 or family_flattened:train_offbox/foo.py:42)"
-            )
-        try:
-            line = int(line_part.strip())
-        except ValueError as error:
-            raise DiffBaseArgumentError(
-                f"invalid line number in --class-complete-allow {raw!r}; expected integer after final ':'"
-            ) from error
-        if line < 1:
-            raise DiffBaseArgumentError(
-                f"invalid line number {line} in --class-complete-allow {raw!r}; must be >= 1"
-            )
-        return cls(
-            raw=text,
-            class_token=pattern_name.upper(),
-            file_path=file_name.replace("\\", "/").lstrip("./"),
-            line=line,
-        )
-
-    def matches(self, finding: RefactorFinding) -> bool:
-        loc = finding.primary_evidence
-        if loc is None or loc.line != self.line:
-            return False
-        norm_path = loc.file_path.replace("\\", "/").lstrip("./")
-        if norm_path != self.file_path and not norm_path.endswith(f"/{self.file_path}"):
-            return False
-        pattern_tokens = (
-            f"P{finding.pattern_id.value}",
-            str(finding.pattern_id.value),
-            finding.pattern_id.name.upper(),
-            finding.detector_id.upper(),
-        )
-        return self.class_token in pattern_tokens
-
-
 def resolve_detector_ids_for_class_tokens(
     raw_tokens: Sequence[str],
     *,
@@ -976,21 +922,11 @@ def resolve_detector_ids_for_class_tokens(
 
 
 @dataclass(frozen=True)
-class ClassCompleteAllowedMatch(DataclassJsonReport):
-    """One surviving finding explicitly exempted via `--class-complete-allow`."""
-
-    allow_spec: str
-    finding: RefactorFinding
-
-
-@dataclass(frozen=True)
 class ClassCompleteAuditReport(DataclassJsonReport):
     """Whole-package survivor audit for pattern classes touched by a diff or `--class`."""
 
     checked_detector_ids: tuple[str, ...]
     survivors: tuple[RefactorFinding, ...]
-    allowed_exceptions: tuple[ClassCompleteAllowedMatch, ...] = ()
-    unmatched_allows: tuple[str, ...] = ()
     audit_seconds: float = 0.0
 
     def class_tally(self) -> str:
@@ -1018,32 +954,13 @@ class ClassCompleteAuditReport(DataclassJsonReport):
                     f"- [P{finding.pattern_id.value} {finding.detector_id}] "
                     f"`{where}` {symbol}— {finding.summary}"
                 )
+                lines.append(_fix_line(finding))
         elif self.checked_detector_ids:
             lines.append("")
             lines.append(
-                f"## CLASS-COMPLETE: PASSED (0 unallowed survivors across "
+                f"## CLASS-COMPLETE: PASSED (0 survivors across "
                 f"{', '.join(self.checked_detector_ids)})"
             )
-        if self.allowed_exceptions:
-            lines.append("")
-            lines.append(
-                f"## CLASS-COMPLETE ALLOWED EXCEPTIONS ({len(self.allowed_exceptions)})"
-            )
-            for item in self.allowed_exceptions:
-                loc = item.finding.primary_evidence
-                where = f"{loc.file_path}:{loc.line}" if loc is not None else ""
-                lines.append(
-                    f"- [allow `{item.allow_spec}`] "
-                    f"[P{item.finding.pattern_id.value} {item.finding.detector_id}] "
-                    f"`{where}` — {item.finding.summary}"
-                )
-        if self.unmatched_allows:
-            lines.append("")
-            lines.append(
-                f"## CLASS-COMPLETE UNMATCHED ALLOWS ({len(self.unmatched_allows)})"
-            )
-            for spec in self.unmatched_allows:
-                lines.append(f"- `{spec}` (matched no surviving finding)")
         return lines
 
     def format_standalone_markdown(self) -> str:
@@ -1054,7 +971,6 @@ class ClassCompleteAuditReport(DataclassJsonReport):
             "",
             (
                 f"Status: {status} | Survivors: {len(self.survivors)} | "
-                f"Allowed: {len(self.allowed_exceptions)} | "
                 f"Wall: {self.audit_seconds:.2f}s"
             ),
             *self.format_markdown_lines(),
@@ -1068,16 +984,13 @@ def _run_class_complete_audit_on_modules(
     detector_ids: Sequence[str],
     config: DetectorConfig,
     repo_root: Path,
-    allow_specs: Sequence[ClassCompleteAllowSpec],
 ) -> ClassCompleteAuditReport:
     t_audit = time.perf_counter()
-    target_ids = tuple(sorted(set(detector_ids)))
+    target_ids = tuple(dict.fromkeys(detector_ids))
     if not target_ids or not head_modules:
         return ClassCompleteAuditReport(
             checked_detector_ids=target_ids,
             survivors=(),
-            allowed_exceptions=(),
-            unmatched_allows=tuple(spec.raw for spec in allow_specs),
             audit_seconds=round(time.perf_counter() - t_audit, 3),
         )
     selected_detectors = tuple(
@@ -1092,24 +1005,9 @@ def _run_class_complete_audit_on_modules(
         config,
         detector_types=selected_detectors,
     )
-    normalized = tuple(
+    survivors = [
         _normalize_finding_paths(finding, repo_root) for finding in raw_findings
-    )
-    survivors: list[RefactorFinding] = []
-    allowed_matches: list[ClassCompleteAllowedMatch] = []
-    matched_specs: set[str] = set()
-    for finding in normalized:
-        matched_spec = next(
-            (spec for spec in allow_specs if spec.matches(finding)),
-            None,
-        )
-        if matched_spec is not None:
-            matched_specs.add(matched_spec.raw)
-            allowed_matches.append(
-                ClassCompleteAllowedMatch(allow_spec=matched_spec.raw, finding=finding)
-            )
-        else:
-            survivors.append(finding)
+    ]
 
     def _sort_key(finding: RefactorFinding) -> tuple[str, str, int, str]:
         loc = finding.primary_evidence
@@ -1121,15 +1019,9 @@ def _run_class_complete_audit_on_modules(
         )
 
     survivors.sort(key=_sort_key)
-    allowed_matches.sort(key=lambda item: _sort_key(item.finding))
-    unmatched = tuple(
-        spec.raw for spec in allow_specs if spec.raw not in matched_specs
-    )
     return ClassCompleteAuditReport(
         checked_detector_ids=target_ids,
         survivors=tuple(survivors),
-        allowed_exceptions=tuple(allowed_matches),
-        unmatched_allows=unmatched,
         audit_seconds=round(time.perf_counter() - t_audit, 3),
     )
 
@@ -1138,7 +1030,6 @@ def run_class_zero_audit(
     requested_paths: Sequence[Path],
     *,
     target_class_tokens: Sequence[str],
-    class_complete_allow: Sequence[str],
     config: DetectorConfig,
     source_policy: PythonSourcePathPolicy,
     cache_dir: Path | None,
@@ -1150,9 +1041,6 @@ def run_class_zero_audit(
 
     detector_ids = resolve_detector_ids_for_class_tokens(
         target_class_tokens, config=config
-    )
-    allow_specs = tuple(
-        ClassCompleteAllowSpec.parse(raw) for raw in class_complete_allow
     )
     anchor = (requested_paths[0] if requested_paths else Path.cwd()).resolve()
     anchor_dir = anchor if anchor.is_dir() else anchor.parent
@@ -1182,13 +1070,12 @@ def run_class_zero_audit(
                 detector_ids=detector_ids,
                 config=config,
                 repo_root=repo_root,
-                allow_specs=allow_specs,
-            )
+                    )
 
 
 @dataclass(frozen=True)
 class UnverifiedZeroCallerCandidate:
-    """New capability method with 0 callers in a narrowed `--no-auto-context-root` subset."""
+    """New capability method with 0 callers in a partial-scope subset."""
 
     location: str
     symbol: str
@@ -1280,9 +1167,18 @@ class DiffBaseReport(DataclassJsonReport):
             )
             if hint_bases:
                 sample_bases = " ".join(hint_bases[:3])
+                sample_files = " ".join(
+                    dict.fromkeys(
+                        ctx.location.file_path
+                        for ctx in self.touched_family_contexts
+                        if ctx.primary_base in hint_bases
+                    )
+                )
                 lines.append(
-                    f"  -> Inspect family before duplicating siblings: `nra query mro {sample_bases}` "
-                    f"or hoist shared behavior with `nra codemod hoist-base`."
+                    f"  -> Factor across the family in 1 step instead of duplicating siblings: "
+                    f"`nra query shared-members {sample_bases}` | "
+                    f"`nra codemod hoist-base` | "
+                    f"`nra --codemod-synthesize-class-plan {sample_files} --plan-out plan.json`"
                 )
         if self.new_findings:
             lines.append("")
@@ -1304,7 +1200,7 @@ class DiffBaseReport(DataclassJsonReport):
             for cand in self.unverified_zero_caller_candidates:
                 lines.append(
                     f"- `{cand.symbol}` (`{cand.location}`) — 0 callers in scanned subset; "
-                    f"run without `--no-auto-context-root` or `nra query symbol {cand.symbol}` to verify repo-wide callers."
+                    f"run `nra query symbol {cand.symbol}` or pass `--context-root` to verify repo-wide callers."
                 )
         if self.class_complete is not None:
             lines.extend(self.class_complete.format_markdown_lines())
@@ -1315,6 +1211,7 @@ class DiffBaseReport(DataclassJsonReport):
             )
             for finding in self.touched_symbol_existing:
                 lines.append(_finding_line(finding))
+                lines.append(_fix_line(finding))
         if self.gone_findings:
             lines.append("")
             lines.append(f"## GONE ({len(self.gone_findings)})")
@@ -1330,13 +1227,28 @@ def _finding_line(finding: RefactorFinding) -> str:
 
 
 def _fix_line(finding: RefactorFinding) -> str:
-    """The command that fixes `finding`, ready to paste, or a plain note that no
-    codemod covers it yet."""
+    """The command that fixes `finding`, ready to paste, with blast-radius scope
+    so doing the global factoring is visibly faster than a local workaround."""
 
+    sites = len(finding.evidence)
+    files = len({loc.file_path for loc in finding.evidence})
+    scope = (
+        f"{sites} sites across {files} file(s)"
+        if sites > 1 or files > 1
+        else "1 site"
+    )
     anchor = FixAnchor.of_finding(finding)
     if finding.detector_id not in codemod_detector_ids() or anchor is None:
-        return f"  fix: no codemod covers `{finding.detector_id}` yet; fix it at its owner"
-    return f"  fix: `{anchor.command()}` (read the plan, then add `--apply`)"
+        return (
+            f"  fix [{scope}]: no 1-command codemod for `{finding.detector_id}` yet; "
+            f"factor it at its owning class/module"
+        )
+    label = (
+        f"1-command global refactor — {scope}"
+        if sites > 1 or files > 1
+        else "1-command refactor"
+    )
+    return f"  fix [{label}]: `{anchor.command()}` (preview, then add `--apply`)"
 
 
 @cache
@@ -2703,7 +2615,6 @@ def run_diff_base_analysis(
     auto_context_root: bool,
     context_roots: Sequence[Path] = (),
     class_complete: bool = False,
-    class_complete_allow: Sequence[str] = (),
     target_class_tokens: Sequence[str] = (),
 ) -> DiffBaseReport:
     """Analyze changed Python files against `base_ref` and classify NEW/GONE/UNCHANGED."""
@@ -2715,7 +2626,6 @@ def run_diff_base_analysis(
         context_roots=tuple(str(path) for path in context_roots),
         auto_context_root=auto_context_root,
         class_complete=class_complete,
-        class_complete_allow=tuple(class_complete_allow),
         target_class_tokens=tuple(target_class_tokens),
         use_parse_cache=use_parse_cache,
         cache_dir=str(cache_dir) if cache_dir is not None else None,
@@ -2724,9 +2634,6 @@ def run_diff_base_analysis(
     environment = ReportEnvironment.capture()
     explicit_class_detector_ids = resolve_detector_ids_for_class_tokens(
         target_class_tokens, config=config
-    )
-    allow_specs = tuple(
-        ClassCompleteAllowSpec.parse(raw) for raw in class_complete_allow
     )
     submitted = DiffInputSelection.current().resolve(invocation, base_ref, source_policy)
     repo_root = submitted.submitted_ref.repo_root
@@ -2742,7 +2649,6 @@ def run_diff_base_analysis(
             empty_class_complete = run_class_zero_audit(
                 requested_paths,
                 target_class_tokens=target_class_tokens,
-                class_complete_allow=class_complete_allow,
                 config=config,
                 source_policy=source_policy,
                 cache_dir=cache_dir,
@@ -2754,8 +2660,6 @@ def run_diff_base_analysis(
             empty_class_complete = ClassCompleteAuditReport(
                 checked_detector_ids=(),
                 survivors=(),
-                allowed_exceptions=(),
-                unmatched_allows=tuple(spec.raw for spec in allow_specs),
                 audit_seconds=0.0,
             )
         return DiffBaseReport(
@@ -3033,8 +2937,7 @@ def run_diff_base_analysis(
                         detector_ids=audit_detector_ids,
                         config=config,
                         repo_root=repo_root,
-                        allow_specs=allow_specs,
-                    )
+                        )
 
                 StructuralProgress('Inspecting touched symbols and class families').publish()
                 changed_lines_by_file, whole_files = submitted.changed_lines, submitted.whole_files
