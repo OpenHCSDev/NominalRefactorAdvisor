@@ -521,3 +521,96 @@ def test_milestone_5_standalone_evaluators_resolve_via_for_finding() -> None:
         )
         evaluator = FindingRecipeEvaluator.for_finding(finding)
         assert evaluator is not None, f"No evaluator resolved for {det_id}"
+
+
+def test_milestone_6_wire_projection_builder_synthesizers_and_full_coverage_audit() -> None:
+    from nominal_refactor_advisor.detectors._base import IssueDetector
+
+    all_ids = {d.detector_id for d in IssueDetector.registered_detector_types()}
+    covered = codemod_detector_ids()
+    expected = {
+        "inline_wire_hand_map",
+        "stringly_typed_wire_read",
+        "family_member_flattened_to_builtin",
+        "dropped_carrier_field",
+        "bare_primitive_unit_scope_conflation",
+        "format_then_parse",
+        "projection_property_family",
+        "projection_builder_authority",
+        "structural_observation_projection",
+        "schema_accessor_family",
+        "derived_query_index_surface",
+        "keyed_record_infrastructure",
+        "finding_assembly_pipeline",
+        "finding_spec_build_boilerplate",
+        "finding_spec_construction_boilerplate",
+        "repeated_result_assembly_pipeline",
+        "repeated_consumer_dict_assembly",
+        "typed_candidate_cast_boilerplate",
+        "dotted_class_roster",
+        "repeated_local_regex_bundle",
+        "regex_group_extractor_family",
+        "generated_boundary_semantic_constant_mirror",
+        "dataclass_namespace_cli_mirror",
+        "environment_boolean_authority_drift",
+        "cross_module_axis_shadow_family",
+        "parallel_foreign_contract",
+        "mirrored_import_fallback",
+        "semantic_mirror_without_descent",
+        "semantic_witness_family",
+        "static_typed_observation_detector",
+        "accumulator_fold_family",
+        "lambda_fold",
+        "manual_structural_record_mechanics",
+        "manual_tensor_nbytes",
+        "repeated_oom_retry_loop",
+        "tuple_index_semantic_opacity",
+        "silent_except_fallback_swallow",
+        "non_exception_except_handler",
+        "partial_policy_bypass",
+        "borrowed_context_manager_entry",
+        "import_only_for_module_name",
+        "nominal_reflection_escape",
+        "nominal_instance_explicit_ordering",
+        "dynamic_self_field_selection",
+        "empty_literal_target_call",
+        "subclass_import_suitcase",
+        "fragmented_family_authority",
+        "implicit_self_contract_mixin",
+        "catalog_installing_mixin_family",
+        "single_site_family",
+        "numbered_sibling",
+        "structural_confusability",
+        "dataclass_field_shadowed_by_descriptor",
+    }
+    assert expected.issubset(covered), f"Missing: {expected - covered}"
+    assert len(covered) >= 187
+    assert len(covered) / len(all_ids) >= 0.95
+
+
+def test_milestone_6_standalone_evaluators_resolve_via_for_finding() -> None:
+    from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluator
+
+    for det_id in (
+        "inline_wire_hand_map",
+        "projection_property_family",
+        "finding_assembly_pipeline",
+        "dotted_class_roster",
+        "cross_module_axis_shadow_family",
+        "accumulator_fold_family",
+        "silent_except_fallback_swallow",
+        "import_only_for_module_name",
+        "fragmented_family_authority",
+    ):
+        finding = RefactorFinding(
+            detector_id=det_id,
+            pattern_id="P1",
+            title=det_id,
+            summary=det_id,
+            evidence=(SourceLocation(file_path="sample.py", line=1, symbol="Demo"),),
+            why="test",
+            capability_gap="test",
+            relation_context="Demo",
+        )
+        evaluator = FindingRecipeEvaluator.for_finding(finding)
+        assert evaluator is not None, f"No evaluator resolved for {det_id}"
