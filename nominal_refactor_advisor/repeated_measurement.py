@@ -28,7 +28,7 @@ from __future__ import annotations
 import ast
 import inspect
 from collections import defaultdict, deque
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import ClassVar
 
@@ -635,10 +635,16 @@ class MeasurementHistory:
         self.roots.setdefault(_root(argument), set()).add(argument)
 
 
-def repeated_measurements(graph: MeasurementGraph) -> list[RepeatedMeasurement]:
+def repeated_measurements(
+    graph: MeasurementGraph,
+    *,
+    only_files: frozenset[str] | None = None,
+) -> list[RepeatedMeasurement]:
     """Repeated readings with unchanged explicit inputs and no intervening known state effect."""
     repeats: list[RepeatedMeasurement] = []
     for facts in graph.functions:
+        if only_files is not None and facts.file not in only_files:
+            continue
         history = MeasurementHistory()
         for event in facts.events:
             if event.invalidates(graph, facts):
@@ -713,6 +719,79 @@ def _cached_module_function_facts(modules: Iterable[ParsedModule]) -> list[Funct
     return facts
 
 
+def _reachable_measurement_facts(
+    parsed: Sequence[tuple[str, ParsedModule]],
+    changed: frozenset[str],
+    candidate_paths: frozenset[str],
+    candidate_facts: list[FunctionFacts],
+) -> tuple[list[FunctionFacts], frozenset[str]]:
+    """Load the sound backward-reachable closure of modules that can reach any
+    measuring function, plus all `changed` modules. Every repeat in the full repo
+    must also appear in this subgraph (omitted modules can only add mutations)."""
+
+    loaded_paths: set[str] = set(candidate_paths)
+    facts: list[FunctionFacts] = list(candidate_facts)
+    changed_unloaded = [
+        module for path, module in parsed if path in changed and path not in loaded_paths
+    ]
+    if changed_unloaded:
+        loaded_paths.update(path for path, _ in parsed if path in changed)
+        facts.extend(_cached_module_function_facts(changed_unloaded))
+
+    active_names: set[str] = {fn.name for fn in candidate_facts if fn.measures}
+    # Close `active_names` over wrapper functions already inside `candidate_facts`
+    # before scanning `remaining`, so callers of those wrappers are never missed.
+    changed_seed = True
+    while changed_seed:
+        changed_seed = False
+        for fn in candidate_facts:
+            if fn.name in active_names:
+                continue
+            for event in fn.events:
+                if (
+                    isinstance(event, CallEvent)
+                    and event.name in active_names
+                    and event.passed_from(fn)
+                ):
+                    active_names.add(fn.name)
+                    changed_seed = True
+                    break
+    frontier_names: set[str] = set(active_names)
+    remaining = [(path, module) for path, module in parsed if path not in loaded_paths]
+
+    while frontier_names and remaining:
+        matched_modules: list[ParsedModule] = []
+        still_remaining: list[tuple[str, ParsedModule]] = []
+        for path, module in remaining:
+            src = module.source
+            if any(name in src for name in frontier_names):
+                loaded_paths.add(path)
+                matched_modules.append(module)
+            else:
+                still_remaining.append((path, module))
+        remaining = still_remaining
+        if not matched_modules:
+            break
+        new_facts = _cached_module_function_facts(matched_modules)
+        facts.extend(new_facts)
+        next_frontier: set[str] = set()
+        for fn in new_facts:
+            if fn.name in active_names:
+                continue
+            for event in fn.events:
+                if (
+                    isinstance(event, CallEvent)
+                    and event.name in active_names
+                    and event.passed_from(fn)
+                ):
+                    active_names.add(fn.name)
+                    next_frontier.add(fn.name)
+                    break
+        frontier_names = next_frontier
+
+    return facts, frozenset(loaded_paths)
+
+
 def repeated_measurements_written(
     modules: Iterable[tuple[str, ParsedModule]],
     changed: frozenset[str],
@@ -737,10 +816,29 @@ def repeated_measurements_written(
     if not any(facts.measures for facts in candidate_facts):
         return ()
     candidate_paths = frozenset(path for path, _ in inference_candidates)
-    remaining_facts = _cached_module_function_facts(
-        module for path, module in parsed if path not in candidate_paths
+    changed_mod_names = frozenset(
+        module.module_name for path, module in parsed if path in changed
     )
-    graph = MeasurementGraph((*candidate_facts, *remaining_facts))
+    if not changed_mod_names:
+        return ()
+
+    narrow_facts, loaded_paths = _reachable_measurement_facts(
+        parsed, changed, candidate_paths, candidate_facts
+    )
+    narrow_graph = MeasurementGraph(narrow_facts)
+    narrow_repeats = repeated_measurements(narrow_graph, only_files=changed_mod_names)
+    if not narrow_repeats:
+        return ()
+
+    if len(loaded_paths) < len(parsed):
+        remaining_facts = _cached_module_function_facts(
+            module for path, module in parsed if path not in loaded_paths
+        )
+        graph = MeasurementGraph((*narrow_facts, *remaining_facts))
+        candidates = repeated_measurements(graph, only_files=changed_mod_names)
+    else:
+        candidates = narrow_repeats
+
     mod_to_rel = {module.module_name: path for path, module in parsed}
     lines = {path: module.source.splitlines() for path, module in parsed if path in changed}
     base_lines = {
@@ -753,7 +851,7 @@ def repeated_measurements_written(
         return text not in base_lines.get(path, frozenset())
 
     results: list[RepeatedMeasurement] = []
-    for repeat in repeated_measurements(graph):
+    for repeat in candidates:
         rel_path = mod_to_rel.get(repeat.file, repeat.file)
         if rel_path in lines and (
             written(rel_path, repeat.first.line) or written(rel_path, repeat.second.line)
