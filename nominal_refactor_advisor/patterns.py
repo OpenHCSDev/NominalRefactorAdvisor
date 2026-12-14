@@ -1815,12 +1815,37 @@ class PatternId(IntEnum):
         stable_id=138,
         display_name="Parallel DeclaredFamily Side-Table Re-Decoding an Existing Nominal Hierarchy",
         required_relation=(
-            "A parallel `DeclaredFamily` side-table that re-decodes an already-nominal domain "
-            "object via `member_named(...)` or wraps 1-2 concrete leaves plus `NullMember` over "
-            "another `DeclaredFamily`'s keys hides a narrow special case instead of lifting the "
-            "capability as a mixin or method onto the existing higher-blast-radius parent hierarchy."
+            "A parallel `DeclaredFamily` side-table whose `member_named(...)` or "
+            "`member_or_default(...)` lookup re-decodes string attributes off an already-nominal "
+            "domain object hides behavior outside the existing higher-blast-radius parent "
+            "hierarchy instead of lifting the capability as a mixin or method onto that parent."
         ),
         witness_capabilities=(CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.ENUMERATION),
+    )
+    LOW_CARDINALITY_DECLARED_FAMILY = _pattern(
+        stable_id=139,
+        display_name="Low-Cardinality DeclaredFamily Disguising a Narrow Special-Case Branch",
+        required_relation=(
+            "A keyed/lookup `DeclaredFamily` with fewer than two genuine non-null concrete "
+            "members (or 1-2 concrete leaves plus `NullMember` mirroring another `DeclaredFamily`'s "
+            "keys) disguises a narrow `if` branch as a registry instead of folding the behavior "
+            "into a capability mixin or default method on the parent class."
+        ),
+        witness_capabilities=(CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.ENUMERATION),
+    )
+    INVERTED_NULL_POLICY_FAMILY = _pattern(
+        stable_id=140,
+        display_name="Inverted NullMember Silent Opt-Out on a Policy or Capability Family",
+        required_relation=(
+            "A policy, limit, or capability `DeclaredFamily` whose unknown-member fallback "
+            "silently returns a `NullMember` no-op over an existing domain hierarchy lets new or "
+            "unmentioned siblings silently bypass the invariant instead of enforcing a "
+            "global-default plus explicit-exception polarity on the parent hierarchy."
+        ),
+        witness_capabilities=(
+            CapabilityTag.NOMINAL_IDENTITY,
+            CapabilityTag.FAIL_LOUD_CONTRACTS,
+        ),
     )
 
     def __new__(
