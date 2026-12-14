@@ -9,6 +9,11 @@ its type map, keyed by the receiver's exact source span.
 
 from __future__ import annotations
 
+import logging
+
+_MYPY_INCREMENTAL_ICE_LOGGER = logging.getLogger(__name__)
+_MYPY_INCREMENTAL_ICE_ERRORS = (RuntimeError, AssertionError, KeyError, TypeError, AttributeError)
+
 import ast
 from bisect import bisect_left, bisect_right
 import fcntl
@@ -4167,7 +4172,11 @@ class TypeErrors:
             if not result.used_cache:
                 return None
 
-            fg = update_mod.FineGrainedBuildManager(result)
+            try:
+                fg = update_mod.FineGrainedBuildManager(result)
+            except _MYPY_INCREMENTAL_ICE_ERRORS as exc:
+                _MYPY_INCREMENTAL_ICE_LOGGER.debug('mypy fine-grained manager ICE: %s', exc)
+                return None
             orig_to_state = compiler_sources.canonical_states(fg.graph)
             entry_path_by_module = {
                 entry.module: entry.path
@@ -4233,7 +4242,8 @@ class TypeErrors:
             try:
                 with suspend_cyclic_gc(), _quiet_mypy(), _bounded_fg_update():
                     messages = cls._run_fine_grained_update(fg, changed_args, removed_args)
-            except _FineGrainedUpdateTimeout:
+            except (_FineGrainedUpdateTimeout, *_MYPY_INCREMENTAL_ICE_ERRORS) as exc:
+                _MYPY_INCREMENTAL_ICE_LOGGER.debug('mypy fine-grained update ICE: %s', exc)
                 return None
             if fg.blocking_error is not None:
                 return None
@@ -4285,7 +4295,8 @@ class TypeErrors:
                 try:
                     with suspend_cyclic_gc(), _quiet_mypy(), _bounded_fg_update():
                         messages = cls._run_fine_grained_update(fg, recheck_args, [])
-                except _FineGrainedUpdateTimeout:
+                except (_FineGrainedUpdateTimeout, *_MYPY_INCREMENTAL_ICE_ERRORS) as exc:
+                    _MYPY_INCREMENTAL_ICE_LOGGER.debug('mypy fine-grained recheck ICE: %s', exc)
                     return None
                 if fg.blocking_error is not None:
                     return None
@@ -4356,9 +4367,13 @@ class TypeErrors:
                 }
                 if all(site.path in changed_paths for site in introduced):
                     return fine_grained
-        return cls._coarse_incremental_from_baseline(
-            head, base, baseline_db, namespace_scope=namespace_scope,
-        )
+        try:
+            return cls._coarse_incremental_from_baseline(
+                head, base, baseline_db, namespace_scope=namespace_scope,
+            )
+        except _MYPY_INCREMENTAL_ICE_ERRORS as exc:
+            _MYPY_INCREMENTAL_ICE_LOGGER.debug('mypy coarse incremental ICE: %s', exc)
+            return cls._built(head)
 
     @classmethod
     def in_child_baseline(

@@ -2086,19 +2086,29 @@ def _partial_policy_bypass_context(
                 ]
                 if not raw_methods:
                     continue
+                flow_pairs = frozenset(site.policy_flow_pairs)
+                if not flow_pairs:
+                    continue
                 for policy in policy_methods:
-                    if honoring_by_policy[policy].intersection(hit_honoring):
-                        for raw_method in raw_methods:
-                            loc = SourceLocation(
-                                site.file_path, method_map[raw_method], site.symbol
-                            )
-                            adopters_by_triple[(fam_idx, raw_method, policy)].setdefault(
-                                fn_key, loc
-                            )
-                            active_raw_methods_by_family[fam_idx].add(raw_method)
-                            active_policies_by_family_raw[(fam_idx, raw_method)].add(
-                                policy
-                            )
+                    honoring_hits = honoring_by_policy[policy].intersection(hit_honoring)
+                    if not honoring_hits:
+                        continue
+                    for raw_method in raw_methods:
+                        if not any(
+                            (honored, raw_method) in flow_pairs
+                            for honored in honoring_hits
+                        ):
+                            continue
+                        loc = SourceLocation(
+                            site.file_path, method_map[raw_method], site.symbol
+                        )
+                        adopters_by_triple[(fam_idx, raw_method, policy)].setdefault(
+                            fn_key, loc
+                        )
+                        active_raw_methods_by_family[fam_idx].add(raw_method)
+                        active_policies_by_family_raw[(fam_idx, raw_method)].add(
+                            policy
+                        )
 
     if not adopters_by_triple:
         return PartialPolicyBypassContext(())

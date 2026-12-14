@@ -2696,6 +2696,7 @@ class ReceiverMethodCallSite(RestatingSite):
     owner: ProbeOwner
     enclosing_class_symbol: str
     called_methods: tuple[tuple[str, int], ...]
+    policy_flow_pairs: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -2862,12 +2863,19 @@ class ReceiverMethodCallSiteFamily(RestatingSiteFamily[ReceiverMethodCallModule]
                 if prev_line is None or call.lineno < prev_line:
                     methods[method_name] = call.lineno
 
-        for (_fn_idx, spelled), (receiver, symbol, enclosing_class, methods) in sorted(
+        for (fn_idx, spelled), (receiver, symbol, enclosing_class, methods) in sorted(
             grouped.items(), key=lambda item: (item[0][0], item[0][1])
         ):
             ordered_methods = tuple(
                 sorted(methods.items(), key=lambda pair: (pair[1], pair[0]))
             )
+            flow_pairs: tuple[tuple[str, str], ...] = ()
+            if len(ordered_methods) >= 2:
+                flow_pairs = cls._policy_flow_pairs(
+                    nodes[fn_idx],
+                    spelled,
+                    frozenset(methods),
+                )
             yield ReceiverMethodCallSite(
                 file_path=parsed_module.file_path,
                 lineno=ordered_methods[0][1],
@@ -2877,4 +2885,212 @@ class ReceiverMethodCallSiteFamily(RestatingSiteFamily[ReceiverMethodCallModule]
                 owner=resolver.owner(receiver),
                 enclosing_class_symbol=enclosing_class,
                 called_methods=ordered_methods,
+                policy_flow_pairs=flow_pairs,
             )
+
+    @classmethod
+    def _policy_flow_pairs(
+        cls,
+        fn_node: ast.AST,
+        spelled_receiver: str,
+        method_names: frozenset[str],
+    ) -> tuple[tuple[str, str], ...]:
+        """Return ordered `(src_method, dst_method)` pairs connected by actual
+        intra-function data flow (argument/variable/comprehension/walrus) or control
+        guards (`if`/`while`/`IfExp`/`assert`/early-exit guard)."""
+
+        pairs: set[tuple[str, str]] = set()
+        tainted_vars: dict[str, set[str]] = {}
+
+        class _ReceiverMethodFinder(ast.NodeVisitor):
+            found: str | None = None
+
+            def visit_Attribute(self, node: ast.Attribute) -> None:
+                if node.attr not in method_names:
+                    return
+                if cls._is_simple_receiver(node.value) and ast.unparse(node.value) == spelled_receiver:
+                    self.found = node.attr
+
+        class _TargetBinder(ast.NodeVisitor):
+            def __init__(self, srcs: set[str]) -> None:
+                self._srcs = srcs
+
+            def visit_Name(self, node: ast.Name) -> None:
+                tainted_vars.setdefault(node.id, set()).update(self._srcs)
+
+        class _TerminalChecker(ast.NodeVisitor):
+            is_terminal = False
+
+            def visit_Return(self, node: ast.Return) -> None:
+                self.is_terminal = True
+
+            def visit_Raise(self, node: ast.Raise) -> None:
+                self.is_terminal = True
+
+            def visit_Continue(self, node: ast.Continue) -> None:
+                self.is_terminal = True
+
+            def visit_Break(self, node: ast.Break) -> None:
+                self.is_terminal = True
+
+        def _expr_sources(expr: ast.AST, active_guards: frozenset[str]) -> set[str]:
+            sources: set[str] = set()
+
+            class _ExprCollector(ast.NodeVisitor):
+                def visit_IfExp(self, node: ast.IfExp) -> None:
+                    test_sources = _expr_sources(node.test, active_guards)
+                    combined = active_guards | test_sources
+                    sources.update(_expr_sources(node.body, combined))
+                    sources.update(_expr_sources(node.orelse, combined))
+
+                def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
+                    val_sources = _expr_sources(node.value, active_guards)
+                    if val_sources:
+                        _TargetBinder(val_sources).visit(node.target)
+                    sources.update(val_sources)
+
+                def visit_Name(self, node: ast.Name) -> None:
+                    if node.id in tainted_vars:
+                        sources.update(tainted_vars[node.id])
+
+                def visit_Call(self, node: ast.Call) -> None:
+                    arg_sources: set[str] = set()
+                    for arg in node.args:
+                        arg_sources.update(_expr_sources(arg, active_guards))
+                    for kw in node.keywords:
+                        arg_sources.update(_expr_sources(kw.value, active_guards))
+                    finder = _ReceiverMethodFinder()
+                    finder.visit(node.func)
+                    dst = finder.found
+                    if dst is not None:
+                        for src in arg_sources | active_guards:
+                            if src != dst:
+                                pairs.add((src, dst))
+                        sources.add(dst)
+                        return
+                    sources.update(_expr_sources(node.func, active_guards))
+                    sources.update(arg_sources)
+
+            _ExprCollector().visit(expr)
+            return sources
+
+        def _terminates(stmts: Sequence[ast.stmt]) -> bool:
+            if not stmts:
+                return False
+            checker = _TerminalChecker()
+            checker.visit(stmts[-1])
+            return checker.is_terminal
+
+        def _walk_block(stmts: Sequence[ast.stmt], guards: frozenset[str]) -> None:
+            block_guards = set(guards)
+
+            class _StmtVisitor(ast.NodeVisitor):
+                def _cur(self) -> frozenset[str]:
+                    return frozenset(block_guards)
+
+                def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+                    return
+
+                def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+                    return
+
+                def visit_ClassDef(self, node: ast.ClassDef) -> None:
+                    return
+
+                def visit_Assign(self, node: ast.Assign) -> None:
+                    val_srcs = _expr_sources(node.value, self._cur())
+                    if val_srcs:
+                        binder = _TargetBinder(val_srcs)
+                        for target in node.targets:
+                            binder.visit(target)
+
+                def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+                    if node.value:
+                        val_srcs = _expr_sources(node.value, self._cur())
+                        if val_srcs:
+                            _TargetBinder(val_srcs).visit(node.target)
+
+                def visit_AugAssign(self, node: ast.AugAssign) -> None:
+                    val_srcs = _expr_sources(node.value, self._cur())
+                    if val_srcs:
+                        _TargetBinder(val_srcs).visit(node.target)
+
+                def visit_Assert(self, node: ast.Assert) -> None:
+                    cur = self._cur()
+                    test_srcs = _expr_sources(node.test, cur)
+                    if node.msg:
+                        _expr_sources(node.msg, cur | test_srcs)
+                    block_guards.update(test_srcs)
+
+                def visit_If(self, node: ast.If) -> None:
+                    cur = self._cur()
+                    test_srcs = _expr_sources(node.test, cur)
+                    branch_guards = cur | test_srcs
+                    _walk_block(node.body, branch_guards)
+                    _walk_block(node.orelse, branch_guards)
+                    if test_srcs and (
+                        (_terminates(node.body) and not node.orelse)
+                        or (_terminates(node.orelse) and not node.body)
+                    ):
+                        block_guards.update(test_srcs)
+
+                def visit_While(self, node: ast.While) -> None:
+                    cur = self._cur()
+                    test_srcs = _expr_sources(node.test, cur)
+                    _walk_block(node.body, cur | test_srcs)
+                    _walk_block(node.orelse, cur)
+
+                def _visit_for(self, node: ast.For | ast.AsyncFor) -> None:
+                    cur = self._cur()
+                    iter_srcs = _expr_sources(node.iter, cur)
+                    if iter_srcs:
+                        _TargetBinder(iter_srcs).visit(node.target)
+                    _walk_block(node.body, cur | iter_srcs)
+                    _walk_block(node.orelse, cur)
+
+                def visit_For(self, node: ast.For) -> None:
+                    self._visit_for(node)
+
+                def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
+                    self._visit_for(node)
+
+                def _visit_with(self, node: ast.With | ast.AsyncWith) -> None:
+                    cur = self._cur()
+                    with_srcs: set[str] = set()
+                    for item in node.items:
+                        item_srcs = _expr_sources(item.context_expr, cur)
+                        with_srcs.update(item_srcs)
+                        if item_srcs and item.optional_vars:
+                            _TargetBinder(item_srcs).visit(item.optional_vars)
+                    _walk_block(node.body, cur | with_srcs)
+
+                def visit_With(self, node: ast.With) -> None:
+                    self._visit_with(node)
+
+                def visit_AsyncWith(self, node: ast.AsyncWith) -> None:
+                    self._visit_with(node)
+
+                def visit_Try(self, node: ast.Try) -> None:
+                    cur = self._cur()
+                    _walk_block(node.body, cur)
+                    for handler in node.handlers:
+                        _walk_block(handler.body, cur)
+                    _walk_block(node.orelse, cur)
+                    _walk_block(node.finalbody, cur)
+
+                def generic_visit(self, node: ast.AST) -> None:
+                    _expr_sources(node, self._cur())
+
+            visitor = _StmtVisitor()
+            for stmt in stmts:
+                visitor.visit(stmt)
+
+        class _RootRunner(ast.NodeVisitor):
+            def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+                _walk_block(node.body, frozenset())
+
+            def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+                _walk_block(node.body, frozenset())
+
+        _RootRunner().visit(fn_node)
+        return tuple(sorted(pairs))

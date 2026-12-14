@@ -30,6 +30,7 @@ from typing import NamedTuple, Protocol
 
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
+    CollectedFamilyCacheContext,
     ParsedModule,
     ParsedModuleSet,
     collect_family_items,
@@ -814,6 +815,8 @@ class _IdenBoundaryDetector(CompactClassIndexMultiProjectionDetector):
         projections = IdenBoundaryModuleFamily.modules_in(projections_by_family)
         return self._build_all(class_index, projections, frozenset())
 
+    focused_scope_local_only: bool = False
+
     def detect_focused_report_scope(
         self,
         modules: ParsedModuleSet,
@@ -821,15 +824,21 @@ class _IdenBoundaryDetector(CompactClassIndexMultiProjectionDetector):
         includes_path: Callable[[Path], bool],
     ) -> list[RefactorFinding]:
         del config
-        in_scope_paths = frozenset(
-            module.file_path for module in modules if includes_path(module.path)
+        in_scope_modules = tuple(
+            module for module in modules.modules if includes_path(module.path)
         )
+        in_scope_paths = frozenset(module.file_path for module in in_scope_modules)
         if not in_scope_paths:
             return []
-        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
+        target_modules = in_scope_modules if self.focused_scope_local_only else modules.modules
+        class_index = CompactClassFamilyIndex.from_modules(target_modules)
+        CollectedFamilyCacheContext.preload_family_batches(
+            target_modules,
+            IdenBoundaryModuleFamily,
+        )
         projections = tuple(
             projection
-            for module in modules.modules
+            for module in target_modules
             for projection in collect_family_items(module, IdenBoundaryModuleFamily)
         )
         return self._build_all(class_index, projections, in_scope_paths)
@@ -1062,6 +1071,7 @@ class BarePrimitiveUnitScopeConflationDetector(_IdenBoundaryDetector):
     """IDEN-4: Flag comparisons, ratios, or deltas mixing distinct bare-primitive units or scopes."""
 
     detector_id = "bare_primitive_unit_scope_conflation"
+    focused_scope_local_only = True
 
     finding_spec = finding_spec_template(
         PatternId.BARE_PRIMITIVE_UNIT_SCOPE_CONFLATION,

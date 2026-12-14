@@ -13,6 +13,8 @@ from typing import Generic, TypeAlias, TypeVar
 
 from nominal_refactor_advisor.ast_tools import (
     ClassFunctionStackNodeVisitor,
+    CollectedFamily,
+    CollectedFamilyCacheContext,
     ParsedModule,
     ParsedModuleFact,
     PythonModulePathAuthority,
@@ -1001,6 +1003,16 @@ class ModuleAstTargetArtifacts(ParsedModuleFact):
         )
 
 
+class AstTargetDigestFamily(CollectedFamily[AstTargetDigest]):
+    """Persistent SQLite-cached per-module AST target digests for lazy SourceIndex builds."""
+
+    item_type = AstTargetDigest
+
+    @classmethod
+    def collect(cls, parsed_module: ParsedModule) -> list[AstTargetDigest]:
+        return list(parsed_module.fact(ModuleAstTargetArtifacts).artifacts.targets)
+
+
 @dataclass(frozen=True)
 class EvidenceTargetResolver:
     """Resolve finding evidence coordinates to source-index target ids."""
@@ -1084,6 +1096,27 @@ class SourceIndexBuildAuthority:
             node_index=target_artifacts.node_index,
         )
 
+    def build_lazy_artifacts(self) -> SourceIndexBuildArtifacts:
+        """Build SourceIndex using SQLite-cached AstTargetDigestFamily without eager AST parsing."""
+
+        files = self._file_digests()
+        CollectedFamilyCacheContext.preload_family_batches(
+            self.modules,
+            AstTargetDigestFamily,
+        )
+        targets: list[AstTargetDigest] = []
+        for module in self.modules:
+            targets.extend(module.family_batch(AstTargetDigestFamily).items)
+        source_index = SourceIndex(
+            files=files,
+            ast_targets=tuple(targets),
+        ).with_findings(self.findings)
+        self._warm_lookup_indexes(source_index)
+        return SourceIndexBuildArtifacts(
+            source_index=source_index,
+            node_index=AstTargetNodeIndex({}),
+        )
+
     def _file_digests(self) -> tuple[SourceFileDigest, ...]:
         return tuple(SourceFileDigest.from_module(module) for module in self.modules)
 
@@ -1129,15 +1162,21 @@ class SourceIndexBuildAuthority:
         )
 
 
+def _source_index_build_authority(
+    modules: Iterable[ParsedModule], findings: Iterable[RefactorFinding]
+) -> SourceIndexBuildAuthority:
+    return SourceIndexBuildAuthority(
+        modules=tuple(modules),
+        findings=tuple(findings),
+    )
+
+
 def build_source_index(
     modules: Iterable[ParsedModule], findings: Iterable[RefactorFinding]
 ) -> SourceIndex:
     """Build a source-address index from parsed modules and emitted findings."""
 
-    return SourceIndexBuildAuthority(
-        modules=tuple(modules),
-        findings=tuple(findings),
-    ).build()
+    return _source_index_build_authority(modules, findings).build()
 
 
 def build_source_index_artifacts(
@@ -1145,7 +1184,12 @@ def build_source_index_artifacts(
 ) -> SourceIndexBuildArtifacts:
     """Build a source index and parsed-node cache from one AST traversal."""
 
-    return SourceIndexBuildAuthority(
-        modules=tuple(modules),
-        findings=tuple(findings),
-    ).build_artifacts()
+    return _source_index_build_authority(modules, findings).build_artifacts()
+
+
+def build_lazy_source_index_artifacts(
+    modules: Iterable[ParsedModule], findings: Iterable[RefactorFinding]
+) -> SourceIndexBuildArtifacts:
+    """Build a source index from cached target digests with an on-demand AST node cache."""
+
+    return _source_index_build_authority(modules, findings).build_lazy_artifacts()
