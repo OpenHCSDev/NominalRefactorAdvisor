@@ -9,6 +9,7 @@ dead code carried across refactors (TIME-6).
 from __future__ import annotations
 
 import ast
+import re
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -118,23 +119,30 @@ class DeadPrivateFunctionDetector(
         cls,
         scope_context: FocusedCompactScopeContext,
     ) -> dict[type[CollectedFamily], frozenset[str] | None]:
-        remaining = frozenset(
-            site.group
+        target_items = tuple(
+            item
             for item in scope_context.target_items_by_family.get(
                 DeadPrivateFunctionSiteFamily, ()
             )
             if isinstance(item, ScanModule)
-            for site in item.sites
         )
+        target_reads: set[str] = set()
+        declared: set[str] = set()
+        for item in target_items:
+            for site in item.sites:
+                declared.add(site.group)
+            if isinstance(item.facts, PrivateNameReads):
+                target_reads.update(item.facts.names)
+        remaining = declared - target_reads
         if not remaining:
             return {}
+        search = re.compile(
+            "|".join((*sorted(map(re.escape, remaining)), r"\\x", r"\\u", r"\\N\{"))
+        ).search
         matching = frozenset(
             mod_name
             for mod_name, src in scope_context.sources_by_mod.items()
-            if any(name in src for name in remaining)
-            or "\\x" in src
-            or "\\u" in src
-            or "\\N{" in src
+            if search(src) is not None
         )
         return {DeadPrivateFunctionSiteFamily: matching}
 

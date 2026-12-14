@@ -1954,7 +1954,6 @@ def _partial_policy_bypass_context(
         return PartialPolicyBypassContext(())
 
     projections = CompactModuleClassProjectionFamily.modules_in(projections_by_family)
-    typing = DeclaredReceiverTyping.from_projections(projections, index)
     call_modules = ReceiverMethodCallSiteFamily.modules_in(projections_by_family)
 
     # Collect class `self.<method>` delegation graphs across all scanned modules.
@@ -1965,50 +1964,29 @@ def _partial_policy_bypass_context(
                 m: frozenset(calls) for m, calls in profile.method_self_calls
             }
 
-    # Resolve instance-only consumer sites once, indexing each site by its resolved instance symbols.
-    instance_sites: list[tuple[ReceiverMethodCallSite, frozenset[str], dict[str, int]]] = []
-    sites_by_symbol: dict[str, list[int]] = defaultdict(list)
-    for mod in call_modules:
-        for site in mod.sites:
-            inst_syms = site.owner.instance_class_symbols(typing)
-            if not inst_syms:
-                continue
-            sym_set = frozenset(inst_syms)
-            if sym_set.isdisjoint(candidate_family_symbols):
-                continue
-            idx_pos = len(instance_sites)
-            instance_sites.append((site, sym_set, dict(site.called_methods)))
-            for sym in sym_set:
-                sites_by_symbol[sym].append(idx_pos)
-
-    if not instance_sites:
-        return PartialPolicyBypassContext(())
-
-    groups: list[PartialPolicyBypassGroup] = []
+    # Precompute declared members and policy-honoring method sets before resolving
+    # any consumer site receiver types: a PartialPolicyBypassGroup requires >= 1
+    # adopter site calling both a raw external method and a policy-honoring method.
+    family_metadata: list[
+        tuple[
+            str,
+            CompactIndexedClass,
+            frozenset[str],
+            frozenset[str],
+            list[str],
+            frozenset[str],
+            dict[str, frozenset[str]],
+            frozenset[str],
+        ]
+    ] = []
+    families_by_symbol: dict[str, list[int]] = defaultdict(list)
+    all_honoring_methods: set[str] = set()
     for root_sym, root_indexed, family, lineage, policy_methods in candidate_families:
-        # Gather all external instance sites whose resolved instance classes lie within `family`.
-        candidate_indices: set[int] = set()
-        for sym in family:
-            candidate_indices.update(sites_by_symbol.get(sym, ()))
-        family_sites: list[tuple[ReceiverMethodCallSite, dict[str, int]]] = []
-        for idx_pos in sorted(candidate_indices):
-            site, sym_set, method_map = instance_sites[idx_pos]
-            if not (sym_set <= family):
-                continue
-            if site.enclosing_class_symbol in lineage:
-                continue
-            family_sites.append((site, method_map))
-
-        if len(family_sites) < 3:
-            continue
-
         declared_members = frozenset(
             member
             for sym in lineage
             for member in scanned[sym].member_binding_names
         )
-
-        # Transitive callers of each policy method via `self.<method>()` within `lineage`.
         reverse_self_edges: dict[str, set[str]] = defaultdict(set)
         for sym in lineage:
             for caller_method, callees in self_calls_by_class.get(sym, {}).items():
@@ -2016,6 +1994,7 @@ def _partial_policy_bypass_context(
                     reverse_self_edges[callee].add(caller_method)
 
         honoring_by_policy: dict[str, frozenset[str]] = {}
+        family_honoring: set[str] = set()
         for policy in policy_methods:
             honoring: set[str] = {policy}
             worklist = [policy]
@@ -2025,36 +2004,198 @@ def _partial_policy_bypass_context(
                     if caller not in honoring:
                         honoring.add(caller)
                         worklist.append(caller)
-            honoring_by_policy[policy] = frozenset(honoring)
+            frozen_honoring = frozenset(honoring)
+            honoring_by_policy[policy] = frozen_honoring
+            family_honoring.update(frozen_honoring)
 
-        # All methods called on `family` receivers per consumer function (to avoid flagging
-        # aliases when the same function honors the policy on another variable of `family`).
-        fn_all_methods: dict[tuple[str, str], set[str]] = defaultdict(set)
-        raw_sites_by_method: dict[str, list[tuple[ReceiverMethodCallSite, dict[str, int]]]] = defaultdict(list)
-        for site, method_map in family_sites:
-            fn_all_methods[(site.file_path, site.symbol)].update(method_map)
-            for method_name in method_map:
-                if (
-                    method_name not in declared_members
-                    and method_name not in _GENERIC_EXTERNAL_METHODS
-                ):
-                    raw_sites_by_method[method_name].append((site, method_map))
+        fam_idx = len(family_metadata)
+        family_metadata.append(
+            (
+                root_sym,
+                root_indexed,
+                family,
+                lineage,
+                policy_methods,
+                declared_members,
+                honoring_by_policy,
+                frozenset(family_honoring),
+            )
+        )
+        all_honoring_methods.update(family_honoring)
+        for sym in family:
+            families_by_symbol[sym].append(fam_idx)
 
-        for raw_method in sorted(raw_sites_by_method):
-            raw_sites = raw_sites_by_method[raw_method]
-            if len({(s.file_path, s.symbol) for s, _ in raw_sites}) < 3:
+    if not all_honoring_methods:
+        return PartialPolicyBypassContext(())
+
+    typing = DeclaredReceiverTyping.from_projections(projections, index)
+
+    # Phase 2 (adopter-first): only resolve receiver types on sites that call at
+    # least one policy-honoring method across any candidate family. This finds
+    # every possible adopter AND every function-level policy-honoring suppression
+    # (`fn_honored_methods`) while skipping 95-100% of unrelated consumer sites.
+    resolved_honoring_sites: dict[tuple[int, int], frozenset[str]] = {}
+    fn_honored_methods: dict[tuple[int, tuple[str, str]], set[str]] = defaultdict(set)
+    adopters_by_triple: dict[
+        tuple[int, str, str], dict[tuple[str, str], SourceLocation]
+    ] = defaultdict(dict)
+    active_raw_methods_by_family: dict[int, set[str]] = defaultdict(set)
+    active_policies_by_family_raw: dict[tuple[int, str], set[str]] = defaultdict(set)
+
+    for mod_idx, mod in enumerate(call_modules):
+        for site_idx, site in enumerate(mod.sites):
+            if not any(m in all_honoring_methods for m, _ in site.called_methods):
                 continue
+            inst_syms = site.owner.instance_class_symbols(typing)
+            if not inst_syms:
+                continue
+            sym_set = frozenset(inst_syms)
+            if sym_set.isdisjoint(candidate_family_symbols):
+                continue
+            resolved_honoring_sites[(mod_idx, site_idx)] = sym_set
+            method_map = dict(site.called_methods)
+            fn_key = (site.file_path, site.symbol)
+
+            matching_fam_indices: set[int] = set()
+            for sym in sym_set:
+                matching_fam_indices.update(families_by_symbol.get(sym, ()))
+            for fam_idx in matching_fam_indices:
+                (
+                    _root_sym,
+                    _root_indexed,
+                    family,
+                    lineage,
+                    policy_methods,
+                    declared_members,
+                    honoring_by_policy,
+                    fam_honoring_set,
+                ) = family_metadata[fam_idx]
+                if not (sym_set <= family):
+                    continue
+                if site.enclosing_class_symbol in lineage:
+                    continue
+                hit_honoring = fam_honoring_set.intersection(method_map)
+                if not hit_honoring:
+                    continue
+                fn_honored_methods[(fam_idx, fn_key)].update(hit_honoring)
+                raw_methods = [
+                    method_name
+                    for method_name in method_map
+                    if method_name not in declared_members
+                    and method_name not in _GENERIC_EXTERNAL_METHODS
+                ]
+                if not raw_methods:
+                    continue
+                for policy in policy_methods:
+                    if honoring_by_policy[policy].intersection(hit_honoring):
+                        for raw_method in raw_methods:
+                            loc = SourceLocation(
+                                site.file_path, method_map[raw_method], site.symbol
+                            )
+                            adopters_by_triple[(fam_idx, raw_method, policy)].setdefault(
+                                fn_key, loc
+                            )
+                            active_raw_methods_by_family[fam_idx].add(raw_method)
+                            active_policies_by_family_raw[(fam_idx, raw_method)].add(
+                                policy
+                            )
+
+    if not adopters_by_triple:
+        return PartialPolicyBypassContext(())
+
+    # Phase 3 (bypassers): only resolve sites calling a raw method that already
+    # has >= 1 confirmed adopter in some candidate family.
+    all_active_raw_methods: frozenset[str] = frozenset(
+        raw_method
+        for methods in active_raw_methods_by_family.values()
+        for raw_method in methods
+    )
+    active_families = frozenset(active_raw_methods_by_family)
+    active_family_symbols = frozenset(
+        sym
+        for fam_idx in active_families
+        for sym in family_metadata[fam_idx][2]
+    )
+    bypassers_by_triple: dict[
+        tuple[int, str, str], dict[tuple[str, str], SourceLocation]
+    ] = defaultdict(dict)
+
+    for mod_idx, mod in enumerate(call_modules):
+        for site_idx, site in enumerate(mod.sites):
+            if not any(m in all_active_raw_methods for m, _ in site.called_methods):
+                continue
+            sym_set_cached = resolved_honoring_sites.get((mod_idx, site_idx))
+            if sym_set_cached is None:
+                inst_syms = site.owner.instance_class_symbols(typing)
+                if not inst_syms:
+                    continue
+                sym_set_cached = frozenset(inst_syms)
+            if sym_set_cached.isdisjoint(active_family_symbols):
+                continue
+            method_map = dict(site.called_methods)
+            fn_key = (site.file_path, site.symbol)
+
+            matching_fam_indices = set()
+            for sym in sym_set_cached:
+                for fam_idx in families_by_symbol.get(sym, ()):
+                    if fam_idx in active_families:
+                        matching_fam_indices.add(fam_idx)
+            for fam_idx in matching_fam_indices:
+                (
+                    _root_sym,
+                    _root_indexed,
+                    family,
+                    lineage,
+                    _policy_methods,
+                    _declared_members,
+                    honoring_by_policy,
+                    _family_honoring,
+                ) = family_metadata[fam_idx]
+                if not (sym_set_cached <= family):
+                    continue
+                if site.enclosing_class_symbol in lineage:
+                    continue
+                fam_active_raws = active_raw_methods_by_family[fam_idx]
+                fn_honored: set[str] | frozenset[str] = fn_honored_methods.get(
+                    (fam_idx, fn_key), frozenset()
+                )
+                for raw_method in method_map:
+                    if raw_method not in fam_active_raws:
+                        continue
+                    loc = SourceLocation(
+                        site.file_path, method_map[raw_method], site.symbol
+                    )
+                    for policy in active_policies_by_family_raw[(fam_idx, raw_method)]:
+                        policy_honoring = honoring_by_policy[policy]
+                        if not policy_honoring.intersection(
+                            method_map
+                        ) and not policy_honoring.intersection(fn_honored):
+                            bypassers_by_triple[(fam_idx, raw_method, policy)].setdefault(
+                                fn_key, loc
+                            )
+
+    groups: list[PartialPolicyBypassGroup] = []
+    for fam_idx, (
+        root_sym,
+        root_indexed,
+        _family,
+        _lineage,
+        policy_methods,
+        _declared_members,
+        _honoring_by_policy,
+        _family_honoring,
+    ) in enumerate(family_metadata):
+        fam_active_raws_opt = active_raw_methods_by_family.get(fam_idx)
+        if not fam_active_raws_opt:
+            continue
+        for raw_method in sorted(fam_active_raws_opt):
             for policy in policy_methods:
-                honoring = honoring_by_policy[policy]
-                adopter_by_fn: dict[tuple[str, str], SourceLocation] = {}
-                bypasser_by_fn: dict[tuple[str, str], SourceLocation] = {}
-                for site, method_map in raw_sites:
-                    fn_key = (site.file_path, site.symbol)
-                    loc = SourceLocation(site.file_path, method_map[raw_method], site.symbol)
-                    if honoring.intersection(method_map):
-                        adopter_by_fn.setdefault(fn_key, loc)
-                    elif not honoring.intersection(fn_all_methods[fn_key]):
-                        bypasser_by_fn.setdefault(fn_key, loc)
+                adopter_by_fn = adopters_by_triple.get((fam_idx, raw_method, policy))
+                if not adopter_by_fn:
+                    continue
+                bypasser_by_fn = dict(
+                    bypassers_by_triple.get((fam_idx, raw_method, policy), {})
+                )
                 for fn_key in adopter_by_fn:
                     bypasser_by_fn.pop(fn_key, None)
                 if len(adopter_by_fn) >= 1 and len(bypasser_by_fn) >= 2:
