@@ -5208,6 +5208,7 @@ class CompactProductFlowModuleProjectionFamily(
 
     item_type = CompactProductFlowModuleProjection
     cache_payload_max_bytes = 5_000_000
+    isolate_build_shard = True
 
     @classmethod
     def collect(

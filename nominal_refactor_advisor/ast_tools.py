@@ -2238,6 +2238,7 @@ class CollectedFamily(
     ] = None
     report_demand_context_predicate: ClassVar[Callable[[object], bool] | None] = None
     focused_report_local_only: ClassVar[bool] = False
+    isolate_build_shard: ClassVar[bool] = False
     focused_report_always_full_context: ClassVar[bool] = False
 
     @classmethod
