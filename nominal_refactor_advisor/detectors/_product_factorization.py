@@ -118,9 +118,40 @@ class ManualProductEnumerationDetector(
         config: DetectorConfig,
     ) -> tuple[ProductFactorizationCandidate, ...]:
         del config
-        return product_factorization_candidates(
-            self._verdicts_for_compact_context(context)
-        )
+        verdicts = self._verdicts_for_compact_context(context)
+        target_symbols = context.focused_class_symbols
+        if target_symbols is not None:
+            if not target_symbols:
+                return ()
+            pass1_seed, pass2_seed = focused_product_factorization_seed_symbols(
+                verdicts, target_symbols
+            )
+            if not pass1_seed and not pass2_seed:
+                return ()
+            if pass2_seed:
+                overlap_seed = frozenset(
+                    sym
+                    for candidate in verdicts.candidates_touching(pass2_seed)
+                    for sym in (candidate.owner.symbol, *candidate.restating_symbols)
+                )
+                reportable = (
+                    verdicts.reportable_candidates_touching(overlap_seed)
+                    if overlap_seed
+                    else ()
+                )
+            else:
+                reportable = ()
+            return tuple(
+                candidate
+                for candidate in product_factorization_candidates(
+                    verdicts,
+                    reportable_candidates=reportable,
+                    seed_symbols=pass1_seed | pass2_seed,
+                    pass2_symbols=pass2_seed,
+                )
+                if candidate.class_symbols & target_symbols
+            )
+        return product_factorization_candidates(verdicts)
 
 
 __all__ = ("ManualProductEnumerationDetector",)

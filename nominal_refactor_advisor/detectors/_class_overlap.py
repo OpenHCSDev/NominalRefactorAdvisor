@@ -402,6 +402,8 @@ class FocusedClassOverlapDetectorBase(
             CompactClassRepositoryContext,
             shared_contexts[CompactProjectionContextCacheKey(family, builder)],
         )
+        if context.focused_class_symbols is not None:
+            return
         verdicts = cls._verdicts_for_compact_context(context)
         _ = verdicts.candidates
 
@@ -465,9 +467,14 @@ class ClassOverlapDetectorABC(
     ) -> tuple[ClassOverlapCandidate, ...]:
         del config
         verdicts = self._verdicts_for_compact_context(context)
+        reportable = (
+            verdicts.reportable_candidates_touching(context.focused_class_symbols)
+            if context.focused_class_symbols is not None
+            else verdicts.reportable_candidates
+        )
         return tuple(
             candidate
-            for candidate in verdicts.reportable_candidates
+            for candidate in reportable
             if candidate.shape is type(self).shape
         )
 
