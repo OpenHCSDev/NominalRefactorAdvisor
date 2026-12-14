@@ -1811,6 +1811,17 @@ class PatternId(IntEnum):
         ),
         witness_capabilities=(CapabilityTag.FAIL_LOUD_CONTRACTS,),
     )
+    SHADOW_DECLARED_FAMILY_SIDE_TABLE = _pattern(
+        stable_id=138,
+        display_name="Parallel DeclaredFamily Side-Table Re-Decoding an Existing Nominal Hierarchy",
+        required_relation=(
+            "A parallel `DeclaredFamily` side-table that re-decodes an already-nominal domain "
+            "object via `member_named(...)` or wraps 1-2 concrete leaves plus `NullMember` over "
+            "another `DeclaredFamily`'s keys hides a narrow special case instead of lifting the "
+            "capability as a mixin or method onto the existing higher-blast-radius parent hierarchy."
+        ),
+        witness_capabilities=(CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.ENUMERATION),
+    )
 
     def __new__(
         cls,
