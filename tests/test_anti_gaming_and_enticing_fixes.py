@@ -458,3 +458,66 @@ def test_redundant_mixin_collapse_synthesizes_proved_recipe() -> None:
     evaluation = evaluator.evaluate_recipe_for_finding(finding, context)
     assert evaluation.recipe is not None
     assert evaluation.recipe.operations
+
+
+def test_milestone_5_dispatch_registry_family_synthesizers_registered() -> None:
+    covered = codemod_detector_ids()
+    expected = {
+        "repeated_concrete_type_case_analysis",
+        "residual_closed_axis_branching",
+        "residual_closed_axis_indirection",
+        "church_encoded_dispatch",
+        "dispatch_trampoline_method",
+        "predicate_selected_concrete_family",
+        "exact_type_guard_inheritance_retreat",
+        "concrete_type_union_contract",
+        "concrete_config_field_probe",
+        "registered_union_surface",
+        "kind_keyed_handler_table",
+        "enum_metadata_table",
+        "parallel_keyed_axis_family",
+        "parallel_keyed_table_and_family",
+        "repeated_keyed_family",
+        "injective_type_registry",
+        "non_injective_type_registry",
+        "formal_boundary_external_string_registry_mirror",
+        "registry_projection_policy_authority",
+        "registry_projection_surface",
+        "string_backed_reflective_nominal_lookup",
+        "guarded_delegator_spec",
+        "derived_wrapper_spec_shadow",
+        "scoped_shape_wrapper",
+        "runtime_namespace_bridge",
+        "iterated_absence_wrapper",
+        "optional_field_trampoline",
+        "manual_fiber_tag",
+        "base_classvar_discriminant_or_noop_optout",
+        "boolean_capability_patch",
+        "reflective_self_attribute_escape",
+    }
+    assert expected.issubset(covered), f"Missing: {expected - covered}"
+    assert len(covered) >= 134
+
+
+def test_milestone_5_standalone_evaluators_resolve_via_for_finding() -> None:
+    from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluator
+    for det_id in (
+        "kind_keyed_handler_table",
+        "injective_type_registry",
+        "guarded_delegator_spec",
+        "manual_fiber_tag",
+        "exact_type_guard_inheritance_retreat",
+        "repeated_concrete_type_case_analysis",
+    ):
+        finding = RefactorFinding(
+            detector_id=det_id,
+            pattern_id="P1",
+            title=det_id,
+            summary=det_id,
+            evidence=(SourceLocation(file_path="sample.py", line=1, symbol="Demo"),),
+            why="test",
+            capability_gap="test",
+            relation_context="Demo",
+        )
+        evaluator = FindingRecipeEvaluator.for_finding(finding)
+        assert evaluator is not None, f"No evaluator resolved for {det_id}"
