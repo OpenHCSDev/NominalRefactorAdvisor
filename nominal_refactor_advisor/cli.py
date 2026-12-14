@@ -537,14 +537,6 @@ _CLI_ARGUMENT_SPECS = (
             ),
         ),
         CliArgumentSpec(
-            flags=("--no-structural-overlap",),
-            action="store_false",
-            dest="include_structural_overlap",
-            default=None,
-            default_supplied=True,
-            help=("Skip the non-actionable structural-overlap evidence report."),
-        ),
-        CliArgumentSpec(
             flags=("--prove-economics",),
             action="store_true",
             help="Run the standard long-term economics proof report.",
@@ -626,12 +618,6 @@ _CLI_ARGUMENT_SPECS = (
             value_type=int,
             default=25,
             help="Maximum structural-overlap evidence groups to report.",
-        ),
-        CliArgumentSpec(
-            flags=("--structural-overlap-min-findings",),
-            value_type=int,
-            default=2,
-            help="Minimum findings a structural-overlap group must contain.",
         ),
         CliArgumentSpec(
             flags=("--import-lean-export",),
@@ -5550,7 +5536,7 @@ def _scan_main(
             source_index,
             limits=StructuralOverlapReportLimits(
                 maximum_group_count=args.structural_overlap_max_groups,
-                minimum_finding_count=args.structural_overlap_min_findings,
+                minimum_finding_count=2,
             ),
         )
     if architecture_guard_rules:
