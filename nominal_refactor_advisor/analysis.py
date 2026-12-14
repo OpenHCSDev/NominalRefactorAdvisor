@@ -5963,7 +5963,7 @@ class IncrementalAnalysisCacheResolver:
                 )
             if self._report_scope is not None:
                 grouped_plans: dict[
-                    int, tuple[ParsedModuleSet, list[type[CollectedFamily]]]
+                    tuple[int, ...], tuple[ParsedModuleSet, list[type[CollectedFamily]]]
                 ] = {}
                 for entry in missing_entries:
                     if not entry.focused_scope_detector:
@@ -5975,8 +5975,9 @@ class IncrementalAnalysisCacheResolver:
                     if prewarm_plan is None:
                         continue
                     plan_modules, plan_families = prewarm_plan
+                    plan_key = tuple(id(module) for module in plan_modules)
                     bucket = grouped_plans.setdefault(
-                        id(plan_modules), (plan_modules, [])
+                        plan_key, (plan_modules, [])
                     )
                     bucket[1].extend(plan_families)
                 for plan_modules, grouped_families in grouped_plans.values():

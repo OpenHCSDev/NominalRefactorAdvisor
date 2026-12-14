@@ -1503,6 +1503,24 @@ class RequireAnyTargetProjectionMixin:
         return any(target_projections_by_family.get(family, ()) for family in families)
 
 
+class ImpureFocusedCompactProjectionMixin:
+    """Compact-projection detector that reads external state (type checker or
+    destination tables), so it never carries forward cached compact projections
+    and runs in focused report scope."""
+
+    pure_compact_projection_function: ClassVar[bool] = False
+    supports_focused_report_scope: ClassVar[bool] = True
+
+    @classmethod
+    def carry_forward_projection_families(
+        cls,
+        *,
+        same_report_roots: bool,
+    ) -> tuple[type[CollectedFamily], ...]:
+        del same_report_roots
+        return ()
+
+
 class CompactMultiModuleProjectionDetectorMixin(
     CompactModuleProjectionDetectorMixin[object],
 ):

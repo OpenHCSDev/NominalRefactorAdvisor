@@ -158,6 +158,7 @@ from nominal_refactor_advisor.detectors._base import (
     CompactMultiModuleProjectionDetectorMixin,
     CompactProjectionGroupContextCacheKey,
     CompactProjectionGroups,
+    ImpureFocusedCompactProjectionMixin,
     DetectorConfig,
     FocusedCompactScopeContext,
     IssueDetector,
@@ -1147,6 +1148,7 @@ class ProbeOwnerQuery:
 def _probe_owner_span_cache_key(
     file_paths: frozenset[str],
     spans: tuple[ReceiverSpan, ...],
+    source_bytes_by_path: Mapping[str, bytes] | None = None,
 ) -> str | None:
     """Exact content-addressed key over span coordinates + every closure file's bytes."""
     hasher = hashlib.blake2s(digest_size=16)
@@ -1174,24 +1176,33 @@ def _probe_owner_span_cache_key(
             )
         )
     for file_path in sorted(file_paths):
-        try:
-            raw = Path(file_path).read_bytes()
-        except OSError:
-            return None
+        raw = (
+            source_bytes_by_path.get(file_path)
+            if source_bytes_by_path is not None
+            else None
+        )
+        if raw is None:
+            try:
+                raw = Path(file_path).read_bytes()
+            except OSError:
+                return None
         file_digest = hashlib.blake2s(raw, digest_size=16).hexdigest()
         hasher.update(f"F:{file_path}:{file_digest}\n".encode("utf-8"))
     return hasher.hexdigest()
 
 
-def _probe_owner_context_from_files(
-    projections_by_family: CompactProjectionGroups,
+def _probe_owner_context_cached(
+    query: ProbeOwnerQuery,
+    sources: TypeCheckerSources,
+    source_bytes_by_path: Mapping[str, bytes] | None = None,
 ) -> ProbeOwnerContext:
-    """The compact roots path holds projections, not parsed text: it types the files it read."""
-
-    query = ProbeOwnerQuery.of(projections_by_family)
     if not query.spans:
         return ProbeOwnerContext(query.classes, {}, query.typing)
-    cache_key = _probe_owner_span_cache_key(query.file_paths, query.spans)
+    cache_key = _probe_owner_span_cache_key(
+        query.file_paths,
+        query.spans,
+        source_bytes_by_path,
+    )
     cache_path: Path | None = None
     if cache_key is not None:
         cache_dir = advisor_cache_layout.type_baseline_cache_dir() / "probe-owner-spans-v1"
@@ -1213,7 +1224,7 @@ def _probe_owner_context_from_files(
                     )
             except (OSError, pickle.PickleError, EOFError, AttributeError, ValueError):
                 pass
-    answers = dict(TypeCheckerSession.answers(SourceFiles(query.file_paths), query.spans))
+    answers = dict(TypeCheckerSession.answers(sources, query.spans))
     if cache_path is not None:
         try:
             cache_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1227,6 +1238,32 @@ def _probe_owner_context_from_files(
         {span: answer.owner(query.classes) for span, answer in answers.items()},
         query.typing,
     )
+
+
+def _probe_owner_context_from_modules(
+    query: ProbeOwnerQuery,
+    modules: ParsedModuleSet,
+) -> ProbeOwnerContext:
+    closure_modules = tuple(
+        module for module in modules if module.file_path in query.file_paths
+    )
+    return _probe_owner_context_cached(
+        query,
+        SourceTexts(closure_modules),
+        {
+            module.file_path: module.source.encode("utf-8")
+            for module in closure_modules
+        },
+    )
+
+
+def _probe_owner_context_from_files(
+    projections_by_family: CompactProjectionGroups,
+) -> ProbeOwnerContext:
+    """The compact roots path holds projections, not parsed text: it types the files it read."""
+
+    query = ProbeOwnerQuery.of(projections_by_family)
+    return _probe_owner_context_cached(query, SourceFiles(query.file_paths))
 
 
 def _has_optional_ast_field_decoder(qualified_name: str, field_name: str) -> bool:
@@ -1249,6 +1286,7 @@ def _has_optional_ast_field_decoder(qualified_name: str, field_name: str) -> boo
 
 
 class ForeignAbsenceProbeDetector(
+    ImpureFocusedCompactProjectionMixin,
     JoinedRestatedFactDetector[ProbeOwnerContext, ForeignAbsenceSite],
     ForeignAbsenceProbeFindingRecipeSynthesizer,
 ):
@@ -1263,7 +1301,6 @@ class ForeignAbsenceProbeDetector(
     compact_shared_group_context_builder = staticmethod(_probe_owner_context_from_files)
     compact_class_projection_fact = ModuleClassTypingProjection
     compact_analysis_priority = 2
-    pure_compact_projection_function = False
     _ast_decoder_classes_id: int = -1
     _ast_decoder_present: bool = False
 
@@ -1284,15 +1321,6 @@ class ForeignAbsenceProbeDetector(
             ForeignAbsenceSiteFamily: scope_context.target_module_names,
             ModuleReferenceFamily: None,
         }
-
-    @classmethod
-    def carry_forward_projection_families(
-        cls,
-        *,
-        same_report_roots: bool,
-    ) -> tuple[type[CollectedFamily], ...]:
-        del same_report_roots
-        return ()
 
     @classmethod
     def prefers_in_process_execution(cls) -> bool:
@@ -1359,15 +1387,50 @@ class ForeignAbsenceProbeDetector(
         return self._normalize_findings(
             self._findings_from_compact_projection_groups_context(
                 grouped,
-                query.answered(
-                    SourceTexts(
-                        tuple(
-                            module
-                            for module in modules
-                            if module.file_path in query.file_paths
-                        )
-                    )
-                ),
+                _probe_owner_context_from_modules(query, modules),
+                config,
+            ),
+            config,
+        )
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        target_modules = ParsedModuleSet.of(
+            tuple(module for module in modules if includes_path(module.path))
+        )
+        if not target_modules:
+            return []
+        target_sites = tuple(
+            projection
+            for module in target_modules
+            for projection in collect_family_items(module, ForeignAbsenceSiteFamily)
+        )
+        if not any(item.sites for item in target_sites):
+            return []
+        projections_by_family: CompactProjectionGroups = {
+            ForeignAbsenceSiteFamily: target_sites,
+            CompactModuleClassProjectionFamily: tuple(
+                projection
+                for module in modules
+                for projection in collect_family_items(
+                    module, CompactModuleClassProjectionFamily
+                )
+            ),
+            ModuleReferenceFamily: tuple(
+                projection
+                for module in modules
+                for projection in collect_family_items(module, ModuleReferenceFamily)
+            ),
+        }
+        query = ProbeOwnerQuery.of(projections_by_family)
+        return self._normalize_findings(
+            self._findings_from_compact_projection_groups_context(
+                projections_by_family,
+                _probe_owner_context_from_modules(query, modules),
                 config,
             ),
             config,
@@ -1383,11 +1446,7 @@ class ForeignAbsenceProbeDetector(
         query = ProbeOwnerQuery.of(projections_by_family)
         return self._findings_from_compact_projection_groups_context(
             projections_by_family,
-            query.answered(
-                SourceTexts(
-                    tuple(module for module in modules if module.file_path in query.file_paths)
-                )
-            ),
+            _probe_owner_context_from_modules(query, modules),
             config,
         )
 
