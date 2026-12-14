@@ -77,6 +77,11 @@ from nominal_refactor_advisor.codemod_runtime import (
 from nominal_refactor_advisor.json_reports import json_report_object
 from nominal_refactor_advisor.refactors.adopt_mixin import AdoptMixinOperation
 from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
+from nominal_refactor_advisor.refactors.class_overlap import (
+    ConstructionKeywording,
+    KeywordizeConstructionOperation,
+    OverlapClass,
+)
 from nominal_refactor_advisor.refactors.extract_mixin import ExtractMixinOperation
 from nominal_refactor_advisor.refactors.compose_bases import ComposeBasesOperation
 from nominal_refactor_advisor.refactors.rebase_class import RebaseClassOperation
@@ -1825,8 +1830,50 @@ class ExtractMixinCodemodVerb(ExtractMixinArguments, CodemodCliVerb):
                 mixin_name=destination.class_name,
                 docstring=args.doc or f"Own the {', '.join(members)} declarations.",
                 home_module=None if home_module == anchor_module else home_module,
+                kwargify_callers=bool(args.kwargify_callers),
             ),
         )
+
+
+class KwargifyCallersCodemodVerb(CodemodCliVerb):
+    verb_name = "kwargify-callers"
+    help_text = "Rewrite positional constructions of one or more classes to explicit keyword arguments using resolved parameter order, refusing *args, extra positional args, or bare generators"
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument(
+            "targets",
+            nargs="+",
+            help="One or more classes whose positional constructions should be rewritten to keyword arguments (`Class`, `file.py:Class`, `pkg.mod:Class`, or `pkg.mod.Class`)",
+        )
+
+    @classmethod
+    def build_operations(
+        cls,
+        args: argparse.Namespace,
+        snapshot: CodemodSourceSnapshot,
+    ) -> tuple[RefactorRecipeOperation, ...]:
+        resolved = tuple(
+            dict.fromkeys(
+                _resolve_class_reference(spec, snapshot)
+                for spec in _split_symbol_list(args.targets)
+            )
+        )
+        if not resolved:
+            raise ValueError("kwargify-callers needs at least one target class")
+        if len(resolved) == 1:
+            return (KeywordizeConstructionOperation(target=resolved[0]),)
+        operations = tuple(
+            KeywordizeConstructionOperation(target=target)
+            for target in resolved
+            if ConstructionKeywording(
+                snapshot, OverlapClass.require(snapshot, target)
+            ).constructions
+        )
+        if not operations:
+            names = ", ".join(target.qualname or str(target.file_path) for target in resolved)
+            raise ValueError(f"None of `{names}` are built by position")
+        return operations
 
 
 def _class_symbol(spec: str, snapshot: CodemodSourceSnapshot) -> str:

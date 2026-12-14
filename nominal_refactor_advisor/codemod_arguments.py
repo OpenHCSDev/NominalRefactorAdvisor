@@ -132,6 +132,8 @@ class ExtractMixinArguments(CodemodArguments):
         parser.add_argument("--from", dest="sources", required=True, action="append", help="Comma-separated classes (`Class` when unique, `pkg.mod.Class`, `pkg.mod:Class` or `file.py:Class`); the first one's copy becomes the mixin's")
         parser.add_argument("--to", dest="destination", required=True, help="`path/to/module.py:Mixin`; the module is created when it does not exist")
         parser.add_argument("--doc", default="", help="The mixin's one-line docstring: what it owns (default names the selected members)")
+        parser.add_argument("--kwargify-callers", action="store_true", help="Rewrite positional constructions of `--from` classes (and their descendants) to explicit keyword arguments before extracting the mixin")
+
 
 
 class ComposeBasesArguments(CodemodArguments):
