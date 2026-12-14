@@ -251,6 +251,7 @@ class _DiscoveredDiffScope:
 
     head_files: tuple[str, ...]
     base_files: tuple[str, ...]
+    omitted_changed_files: tuple[str, ...] = field(default=(), kw_only=True)
 
     @property
     def changed_files(self) -> tuple[str, ...]:
@@ -305,38 +306,62 @@ def _discover_diff_scope(
         elif resolved.is_dir() and resolved != resolved_root:
             explicit_dirs.append(resolved)
 
+    all_repo_head = set(
+        _filter_rel_paths_for_request(
+            resolved_root,
+            {*git_changes.present_in_head, *untracked_paths},
+            (),
+            source_policy,
+            require_on_disk=True,
+        )
+    )
+    all_repo_base = set(
+        _filter_rel_paths_for_request(
+            resolved_root,
+            set(git_changes.restore_from_base),
+            (),
+            source_policy,
+            require_on_disk=False,
+        )
+    )
+    all_repo_changed = all_repo_head | all_repo_base
+
     if explicit_files and not explicit_dirs:
         head_files = tuple(sorted(set(explicit_files)))
         base_files = _existing_at_ref(resolved_root, base_commit, head_files)
-        return _DiscoveredDiffScope(head_files=head_files, base_files=base_files)
-
-    explicit_file_set = frozenset(explicit_files)
-    head_candidates = {
-        *git_changes.present_in_head,
-        *untracked_paths,
-        *explicit_files,
-    }
-    base_candidates = {
-        *git_changes.restore_from_base,
-        *_existing_at_ref(resolved_root, base_commit, explicit_files),
-    }
-    head_files = _filter_rel_paths_for_request(
-        resolved_root,
-        head_candidates,
-        explicit_dirs,
-        source_policy,
-        explicit_files=explicit_file_set,
-        require_on_disk=True,
+    else:
+        explicit_file_set = frozenset(explicit_files)
+        head_candidates = {
+            *git_changes.present_in_head,
+            *untracked_paths,
+            *explicit_files,
+        }
+        base_candidates = {
+            *git_changes.restore_from_base,
+            *_existing_at_ref(resolved_root, base_commit, explicit_files),
+        }
+        head_files = _filter_rel_paths_for_request(
+            resolved_root,
+            head_candidates,
+            explicit_dirs,
+            source_policy,
+            explicit_files=explicit_file_set,
+            require_on_disk=True,
+        )
+        base_files = _filter_rel_paths_for_request(
+            resolved_root,
+            base_candidates,
+            explicit_dirs,
+            source_policy,
+            explicit_files=explicit_file_set,
+            require_on_disk=False,
+        )
+    omitted = tuple(sorted(all_repo_changed - set(head_files) - set(base_files)))
+    return _DiscoveredDiffScope(
+        head_files=head_files,
+        base_files=base_files,
+        omitted_changed_files=omitted,
     )
-    base_files = _filter_rel_paths_for_request(
-        resolved_root,
-        base_candidates,
-        explicit_dirs,
-        source_policy,
-        explicit_files=explicit_file_set,
-        require_on_disk=False,
-    )
-    return _DiscoveredDiffScope(head_files=head_files, base_files=base_files)
 
 
 def _git_show_batch(

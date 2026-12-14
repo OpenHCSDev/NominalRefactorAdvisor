@@ -690,11 +690,6 @@ class _NraCodemodToolHandler(_McpToolHandler):
                         "default": False,
                         "description": "Include unified diff of all created/modified/deleted files.",
                     },
-                    "exclude_tests": {
-                        "type": "boolean",
-                        "default": False,
-                        "description": "Skip test files when rewriting imports (default false).",
-                    },
                     "format": {
                         "type": "string",
                         "enum": format_names,
@@ -1021,7 +1016,6 @@ class NraMcpServer:
             single_root = _optional_str(raw_args, "root", "").strip()
             apply = _optional_bool(raw_args, "apply", False)
             diff = _optional_bool(raw_args, "diff", False)
-            exclude_tests = _optional_bool(raw_args, "exclude_tests", False)
             output_format = _McpOutputFormat.decode(_optional_str(raw_args, "format", ""))
         except ValueError as exc:
             return {
@@ -1040,8 +1034,6 @@ class NraMcpServer:
                 argv.append("--apply")
             if diff:
                 argv.append("--diff")
-            if exclude_tests:
-                argv.append("--exclude-tests")
             argv.extend(output_format.codemod_cli_flags())
 
         stdout_buf = io.StringIO()

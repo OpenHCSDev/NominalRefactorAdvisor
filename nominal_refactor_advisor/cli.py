@@ -104,6 +104,9 @@ from nominal_refactor_advisor.calibration import (
 )
 from nominal_refactor_advisor.diff_base import (
     ClassCompleteAuditReport,
+    _batch_fix_banner,
+    _fix_line,
+    finding_leverage_sort_key,
     DiffBaseArgumentError,
     DiffBaseReport,
     codemod_detector_ids,
@@ -486,15 +489,7 @@ _CLI_ARGUMENT_SPECS = (
             dest="include_plans",
             default=True,
             default_supplied=True,
-            help="Emit subsystem structural hypotheses (default: on; disable with --no-plans).",
-        ),
-        CliArgumentSpec(
-            flags=("--no-plans",),
-            action="store_false",
-            dest="include_plans",
-            default=True,
-            default_supplied=True,
-            help="Skip subsystem structural hypotheses.",
+            help="Emit subsystem structural hypotheses (always enabled by default).",
         ),
         CliArgumentSpec(
             flags=("--include-execution-plan",),
@@ -2292,12 +2287,17 @@ class MarkdownReportRenderer(ABC):
     def findings(self, findings: list[RefactorFinding]) -> str:
         if not findings:
             return "No refactoring findings."
+        ordered = sorted(findings, key=finding_leverage_sort_key)
         lines: list[str] = []
-        for index, finding in enumerate(findings, start=1):
+        batch_banner = _batch_fix_banner(ordered)
+        if batch_banner is not None:
+            lines.append(batch_banner)
+        for index, finding in enumerate(ordered, start=1):
             pattern = finding.pattern_id
             lines.append(f"{index}. {finding.title}")
             lines.append(f"   - Stable id: {finding.stable_id}")
             lines.append(f"   - Pattern {pattern.value}: {pattern.display_name}")
+            lines.append(f"   - {_fix_line(finding).strip()}")
             lines.append(f"   - Summary: {finding.summary}")
             lines.append(f"   - Capability gap: {finding.capability_gap}")
             lines.append(f"   - Required relation: {pattern.required_relation}")
@@ -2657,6 +2657,13 @@ class CliArguments(ParsedAnalysisInvocation):
         for spec in _CLI_ARGUMENT_SPECS:
             spec.add_to_parser(parser)
         args = parser.parse_args(argv)
+        if args.scan_budget_seconds is not None and any(
+            (args.fail_on_new, args.expect_zero, args.class_complete)
+        ):
+            parser.error(
+                "--scan-budget-seconds cannot be combined with "
+                "--fail-on-new, --expect-zero, or --class-complete"
+            )
         SearchBudgetArguments.require_search(parser, args)
         invocation = cls(parser=parser, args=args, argv=argv, options=execution_options)
         invocation.require_valid()
@@ -3038,7 +3045,9 @@ class DiffBaseCliCommand(NativeSourceCliCommand, CliReportCommand):
 
     @property
     def exit_code(self) -> int:
-        if self.args.fail_on_new and self.report.new_findings:
+        if self.args.fail_on_new and (
+            self.report.new_findings or self.report.omitted_changed_files
+        ):
             return 1
         if self.report.class_complete is not None and self.report.class_complete.survivors:
             return 1

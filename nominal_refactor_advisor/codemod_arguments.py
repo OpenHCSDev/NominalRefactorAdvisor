@@ -18,8 +18,6 @@ def add_shared_codemod_flags(parser: argparse.ArgumentParser, *, suppress_defaul
     parser.add_argument("--apply", action="store_true", default=_default(False), help="Write the proved edits to disk (default: dry-run simulation)")
     parser.add_argument("--diff", action="store_true", default=_default(False), help="Print unified diff for all created/modified/deleted files")
     parser.add_argument("--json", action="store_true", default=_default(False), help="Emit structured JSON execution report")
-    parser.add_argument("--exclude-tests", action="store_true", default=_default(False), help="Skip test files when rewriting imports (default: include tests)")
-    parser.add_argument("--exclude-path", action="append", default=_default([]), help="Path(s) or directory subtrees to exclude from the codemod snapshot")
 
 
 def add_annotation_import_flags(parser: argparse.ArgumentParser) -> None:
