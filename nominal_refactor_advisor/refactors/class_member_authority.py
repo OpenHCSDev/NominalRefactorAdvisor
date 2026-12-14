@@ -91,6 +91,12 @@ from nominal_refactor_advisor.source_index import (
     SourceIndex,
 )
 from nominal_refactor_advisor.source_native_mro import SourceNativeClassMro
+from graphlib import CycleError, TopologicalSorter
+from nominal_refactor_advisor.captured_reference import CapturedReferenceRejection
+from nominal_refactor_advisor.class_index import CLASS_METHOD_OWNERSHIP_HOOK_NAMES
+from nominal_refactor_advisor.class_mro import DeclarationMroType
+from nominal_refactor_advisor.ast_projection import AstNodeVisitor, ExpressionReference, LoadContextProbe
+from nominal_refactor_advisor.codemod_imports import ModuleImportInsertionPoint
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 
 
@@ -1484,6 +1490,19 @@ class ClassMemberPromotionStatement(ABC):
             indentation
         )
 
+    @property
+    def promoted_name_set(self) -> frozenset[str]:
+        member_name = self.name
+        return frozenset((member_name,)) if member_name else frozenset()
+
+    def require_independent_of_promoted(
+        self,
+        source_class: ResolvedClassTarget,
+        promoted_names: frozenset[str],
+    ) -> None:
+        """Verify this unpromoted statement does not depend on promoted class declarations."""
+        del source_class, promoted_names
+
     def require_safe_move(
         self,
         context: ClassMemberMoveProofContext,
@@ -1512,6 +1531,19 @@ class ClassDeclarationPromotionStatement(ClassMemberPromotionStatement):
             return self.statement.target.id
         return None
 
+    def require_independent_of_promoted(
+        self,
+        source_class: ResolvedClassTarget,
+        promoted_names: frozenset[str],
+    ) -> None:
+        referenced = _statement_free_names(self.statement) & promoted_names
+        if referenced:
+            raise ValueError(
+                f"Remaining source class {source_class.qualname!r} member "
+                f"{self.name!r} references promoted member(s) "
+                f"{tuple(sorted(referenced))!r}"
+            )
+
     def require_safe_move(
         self,
         context: ClassMemberMoveProofContext,
@@ -1529,16 +1561,19 @@ class ClassDeclarationPromotionStatement(ClassMemberPromotionStatement):
             raise ValueError(
                 f"Class member {member_name!r} has owner-dependent name mangling"
             )
+        forbidden_class_names = (
+            context.class_bound_names - context.preceding_promoted_names
+        )
         class_local_references = frozenset(
             node.id
             for node in ast.walk(self.statement)
             if isinstance(node, ast.Name)
             and isinstance(node.ctx, ast.Load)
-            and node.id in context.class_bound_names
+            and node.id in forbidden_class_names
         ) | frozenset(
             name
             for surface in annotation_surfaces
-            for name in context.class_bound_names
+            for name in forbidden_class_names
             if surface.reference_count(name)
         )
         if class_local_references:
@@ -1596,6 +1631,8 @@ class ClassMemberMoveProofContext(SourceTextGeometry):
     source_class: ResolvedClassTarget
     destination_class: ResolvedClassTarget
     binding_snapshots: tuple[ModuleNominalBindingSnapshot, ...]
+    destination_source: str = ""
+    preceding_promoted_names: frozenset[str] = frozenset()
     """The module's bindings where the source and the destination class statements run."""
     admitted_decorators: frozenset[str] = PROMOTABLE_METHOD_DECORATOR_IDENTITIES
     """What a moved method's decorators may resolve to: the natives whose application
@@ -1632,6 +1669,7 @@ class ClassMemberMoveProofContext(SourceTextGeometry):
             source_class=source_class,
             destination_class=destination_class,
             source=snapshot.sources_by_file_path[source_class.file_path],
+            destination_source=snapshot.sources_by_file_path[destination_class.file_path],
             binding_snapshots=tuple(
                 snapshot.parsed_module_for_source_path(target.file_path)
                 .fact(ClassLineBindingSnapshots)
@@ -1639,6 +1677,10 @@ class ClassMemberMoveProofContext(SourceTextGeometry):
                 for target in (source_class, destination_class)
             ),
         )
+
+    def with_preceding_promoted_names(self, names: frozenset[str]) -> Self:
+        """Return a copy admitting references to members promoted earlier in the same batch."""
+        return replace(self, preceding_promoted_names=names)
 
     @cached_property
     def class_bound_names(self) -> frozenset[str]:
@@ -1657,12 +1699,241 @@ class ClassMemberMoveProofContext(SourceTextGeometry):
         del member
 
 
+
+class _PromotedMemberFreeNameCollector(AstNodeVisitor):
+    """Nominal AST visitor collecting free loaded names in a promoted member."""
+
+    def __init__(self) -> None:
+        self.loaded: set[str] = set()
+        self.bound: set[str] = set()
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if LoadContextProbe.is_load_context(node.ctx):
+            self.loaded.add(node.id)
+        else:
+            self.bound.add(node.id)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self.bound.add(node.name)
+        self._bind_arguments(node.args)
+        self.generic_visit(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self.bound.add(node.name)
+        self._bind_arguments(node.args)
+        self.generic_visit(node)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self.bound.add(node.name)
+        self.generic_visit(node)
+
+    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
+        self.bound.update(name for name in (node.name,) if name)
+        self.generic_visit(node)
+
+    def _bind_arguments(self, args: ast.arguments) -> None:
+        self.bound.update(
+            arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)
+        )
+        self.bound.update(
+            extra.arg for extra in (args.vararg, args.kwarg) if extra
+        )
+
+
+class _ModuleTopLevelImportMap(AstNodeVisitor):
+    """Nominal collector mapping top-level imported local names to canonical import lines."""
+
+    def __init__(self) -> None:
+        self.import_lines: dict[str, tuple[str, str]] = {}
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            local = alias.asname or alias.name.split(".", 1)[0]
+            line = (
+                f"import {alias.name}"
+                if not alias.asname
+                else f"import {alias.name} as {alias.asname}"
+            )
+            self.import_lines[local] = (alias.name, line)
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        if node.level or not node.module:
+            return
+        for alias in node.names:
+            if alias.name == "*":
+                continue
+            local = alias.asname or alias.name
+            line = (
+                f"from {node.module} import {alias.name}"
+                if not alias.asname
+                else f"from {node.module} import {alias.name} as {alias.asname}"
+            )
+            self.import_lines[local] = (node.module, line)
+
+
+
+
+def _statement_free_names(statement: ast.stmt) -> frozenset[str]:
+    collector = _PromotedMemberFreeNameCollector()
+    collector.visit(statement)
+    return frozenset(collector.loaded - collector.bound)
+
+
+def _require_remaining_source_declarations_independent(
+    source_class: ResolvedClassTarget,
+    promoted_names: frozenset[str],
+) -> None:
+    """Reject promoting a class declaration still referenced in the remaining source class body."""
+    for statement in source_class.node.body:
+        projection = ClassMemberPromotionStatement.for_statement(statement)
+        if projection is None:
+            continue
+        if projection.promoted_name_set & promoted_names:
+            continue
+        projection.require_independent_of_promoted(source_class, promoted_names)
+
+
+def _cross_module_import_lines(
+    snapshot: CodemodSourceSnapshot,
+    context: ClassMemberMoveProofContext,
+    members: tuple[ClassMemberPromotionStatement, ...],
+) -> tuple[tuple[str, ...], int | None]:
+    """Prove cross-module free-name bindings and derive required destination import lines."""
+    source_class = context.source_class
+    destination_class = context.destination_class
+    if source_class.file_path == destination_class.file_path:
+        return (), None
+    source_snapshot, destination_snapshot = context.binding_snapshots
+    source_module = snapshot.parsed_module_for_source_path(source_class.file_path)
+    destination_module = snapshot.parsed_module_for_source_path(destination_class.file_path)
+    promoted_names = frozenset().union(*(member.promoted_name_set for member in members))
+    free_names: set[str] = set()
+    for member in members:
+        free_names.update(_statement_free_names(member.statement) - promoted_names)
+    import_collector = _ModuleTopLevelImportMap()
+    for statement in source_module.module.body:
+        import_collector.visit(statement)
+    import_lines: list[str] = []
+    for name in sorted(free_names):
+        src_binding = source_snapshot.binding_for(name)
+        dst_binding = destination_snapshot.binding_for(name)
+        if src_binding is None:
+            if source_snapshot.resolves_unshadowed_builtin(name):
+                if not destination_snapshot.resolves_unshadowed_builtin(name):
+                    raise ValueError(
+                        f"Cross-module promotion conflicts with shadowed builtin "
+                        f"{name!r} in {destination_class.file_path!r}"
+                    )
+                continue
+            raise ValueError(
+                f"Cross-module promotion has unproved free name {name!r} in "
+                f"{source_class.file_path!r}"
+            )
+        if dst_binding == src_binding:
+            continue
+        if dst_binding is not None:
+            raise ValueError(
+                f"Cross-module promotion conflicts on name {name!r} in "
+                f"{destination_class.file_path!r}"
+            )
+        imported = import_collector.import_lines.get(name)
+        if src_binding.kind.projects_as_import_alias and imported is not None:
+            origin_module, import_line = imported
+            if origin_module in {
+                source_module.module_name,
+                destination_module.module_name,
+            }:
+                raise ValueError(
+                    f"Cross-module promotion cannot import {name!r} without creating a cycle"
+                )
+            import_lines.append(import_line)
+            continue
+        raise ValueError(
+            f"Cross-module promotion depends on source-module binding {name!r} in "
+            f"{source_class.file_path!r}"
+        )
+    if not import_lines:
+        return (), None
+    insertion_line = ModuleImportInsertionPoint(
+        context.destination_source,
+        destination_class.file_path,
+        destination_module.module,
+    ).line_number
+    return tuple(dict.fromkeys(import_lines)), insertion_line
+
+
+def _require_structural_mro_owner_safe(owner: IndexedClass) -> None:
+    if owner.node.keywords:
+        raise ValueError("Source class creation remains unproved")
+    if not owner.class_decorators_are_promotion_safe:
+        raise ValueError("Source class creation remains unproved")
+    if not CLASS_METHOD_OWNERSHIP_HOOK_NAMES.isdisjoint(owner.member_binding_names):
+        raise ValueError("Source class creation remains unproved")
+
+
+def _structural_declaration_mro_type(
+    snapshot: CodemodSourceSnapshot,
+    hierarchy: SourceNativeClassMro,
+    classes: Mapping[str, IndexedClass],
+    source_class: IndexedClass,
+) -> DeclarationMroType:
+    """Compute Python C3 MRO for pure source hierarchies independent of unrelated module imports."""
+    dependencies: dict[str, tuple[str, ...]] = {}
+    projected: dict[str, type] = {}
+    pending = [source_class.symbol]
+    while pending:
+        symbol = pending.pop()
+        if symbol in dependencies or symbol in projected:
+            continue
+        owner = classes.get(symbol)
+        if owner is None:
+            native = hierarchy.native_declarations.get(symbol)
+            if native is None:
+                raise ValueError(f"MRO base {symbol!r} remains unproved")
+            projected[symbol] = native.mro_type
+            continue
+        _require_structural_mro_owner_safe(owner)
+        parsed_module = snapshot.parsed_module_for_source_path(owner.file_path)
+        line_snapshot = parsed_module.fact(ClassLineBindingSnapshots).snapshots[
+            owner.node.lineno
+        ]
+        bases: list[str] = []
+        for base in owner.node.bases:
+            reference = ClassSymbolResolutionAuthority.reference_node(base)
+            decoded = ExpressionReference.decoded(reference)
+            chain = decoded.attribute_chain if decoded is not None else None
+            if not chain:
+                raise ValueError("MRO base has no closed declaration binding")
+            bound = line_snapshot.reference_for(chain)
+            qualified_name = bound.qualified_name
+            if not qualified_name:
+                raise ValueError("MRO base has no closed declaration binding")
+            bases.append(qualified_name)
+        dependencies[symbol] = tuple(bases)
+        pending.extend(bases)
+    try:
+        for symbol in TopologicalSorter(dependencies).static_order():
+            if symbol not in projected:
+                projected[symbol] = DeclarationMroType.from_declaration(
+                    classes[symbol],
+                    tuple(projected[base] for base in dependencies[symbol]),
+                )
+    except (CycleError, TypeError) as error:
+        raise ValueError("Hierarchy has no consistent native C3 order") from error
+    result = projected[source_class.symbol]
+    if not isinstance(result, DeclarationMroType):
+        raise ValueError("Target is not a source class")
+    return result
+
+
 @dataclass(frozen=True)
 class ClassMemberMoveSelection:
     """One source-proved member set moving upward to an existing authority."""
 
     context: ClassMemberMoveProofContext
     members: tuple[ClassMemberPromotionStatement, ...]
+    required_import_lines: tuple[str, ...] = ()
+    destination_import_insertion_line: int | None = None
 
     @classmethod
     def require(
@@ -1672,10 +1943,6 @@ class ClassMemberMoveSelection:
         destination_class: ResolvedClassTarget,
         member_names: tuple[str, ...],
     ) -> ClassMemberMoveSelection:
-        if source_class.file_path != destination_class.file_path:
-            raise ValueError(
-                "Class-member promotion currently requires one source module"
-            )
         if source_class.target_id == destination_class.target_id:
             raise ValueError("Class-member promotion requires distinct class owners")
         source_symbol = source_class.required_symbol(snapshot)
@@ -1699,8 +1966,16 @@ class ClassMemberMoveSelection:
                 f"Destination class {destination_class.qualname!r} already binds "
                 f"{tuple(sorted(collisions))!r}"
             )
+        promoted_so_far: frozenset[str] = frozenset()
         for member in members:
-            member.require_safe_move(context)
+            member.require_safe_move(
+                context.with_preceding_promoted_names(promoted_so_far)
+            )
+            promoted_so_far |= member.promoted_name_set
+        _require_remaining_source_declarations_independent(source_class, requested_names)
+        required_import_lines, destination_import_insertion_line = (
+            _cross_module_import_lines(snapshot, context, members)
+        )
         classes = snapshot.required_class_family_index.classes_by_symbol
         source_declaration = classes[source_symbol]
         destination_declaration = classes[destination_symbol]
@@ -1714,7 +1989,12 @@ class ClassMemberMoveSelection:
             destination_symbol,
             *snapshot.required_class_family_index.descendant_symbols(destination_symbol),
         ):
-            mro_type = hierarchy.for_source_class(classes[symbol])
+            try:
+                mro_type = hierarchy.for_source_class(classes[symbol])
+            except CapturedReferenceRejection:
+                mro_type = _structural_declaration_mro_type(
+                    snapshot, hierarchy, classes, classes[symbol]
+                )
             before = ClassMemberLookupProof(mro_type)
             after = ClassMemberLookupProof(mro_type, namespace_changes)
             for name in resolved_names:
@@ -1726,18 +2006,39 @@ class ClassMemberMoveSelection:
                         if previous_owner is source_declaration
                         else previous_owner,
                     )
-        return cls(context=context, members=members)
+        return cls(
+            context=context,
+            members=members,
+            required_import_lines=required_import_lines,
+            destination_import_insertion_line=destination_import_insertion_line,
+        )
 
     def source_edits(self, rationale: str) -> tuple[PhysicalSourceEdit, ...]:
         source = self.context.source
+        destination_source = self.context.destination_source or source
         destination = self.context.destination_class
-        body_authority = ClassBodySourceAuthority(destination.node, source)
+        body_authority = ClassBodySourceAuthority(destination.node, destination_source)
         deletion = StatementDeletionSource(
             source=source,
             node=self.context.source_class.node,
             file_path=self.context.source_class.file_path,
         )
+        import_edits: tuple[PhysicalSourceEdit, ...] = (
+            (
+                SourceInsertion(
+                    file_path=destination.file_path,
+                    insertion_line=self.destination_import_insertion_line,
+                    inserted_lines=self.required_import_lines,
+                    rationale=rationale
+                    or f"Import dependencies for promoted members into {destination.qualname!r}.",
+                ),
+            )
+            if self.required_import_lines
+            and self.destination_import_insertion_line is not None
+            else ()
+        )
         return (
+            *import_edits,
             *body_authority.geometry.physical_edits(
                 file_path=destination.file_path,
                 replacements=(

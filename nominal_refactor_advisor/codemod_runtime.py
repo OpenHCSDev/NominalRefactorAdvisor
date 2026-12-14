@@ -94,8 +94,10 @@ from nominal_refactor_advisor.codemod_authority_claims import (
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_payload import (
+    CodemodPayloadRecord,
     EmptyDefaultStringPayloadValueCodec,
     PayloadRecordArrayValueCodec,
+    PayloadRecordValueCodec,
     RequiredStringPayloadValueCodec,
     codemod_payload_field,
 )
@@ -1571,10 +1573,12 @@ class CodemodPlanRoot(JsonReport):
 
     @classmethod
     def from_json_value(cls, value: JsonValue) -> CodemodPlanRoot:
-        if isinstance(value, Mapping) and (
-            CodemodPlanSequence.payload_bindings().has_field_in(value)
-        ):
-            return CodemodPlanSequence.from_json_value(value)
+        if isinstance(value, Mapping):
+            if CodemodPlanSequence.payload_bindings().has_field_in(value):
+                return CodemodPlanSequence.from_json_value(value)
+            synthesized = _synthesized_plan_document_from_envelope(value)
+            if synthesized is not None:
+                return synthesized
         return CodemodPlanDocument.from_json_value(value)
 
     @abstractmethod
@@ -1593,6 +1597,7 @@ class CodemodPlanRoot(JsonReport):
         """Simulate this plan against one complete source-state authority."""
 
         raise NotImplementedError
+
 
 
 @dataclass(frozen=True)
@@ -1872,6 +1877,67 @@ class CodemodPlanDocumentPreflight:
             candidate,
             preflight_report=CodemodPlanPreflightReport((*self.report.reports, *reports)),
         )
+
+
+@dataclass(frozen=True)
+class _ProjectedCodemodPayloadRecord(CodemodPayloadRecord):
+    """Payload record that decodes declared fields while ignoring sibling report metadata."""
+
+    @classmethod
+    def from_json_value(cls, value: JsonValue) -> Self:
+        return cls.from_payload_fields(cls.payload_fields(value))
+
+
+@dataclass(frozen=True)
+class _SynthesizedPlanDocumentWrapper(_ProjectedCodemodPayloadRecord):
+    """Typed envelope wrapping one ready-to-apply CodemodPlanDocument."""
+
+    document: CodemodPlanDocument = codemod_payload_field(
+        PayloadRecordValueCodec(CodemodPlanDocument)
+    )
+
+
+@dataclass(frozen=True)
+class _SynthesizedClassPlanEnvelope(_ProjectedCodemodPayloadRecord):
+    """Typed envelope emitted by `--codemod-synthesize-class-plan --json`."""
+
+    finding_recipe_plan: _SynthesizedPlanDocumentWrapper | None = codemod_payload_field(
+        PayloadRecordValueCodec(_SynthesizedPlanDocumentWrapper),
+        default=None,
+    )
+    document: CodemodPlanDocument | None = codemod_payload_field(
+        PayloadRecordValueCodec(CodemodPlanDocument),
+        default=None,
+    )
+    classes: tuple[_SynthesizedPlanDocumentWrapper, ...] = codemod_payload_field(
+        PayloadRecordArrayValueCodec(_SynthesizedPlanDocumentWrapper),
+        default=(),
+    )
+
+    def resolved_document(self) -> CodemodPlanDocument | None:
+        if self.finding_recipe_plan is not None:
+            return self.finding_recipe_plan.document
+        if self.document is not None:
+            return self.document
+        if self.classes:
+            return CodemodPlanDocument.compose(
+                entry.document for entry in self.classes
+            )
+        return None
+
+
+def _synthesized_plan_document_from_envelope(
+    value: Mapping[str, JsonValue],
+) -> CodemodPlanDocument | None:
+    """Extract a ready-to-apply CodemodPlanDocument from a synthesized CLI JSON envelope."""
+
+    if CodemodPlanDocument.payload_bindings().has_field_in(value):
+        return None
+    if not _SynthesizedClassPlanEnvelope.payload_bindings().has_field_in(value):
+        return None
+    return _SynthesizedClassPlanEnvelope.from_json_value(
+        cast(JsonObject, value)
+    ).resolved_document()
 
 
 @dataclass(frozen=True)
