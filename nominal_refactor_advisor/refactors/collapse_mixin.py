@@ -335,40 +335,41 @@ def _collect_free_names_in_class(node: ast.ClassDef) -> set[str]:
             if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load):
                 free.add(sub.id)
 
+    def _collect_block_bindings(stmts: list[ast.stmt], out: set[str]) -> None:
+        stack: list[ast.AST] = list(stmts)
+        while stack:
+            cur = stack.pop()
+            if isinstance(cur, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                out.add(cur.name)
+                continue
+            if isinstance(cur, ast.Lambda | ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp):
+                continue
+            if isinstance(cur, ast.Import):
+                for al in cur.names:
+                    out.add(al.asname or al.name.split(".")[0])
+                continue
+            if isinstance(cur, ast.ImportFrom):
+                for al in cur.names:
+                    out.add(al.asname or al.name)
+                continue
+            if isinstance(cur, ast.Name) and isinstance(cur.ctx, ast.Store):
+                out.add(cur.id)
+                continue
+            if isinstance(cur, ast.ExceptHandler) and cur.name:
+                out.add(cur.name)
+            elif isinstance(cur, ast.MatchAs) and cur.name:
+                out.add(cur.name)
+            elif isinstance(cur, ast.MatchStar) and cur.name:
+                out.add(cur.name)
+            elif isinstance(cur, ast.MatchMapping) and cur.rest:
+                out.add(cur.rest)
+            stack.extend(ast.iter_child_nodes(cur))
+
     def _walk_scope(stmts: list[ast.stmt], bound: set[str]) -> None:
         local_bound = set(bound)
-        for st in stmts:
-            if isinstance(st, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
-                local_bound.add(st.name)
-            elif isinstance(st, ast.Import):
-                for al in st.names:
-                    local_bound.add(al.asname or al.name.split(".")[0])
-            elif isinstance(st, ast.ImportFrom):
-                for al in st.names:
-                    local_bound.add(al.asname or al.name)
-            elif isinstance(st, ast.Assign):
-                for tgt in st.targets:
-                    for n in ast.walk(tgt):
-                        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
-                            local_bound.add(n.id)
-            elif isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name):
-                local_bound.add(st.target.id)
-            elif isinstance(st, ast.For | ast.AsyncFor):
-                for n in ast.walk(st.target):
-                    if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
-                        local_bound.add(n.id)
-            elif isinstance(st, ast.With | ast.AsyncWith):
-                for item in st.items:
-                    if item.optional_vars is not None:
-                        for n in ast.walk(item.optional_vars):
-                            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
-                                local_bound.add(n.id)
-            elif isinstance(st, ast.Try):
-                for h in st.handlers:
-                    if h.name:
-                        local_bound.add(h.name)
+        _collect_block_bindings(stmts, local_bound)
 
-        for st in stmts:
+        def _walk_stmt(st: ast.stmt) -> None:
             if isinstance(st, ast.FunctionDef | ast.AsyncFunctionDef):
                 for dec in st.decorator_list:
                     _collect_expr_loads(dec, local_bound, free)
@@ -395,8 +396,55 @@ def _collect_free_names_in_class(node: ast.ClassDef) -> set[str]:
                 if st.args.kwarg:
                     fn_bound.add(st.args.kwarg.arg)
                 _walk_scope(st.body, fn_bound)
+            elif isinstance(st, ast.ClassDef):
+                for dec in st.decorator_list:
+                    _collect_expr_loads(dec, local_bound, free)
+                for b in st.bases:
+                    _collect_expr_loads(b, local_bound, free)
+                for kw in st.keywords:
+                    _collect_expr_loads(kw.value, local_bound, free)
+                _walk_scope(st.body, local_bound)
+            elif isinstance(st, ast.If | ast.While):
+                _collect_expr_loads(st.test, local_bound, free)
+                for child in st.body:
+                    _walk_stmt(child)
+                for child in st.orelse:
+                    _walk_stmt(child)
+            elif isinstance(st, ast.For | ast.AsyncFor):
+                _collect_expr_loads(st.iter, local_bound, free)
+                for child in st.body:
+                    _walk_stmt(child)
+                for child in st.orelse:
+                    _walk_stmt(child)
+            elif isinstance(st, ast.With | ast.AsyncWith):
+                for item in st.items:
+                    _collect_expr_loads(item.context_expr, local_bound, free)
+                for child in st.body:
+                    _walk_stmt(child)
+            elif isinstance(st, ast.Try | ast.TryStar):
+                for child in st.body:
+                    _walk_stmt(child)
+                for h in st.handlers:
+                    if h.type is not None:
+                        _collect_expr_loads(h.type, local_bound, free)
+                    for child in h.body:
+                        _walk_stmt(child)
+                for child in st.orelse:
+                    _walk_stmt(child)
+                for child in st.finalbody:
+                    _walk_stmt(child)
+            elif isinstance(st, ast.Match):
+                _collect_expr_loads(st.subject, local_bound, free)
+                for case in st.cases:
+                    if case.guard is not None:
+                        _collect_expr_loads(case.guard, local_bound, free)
+                    for child in case.body:
+                        _walk_stmt(child)
             else:
                 _collect_expr_loads(st, local_bound, free)
+
+        for st in stmts:
+            _walk_stmt(st)
 
     _walk_scope(node.body, locally_defined)
     return {n for n in free if n not in _BUILTIN_NAMES and n not in locally_defined}
