@@ -148,6 +148,32 @@ def _finding_delta_key(finding: RefactorFinding) -> tuple[str, ...]:
     return finding.metrics.diff_delta_key(finding)
 
 
+def _classify_matched_finding(
+    finding: RefactorFinding,
+    base_finding: RefactorFinding,
+    changed_files: frozenset[str],
+) -> tuple[bool, RefactorFinding]:
+    """Promote a matched finding to NEW if its metrics OR its site/file blast radius grew."""
+
+    if finding.metrics.regressed_against(base_finding.metrics):
+        return True, finding.metrics.focus_diff_regression(
+            finding,
+            base_finding,
+            changed_files,
+        )
+    head_sites = len(finding.evidence)
+    base_sites = len(base_finding.evidence)
+    head_files = len({loc.file_path for loc in finding.evidence})
+    base_files = len({loc.file_path for loc in base_finding.evidence})
+    if head_sites > base_sites or head_files > base_files:
+        delta_tag = (
+            f"[blast radius grew in diff: {base_sites}->{head_sites} site(s), "
+            f"{base_files}->{head_files} file(s)]"
+        )
+        return True, replace(finding, summary=f"{delta_tag} {finding.summary}")
+    return False, finding
+
+
 def _diff_normalized_findings(
     head_findings: Sequence[RefactorFinding],
     base_findings: Sequence[RefactorFinding],
@@ -173,16 +199,13 @@ def _diff_normalized_findings(
         if bucket:
             base_index, base_finding = bucket.popleft()
             consumed_base_indices.add(base_index)
-            if finding.metrics.regressed_against(base_finding.metrics):
-                new_findings.append(
-                    finding.metrics.focus_diff_regression(
-                        finding,
-                        base_finding,
-                        changed_files,
-                    )
-                )
+            regressed, classified = _classify_matched_finding(
+                finding, base_finding, changed_files
+            )
+            if regressed:
+                new_findings.append(classified)
             else:
-                unchanged_findings.append(finding)
+                unchanged_findings.append(classified)
         else:
             unmatched_head.append(finding)
 
@@ -204,16 +227,13 @@ def _diff_normalized_findings(
         if reloc_bucket:
             base_index, base_finding = reloc_bucket.popleft()
             consumed_base_indices.add(base_index)
-            if finding.metrics.regressed_against(base_finding.metrics):
-                new_findings.append(
-                    finding.metrics.focus_diff_regression(
-                        finding,
-                        base_finding,
-                        changed_files,
-                    )
-                )
+            regressed, classified = _classify_matched_finding(
+                finding, base_finding, changed_files
+            )
+            if regressed:
+                new_findings.append(classified)
             else:
-                unchanged_findings.append(finding)
+                unchanged_findings.append(classified)
         else:
             new_findings.append(
                 finding.metrics.focus_diff_addition(
@@ -1108,6 +1128,7 @@ class DiffBaseReport(DataclassJsonReport):
     touched_symbol_existing: tuple[RefactorFinding, ...] = ()
     touched_family_contexts: tuple[TouchedClassFamilyContext, ...] = ()
     omitted_changed_files: tuple[str, ...] = ()
+    partial_class_survivors: tuple[RefactorFinding, ...] = ()
     class_complete: ClassCompleteAuditReport | None = None
     unverified_zero_caller_candidates: tuple[UnverifiedZeroCallerCandidate, ...] = ()
     uncovered_context_roots: tuple[str, ...] = ()
@@ -1256,6 +1277,27 @@ class DiffBaseReport(DataclassJsonReport):
                 )
         if self.class_complete is not None:
             lines.extend(self.class_complete.format_markdown_lines())
+        if self.partial_class_survivors:
+            detector_list = ", ".join(
+                sorted({f.detector_id for f in self.partial_class_survivors})
+            )
+            lines.append("")
+            lines.append(
+                f"## PARTIAL CLASS FIX — REMAINING SIBLINGS IN TOUCHED FILES "
+                f"({len(self.partial_class_survivors)}; {detector_list})"
+            )
+            batch_banner = _batch_fix_banner(self.partial_class_survivors)
+            if batch_banner is not None:
+                lines.append(batch_banner)
+            for finding in sorted(
+                self.partial_class_survivors, key=finding_leverage_sort_key
+            ):
+                lines.append(_finding_line(finding))
+                lines.append(_fix_line(finding))
+            lines.append(
+                f"  -> Verify repo-wide class elimination: "
+                f"`nra --class {detector_list} --expect-zero .`"
+            )
         if self.touched_symbol_existing:
             lines.append("")
             lines.append(
@@ -3042,6 +3084,20 @@ def run_diff_base_analysis(
                     changed_lines_by_file=changed_lines_by_file,
                     whole_files=whole_files,
                 )
+                partial_class_survivors: tuple[RefactorFinding, ...] = ()
+                if gone_findings and class_complete_report is None:
+                    gone_detector_ids = frozenset(
+                        finding.detector_id for finding in gone_findings
+                    )
+                    partial_class_survivors = tuple(
+                        finding
+                        for finding in unchanged_findings
+                        if finding.detector_id in gone_detector_ids
+                        and any(
+                            loc.file_path in changed_file_set
+                            for loc in finding.evidence
+                        )
+                    )
                 touched_family_contexts = _build_touched_family_contexts(
                     head_modules,
                     repo_root=repo_root,
@@ -3150,6 +3206,7 @@ def run_diff_base_analysis(
                     touched_symbol_existing=touched_symbol_existing,
                     touched_family_contexts=touched_family_contexts,
                     omitted_changed_files=diff_scope.omitted_changed_files,
+                    partial_class_survivors=partial_class_survivors,
                     class_complete=class_complete_report,
                     unverified_zero_caller_candidates=unverified_zero_callers,
                     uncovered_context_roots=tuple(

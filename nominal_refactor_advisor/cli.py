@@ -3031,8 +3031,12 @@ class DiffBaseCliCommand(NativeSourceCliCommand, CliReportCommand):
 
     @property
     def exit_code(self) -> int:
-        if self.args.fail_on_new and (
-            self.report.new_findings or self.report.omitted_changed_files
+        if self.args.fail_on_new and any(
+            (
+                self.report.new_findings,
+                self.report.omitted_changed_files,
+                self.report.partial_class_survivors,
+            )
         ):
             return 1
         if self.report.class_complete is not None and self.report.class_complete.survivors:
