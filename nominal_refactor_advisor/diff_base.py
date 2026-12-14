@@ -31,8 +31,11 @@ from nominal_refactor_advisor.submission_inputs import (
     _GitPythonDiffChanges,
     _run_git,
 )
-from nominal_refactor_advisor.runtime_subclasses import runtime_subclasses
-from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
+from nominal_refactor_advisor.planner import build_refactor_plans
+from nominal_refactor_advisor.refactor_frontier import (
+    RefactorPlanFrontier,
+    codemod_detector_ids,
+)
 from nominal_refactor_advisor.analysis import (
     DetectorConfig,
     ModuleSnapshotAnalysisCacheIdentity,
@@ -1129,6 +1132,9 @@ class DiffBaseReport(DataclassJsonReport):
     touched_family_contexts: tuple[TouchedClassFamilyContext, ...] = ()
     omitted_changed_files: tuple[str, ...] = ()
     partial_class_survivors: tuple[RefactorFinding, ...] = ()
+    refactor_frontier: RefactorPlanFrontier = field(
+        default_factory=lambda: RefactorPlanFrontier.from_plans(())
+    )
     class_complete: ClassCompleteAuditReport | None = None
     unverified_zero_caller_candidates: tuple[UnverifiedZeroCallerCandidate, ...] = ()
     uncovered_context_roots: tuple[str, ...] = ()
@@ -1250,6 +1256,29 @@ class DiffBaseReport(DataclassJsonReport):
             lines.append(
                 f"  -> Audit the full diff: `nra . --diff-base {self.base_ref} --fail-on-new`"
             )
+        if self.refactor_frontier.plans or self.refactor_frontier.lookahead:
+            lines.append("")
+            if self.refactor_frontier.total_certified_savings:
+                lines.append(
+                    f"## HIGH-LEVERAGE REFACTOR FRONTIER "
+                    f"({len(self.refactor_frontier.frontier_slices)} disjoint slice(s), "
+                    f"{self.refactor_frontier.frontier_savings}/"
+                    f"{self.refactor_frontier.total_certified_savings} certified MDL savings)"
+                )
+            else:
+                lines.append(
+                    f"## HIGH-LEVERAGE REFACTOR FRONTIER "
+                    f"({len(self.refactor_frontier.plans)} plan(s))"
+                )
+            lines.extend(self.refactor_frontier.markdown_summary_lines())
+            if not self.refactor_frontier.lookahead and (
+                self.refactor_frontier.has_high_leverage_moves()
+                or len(self.refactor_frontier.plans) >= 2
+            ):
+                lines.append(
+                    "  -> Rank compounding multi-step refactors via lookahead search: "
+                    "`nra --search-refactors .`"
+                )
         if self.new_findings:
             lines.append("")
             lines.append(f"## NEW ({len(self.new_findings)})")
@@ -1393,19 +1422,20 @@ def _fix_line(finding: RefactorFinding) -> str:
     return f"  fix [{label}]: `{anchor.command()}` (preview, then add `--apply`)"
 
 
-@cache
-def codemod_detector_ids() -> frozenset[str]:
-    """The detectors that synthesize a codemod for their own findings. Listing the
-    detectors imports their modules, so it comes before walking the synthesizers."""
 
-    detectors = default_detector_types_for_analysis()
-    synthesizers = frozenset(runtime_subclasses(FindingRecipeSynthesizer))
-    return frozenset(
-        detector_id
-        for detector in detectors
-        if detector in synthesizers
-        and (detector_id := detector.effective_detector_id()) is not None
+def _build_diff_refactor_frontier(
+    actionable_findings: tuple[RefactorFinding, ...],
+    repo_root: Path,
+) -> RefactorPlanFrontier:
+    unique_findings = list(
+        {finding.stable_id: finding for finding in actionable_findings}.values()
     )
+    if not unique_findings:
+        return RefactorPlanFrontier.from_plans(())
+    return RefactorPlanFrontier.from_plans(
+        build_refactor_plans(unique_findings, repo_root)
+    )
+
 
 def _has_untouched_evidence(
     finding: RefactorFinding,
@@ -3207,6 +3237,10 @@ def run_diff_base_analysis(
                     touched_family_contexts=touched_family_contexts,
                     omitted_changed_files=diff_scope.omitted_changed_files,
                     partial_class_survivors=partial_class_survivors,
+                    refactor_frontier=_build_diff_refactor_frontier(
+                        (*new_findings, *partial_class_survivors, *touched_symbol_existing),
+                        repo_root,
+                    ),
                     class_complete=class_complete_report,
                     unverified_zero_caller_candidates=unverified_zero_callers,
                     uncovered_context_roots=tuple(

@@ -12,7 +12,11 @@ from nominal_refactor_advisor.codemod_runtime import (
 )
 from nominal_refactor_advisor.codemod_workflow import CodemodWorkflowScan
 from nominal_refactor_advisor.detectors._base import DetectorConfig
-from nominal_refactor_advisor.diff_base import codemod_detector_ids
+from functools import cache
+
+from nominal_refactor_advisor.analysis import default_detector_types_for_analysis
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
+from nominal_refactor_advisor.runtime_subclasses import runtime_subclasses
 from nominal_refactor_advisor.finding_fix import FixAnchor
 from nominal_refactor_advisor.json_reports import (
     SemanticRecord,
@@ -27,6 +31,21 @@ from nominal_refactor_advisor.refactor_search import (
     SearchTurn,
 )
 from nominal_refactor_advisor.scan_cache import ScanCache
+
+
+@cache
+def codemod_detector_ids() -> frozenset[str]:
+    """The detectors that synthesize a codemod for their own findings. Listing the
+    detectors imports their modules, so it comes before walking the synthesizers."""
+
+    detectors = default_detector_types_for_analysis()
+    synthesizers = frozenset(runtime_subclasses(FindingRecipeSynthesizer))
+    return frozenset(
+        detector_id
+        for detector in detectors
+        if detector in synthesizers
+        and (detector_id := detector.effective_detector_id()) is not None
+    )
 
 
 def build_refactor_search(

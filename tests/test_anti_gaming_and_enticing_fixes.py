@@ -301,3 +301,105 @@ def test_partial_class_survivors_rendered_and_fail_on_new() -> None:
     cmd = DiffBaseCliCommand(parser=invocation.parser, args=invocation.args, argv=invocation.argv)
     cmd.__dict__["report"] = report
     assert cmd.exit_code == 1
+
+
+def test_codemod_detector_ids_owned_by_refactor_frontier_and_reexported() -> None:
+    from nominal_refactor_advisor.refactor_frontier import (
+        codemod_detector_ids as frontier_codemod_detector_ids,
+    )
+
+    assert frontier_codemod_detector_ids() == codemod_detector_ids()
+    assert len(frontier_codemod_detector_ids()) >= 80
+
+
+def test_diff_base_report_renders_high_leverage_frontier_before_new() -> None:
+    from pathlib import Path
+    from typing import Any, cast
+    from nominal_refactor_advisor.diff_base import DiffBaseReport
+    from nominal_refactor_advisor.planner import build_refactor_plans
+    from nominal_refactor_advisor.refactor_frontier import RefactorPlanFrontier
+
+    any_pattern = next(iter(PatternId))
+    covered_detector = next(iter(sorted(codemod_detector_ids())))
+    f1 = RefactorFinding(
+        pattern_id=any_pattern,
+        detector_id=covered_detector,
+        title="Shared sibling logic",
+        summary="Duplicated across two modules",
+        evidence=(
+            SourceLocation(file_path="pkg/a.py", line=10, symbol="A.run"),
+            SourceLocation(file_path="pkg/b.py", line=20, symbol="B.run"),
+        ),
+        why="Duplication",
+        capability_gap="Hoist to shared base",
+        relation_context="Base",
+    )
+    f2 = RefactorFinding(
+        pattern_id=any_pattern,
+        detector_id=covered_detector,
+        title="Second sibling logic",
+        summary="Duplicated across another module",
+        evidence=(
+            SourceLocation(file_path="pkg/c.py", line=15, symbol="C.run"),
+            SourceLocation(file_path="pkg/d.py", line=25, symbol="D.run"),
+        ),
+        why="Duplication",
+        capability_gap="Hoist to shared base",
+        relation_context="OtherBase",
+    )
+    plans = build_refactor_plans([f1, f2], Path("/tmp/repo"))
+    frontier = RefactorPlanFrontier.from_plans(plans)
+    report = DiffBaseReport(
+        base_ref="origin/main",
+        base_commit="deadbeef",
+        repo_root="/tmp/repo",
+        changed_files=("pkg/a.py", "pkg/c.py"),
+        head_finding_count=2,
+        base_finding_count=0,
+        unchanged_count=0,
+        new_findings=(f1, f2),
+        gone_findings=(),
+        head_seconds=0.1,
+        base_seconds=0.1,
+        total_seconds=0.2,
+        inputs=cast(Any, None),
+        refactor_frontier=frontier,
+    )
+    md = report.format_markdown()
+    assert "## HIGH-LEVERAGE REFACTOR FRONTIER" in md
+    assert md.index("## HIGH-LEVERAGE REFACTOR FRONTIER") < md.index("## NEW (2)")
+    assert "nra --search-refactors ." in md
+
+
+def test_standard_markdown_report_renders_frontier_before_raw_findings() -> None:
+    from pathlib import Path
+    from nominal_refactor_advisor.cli import StandardMarkdownReportRenderer
+    from nominal_refactor_advisor.planner import build_refactor_plans
+
+    any_pattern = next(iter(PatternId))
+    covered_detector = next(iter(sorted(codemod_detector_ids())))
+    f1 = RefactorFinding(
+        pattern_id=any_pattern,
+        detector_id=covered_detector,
+        title="First finding",
+        summary="Summary 1",
+        evidence=(SourceLocation(file_path="pkg/a.py", line=10, symbol="A.run"),),
+        why="Why 1",
+        capability_gap="Gap 1",
+        relation_context="A",
+    )
+    f2 = RefactorFinding(
+        pattern_id=any_pattern,
+        detector_id=covered_detector,
+        title="Second finding",
+        summary="Summary 2",
+        evidence=(SourceLocation(file_path="pkg/b.py", line=20, symbol="B.run"),),
+        why="Why 2",
+        capability_gap="Gap 2",
+        relation_context="B",
+    )
+    plans = build_refactor_plans([f1, f2], Path("/tmp/repo"))
+    rendered = StandardMarkdownReportRenderer().report([f1, f2], plans=plans)
+    assert "Refactor plans (ranked by compounding leverage" in rendered
+    assert "nra --search-refactors ." in rendered
+    assert rendered.index("Refactor plans (ranked by compounding leverage") < rendered.index("1. First finding")
