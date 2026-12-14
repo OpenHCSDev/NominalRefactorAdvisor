@@ -1922,6 +1922,62 @@ class PatternId(IntEnum):
             CapabilityTag.CLOSED_FAMILY_DISPATCH,
         ),
     )
+    SINGLE_OWNER_PASSTHROUGH_FACADE = _pattern(
+        stable_id=148,
+        display_name="Single-Owner Pass-Through Facade Substituting for a Mixin or Owner Method",
+        required_relation=(
+            "A delegating facade class holding an owner reference without independent state or "
+            "multi-caller reuse must not be used to slice a class horizontally or dodge mixin/MRO "
+            "rules; fold the methods into the owner or extract a cohesive collaborator with its "
+            "own state and invariants."
+        ),
+        witness_capabilities=(CapabilityTag.TYPE_LINEAGE, CapabilityTag.NOMINAL_IDENTITY),
+    )
+    PRIVATE_ATTR_FREE_FUNCTION_DUMP = _pattern(
+        stable_id=149,
+        display_name="Free-Function Helper Dump Reaching Into a Repo Class's Private State",
+        required_relation=(
+            "Do not horizontally slice a class into top-level free functions that all take the "
+            "same repo class as their first parameter and reach into its private `_` attributes; "
+            "keep behavior on the owning class or a cohesive composed collaborator with an "
+            "explicit interface."
+        ),
+        witness_capabilities=(CapabilityTag.TYPE_LINEAGE, CapabilityTag.NOMINAL_IDENTITY),
+    )
+    NOMINAL_REFLECTION_ESCAPE = _pattern(
+        stable_id=150,
+        display_name="Literal-Attribute Reflection Bypassing a Repo Nominal Type",
+        required_relation=(
+            "Do not use literal-string `getattr`, `hasattr`, or `setattr` on repo-owned nominal "
+            "objects to bypass static typing or silently fall back on missing attributes; use "
+            "direct typed attribute access, a `Protocol`, or explicit subtype dispatch."
+        ),
+        witness_capabilities=(CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.TYPE_LINEAGE),
+    )
+    SILENT_EXCEPT_FALLBACK_SWALLOW = _pattern(
+        stable_id=151,
+        display_name="Silent `except` Handler Swallowing Failures Into a Trivial Fallback",
+        required_relation=(
+            "Do not swallow broad exceptions or nominal-decoder errors into silent `None` or "
+            "empty-literal fallbacks without logging or re-raising; propagate the failure, "
+            "return a typed error union, or handle only the narrow expected boundary error."
+        ),
+        witness_capabilities=(CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.ENUMERATION),
+    )
+    BASE_CLASSVAR_DISCRIMINANT_OR_NOOP_OPTOUT = _pattern(
+        stable_id=152,
+        display_name="Non-Boolean `ClassVar` Opt-Out Tag or Silent No-Op Subclass Override",
+        required_relation=(
+            "Base hierarchies must not bypass subtype contracts via non-boolean `ClassVar` "
+            "discriminant tags branched on by consumers or concrete subclass no-op method "
+            "overrides (`pass` / `return None`); split the capability into distinct nominal "
+            "subtypes or protocols."
+        ),
+        witness_capabilities=(
+            CapabilityTag.CAPABILITY_MARKER_IDENTITY,
+            CapabilityTag.CLOSED_FAMILY_DISPATCH,
+        ),
+    )
 
     def __new__(
         cls,
