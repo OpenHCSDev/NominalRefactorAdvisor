@@ -68,6 +68,7 @@ from nominal_refactor_advisor.worker_plan import (
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
     CollectedFamilyCacheContext,
+    EncodedFamilyBatchEntry,
     CollectedFamilyContentSignatureIndex,
     CollectedFamilyDemand,
     CollectedFamilyModuleSubsetDemand,
@@ -2636,7 +2637,7 @@ class DeferredCompactProjectionFamily(DeferredBatchSequence[object]):
         self.derive_content_identity = derive_content_identity
         self.sources = tuple(manifest.sources)
         self._batch_preloaded = False
-        self._preloaded_items: dict[int, tuple[tuple[object, ...], bool, str | None]] = {}
+        self._preloaded_encoded: dict[int, tuple[EncodedFamilyBatchEntry, bool]] = {}
 
     @property
     def batch_count(self) -> int:
@@ -2675,62 +2676,58 @@ class DeferredCompactProjectionFamily(DeferredBatchSequence[object]):
             else:
                 base_reqs.append((idx, source))
         if demand_reqs:
-            hits = CollectedFamilyCacheContext.load_batches_for_contexts(
+            hits = CollectedFamilyCacheContext.load_encoded_batches_for_contexts(
                 [(source, family, demand_sig) for _idx, source in demand_reqs]
             )
             for req_idx, (src_idx, source) in enumerate(demand_reqs):
-                batch = hits.get(req_idx)
-                if batch is not None:
-                    self._preloaded_items[src_idx] = (
-                        batch.items,
-                        True,
-                        batch.content_signature,
-                    )
+                entry = hits.get(req_idx)
+                if entry is not None:
+                    self._preloaded_encoded[src_idx] = (entry, True)
                 else:
                     base_reqs.append((src_idx, source))
         if base_reqs:
-            hits = CollectedFamilyCacheContext.load_batches_for_contexts(
+            hits = CollectedFamilyCacheContext.load_encoded_batches_for_contexts(
                 [(source, family, "") for _idx, source in base_reqs]
             )
             for req_idx, (src_idx, _source) in enumerate(base_reqs):
-                batch = hits.get(req_idx)
-                if batch is not None:
-                    self._preloaded_items[src_idx] = (
-                        batch.items,
-                        False,
-                        batch.content_signature,
-                    )
+                entry = hits.get(req_idx)
+                if entry is not None:
+                    self._preloaded_encoded[src_idx] = (entry, False)
 
     def _load_batch(self, index: int) -> tuple[object, ...]:
         self._preload_once()
-        preloaded = self._preloaded_items.pop(index, None)
+        preloaded = self._preloaded_encoded.pop(index, None)
         if preloaded is not None:
-            raw_items, demanded_cache_hit, cached_sig = preloaded
-            source = self.sources[index]
-            manifest = self.manifest
-            family = self.family
-            demand = manifest.family_demands.get(family)
-            is_context_demand = demand is not None and manifest._is_context_demand_source(source)
-            uses_base = demand is None or demand.uses_base_cache_entries
-            items = (
-                family.project_cached_demand(raw_items, demand)
-                if is_context_demand and not demanded_cache_hit and not uses_base
-                else raw_items
-            )
-            source_key = family, source.resolved_path_text
-            if self.derive_content_identity:
-                source_signature = manifest._source_projection_signatures.get(source_key)
-                if source_signature is None and (
-                    not is_context_demand or demanded_cache_hit or uses_base
-                ):
-                    source_signature = cached_sig
-                if source_signature is None:
-                    source_signature = manifest._indexed_content_signature(source, family)
-                if source_signature is None:
-                    source_signature = source.items_content_signature(items)
-                manifest._record_content_signature(source, family, source_signature)
-            manifest._materialized_source_counts[source_key] = len(items)
-            return items
+            entry, demanded_cache_hit = preloaded
+            batch = entry.decode()
+            if batch is not None:
+                raw_items = batch.items
+                cached_sig = batch.content_signature
+                source = self.sources[index]
+                manifest = self.manifest
+                family = self.family
+                demand = manifest.family_demands.get(family)
+                is_context_demand = demand is not None and manifest._is_context_demand_source(source)
+                uses_base = demand is None or demand.uses_base_cache_entries
+                items = (
+                    family.project_cached_demand(raw_items, demand)
+                    if is_context_demand and not demanded_cache_hit and not uses_base
+                    else raw_items
+                )
+                source_key = family, source.resolved_path_text
+                if self.derive_content_identity:
+                    source_signature = manifest._source_projection_signatures.get(source_key)
+                    if source_signature is None and (
+                        not is_context_demand or demanded_cache_hit or uses_base
+                    ):
+                        source_signature = cached_sig
+                    if source_signature is None:
+                        source_signature = manifest._indexed_content_signature(source, family)
+                    if source_signature is None:
+                        source_signature = source.items_content_signature(items)
+                    manifest._record_content_signature(source, family, source_signature)
+                manifest._materialized_source_counts[source_key] = len(items)
+                return items
         return self.manifest._source_family_items(
             self.sources[index],
             self.family,
