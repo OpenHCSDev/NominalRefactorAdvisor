@@ -26,8 +26,11 @@ from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryInd
 from nominal_refactor_advisor.query_report_rows import TextReportRow
 from nominal_refactor_advisor.query_verbs.base import SubtreeScopedQueryVerb
 
-_DEFAULT_MIN_METHODS = 3
+_DEFAULT_MIN_METHODS = 4
 """Methods a class must introduce with one leading parameter before it reads as a bound family."""
+
+_DEFAULT_MIN_CALL_SITES = 3
+"""Distinct call sites that must thread the leading parameter before binding earns its wrapper."""
 
 
 @dataclass(frozen=True)
@@ -227,14 +230,21 @@ class BoundArgumentsQueryVerb(SubtreeScopedQueryVerb):
             default=_DEFAULT_MIN_METHODS,
             help=f"Methods sharing the leading parameter (default: {_DEFAULT_MIN_METHODS})",
         )
+        parser.add_argument(
+            "--min-call-sites",
+            type=int,
+            default=_DEFAULT_MIN_CALL_SITES,
+            help=f"Distinct call sites threading the leading parameter (default: {_DEFAULT_MIN_CALL_SITES})",
+        )
         ResultLimit.add_argument(parser, default=20, what="Families")
 
     @classmethod
     def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:
+        min_call_sites = int(args.min_call_sites)
         families = [
             family
             for family in BoundArgumentFamilies(index, int(args.min_methods)).families()
-            if family.co_calls or family.derived_pairs or family.wrapper_pairs
+            if len(family.co_calls) >= min_call_sites
             if cls.in_scope(args, family.location)
         ]
         shown = args.limit.take(families)

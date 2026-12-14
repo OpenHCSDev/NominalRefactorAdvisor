@@ -1847,6 +1847,38 @@ class PatternId(IntEnum):
             CapabilityTag.FAIL_LOUD_CONTRACTS,
         ),
     )
+    SINGLE_CONSUMER_MIXIN = _pattern(
+        stable_id=141,
+        display_name="Single-Consumer Mixin Horizontally Slices One Concrete Owner",
+        required_relation=(
+            "A mixin or horizontal-slice helper base with exactly one concrete subclass in the "
+            "repository adds MRO depth without sharing behavior across a family. Fold it back "
+            "into its sole owner via `nra codemod collapse-mixin` or extract a genuine composed "
+            "collaborator field; never replace it with a 1-caller pass-through facade."
+        ),
+        witness_capabilities=(CapabilityTag.MRO_ORDERING, CapabilityTag.TYPE_LINEAGE),
+    )
+    MRO_DEPTH_CEILING = _pattern(
+        stable_id=142,
+        display_name="Concrete Class Exceeds Hard Repository MRO Depth Ceiling",
+        required_relation=(
+            "A concrete class inheriting more than 8 repository-declared bases has been "
+            "horizontally sliced into stacked mixins. Collapse single-consumer mixins via "
+            "`nra codemod collapse-mixin` or compose cohesive collaborators instead of adding "
+            "inheritance layers."
+        ),
+        witness_capabilities=(CapabilityTag.MRO_ORDERING, CapabilityTag.TYPE_LINEAGE),
+    )
+    CEREMONY_BOUND_WRAPPER = _pattern(
+        stable_id=143,
+        display_name="Ceremony Bound* Wrapper Over Too Few Call Sites or Methods",
+        required_relation=(
+            "A frozen/slotted `(owner, arg)` wrapper instantiated at <= 2 call sites or wrapping "
+            "<= 3 methods adds net-positive ceremony LOC without a genuine multi-caller cluster. "
+            "Inline the wrapper back onto the owner or pass the argument directly."
+        ),
+        witness_capabilities=(CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.TYPE_LINEAGE),
+    )
 
     def __new__(
         cls,

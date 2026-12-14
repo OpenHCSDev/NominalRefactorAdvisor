@@ -81,6 +81,7 @@ from nominal_refactor_advisor.refactors.extract_mixin import ExtractMixinOperati
 from nominal_refactor_advisor.refactors.compose_bases import ComposeBasesOperation
 from nominal_refactor_advisor.refactors.rebase_class import RebaseClassOperation
 from nominal_refactor_advisor.refactors.bind_leading_arg import BindLeadingArgOperation
+from nominal_refactor_advisor.refactors.collapse_mixin import CollapseSingleConsumerMixinOperation
 from nominal_refactor_advisor.refactors.function_operations import InlineForwarderOperation
 from nominal_refactor_advisor.refactors.merge_fact_pair import MergeFactPairOperation
 from nominal_refactor_advisor.refactors.twin_classes import MergeTwinClassesOperation
@@ -1902,6 +1903,23 @@ class DropRestatedBasesCodemodVerb(SingleOperationCodemodVerb):
     @classmethod
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
         return drop_restated_bases_operation(args.target_file, args.target_class)
+
+
+class CollapseMixinCodemodVerb(SingleOperationCodemodVerb):
+    verb_name = "collapse-mixin"
+    help_text = (
+        "Fold a single-consumer mixin back into its sole concrete owner class and delete "
+        "the mixin (refuses if >1 concrete subclasses; never creates a pass-through facade)"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target_file", help="Python file declaring the single-consumer mixin")
+        parser.add_argument("target_class", help="Qualname of the single-consumer mixin to collapse")
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return CollapseSingleConsumerMixinOperation(target=_qualified_rewrite_target(args.target_file, args.target_class))
 
 
 class PromoteGuardedImportCodemodVerb(CodemodCliVerb):
