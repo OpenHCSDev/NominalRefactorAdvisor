@@ -114,7 +114,6 @@ class RedundantMixinCollapseFindingRecipeSynthesizer(
         return _registered_detectors(
             "single_consumer_mixin",
             "single_field_marker_mixin",
-            "mro_depth_ceiling",
         )
 
     def evaluate_recipe_for_finding(

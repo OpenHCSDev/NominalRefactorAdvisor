@@ -1043,7 +1043,9 @@ def _factor_cluster_relation(
         paired = False
         for item in finding.evidence:
             if item.symbol and ":" in item.symbol:
-                consumer, target = item.symbol.split(":", 1)
+                raw_consumer, raw_target = item.symbol.split(":", 1)
+                consumer = raw_consumer.strip()
+                target = raw_target.strip()
                 if consumer and target:
                     pairs.add((f"{target} ({finding.detector_id}[P{int(pattern_id)}])", consumer))
                     paired = True
@@ -1052,8 +1054,10 @@ def _factor_cluster_relation(
             finding_consumers = _symbol_roots(finding) or tuple(
                 sorted({Path(item.file_path).stem for item in finding.evidence})
             )
-            for consumer in finding_consumers:
-                pairs.add((implementation_key, consumer))
+            for raw_consumer in finding_consumers:
+                consumer = raw_consumer.strip()
+                if consumer:
+                    pairs.add((implementation_key, consumer))
     implementation_keys = sorted({key for key, _ in pairs})
     all_consumers = sorted({consumer for _, consumer in pairs})
     if len(pairs) < 2 or (len(implementation_keys) < 2 and len(all_consumers) < 2):

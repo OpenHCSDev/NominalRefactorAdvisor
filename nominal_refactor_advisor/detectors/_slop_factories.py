@@ -62,7 +62,6 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_graph import FastSlottedState
 
-_MAX_REPO_MRO_BASES = 8
 _MAX_CEREMONY_CALL_SITES = 2
 _MAX_CEREMONY_METHODS = 3
 _REQUIRED_DATACLASS_FLAGS = frozenset({"frozen", "slots"})
@@ -419,25 +418,6 @@ _FRAMEWORK_MRO_MARKERS = frozenset(
 )
 
 
-def _non_framework_ancestor_depth(
-    cls_symbol: str, class_index: CompactClassFamilyIndex
-) -> int:
-    ancestors = class_index.ancestor_symbols(cls_symbol)
-    framework_ancestors: set[str] = set()
-    for anc_sym in ancestors:
-        anc = class_index.classes_by_symbol.get(anc_sym)
-        if anc is None:
-            continue
-        if anc.simple_name in _FRAMEWORK_MRO_MARKERS:
-            framework_ancestors.add(anc_sym)
-            framework_ancestors.update(class_index.ancestor_symbols(anc_sym))
-    return sum(
-        1
-        for anc_sym in ancestors
-        if anc_sym in class_index.classes_by_symbol
-        and anc_sym not in framework_ancestors
-    )
-
 
 def _is_indirect_abstract_base(
     cls: CompactIndexedClass, sole_child: CompactIndexedClass
@@ -470,35 +450,9 @@ def _is_single_consumer_mixin_candidate(
         return False
     if len(sole_child.declared_base_names) >= 2:
         return True
-    if _non_framework_ancestor_depth(sole_child.symbol, class_index) > _MAX_REPO_MRO_BASES:
+    if any(base in class_index.classes_by_symbol for base in cls.resolved_base_symbols):
         return True
     return "Mixin" in cls.simple_name
-
-
-def _inherits_only_deep_shared_base(
-    cls: CompactIndexedClass, class_index: CompactClassFamilyIndex
-) -> bool:
-    non_framework_bases = [
-        base.rsplit(".", 1)[-1]
-        for base in cls.declared_base_names
-        if base.rsplit(".", 1)[-1] not in _FRAMEWORK_MRO_MARKERS
-    ]
-    if len(non_framework_bases) != 1:
-        return False
-    base_simple = non_framework_bases[0]
-    for base_sym in class_index.symbols_by_simple_name.get(base_simple, ()):
-        if _non_framework_ancestor_depth(base_sym, class_index) < _MAX_REPO_MRO_BASES:
-            continue
-        concrete_children = sum(
-            1
-            for desc_sym in class_index.descendant_symbols(base_sym)
-            if (desc := class_index.classes_by_symbol.get(desc_sym)) is not None
-            and not desc.is_abstract
-            and not is_test_module_path(desc.file_path)
-        )
-        if concrete_children >= 2:
-            return True
-    return False
 
 
 def _path_outside_scope(paths: tuple[str, ...], in_scope_paths: frozenset[str]) -> bool:
@@ -653,54 +607,6 @@ class SingleConsumerMixinDetector(_SlopFactoryDetector):
 
 
 
-class MroDepthCeilingDetector(_SlopFactoryDetector):
-    """Enforce a hard MRO depth ceiling (> 8 repository-declared bases) on concrete classes."""
-
-    detector_id = "mro_depth_ceiling"
-
-    finding_spec = finding_spec_template(
-        PatternId.MRO_DEPTH_CEILING,
-        "Concrete class exceeds hard repository MRO depth ceiling (> 8 bases)",
-        "A concrete class inheriting more than 8 repository-declared ancestor classes indicates "
-        "horizontal monolith slicing via stacked mixins. Collapse single-consumer mixins with "
-        "`nra codemod collapse-mixin` or compose collaborator fields (never 1-caller pass-through "
-        "facades).",
-        "a concrete class with <= 8 repository-declared ancestor bases",
-        "a concrete class whose repository ancestor count exceeds 8",
-        (CapabilityTag.MRO_ORDERING, CapabilityTag.TYPE_LINEAGE),
-        (ObservationTag.CLASS_FAMILY,),
-    )
-
-    def _match_specs(
-        self,
-        class_index: CompactClassFamilyIndex,
-        projections: Sequence[SlopFactoryModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
-        del projections
-        matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
-        for sym in sorted(class_index.classes_by_symbol):
-            cls = class_index.classes_by_symbol[sym]
-            if cls.is_abstract or is_test_module_path(cls.file_path):
-                continue
-            if _path_outside_scope((cls.file_path,), in_scope_paths):
-                continue
-            depth = _non_framework_ancestor_depth(sym, class_index)
-            if depth <= _MAX_REPO_MRO_BASES:
-                continue
-            if _inherits_only_deep_shared_base(cls, class_index):
-                continue
-            summary = (
-                f"`{cls.simple_name}` inherits {depth} repository-declared ancestor bases "
-                f"(ceiling: {_MAX_REPO_MRO_BASES}): collapse single-consumer mixins via "
-                "`nra codemod collapse-mixin` or extract composed collaborators instead of "
-                "stacking horizontal inheritance layers."
-            )
-            evidence = (SourceLocation(cls.file_path, cls.line, cls.qualname),)
-            matches.append((summary, evidence))
-        return matches
-
-
 class CeremonyBoundWrapperDetector(_SlopFactoryDetector):
     """Structurally flag frozen/slotted 2-field `(owner, arg)` delegating ceremony wrappers."""
 
@@ -782,7 +688,6 @@ __all__ = (
     "CeremonyBoundWrapperDetector",
     "ClassInstantiationRecord",
     "DelegatingWrapperCandidateRecord",
-    "MroDepthCeilingDetector",
     "SingleConsumerMixinDetector",
     "SlopFactoryModuleFamily",
     "SlopFactoryModuleProjection",
