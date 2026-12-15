@@ -140,48 +140,470 @@ def _class_line_bounds(node: ast.ClassDef) -> tuple[int, int]:
     return start_line, end_line
 
 
-def _has_external_mixin_references(
+class _CollapseAstProbe(ast.NodeVisitor):
+    """Single-dispatch AST probe avoiding type()/isinstance() checks."""
+
+    def __init__(self) -> None:
+        self._is_load = False
+        self._name_id: str | None = None
+        self._module: ast.Module | None = None
+        self._import_from: ast.ImportFrom | None = None
+
+    def is_load_ctx(self, node: ast.AST) -> bool:
+        self._is_load = False
+        self.visit(node)
+        return self._is_load
+
+    def name_id(self, node: ast.AST) -> str | None:
+        self._name_id = None
+        self.visit(node)
+        return self._name_id
+
+    def as_module(self, node: ast.AST) -> ast.Module | None:
+        self._module = None
+        self.visit(node)
+        return self._module
+
+    def as_import_from(self, node: ast.AST) -> ast.ImportFrom | None:
+        self._import_from = None
+        self.visit(node)
+        return self._import_from
+
+    def visit_Load(self, node: ast.Load) -> None:
+        self._is_load = True
+
+    def visit_Name(self, node: ast.Name) -> None:
+        self._name_id = node.id
+
+    def visit_Module(self, node: ast.Module) -> None:
+        self._module = node
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        self._import_from = node
+
+    def generic_visit(self, node: ast.AST) -> None:
+        return
+
+
+class _MixinFreeNameCollector(ast.NodeVisitor):
+    """Collect loaded identifier names referenced by a mixin class (body + bases)."""
+
+    def __init__(self) -> None:
+        self.loaded: set[str] = set()
+        self.bound_local: set[str] = set()
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if _CollapseAstProbe().is_load_ctx(node.ctx):
+            self.loaded.add(node.id)
+        else:
+            self.bound_local.add(node.id)
+
+    def visit_arg(self, node: ast.arg) -> None:
+        self.bound_local.add(node.arg)
+        self.generic_visit(node)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self.bound_local.add(node.name)
+        self.generic_visit(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self.bound_local.add(node.name)
+        self.generic_visit(node)
+
+
+class _TopLevelBindingsCollector(ast.NodeVisitor):
+    """Collect top-level imports and definitions in a module."""
+
+    def __init__(self, module_name: str) -> None:
+        self._module_name = module_name
+        self.import_stmt_by_name: dict[str, str] = {}
+        self.imported_modules: set[str] = set()
+        self.local_defs: set[str] = set()
+        self.all_bound: set[str] = set()
+        self.import_nodes: list[ast.Import | ast.ImportFrom] = []
+
+    def _resolve_import_from_module(self, node: ast.ImportFrom) -> str:
+        base = node.module or ""
+        if node.level == 0:
+            return base
+        parts = self._module_name.split(".")
+        parent_parts = parts[: max(len(parts) - node.level, 0)]
+        if base:
+            return ".".join((*parent_parts, base))
+        return ".".join(parent_parts)
+
+    def collect_module(self, tree: ast.Module) -> None:
+        for stmt in tree.body:
+            self.visit(stmt)
+
+    def visit_Import(self, node: ast.Import) -> None:
+        self.import_nodes.append(node)
+        for alias in node.names:
+            bound = alias.asname or alias.name.split(".")[0]
+            self.all_bound.add(bound)
+            self.imported_modules.add(alias.name)
+            line = f"import {alias.name} as {alias.asname}" if alias.asname else f"import {alias.name}"
+            self.import_stmt_by_name[bound] = line
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        self.import_nodes.append(node)
+        resolved = self._resolve_import_from_module(node)
+        if resolved:
+            self.imported_modules.add(resolved)
+        for alias in node.names:
+            if alias.name == "*":
+                continue
+            bound = alias.asname or alias.name
+            self.all_bound.add(bound)
+            if resolved:
+                line = (
+                    f"from {resolved} import {alias.name} as {alias.asname}"
+                    if alias.asname
+                    else f"from {resolved} import {alias.name}"
+                )
+                self.import_stmt_by_name[bound] = line
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self.local_defs.add(node.name)
+        self.all_bound.add(node.name)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self.local_defs.add(node.name)
+        self.all_bound.add(node.name)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self.local_defs.add(node.name)
+        self.all_bound.add(node.name)
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        for target in node.targets:
+            target_name = _CollapseAstProbe().name_id(target)
+            if target_name is not None:
+                self.local_defs.add(target_name)
+                self.all_bound.add(target_name)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        target_name = _CollapseAstProbe().name_id(node.target)
+        if target_name is not None:
+            self.local_defs.add(target_name)
+            self.all_bound.add(target_name)
+
+    def generic_visit(self, node: ast.AST) -> None:
+        return
+
+
+class _MixinNameRefCollector(ast.NodeVisitor):
+    """Find all references to `target_name` outside excluded AST subtrees."""
+
+    def __init__(self, target_name: str, excluded_ids: frozenset[int]) -> None:
+        self._target = target_name
+        self._excluded = excluded_ids
+        self.load_spans: list[tuple[int, int, int]] = []
+        self.unsafe_ref = False
+
+    def visit(self, node: ast.AST) -> None:
+        if id(node) in self._excluded:
+            return
+        super().visit(node)
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if node.id != self._target:
+            return
+        if _CollapseAstProbe().is_load_ctx(node.ctx):
+            self.load_spans.append((node.lineno, node.col_offset, node.col_offset + len(node.id)))
+        else:
+            self.unsafe_ref = True
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if node.attr == self._target:
+            self.unsafe_ref = True
+        self.generic_visit(node)
+
+
+def _import_insertion_line(
+    tree: ast.Module,
+    import_nodes: list[ast.Import | ast.ImportFrom],
+    skip_lines: frozenset[int],
+) -> int:
+    """Return 1-indexed line after which new top-level imports can be safely inserted."""
+    candidates = [
+        node.end_lineno or node.lineno
+        for node in import_nodes
+        if not any(ln in skip_lines for ln in range(node.lineno, (node.end_lineno or node.lineno) + 1))
+    ]
+    if candidates:
+        return max(candidates)
+    if tree.body and _is_string_expr_stmt(tree.body[0]):
+        return tree.body[0].end_lineno or tree.body[0].lineno
+    return 0
+
+
+def _append_import_lines_edit(
+    file_path: str,
+    source: str,
+    tree: ast.Module,
+    import_nodes: list[ast.Import | ast.ImportFrom],
+    new_lines: tuple[str, ...],
+    skip_lines: frozenset[int],
+    rationale: str,
+) -> SourceSpanEdit:
+    src_lines = source.splitlines(keepends=True)
+    insert_after = _import_insertion_line(tree, import_nodes, skip_lines)
+    formatted = tuple(f"{line}\n" for line in new_lines)
+    if insert_after <= 0:
+        target_line = 1
+        while target_line in skip_lines and target_line < len(src_lines):
+            target_line += 1
+        anchor = src_lines[target_line - 1] if src_lines else ""
+        return SourceSpanEdit.from_replacement_lines(
+            file_path=file_path,
+            start_line=target_line,
+            end_line=target_line,
+            replacement_lines=(*formatted, anchor) if anchor else formatted,
+            rationale=rationale,
+        )
+    anchor_line = src_lines[insert_after - 1]
+    if not anchor_line.endswith("\n"):
+        anchor_line = f"{anchor_line}\n"
+    return SourceSpanEdit.from_replacement_lines(
+        file_path=file_path,
+        start_line=insert_after,
+        end_line=insert_after,
+        replacement_lines=(anchor_line, *formatted),
+        rationale=rationale,
+    )
+
+
+def _rewrite_name_spans_edits(
+    file_path: str,
+    source: str,
+    spans: list[tuple[int, int, int]],
+    old_name: str,
+    new_name: str,
+    rationale: str,
+) -> tuple[SourceSpanEdit, ...]:
+    """Rewrite exact `(lineno, col_offset, end_col_offset)` name spans to `new_name`."""
+    if not spans:
+        return ()
+    src_lines = source.splitlines(keepends=True)
+    by_line: dict[int, list[tuple[int, int]]] = {}
+    for lineno, col, end_col in spans:
+        by_line.setdefault(lineno, []).append((col, end_col))
+    edits: list[SourceSpanEdit] = []
+    for lineno in sorted(by_line):
+        line_text = src_lines[lineno - 1]
+        updated = line_text
+        for col, end_col in sorted(by_line[lineno], reverse=True):
+            if updated[col:end_col] == old_name:
+                updated = f"{updated[:col]}{new_name}{updated[end_col:]}"
+        if updated != line_text:
+            edits.append(
+                SourceSpanEdit.from_replacement_lines(
+                    file_path=file_path,
+                    start_line=lineno,
+                    end_line=lineno,
+                    replacement_lines=(updated,),
+                    rationale=rationale,
+                )
+            )
+    return tuple(edits)
+
+
+def _reconcile_cross_file_imports(
+    mixin_node: ast.ClassDef,
+    mixin_module_name: str,
+    mixin_bindings: _TopLevelBindingsCollector,
+    owner_file_path: str,
+    owner_module_name: str,
+    owner_source: str,
+    owner_tree: ast.Module,
+    owner_bindings: _TopLevelBindingsCollector,
+    mixin_name: str,
+    owner_name: str,
+    dropped_import_lines: frozenset[int],
+    rationale: str,
+) -> list[SourceSpanEdit]:
+    """Copy imports needed by `mixin_node` into `owner_file_path`."""
+    collector = _MixinFreeNameCollector()
+    for base in mixin_node.bases:
+        collector.visit(base)
+    for stmt in mixin_node.body:
+        collector.visit(stmt)
+    needed_names = sorted(
+        collector.loaded - collector.bound_local - owner_bindings.all_bound - {mixin_name, owner_name}
+    )
+    imports_to_add: list[str] = []
+    for name in needed_names:
+        if name in mixin_bindings.import_stmt_by_name:
+            stmt_line = mixin_bindings.import_stmt_by_name[name]
+            if stmt_line not in imports_to_add:
+                imports_to_add.append(stmt_line)
+        elif name in mixin_bindings.local_defs:
+            if owner_module_name in mixin_bindings.imported_modules:
+                raise NeedsInput(
+                    f"cross-file mixin `{mixin_name}` uses local symbol `{name}` from "
+                    f"`{mixin_module_name}` which already imports `{owner_module_name}`.",
+                    NeededInput.PROOF,
+                )
+            stmt_line = f"from {mixin_module_name} import {name}"
+            if stmt_line not in imports_to_add:
+                imports_to_add.append(stmt_line)
+    edits: list[SourceSpanEdit] = []
+    if not imports_to_add:
+        return edits
+    edits.append(
+        _append_import_lines_edit(
+            owner_file_path,
+            owner_source,
+            owner_tree,
+            owner_bindings.import_nodes,
+            tuple(imports_to_add),
+            dropped_import_lines,
+            rationale,
+        )
+    )
+    return edits
+
+
+def _rewrite_external_mixin_references(
     snapshot: CodemodSourceSnapshot,
     mixin_file_path: str,
+    mixin_module_name: str,
     mixin_name: str,
+    mixin_node: ast.ClassDef,
     owner_file_path: str,
+    owner_module_name: str,
+    owner_name: str,
     owner_node: ast.ClassDef,
-) -> bool:
-    """True when `mixin_name` is referenced outside its definition, owner base list, or owner import."""
+    rationale: str,
+) -> tuple[SourceSpanEdit, ...]:
+    """Rewrite safe external references from `mixin_name` to `owner_name` across the repo."""
+    edits: list[SourceSpanEdit] = []
     for parsed in snapshot.parsed_modules:
         if mixin_name not in parsed.source:
             continue
         file_path = parsed.file_path
         tree = parsed.module
-        if not isinstance(tree, ast.Module):
+        tree_mod = _CollapseAstProbe().as_module(tree)
+        if tree_mod is None:
             continue
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ClassDef):
-                if file_path == mixin_file_path and node.name == mixin_name:
-                    continue
-            if isinstance(node, ast.ImportFrom):
-                if file_path == owner_file_path:
-                    continue
-                if any(alias.name == mixin_name or alias.asname == mixin_name for alias in node.names):
-                    return True
-                continue
-            if isinstance(node, ast.Name) and node.id == mixin_name:
-                if file_path == owner_file_path and any(
-                    node is base or any(child is node for child in ast.walk(base))
-                    for base in owner_node.bases
-                ):
-                    continue
-                return True
-            if isinstance(node, ast.Attribute) and node.attr == mixin_name:
-                if file_path == owner_file_path and any(
-                    node is base or any(child is node for child in ast.walk(base))
-                    for base in owner_node.bases
-                ):
-                    continue
-                return True
-            if isinstance(node, ast.Constant) and node.value == mixin_name:
-                return True
-    return False
+        excluded: set[int] = set()
+        if file_path == mixin_file_path:
+            excluded.add(id(mixin_node))
+        if file_path == owner_file_path:
+            for base in owner_node.bases:
+                excluded.add(id(base))
+        collector = _MixinNameRefCollector(mixin_name, frozenset(excluded))
+        collector.visit(tree_mod)
+        if collector.unsafe_ref:
+            raise NeedsInput(
+                f"`{mixin_name}` has non-rewritable external reference in `{file_path}`.",
+                NeededInput.PROOF,
+            )
+        if file_path in (mixin_file_path, owner_file_path):
+            if collector.load_spans:
+                edits.extend(
+                    _rewrite_name_spans_edits(
+                        file_path,
+                        parsed.source,
+                        collector.load_spans,
+                        mixin_name,
+                        owner_name,
+                        rationale,
+                    )
+                )
+                if file_path == mixin_file_path and mixin_file_path != owner_file_path:
+                    bindings = _TopLevelBindingsCollector(parsed.module_name)
+                    bindings.collect_module(tree)
+                    if owner_name not in bindings.all_bound:
+                        edits.append(
+                            _append_import_lines_edit(
+                                file_path,
+                                parsed.source,
+                                tree,
+                                bindings.import_nodes,
+                                (f"from {owner_module_name} import {owner_name}",),
+                                frozenset(),
+                                rationale,
+                            )
+                        )
+            continue
+
+        # Third-party module: check ImportFrom statements importing mixin_name
+        bindings = _TopLevelBindingsCollector(parsed.module_name)
+        bindings.collect_module(tree)
+        matching_imports = [
+            imp_from
+            for imp in bindings.import_nodes
+            if (imp_from := _CollapseAstProbe().as_import_from(imp)) is not None
+            and bindings._resolve_import_from_module(imp_from) == mixin_module_name
+            and any(alias.name == mixin_name for alias in imp_from.names)
+        ]
+        if not matching_imports and not collector.load_spans:
+            continue
+        if not matching_imports and collector.load_spans:
+            continue
+        # Rewrite matching ImportFrom(s) and Name references
+        skip_lines: set[int] = set()
+        src_lines = parsed.source.splitlines(keepends=True)
+        for imp in matching_imports:
+            if any(alias.name == mixin_name and alias.asname for alias in imp.names):
+                raise NeedsInput(
+                    f"`{mixin_name}` is imported with an alias in `{file_path}`.",
+                    NeededInput.PROOF,
+                )
+            start_ln = imp.lineno
+            end_ln = imp.end_lineno or imp.lineno
+            skip_lines.update(range(start_ln, end_ln + 1))
+            remaining = [alias for alias in imp.names if alias.name != mixin_name]
+            if not remaining:
+                edits.append(
+                    SourceSpanEdit.from_replacement_lines(
+                        file_path=file_path,
+                        start_line=start_ln,
+                        end_line=end_ln,
+                        replacement_lines=(),
+                        rationale=rationale,
+                    )
+                )
+            else:
+                mod_str = f"{'.' * imp.level}{imp.module or ''}"
+                names_str = ", ".join(
+                    f"{a.name} as {a.asname}" if a.asname else a.name for a in remaining
+                )
+                edits.append(
+                    SourceSpanEdit.from_replacement_lines(
+                        file_path=file_path,
+                        start_line=start_ln,
+                        end_line=end_ln,
+                        replacement_lines=(f"from {mod_str} import {names_str}\n",),
+                        rationale=rationale,
+                    )
+                )
+        if owner_name not in bindings.all_bound and collector.load_spans:
+            edits.append(
+                _append_import_lines_edit(
+                    file_path,
+                    parsed.source,
+                    tree,
+                    bindings.import_nodes,
+                    (f"from {owner_module_name} import {owner_name}",),
+                    frozenset(skip_lines),
+                    rationale,
+                )
+            )
+        if collector.load_spans:
+            edits.extend(
+                _rewrite_name_spans_edits(
+                    file_path,
+                    parsed.source,
+                    collector.load_spans,
+                    mixin_name,
+                    owner_name,
+                    rationale,
+                )
+            )
+    return tuple(edits)
 
 
 def _has_annassign_fields(node: ast.ClassDef) -> bool:
@@ -210,22 +632,7 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
                 NeededInput.SOURCE_CHANGE,
             )
         owner = OverlapClass.for_symbol(snapshot, concrete_descendants[0].symbol)
-        if mixin.file_path != owner.file_path:
-            raise NeedsInput(
-                f"cross-file mixin `{mixin.qualname}` -> `{owner.qualname}` requires manual import reconciliation.",
-                NeededInput.PROOF,
-            )
-        if _has_external_mixin_references(
-            snapshot,
-            mixin.file_path,
-            mixin.facts.simple_name,
-            owner.file_path,
-            owner.node,
-        ):
-            raise NeedsInput(
-                f"`{mixin.qualname}` is referenced outside `{owner.qualname}`'s base list.",
-                NeededInput.PROOF,
-            )
+
         if _has_annassign_fields(mixin.node) and _has_annassign_fields(owner.node):
             raise NeedsInput(
                 f"both `{mixin.qualname}` and `{owner.qualname}` declare annotated fields; check dataclass field ordering before collapsing.",
@@ -327,15 +734,63 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
             )
         )
 
+        parsed_by_path = {m.file_path: m for m in snapshot.parsed_modules}
+        mixin_parsed = parsed_by_path[mixin.file_path]
+        owner_parsed = parsed_by_path[owner.file_path]
+
         if owner.file_path != mixin.file_path:
-            edits.extend(
-                obsolete_import_edits(
-                    snapshot,
-                    owner.file_path,
-                    dropped_bases,
-                    rationale,
-                )
+            obsolete_edits = obsolete_import_edits(
+                snapshot,
+                owner.file_path,
+                dropped_bases,
+                rationale,
             )
+            edits.extend(obsolete_edits)
+            mixin_mod = _CollapseAstProbe().as_module(mixin_parsed.module)
+            owner_mod = _CollapseAstProbe().as_module(owner_parsed.module)
+            if mixin_mod is not None and owner_mod is not None:
+                mixin_bindings = _TopLevelBindingsCollector(mixin_parsed.module_name)
+                mixin_bindings.collect_module(mixin_parsed.module)
+                owner_bindings = _TopLevelBindingsCollector(owner_parsed.module_name)
+                owner_bindings.collect_module(owner_parsed.module)
+                dropped_import_lines = frozenset(
+                    ln
+                    for imp in owner_bindings.import_nodes
+                    if (imp_from := _CollapseAstProbe().as_import_from(imp)) is not None
+                    and any(alias.name == mixin_simple for alias in imp_from.names)
+                    for ln in range(imp_from.lineno, (imp_from.end_lineno or imp_from.lineno) + 1)
+                )
+                edits.extend(
+                    _reconcile_cross_file_imports(
+                        mixin_node=mixin.node,
+                        mixin_module_name=mixin_parsed.module_name,
+                        mixin_bindings=mixin_bindings,
+                        owner_file_path=owner.file_path,
+                        owner_module_name=owner_parsed.module_name,
+                        owner_source=owner_source,
+                        owner_tree=owner_mod,
+                        owner_bindings=owner_bindings,
+                        mixin_name=mixin_simple,
+                        owner_name=owner.facts.simple_name,
+                        dropped_import_lines=dropped_import_lines,
+                        rationale=rationale,
+                    )
+                )
+
+        edits.extend(
+            _rewrite_external_mixin_references(
+                snapshot=snapshot,
+                mixin_file_path=mixin.file_path,
+                mixin_module_name=mixin_parsed.module_name,
+                mixin_name=mixin_simple,
+                mixin_node=mixin.node,
+                owner_file_path=owner.file_path,
+                owner_module_name=owner_parsed.module_name,
+                owner_name=owner.facts.simple_name,
+                owner_node=owner.node,
+                rationale=rationale,
+            )
+        )
         return tuple(edits)
 
 
