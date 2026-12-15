@@ -192,18 +192,28 @@ sys.exit(cli.process_main())
 """
 
 
-class _BoundarySubcommand(_FastSubcommand):
-    """`nra boundary --lower L1 --upper L3 [ROOT]`: fast global symbol-level boundary planner."""
+class _QueryFastSubcommand(_FastSubcommand):
+    """Base for fast top-level CLI subcommands forwarding directly to a `query` verb."""
 
-    name = "boundary"
-
-    @staticmethod
-    def run(argv: Sequence[str]) -> int:
+    @classmethod
+    def run(cls, argv: Sequence[str]) -> int:
         query_module = cast(_CliQueryModule, import_module(f"{__package__}.query"))
         global_flags = {"--json", "--no-cache", "--include-tests", "--timing"}
         hoisted = [a for a in argv if a in global_flags]
         rest = [a for a in argv if a not in global_flags]
-        return query_module.run_query_argv((*hoisted, "boundary", *rest))
+        return query_module.run_query_argv((*hoisted, cls.name, *rest))
+
+
+class _BoundarySubcommand(_QueryFastSubcommand):
+    """`nra boundary --lower L1 --upper L3 [ROOT]`: fast global symbol-level boundary planner."""
+
+    name = "boundary"
+
+
+class _ImpactSubcommand(_QueryFastSubcommand):
+    """`nra impact <Class.method> [ROOT]`: fast override + typed-caller signature matrix."""
+
+    name = "impact"
 
 
 class _FixSubcommand(_FastSubcommand):
