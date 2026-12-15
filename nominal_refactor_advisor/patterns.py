@@ -2048,6 +2048,19 @@ class PatternId(IntEnum):
             CapabilityTag.PROVENANCE,
         ),
     )
+    HORIZONTAL_SUBCLASS_EXPLOSION = _pattern(
+        stable_id=158,
+        display_name="Base Class Has Horizontal Explosion of Tiny Hollow Subclasses",
+        required_relation=(
+            "Do not mint 6+ tiny hollow subclasses (<= 1 method, <= 2 class attributes) on one base "
+            "just to wrap another object or configure 1-2 fields; collapse them into a mixin, "
+            "parameterized instance, or declarative registration on the authority."
+        ),
+        witness_capabilities=(
+            CapabilityTag.TYPE_LINEAGE,
+            CapabilityTag.NOMINAL_IDENTITY,
+        ),
+    )
 
     is_micro_split: bool
 

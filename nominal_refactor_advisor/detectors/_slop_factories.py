@@ -31,6 +31,7 @@ from nominal_refactor_advisor.ast_tools import (
 )
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.class_index import (
+    NoDataclassDeclaration,
     CompactClassFamilyIndex,
     CompactIndexedClass,
     CompactModuleClassProjectionFamily,
@@ -607,6 +608,128 @@ class SingleConsumerMixinDetector(_SlopFactoryDetector):
 
 
 
+_CLASSITIS_MIN_HOLLOW_SUBCLASSES = 6
+_CLASSITIS_MIN_HOLLOW_RATIO = 0.75
+_CLASSITIS_MAX_HOLLOW_METHODS = 1
+_CLASSITIS_MAX_HOLLOW_ATTRS = 2
+_CLASSITIS_EXCLUDED_BASE_NAMES: frozenset[str] = frozenset(
+    {
+        "Enum",
+        "IntEnum",
+        "StrEnum",
+        "Flag",
+        "IntFlag",
+        "Exception",
+        "BaseException",
+        "Protocol",
+        "TypedDict",
+        "NamedTuple",
+    }
+)
+
+
+def _is_excluded_classitis_base(
+    cls: CompactIndexedClass,
+    class_index: CompactClassFamilyIndex,
+) -> bool:
+    if cls.simple_name in _CLASSITIS_EXCLUDED_BASE_NAMES:
+        return True
+    if any(base in _CLASSITIS_EXCLUDED_BASE_NAMES for base in cls.declared_base_names):
+        return True
+    for anc_sym in class_index.ancestors_by_symbol.get(cls.symbol, ()):
+        anc = class_index.classes_by_symbol.get(anc_sym)
+        if anc is not None and anc.simple_name in _CLASSITIS_EXCLUDED_BASE_NAMES:
+            return True
+    return False
+
+
+def _is_hollow_leaf_subclass(
+    child: CompactIndexedClass,
+    class_index: CompactClassFamilyIndex,
+) -> bool:
+    if child.is_abstract or child.dataclass_declaration != NoDataclassDeclaration():
+        return False
+    if class_index.children_by_symbol.get(child.symbol):
+        return False
+    if len(child.callable_member_declarations) > _CLASSITIS_MAX_HOLLOW_METHODS:
+        return False
+    if len(child.direct_member_declarations) > _CLASSITIS_MAX_HOLLOW_ATTRS:
+        return False
+    return True
+
+
+class HorizontalSubclassExplosionDetector(_SlopFactoryDetector):
+    """P158: Base class with a horizontal explosion of tiny hollow subclasses (classitis)."""
+
+    detector_id = "horizontal_subclass_explosion"
+
+    finding_spec = finding_spec_template(
+        PatternId.HORIZONTAL_SUBCLASS_EXPLOSION,
+        "Base class has horizontal explosion of tiny hollow subclasses",
+        "A base class with many tiny leaf subclasses that each override at most 1 method and "
+        "bind at most 2 attributes creates classitis boilerplate; collapse hollow wrappers into "
+        "a parameterized instance, mixin on the authority, or declarative registration.",
+        "parameterized authority or declarative registration instead of tiny hollow subclasses",
+        "a base class with >= 6 tiny hollow leaf subclasses",
+        (CapabilityTag.TYPE_LINEAGE, CapabilityTag.NOMINAL_IDENTITY),
+        (ObservationTag.CLASS_FAMILY,),
+    )
+
+    def _match_specs(
+        self,
+        class_index: CompactClassFamilyIndex,
+        projections: Sequence[SlopFactoryModuleProjection],
+        in_scope_paths: frozenset[str],
+    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
+        del projections
+        matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
+        for sym in sorted(class_index.classes_by_symbol):
+            cls = class_index.classes_by_symbol[sym]
+            if is_test_module_path(cls.file_path):
+                continue
+            if _is_excluded_classitis_base(cls, class_index):
+                continue
+            direct_concrete = [
+                child_cls
+                for child_sym in class_index.children_by_symbol.get(sym, ())
+                if (child_cls := class_index.classes_by_symbol.get(child_sym)) is not None
+                and not child_cls.is_abstract
+                and not is_test_module_path(child_cls.file_path)
+            ]
+            if len(direct_concrete) < _CLASSITIS_MIN_HOLLOW_SUBCLASSES:
+                continue
+            hollow = [
+                child_cls
+                for child_cls in direct_concrete
+                if _is_hollow_leaf_subclass(child_cls, class_index)
+            ]
+            if len(hollow) < _CLASSITIS_MIN_HOLLOW_SUBCLASSES:
+                continue
+            ratio = len(hollow) / len(direct_concrete)
+            if ratio < _CLASSITIS_MIN_HOLLOW_RATIO:
+                continue
+            involved = (cls.file_path, *(child.file_path for child in hollow[:4]))
+            if _path_outside_scope(involved, in_scope_paths):
+                continue
+            sample_names = ", ".join(f"`{child.simple_name}`" for child in hollow[:4])
+            summary = (
+                f"Base class `{cls.simple_name}` has horizontal subclass explosion: "
+                f"{len(hollow)}/{len(direct_concrete)} direct concrete subclasses are tiny hollow "
+                f"wrappers (<= {_CLASSITIS_MAX_HOLLOW_METHODS} method, <= {_CLASSITIS_MAX_HOLLOW_ATTRS} "
+                f"attrs), e.g. {sample_names}. Collapse hollow subclasses into a parameterized "
+                "instance, mixin, or declarative registration on the authority."
+            )
+            evidence = (
+                SourceLocation(cls.file_path, cls.line, cls.qualname),
+                *(
+                    SourceLocation(child.file_path, child.line, child.qualname)
+                    for child in hollow[:3]
+                ),
+            )
+            matches.append((summary, evidence))
+        return matches
+
+
 class CeremonyBoundWrapperDetector(_SlopFactoryDetector):
     """Structurally flag frozen/slotted 2-field `(owner, arg)` delegating ceremony wrappers."""
 
@@ -688,6 +811,7 @@ __all__ = (
     "CeremonyBoundWrapperDetector",
     "ClassInstantiationRecord",
     "DelegatingWrapperCandidateRecord",
+    "HorizontalSubclassExplosionDetector",
     "SingleConsumerMixinDetector",
     "SlopFactoryModuleFamily",
     "SlopFactoryModuleProjection",
