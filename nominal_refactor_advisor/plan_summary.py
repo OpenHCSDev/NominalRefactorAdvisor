@@ -105,7 +105,23 @@ class FindingRecipePlanSummary:
             apply_line = f"Apply: {self.apply_command}"
         else:
             apply_line = "Apply: nothing to apply until the needs above are met."
-        return (header, *changes, *needs, apply_line)
+        histogram = self.plan.report.refusal_histogram
+        refusals: tuple[str, ...] = ()
+        if histogram:
+            refusals = (
+                "Top refusal buckets (by lost LOC):",
+                *self.capped(
+                    (
+                        f"  - [~{bucket.lost_loc} LOC | {bucket.count} finding(s) | "
+                        f"{', '.join(bucket.detectors)}] {bucket.reason_pattern}"
+                        for bucket in histogram[:8]
+                    ),
+                    len(histogram),
+                    8,
+                    "refusal bucket(s)",
+                ),
+            )
+        return (header, *changes, *needs, *refusals, apply_line)
 
     def render(self) -> str:
         return "\n".join(

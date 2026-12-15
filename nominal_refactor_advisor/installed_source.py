@@ -247,20 +247,20 @@ class InstalledModule:
         file, or the `.pyi` stub of a module that has no `.py`."""
 
         top, *rest = module_name.split(".")
-        effective_root = repo_root if repo_root is not None else InstalledModule._repo_root.get()
+        raw_root = repo_root if repo_root is not None else InstalledModule._repo_root.get()
+        effective_root = (
+            None if raw_root is None else DeclaredRoot.enclosing_repo_root(raw_root)
+        )
+        spec = None
         if effective_root is not None and top not in sys.stdlib_module_names:
             sibling = DeclaredRoot.module_file(effective_root, module_name)
             if sibling is not None:
                 return sibling
-        spec = PathFinder.find_spec(top)
-        if (
-            (spec is None or (spec.origin is None and not spec.submodule_search_locations))
-            and effective_root is not None
-            and top not in sys.stdlib_module_names
-        ):
             venv_paths = InstalledModule._repo_venv_site_packages(effective_root)
             if venv_paths:
                 spec = PathFinder.find_spec(top, venv_paths)
+        if spec is None or (spec.origin is None and not spec.submodule_search_locations):
+            spec = PathFinder.find_spec(top)
         if spec is None or spec.origin is None and not spec.submodule_search_locations:
             return InstalledModule._loaded_module_source_path(module_name)
         found = None if spec.origin is None else Path(spec.origin)
@@ -317,7 +317,10 @@ class InstalledModule:
     ) -> tuple[Path, str] | None:
         """The installed or sibling-repo file and its text, or None when it has none."""
 
-        effective_root = repo_root if repo_root is not None else InstalledModule._repo_root.get()
+        raw_root = repo_root if repo_root is not None else InstalledModule._repo_root.get()
+        effective_root = (
+            None if raw_root is None else DeclaredRoot.enclosing_repo_root(raw_root)
+        )
         return InstalledModule._located_source(module_name, stub, effective_root)
 
     @staticmethod
