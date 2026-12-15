@@ -177,6 +177,39 @@ def _classify_matched_finding(
     return False, finding
 
 
+
+
+def _import_only_changed_files(
+    head_modules: ParsedModuleSet,
+    *,
+    repo_root: Path,
+    changed_lines_by_file: Mapping[str, frozenset[int]],
+    whole_files: frozenset[str],
+) -> frozenset[str]:
+    """Normalized repo-relative paths whose diff lines fall entirely inside import statements."""
+    resolved_root = repo_root.resolve()
+    result: set[str] = set()
+    for module in head_modules:
+        try:
+            rel_path = Path(module.file_path).resolve().relative_to(resolved_root).as_posix()
+        except ValueError:
+            rel_path = module.file_path
+        if rel_path in whole_files:
+            continue
+        changed_lines = changed_lines_by_file.get(rel_path)
+        if not changed_lines:
+            continue
+        import_lines: set[int] = set()
+        for node in ast.walk(module.module):
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                start = getattr(node, "lineno", 0)
+                end = getattr(node, "end_lineno", start) or start
+                import_lines.update(range(start, end + 1))
+        if changed_lines <= import_lines:
+            result.add(rel_path)
+    return frozenset(result)
+
+
 def _diff_normalized_findings(
     head_findings: Sequence[RefactorFinding],
     base_findings: Sequence[RefactorFinding],
@@ -1591,11 +1624,44 @@ class NewTopLevelImportCycle(_LocatedGateFinding):
 
     @property
     def summary(self) -> str:
+        init_layering = _package_init_cycle_layering_advice(self.cycle_text)
+        if init_layering is not None:
+            return (
+                f"`{self.importer}` adds a top-level import closing a runtime import cycle: "
+                f"`{self.cycle_text}`. {init_layering}{self.cut_note}"
+            )
         return (
             f"`{self.importer}` adds a top-level import closing a runtime import cycle: "
             f"`{self.cycle_text}`. Cut the cycle by moving shared declarations below "
             f"both modules instead of hoisting a cycle-closing import.{self.cut_note}"
         )
+
+
+def _package_init_cycle_layering_advice(cycle_text: str) -> str | None:
+    """When a cycle passes through a package `__init__.py` into its own submodule and
+    through another package back to that package, diagnose the layering inversion."""
+    nodes = [part.strip() for part in cycle_text.split("->") if part.strip()]
+    if len(nodes) < 3:
+        return None
+    for pkg, high_mod in zip(nodes, nodes[1:]):
+        if not high_mod.startswith(f"{pkg}."):
+            continue
+        other_nodes = [
+            node
+            for node in nodes
+            if node != pkg and not node.startswith(f"{pkg}.")
+        ]
+        if not other_nodes:
+            continue
+        other_pkg = other_nodes[0].rpartition(".")[0] or other_nodes[0]
+        if other_pkg == pkg.rpartition(".")[0]:
+            other_pkg = other_nodes[0]
+        return (
+            f"`{high_mod}` sits above `{other_pkg}` which depends on `{pkg}` — "
+            f"move `{high_mod}` out of `{pkg}` into a subpackage above "
+            f"`{{{pkg}, {other_pkg}}}` rather than exporting it from `{pkg}/__init__.py`."
+        )
+    return None
 
 
 @dataclass(frozen=True)
@@ -3138,12 +3204,22 @@ def run_diff_base_analysis(
                     gone_detector_ids = frozenset(
                         finding.detector_id for finding in gone_findings
                     )
+                    import_only_changed_files = _import_only_changed_files(
+                        head_modules,
+                        repo_root=repo_root,
+                        changed_lines_by_file=changed_lines_by_file,
+                        whole_files=whole_files,
+                    )
                     partial_class_survivors = tuple(
                         finding
                         for finding in unchanged_findings
                         if finding.detector_id in gone_detector_ids
                         and any(
                             loc.file_path in changed_file_set
+                            and not (
+                                finding.pattern_id is PatternId.DEAD_MODULE
+                                and loc.file_path in import_only_changed_files
+                            )
                             for loc in finding.evidence
                         )
                     )

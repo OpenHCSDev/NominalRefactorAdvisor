@@ -35,6 +35,7 @@ _IGNORED_PYTHON_TREE_DIRS = frozenset(
         "htmlcov",
         "node_modules",
         "site-packages",
+        "unsloth_compiled_cache",
         "venv",
     }
 )

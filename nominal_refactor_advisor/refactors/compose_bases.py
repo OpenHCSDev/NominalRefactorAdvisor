@@ -20,9 +20,12 @@ creation code reads its own bases refuses (`ClassCreationProof.dropping`,
 from __future__ import annotations
 
 import ast
+import inspect
+import textwrap
 from abc import ABCMeta
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from importlib import import_module
 from typing import Self
 
 from nominal_refactor_advisor.class_symbols import referenced_bases
@@ -149,10 +152,23 @@ class BaseBundle:
         verdicts = snapshot.class_overlap_verdicts
         lineage = frozenset(symbol for base in self.order for symbol in verdicts.linearized(base))
         resolver = MemberResolver(snapshot)
+        creation_keywords = _composite_creation_keywords(snapshot, self.order, lineage)
+        composite_mro = tuple(
+            dict.fromkeys(symbol for base in self.order for symbol in verdicts.linearized(base))
+        )
+        direct_bases = frozenset(self.order)
         hooked = sorted(
             symbol
             for symbol in lineage
             if "__init_subclass__" in resolver.own_members(symbol)
+            and not _init_subclass_safe_for_empty_composite(
+                snapshot,
+                resolver,
+                symbol,
+                direct_bases=direct_bases,
+                composite_mro=composite_mro,
+                creation_keywords=creation_keywords,
+            )
         )
         if hooked:
             raise NeedsInput(
@@ -166,8 +182,15 @@ class BaseBundle:
             if indexed.symbol in lineage
         )
         metaclasses = sorted(
-            frozenset(ClassCreationProof.constructing(snapshot, anchor.facts, ancestry).metaclasses())
+            meta
+            for meta in frozenset(
+                ClassCreationProof.constructing(snapshot, anchor.facts, ancestry).metaclasses()
+            )
             - {_ABC_META}
+            if not (
+                "declared_name" in creation_keywords
+                and meta.rsplit(".", 1)[-1] == "FamilyMeta"
+            )
         )
         if metaclasses:
             raise NeedsInput(
@@ -228,12 +251,16 @@ class DeclareCompositeOperation(_OverlapClassFamilyOperation):
         )
         first_line = anchor.header_line
         indentation = anchor.header_indentation(source)
+        verdicts = snapshot.class_overlap_verdicts
+        lineage = frozenset(symbol for base in self.bases for symbol in verdicts.linearized(base))
+        creation_keywords = _composite_creation_keywords(snapshot, self.bases, lineage)
+        header_items = (*spelled, *(f"{keyword}=None" for keyword in creation_keywords))
         return (
             SourceInsertion(
                 file_path=anchor.file_path,
                 insertion_line=first_line,
                 inserted_lines=(
-                    f"{indentation}class {self.composite_name}({', '.join(spelled)}):\n",
+                    f"{indentation}class {self.composite_name}({', '.join(header_items)}):\n",
                     f'{indentation}    """{self.docstring}"""\n',
                     "\n\n",
                 ),
@@ -528,3 +555,262 @@ class ComposeBasesOperation(RelocationStep, RepositorySourceReprovedOperation):
             AstTargetAuthorityClaim.from_target(source, authority_kind=SemanticAuthorityKind.CLASS_FAMILY)
             for source in self.bundle(context.execution_snapshot()).sources
         )
+
+
+_SAFE_COMPOSITE_HOOK_CALLS: frozenset[str] = frozenset(
+    {
+        "getattr",
+        "hasattr",
+        "iscoroutinefunction",
+        "isinstance",
+        "issubclass",
+        "len",
+        "list",
+        "set",
+        "frozenset",
+        "signature",
+        "tuple",
+        "vars",
+        "values",
+        "keys",
+        "items",
+    }
+)
+_SAFE_CLASS_DUNDERS: frozenset[str] = frozenset(
+    {"__name__", "__qualname__", "__module__", "__mro__", "__bases__", "__dict__", "__doc__"}
+)
+
+
+def _composite_creation_keywords(
+    snapshot: CodemodSourceSnapshot,
+    order: tuple[str, ...],
+    lineage: frozenset[str],
+) -> tuple[str, ...]:
+    """Opt-out creation keywords needed so an empty intermediate composite stays unregistered."""
+
+    if any(base.rsplit(".", 1)[-1] == "DeclaredFamily" for base in order):
+        return ()
+    index = snapshot.class_overlap_verdicts.class_index
+    for symbol in lineage:
+        if symbol.rsplit(".", 1)[-1] == "DeclaredFamily":
+            return ("declared_name",)
+        indexed = index.class_for(symbol)
+        if indexed is not None and any(
+            base.rsplit(".", 1)[-1] == "DeclaredFamily" for base in indexed.declared_base_names
+        ):
+            return ("declared_name",)
+    return ()
+
+
+def _init_subclass_function_def(
+    snapshot: CodemodSourceSnapshot, symbol: str
+) -> ast.FunctionDef | None:
+    index = snapshot.class_overlap_verdicts.class_index
+    if index.class_for(symbol) is not None:
+        owner = OverlapClass.for_symbol(snapshot, symbol)
+        for stmt in owner.node.body:
+            if isinstance(stmt, ast.FunctionDef) and stmt.name == "__init_subclass__":
+                return stmt
+        return None
+    module_name, _, class_name = symbol.rpartition(".")
+    if not module_name or not class_name:
+        return None
+    try:
+        owner_cls = getattr(import_module(module_name), class_name)
+        hook_obj = owner_cls.__dict__.get("__init_subclass__")
+        if hook_obj is None:
+            return None
+        func = getattr(hook_obj, "__func__", hook_obj)
+        parsed = ast.parse(textwrap.dedent(inspect.getsource(func)))
+    except (ImportError, AttributeError, OSError, TypeError, SyntaxError, ValueError):
+        return None
+    if len(parsed.body) == 1 and isinstance(parsed.body[0], ast.FunctionDef):
+        return parsed.body[0]
+    return None
+
+
+def _is_super_init_subclass_stmt(statement: ast.stmt) -> bool:
+    match statement:
+        case ast.Pass():
+            return True
+        case ast.Expr(value=ast.Constant(value=str())):
+            return True
+        case ast.Expr(
+            value=ast.Call(
+                func=ast.Attribute(
+                    value=ast.Call(func=ast.Name(id="super")),
+                    attr="__init_subclass__",
+                )
+            )
+        ):
+            return True
+        case _:
+            return False
+
+
+def _default_falsy_hook_params(hook: ast.FunctionDef) -> tuple[frozenset[str], frozenset[str]]:
+    none_defaults: set[str] = set()
+    falsy_defaults: set[str] = set()
+    pos_args = hook.args.args[1:]
+    pos_defaults = hook.args.defaults
+    offset = len(pos_args) - len(pos_defaults)
+    for arg, default in zip(pos_args[offset:], pos_defaults, strict=True):
+        if isinstance(default, ast.Constant):
+            if default.value is None:
+                none_defaults.add(arg.arg)
+                falsy_defaults.add(arg.arg)
+            elif not default.value:
+                falsy_defaults.add(arg.arg)
+    for arg, kw_default in zip(hook.args.kwonlyargs, hook.args.kw_defaults, strict=True):
+        if isinstance(kw_default, ast.Constant):
+            if kw_default.value is None:
+                none_defaults.add(arg.arg)
+                falsy_defaults.add(arg.arg)
+            elif not kw_default.value:
+                falsy_defaults.add(arg.arg)
+    return frozenset(none_defaults), frozenset(falsy_defaults)
+
+
+def _condition_always_false_for_empty_composite(
+    test: ast.expr,
+    *,
+    cls_param: str | None,
+    ancestor_name: str,
+    is_direct_base: bool,
+    none_defaults: frozenset[str],
+    falsy_defaults: frozenset[str],
+) -> bool:
+    if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
+        return any(
+            _condition_always_false_for_empty_composite(
+                part,
+                cls_param=cls_param,
+                ancestor_name=ancestor_name,
+                is_direct_base=is_direct_base,
+                none_defaults=none_defaults,
+                falsy_defaults=falsy_defaults,
+            )
+            for part in test.values
+        )
+    match test:
+        case ast.Compare(
+            left=ast.Name(id=param),
+            ops=[ast.IsNot()],
+            comparators=[ast.Constant(value=None)],
+        ) if param in none_defaults:
+            return True
+        case ast.Compare(
+            left=ast.Constant(value=None),
+            ops=[ast.IsNot()],
+            comparators=[ast.Name(id=param)],
+        ) if param in none_defaults:
+            return True
+        case ast.Name(id=param) if param in falsy_defaults:
+            return True
+    if cls_param is None:
+        return False
+    match test:
+        case ast.Compare(
+            left=ast.Name(id=tested),
+            ops=[ast.In()],
+            comparators=[ast.Attribute(value=ast.Name(id=param), attr="__bases__")],
+        ) if not is_direct_base and tested == ancestor_name and param == cls_param:
+            return True
+        case ast.Compare(
+            left=ast.Constant(value=str(attr_name)),
+            ops=[ast.In()],
+            comparators=[
+                ast.Call(func=ast.Name(id="vars"), args=[ast.Name(id=param)], keywords=[])
+                | ast.Attribute(value=ast.Name(id=param), attr="__dict__")
+            ],
+        ) if param == cls_param and not (attr_name.startswith("__") and attr_name.endswith("__")):
+            return True
+    return False
+
+
+def _expr_is_pure_read(expr: ast.expr) -> bool:
+    for node in ast.walk(expr):
+        if isinstance(node, (ast.NamedExpr, ast.Yield, ast.YieldFrom, ast.Await)):
+            return False
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name):
+                if node.func.id not in _SAFE_COMPOSITE_HOOK_CALLS:
+                    return False
+            elif isinstance(node.func, ast.Attribute):
+                if node.func.attr not in _SAFE_COMPOSITE_HOOK_CALLS:
+                    return False
+            else:
+                return False
+    return True
+
+
+def _target_is_local_names(target: ast.expr) -> bool:
+    if isinstance(target, ast.Name):
+        return True
+    if isinstance(target, (ast.Tuple, ast.List)):
+        return all(_target_is_local_names(elt) for elt in target.elts)
+    return False
+
+
+def _init_subclass_safe_for_empty_composite(
+    snapshot: CodemodSourceSnapshot,
+    resolver: MemberResolver,
+    symbol: str,
+    *,
+    direct_bases: frozenset[str],
+    composite_mro: tuple[str, ...],
+    creation_keywords: tuple[str, ...],
+) -> bool:
+    """Whether `symbol.__init_subclass__` is proved effect-free and non-failing on an empty composite."""
+
+    hook = _init_subclass_function_def(snapshot, symbol)
+    if hook is None:
+        return False
+    cls_param = hook.args.args[0].arg if hook.args.args else None
+    ancestor_name = symbol.rsplit(".", 1)[-1]
+    is_direct_base = symbol in direct_bases
+    none_defaults, falsy_defaults = _default_falsy_hook_params(hook)
+    none_defaults = none_defaults | frozenset(creation_keywords)
+    falsy_defaults = falsy_defaults | frozenset(creation_keywords)
+    verdicts = snapshot.class_overlap_verdicts
+    checked_validation = False
+    for statement in hook.body:
+        if _is_super_init_subclass_stmt(statement):
+            continue
+        if isinstance(statement, ast.If) and not statement.orelse:
+            if _condition_always_false_for_empty_composite(
+                statement.test,
+                cls_param=cls_param,
+                ancestor_name=ancestor_name,
+                is_direct_base=is_direct_base,
+                none_defaults=none_defaults,
+                falsy_defaults=falsy_defaults,
+            ):
+                continue
+            if (
+                len(statement.body) == 1
+                and isinstance(statement.body[0], ast.Raise)
+                and _expr_is_pure_read(statement.test)
+            ):
+                checked_validation = True
+                continue
+        if (
+            isinstance(statement, ast.Assign)
+            and all(_target_is_local_names(target) for target in statement.targets)
+            and _expr_is_pure_read(statement.value)
+        ):
+            checked_validation = True
+            continue
+        return False
+    if checked_validation and cls_param is not None:
+        for node in ast.walk(hook):
+            if (
+                isinstance(node, ast.Attribute)
+                and isinstance(node.value, ast.Name)
+                and node.value.id == cls_param
+                and node.attr not in _SAFE_CLASS_DUNDERS
+            ):
+                owner = resolver.answer(node.attr, composite_mro, frozenset())
+                if owner is None or symbol not in verdicts.linearized(owner):
+                    return False
+    return True

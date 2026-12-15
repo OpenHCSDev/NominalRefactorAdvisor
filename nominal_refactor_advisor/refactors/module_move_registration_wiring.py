@@ -1028,6 +1028,15 @@ def _moved_class_establishes_self_owned_registry(
     return not _class_declares_external_registry_target(moved_anc)
 
 
+def _class_opts_out_of_declared_family_registration(class_node: ast.ClassDef) -> bool:
+    return any(
+        kw.arg == "declared_name"
+        and isinstance(kw.value, ast.Constant)
+        and kw.value.value is None
+        for kw in class_node.keywords
+    )
+
+
 def _class_has_import_time_registration(
     context: CodemodSelectorContext,
     source_module: ParsedModule,
@@ -1035,6 +1044,8 @@ def _class_has_import_time_registration(
     *,
     moved_class_defs_by_symbol: Mapping[str, ast.ClassDef] | None = None,
 ) -> bool:
+    if _class_opts_out_of_declared_family_registration(class_node):
+        return False
     symbol = f"{source_module.module_name}.{class_node.name}"
     has_registration = (
         _metaclass_declares_registration(context, source_module, class_node)

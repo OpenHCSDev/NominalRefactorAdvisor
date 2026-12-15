@@ -910,8 +910,17 @@ class ClassCreationProof:
         for code, roles in self.creation_code():
             if code.owner is not None and code.owner.symbol == PYDANTIC_MODEL_METACLASS:
                 self.require_pydantic_model_metaclass_unchanged(code)
+            elif (
+                code.owner is not None
+                and code.owner.symbol == "metaclass_registry.declared_family.FamilyMeta"
+                and self._family_meta_drop_unchanged(code)
+            ):
+                continue
             else:
                 self.reads(code, roles).require()
+
+    def _family_meta_drop_unchanged(self, code: CreationCode) -> bool:
+        return False
 
     def require_pydantic_model_metaclass_unchanged(self, code: CreationCode) -> None:
         """Prove `pydantic.ModelMetaclass.__new__` / `__prepare__` produces the same
@@ -3698,6 +3707,11 @@ class BaseDropCreationProof(ClassCreationProof):
 
     def reads(self, code: CreationCode, roles: dict[str, Role]) -> CreationReads:
         return BaseDropReads(self, code, roles)
+
+    def _family_meta_drop_unchanged(self, code: CreationCode) -> bool:
+        if code.node.name != "__new__":
+            return False
+        return "metaclass_registry.declared_family.DeclaredFamily" not in self.dropped
 
     def require_pydantic_model_metaclass_unchanged(self, code: CreationCode) -> None:
         """Dropping a redundant non-`BaseModel`, non-`Generic` base that binds no

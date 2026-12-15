@@ -417,6 +417,13 @@ class FindingMetrics(SemanticRecord):
         """Stable `--diff-base` matching key for this finding across edits."""
 
         primary = finding.primary_evidence
+        if finding.pattern_id is PatternId.DEAD_MODULE:
+            return (
+                finding.detector_id,
+                str(finding.pattern_id.value),
+                finding.title,
+                "" if primary is None else primary.file_path,
+            )
         return (
             finding.detector_id,
             str(finding.pattern_id.value),

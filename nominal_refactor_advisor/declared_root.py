@@ -334,6 +334,16 @@ class DeclaredRoot:
         return cls.declared_names_for(path, "keyword-binders")
 
     @classmethod
+    def public_modules_for(cls, path: Path) -> frozenset[str]:
+        """Library modules or package prefixes consumed by external downstream packages::
+
+            [tool.nominal-refactor-advisor]
+            public-modules = ["arraypipe.artifacts.payload_relations", "arraypipe.public_api"]
+        """
+
+        return cls.declared_names_for(path, "public-modules")
+
+    @classmethod
     def forbidden_imports_for(cls, path: Path) -> tuple[ForbiddenImportEdge, ...]:
         """The cross-layer import edges ``path``'s repository forbids at load time::
 

@@ -2125,6 +2125,32 @@ class BasesReaders(ClassAttributeReaders):
             return False
         return _StdlibBasesReaderRule.check(module.module_name, scope.name, orders)
 
+
+    def _enclosing_classmethod_owner(
+        self, module: ParsedModule, name_node: ast.Name
+    ) -> str | None:
+        parents = module.syntax_index.parent_index
+        cur: ast.AST | None = parents.get(name_node)
+        enclosing_fn: ast.FunctionDef | ast.AsyncFunctionDef | None = None
+        enclosing_cls: ast.ClassDef | None = None
+        while cur is not None:
+            if enclosing_fn is None and isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                enclosing_fn = cur
+            elif isinstance(cur, ast.ClassDef):
+                enclosing_cls = cur
+                break
+            cur = parents.get(cur)
+        if enclosing_fn is None or enclosing_cls is None:
+            return None
+        if not enclosing_fn.args.args or enclosing_fn.args.args[0].arg != name_node.id:
+            return None
+        if not any(
+            isinstance(dec, ast.Name) and dec.id == "classmethod"
+            for dec in enclosing_fn.decorator_list
+        ):
+            return None
+        return f"{module.module_name}.{enclosing_cls.name}"
+
     def unaffected(
         self,
         module: ParsedModule,
@@ -2137,7 +2163,16 @@ class BasesReaders(ClassAttributeReaders):
                 left=tested, ops=[ast.In() | ast.NotIn()], comparators=[comparator]
             ) if comparator is read:
                 named = self.named(module, tested)
-                return named is not None and named not in orders
+                if named is not None and named not in orders:
+                    return True
+                if isinstance(tested, ast.Name):
+                    enclosing_cls = self._enclosing_classmethod_owner(module, tested)
+                    if enclosing_cls is not None:
+                        class_index = self.snapshot.class_overlap_verdicts.class_index
+                        possible = {enclosing_cls, *class_index.descendant_symbols(enclosing_cls)}
+                        if possible.isdisjoint(orders):
+                            return True
+                return False
             case ast.comprehension(
                 iter=iterated, target=ast.Name(id=element), ifs=tests
             ) if iterated is read:
