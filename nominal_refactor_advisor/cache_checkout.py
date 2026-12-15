@@ -277,11 +277,18 @@ class CheckoutRelocation:
             return data, True
         return raw, False
 
+    _CHECKOUT_PERSISTENT_TAG: bytes = b"\x8c\x08checkout"
+
+    def stream_needs_relocation(self, data: bytes, start: int = 0) -> bool:
+        """Return whether a protocol-4/5 pickle stream carries a checkout persistent_id."""
+
+        return data.find(self._CHECKOUT_PERSISTENT_TAG, start) != -1
+
     def load(self, handle: BinaryIO) -> object:
         return _RelocatingUnpickler(handle, self).load()
 
     def load_bytes(self, data: bytes) -> object:
-        if b"checkout" not in data:
+        if not self.stream_needs_relocation(data):
             return pickle.loads(data)
         return _RelocatingUnpickler(io.BytesIO(data), self).load()
 
