@@ -598,15 +598,15 @@ class BrokeredWarmBuild[Answer](ForkPointBuild):
                 else baseline_inputs
             )
 
-            def send_seed() -> ForkPointBuild:
+            def start_seed() -> Callable[[], ForkPointBuild]:
                 self.channel.send(RequestedWarmBuild[Answer](ForkPointSeed(
                     key, TextState(base.state), seed_inputs,
                 )))
-                return self._receive_build()
+                return self._receive_build
 
             try:
                 return reply.resolve_brokered_start(
-                    key, head, base, send_seed,
+                    key, head, base, start_seed,
                     baseline_inputs=baseline_inputs, on_finish=_release,
                 )
             except BaseException:

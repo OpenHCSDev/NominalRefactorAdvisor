@@ -388,15 +388,25 @@ def _serve_warm_child(seed: ForkPointSeed, ready_writer: Connection) -> None:
         ready_writer.close()
 
 
-class PendingTypeComparison(ABC):
+class PendingTypeComparison:
     """An in-flight `(head_errors, base_errors)` comparison overlapping with detectors."""
 
-    @abstractmethod
+    def __init__(
+        self,
+        wait_fn: Callable[[], tuple[TypeErrors, TypeErrors]],
+        terminate_fn: Callable[[], None] | None = None,
+    ) -> None:
+        self._wait_fn = wait_fn
+        self._terminate_fn = terminate_fn
+
     def wait(self) -> tuple[TypeErrors, TypeErrors]:
         """Collect `(head_errors, base_errors)` and release any borrowed baseline slot."""
+        return self._wait_fn()
 
     def terminate(self) -> None:
         """Terminate any running child and release borrowed resources on early abort."""
+        if self._terminate_fn is not None:
+            self._terminate_fn()
 
 
 @dataclass(frozen=True)
@@ -484,20 +494,6 @@ _FORK_POINT_COMPARED_CHILD = (
 )
 
 
-class PendingFullComparison(PendingTypeComparison):
-    """Cold baseline build + incremental head check running in one isolated child."""
-
-    def __init__(self, child: PendingTypeErrorsChild) -> None:
-        self._child = child
-
-    def wait(self) -> tuple[TypeErrors, TypeErrors]:
-        head_map, base_map = pickle.loads(self._child.wait_bytes())
-        return TypeErrors(head_map), TypeErrors(base_map)
-
-    def terminate(self) -> None:
-        self._child.terminate()
-
-
 class ForkPointBuild(ABC):
     """What this process holds of a baseline's diagnostics."""
 
@@ -571,13 +567,13 @@ class ForkPointBuild(ABC):
         key: ForkPointKey,
         head: SourceState,
         base: SourceState,
-        request_seed: Callable[[], ForkPointBuild],
+        start_seed: Callable[[], Callable[[], ForkPointBuild]],
         *,
         baseline_inputs: PythonModuleInputs | None = None,
         on_finish: Callable[[], None] | None = None,
     ) -> PendingTypeComparison:
-        """Start this build directly; a miss reply overrides to supply the seed once."""
-        del request_seed
+        """Start this build directly; a miss reply overrides to launch seeding without blocking."""
+        del start_seed
         return self.start_compared(
             key, head, base, baseline_inputs=baseline_inputs, on_finish=on_finish,
         )
@@ -632,7 +628,11 @@ class NeverWarm(ForkPointBuild):
         )
         if on_finish is not None:
             on_finish()
-        return PendingFullComparison(child)
+        def _wait() -> tuple[TypeErrors, TypeErrors]:
+            head_map, base_map = pickle.loads(child.wait_bytes())
+            return TypeErrors(head_map), TypeErrors(base_map)
+
+        return PendingTypeComparison(_wait, child.terminate)
 
     def compared(
         self,
@@ -742,14 +742,37 @@ class WarmBuildSeedRequired(ForkPointBuild):
         key: ForkPointKey,
         head: SourceState,
         base: SourceState,
-        request_seed: Callable[[], ForkPointBuild],
+        start_seed: Callable[[], Callable[[], ForkPointBuild]],
         *,
         baseline_inputs: PythonModuleInputs | None = None,
         on_finish: Callable[[], None] | None = None,
     ) -> PendingTypeComparison:
-        return request_seed().start_compared(
-            key, head, base, baseline_inputs=baseline_inputs, on_finish=on_finish,
-        )
+        receive_build = start_seed()
+        finished = False
+
+        def _release_once() -> None:
+            nonlocal finished
+            if not finished:
+                finished = True
+                if on_finish is not None:
+                    on_finish()
+
+        def _wait() -> tuple[TypeErrors, TypeErrors]:
+            try:
+                seeded = receive_build()
+                pending = seeded.start_compared(
+                    key,
+                    head,
+                    base,
+                    baseline_inputs=baseline_inputs,
+                    on_finish=_release_once,
+                )
+                return pending.wait()
+            except BaseException:
+                _release_once()
+                raise
+
+        return PendingTypeComparison(_wait, _release_once)
 
 
 class SeedingWarmBuild(ForkPointBuild):

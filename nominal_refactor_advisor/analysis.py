@@ -5793,6 +5793,13 @@ class IncrementalAnalysisCacheResolver:
         if not detector_types:
             return IncrementalAnalysisResult([], Miss)
 
+        self._family_projection_signatures.preload_families(
+            [
+                family
+                for detector_type in detector_types
+                for family in detector_type.compact_projection_families()
+            ]
+        )
         findings: list[RefactorFinding] = []
         hit_count = 0
         missing_detector_types: list[type[IssueDetector]] = []
@@ -6251,6 +6258,13 @@ class IncrementalAnalysisCacheResolver:
         if not detector_types:
             return IncrementalAnalysisResult([], Miss)
 
+        self._family_projection_signatures.preload_families(
+            [
+                family
+                for detector_type in detector_types
+                for family in detector_type.compact_projection_families()
+            ]
+        )
         findings: list[RefactorFinding] = []
         hit_count = 0
         has_report_filter = (
