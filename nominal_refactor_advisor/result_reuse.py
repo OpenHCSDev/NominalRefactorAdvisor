@@ -59,6 +59,10 @@ class ResultMemo(ABC):
     def absorb(self, entries: Sequence[tuple[ReuseKey[object], object]]) -> None:
         """Keep `entries` computed in a child worker so later forks inherit them."""
 
+    @abstractmethod
+    def clear(self) -> int:
+        """Release completed cached entries under host memory pressure; return evicted count."""
+
 
 class ForgottenResults(ResultMemo):
     """A one-shot `nra` process: it answers once and exits, so it keeps nothing."""
@@ -84,6 +88,9 @@ class ForgottenResults(ResultMemo):
 
     def absorb(self, entries: Sequence[tuple[ReuseKey[object], object]]) -> None:
         return
+
+    def clear(self) -> int:
+        return 0
 
 
 class KeptResults(ResultMemo):
@@ -193,6 +200,13 @@ class KeptResults(ResultMemo):
                 self._results.move_to_end(key)
             self._trim_locked()
 
+    def clear(self) -> int:
+        with self._lock:
+            finished = [stored for stored, kept in self._results.items() if kept.done()]
+            for stale in finished:
+                del self._results[stale]
+            return len(finished)
+
 
 @dataclass(frozen=True)
 class ProducedReuse:
@@ -224,3 +238,7 @@ class ResultReuse:
             reports=cls.reports.produced(),
             baselines=cls.baselines.produced(),
         )
+
+    @classmethod
+    def clear(cls) -> int:
+        return cls.reports.clear() + cls.baselines.clear()

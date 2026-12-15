@@ -29,8 +29,14 @@ class HostMemory:
     available_kib: int
     total_kib: int
 
-    reserve_share: ClassVar[float] = 0.15
+    reserve_share: ClassVar[float] = 0.20
     """Keep this fraction of physical RAM free for heavy audits; never shrinks under pressure."""
+    critical_floor_cap_kib: ClassVar[int] = 2_621_440
+    """Sustained watchdog kill floor (2.5 GiB on >=10 GiB hosts) protecting connector headroom."""
+    emergency_floor_cap_kib: ClassVar[int] = 1_835_008
+    """Immediate watchdog kill threshold (1.75 GiB on >=9 GiB hosts) before swap thrashing."""
+    max_worker_share: ClassVar[float] = 0.42
+    """Single-worker PSS ceiling as a share of physical RAM (~6.5 GiB on 15.5 GiB hosts)."""
 
     @classmethod
     def read(cls) -> HostMemory:
@@ -46,13 +52,26 @@ class HostMemory:
     def available_budget(cls) -> int:
         return cls.read().spare_kib
 
+    def effective_reserve_kib(self, reserve_share: float, min_reserve_kib: int = 0) -> int:
+        capped_floor = min(min_reserve_kib, self.total_kib // 3)
+        return max(capped_floor, int(self.total_kib * reserve_share))
+
     def spare_kib_with_reserve(self, reserve_share: float, min_reserve_kib: int = 0) -> int:
-        reserve_kib = max(min_reserve_kib, int(self.total_kib * reserve_share))
+        reserve_kib = self.effective_reserve_kib(reserve_share, min_reserve_kib)
         return max(0, self.available_kib - reserve_kib)
+
+    def critical_floor_kib(self) -> int:
+        return min(self.critical_floor_cap_kib, self.total_kib // 4)
+
+    def emergency_floor_kib(self) -> int:
+        return min(self.emergency_floor_cap_kib, self.total_kib // 5)
+
+    def max_worker_kib(self) -> int:
+        return int(self.total_kib * self.max_worker_share)
 
     @property
     def spare_kib(self) -> int:
-        return self.spare_kib_with_reserve(self.reserve_share)
+        return self.spare_kib_with_reserve(self.reserve_share, HeavyAuditLane.min_reserve_kib)
 
 
 @dataclass(frozen=True)
@@ -64,6 +83,9 @@ class AdmissionLane(ABC):
     max_jobs: ClassVar[int]
     reserve_share: ClassVar[float]
     min_reserve_kib: ClassVar[int] = 0
+    idle_admit_cap_kib: ClassVar[int] = 0
+    """When nonzero and no counted lease is active, cap the first job's required spare budget so a
+    historical outlier peak cannot permanently starve an idle host."""
 
     @classmethod
     def slot_limit(cls) -> int:
@@ -78,6 +100,10 @@ class AdmissionLane(ABC):
     def channel_for(self, repository: str, directory: str) -> str:
         """Serialization key: at most one job in this lane runs per channel at a time."""
         raise NotImplementedError
+
+    def effective_reserve_kib(self, memory: HostMemory) -> int:
+        """Reserve floor this lane protects on `memory`."""
+        return memory.effective_reserve_kib(self.reserve_share, self.min_reserve_kib)
 
     def budget_kib(self, memory: HostMemory) -> int:
         """Host memory available to this lane after applying its reserve floor."""
@@ -98,6 +124,11 @@ class AdmissionLane(ABC):
             item.remaining_kib for item in reservations if self.counts_growth_of(item.lane)
         )
 
+    def required_budget_kib(self, forecast_kib: int, *, has_active_counted: bool) -> int:
+        if not has_active_counted and self.idle_admit_cap_kib > 0:
+            return min(forecast_kib, self.idle_admit_cap_kib)
+        return forecast_kib
+
     def permits_claim(
         self,
         channel: str,
@@ -111,17 +142,21 @@ class AdmissionLane(ABC):
             return False
         if any(item.channel == channel for item in same_pool):
             return False
-        return self.budget_kib(memory) - self.reserved_growth_kib(live) >= forecast_kib
+        has_active_counted = any(self.counts_growth_of(item.lane) for item in live)
+        required = self.required_budget_kib(forecast_kib, has_active_counted=has_active_counted)
+        return self.budget_kib(memory) - self.reserved_growth_kib(live) >= required
 
 
 @dataclass(frozen=True)
 class HeavyAuditLane(AdmissionLane):
-    """Default lane for full scans and `--diff-base` runs: 1 per repo, 15% RAM reserve."""
+    """Default lane for full scans and `--diff-base` runs: 1 per repo, max(3.0 GiB, 20%) RAM reserve."""
 
     lane_name: ClassVar[str] = "heavy-audit"
     priority: ClassVar[int] = 1
     max_jobs: ClassVar[int] = 3
     reserve_share: ClassVar[float] = HostMemory.reserve_share
+    min_reserve_kib: ClassVar[int] = 3_145_728
+    idle_admit_cap_kib: ClassVar[int] = 1_048_576
 
     def channel_for(self, repository: str, directory: str) -> str:
         return repository
@@ -208,6 +243,7 @@ class HostMemoryReservations:
         pending.replace(path)
 
     def _live(self) -> tuple[MemoryReservation, ...]:
+        self._sweep_stale_pending()
         live: list[MemoryReservation] = []
         for path in self.root.glob('*.lease'):
             reservation = self._read(path)
@@ -216,6 +252,16 @@ class HostMemoryReservations:
             else:
                 live.append(reservation)
         return tuple(live)
+
+    def _sweep_stale_pending(self) -> None:
+        for path in self.root.glob('*.pending'):
+            try:
+                reservation = self._read(path)
+            except (OSError, EOFError, ValueError, TypeError, pickle.UnpicklingError):
+                path.unlink(missing_ok=True)
+                continue
+            if reservation.owner.is_alive() is False:
+                path.unlink(missing_ok=True)
 
     def claim(
         self,

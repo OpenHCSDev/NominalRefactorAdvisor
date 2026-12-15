@@ -26,6 +26,7 @@ A supported exact workload retains its own high-water mark; unsupported reader
 
 from __future__ import annotations
 
+import gc
 import os
 import signal
 import traceback
@@ -109,6 +110,8 @@ class WorkloadMemoryCost(HeavyJobMemoryCost):
     _DOWNWARD_DECAY_NUMERATOR: ClassVar[int] = 1
     _DOWNWARD_DECAY_DENOMINATOR: ClassVar[int] = 2
 
+    _COLD_REPO_FALLBACK_CAP_KIB: ClassVar[int] = 1_572_864
+
     repository_cost: HeavyJobMemoryCost
 
     @classmethod
@@ -118,6 +121,14 @@ class WorkloadMemoryCost(HeavyJobMemoryCost):
             f'nra-workload-v1:{repository}:{identity}'
         ).record
         return cls(record, repository_cost)
+
+    def forecast_kib(self, parent_resident_kib: int) -> int:
+        """Use this workload's remembered peak, or a bounded repository fallback when cold."""
+        measured = max(self._session_peaks.get(self.record, 0), self._remembered_kib())
+        if measured > 0:
+            return max(parent_resident_kib * 6 // 5, measured)
+        repo_peak = self.repository_cost.forecast_kib(parent_resident_kib)
+        return min(repo_peak, max(parent_resident_kib * 6 // 5, self._COLD_REPO_FALLBACK_CAP_KIB))
 
     def remember_peak(self, peak: int) -> None:
         super().remember_peak(peak)
@@ -367,12 +378,14 @@ class JobAdmission[Request]:
         if not self.has_slot(job, forecast_kib):
             return False
         lane = job.effective_lane(forecast_kib)
-        growth = sum(
-            running.remaining_growth_kib()
+        counted = [
+            running
             for running in self.running.values()
             if lane.counts_growth_of(running.lane)
-        )
-        return lane.budget_kib(HostMemory.read()) - growth >= forecast_kib
+        ]
+        growth = sum(running.remaining_growth_kib() for running in counted)
+        required = lane.required_budget_kib(forecast_kib, has_active_counted=bool(counted))
+        return lane.budget_kib(HostMemory.read()) - growth >= required
 
     def next_job(
         self,
@@ -657,9 +670,12 @@ class Zygote[Request, Answer]:
     admission: JobAdmission[Request] = field(default_factory=JobAdmission)
     warm_builds: WarmBuildPool = field(default_factory=WarmBuildPool)
     reservations: HostMemoryReservations = field(default_factory=HostMemoryReservations.here)
+    _low_memory_ticks: int = 0
 
     poll_seconds: ClassVar[float] = 1.0
     """How often waiting jobs are reconsidered while nothing arrives: memory frees on its own."""
+    low_memory_kill_ticks: ClassVar[int] = 10
+    """Consecutive 1 s polls below `HostMemory.critical_floor_kib()` before terminating largest worker."""
 
     def serve(self) -> None:
         try:
@@ -690,6 +706,7 @@ class Zygote[Request, Answer]:
                     self.reservations.observe(
                         running.job.job_id, running.owner, running.remaining_growth_kib(),
                     )
+                self._enforce_memory_budget()
                 self._start_seeds()
                 self._start_admitted()
                 while self.warm_builds.evict_idle(expired_only=True, before_drop=self._revoke_baseline):
@@ -717,6 +734,101 @@ class Zygote[Request, Answer]:
         for running in list(self.admission.running.values()):
             self._kill_and_reap(running)
         self.warm_builds.close()
+
+    def _enforce_memory_budget(
+        self, read_memory: Callable[[], HostMemory] = HostMemory.read
+    ) -> None:
+        """Shed idle caches under pressure and kill runaway workers before host RAM collapses."""
+        try:
+            memory = read_memory()
+        except OSError:
+            return
+
+        # 1. Shed all idle warm baselines and kept reuse results whenever below heavy-audit reserve.
+        reserve_kib = HeavyAuditLane().effective_reserve_kib(memory)
+        if memory.available_kib < reserve_kib:
+            shed = False
+            while self.warm_builds.evict_idle(
+                expired_only=False, before_drop=self._revoke_baseline
+            ):
+                shed = True
+            if ResultReuse.clear() > 0:
+                shed = True
+            if shed:
+                gc.collect()
+                try:
+                    memory = read_memory()
+                except OSError:
+                    return
+
+        # 2. Hard per-worker PSS ceiling catches runaway leaks even on an otherwise empty host.
+        worker_cap_kib = memory.max_worker_kib()
+        if worker_cap_kib > 0:
+            for running in list(self.admission.running.values()):
+                if running.current_kib > worker_cap_kib:
+                    self._terminate_for_memory(
+                        running,
+                        f"worker PSS {running.current_kib / 1_048_576:.2f} GiB exceeded "
+                        f"per-worker ceiling {worker_cap_kib / 1_048_576:.2f} GiB "
+                        f"(host MemAvailable {memory.available_kib / 1_048_576:.2f} GiB)",
+                    )
+                    try:
+                        memory = read_memory()
+                    except OSError:
+                        return
+
+        if not self.admission.running:
+            self._low_memory_ticks = 0
+            return
+
+        # 3. Host safety-floor watchdog: immediate kill below emergency floor, or after
+        #    `low_memory_kill_ticks` consecutive ticks below critical floor (3.0 GiB on 16 GiB).
+        emergency_kib = memory.emergency_floor_kib()
+        critical_kib = memory.critical_floor_kib()
+        if memory.available_kib < emergency_kib:
+            self._low_memory_ticks = 0
+            victim = max(
+                self.admission.running.values(),
+                key=lambda item: (item.current_kib, item.peak_kib),
+            )
+            self._terminate_for_memory(
+                victim,
+                f"host MemAvailable {memory.available_kib / 1_048_576:.2f} GiB dropped below "
+                f"emergency floor {emergency_kib / 1_048_576:.2f} GiB "
+                f"(victim PSS {victim.current_kib / 1_048_576:.2f} GiB)",
+            )
+            return
+
+        if memory.available_kib < critical_kib:
+            self._low_memory_ticks += 1
+            if self._low_memory_ticks >= self.low_memory_kill_ticks:
+                self._low_memory_ticks = 0
+                victim = max(
+                    self.admission.running.values(),
+                    key=lambda item: (item.current_kib, item.peak_kib),
+                )
+                self._terminate_for_memory(
+                    victim,
+                    f"host MemAvailable {memory.available_kib / 1_048_576:.2f} GiB stayed below "
+                    f"safety floor {critical_kib / 1_048_576:.2f} GiB for "
+                    f"{self.low_memory_kill_ticks}s "
+                    f"(victim PSS {victim.current_kib / 1_048_576:.2f} GiB)",
+                )
+        else:
+            self._low_memory_ticks = 0
+
+    def _terminate_for_memory(self, running: RunningJob[Request], detail: str) -> None:
+        self._kill_and_reap(running)
+        while self.warm_builds.evict_idle(
+            expired_only=False, before_drop=self._revoke_baseline
+        ):
+            pass
+        self.server.send(
+            FinishedJob(
+                running.job.job_id,
+                self.failed(f"terminated by host memory watchdog: {detail}"),
+            )
+        )
 
     def _kill_and_reap(self, running: RunningJob[Request]) -> None:
         try:

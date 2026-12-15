@@ -12,12 +12,14 @@ and `edit_file` covering the complete inspect -> edit -> verify/refactor loop:
 from __future__ import annotations
 
 import contextlib
+import gc
 import io
 import json
 import os
 import sys
 import time
 from abc import ABC, abstractmethod
+from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -26,6 +28,7 @@ from typing import BinaryIO, ClassVar
 from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
+from nominal_refactor_advisor.heavy_run_reservations import HeavyAuditLane, HostMemory
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
 from nominal_refactor_advisor.cli import main as run_nra_cli_main
 from nominal_refactor_advisor.codemod_cli import (
@@ -318,10 +321,12 @@ def _decode_query_args(
 
 
 class _WarmQueryIndexCache:
-    """In-memory cache of `RepositoryQueryIndex` instances auto-refreshed on file changes."""
+    """Bounded LRU in-memory cache of `RepositoryQueryIndex` instances auto-refreshed on file changes."""
+
+    max_entries: ClassVar[int] = 4
 
     def __init__(self) -> None:
-        self._entries: dict[tuple[str, bool], RepositoryQueryIndex] = {}
+        self._entries: OrderedDict[tuple[str, bool], RepositoryQueryIndex] = OrderedDict()
 
     def get(
         self,
@@ -333,17 +338,44 @@ class _WarmQueryIndexCache:
         key = (str(resolved), include_tests)
         cached = self._entries.get(key)
         if cached is not None and not cached.is_stale():
+            self._entries.move_to_end(key)
             return cached, True
+        self._evict_under_pressure(keep_key=key)
         loaded = RepositoryQueryIndex.load(
             resolved,
             include_tests=include_tests,
             use_cache=True,
         )
         self._entries[key] = loaded
+        self._entries.move_to_end(key)
+        evicted = False
+        while len(self._entries) > self.max_entries:
+            self._entries.popitem(last=False)
+            evicted = True
+        if evicted:
+            gc.collect()
         return loaded, False
 
+    def _evict_under_pressure(self, *, keep_key: tuple[str, bool]) -> None:
+        if not self._entries:
+            return
+        try:
+            spare_kib = HeavyAuditLane().budget_kib(HostMemory.read())
+        except OSError:
+            return
+        if spare_kib > 0:
+            return
+        evicted = False
+        for stale_key in [entry_key for entry_key in self._entries if entry_key != keep_key]:
+            del self._entries[stale_key]
+            evicted = True
+        if evicted:
+            gc.collect()
+
     def clear(self) -> None:
-        self._entries.clear()
+        if self._entries:
+            self._entries.clear()
+            gc.collect()
 
 
 def _query_item_properties(

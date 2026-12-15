@@ -28,6 +28,7 @@ from zmqruntime.messages import ProcessIdentity
 from nominal_refactor_advisor.ast_tools import flush_family_sqlite_stores
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.heavy_run_progress import StructuralProgress
+from nominal_refactor_advisor.heavy_run_reservations import HeavyAuditLane, HostMemory
 from nominal_refactor_advisor.scan_cache import ScanCache
 
 WorkItemT = TypeVar("WorkItemT")
@@ -611,18 +612,14 @@ class DetectorAnalysisWorkerPlan(ParentBatchAllocation):
         ceiling."""
 
         try:
-            meminfo = Path("/proc/meminfo").read_text(encoding="ascii")
+            memory = HostMemory.read()
         except OSError:
             return self.max_auto_worker_count
-        available_kib = next(
-            int(line.split()[1])
-            for line in meminfo.splitlines()
-            if line.startswith("MemAvailable:")
-        )
+        spare_kib = HeavyAuditLane().budget_kib(memory)
         own_kib = NraHostProcesses._resident_kib(os.getpid())
         if own_kib is None:
             raise ProcessLookupError('The analysis process has no resident-memory record')
-        budget_kib = WorkerMemoryBudget.current.available_kib(available_kib)
+        budget_kib = WorkerMemoryBudget.current.available_kib(spare_kib)
         return budget_kib // max(1, self.memory_cost.kib(own_kib))
 
     @property
