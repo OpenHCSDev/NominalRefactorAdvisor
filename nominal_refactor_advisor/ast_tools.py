@@ -2866,35 +2866,41 @@ class _StableDigestPickler(pickle.Pickler):
             self._root0 = ""
             self._root0_len = 0
             self._extra_roots = ()
+        self._root0_first = self._root0[0] if self._root0 else ""
         self.retains_syntax = False
         self.has_unordered = False
         self.has_str_subclass_root = False
-        self._known_dataclass_field_tuples: set[tuple[str, ...]] = set()
-        self._fast_opaque_types: set[type] = {
-            int,
-            tuple,
-            type(None),
-            bool,
-            float,
-            bytes,
-        }
-        self._dict_dataclass_fields: dict[type, tuple[str, ...]] = {}
+
+    _known_dataclass_field_tuples: ClassVar[set[tuple[str, ...]]] = set()
+    _fast_opaque_types: ClassVar[set[type]] = {
+        int,
+        tuple,
+        list,
+        type(None),
+        bool,
+        float,
+        bytes,
+        type,
+    }
+    _dict_dataclass_fields: ClassVar[dict[type, tuple[str, ...]]] = {}
 
     def persistent_id(self, obj: object) -> tuple[object, ...] | None:
         obj_type = type(obj)
         if obj_type is str:
             root0 = self._root0
-            if root0 and isinstance(obj, str):
-                if obj.startswith(root0):
-                    root0_len = self._root0_len
-                    if len(obj) == root0_len or obj[root0_len] == "/":
-                        return ("checkout", None, obj[root0_len:])
+            if root0:
+                text = cast(str, obj)
+                if text and text[0] == self._root0_first:
+                    if text.startswith(root0):
+                        root0_len = self._root0_len
+                        if len(text) == root0_len or text[root0_len] == "/":
+                            return ("checkout", None, text[root0_len:])
                 if self._extra_roots:
                     for root in self._extra_roots:
-                        if obj.startswith(root) and (
-                            len(obj) == len(root) or obj[len(root)] == "/"
+                        if text.startswith(root) and (
+                            len(text) == len(root) or text[len(root)] == "/"
                         ):
-                            return ("checkout", None, obj[len(root) :])
+                            return ("checkout", None, text[len(root) :])
             return None
         if obj_type in self._fast_opaque_types:
             return None
@@ -2910,6 +2916,15 @@ class _StableDigestPickler(pickle.Pickler):
         if obj_type is set or obj_type is frozenset:
             if len(cast(set[object] | frozenset[object], obj)) > 1:
                 self.has_unordered = True
+            return None
+        cached_fields = self._dict_dataclass_fields.get(obj_type)
+        if cached_fields is not None:
+            obj_dict = obj.__dict__
+            if len(obj_dict) != len(cached_fields) or tuple(obj_dict) != cached_fields:
+                self.has_unordered = True
+            return None
+        if isinstance(obj, type):
+            self._fast_opaque_types.add(obj_type)
             return None
         if isinstance(obj, (ast.AST, ParsedModule)):
             self.retains_syntax = True
@@ -2927,38 +2942,28 @@ class _StableDigestPickler(pickle.Pickler):
         if isinstance(obj, (dict, set, frozenset)):
             self.has_unordered = True
             return None
-        if not isinstance(obj, type):
-            cached_fields = self._dict_dataclass_fields.get(obj_type)
-            if cached_fields is not None:
-                obj_dict = getattr(obj, "__dict__", None)
-                if type(obj_dict) is dict and (
-                    len(obj_dict) != len(cached_fields)
-                    or tuple(obj_dict) != cached_fields
-                ):
-                    self.has_unordered = True
-                return None
-            field_names = dataclass_field_names(obj_type)
-            if not field_names:
-                self._fast_opaque_types.add(obj_type)
-                return None
-            if isinstance(obj, DeclaredPickleState):
+        field_names = dataclass_field_names(obj_type)
+        if not field_names:
+            self._fast_opaque_types.add(obj_type)
+            return None
+        if isinstance(obj, DeclaredPickleState):
+            self._known_dataclass_field_tuples.add(field_names)
+            self._fast_opaque_types.add(obj_type)
+            return None
+        raw_dict = getattr(obj, "__dict__", None)
+        if raw_dict is None:
+            self._known_dataclass_field_tuples.add(field_names)
+            self._fast_opaque_types.add(obj_type)
+            return None
+        self._dict_dataclass_fields[obj_type] = field_names
+        if type(raw_dict) is dict:
+            if (
+                len(raw_dict) == len(field_names)
+                and tuple(raw_dict) == field_names
+            ):
                 self._known_dataclass_field_tuples.add(field_names)
-                self._fast_opaque_types.add(obj_type)
-                return None
-            obj_dict = getattr(obj, "__dict__", None)
-            if obj_dict is None:
-                self._known_dataclass_field_tuples.add(field_names)
-                self._fast_opaque_types.add(obj_type)
-                return None
-            self._dict_dataclass_fields[obj_type] = field_names
-            if type(obj_dict) is dict:
-                if (
-                    len(obj_dict) == len(field_names)
-                    and tuple(obj_dict) == field_names
-                ):
-                    self._known_dataclass_field_tuples.add(field_names)
-                else:
-                    self.has_unordered = True
+            else:
+                self.has_unordered = True
         return None
 
 

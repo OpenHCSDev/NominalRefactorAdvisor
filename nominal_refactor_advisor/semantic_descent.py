@@ -8112,27 +8112,35 @@ class SemanticMirrorResolver(SemanticDescentGraphSpace):
         matches_by_authority: FactMatchesByAuthority = {}
         constructed_dataclass_authority_ids: frozenset[str] | None = None
         for token in projection.tokens:
+            is_call_kw = token.role is PresentationTokenRole.CALL_KEYWORD_NAME
+            if is_call_kw:
+                if constructed_dataclass_authority_ids is None:
+                    constructed_dataclass_authority_ids = (
+                        self.dataclass_descent.constructed_dataclass_authority_ids(
+                            projection
+                        )
+                    )
+                if not constructed_dataclass_authority_ids:
+                    continue
             refs = self._candidate_refs_for_token_in(token, token_map, token_cache)
             if not refs:
                 continue
+            token_val = token.value
+            call_kw_allowed = constructed_dataclass_authority_ids if is_call_kw else None
             for ref in refs:
-                if token.role is PresentationTokenRole.CALL_KEYWORD_NAME:
-                    if constructed_dataclass_authority_ids is None:
-                        constructed_dataclass_authority_ids = (
-                            self.dataclass_descent.constructed_dataclass_authority_ids(
-                                projection
-                            )
-                        )
-                    if ref.authority_id not in constructed_dataclass_authority_ids:
-                        continue
-                if not self.policy_catalog.policy_for_authority_id(
-                    ref.authority_id
-                ).token_names_fact(token, ref):
+                aid = ref.authority_id
+                if call_kw_allowed is not None and aid not in call_kw_allowed:
                     continue
-                matches_by_authority.setdefault(ref.authority_id, {}).setdefault(
-                    ref.fact_id,
-                    set(),
-                ).add(token.value)
+                by_fact = matches_by_authority.get(aid)
+                if by_fact is None:
+                    matches_by_authority[aid] = {ref.fact_id: {token_val}}
+                    continue
+                fid = ref.fact_id
+                vals = by_fact.get(fid)
+                if vals is None:
+                    by_fact[fid] = {token_val}
+                else:
+                    vals.add(token_val)
         return matches_by_authority
 
     def _filter_mirror_matches(
@@ -8233,12 +8241,21 @@ class SemanticMirrorResolver(SemanticDescentGraphSpace):
         token_map: Mapping[str, tuple[SemanticFact, ...]],
         cache: dict[PresentationToken, tuple[SemanticFact, ...]],
     ) -> tuple[SemanticFact, ...]:
+        cached = cache.get(token)
+        if cached is not None:
+            return cached
         refs = token_map.get(token.value, ())
-        if not refs or not token.kind.is_qualified_attribute:
-            return refs
-        if token not in cache:
-            cache[token] = self._qualified_candidate_refs_for_token(token, refs)
-        return cache[token]
+        if not refs:
+            cache[token] = ()
+            return ()
+        if token.kind.is_qualified_attribute:
+            refs = self._qualified_candidate_refs_for_token(token, refs)
+        policy_for = self.policy_catalog.policy_for_authority_id
+        filtered = tuple(
+            ref for ref in refs if policy_for(ref.authority_id).token_names_fact(token, ref)
+        )
+        cache[token] = filtered
+        return filtered
 
     def _candidate_refs_for_token(
         self,

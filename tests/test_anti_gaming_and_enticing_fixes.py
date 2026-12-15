@@ -961,3 +961,68 @@ def test_parallel_unrooted_and_projection_adapters_bypass_bogus_shape_rejections
     )
     if proj_ev.recipe is None:
         assert "needs class and collection mapping metrics" not in (proj_ev.rejection_reason or "")
+
+
+def test_stable_digest_pickler_caches_type_classification_and_preserves_flags(tmp_path):
+    """_StableDigestPickler shares immutable type classifications across instances
+    while still accurately detecting checkout paths, PurePath, ast.AST, and unordered containers."""
+    import ast
+    import io
+    from nominal_refactor_advisor.ast_tools import _StableDigestPickler
+    from nominal_refactor_advisor.cache_checkout import CheckoutRelocation
+
+    reloc = CheckoutRelocation(tmp_path)
+    p1 = _StableDigestPickler(io.BytesIO(), reloc)
+    assert p1.persistent_id(f"{tmp_path}/sub/mod.py") == ("checkout", None, "/sub/mod.py")
+    assert p1.persistent_id("ordinary_identifier") is None
+    assert p1.persistent_id([1, 2, 3]) is None
+    assert p1.persistent_id(int) is None
+    assert not p1.retains_syntax
+    assert not p1.has_unordered
+
+    # Unordered container detection
+    p1.persistent_id({1, 2})
+    assert p1.has_unordered
+
+    # AST retention detection
+    p2 = _StableDigestPickler(io.BytesIO(), reloc)
+    p2.persistent_id(ast.Pass())
+    assert p2.retains_syntax
+
+    # Shared class-level opaque type cache includes list and type
+    assert list in _StableDigestPickler._fast_opaque_types
+    assert type in _StableDigestPickler._fast_opaque_types
+
+
+def test_semantic_descent_caches_policy_filtered_token_refs_and_short_circuits_call_kwargs(tmp_path):
+    """SemanticMirrorResolver caches token_names_fact filtering per PresentationToken and
+    still produces identical mirror findings on live modules."""
+    from nominal_refactor_advisor.analysis import (
+        DetectorConfig,
+        ScanCache,
+        analyze_detector_types,
+        default_detectors,
+        parse_python_module_roots,
+    )
+
+    mod = tmp_path / "mirror_sample.py"
+    mod.write_text(
+        "from dataclasses import dataclass\n\n"
+        "@dataclass(frozen=True)\n"
+        "class Record:\n"
+        "    alpha: int\n"
+        "    beta: str\n"
+        "    gamma: bool\n\n"
+        "def to_dict(r: Record) -> dict[str, object]:\n"
+        "    return {'alpha': r.alpha, 'beta': r.beta, 'gamma': r.gamma}\n"
+    )
+    modules = parse_python_module_roots((tmp_path,))
+    by_id = {type(d).effective_detector_id(): type(d) for d in default_detectors()}
+    with ScanCache.scope():
+        findings = analyze_detector_types(
+            modules,
+            DetectorConfig(),
+            detector_types=(by_id["semantic_mirror_without_descent"],),
+            analysis_workers=1,
+        )
+    assert len(findings) == 1 and findings[0].detector_id == "semantic_mirror_without_descent"
