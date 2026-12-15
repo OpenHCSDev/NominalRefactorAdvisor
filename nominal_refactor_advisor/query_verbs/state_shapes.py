@@ -23,7 +23,6 @@ from typing import ClassVar
 
 from metaclass_registry import AutoRegisterMeta
 
-from nominal_refactor_advisor.codemod_arguments import RenameMemberArguments, RebaseClassArguments
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import (
     DeclareAccess,
@@ -564,14 +563,31 @@ def _cluster_row(
     shared = _shared_words(component)
     owners = sorted(buckets.owners, key=lambda group: (-len(group.field_words & shared), group.owner))
     declared = tuple(f"{group.owner_name} ({group.location})" for group in owners)
-    hint = (
-        f"fold the other {len(buckets.copies)} owner(s) into {owners[0].owner_name}: "
-        f"{RenameMemberArguments.example_command()} / {RebaseClassArguments.example_command()}"
-        if owners
-        else f"declare one `{token.title()}State` dataclass owning {', '.join(sorted(shared)[:6])}; "
-        "replace each loose group with one field of it"
-    )
     ordered = (*owners, *sorted(buckets.copies, key=lambda group: group.owner))
+    distinct_files = len({group.location.split(":", 1)[0] for group in ordered})
+    copy_count = len(buckets.copies)
+    target_copies = buckets.copies if owners else ordered[1:]
+    est_removable_loc = sum(
+        max(len(group.slots), len(shared), 1)
+        for group in target_copies
+    )
+    caller_sites = sum(len(group.writers) + len(group.readers) for group in target_copies)
+    copy_preview = ", ".join(
+        group.owner_name for group in sorted(buckets.copies, key=lambda group: group.owner)[:4]
+    )
+    if owners:
+        target_file = owners[0].location.split(":", 1)[0]
+        hint = (
+            f"fold {copy_count} owner(s) ({caller_sites} caller/read-write site(s)) across "
+            f"{distinct_files} file(s) (~{est_removable_loc} removable LOC) into "
+            f"{owners[0].owner_name} ({target_file}): copies=[{copy_preview}]"
+        )
+    else:
+        hint = (
+            f"declare one `{token.title()}State` dataclass owning {', '.join(sorted(shared)[:6])} "
+            f"and fold {owner_count} owner(s) ({caller_sites} caller/read-write site(s)) across "
+            f"{distinct_files} file(s) (~{est_removable_loc} removable LOC)"
+        )
     return (
         StateShapeCluster(
             location=ordered[0].location,

@@ -1296,7 +1296,7 @@ class BaseClassVarDiscriminantOrNoopOptOutDetector(_AntiCheatSealDetector):
         "Base `ClassVar` discriminant tag or silent no-op subclass override",
         "Base hierarchies must not bypass subtype contracts with non-boolean `ClassVar` "
         "discriminant tags branched on by consumers or concrete subclass no-op method "
-        "overrides; split divergent capabilities into distinct subtypes or protocols.",
+        "overrides; remove the unused hook from the base or collapse the family — do NOT add a new intermediate base/mixin class solely to delete a 1-2 line no-op (negative MDL).",
         "distinct nominal subtypes or capability protocols without tag opt-outs or no-op overrides",
         "base ClassVar discriminant tag branched on by consumers or silent no-op subclass override",
         (CapabilityTag.CAPABILITY_MARKER_IDENTITY, CapabilityTag.CLOSED_FAMILY_DISPATCH),
@@ -1395,7 +1395,7 @@ class BaseClassVarDiscriminantOrNoopOptOutDetector(_AntiCheatSealDetector):
                     summary = (
                         f"Concrete subclass `{desc_cls.simple_name}.{mname}` overrides non-empty "
                         f"base method `{base_cls.simple_name}.{mname}` with a silent no-op: "
-                        "split the capability into a dedicated protocol/mixin instead of opting out."
+                        "remove the unused hook from the base or collapse the family — do NOT add a new intermediate base/mixin class solely to delete a 1-2 line no-op (negative MDL)."
                     )
                     matches.append((summary, (desc_m.location, base_m.location)))
 

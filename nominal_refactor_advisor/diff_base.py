@@ -97,6 +97,16 @@ from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.symbol_graph import SymbolDependencyGraph
 from nominal_refactor_advisor.type_widening_gate import TypeWideningRecord, collect_type_widening_records
+from nominal_refactor_advisor.diff_compression_gate import (
+    ChangedCodeSizeDelta,
+    CodeSizeDelta,
+    CompressionGateVerdict,
+    UncompressedHierarchySplitRecord,
+    compute_changed_code_size_delta,
+    detect_uncompressed_hierarchy_split,
+    evaluate_compression_gate,
+    is_low_leverage_micro_finding,
+)
 from nominal_refactor_advisor.query_ast import _extract_class_members
 from nominal_refactor_advisor.query_index import (
     QueryIndexIdentity,
@@ -516,10 +526,9 @@ def _measure_changed_modules(
 
 
 @dataclass(frozen=True)
-class StructuralCouplingDelta(DataclassJsonReport):
+class StructuralCouplingDelta(CodeSizeDelta, DataclassJsonReport):
     """Honest structural-coupling deltas on changed files alongside NEW/GONE counts."""
 
-    class_delta: int = 0
     none_check_delta: int = 0
     type_check_delta: int = 0
     new_cross_package_edges: tuple[str, ...] = ()
@@ -554,8 +563,16 @@ class StructuralCouplingDelta(DataclassJsonReport):
             head_modules,
             target_paths,
         )
+        size_delta = compute_changed_code_size_delta(
+            repo_root=repo_root,
+            head_modules=head_modules,
+            base_modules=base_modules,
+            changed_files=changed_files,
+        )
         return cls(
             class_delta=head_classes - base_classes,
+            loc_delta=size_delta.loc_delta,
+            ast_node_delta=size_delta.ast_node_delta,
             none_check_delta=head_none - base_none,
             type_check_delta=head_type - base_type,
             new_cross_package_edges=new_edges,
@@ -578,6 +595,8 @@ class StructuralCouplingDelta(DataclassJsonReport):
         )
         summary = (
             f"Structure: classes {self.class_delta:+d} | "
+            f"net-LOC {self.loc_delta:+d} | "
+            f"net-AST {self.ast_node_delta:+d} | "
             f"is-None {self.none_check_delta:+d} | "
             f"type-checks {self.type_check_delta:+d} | "
             f"cross-pkg edges {edge_delta:+d}"
@@ -1190,11 +1209,14 @@ class DiffBaseReport(DataclassJsonReport):
     class_complete: ClassCompleteAuditReport | None = None
     unverified_zero_caller_candidates: tuple[UnverifiedZeroCallerCandidate, ...] = ()
     uncovered_context_roots: tuple[str, ...] = ()
+    compression_gate: CompressionGateVerdict | None = None
 
     def is_clean_pass(self) -> bool:
-        """Return whether this diff report has zero new findings and zero class-complete survivors."""
+        """Return whether this diff report has zero new findings, zero class-complete survivors, and passes compression gate."""
 
         if self.new_findings:
+            return False
+        if self.compression_gate is not None and not self.compression_gate.passed:
             return False
         return self.class_complete is None or not self.class_complete.survivors
 
@@ -1263,6 +1285,8 @@ class DiffBaseReport(DataclassJsonReport):
         lines.extend(
             self.structural_delta.format_lines(gone_count=len(self.gone_findings))
         )
+        if self.compression_gate is not None:
+            lines.extend(self.compression_gate.format_lines())
         if self.touched_family_contexts:
             lines.append("")
             lines.append(
@@ -1418,10 +1442,7 @@ class DiffBaseReport(DataclassJsonReport):
 def _estimated_removable_loc(finding: RefactorFinding) -> int:
     """Estimated removable LOC for leverage ranking and summary reporting."""
 
-    delta = finding.metrics.impact_delta
-    if delta is None:
-        return 0
-    return max(0, int(delta.upper_bound_removable_loc or delta.lower_bound_removable_loc or 0))
+    return finding.metrics.estimated_removable_loc()
 
 
 def _class_subclass_counts(modules: Iterable[ParsedModule]) -> dict[str, int]:
@@ -1491,10 +1512,12 @@ def _finding_line(finding: RefactorFinding) -> str:
 
 def finding_leverage_sort_key(
     finding: RefactorFinding,
-) -> tuple[int, int, int, int, str, str]:
-    """Order highest-leverage global refactors first: estimated removable LOC,
-    widest file/site blast radius, then 1-command codemod-covered findings."""
+) -> tuple[int, int, int, int, int, str, str]:
+    """Order highest-leverage global refactors first: demote 1-line no-op / 2-sibling
+    micro-splits below the frontier, then sort by removable LOC, file/site blast radius,
+    and 1-command codemod coverage."""
 
+    micro_tier = 1 if is_low_leverage_micro_finding(finding) else 0
     est_loc = _estimated_removable_loc(finding)
     files = len({loc.file_path for loc in finding.evidence})
     sites = len(finding.evidence)
@@ -1504,7 +1527,7 @@ def finding_leverage_sort_key(
     )
     primary = finding.primary_evidence
     where = f"{primary.file_path}:{primary.line}" if primary is not None else ""
-    return (-est_loc, -files, -sites, 0 if has_codemod else 1, finding.detector_id, where)
+    return (micro_tier, -est_loc, -files, -sites, 0 if has_codemod else 1, finding.detector_id, where)
 
 
 def _batch_fix_banner(findings: Sequence[RefactorFinding]) -> str | None:
@@ -1966,6 +1989,40 @@ class TypeAnnotationWideningEscape(_LocatedGateFinding):
             f"`{rec.symbol_key}` ({rec.slot_label}) widened `{rec.before_type}` -> `{rec.after_type}`. "
             "Do not erase concrete types to `object`/`Any` to dodge an import or stratum error — "
             "move the symbol to its legal stratum or introduce a typed Protocol/ABC seam."
+        )
+
+
+@dataclass(frozen=True)
+class UncompressedHierarchySplit(_LocatedGateFinding):
+    """Diff adds an intermediate class to clear a minor finding while inflating net LOC and AST."""
+
+    record: UncompressedHierarchySplitRecord
+
+    pattern_id = PatternId.UNCOMPRESSED_HIERARCHY_SPLIT
+    detector_id = "uncompressed_hierarchy_split"
+    title = "Uncompressed additive hierarchy split (negative MDL)"
+    why = (
+        "Adding a new intermediate base or mixin class solely to clear a 1-2 line no-op opt-out "
+        "or tiny override inflates both class count and net LOC/AST without compressing the codebase."
+    )
+    capability_gap = "positive-MDL family collapse or hook deletion (net negative LOC/AST)"
+    relation_context = (
+        "new class(es) added in changed files alongside GONE micro-findings while net LOC and AST grew"
+    )
+    capability_tags = (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.PROVENANCE)
+    observation_tags = (ObservationTag.PARTIAL_VIEW,)
+
+    @property
+    def summary(self) -> str:
+        rec = self.record
+        d = rec.size_delta
+        added = ", ".join(f"`{name}`" for name in rec.added_class_names[:4])
+        cleared = ", ".join(rec.cleared_detectors[:4])
+        return (
+            f"Added class(es) {added} (classes {d.class_delta:+d}, net LOC {d.loc_delta:+d}, "
+            f"net AST {d.ast_node_delta:+d}) while clearing low-MDL finding(s) [{cleared}]. "
+            "Do not proliferate intermediate classes to farm GONE ticks — delete the unused hook "
+            "or collapse a positive-MDL family from HIGH-LEVERAGE REFACTOR FRONTIER."
         )
 
 
@@ -3021,6 +3078,8 @@ def run_diff_base_analysis(
     context_roots: Sequence[Path] = (),
     class_complete: bool = False,
     target_class_tokens: Sequence[str] = (),
+    require_compression: bool = False,
+    min_net_reduction: int | None = None,
 ) -> DiffBaseReport:
     """Analyze changed Python files against `base_ref` and classify NEW/GONE/UNCHANGED."""
 
@@ -3467,9 +3526,31 @@ def run_diff_base_analysis(
                     base_modules=base_modules,
                     changed_files=changed_files,
                 )
+                size_delta = compute_changed_code_size_delta(
+                    repo_root=repo_root,
+                    head_modules=head_modules,
+                    base_modules=base_modules,
+                    changed_files=changed_files,
+                )
+                split_record = detect_uncompressed_hierarchy_split(size_delta, gone_findings)
+                split_findings: tuple[RefactorFinding, ...] = (
+                    (
+                        UncompressedHierarchySplit(
+                            location=SourceLocation(
+                                split_record.rel_path,
+                                split_record.line,
+                                split_record.symbol,
+                            ),
+                            record=split_record,
+                        ).finding(),
+                    )
+                    if split_record is not None
+                    else ()
+                )
                 extra_diff_findings = (
                     *cycle_findings,
                     *widening_findings,
+                    *split_findings,
                     *adoption_gate_findings,
                     *orphaned_reader_findings,
                     *stale_read_findings,
@@ -3496,9 +3577,21 @@ def run_diff_base_analysis(
                     omitted_changed_files=diff_scope.omitted_changed_files,
                     partial_class_survivors=partial_class_survivors,
                 unlocked_cascade_findings=unlocked_cascade_findings,
-                    refactor_frontier=_build_diff_refactor_frontier(
-                        (*new_findings, *partial_class_survivors, *touched_symbol_existing),
-                        repo_root,
+                    refactor_frontier=(
+                        diff_frontier := _build_diff_refactor_frontier(
+                            (*new_findings, *partial_class_survivors, *touched_symbol_existing),
+                            repo_root,
+                        )
+                    ),
+                    compression_gate=(
+                        evaluate_compression_gate(
+                            size_delta,
+                            min_net_reduction=min_net_reduction or 0,
+                            certified_mdl_savings=float(diff_frontier.total_certified_savings),
+                            gone_finding_count=len(gone_findings),
+                        )
+                        if (require_compression or (min_net_reduction is not None and min_net_reduction > 0))
+                        else None
                     ),
                     class_complete=class_complete_report,
                     unverified_zero_caller_candidates=unverified_zero_callers,

@@ -13,10 +13,11 @@ def _pattern(
     display_name: str,
     required_relation: str,
     witness_capabilities: tuple[CapabilityTag, ...],
+    is_micro_split: bool = False,
 ) -> tuple[object, ...]:
     """Package one enum member declaration without creating another authority."""
 
-    return stable_id, display_name, required_relation, witness_capabilities
+    return stable_id, display_name, required_relation, witness_capabilities, is_micro_split
 
 
 class PatternId(IntEnum):
@@ -1966,6 +1967,7 @@ class PatternId(IntEnum):
     )
     BASE_CLASSVAR_DISCRIMINANT_OR_NOOP_OPTOUT = _pattern(
         stable_id=152,
+        is_micro_split=True,
         display_name="Non-Boolean `ClassVar` Opt-Out Tag or Silent No-Op Subclass Override",
         required_relation=(
             "Base hierarchies must not bypass subtype contracts via non-boolean `ClassVar` "
@@ -2006,6 +2008,21 @@ class PatternId(IntEnum):
             CapabilityTag.TYPE_LINEAGE,
         ),
     )
+    UNCOMPRESSED_HIERARCHY_SPLIT = _pattern(
+        stable_id=155,
+        display_name="Uncompressed Additive Hierarchy Split (Negative MDL)",
+        required_relation=(
+            "Do not add a new intermediate base or mixin class solely to clear a 1-2 line "
+            "no-op opt-out or minor override when net LOC and net AST nodes increase; "
+            "compress the duplicated family or delete the unused hook instead."
+        ),
+        witness_capabilities=(
+            CapabilityTag.NOMINAL_IDENTITY,
+            CapabilityTag.PROVENANCE,
+        ),
+    )
+
+    is_micro_split: bool
 
     def __new__(
         cls,
@@ -2013,10 +2030,12 @@ class PatternId(IntEnum):
         display_name: str,
         required_relation: str,
         witness_capabilities: tuple[CapabilityTag, ...],
+        is_micro_split: bool = False,
     ) -> PatternId:
         member = int.__new__(cls, stable_id)
         member._value_ = stable_id
         member.display_name = display_name
         member.required_relation = required_relation
         member.witness_capabilities = witness_capabilities
+        member.is_micro_split = is_micro_split
         return member

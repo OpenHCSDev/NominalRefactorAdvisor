@@ -274,6 +274,24 @@ class SharedBlock(TextReportRow):
     def copies(self) -> int:
         return (len(self.classes) - 1) * len(self.declarations)
 
+    @property
+    def method_count(self) -> int:
+        return sum(1 for declaration in self.declarations if declaration.is_method)
+
+    @property
+    def weighted_copies(self) -> int:
+        field_count = len(self.declarations) - self.method_count
+        return (len(self.classes) - 1) * (4 * self.method_count + field_count)
+
+    def leverage_sort_key(self) -> tuple[int, int, int, tuple[str, ...]]:
+        thin_field_tier = int(self.method_count == 0 and len(self.declarations) <= 2)
+        return (
+            thin_field_tier,
+            -self.weighted_copies,
+            -self.copies,
+            self.classes,
+        )
+
     def lines(self) -> list[str]:
         return [
             (
@@ -367,7 +385,7 @@ class SharedDeclarations:
                         ),
                     )
                 )
-        return sorted(blocks, key=lambda block: (-block.copies, block.classes))
+        return sorted(blocks, key=SharedBlock.leverage_sort_key)
 
     def _selector(self, fqn: str) -> str:
         record = self.index.classes_by_fqn[fqn]

@@ -396,6 +396,17 @@ class FindingMetrics(SemanticRecord):
 
         return None
 
+    def estimated_removable_loc(self) -> int:
+        """Estimated removable LOC for census leverage sorting."""
+        delta = self.impact_delta
+        if delta is None:
+            return 0
+        return max(0, int(delta.upper_bound_removable_loc or delta.lower_bound_removable_loc or 0))
+
+    def is_micro_split_candidate(self) -> bool:
+        """Whether this finding represents a tiny 1-2 line micro-split below the MDL frontier."""
+        return False
+
     def finding_identity(
         self, summary: str, evidence: tuple[SourceLocation, ...]
     ) -> tuple[str, ...]:
@@ -604,6 +615,17 @@ class SiblingOverrideStepMetrics(FindingMetrics):
     ) -> tuple[str, ...]:
         del summary, evidence
         return (f"declaring={self.declaring_symbol}.{self.method_name}",)
+
+    def estimated_removable_loc(self) -> int:
+        base_loc = super().estimated_removable_loc()
+        if base_loc > 0:
+            return base_loc
+        if self.overrider_count >= 2 and self.step_count >= 1:
+            return (self.overrider_count - 1) * self.step_count * 2
+        return 0
+
+    def is_micro_split_candidate(self) -> bool:
+        return self.overrider_count <= 2 and self.step_count <= 1
 
     def diff_delta_key(self, finding: RefactorFinding) -> tuple[str, ...]:
         return (

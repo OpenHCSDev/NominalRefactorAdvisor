@@ -290,6 +290,31 @@ class _MotifClusterRow(_ClusterRow):
     def member_keys(self) -> frozenset[str]:
         return frozenset(scope_fqn for scope_fqn, _loc, _callers in self.members)
 
+    @property
+    def file_count(self) -> int:
+        return len({loc.split(":", 1)[0] for _scope_fqn, loc, _callers in self.members})
+
+    @property
+    def owner_count(self) -> int:
+        return len(
+            {
+                scope_fqn.rsplit(".", 1)[0] if "." in scope_fqn else scope_fqn
+                for scope_fqn, _loc, _callers in self.members
+            }
+        )
+
+    @property
+    def is_local_only(self) -> bool:
+        return self.file_count <= 1 and self.owner_count <= 1
+
+    @property
+    def estimated_removable_loc(self) -> int:
+        return max(len(self.shared_ops), 1) * max(self.member_count - 1, 1)
+
+    @property
+    def blast_radius_score(self) -> int:
+        return max(self.file_count, 1) * self.estimated_removable_loc
+
     def downstream_note(self, reach: SinkReach) -> str:
         """Phase 2 by effect: what the members' results end up doing, not who calls them.
 
@@ -1049,6 +1074,8 @@ def _find_parallel_motif_clusters(
     rel_rank = {cls.label: cls.rank for cls in _ConvergenceRelation.__registry__.values()}
     rows.sort(
         key=lambda row: (
+            1 if row.is_local_only else 0,
+            -row.blast_radius_score,
             rel_rank.get(row.relation, 9),
             -row.member_count,
             -row.score,
@@ -1205,6 +1232,57 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
                 f"min_ops={min_ops} min_sim={min_similarity:.2f} edges={edge_scope.scope_name}"
             ),
         ]
+
+        cross_track: list[tuple[int, int, str, str, int, int]] = []
+        for row in method_clusters:
+            eliminated = max(row.member_count - 1, 1)
+            est_loc = eliminated * 4
+            score = max(row.module_count, 1) * est_loc
+            cross_track.append(
+                (
+                    1 if row.module_count <= 1 else 0,
+                    -score,
+                    "TRACK A",
+                    f"{row.method}({', '.join(row.params)})",
+                    row.module_count,
+                    est_loc,
+                )
+            )
+        for state_row, groups in state_clusters:
+            file_count = len({g.location.split(":", 1)[0] for g in groups})
+            eliminated = max(state_row.owner_count - 1, 1)
+            est_loc = eliminated * max(len(state_row.shared_words), 1)
+            score = max(file_count, 1) * est_loc * 2
+            cross_track.append(
+                (
+                    1 if (file_count <= 1 and state_row.owner_count <= 1) else 0,
+                    -score,
+                    "TRACK C",
+                    f"state role `{state_row.token}` ({state_row.owner_count} owners)",
+                    file_count,
+                    est_loc,
+                )
+            )
+        for mrow in motif_clusters:
+            cross_track.append(
+                (
+                    1 if mrow.is_local_only else 0,
+                    -mrow.blast_radius_score,
+                    "TRACK B",
+                    f"{mrow.relation} motif at {mrow.location} ({mrow.member_count} members)",
+                    mrow.file_count,
+                    mrow.estimated_removable_loc,
+                )
+            )
+        cross_track.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+        if cross_track:
+            lines.append("")
+            lines.append("[CROSS-TRACK PRIORITY] RANKED BY BLAST RADIUS x REMOVABLE LOC:")
+            for local_flag, neg_score, track, label, files_n, est_loc in cross_track[:5]:
+                scope_tag = "local-only" if local_flag else f"{files_n} file(s)"
+                lines.append(
+                    f"  [{track}] {label}  ({scope_tag}, ~{est_loc} removable LOC, score={-neg_score})"
+                )
 
         lines.append("")
         lines.append(

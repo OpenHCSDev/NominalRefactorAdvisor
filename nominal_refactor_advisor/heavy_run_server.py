@@ -538,6 +538,8 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
                 connected = client.connect(timeout=cls.connect_seconds)
             except EndpointLaunchMismatchError as refusal:
                 return RunsHere(f"the host's heavy NRA server runs other NRA code: {refusal}", request)
+            except OSError as error:
+                return RunsHere(f"the host's heavy NRA server socket failed ({error})", request)
             if not connected:
                 return RunsHere(f"the host's heavy NRA server did not start; see {cls.log_path()}", request)
             print(
@@ -546,18 +548,21 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
                 file=sys.stderr,
                 flush=True,
             )
-            submitted = client.submit_execution(request)
-            submission = ExecutionSubmissionResponse.from_wire(submitted)
-            if not submission.accepted:
-                waited = ExecutionWaitResult.from_wire(submitted)
-                return HeavyOutcome.from_wait(waited, request, journal)
-            execution_id = submission.require_execution_id("Execution submission")
             try:
-                with cls._sigterm_as_interrupt():
-                    waited = ExecutionWaitResult.from_wire(client.wait_for_completion(execution_id))
-            except KeyboardInterrupt:
-                return cls._cancel_on_interrupt(client, execution_id, request, journal)
-            return HeavyOutcome.from_wait(waited, request, journal)
+                submitted = client.submit_execution(request)
+                submission = ExecutionSubmissionResponse.from_wire(submitted)
+                if not submission.accepted:
+                    waited = ExecutionWaitResult.from_wire(submitted)
+                    return HeavyOutcome.from_wait(waited, request, journal)
+                execution_id = submission.require_execution_id("Execution submission")
+                try:
+                    with cls._sigterm_as_interrupt():
+                        waited = ExecutionWaitResult.from_wire(client.wait_for_completion(execution_id))
+                except KeyboardInterrupt:
+                    return cls._cancel_on_interrupt(client, execution_id, request, journal)
+                return HeavyOutcome.from_wait(waited, request, journal)
+            except OSError as error:
+                return RunsHere(f"the host's heavy NRA server socket failed ({error})", request)
         finally:
             client.disconnect()
 

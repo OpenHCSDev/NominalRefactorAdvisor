@@ -273,7 +273,9 @@ class Solo(BrandNewMixin):
                 impact_delta=ImpactDelta(
                     lower_bound_removable_loc=loc,
                     upper_bound_removable_loc=loc,
-                )
+                ),
+                estimated_removable_loc=lambda: loc,
+                is_micro_split_candidate=lambda: False,
             ),
         )
 

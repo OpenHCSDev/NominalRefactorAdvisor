@@ -262,6 +262,7 @@ class RefactorPlanFrontier(SemanticRecord):
         lookahead: tuple[SearchTurn, ...] = (),
         target_share: float = 0.80,
         min_slice_savings: int = 2,
+        min_single_file_savings: int = 10,
     ) -> Self:
         ranked = sorted(plans, key=RefactorPlan.leverage_sort_key)
         components = cls._partition_disjoint_components(ranked)
@@ -284,11 +285,11 @@ class RefactorPlanFrontier(SemanticRecord):
         cumulative = 0
         for idx, (savings, ordered, files) in enumerate(raw_slices, start=1):
             in_frontier = False
-            if total_savings > 0 and savings > 0:
-                if idx == 1 or (
-                    savings >= min_slice_savings
-                    and cumulative < total_savings * target_share
-                ):
+            qualifies = savings >= min_slice_savings and (
+                len(files) >= 2 or savings >= min_single_file_savings
+            )
+            if total_savings > 0 and qualifies:
+                if cumulative == 0 or cumulative < total_savings * target_share:
                     in_frontier = True
                     cumulative += savings
             built.append(
