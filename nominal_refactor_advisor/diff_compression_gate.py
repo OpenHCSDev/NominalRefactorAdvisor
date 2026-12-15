@@ -374,10 +374,7 @@ class AutoFixPlanCoverage(DataclassJsonReport):
             if 0 < len(self.remaining_autofix_files) <= 4
             else "."
         )
-        return (
-            f"nra --codemod-synthesize-plan {targets} --plan-out plan.json && "
-            "nra --codemod-plan plan.json --codemod-apply --drop-failing"
-        )
+        return f"nra fix {targets} --apply --drop-failing"
 
     def coverage_line(self) -> str:
         return (

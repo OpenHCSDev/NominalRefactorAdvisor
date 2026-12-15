@@ -243,14 +243,14 @@ def test_autofix_coverage_and_promoted_bulk_plan_banner() -> None:
     promoted = cov.promoted_bulk_plan_line()
     assert promoted is not None
     assert "BULK PLAN (1 command -> -217 findings across 10 file(s)):" in promoted
-    assert "--codemod-apply --drop-failing" in promoted
+    assert "--apply --drop-failing" in promoted
 
     f1 = _sample_autofix_finding(file_path="pkg/a.py", line=10, symbol="A.x")
     f2 = _sample_autofix_finding(file_path="pkg/b.py", line=20, symbol="B.y")
     banner = _batch_fix_banner([f1, f2])
     assert banner is not None
     assert banner.startswith("BULK PLAN (1 command -> -2 findings, 2 sites across 2 file(s)):")
-    assert "--codemod-apply --drop-failing" in banner
+    assert "--apply --drop-failing" in banner
 
 
 def test_yield_gate_verdict_min_gone_and_drain_plan() -> None:
