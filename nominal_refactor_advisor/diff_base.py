@@ -118,6 +118,8 @@ from nominal_refactor_advisor.diff_report_grouping import (
     partition_new_findings,
 )
 from nominal_refactor_advisor.diff_compression_gate import (
+    CrossRepoProdNetLoc,
+    compute_cross_repo_prod_net_loc,
     AutoFixPlanCoverage,
     ChangedCodeSizeDelta,
     CodeSizeDelta,
@@ -1233,6 +1235,7 @@ class DiffBaseReport(DataclassJsonReport):
     unverified_zero_caller_candidates: tuple[UnverifiedZeroCallerCandidate, ...] = ()
     uncovered_context_roots: tuple[str, ...] = ()
     compression_gate: CompressionGateVerdict | None = None
+    cross_repo_net_loc: CrossRepoProdNetLoc | None = None
     autofix_coverage: AutoFixPlanCoverage | None = None
     yield_gate: YieldGateVerdict | None = None
     co_relocation_clusters: tuple[CoRelocationCluster, ...] = ()
@@ -1329,6 +1332,8 @@ class DiffBaseReport(DataclassJsonReport):
         lines.extend(
             self.structural_delta.format_lines(gone_count=len(self.gone_findings))
         )
+        if self.cross_repo_net_loc:
+            lines.extend(self.cross_repo_net_loc.format_lines())
         if self.compression_gate is not None:
             lines.extend(self.compression_gate.format_lines())
         if self.yield_gate is not None:
@@ -3860,12 +3865,19 @@ def run_diff_base_analysis(
                         remaining_findings=(*unchanged_findings, *new_findings),
                     ),
                     yield_gate=None,
+                    cross_repo_net_loc=(
+                        cross_repo_delta := compute_cross_repo_prod_net_loc(
+                            size_delta.loc_delta,
+                            requested_context_roots,
+                        )
+                    ),
                     compression_gate=(
                         evaluate_compression_gate(
                             size_delta,
                             min_net_reduction=min_net_reduction or 0,
                             certified_mdl_savings=float(diff_frontier.total_certified_savings),
                             gone_finding_count=len(gone_findings),
+                            cross_repo_net_loc=cross_repo_delta,
                         )
                         if (require_compression or (min_net_reduction is not None and min_net_reduction > 0))
                         else None

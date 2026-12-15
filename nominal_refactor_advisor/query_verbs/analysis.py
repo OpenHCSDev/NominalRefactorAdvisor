@@ -24,6 +24,7 @@ from nominal_refactor_advisor.query_callers import (
     TypedReceiverEdge,
 )
 from nominal_refactor_advisor.query_limit import ResultLimit
+from nominal_refactor_advisor.query_verbs.base import MergedSiblingsQueryVerbMixin
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import (
     UseAccess,
@@ -1112,7 +1113,7 @@ def _find_parallel_motif_clusters(
     return rows
 
 
-class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
+class ParallelPathsQueryVerb(MergedSiblingsQueryVerbMixin, _OptionalTargetQueryVerb):
     verb_name = "parallel-paths"
     help_text = (
         "Generic graph clusterer finding (A) unrooted parallel method contracts, "

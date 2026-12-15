@@ -1342,8 +1342,57 @@ class RepositoryQueryIndex(_QueryIndexScope):
                 result = str(path.relative_to(self.root))
             except ValueError:
                 result = source_path
+                for base in self._source_bases:
+                    try:
+                        result = f"{base.name}/{path.relative_to(base)}"
+                        break
+                    except ValueError:
+                        continue
         memo[source_path] = result
         return result
+
+    def merge_with_siblings(
+        self,
+        siblings: Sequence[RepositoryQueryIndex],
+    ) -> RepositoryQueryIndex:
+        """Return a combined index containing modules from this repo and `--with` sibling repos."""
+
+        if not siblings:
+            return self
+        merged_modules = list(self.modules)
+        seen_paths = {mod.source_path for mod in merged_modules}
+        merged_summaries = dict(self._summaries)
+        source_bases: list[Path] = list(self._source_bases)
+        cache_hits = self.cache_hit_count
+        parsed = self.parsed_count
+        load_s = self.load_seconds
+        for sib in siblings:
+            if sib.root not in source_bases and sib.root != self.root:
+                source_bases.append(sib.root)
+            for base in sib._source_bases:
+                if base not in source_bases and base != self.root:
+                    source_bases.append(base)
+            for mod in sib.modules:
+                if mod.source_path not in seen_paths:
+                    seen_paths.add(mod.source_path)
+                    merged_modules.append(mod)
+            for sum_key, sum_val in sib._summaries.items():
+                if sum_key not in merged_summaries:
+                    merged_summaries[sum_key] = sum_val
+            cache_hits += sib.cache_hit_count
+            parsed += sib.parsed_count
+            load_s += sib.load_seconds
+        return type(self)(
+            root=self.root,
+            include_tests=self.include_tests,
+            modules=tuple(merged_modules),
+            cache_hit_count=cache_hits,
+            parsed_count=parsed,
+            load_seconds=load_s,
+            _summaries=merged_summaries,
+            _summary_authority=self._summary_authority,
+            _source_bases=tuple(source_bases),
+        )
 
     def module_source_snapshot(self, module_name: str) -> QuerySourceSnapshot:
         """The exact snapshot supplying this repository module's facts."""

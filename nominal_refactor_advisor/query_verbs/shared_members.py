@@ -18,7 +18,7 @@ from __future__ import annotations
 import argparse
 from abc import abstractmethod
 from collections import defaultdict
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import ClassVar, cast
 
@@ -29,7 +29,7 @@ from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryInd
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_records import LabelledKind, QueryClassRecord
 from nominal_refactor_advisor.query_report_rows import TextReportRow
-from nominal_refactor_advisor.query_verbs.base import SubtreeScopedQueryVerb
+from nominal_refactor_advisor.query_verbs.base import MergedSiblingsQueryVerbMixin, SubtreeScopedQueryVerb
 
 
 _ENUM_BASE_NAMES = frozenset({"Enum", "IntEnum", "StrEnum", "Flag", "IntFlag", "ReprEnum"})
@@ -416,7 +416,7 @@ class SharedDeclarations:
         return tuple(owners), frozenset(covered)
 
 
-class SharedMembersQueryVerb(SubtreeScopedQueryVerb):
+class SharedMembersQueryVerb(MergedSiblingsQueryVerbMixin, SubtreeScopedQueryVerb):
     verb_name = "shared-members"
     help_text = (
         "Declarations several classes each write: maximal class x member blocks, ranked by the "
