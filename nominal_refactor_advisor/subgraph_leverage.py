@@ -600,9 +600,17 @@ def partition_partial_class_survivors(
 
     head_m2p, head_p2m, head_fwd, head_rev = _graph_maps(head_import_graph, repo_root)
 
+    def _is_specific_relation_context(ctx: str) -> bool:
+        stripped = ctx.strip()
+        return bool(stripped) and len(stripped.split()) <= 2
+
     gone_by_detector: dict[str, list[RefactorFinding]] = defaultdict(list)
     for f in gone_findings:
+        if f.detector_id.endswith("_lead"):
+            continue
         gone_by_detector[f.detector_id].append(f)
+    if not gone_by_detector:
+        return (), 0
 
     rel_ctx_by_det: dict[str, set[str]] = defaultdict(set)
     class_comp_by_det: dict[str, set[str]] = defaultdict(set)
@@ -612,7 +620,7 @@ def partition_partial_class_survivors(
     for det_id, items in gone_by_detector.items():
         seed_classes: set[str] = set()
         for f in items:
-            if f.relation_context:
+            if _is_specific_relation_context(f.relation_context):
                 rel_ctx_by_det[det_id].add(f.relation_context)
             seed_classes.update(_extract_finding_classes(f))
             for loc in f.evidence:
@@ -646,10 +654,6 @@ def partition_partial_class_survivors(
         ):
             continue
 
-        if finding.relation_context and finding.relation_context in rel_ctx_by_det[det_id]:
-            scoped.append(finding)
-            continue
-
         surv_classes = _extract_finding_classes(finding)
         gone_classes = class_comp_by_det[det_id]
         if surv_classes and gone_classes:
@@ -657,6 +661,13 @@ def partition_partial_class_survivors(
                 scoped.append(finding)
             else:
                 unrelated_count += 1
+            continue
+
+        if (
+            _is_specific_relation_context(finding.relation_context)
+            and finding.relation_context in rel_ctx_by_det[det_id]
+        ):
+            scoped.append(finding)
             continue
 
         surv_files = {loc.file_path for loc in finding.evidence}
