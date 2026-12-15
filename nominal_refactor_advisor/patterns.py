@@ -2062,6 +2062,20 @@ class PatternId(IntEnum):
         ),
     )
 
+    GENERALIZATION_TAX = _pattern(
+        stable_id=159,
+        display_name="Generalization Tax (Single-Consumer Abstraction Inflating Net LOC)",
+        required_relation=(
+            "Do not add a new Protocol, ABC/Generic base, or adapter wrapper with <=1 concrete "
+            "consumer when abstraction_LOC + adapter_LOC > deleted_LOC; inline or wait until a "
+            "second concrete consumer actually deletes duplicate code."
+        ),
+        witness_capabilities=(
+            CapabilityTag.NOMINAL_IDENTITY,
+            CapabilityTag.PROVENANCE,
+        ),
+    )
+
     is_micro_split: bool
 
     def __new__(

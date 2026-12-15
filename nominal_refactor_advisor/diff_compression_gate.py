@@ -203,12 +203,18 @@ def touched_file_collapse_commands(
 
 
 @dataclass(frozen=True, slots=True)
-class UncompressedHierarchySplitRecord:
-    """Evidence for a negative-MDL additive class split that inflated LOC/AST."""
+class _LocatedGateRecord:
+    """Shared source location fields for compression-gate finding records."""
 
     rel_path: str
     line: int
     symbol: str
+
+
+@dataclass(frozen=True, slots=True)
+class UncompressedHierarchySplitRecord(_LocatedGateRecord):
+    """Evidence for a negative-MDL additive class split that inflated LOC/AST."""
+
     added_class_names: tuple[str, ...]
     cleared_detectors: tuple[str, ...]
     size_delta: ChangedCodeSizeDelta
@@ -707,3 +713,185 @@ def evaluate_yield_gate(
         reasons=tuple(reasons),
         recommended_command=recommended,
     )
+
+
+_ABSTRACTION_BASE_NAMES = frozenset({"Protocol", "ABC", "Generic"})
+_ADAPTER_NAME_SUFFIXES = ("Adapter", "Wrapper", "Bridge", "Shim")
+
+
+@dataclass(frozen=True)
+class GeneralizationTaxRecord(_LocatedGateRecord):
+    """Newly added Protocol/generic base or adapter with <=1 consumer that inflated net LOC."""
+
+    abstraction_kind: str
+    class_loc: int
+    consumer_count: int
+    effective_loc_delta: int
+
+
+def _expr_tail_name(node: ast.expr) -> str:
+    class _TailNameVisitor(ast.NodeVisitor):
+        def __init__(self) -> None:
+            self.name = ""
+
+        def visit_Name(self, n: ast.Name) -> None:
+            self.name = n.id
+
+        def visit_Attribute(self, n: ast.Attribute) -> None:
+            self.name = n.attr
+
+        def visit_Subscript(self, n: ast.Subscript) -> None:
+            self.visit(n.value)
+
+    visitor = _TailNameVisitor()
+    visitor.visit(node)
+    return visitor.name
+
+
+def _classify_added_abstraction(cls_node: ast.ClassDef) -> str:
+    base_names = {_expr_tail_name(base) for base in cls_node.bases}
+    if base_names & _ABSTRACTION_BASE_NAMES:
+        return "protocol_or_generic_base"
+    for suffix in _ADAPTER_NAME_SUFFIXES:
+        if cls_node.name.endswith(suffix):
+            return "adapter_wrapper"
+    return ""
+
+
+class _AddedAbstractionCollector(ast.NodeVisitor):
+    """Collect newly added Protocol/ABC/Generic bases or adapter wrappers in a module."""
+
+    def __init__(self, target_names: frozenset[str]) -> None:
+        self._targets = target_names
+        self.found: list[tuple[str, int, str, int]] = []
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        if node.name in self._targets:
+            kind = _classify_added_abstraction(node)
+            if kind:
+                end_line = node.end_lineno or node.lineno
+                cls_loc = max(1, end_line - node.lineno + 1)
+                self.found.append((node.name, node.lineno, kind, cls_loc))
+        self.generic_visit(node)
+
+
+class _ConsumerCounterVisitor(ast.NodeVisitor):
+    """Count distinct concrete consumers (subclasses or external references) per class name."""
+
+    def __init__(self, tracked_names: frozenset[str], module_key: str) -> None:
+        self._tracked = tracked_names
+        self._module_key = module_key
+        self._current_class = ""
+        self.consumers: dict[str, set[str]] = {name: set() for name in tracked_names}
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        prev = self._current_class
+        self._current_class = node.name
+        for base in node.bases:
+            bname = _expr_tail_name(base)
+            if bname in self._tracked and node.name != bname:
+                self.consumers[bname].add(f"{self._module_key}:{node.name}")
+        for stmt in node.body:
+            self.visit(stmt)
+        self._current_class = prev
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if node.id in self._tracked and self._current_class != node.id:
+            owner = self._current_class or self._module_key
+            self.consumers[node.id].add(f"{self._module_key}:{owner}")
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if node.attr in self._tracked and self._current_class != node.attr:
+            owner = self._current_class or self._module_key
+            self.consumers[node.attr].add(f"{self._module_key}:{owner}")
+        self.generic_visit(node)
+
+
+def _iter_sibling_py_trees(context_roots: Sequence[Path]) -> list[tuple[str, ast.Module]]:
+    trees: list[tuple[str, ast.Module]] = []
+    for root in context_roots:
+        if not root.exists():
+            continue
+        for py_path in root.rglob("*.py"):
+            rel = str(py_path.relative_to(root))
+            if _is_test_relpath(rel):
+                continue
+            try:
+                tree = ast.parse(py_path.read_text(encoding="utf-8", errors="ignore"))
+            except SyntaxError:
+                continue
+            trees.append((f"{root.name}/{rel}", tree))
+    return trees
+
+
+def detect_generalization_tax(
+    size_delta: ChangedCodeSizeDelta,
+    *,
+    repo_root: Path,
+    head_modules: Iterable[ParsedModule],
+    changed_files: Sequence[str],
+    context_roots: Sequence[Path] = (),
+    cross_repo_net_loc: CrossRepoProdNetLoc | None = None,
+) -> tuple[GeneralizationTaxRecord, ...]:
+    """Flag newly added Protocol/generic bases or adapter wrappers with <=1 consumer when net LOC grew."""
+
+    effective_loc_delta = (
+        cross_repo_net_loc.combined_net_loc if cross_repo_net_loc else size_delta.loc_delta
+    )
+    if effective_loc_delta <= 0 or not size_delta.added_classes:
+        return ()
+
+    resolved_root = repo_root.resolve()
+    changed_set = set(changed_files)
+    added_by_rel: dict[str, set[str]] = {}
+    for rel_path, cls_name, _line in size_delta.added_classes:
+        added_by_rel.setdefault(rel_path, set()).add(cls_name)
+
+    modules_list = list(head_modules)
+    candidates: list[tuple[str, str, int, str, int]] = []
+    for mod in modules_list:
+        rel = _relative_posix(mod.path, repo_root)
+        if rel not in changed_set or rel not in added_by_rel:
+            continue
+        collector = _AddedAbstractionCollector(frozenset(added_by_rel[rel]))
+        collector.visit(mod.module)
+        for cls_name, lineno, kind, cls_loc in collector.found:
+            candidates.append((rel, cls_name, lineno, kind, cls_loc))
+
+    if not candidates:
+        return ()
+
+    tracked = frozenset(item[1] for item in candidates)
+    consumers_by_name: dict[str, set[str]] = {name: set() for name in tracked}
+
+    for mod in modules_list:
+        rel = _relative_posix(mod.path, repo_root)
+        if _is_test_relpath(rel):
+            continue
+        counter = _ConsumerCounterVisitor(tracked, rel)
+        counter.visit(mod.module)
+        for name, sites in counter.consumers.items():
+            consumers_by_name[name].update(sites)
+
+    for sib_key, sib_tree in _iter_sibling_py_trees(context_roots):
+        counter = _ConsumerCounterVisitor(tracked, sib_key)
+        counter.visit(sib_tree)
+        for name, sites in counter.consumers.items():
+            consumers_by_name[name].update(sites)
+
+    records: list[GeneralizationTaxRecord] = []
+    for rel, cls_name, lineno, kind, cls_loc in candidates:
+        consumer_count = len(consumers_by_name[cls_name])
+        if consumer_count <= 1:
+            records.append(
+                GeneralizationTaxRecord(
+                    rel_path=rel,
+                    line=lineno,
+                    symbol=cls_name,
+                    abstraction_kind=kind,
+                    class_loc=cls_loc,
+                    consumer_count=consumer_count,
+                    effective_loc_delta=effective_loc_delta,
+                )
+            )
+    return tuple(records)

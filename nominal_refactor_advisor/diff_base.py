@@ -119,7 +119,9 @@ from nominal_refactor_advisor.diff_report_grouping import (
 )
 from nominal_refactor_advisor.diff_compression_gate import (
     CrossRepoProdNetLoc,
+    GeneralizationTaxRecord,
     compute_cross_repo_prod_net_loc,
+    detect_generalization_tax,
     AutoFixPlanCoverage,
     ChangedCodeSizeDelta,
     CodeSizeDelta,
@@ -2218,6 +2220,39 @@ class UncompressedHierarchySplit(_LocatedGateFinding):
 
 
 
+
+
+@dataclass(frozen=True)
+class GeneralizationTax(_LocatedGateFinding):
+    """Finding emitted when a diff adds a single-consumer Protocol/generic base or adapter inflating net LOC."""
+
+    record: GeneralizationTaxRecord
+
+    pattern_id = PatternId.GENERALIZATION_TAX
+    detector_id = "generalization_tax"
+    title = "Generalization tax: single-consumer abstraction inflates net LOC"
+    why = (
+        "Introducing a Protocol, ABC/Generic base, or adapter wrapper with <=1 concrete consumer "
+        "when net prod LOC grew adds indirection overhead without deleting duplicated code."
+    )
+    capability_gap = "net-negative unification across >=2 concrete consumers (or direct inline implementation)"
+    relation_context = (
+        "newly added abstraction/adapter class in changed files with <=1 consumer across primary + --with repos"
+    )
+    capability_tags = (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.PROVENANCE)
+    observation_tags = (ObservationTag.PARTIAL_VIEW,)
+
+    @property
+    def summary(self) -> str:
+        rec = self.record
+        return (
+            f"Added `{rec.symbol}` ({rec.abstraction_kind}, {rec.class_loc} LOC) with only "
+            f"{rec.consumer_count} concrete consumer(s) while net prod LOC grew ({rec.effective_loc_delta:+d}). "
+            "Inline or defer this abstraction until >=2 concrete consumers delete more LOC than the abstraction adds."
+        )
+
+
+
 def newly_introduced_type_widening_findings(
     *,
     repo_root: Path,
@@ -3786,6 +3821,10 @@ def run_diff_base_analysis(
                     head_findings=head_findings,
                     changed_files=changed_files,
                 )
+                cross_repo_delta = compute_cross_repo_prod_net_loc(
+                    size_delta.loc_delta,
+                    requested_context_roots,
+                )
                 split_findings: tuple[RefactorFinding, ...] = (
                     (
                         UncompressedHierarchySplit(
@@ -3800,10 +3839,26 @@ def run_diff_base_analysis(
                     if split_record is not None
                     else ()
                 )
+                gen_tax_records = detect_generalization_tax(
+                    size_delta,
+                    repo_root=repo_root,
+                    head_modules=head_modules,
+                    changed_files=changed_files,
+                    context_roots=requested_context_roots,
+                    cross_repo_net_loc=cross_repo_delta,
+                )
+                gen_tax_findings: tuple[RefactorFinding, ...] = tuple(
+                    GeneralizationTax(
+                        location=SourceLocation(rec.rel_path, rec.line, rec.symbol),
+                        record=rec,
+                    ).finding()
+                    for rec in gen_tax_records
+                )
                 extra_diff_findings = (
                     *cycle_findings,
                     *widening_findings,
                     *split_findings,
+                    *gen_tax_findings,
                     *adoption_gate_findings,
                     *orphaned_reader_findings,
                     *stale_read_findings,
@@ -3866,12 +3921,7 @@ def run_diff_base_analysis(
                         remaining_findings=(*unchanged_findings, *new_findings),
                     ),
                     yield_gate=None,
-                    cross_repo_net_loc=(
-                        cross_repo_delta := compute_cross_repo_prod_net_loc(
-                            size_delta.loc_delta,
-                            requested_context_roots,
-                        )
-                    ),
+                    cross_repo_net_loc=cross_repo_delta,
                     compression_gate=(
                         evaluate_compression_gate(
                             size_delta,
