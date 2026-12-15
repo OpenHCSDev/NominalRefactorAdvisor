@@ -1263,6 +1263,51 @@ class FamilyProjectionSignatureCache:
         for family in [key for key, value in self._by_family.items() if value is None]:
             del self._by_family[family]
 
+    def preload_families(
+        self,
+        families: Sequence[type[CollectedFamily[object]]],
+    ) -> None:
+        """Populate cached per-family digests in one batched SQLite signature lookup."""
+        uncached: list[type[CollectedFamily[object]]] = []
+        seen: set[type[CollectedFamily[object]]] = set()
+        for family in families:
+            if family in self._by_family or family in seen:
+                continue
+            seen.add(family)
+            uncached.append(family)
+        if not uncached:
+            return
+        loaded_by_family = CollectedFamilyCacheContext.load_content_signatures_multi_family(
+            self._modules,
+            uncached,
+            compute_missing_max=self._compute_missing_max,
+        )
+        prefixes = self._module_prefixes
+        for family in uncached:
+            loaded = loaded_by_family.get(family)
+            if loaded is None:
+                self._by_family[family] = None
+                continue
+            signatures, missing = loaded
+            failed = False
+            for index, module in missing:
+                computed = module.family_batch(family).content_signature
+                if computed is None:
+                    failed = True
+                    break
+                signatures[index] = computed
+            if failed:
+                self._by_family[family] = None
+                continue
+            digest = hashlib.blake2s(digest_size=16)
+            digest.update(f"F:{family.__module__}.{family.__qualname__}\n".encode("utf-8"))
+            for prefix, sig in zip(prefixes, signatures, strict=True):
+                if sig is None:
+                    failed = True
+                    break
+                digest.update(f"{prefix}{sig}\n".encode("utf-8"))
+            self._by_family[family] = None if failed else digest.hexdigest()
+
     def family_digest(
         self,
         family: type[CollectedFamily[object]],

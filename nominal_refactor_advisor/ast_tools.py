@@ -3998,50 +3998,109 @@ class CollectedFamilyCacheContext(ModulePathRecord):
         modules: Sequence[ParsedModule],
         family: type[CollectedFamily[object]],
         *,
-        compute_missing_max: int = 0,
+        compute_missing_max: int = 32,
     ) -> tuple[list[str | None], list[tuple[int, ParsedModule]]] | None:
-        """Batch-load content signatures for `family` across `modules` via SQLite.
+        """Load cached content signatures for one family via the multi-family batch loader."""
+        return cls.load_content_signatures_multi_family(
+            modules,
+            (family,),
+            compute_missing_max=compute_missing_max,
+        ).get(family)
 
-        Returns `(signatures, missing)` when at most `compute_missing_max` modules
-        lack a cached signature, or `None` as soon as misses exceed that budget.
-        Any `.pickle` hits not yet indexed are backfilled into SQLite in one batch.
-        """
-        signatures: list[str | None] = [None] * len(modules)
-        missing: list[tuple[int, ParsedModule]] = []
-        by_dir: dict[
-            Path, list[tuple[int, ParsedModule, CollectedFamilyCacheContext, CollectedFamilyCacheIdentity, str]]
+    @classmethod
+    def load_content_signatures_multi_family(
+        cls,
+        modules: Sequence[ParsedModule],
+        families: Sequence[type[CollectedFamily[object]]],
+        *,
+        compute_missing_max: int = 32,
+    ) -> dict[
+        type[CollectedFamily[object]],
+        tuple[list[str | None], list[tuple[int, ParsedModule]]] | None,
+    ]:
+        """Load cached content signatures for multiple families in one batched SQLite lookup per cache dir."""
+        if not families:
+            return {}
+        results: dict[
+            type[CollectedFamily[object]],
+            tuple[list[str | None], list[tuple[int, ParsedModule]]] | None,
         ] = {}
-        for idx, module in enumerate(modules):
-            if module.has_family_batch(family):
-                sig = module.family_batch(family).content_signature
-                signatures[idx] = sig
-                if sig is None:
+        sigs_by_family: dict[type[CollectedFamily[object]], list[str | None]] = {}
+        missing_by_family: dict[type[CollectedFamily[object]], list[tuple[int, ParsedModule]]] = {}
+        exceeded_families: set[type[CollectedFamily[object]]] = set()
+        by_dir: dict[
+            Path,
+            list[
+                tuple[
+                    type[CollectedFamily[object]],
+                    int,
+                    ParsedModule,
+                    CollectedFamilyCacheContext,
+                    CollectedFamilyCacheIdentity,
+                    str,
+                ]
+            ],
+        ] = {}
+        module_caches = [module.collected_family_cache for module in modules]
+        module_cache_dirs = [cache.family_cache_dir for cache in module_caches]
+        for family in families:
+            if family in sigs_by_family or family in exceeded_families:
+                continue
+            signatures: list[str | None] = [None] * len(modules)
+            missing: list[tuple[int, ParsedModule]] = []
+            family_entries: list[
+                tuple[
+                    Path,
+                    int,
+                    ParsedModule,
+                    CollectedFamilyCacheContext,
+                    CollectedFamilyCacheIdentity,
+                    str,
+                ]
+            ] = []
+            exceeded = False
+            for idx, module in enumerate(modules):
+                if module.has_family_batch(family):
+                    sig = module.family_batch(family).content_signature
+                    signatures[idx] = sig
+                    if sig is None:
+                        missing.append((idx, module))
+                        if len(missing) > compute_missing_max:
+                            exceeded = True
+                            break
+                    continue
+                cache_dir = module_cache_dirs[idx]
+                if cache_dir is None:
                     missing.append((idx, module))
                     if len(missing) > compute_missing_max:
-                        return None
+                        exceeded = True
+                        break
+                    continue
+                cache = module_caches[idx]
+                identity = cache.identity(family)
+                family_entries.append((cache_dir, idx, module, cache, identity, identity.cache_token))
+            if exceeded:
+                exceeded_families.add(family)
+                results[family] = None
                 continue
-            cache = module.collected_family_cache
-            cache_dir = cache.family_cache_dir
-            if cache_dir is None:
-                missing.append((idx, module))
-                if len(missing) > compute_missing_max:
-                    return None
-                continue
-            identity = cache.identity(family)
-            by_dir.setdefault(cache_dir, []).append(
-                (idx, module, cache, identity, identity.cache_token)
-            )
+            sigs_by_family[family] = signatures
+            missing_by_family[family] = missing
+            for cache_dir, idx, module, cache, identity, token in family_entries:
+                by_dir.setdefault(cache_dir, []).append(
+                    (family, idx, module, cache, identity, token)
+                )
 
         for cache_dir, entries in by_dir.items():
             hits = _FamilySignatureIndex.lookup_many(
-                cache_dir, [token for _idx, _m, _c, _id, token in entries]
+                cache_dir, [token for _f, _idx, _m, _c, _id, token in entries]
             )
             backfill: list[tuple[str, str]] = []
-            exceeded = False
-            for idx, module, cache, identity, token in entries:
+            for family, idx, module, cache, identity, token in entries:
+                if family in exceeded_families:
+                    continue
                 sig = hits.get(token)
                 if sig is not None:
-                    signatures[idx] = sig
+                    sigs_by_family[family][idx] = sig
                     continue
                 try:
                     sig = cache.read_signature(
@@ -4050,18 +4109,21 @@ class CollectedFamilyCacheContext(ModulePathRecord):
                 except OSError:
                     sig = None
                 if sig is not None:
-                    signatures[idx] = sig
+                    sigs_by_family[family][idx] = sig
                     backfill.append((token, sig))
                 else:
-                    missing.append((idx, module))
-                    if len(missing) > compute_missing_max:
-                        exceeded = True
-                        break
+                    fam_missing = missing_by_family[family]
+                    fam_missing.append((idx, module))
+                    if len(fam_missing) > compute_missing_max:
+                        exceeded_families.add(family)
+                        results[family] = None
             if backfill:
                 _FamilySignatureIndex.record_many(cache_dir, backfill)
-            if exceeded:
-                return None
-        return signatures, missing
+
+        for family, signatures in sigs_by_family.items():
+            if family not in exceeded_families:
+                results[family] = (signatures, missing_by_family[family])
+        return results
 
     def store_items(
         self,
