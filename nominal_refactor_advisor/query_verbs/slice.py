@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,6 +19,21 @@ from nominal_refactor_advisor.query_records import (
     QuerySymbolRecord,
 )
 from nominal_refactor_advisor.query_verbs.base import PlanEmittingQueryMixin, _FileTargetQueryVerb
+
+
+def _semantic_extract_filename(symbols: tuple[str, ...], stem: str, scc_id: int, used: set[str]) -> str:
+    """Derive a clean snake_case target filename from the primary root symbol."""
+
+    primary = symbols[0].lstrip("_") if symbols else ""
+    snake = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", primary)
+    snake = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", snake).lower()
+    snake = re.sub(r"[^a-z0-9_]+", "_", snake).strip("_")
+    base = snake or f"{stem}_scc{scc_id}"
+    candidate = f"{base}.py"
+    if candidate in used:
+        candidate = f"{base}_scc{scc_id}.py"
+    used.add(candidate)
+    return candidate
 
 
 @dataclass(frozen=True, slots=True)
@@ -243,21 +259,39 @@ class SliceQueryVerb(PlanEmittingQueryMixin, _FileTargetQueryVerb):
                 if args.dest_dir
                 else src_path.parent
             )
+            in_dep_counts: dict[int, int] = defaultdict(int)
+            for idx_other, scc_other in enumerate(sccs):
+                for n in scc_other:
+                    for tgt in edges.get(n, ()):
+                        tgt_idx = scc_index[tgt]
+                        if tgt_idx != idx_other:
+                            in_dep_counts[tgt_idx] += 1
             leaf_sccs = [rec for rec in scc_records if rec.is_leaf and rec.symbols]
             candidates = leaf_sccs or [
                 rec
                 for rec in scc_records
-                if rec.symbols and len(rec.deps) <= 2 and len(rec.symbols) <= 10
+                if rec.symbols
+                and in_dep_counts.get(rec.scc_id, 0) == 0
+                and len(rec.deps) <= 2
+                and len(rec.symbols) <= 10
             ]
             extractable_sccs = sorted(
                 candidates,
                 key=lambda rec: (-rec.lines, rec.scc_id),
             )
+            used_names: set[str] = {src_path.name}
             steps = [
                 [
                     "extract",
                     str(src_path),
-                    str((dest_dir / f"{src_path.stem}_scc{rec.scc_id}.py").resolve()),
+                    str(
+                        (
+                            dest_dir
+                            / _semantic_extract_filename(
+                                rec.symbols, src_path.stem, rec.scc_id, used_names
+                            )
+                        ).resolve()
+                    ),
                     "--roots",
                     ",".join(rec.symbols),
                 ]
