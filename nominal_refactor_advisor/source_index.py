@@ -1104,6 +1104,9 @@ class SourceIndexBuildAuthority:
             self.modules,
             AstTargetDigestFamily,
         )
+        CollectedFamilyCacheContext.preload_family_batches(
+            self.modules, AstTargetDigestFamily
+        )
         targets: list[AstTargetDigest] = []
         for module in self.modules:
             targets.extend(module.family_batch(AstTargetDigestFamily).items)

@@ -9,6 +9,7 @@ from functools import cached_property
 from typing import Iterable
 
 from nominal_refactor_advisor.ast_tools import (
+    CollectedFamilyCacheContext,
     ParsedModule,
     ParsedModuleFact,
     ParsedModuleSet,
@@ -531,7 +532,11 @@ class ClassFamilyIndexBuilder:
                 for _, record in metaclass_records
             ):
                 need_metaclass_recheck = False
-        if need_metaclass_recheck:
+        if need_metaclass_recheck and metaclass_records:
+            CollectedFamilyCacheContext.preload_family_batches(
+                self.modules,
+                CompactModuleClassProjectionFamily,
+            )
             authority = RegisteringMetaclassAuthority(
                 classes_by_symbol,
                 CompactRepositoryPublicExposureIndex(

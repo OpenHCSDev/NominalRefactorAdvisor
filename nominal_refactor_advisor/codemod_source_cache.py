@@ -29,7 +29,7 @@ from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.source_index import (
     AstTargetNodeIndex,
     IndexedSourceAuthority,
-    build_source_index_artifacts,
+    build_lazy_source_index_artifacts,
 )
 
 
@@ -47,17 +47,11 @@ class CodemodSourceContext(IndexedSourceAuthority):
         findings: Iterable[RefactorFinding] = (),
     ) -> CodemodSourceContext:
         module_tuple = modules.modules
-        source_index_artifacts = build_source_index_artifacts(
+        source_index_artifacts = build_lazy_source_index_artifacts(
             module_tuple,
             tuple(findings),
         )
-        module_nodes_by_file_path = {
-            module.file_path: module.module for module in module_tuple
-        }
-        import_graph = SourceModuleImportGraph(
-            source_index=source_index_artifacts.source_index,
-            module_nodes_by_file_path=module_nodes_by_file_path,
-        )
+        import_graph = SourceModuleImportGraph.of_modules(module_tuple)
         return cls(
             source_index=source_index_artifacts.source_index,
             sources_by_file_path={
