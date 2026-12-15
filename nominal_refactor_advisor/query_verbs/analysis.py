@@ -675,10 +675,12 @@ def _find_parallel_method_contracts(
 
     clusters.sort(
         key=lambda row: (
+            -int(row.avg_body_similarity >= 0.35),
+            -round(row.avg_body_similarity * max(row.member_count - 1, 1), 2),
             -int(bool(row.shared_consumers)),
+            -row.avg_body_similarity,
             -row.module_count,
             -row.member_count,
-            -row.avg_body_similarity,
             row.method,
         )
     )
