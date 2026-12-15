@@ -13,6 +13,7 @@ plus symbol-level co-location vs semantic cycle classification and `min_legal_st
 from __future__ import annotations
 
 import argparse
+import json
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -172,6 +173,44 @@ def _format_stratum_bounds_lines(
     return lines
 
 
+
+
+def _build_boundary_chain_steps(
+    plans: Sequence[BoundaryPlan],
+    *,
+    root: Path,
+    dest_dir: Path,
+    limit: int,
+) -> list[list[str]]:
+    steps: list[list[str]] = []
+    seen_sources: set[str] = set()
+    for plan in plans:
+        for mod in plan.pure_hoists[:limit]:
+            src_path = (root / mod.file_path).resolve()
+            src_key = str(src_path)
+            if src_key in seen_sources:
+                continue
+            dst_path = (dest_dir / src_path.name).resolve()
+            if src_path == dst_path:
+                continue
+            seen_sources.add(src_key)
+            steps.append(["move", str(src_path), str(dst_path)])
+        for mod in plan.mixed_file_splits[:limit]:
+            if not mod.clean_symbols:
+                continue
+            src_path = (root / mod.file_path).resolve()
+            src_key = str(src_path)
+            if src_key in seen_sources:
+                continue
+            roots = ",".join(sym.rsplit(".", 1)[-1] for sym in mod.clean_symbols)
+            dst_path = (dest_dir / f"{src_path.stem}_extracted.py").resolve()
+            if src_path == dst_path:
+                continue
+            seen_sources.add(src_key)
+            steps.append(["extract", str(src_path), str(dst_path), "--roots", roots])
+    return steps
+
+
 class BoundaryQueryVerb(UnscopedQueryVerb):
     """Global symbol-level boundary planner & stratum DAG evaluator."""
 
@@ -219,6 +258,16 @@ class BoundaryQueryVerb(UnscopedQueryVerb):
             type=int,
             default=25,
             help="Maximum items shown per bucket (default: 25)",
+        )
+        parser.add_argument(
+            "--emit-plan",
+            action="store_true",
+            help="Emit a JSON plan (`{'steps': [...]}`) pipeable into `nra codemod chain --plan -`",
+        )
+        parser.add_argument(
+            "--dest-dir",
+            default=None,
+            help="Destination package directory for hoisted/extracted modules when --emit-plan is set",
         )
 
     @classmethod
@@ -395,6 +444,21 @@ class BoundaryQueryVerb(UnscopedQueryVerb):
                     if b.is_misplaced
                 ],
             }
+
+        if args.emit_plan:
+            if not args.dest_dir:
+                raise ValueError("--emit-plan requires --dest-dir <dir>")
+            dest_path = Path(args.dest_dir)
+            if not dest_path.is_absolute():
+                dest_path = (index.root / dest_path).resolve()
+            steps = _build_boundary_chain_steps(
+                plans,
+                root=index.root,
+                dest_dir=dest_path,
+                limit=limit,
+            )
+            plan_payload: dict[str, object] = {"steps": steps}
+            return QueryResult.from_lines([json.dumps(plan_payload, indent=2)], plan_payload)
 
         payload: dict[str, object] = {
             "plans": [p.to_json_dict() for p in plans],
