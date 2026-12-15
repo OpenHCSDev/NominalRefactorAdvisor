@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+from pathlib import Path
 from abc import (
     ABC,
     abstractmethod,
@@ -163,6 +164,16 @@ class CodemodSelectorContext(IndexedSourceAuthority, ABC):
         repr=False,
         compare=False,
     )
+    collected_family_cache_dir: Path | None = field(
+        default=None,
+        repr=False,
+        compare=False,
+    )
+    ast_target_node_cache_is_partial: bool = field(
+        default=False,
+        repr=False,
+        compare=False,
+    )
     _direct_class_declaration_indexes_by_file_path: dict[
         str, ClassDirectDeclarationIndex
     ] = field(default_factory=dict, init=False, repr=False, compare=False)
@@ -244,6 +255,8 @@ class CodemodSelectorContext(IndexedSourceAuthority, ABC):
         self,
     ) -> Mapping[str, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef]:
         if self.ast_target_node_cache is not None:
+            if self.ast_target_node_cache_is_partial:
+                return _LazyAstTargetNodeMapping(self, self.ast_target_node_cache)
             if (
                 self.ast_target_node_cache
                 and (
@@ -330,6 +343,7 @@ class CodemodSelectorContext(IndexedSourceAuthority, ABC):
         cache[source_file.file_path] = SourceModule.from_path_identity(
             source_file.module_path_identity,
             source,
+            family_cache_dir=self.collected_family_cache_dir,
         ).parsed_module(
             module,
         )

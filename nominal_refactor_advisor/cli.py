@@ -4813,8 +4813,11 @@ class ScanAnalysisOutcome(ABC):
         self,
         eligibility: SourceSnapshotCacheEligibility,
         analysis_cache_dir: Path | None,
+        *,
+        collected_family_cache_dir: Path | None = None,
     ) -> CodemodSourceSnapshot:
         """The source snapshot for these findings."""
+        del collected_family_cache_dir
         return CodemodSourceSnapshot.from_modules(self.modules, self.findings)
 
 
@@ -4859,7 +4862,10 @@ class ReportedScanStatusOutcome(ScanAnalysisOutcome):
         self,
         eligibility: SourceSnapshotCacheEligibility,
         analysis_cache_dir: Path | None,
+        *,
+        collected_family_cache_dir: Path | None = None,
     ) -> CodemodSourceSnapshot:
+        del collected_family_cache_dir
         raise RuntimeError(
             f"{type(self).__name__} retains no parsed modules for a source snapshot"
         )
@@ -4880,12 +4886,19 @@ class ServedScanWithSourceContext(ServedScan):
         self,
         eligibility: SourceSnapshotCacheEligibility,
         analysis_cache_dir: Path | None,
+        *,
+        collected_family_cache_dir: Path | None = None,
     ) -> CodemodSourceSnapshot:
         if eligibility.can_use_cached_source_context:
             return self.source_context.snapshot_for_findings(
-                self.findings
+                self.findings,
+                collected_family_cache_dir=collected_family_cache_dir,
             )
-        return super().source_snapshot(eligibility, analysis_cache_dir)
+        return super().source_snapshot(
+            eligibility,
+            analysis_cache_dir,
+            collected_family_cache_dir=collected_family_cache_dir,
+        )
 
 
 @dataclass(frozen=True)
@@ -4908,6 +4921,8 @@ class FullScan(CacheStatusOutcome, IdentifiedOutcome):
         self,
         eligibility: SourceSnapshotCacheEligibility,
         analysis_cache_dir: Path | None,
+        *,
+        collected_family_cache_dir: Path | None = None,
     ) -> CodemodSourceSnapshot:
         if eligibility.can_use_cached_source_context:
             context = CodemodSourceContext.from_modules(self.modules, self.findings)
@@ -4915,7 +4930,11 @@ class FullScan(CacheStatusOutcome, IdentifiedOutcome):
                 self.cache_identity,
                 context,
             )
-            return context.snapshot_for_findings(self.findings)
+            return context.snapshot_for_findings(
+                self.findings,
+                preloaded_modules=self.modules.modules,
+                collected_family_cache_dir=collected_family_cache_dir,
+            )
         return CodemodSourceSnapshot.from_modules(self.modules, self.findings)
 
 
@@ -5524,7 +5543,11 @@ def _scan_main(
         ).publish()
         started = perf_counter()
         source_snapshot = scan_outcome.source_snapshot(
-            source_snapshot_cache_eligibility, analysis_cache_dir
+            source_snapshot_cache_eligibility,
+            analysis_cache_dir,
+            collected_family_cache_dir=(
+                invocation.execution_options.parse_cache.collected_family_cache_dir
+            ),
         )
         source_index_seconds = round(perf_counter() - started, 3)
 
