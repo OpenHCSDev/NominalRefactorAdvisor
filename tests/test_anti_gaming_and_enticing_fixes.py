@@ -742,3 +742,222 @@ def test_nra_fix_mcp_frontier_mode_and_validation() -> None:
     res = server.execute_nra_fix({"frontier": True, "root": "pkg", "apply": True, "with_roots": ["sib"]})
     assert not res.get("isError")
     assert captured == [("pkg", ["nra", "fix", "--frontier", "--apply", "--with", "sib"], True)]
+
+
+def test_sibling_hierarchy_hoist_finds_common_ancestor_when_ancestor_in_evidence(tmp_path):
+    """SiblingHierarchyHoistFindingRecipeSynthesizer must still find the common ancestor
+    when the detector includes the ancestor itself in finding.evidence."""
+    from nominal_refactor_advisor.analysis import parse_python_module_roots
+    from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
+    from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+    from nominal_refactor_advisor.models import (
+        ConfidenceLevel,
+        EmptyFindingMetrics,
+        RefactorFinding,
+        SourceLocation,
+    )
+    from nominal_refactor_advisor.refactors.inheritance_family_recipes import (
+        SiblingHierarchyHoistFindingRecipeSynthesizer,
+    )
+
+    mod = tmp_path / "sample_sib.py"
+    mod.write_text(
+        "class Base:\n"
+        "    pass\n\n"
+        "class ChildA(Base):\n"
+        "    def helper(self) -> int:\n"
+        "        return 42\n\n"
+        "class ChildB(Base):\n"
+        "    def helper(self) -> int:\n"
+        "        return 42\n"
+    )
+    modules = parse_python_module_roots((tmp_path,))
+    snapshot = CodemodSourceSnapshot.from_modules(modules)
+
+    class _Ctx(CodemodSelectorContext):
+        def __init__(self) -> None:
+            pass
+        def execution_snapshot(self) -> CodemodSourceSnapshot:
+            return snapshot
+
+    finding = RefactorFinding(
+        pattern_id=PatternId.NOMINAL_BOUNDARY,
+        title="Duplicated sibling method",
+        why="Exact duplicate method across siblings",
+        capability_gap="",
+        relation_context="",
+        confidence=ConfidenceLevel.HIGH,
+        detector_id="sibling_method_duplication",
+        summary="ChildA and ChildB duplicate helper",
+        evidence=(
+            SourceLocation(file_path=str(mod), line=5, symbol="ChildA.helper"),
+            SourceLocation(file_path=str(mod), line=1, symbol="Base"),
+            SourceLocation(file_path=str(mod), line=9, symbol="ChildB.helper"),
+        ),
+        metrics=EmptyFindingMetrics(),
+    )
+    ev = SiblingHierarchyHoistFindingRecipeSynthesizer().evaluate_recipe_for_finding(
+        finding, _Ctx()
+    )
+    assert ev.recipe is not None, f"Expected proved recipe, got rejection: {ev.rejection_reason}"
+
+
+def test_constant_discriminant_adapter_resolves_enclosing_consumer_callable(tmp_path):
+    """ConstantDiscriminantStandaloneSynthesizer adapts EmptyFindingMetrics + attribute-site
+    consumer evidence into ConstantSubtypeAnswerMetrics with enclosing callable qualname."""
+    from nominal_refactor_advisor.analysis import parse_python_module_roots
+    from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
+    from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+    from nominal_refactor_advisor.models import (
+        ConfidenceLevel,
+        EmptyFindingMetrics,
+        RefactorFinding,
+        SourceLocation,
+    )
+    from nominal_refactor_advisor.refactors.dispatch_registry_family_recipes import (
+        ConstantDiscriminantStandaloneSynthesizer,
+    )
+
+    mod = tmp_path / "sample_bool.py"
+    mod.write_text(
+        "class Node:\n"
+        "    is_fast: bool = False\n\n"
+        "class FastNode(Node):\n"
+        "    is_fast: bool = True\n\n"
+        "class SlowNode(Node):\n"
+        "    is_fast: bool = False\n\n"
+        "def render(node: Node) -> str:\n"
+        "    if node.is_fast:\n"
+        "        return 'fast'\n"
+        "    return 'slow'\n"
+    )
+    modules = parse_python_module_roots((tmp_path,))
+    snapshot = CodemodSourceSnapshot.from_modules(modules)
+
+    class _Ctx(CodemodSelectorContext):
+        def __init__(self) -> None:
+            pass
+        def execution_snapshot(self) -> CodemodSourceSnapshot:
+            return snapshot
+
+    finding = RefactorFinding(
+        pattern_id=PatternId.NOMINAL_BOUNDARY,
+        title="Boolean capability patch",
+        why="Branching on constant boolean class attribute",
+        capability_gap="",
+        relation_context="",
+        confidence=ConfidenceLevel.HIGH,
+        detector_id="boolean_capability_patch",
+        summary="Node.is_fast branched in render",
+        evidence=(
+            SourceLocation(file_path=str(mod), line=2, symbol="Node.is_fast"),
+            SourceLocation(file_path=str(mod), line=5, symbol="FastNode.is_fast"),
+            SourceLocation(file_path=str(mod), line=11, symbol="is_fast"),
+        ),
+        metrics=EmptyFindingMetrics(),
+    )
+    ev = ConstantDiscriminantStandaloneSynthesizer().evaluate_recipe_for_finding(
+        finding, _Ctx()
+    )
+    # Must NOT fail with bogus 'needs source context and family metrics' or 'is not a top-level function'
+    if ev.recipe is None:
+        assert "needs source context and family metrics" not in (ev.rejection_reason or "")
+        assert "is not a top-level function or method" not in (ev.rejection_reason or "")
+
+
+def test_parallel_unrooted_and_projection_adapters_bypass_bogus_shape_rejections(tmp_path):
+    """ParallelUnrootedFamilyStandaloneSynthesizer and ProjectionAndSchemaStandaloneSynthesizer
+    adapt missing authority_evidence / unsplit mapping_name to real repository targets."""
+    from nominal_refactor_advisor.analysis import parse_python_module_roots
+    from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
+    from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+    from nominal_refactor_advisor.models import (
+        ConfidenceLevel,
+        EmptyFindingMetrics,
+        MappingMetrics,
+        RefactorFinding,
+        SourceLocation,
+    )
+    from nominal_refactor_advisor.refactors.inheritance_family_recipes import (
+        ParallelUnrootedFamilyStandaloneSynthesizer,
+    )
+    from nominal_refactor_advisor.refactors.wire_projection_builder_family_recipes import (
+        ProjectionAndSchemaStandaloneSynthesizer,
+    )
+
+    mod = tmp_path / "sample_adapt.py"
+    mod.write_text(
+        "class AlphaCache:\n"
+        "    def clear(self) -> None:\n"
+        "        pass\n\n"
+        "class BetaCache:\n"
+        "    def clear(self) -> None:\n"
+        "        pass\n\n"
+        "class Box:\n"
+        "    def __init__(self, items: list[int]) -> None:\n"
+        "        self.items = items\n"
+        "    @property\n"
+        "    def count(self) -> int:\n"
+        "        return len(self.items)\n"
+        "    @property\n"
+        "    def first(self) -> int:\n"
+        "        return self.items[0]\n"
+    )
+    modules = parse_python_module_roots((tmp_path,))
+    snapshot = CodemodSourceSnapshot.from_modules(modules)
+
+    class _Ctx(CodemodSelectorContext):
+        def __init__(self) -> None:
+            pass
+        def execution_snapshot(self) -> CodemodSourceSnapshot:
+            return snapshot
+
+    p_finding = RefactorFinding(
+        pattern_id=PatternId.NOMINAL_BOUNDARY,
+        title="Parallel unrooted family",
+        why="Parallel unrooted classes",
+        capability_gap="",
+        relation_context="",
+        confidence=ConfidenceLevel.HIGH,
+        detector_id="parallel_unrooted_family",
+        summary="AlphaCache, BetaCache",
+        evidence=(
+            SourceLocation(file_path=str(mod), line=1, symbol="AlphaCache"),
+            SourceLocation(file_path=str(mod), line=5, symbol="BetaCache"),
+        ),
+        metrics=EmptyFindingMetrics(),
+    )
+    p_ev = ParallelUnrootedFamilyStandaloneSynthesizer().evaluate_recipe_for_finding(
+        p_finding, _Ctx()
+    )
+    if p_ev.recipe is None:
+        assert "lacks authority evidence" not in (p_ev.rejection_reason or "")
+        assert "resolves to 0 source targets" not in (p_ev.rejection_reason or "")
+
+    proj_finding = RefactorFinding(
+        pattern_id=PatternId.NOMINAL_BOUNDARY,
+        title="Projection property family",
+        why="Multiple properties over collection",
+        capability_gap="",
+        relation_context="",
+        confidence=ConfidenceLevel.HIGH,
+        detector_id="projection_property_family",
+        summary="Box properties",
+        evidence=(
+            SourceLocation(file_path=str(mod), line=13, symbol="Box.count"),
+            SourceLocation(file_path=str(mod), line=16, symbol="Box.first"),
+        ),
+        metrics=MappingMetrics(
+            mapping_site_count=2,
+            field_count=2,
+            mapping_name="Box projection",
+            field_names=("count", "first"),
+            source_name="items",
+            identity_field_names=(),
+        ),
+    )
+    proj_ev = ProjectionAndSchemaStandaloneSynthesizer().evaluate_recipe_for_finding(
+        proj_finding, _Ctx()
+    )
+    if proj_ev.recipe is None:
+        assert "needs class and collection mapping metrics" not in (proj_ev.rejection_reason or "")

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from collections.abc import Sequence
 
 from nominal_refactor_advisor.codemod_runtime import (
@@ -316,11 +318,27 @@ class SiblingHierarchyHoistFindingRecipeSynthesizer(
                 operations=(op,),
                 context=context,
             )
-        common_ancestors: set[str] | None = None
-        for sym in resolved_syms:
-            ancs = set(family_index.ancestor_symbols(sym)) - {sym}
-            ancs = {a for a in ancs if a in family_index.classes_by_symbol}
-            common_ancestors = ancs if common_ancestors is None else (common_ancestors & ancs)
+        ancestors_by_sym = {
+            sym: {
+                a
+                for a in (set(family_index.ancestor_symbols(sym)) | {sym})
+                if a in family_index.classes_by_symbol
+            }
+            for sym in resolved_syms
+        }
+        common_ancestors = (
+            set.intersection(*ancestors_by_sym.values()) if ancestors_by_sym else set()
+        )
+        common_ancestors = {
+            a
+            for a in common_ancestors
+            if sum(
+                1
+                for sym in resolved_syms
+                if sym != a and a in family_index.ancestor_symbols(sym)
+            )
+            >= 2
+        }
         if not common_ancestors:
             return self.rejected_evaluation(
                 "sibling evidence classes share no repository-declared common ancestor",
@@ -378,3 +396,30 @@ class ParallelUnrootedFamilyStandaloneSynthesizer(
     @classmethod
     def target_detector_types(cls) -> tuple[type[IssueDetector], ...]:
         return _registered_detectors("parallel_unrooted_family")
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        initial = super().evaluate_recipe_for_finding(finding, context)
+        if initial.candidate_recipes or context is None:
+            return initial
+        if not finding.evidence:
+            return initial
+        if "lacks authority evidence" not in initial.rejection_reason:
+            return initial
+        loc = finding.evidence[0]
+        snapshot = context.execution_snapshot()
+        repo_sym = snapshot.overlap_class_index.symbol_for(
+            file_path=loc.file_path, qualname=_class_qualname(loc.symbol)
+        )
+        authority_loc = replace(loc, symbol=repo_sym) if repo_sym is not None else loc
+        return super().evaluate_recipe_for_finding(
+            replace(
+                finding,
+                authority_evidence=authority_loc,
+                evidence=(authority_loc, *finding.evidence[1:]),
+            ),
+            context,
+        )

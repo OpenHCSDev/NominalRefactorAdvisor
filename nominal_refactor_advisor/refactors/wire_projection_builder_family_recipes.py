@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from nominal_refactor_advisor.detectors._base import IssueDetector
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.models import MappingMetrics, RefactorFinding
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeEvaluation
 from nominal_refactor_advisor.refactors.class_base import (
     PartialSiblingCapabilityFindingRecipeSynthesizer,
 )
@@ -68,6 +73,40 @@ class ProjectionAndSchemaStandaloneSynthesizer(
             "keyed_record_infrastructure",
         )
 
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None or not finding.evidence:
+            return super().evaluate_recipe_for_finding(finding, context)
+        mapping_name = finding.metrics.plan_mapping_name
+        source_name = finding.metrics.plan_source_name
+        if mapping_name is None or source_name is None:
+            return super().evaluate_recipe_for_finding(finding, context)
+        if "." in mapping_name or "." not in finding.evidence[0].symbol:
+            return super().evaluate_recipe_for_finding(finding, context)
+        class_name = finding.evidence[0].symbol.rsplit(".", 1)[0]
+        candidates = [part.strip() for part in source_name.split(",") if part.strip()]
+        last_eval: FindingRecipeEvaluation | None = None
+        for coll in candidates:
+            adapted_metrics = MappingMetrics(
+                mapping_site_count=finding.metrics.mapping_sites,
+                field_count=len(finding.metrics.plan_field_names),
+                mapping_name=f"{class_name}.{coll}",
+                field_names=finding.metrics.plan_field_names,
+                source_name=source_name,
+                identity_field_names=finding.metrics.plan_identity_field_names,
+            )
+            ev = super().evaluate_recipe_for_finding(
+                replace(finding, metrics=adapted_metrics), context
+            )
+            if ev.candidate_recipes:
+                return ev
+            last_eval = ev
+        if last_eval is not None:
+            return last_eval
+        return super().evaluate_recipe_for_finding(finding, context)
 
 class BuilderAndPipelineStandaloneSynthesizer(
     RepeatedBuilderCallFindingRecipeSynthesizer
