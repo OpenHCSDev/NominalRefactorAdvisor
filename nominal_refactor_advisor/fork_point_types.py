@@ -433,12 +433,17 @@ class PendingIncrementalComparison(PendingTypeComparison):
                 self._on_finish()
 
     def wait(self) -> tuple[TypeErrors, TypeErrors]:
+        wait_started = perf_counter()
         try:
             head_errors = self._child.wait_errors()
         finally:
             self._release()
         if self._say_label is not None:
-            _say(f"{self._say_label} in {perf_counter() - self._started:.2f} s")
+            now = perf_counter()
+            _say(
+                f"{self._say_label} in {now - wait_started:.2f} s "
+                f"(wall since launch {now - self._started:.2f} s)"
+            )
         return head_errors, self._base_errors
 
     def terminate(self) -> None:

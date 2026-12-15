@@ -18,6 +18,7 @@ from nominal_refactor_advisor.analysis import (
 from nominal_refactor_advisor.analysis_cache import PythonVersion
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope
 from nominal_refactor_advisor.ast_tools import (
+    CollectedFamilyCacheContext,
     CollectedFamily,
     ParsedModule,
     ParsedModuleSet,
@@ -250,6 +251,12 @@ def _family_items_match_across_diff(
     differing_pairs: Sequence[tuple[ParsedModule | None, ParsedModule | None]],
 ) -> bool:
     for head_module, base_module in differing_pairs:
+        if head_module is not None and base_module is not None:
+            if not head_module.family_batch(family).matches_batch(
+                base_module.family_batch(family)
+            ):
+                return False
+            continue
         head_items = () if head_module is None else head_module.family_batch(family).items
         base_items = () if base_module is None else base_module.family_batch(family).items
         if head_items != base_items:
@@ -282,11 +289,19 @@ def unchanged_pure_compact_detector_findings(
         return {}
     head_by_path = {module.resolved_file_path: module for module in head_modules}
     base_by_path = {module.resolved_file_path: module for module in base_modules}
-    differing_pairs = tuple(
-        (head_by_path.get(path), base_by_path.get(path))
-        for path in (head_by_path.keys() | base_by_path.keys())
-        if head_by_path.get(path) is not base_by_path.get(path)
-    )
+    differing_pairs_list: list[tuple[ParsedModule | None, ParsedModule | None]] = []
+    for path in head_by_path.keys() | base_by_path.keys():
+        head_module = head_by_path.get(path)
+        base_module = base_by_path.get(path)
+        if head_module is base_module:
+            continue
+        if head_module is None or base_module is None:
+            differing_pairs_list.append((head_module, base_module))
+            continue
+        if head_module.has_same_source_identity(base_module):
+            continue
+        differing_pairs_list.append((head_module, base_module))
+    differing_pairs = tuple(differing_pairs_list)
     families = tuple(
         dict.fromkeys(
             family
@@ -294,6 +309,15 @@ def unchanged_pure_compact_detector_findings(
             for family in detector_families
         )
     )
+    if differing_pairs and families:
+        diff_modules = tuple(
+            module
+            for pair in differing_pairs
+            for module in pair
+            if module is not None
+        )
+        if diff_modules:
+            CollectedFamilyCacheContext.preload_families_batches(diff_modules, families)
     clean_families = frozenset(
         family
         for family in families
