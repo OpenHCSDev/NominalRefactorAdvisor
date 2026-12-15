@@ -149,7 +149,7 @@ _DEFAULT_PARSE_WORKERS = 1
 class SemanticHashCacheSchema:
     """Nominal schema identity for persisted source semantic-hash entries."""
 
-    version: int = 4
+    version: int = 5
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -609,11 +609,14 @@ def semantic_python_source_hash(source: str) -> str:
     for token in tokenize.generate_tokens(io.StringIO(source).readline):
         if token.type in ignored_types:
             continue
-        payload = (
-            f"{token.type}:{token.start[0]}:{token.start[1]}:"
-            f"{token.end[0]}:{token.end[1]}:{len(token.string)}:"
-            f"{token.string}"
-        ).encode("utf-8")
+        if token.type == tokenize.DEDENT:
+            payload = f"{token.type}:".encode("utf-8")
+        else:
+            payload = (
+                f"{token.type}:{token.start[0]}:{token.start[1]}:"
+                f"{token.end[0]}:{token.end[1]}:{len(token.string)}:"
+                f"{token.string}"
+            ).encode("utf-8")
         digest.update(len(payload).to_bytes(8, byteorder="big"))
         digest.update(payload)
     return digest.hexdigest()
@@ -2465,9 +2468,38 @@ class _FamilySqliteStore[ValueT]:
         conn.execute(cls._SCHEMA_SQL)
         cls._initialized.add(key)
 
+    _CORRUPTION_ERROR_MARKERS: ClassVar[tuple[str, ...]] = (
+        "malformed",
+        "not a database",
+        "corrupt",
+    )
+
+    @classmethod
+    def _is_corruption_error(cls, exc: sqlite3.Error) -> bool:
+        message = str(exc).lower()
+        return any(marker in message for marker in cls._CORRUPTION_ERROR_MARKERS)
+
+    @classmethod
+    def _quarantine_corrupted_db(cls, cache_dir: Path) -> None:
+        key = (os.getpid(), cache_dir, cls.DB_FILENAME)
+        conn = cls._conns.pop(key, None)
+        cls._initialized.discard(key)
+        if conn is not None:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+        db_path = cache_dir / cls.DB_FILENAME
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            candidate = db_path.with_name(db_path.name + suffix)
+            try:
+                candidate.unlink(missing_ok=True)
+            except OSError:
+                pass
+
     @classmethod
     def _connect(
-        cls, cache_dir: Path, *, create: bool
+        cls, cache_dir: Path, *, create: bool, _retry_on_corruption: bool = True
     ) -> sqlite3.Connection | None:
         key = (os.getpid(), cache_dir, cls.DB_FILENAME)
         conn = cls._conns.get(key)
@@ -2475,7 +2507,14 @@ class _FamilySqliteStore[ValueT]:
             if create and key not in cls._initialized:
                 try:
                     cls._ensure_schema(conn, key)
-                except (sqlite3.Error, OSError):
+                except sqlite3.Error as exc:
+                    if _retry_on_corruption and cls._is_corruption_error(exc):
+                        cls._quarantine_corrupted_db(cache_dir)
+                        return cls._connect(
+                            cache_dir, create=create, _retry_on_corruption=False
+                        )
+                    return None
+                except OSError:
                     return None
             return conn
         db_path = cache_dir / cls.DB_FILENAME
@@ -2494,7 +2533,15 @@ class _FamilySqliteStore[ValueT]:
                 cls._ensure_schema(conn, key)
             cls._conns[key] = conn
             return conn
-        except (sqlite3.Error, OSError):
+        except sqlite3.Error as exc:
+            if cls._is_corruption_error(exc):
+                cls._quarantine_corrupted_db(cache_dir)
+                if create and _retry_on_corruption:
+                    return cls._connect(
+                        cache_dir, create=create, _retry_on_corruption=False
+                    )
+            return None
+        except OSError:
             return None
 
     @classmethod
@@ -2529,7 +2576,9 @@ class _FamilySqliteStore[ValueT]:
                 )
                 for token, value in rows:
                     found[token] = value
-        except sqlite3.Error:
+        except sqlite3.Error as exc:
+            if cls._is_corruption_error(exc):
+                cls._quarantine_corrupted_db(cache_dir)
             return found
         return found
 
@@ -2567,7 +2616,9 @@ class _FamilySqliteStore[ValueT]:
                 )
                 for (token,) in rows:
                     found.add(token)
-        except sqlite3.Error:
+        except sqlite3.Error as exc:
+            if cls._is_corruption_error(exc):
+                cls._quarantine_corrupted_db(cache_dir)
             return found
         return found
 
@@ -2585,31 +2636,41 @@ class _FamilySqliteStore[ValueT]:
                 (token,),
             ).fetchone()
             return row is not None
-        except sqlite3.Error:
+        except sqlite3.Error as exc:
+            if cls._is_corruption_error(exc):
+                cls._quarantine_corrupted_db(cache_dir)
             return False
 
     @classmethod
     def _write_pairs(
-        cls, cache_dir: Path, pairs: Sequence[tuple[str, ValueT]]
+        cls,
+        cache_dir: Path,
+        pairs: Sequence[tuple[str, ValueT]],
     ) -> None:
         if not pairs:
             return
-        conn = cls._connect(cache_dir, create=True)
-        if conn is None:
-            return
-        try:
-            conn.execute("BEGIN IMMEDIATE")
-            conn.executemany(
-                f"INSERT OR REPLACE INTO {cls.TABLE_NAME} "
-                f"(cache_token, {cls.VALUE_COLUMN}) VALUES (?, ?)",
-                pairs,
-            )
-            conn.execute("COMMIT")
-        except sqlite3.Error:
+        for attempt in range(2):
+            conn = cls._connect(cache_dir, create=True)
+            if conn is None:
+                return
             try:
-                conn.execute("ROLLBACK")
-            except sqlite3.Error:
-                pass
+                conn.execute("BEGIN IMMEDIATE")
+                conn.executemany(
+                    f"INSERT OR REPLACE INTO {cls.TABLE_NAME} "
+                    f"(cache_token, {cls.VALUE_COLUMN}) VALUES (?, ?)",
+                    pairs,
+                )
+                conn.execute("COMMIT")
+                return
+            except sqlite3.Error as exc:
+                try:
+                    conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+                if attempt == 0 and cls._is_corruption_error(exc):
+                    cls._quarantine_corrupted_db(cache_dir)
+                    continue
+                return
 
     @classmethod
     def record_one(cls, cache_dir: Path, token: str, value: ValueT) -> None:

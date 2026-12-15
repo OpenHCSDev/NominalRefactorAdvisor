@@ -5833,8 +5833,34 @@ class IncrementalAnalysisCacheResolver:
                 hit_count += 1
                 findings.extend(cache_lookup.findings)
                 continue
+            if has_report_filter and detector_type.allows_unfocused_global_shard():
+                unfocused_projection_identity = self._projection_cache_identity(
+                    detector_type,
+                    has_report_filter=False,
+                )
+                if unfocused_projection_identity is not None:
+                    unfocused_projection_lookup = self._analysis_cache.load(
+                        unfocused_projection_identity
+                    )
+                    if unfocused_projection_lookup.status.is_hit:
+                        hit_count += 1
+                        findings.extend(unfocused_projection_lookup.findings)
+                        continue
             if has_report_filter and detector_type.supports_focused_report_scope:
-                focused_missing.append((detector_type, identity, None))
+                focused_projection_identity = self._focused_projection_cache_identity(
+                    detector_type
+                )
+                if focused_projection_identity is not None:
+                    focused_projection_lookup = self._analysis_cache.load(
+                        focused_projection_identity
+                    )
+                    if focused_projection_lookup.status.is_hit:
+                        hit_count += 1
+                        findings.extend(focused_projection_lookup.findings)
+                        continue
+                focused_missing.append(
+                    (detector_type, identity, focused_projection_identity)
+                )
                 continue
             projection_identity = self._projection_cache_identity(
                 detector_type,
@@ -5887,6 +5913,16 @@ class IncrementalAnalysisCacheResolver:
 
         if focused_missing:
             assert self._report_scope is not None
+            focused_detector_types = tuple(
+                detector_type for detector_type, _, _ in focused_missing
+            )
+            self._prewarm_focused_detector_families(focused_detector_types)
+            if ScanCache.active() is not None and any(
+                CompactModuleClassProjectionFamily
+                in detector_type.compact_projection_families()
+                for detector_type in focused_detector_types
+            ):
+                self._prewarm_compact_class_repository_context()
             parallel_focused = [
                 item
                 for item in focused_missing
@@ -5908,18 +5944,30 @@ class IncrementalAnalysisCacheResolver:
                 and _analysis_process_pool_mp_context() is not None
             )
             focused_results: list[
-                tuple[GlobalDetectorAnalysisCacheIdentity, list[RefactorFinding]]
+                tuple[
+                    type[IssueDetector],
+                    GlobalDetectorAnalysisCacheIdentity,
+                    GlobalDetectorAnalysisCacheIdentity | None,
+                    list[RefactorFinding],
+                ]
             ] = []
             serial_results: list[
-                tuple[GlobalDetectorAnalysisCacheIdentity, list[RefactorFinding]]
+                tuple[
+                    type[IssueDetector],
+                    GlobalDetectorAnalysisCacheIdentity,
+                    GlobalDetectorAnalysisCacheIdentity | None,
+                    list[RefactorFinding],
+                ]
             ] = []
             includes_report_path = self._report_scope.includes_report_path
 
             def _run_serial_focused() -> None:
-                for detector_type, identity, _projection_identity in serial_focused:
+                for detector_type, identity, projection_identity in serial_focused:
                     serial_results.append(
                         (
+                            detector_type,
                             identity,
+                            projection_identity,
                             detector_type().detect_focused_report_scope(
                                 self._modules,
                                 self._config,
@@ -5940,24 +5988,28 @@ class IncrementalAnalysisCacheResolver:
                         focused_worker_plan.effective_worker_count,
                         lambda batch: [
                             (
+                                detector_type,
                                 identity,
+                                projection_identity,
                                 detector_type().detect_focused_report_scope(
                                     module_context,
                                     config,
                                     includes_report_path,
                                 ),
                             )
-                            for detector_type, identity, _projection_identity in batch
+                            for detector_type, identity, projection_identity in batch
                         ],
                         parent_task=_run_serial_focused if serial_focused else None,
                     )
                 )
                 focused_results.extend(serial_results)
             else:
-                for detector_type, identity, _projection_identity in parallel_focused:
+                for detector_type, identity, projection_identity in parallel_focused:
                     focused_results.append(
                         (
+                            detector_type,
                             identity,
+                            projection_identity,
                             detector_type().detect_focused_report_scope(
                                 self._modules,
                                 self._config,
@@ -5967,8 +6019,23 @@ class IncrementalAnalysisCacheResolver:
                     )
                 _run_serial_focused()
                 focused_results.extend(serial_results)
-            for identity, detector_findings in focused_results:
+            self._family_projection_signatures.clear_misses()
+            for (
+                detector_type,
+                identity,
+                projection_identity,
+                detector_findings,
+            ) in focused_results:
                 self._analysis_cache.store(identity, detector_findings)
+                resolved_projection_identity = (
+                    projection_identity
+                    if projection_identity is not None
+                    else self._focused_projection_cache_identity(detector_type)
+                )
+                if resolved_projection_identity is not None:
+                    self._analysis_cache.store(
+                        resolved_projection_identity, detector_findings
+                    )
                 findings.extend(detector_findings)
 
         cache_status = AnalysisCacheStatus.from_reused_item_count(hit_count)
@@ -6002,7 +6069,7 @@ class IncrementalAnalysisCacheResolver:
             for entry in missing_entries
             if not entry.focused_scope_detector
             for family in entry.detector_type.compact_projection_families()
-            if not family.focused_report_local_only
+            if not self._is_focused_report_local_family(family)
         ]
         if needs_class_context:
             full_repo_families_list.append(CompactModuleClassProjectionFamily)
@@ -6013,54 +6080,93 @@ class IncrementalAnalysisCacheResolver:
                 full_repo_families,
                 self._analysis_workers,
             )
-        if self._report_scope is not None:
-            modules_by_family: dict[type[CollectedFamily], dict[int, ParsedModule]] = {}
-            full_repo_family_set = frozenset(full_repo_families)
-            for entry in missing_entries:
-                if not entry.focused_scope_detector:
-                    continue
-                prewarm_plan = entry.detector_type.focused_prewarm_plan(
-                    module_context,
-                    self._report_scope.includes_report_path,
-                )
-                if prewarm_plan is None:
-                    continue
+        self._prewarm_focused_detector_families(
+            tuple(
+                entry.detector_type
+                for entry in missing_entries
+                if entry.focused_scope_detector
+            ),
+            skip_families=frozenset(full_repo_families),
+        )
+        if needs_class_context and ScanCache.active() is not None:
+            self._prewarm_compact_class_repository_context()
+
+    @staticmethod
+    def _is_focused_report_local_family(family: type[CollectedFamily]) -> bool:
+        return bool(family.focused_report_local_only)
+
+    def _prewarm_focused_detector_families(
+        self,
+        detector_types: Sequence[type[IssueDetector]],
+        *,
+        skip_families: frozenset[type[CollectedFamily]] = frozenset(),
+    ) -> None:
+        if self._report_scope is None or not detector_types:
+            return
+        module_context = self._modules
+        includes_report_path = self._report_scope.includes_report_path
+        modules_by_family: dict[type[CollectedFamily], dict[int, ParsedModule]] = {}
+        report_modules: tuple[ParsedModule, ...] | None = None
+        for detector_type in detector_types:
+            prewarm_plan = detector_type.focused_prewarm_plan(
+                module_context,
+                includes_report_path,
+            )
+            if prewarm_plan is not None:
                 plan_modules, plan_families = prewarm_plan
                 for family in plan_families:
-                    if family in full_repo_family_set:
+                    if family in skip_families:
                         continue
                     mod_map = modules_by_family.setdefault(family, {})
                     for module in plan_modules:
                         mod_map.setdefault(id(module), module)
-            grouped_plans: dict[
-                tuple[int, ...], tuple[tuple[ParsedModule, ...], list[type[CollectedFamily]]]
-            ] = {}
-            for family, mod_map in modules_by_family.items():
-                if not mod_map:
+                continue
+            for family in detector_type.compact_projection_families():
+                if family in skip_families:
                     continue
-                plan_key = tuple(mod_map.keys())
-                bucket = grouped_plans.setdefault(
-                    plan_key, (tuple(mod_map.values()), [])
-                )
-                bucket[1].append(family)
-            for plan_modules_tuple, grouped_families in grouped_plans.values():
-                _prewarm_compact_families(
-                    plan_modules_tuple,
-                    tuple(grouped_families),
-                    self._analysis_workers,
-                )
-        if needs_class_context and ScanCache.active() is not None:
-            class_projections = tuple(
-                cast(CompactModuleClassProjection, projection)
-                for module in module_context
-                for projection in collect_family_items(
-                    module, CompactModuleClassProjectionFamily
-                )
+                if self._is_focused_report_local_family(family):
+                    if report_modules is None:
+                        report_modules = tuple(
+                            module
+                            for module in module_context
+                            if includes_report_path(module.path)
+                        )
+                    target_modules: Sequence[ParsedModule] = report_modules
+                else:
+                    target_modules = module_context
+                mod_map = modules_by_family.setdefault(family, {})
+                for module in target_modules:
+                    mod_map.setdefault(id(module), module)
+        grouped_plans: dict[
+            tuple[int, ...], tuple[tuple[ParsedModule, ...], list[type[CollectedFamily]]]
+        ] = {}
+        for family, mod_map in modules_by_family.items():
+            if not mod_map:
+                continue
+            plan_key = tuple(mod_map.keys())
+            bucket = grouped_plans.setdefault(
+                plan_key, (tuple(mod_map.values()), [])
             )
-            CompactClassRepositoryContext.from_projections(
-                class_projections,
-                self._config,
+            bucket[1].append(family)
+        for plan_modules_tuple, grouped_families in grouped_plans.values():
+            _prewarm_compact_families(
+                plan_modules_tuple,
+                tuple(grouped_families),
+                self._analysis_workers,
             )
+
+    def _prewarm_compact_class_repository_context(self) -> None:
+        class_projections = tuple(
+            cast(CompactModuleClassProjection, projection)
+            for module in self._modules
+            for projection in collect_family_items(
+                module, CompactModuleClassProjectionFamily
+            )
+        )
+        CompactClassRepositoryContext.from_projections(
+            class_projections,
+            self._config,
+        )
 
     def _run_serial_contextual_global_entry(
         self,
@@ -6367,6 +6473,34 @@ class IncrementalAnalysisCacheResolver:
             self._cache_identity.presentation_roots,
         )
 
+    def _projection_cache_signature(
+        self,
+        detector_type: type[IssueDetector],
+    ) -> str | None:
+        families = detector_type.carry_forward_projection_families(
+            same_report_roots=True
+        )
+        if not families:
+            return None
+        return self._family_projection_signatures.context_signature(families)
+
+    def _focused_projection_cache_identity(
+        self,
+        detector_type: type[IssueDetector],
+    ) -> GlobalDetectorAnalysisCacheIdentity | None:
+        """Focused projection cache identity that never collides with unfocused shards."""
+
+        signature = self._projection_cache_signature(detector_type)
+        if signature is None:
+            return None
+        assert self._report_scope is not None
+        return GlobalDetectorAnalysisCacheIdentity.from_global_context(
+            self._config,
+            detector_type,
+            self._report_scope.focused_context_signature(signature),
+            self._cache_identity.presentation_roots,
+        )
+
     def _projection_cache_identity(
         self,
         detector_type: type[IssueDetector],
@@ -6375,12 +6509,7 @@ class IncrementalAnalysisCacheResolver:
     ) -> GlobalDetectorAnalysisCacheIdentity | None:
         """Exact cache identity keyed strictly on `detector_type`'s CollectedFamily inputs."""
 
-        families = detector_type.carry_forward_projection_families(
-            same_report_roots=True
-        )
-        if not families:
-            return None
-        signature = self._family_projection_signatures.context_signature(families)
+        signature = self._projection_cache_signature(detector_type)
         if signature is None:
             return None
         if has_report_filter and not detector_type.allows_unfocused_global_shard():
