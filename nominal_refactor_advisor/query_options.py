@@ -18,6 +18,6 @@ class QueryOptions:
         parser.add_argument('--json', action='store_true', default=default(False),
                             help='Emit machine-readable JSON instead of compact text')
         parser.add_argument('--with', dest='with_roots', action='append', default=default([]), metavar='ROOT',
-                            help="Also report uses inside this sibling repository (repeatable)")
+                            help="Include this sibling repository for cross-repo uses and parallel-paths / shared-members unification clustering (repeatable)")
         parser.add_argument('--timing', action='store_true', default=default(False),
                             help='Print cache hit/miss counts and load timing to stderr')

@@ -43,8 +43,8 @@ UNDERSTAND = AgentTaskSection(
     "Understand code before you read or grep it (static, cached, no imports run):",
     (
         AgentTask("Where is the biggest payoff in this repo?", "nra query leverage ."),
-        AgentTask("Which cross-file families or state owners collapse?", "nra query parallel-paths ."),
-        AgentTask("Which classes share members to hoist into a base?", "nra query shared-members ."),
+        AgentTask("Collapse parallel paths, DTO overlaps & converter chains (-LOC)", "nra query parallel-paths . [--with SIBLING]"),
+        AgentTask("Hoist shared class members into one base (incl. cross-repo)", "nra query shared-members . [--with SIBLING]"),
         AgentTask("How do I cut a layer boundary & rank keystone hubs?", 'nra boundary . --layer-rule "L1 !-> L3"'),
         FILE_CONTEXT,
         CLASS_SHAPE,
@@ -92,13 +92,14 @@ CHANGE = AgentTaskSection(
     ),
 )
 
-MERGE_GATE = AgentTask("Can I merge? (must say NEW: 0)", "nra PATHS --diff-base origin/main --fail-on-new")
+MERGE_GATE = AgentTask("Can I merge? (NEW: 0; Compression -LOC frontier + generalization-tax gate)", "nra PATHS --diff-base origin/main --fail-on-new")
 
 GATE = AgentTaskSection(
     "Prove it before you merge:",
     (
         MERGE_GATE,
         AgentTask("Prove a cleanup PR compressed structure (blocks salami-slicing)", "nra PATHS --diff-base origin/main --fail-on-new --require-compression"),
+        AgentTask("Credit cross-repo net LOC & sibling consumers on multi-repo refactors", "nra PATHS --with SIBLING --diff-base origin/main --fail-on-new --require-compression"),
         AgentTask("Enforce a minimum net LOC + structural reduction", "nra PATHS --diff-base origin/main --fail-on-new --min-net-reduction 20"),
         AgentTask("Bypass repo require-compression on a pure feature PR", "nra PATHS --diff-base origin/main --fail-on-new --allow-zero-compression"),
         AgentTask("Did my refactor change behaviour?", "nra verify --diff-base origin/main --probe probe.py"),
