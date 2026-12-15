@@ -4539,8 +4539,10 @@ class FindingRecipePlanBuilder:
                 label = f"{synth_budget:.1f}s" if synth_budget is not None else "0s"
                 return FindingRecipeSynthesisRecord(
                     finding=scoped[idx],
-                    evaluation=UnprovedRecipePlanEvaluation(
+                    evaluation=RejectedRecipeEvaluation(
+                        evaluation_declaration_type=FindingRecipeFrontierBudget,
                         reason=f"synthesis wall-clock budget ({label}) exhausted before evaluating finding",
+                        needs=(),
                     ),
                 )
             return FindingRecipeSynthesisAttempt(
