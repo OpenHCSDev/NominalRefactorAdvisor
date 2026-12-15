@@ -1691,13 +1691,17 @@ class DeadModuleDetector(
     restated = RestatedFact(
         fact="No scanned module imports or names this module, so whatever it holds is a second copy of what its readers use instead, or nothing.",
         owner="The owner of its behaviour is the module the scan already imports; the dead module owns nothing.",
-        factoring="Delete the module.",
+        factoring=(
+            "Delete the module if internal; if it is a public library module for downstream "
+            "consumers, export it from a cycle-free package above its dependencies or list it "
+            "in [tool.nominal-refactor-advisor] public-modules (or pyproject entry points)."
+        ),
         operations=(DissolveModuleOperation,),
     )
     finding_spec = restated.spec(
         PatternId.DEAD_MODULE,
         "A module nothing imports",
-        "the module deleted, or imported by the entry point that needs it",
+        "the module deleted if internal, exported from a cycle-free package above its dependencies, or declared in [tool.nominal-refactor-advisor] public-modules / entry points",
         "a scanned module no other scanned module imports or names, that is not __init__ or __main__, is declared by no pyproject entry point, is listed by no package-enumerating loader, and has no main guard",
         (),
         (ObservationTag.PARTIAL_VIEW,),

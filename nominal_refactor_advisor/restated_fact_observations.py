@@ -2214,10 +2214,12 @@ def _nearest_pyproject_for_dir(directory: Path) -> Path | None:
 
 @ScanCache.cached
 def _pyproject_entry_point_modules(pyproject: Path) -> frozenset[str]:
-    return frozenset(
+    declared = {
         target.partition(":")[0].strip()
         for _name, target in ProjectEntryPoints.declared_targets(pyproject)
-    )
+    }
+    declared.update(DeclaredRoot.public_modules_for(pyproject))
+    return frozenset(declared)
 
 
 @ScanCache.cached
@@ -2319,6 +2321,7 @@ class ProjectEntryPoints:
                 target.partition(":")[0].strip()
                 for _name, target in cls.declared_targets(pyproject)
             )
+            names.update(DeclaredRoot.public_modules_for(pyproject))
         return cls(frozenset(names))
 
     @classmethod
@@ -2468,6 +2471,10 @@ class UnreachedModules:
             if not module.is_package_entry_file
             and not module.runs_as_script
             and module.module_name not in entry_points.module_names
+            and not any(
+                module.module_name.startswith(f"{entry}.")
+                for entry in entry_points.module_names
+            )
             and not reached_by[module.module_name] - {module.module_name}
             and not any(
                 walk.walks(module.module_name) or walk.walks_file_path(module.file_path)

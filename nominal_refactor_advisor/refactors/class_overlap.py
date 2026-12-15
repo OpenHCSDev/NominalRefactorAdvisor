@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import re
 import builtins
 import collections
 import dataclasses
@@ -42,7 +43,7 @@ from nominal_refactor_advisor.foreign_family import (
     FunctionDefinition,
     NestedScope,
 )
-from nominal_refactor_advisor.probe_owner import ReceiverSpan
+from nominal_refactor_advisor.probe_owner import InferredReceiverType, ReceiverSpan
 from nominal_refactor_advisor.refactors.class_attribute_reads import BasesReaders
 from nominal_refactor_advisor.refactors.class_creation import (
     ClassCreationProof,
@@ -1224,7 +1225,8 @@ class KeywordBinders:
     """
 
     snapshot: CodemodSourceSnapshot
-    DEPTH: ClassVar[int] = 4
+    _dataclass_field_cache: dict[tuple[str, str], bool] = field(default_factory=dict, repr=False, compare=False)
+    DEPTH: ClassVar[int] = 8
     SUPER: ClassVar[str] = f"{builtins.__name__}.{super.__name__}"
     """`super(C, obj)` reads `C`'s MRO to look names up; it never calls `C`."""
     DATACLASS_READERS: ClassVar[frozenset[str]] = frozenset(
@@ -1345,12 +1347,26 @@ class KeywordBinders:
                 return declaring_module, statement
         return None
 
+    @staticmethod
+    def _is_transparent_decorator(decorator: ast.expr) -> str | None:
+        match decorator:
+            case ast.Name(id=name) if name in ("classmethod", "staticmethod", "cache", "lru_cache"):
+                return name
+            case ast.Attribute(value=ast.Name(id="functools"), attr=attr) if attr in ("cache", "lru_cache"):
+                return attr
+            case ast.Call(func=ast.Name(id="lru_cache")):
+                return "lru_cache"
+            case ast.Call(func=ast.Attribute(value=ast.Name(id="functools"), attr="lru_cache")):
+                return "lru_cache"
+            case _:
+                return None
+
     def _scanned_callable(
         self, qualified_name: str
-    ) -> tuple[ParsedModule, ast.FunctionDef | ast.AsyncFunctionDef, bool] | None:
+    ) -> tuple[ParsedModule, ast.FunctionDef | ast.AsyncFunctionDef, bool, str | None] | None:
         """Resolve a scanned top-level function or classmethod/staticmethod.
 
-        Returns `(declaring_module, function_node, skips_first_parameter)`.
+        Returns `(declaring_module, function_node, skips_first_parameter, owner_class)`.
         """
 
         owner, _, name = qualified_name.rpartition(".")
@@ -1363,7 +1379,12 @@ class KeywordBinders:
                         isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef))
                         and statement.name == name
                     ):
-                        return parsed, statement, False
+                        if any(
+                            self._is_transparent_decorator(dec) is None
+                            for dec in statement.decorator_list
+                        ):
+                            return None
+                        return parsed, statement, False, None
                 break
         class_index = self.snapshot.class_overlap_verdicts.class_index
         if class_index.class_for(owner) is None:
@@ -1375,13 +1396,16 @@ class KeywordBinders:
         if method_decl is None:
             return None
         declaring_module, statement = method_decl
-        decorators = {
-            dec.id for dec in statement.decorator_list if isinstance(dec, ast.Name)
-        }
-        if classmethod.__name__ in decorators:
-            return declaring_module, statement, True
-        if staticmethod.__name__ in decorators:
-            return declaring_module, statement, False
+        decorator_kinds: set[str] = set()
+        for dec in statement.decorator_list:
+            kind = self._is_transparent_decorator(dec)
+            if kind is None:
+                return None
+            decorator_kinds.add(kind)
+        if classmethod.__name__ in decorator_kinds:
+            return declaring_module, statement, True, owner
+        if staticmethod.__name__ in decorator_kinds:
+            return declaring_module, statement, False, None
         return None
 
     def _scanned_instance_methods(
@@ -1428,17 +1452,12 @@ class KeywordBinders:
                 return None
             declaring_module, statement = method_decl
             if statement.decorator_list:
-                decorator_names = tuple(
-                    dec.id for dec in statement.decorator_list if isinstance(dec, ast.Name)
-                )
-                if len(decorator_names) != len(statement.decorator_list):
+                decorator_kinds = [
+                    self._is_transparent_decorator(dec) for dec in statement.decorator_list
+                ]
+                if any(kind is None for kind in decorator_kinds):
                     return None
-                if any(
-                    dec not in (classmethod.__name__, staticmethod.__name__)
-                    for dec in decorator_names
-                ):
-                    return None
-                skips_first = staticmethod.__name__ not in decorator_names
+                skips_first = staticmethod.__name__ not in decorator_kinds
             else:
                 skips_first = True
             implementations.append((declaring_module, statement, skips_first))
@@ -1453,12 +1472,19 @@ class KeywordBinders:
         *,
         skips_first: bool,
         depth: int,
+        owner_class: str | None = None,
+        seen_dataclass_fields: frozenset[tuple[str, str]] = frozenset(),
     ) -> bool:
         parameter = self.parameter(
             function, call, argument, skip_first_positional=skips_first
         )
         if parameter is None:
             return False
+        cls_param = (
+            function.args.args[0].arg
+            if owner_class is not None and skips_first and function.args.args
+            else None
+        )
         parents = reader.syntax_index.parent_index
         for node in ast.walk(function):
             if not (isinstance(node, ast.Name) and node.id == parameter):
@@ -1466,24 +1492,320 @@ class KeywordBinders:
             if not isinstance(node.ctx, ast.Load):
                 return False
             parent = parents.get(node)
+            if isinstance(parent, ast.keyword) and isinstance(parents.get(parent), ast.Call):
+                parent = parents.get(parent)
             match parent:
                 case ast.arg() | ast.Compare():
+                    continue
+                case ast.Attribute(value=value, attr=attr, ctx=ast.Load()) if (
+                    value is node
+                    and attr not in ("__init__", "__new__", "__call__")
+                ):
+                    grandparent = parents.get(parent)
+                    if isinstance(grandparent, ast.Call) and grandparent.func is parent:
+                        if self._target_classmethod_safe(attr, depth + 1, seen_dataclass_fields):
+                            continue
+                        return False
                     continue
                 case ast.Call(func=ast.Name(id="isinstance" | "issubclass")):
                     continue
                 # Built by name alone: no position for a reordered field to shift.
                 case ast.Call(func=func, args=[]) if func is node:
                     continue
-                case ast.Call() if self.call_binds_by_keyword(reader, parent, node, depth + 1):
+                case ast.Call() if self.call_binds_by_keyword(
+                    reader,
+                    parent,
+                    node,
+                    depth + 1,
+                    owner_class=owner_class,
+                    cls_param=cls_param,
+                    seen_dataclass_fields=seen_dataclass_fields,
+                ):
                     continue
             return False
         return True
 
+    def _dataclass_field_for_argument(
+        self, class_symbol: str, call: ast.Call, argument: ast.expr
+    ) -> str | None:
+        for keyword in call.keywords:
+            if keyword.value is argument and keyword.arg is not None:
+                return keyword.arg
+        if argument in call.args:
+            position = call.args.index(argument)
+            params = self.snapshot.class_overlap_verdicts.class_index.construction_parameters(
+                class_symbol
+            )
+            if position < len(params):
+                return params[position]
+        return None
+
+    def _dataclass_stores_without_positional_call(
+        self,
+        class_symbol: str,
+        call: ast.Call,
+        argument: ast.expr,
+        depth: int,
+        seen_dataclass_fields: frozenset[tuple[str, str]],
+    ) -> bool:
+        """Prove a scanned `@dataclass` constructor stores `argument` in a field that is never
+        called positionally or handed to an unproved callee."""
+
+        class_index = self.snapshot.class_overlap_verdicts.class_index
+        indexed = class_index.class_for(class_symbol)
+        if indexed is None or indexed.dataclass_declaration is None:
+            return False
+        verdicts = self.snapshot.class_overlap_verdicts
+        mro = verdicts.linearized(class_symbol)
+        if any(
+            (cls_facts := class_index.class_for(sym)) is not None
+            and any(member in cls_facts.method_names for member in ("__init__", "__new__"))
+            for sym in mro
+        ):
+            return False
+        field_name = self._dataclass_field_for_argument(class_symbol, call, argument)
+        if field_name is None:
+            return False
+        cache_key = (class_symbol, field_name)
+        if cache_key in seen_dataclass_fields:
+            return True
+        cached = self._dataclass_field_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        next_seen = seen_dataclass_fields | {cache_key}
+        related_symbols = (
+            frozenset(sym for sym in mro if sym in class_index.classes_by_symbol)
+            | frozenset(class_index.descendant_symbols(class_symbol))
+        )
+        related_simple_names = frozenset(
+            sym.rpartition(".")[2] for sym in related_symbols
+        )
+        related_modules = frozenset(
+            sym.rpartition(".")[0] for sym in related_symbols
+        )
+        suspect_sites: list[tuple[ParsedModule, ast.Attribute, ast.AST | None, ReceiverSpan]] = []
+        related_name_pattern = re.compile(
+            r"\b(?:" + "|".join(re.escape(name) for name in sorted(related_simple_names)) + r")\b"
+        )
+        for parsed in self.snapshot.parsed_modules:
+            if parsed.module_name not in related_modules and not related_name_pattern.search(
+                parsed.source
+            ):
+                continue
+            parents = parsed.syntax_index.parent_index
+            for idx in parsed.syntax_index.node_indices_by_type.get(ast.Attribute, ()):
+                attr_node = parsed.syntax_index.depth_first_nodes[idx]
+                assert isinstance(attr_node, ast.Attribute)
+                if attr_node.attr != field_name or not isinstance(attr_node.ctx, ast.Load):
+                    continue
+                if isinstance(attr_node.value, ast.Name) and attr_node.value.id == "self":
+                    cur: ast.AST | None = parents.get(attr_node)
+                    enclosing_cls: ast.ClassDef | None = None
+                    while cur is not None:
+                        if isinstance(cur, ast.ClassDef):
+                            enclosing_cls = cur
+                            break
+                        cur = parents.get(cur)
+                    if enclosing_cls is not None and f"{parsed.module_name}.{enclosing_cls.name}" not in related_symbols:
+                        continue
+                parent = parents.get(attr_node)
+                if isinstance(parent, ast.Compare):
+                    continue
+                if isinstance(parent, ast.Call) and parent.func is attr_node and not parent.args:
+                    continue
+                if (
+                    isinstance(parent, ast.Attribute)
+                    and parent.value is attr_node
+                    and isinstance(parent.ctx, ast.Load)
+                    and parent.attr not in ("__init__", "__new__", "__call__")
+                ):
+                    grandparent = parents.get(parent)
+                    if not (isinstance(grandparent, ast.Call) and grandparent.func is parent):
+                        continue
+                suspect_sites.append(
+                    (parsed, attr_node, parent, ReceiverSpan.of(parsed.file_path, attr_node.value))
+                )
+        if not suspect_sites:
+            return True
+        receiver_answers = self.snapshot.type_checker.receiver_types(
+            tuple(span for _, _, _, span in suspect_sites)
+        )
+        has_dynamic_getattr = any(
+            class_index.declared_member(sym, "__getattr__").answer(DeclaringClass())
+            or class_index.declared_member(sym, "__getattribute__").answer(DeclaringClass())
+            for sym in related_symbols
+        )
+        known_related_attr_set: set[str] = set()
+        for sym in related_symbols:
+            known_related_attr_set.update(class_index.construction_parameters(sym))
+            cls_info = class_index.class_for(sym)
+            if cls_info is not None:
+                known_related_attr_set.update(cls_info.member_binding_names)
+        known_related_attrs = frozenset(known_related_attr_set)
+        for parsed, attr_node, parent, span in suspect_sites:
+            answer = receiver_answers.get(span)
+            if isinstance(answer, InferredReceiverType):
+                candidates = (*answer.classes, *answer.families)
+                if candidates and not any(sym in related_symbols for sym in candidates):
+                    continue
+                if not candidates and answer.spelled and not any(
+                    tok in answer.spelled for tok in ("Any", "Unknown", "object")
+                ):
+                    continue
+                if not candidates and not has_dynamic_getattr and isinstance(attr_node.value, ast.Name):
+                    # Unannotated/Any local variable: if the same scope accesses an attribute on it
+                    # that does not exist anywhere on `related_symbols`, it cannot be one of them.
+                    parents = parsed.syntax_index.parent_index
+                    scope: ast.AST | None = parents.get(attr_node)
+                    while scope is not None and not isinstance(
+                        scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Module)
+                    ):
+                        scope = parents.get(scope)
+                    if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        var_name = attr_node.value.id
+                        param_ann = next(
+                            (
+                                arg.annotation
+                                for arg in (
+                                    *scope.args.posonlyargs,
+                                    *scope.args.args,
+                                    *scope.args.kwonlyargs,
+                                )
+                                if arg.arg == var_name and arg.annotation is not None
+                            ),
+                            None,
+                        )
+                        if param_ann is not None:
+                            ann_text = ast.unparse(param_ann)
+                            if not related_name_pattern.search(ann_text) and not re.search(
+                                r"\b(?:Any|object|Protocol|TypeVar)\b", ann_text
+                            ):
+                                continue
+                        accessed = {
+                            node.attr
+                            for node in ast.walk(scope)
+                            if isinstance(node, ast.Attribute)
+                            and isinstance(node.value, ast.Name)
+                            and node.value.id == var_name
+                        }
+                        if any(
+                            a not in known_related_attrs and not a.startswith("__")
+                            for a in accessed
+                        ):
+                            continue
+            # Receiver is (or may be) an instance of `class_symbol` / its hierarchy.
+            parents = parsed.syntax_index.parent_index
+            call_parent = parent
+            if isinstance(call_parent, ast.keyword) and isinstance(parents.get(call_parent), ast.Call):
+                call_parent = parents.get(call_parent)
+            if isinstance(call_parent, ast.Call):
+                if call_parent.func is attr_node:
+                    if call_parent.args:
+                        return False
+                    continue
+                if self.call_binds_by_keyword(
+                    parsed, call_parent, attr_node, depth + 1, seen_dataclass_fields=next_seen
+                ):
+                    continue
+                return False
+            if isinstance(parent, ast.Compare) and all(
+                isinstance(op, (ast.Is, ast.IsNot, ast.Eq, ast.NotEq, ast.In, ast.NotIn))
+                for op in parent.ops
+            ):
+                continue
+            if (
+                isinstance(parent, ast.Attribute)
+                and parent.value is attr_node
+                and parent.attr not in ("__init__", "__new__", "__call__")
+            ):
+                grandparent = parents.get(parent)
+                if isinstance(grandparent, ast.Call) and grandparent.func is parent:
+                    # Calling a classmethod on `self.<field>` (e.g. `self.target._column_list(...)`):
+                    # safe if the method on the receiver hierarchy never calls `cls(...)` positionally.
+                    if self._target_classmethod_safe(parent.attr, depth + 1, next_seen):
+                        continue
+                    return False
+                continue
+            self._dataclass_field_cache[cache_key] = False
+            return False
+        self._dataclass_field_cache[cache_key] = True
+        return True
+
+    def _target_classmethod_safe(
+        self, method_name: str, depth: int, seen_dataclass_fields: frozenset[tuple[str, str]]
+    ) -> bool:
+        if depth > self.DEPTH:
+            return False
+        class_index = self.snapshot.class_overlap_verdicts.class_index
+        implementations: list[tuple[ParsedModule, ast.FunctionDef | ast.AsyncFunctionDef, str]] = []
+        seen_decl: set[str] = set()
+        for sym in class_index.classes_by_symbol:
+            declaring = class_index.declared_member(sym, method_name).answer(DeclaringClass())
+            for decl_sym in declaring:
+                if decl_sym in seen_decl:
+                    continue
+                seen_decl.add(decl_sym)
+                method_decl = self._method_declaration_node(decl_sym, method_name)
+                if method_decl is None:
+                    continue
+                mod, fn = method_decl
+                kinds = [self._is_transparent_decorator(d) for d in fn.decorator_list]
+                if classmethod.__name__ not in kinds:
+                    continue
+                if any(k is None for k in kinds):
+                    return False
+                implementations.append((mod, fn, decl_sym))
+        if not implementations:
+            return False
+        for mod, fn, decl_sym in implementations:
+            if not fn.args.args:
+                return False
+            cls_name = fn.args.args[0].arg
+            parents = mod.syntax_index.parent_index
+            for node in ast.walk(fn):
+                if not (isinstance(node, ast.Name) and node.id == cls_name and isinstance(node.ctx, ast.Load)):
+                    continue
+                parent = parents.get(node)
+                if isinstance(parent, ast.Call) and parent.func is node and parent.args:
+                    return False
+        return True
+
     def call_binds_by_keyword(
-        self, module: ParsedModule, call: ast.Call, argument: ast.expr, depth: int
+        self,
+        module: ParsedModule,
+        call: ast.Call,
+        argument: ast.expr,
+        depth: int,
+        *,
+        owner_class: str | None = None,
+        cls_param: str | None = None,
+        seen_dataclass_fields: frozenset[tuple[str, str]] = frozenset(),
     ) -> bool:
         if depth > self.DEPTH or argument is call.func:
             return False
+        if owner_class is not None and cls_param is not None:
+            if isinstance(call.func, ast.Name) and call.func.id == cls_param:
+                return self._dataclass_stores_without_positional_call(
+                    owner_class, call, argument, depth, seen_dataclass_fields
+                )
+            if (
+                isinstance(call.func, ast.Attribute)
+                and isinstance(call.func.value, ast.Name)
+                and call.func.value.id == cls_param
+            ):
+                resolved_cls_method = self._scanned_callable(f"{owner_class}.{call.func.attr}")
+                if resolved_cls_method is not None:
+                    reader, function, skips_first, method_owner = resolved_cls_method
+                    return self._function_binds_parameter_by_keyword(
+                        reader,
+                        function,
+                        call,
+                        argument,
+                        skips_first=skips_first,
+                        depth=depth,
+                        owner_class=method_owner,
+                        seen_dataclass_fields=seen_dataclass_fields,
+                    )
         # A function body looks a global up when it runs: the module's final binding.
         witness = self.snapshot.module_binding_proof.reference_or_builtin_witness_at(
             module, call.func, line=len(module.source.splitlines()) + 1
@@ -1498,6 +1820,7 @@ class KeywordBinders:
                     argument,
                     skips_first=skips_first,
                     depth=depth,
+                    seen_dataclass_fields=seen_dataclass_fields,
                 )
                 for reader, function, skips_first in instance_methods
             )
@@ -1536,8 +1859,10 @@ class KeywordBinders:
             return True
         resolved = self._scanned_callable(witness.qualified_name)
         if resolved is None:
-            return False
-        reader, function, skips_first = resolved
+            return self._dataclass_stores_without_positional_call(
+                witness.qualified_name, call, argument, depth, seen_dataclass_fields
+            )
+        reader, function, skips_first, method_owner = resolved
         return self._function_binds_parameter_by_keyword(
             reader,
             function,
@@ -1545,6 +1870,8 @@ class KeywordBinders:
             argument,
             skips_first=skips_first,
             depth=depth,
+            owner_class=method_owner,
+            seen_dataclass_fields=seen_dataclass_fields,
         )
 
     def declared(self, module: ParsedModule) -> frozenset[str]:
