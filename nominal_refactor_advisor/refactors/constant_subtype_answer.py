@@ -12,6 +12,8 @@ declaration itself is deleted in the same recipe.
 from __future__ import annotations
 
 import ast
+from nominal_refactor_advisor.class_index import CompactIndexedClass
+from collections.abc import Mapping
 import keyword as keyword_module
 from abc import ABC, abstractmethod
 from collections import Counter
@@ -2240,6 +2242,98 @@ class AnswerBranchPushProofABC(ConsumerBranchProofBase, ABC):
         return start, end, site.render_call_replacement(call, line_indent)
 
 
+_KNOWN_STDLIB_BASES: frozenset[str] = frozenset(
+    {"object", "ABC", "Generic", "Protocol", "NamedTuple"}
+)
+
+
+class _ReceiverAttrNameProbe(ast.NodeVisitor):
+    """Extract the bare Name.id from an Attribute.value without isinstance()."""
+
+    def __init__(self) -> None:
+        self._name: str | None = None
+
+    def name_id(self, node: ast.AST) -> str | None:
+        self._name = None
+        self.visit(node)
+        return self._name
+
+    def visit_Name(self, node: ast.Name) -> None:
+        self._name = node.id
+
+    def generic_visit(self, node: ast.AST) -> None:
+        return
+
+
+class _ReceiverAttrAccessCollector(ast.NodeVisitor):
+    """Collect `<receiver>.<attr>` attribute accesses in pushed method statements."""
+
+    def __init__(self, receiver: str) -> None:
+        self._receiver = receiver
+        self.attrs: list[str] = []
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if _ReceiverAttrNameProbe().name_id(node.value) == self._receiver:
+            if not (node.attr.startswith("__") and node.attr.endswith("__")):
+                self.attrs.append(node.attr)
+        self.generic_visit(node)
+
+
+def _validate_pushed_receiver_attributes(
+    classes: Mapping[str, CompactIndexedClass],
+    target_symbol: str,
+    receiver: str,
+    statements: tuple[ast.stmt, ...],
+) -> None:
+    """Reject pushing statements that access undeclared `<receiver>.<attr>` members."""
+    collector = _ReceiverAttrAccessCollector(receiver)
+    for stmt in statements:
+        collector.visit(stmt)
+    if not collector.attrs:
+        return
+    if target_symbol not in classes:
+        return
+    declared: set[str] = set()
+    visited: set[str] = set()
+    stack: list[str] = [target_symbol]
+    while stack:
+        sym = stack.pop()
+        if sym in visited:
+            continue
+        visited.add(sym)
+        cls_info = classes.get(sym)
+        if cls_info is None:
+            return
+        if not cls_info.base_references_are_complete:
+            return
+        non_stdlib_bases = [
+            b for b in cls_info.declared_base_names if b not in _KNOWN_STDLIB_BASES
+        ]
+        if len(non_stdlib_bases) > len(cls_info.resolved_base_symbols):
+            return
+        declared.update(cls_info.method_names)
+        for decl in cls_info.direct_member_declarations:
+            declared.add(decl.name)
+        for body_decl in cls_info.body_declarations:
+            declared.add(body_decl.name)
+        for attr_name, _ in cls_info.init_attribute_annotations:
+            declared.add(attr_name)
+        for attr_name, _ in cls_info.init_attribute_calls:
+            declared.add(attr_name)
+        for base_sym in cls_info.resolved_base_symbols:
+            if base_sym not in classes:
+                return
+            stack.append(base_sym)
+    for attr in collector.attrs:
+        if attr not in declared:
+            target_qual = classes[target_symbol].qualname
+            raise NeedsInput(
+                f"pushed body accesses `{receiver}.{attr}` which is not declared on "
+                f"`{target_qual}` or its MRO",
+                NeededInput.SOURCE_CHANGE,
+            )
+
+
 @dataclass(frozen=True, kw_only=True)
 class ConstantAnswerPushProof(AnswerBranchPushProofABC):
     """One consumer branch on a constant subtype answer proved safe to push onto its family."""
@@ -2449,6 +2543,9 @@ class ConstantAnswerPushProof(AnswerBranchPushProofABC):
                 )
                 for sym, val in override_symbols
             )
+            _validate_pushed_receiver_attributes(classes, owner_symbol, site.kind.receiver, base_body)
+            for (sym, _), (_, ov_body) in zip(override_symbols, overrides):
+                _validate_pushed_receiver_attributes(classes, sym, site.kind.receiver, ov_body)
             captured_args: tuple[CapturedArgument, ...] = ()
             is_async = isinstance(function, ast.AsyncFunctionDef)
             local_exclusions = frozenset(
@@ -2497,6 +2594,9 @@ class ConstantAnswerPushProof(AnswerBranchPushProofABC):
                 outer_receiver_aliases=outer_receiver_aliases,
                 enclosing_locals=enclosing_locals,
             )
+            _validate_pushed_receiver_attributes(classes, owner_symbol, receiver, base_body)
+            for (sym, _), (_, ov_body) in zip(override_symbols, overrides):
+                _validate_pushed_receiver_attributes(classes, sym, receiver, ov_body)
             parsed_source = snapshot.parsed_module_for_source_path(source_path)
             captured_args, forwarded_names = _forward_unimportable_consumer_globals(
                 snapshot,

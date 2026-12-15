@@ -27,6 +27,7 @@ containers within a module:
 from __future__ import annotations
 
 import ast
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
 import hashlib
 import json
 import re
@@ -1216,6 +1217,31 @@ class ExtractRepeatedLiteralRosterOperation(RepositorySourceReprovedOperation):
         return proof.edits(snapshot, self.rationale_text(proof.rationale()))
 
 
+def _covered_class_family_for_roster(
+    class_index: CompactClassFamilyIndex,
+    literals: tuple[str, ...],
+) -> str | None:
+    """Return a parent qualname if `literals` enumerates its concrete subclass names."""
+    literal_set = frozenset(literals)
+    if len(literal_set) < 2:
+        return None
+    classes = class_index.classes_by_symbol
+    children_by_parent: dict[str, set[str]] = {}
+    for sym, cls_info in classes.items():
+        if cls_info.is_abstract:
+            continue
+        for base_sym in cls_info.resolved_base_symbols:
+            if base_sym in classes:
+                children_by_parent.setdefault(base_sym, set()).add(cls_info.simple_name)
+    for parent_sym, concrete_names in children_by_parent.items():
+        if len(concrete_names) < 2:
+            continue
+        overlap = literal_set & concrete_names
+        if len(overlap) >= 2 and (len(overlap) / len(concrete_names)) >= 0.5:
+            return classes[parent_sym].qualname
+    return None
+
+
 class RepeatedLiteralRosterFindingRecipeSynthesizer(
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
@@ -1290,6 +1316,17 @@ class RepeatedLiteralRosterFindingRecipeSynthesizer(
         existing_name = kind.existing_constant_name(
             module_node, occurrences, parents, literals
         )
+        if existing_name is None:
+            covered_family = _covered_class_family_for_roster(
+                snapshot.overlap_class_index, literals
+            )
+            if covered_family is not None:
+                return self.rejected_evaluation(
+                    f"hoisting {literals!r} into a module constant would immediately "
+                    f"violate `latent_implementation_roster` for `{covered_family}`; "
+                    "derive the roster from the class family registry instead",
+                    (NeededInput.OWNER_PICK,),
+                )
         constant_name = (
             existing_name
             if existing_name is not None

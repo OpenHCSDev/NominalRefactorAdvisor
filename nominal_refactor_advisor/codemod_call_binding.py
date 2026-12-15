@@ -386,6 +386,7 @@ class _NestedSyntaxProbe(ast.NodeVisitor):
         self._attr_pair: tuple[str, str] | None = None
         self._is_super = False
         self._super_method: str | None = None
+        self._direct_callee: str | None = None
 
     def name_id(self, node: ast.AST) -> str | None:
         self._name = None
@@ -407,14 +408,36 @@ class _NestedSyntaxProbe(ast.NodeVisitor):
         self.visit(call_node.func)
         return self._super_method
 
+    def direct_callee_names(self, node: ast.AST) -> frozenset[str] | None:
+        self._direct_callee = None
+        self._ifexp_branches: tuple[ast.AST, ast.AST] | None = None
+        self.visit(node)
+        if self._direct_callee is not None:
+            return frozenset({self._direct_callee})
+        if self._ifexp_branches is not None:
+            left = _NestedSyntaxProbe().direct_callee_names(self._ifexp_branches[0])
+            right = _NestedSyntaxProbe().direct_callee_names(self._ifexp_branches[1])
+            if left is not None and right is not None:
+                return left | right
+        return None
+
+    def visit_IfExp(self, node: ast.IfExp) -> None:
+        self._ifexp_branches = (node.body, node.orelse)
+
     def visit_Name(self, node: ast.Name) -> None:
         self._name = node.id
+        self._direct_callee = node.id
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
+        self._direct_callee = node.attr
         sub = _NestedSyntaxProbe()
         base_name = sub.name_id(node.value)
         if base_name is not None:
             self._attr_pair = (base_name, node.attr)
+        else:
+            nested_pair = sub.attr_target(node.value)
+            if nested_pair is not None:
+                self._attr_pair = (f"{nested_pair[0]}.{nested_pair[1]}", node.attr)
         if sub.is_super_call(node.value):
             self._super_method = node.attr
 
@@ -507,15 +530,24 @@ def _is_unrelated_super_call_on_line(
     owner_class = owner_parts[-2] if len(owner_parts) >= 2 else ""
     if owner_class in summary.escaped_target_names:
         return False
-    forbidden = (
-        summary.leaf_names | summary.escaped_attr_names | summary.escaped_target_names
+    forbidden_callees = (
+        summary.leaf_names
+        | summary.escaped_attr_names
+        | frozenset({"__call__", "eval", "exec"})
     )
+    forbidden_args = summary.leaf_names | summary.escaped_attr_names
+    probe = _NestedSyntaxProbe()
     for call_node in calls_on_line:
-        if not _NestedSyntaxProbe().is_super_call(call_node):
-            method_name = _NestedSyntaxProbe().super_call_method(call_node)
-            if method_name is None or method_name in summary.escaped_attr_names:
+        if probe.is_super_call(call_node):
+            pass
+        elif (super_method := probe.super_call_method(call_node)) is not None:
+            if super_method in summary.escaped_attr_names:
                 return False
-        arg_visitor = _CallArgsMentionVisitor(forbidden)
+        else:
+            callee_names = probe.direct_callee_names(call_node.func)
+            if callee_names is None or bool(callee_names & forbidden_callees):
+                return False
+        arg_visitor = _CallArgsMentionVisitor(forbidden_args)
         for arg in call_node.args:
             arg_visitor.visit(arg)
         for kw in call_node.keywords:
@@ -747,7 +779,11 @@ class ChangedCallBindingProof:
             owner_symbol == enc or owner_symbol.startswith(f"{enc}.")
             for enc in summary.enclosing_symbols
         ):
-            return False
+            if not summary.escaped_attr_names:
+                return False
+            return _is_unrelated_super_call_on_line(
+                module, owner_symbol, line, summary, call_nodes_cache
+            )
         if not summary.escaped_attr_names:
             return True
         return _is_unrelated_super_call_on_line(
@@ -809,6 +845,47 @@ class ChangedCallBindingProof:
             for call_node in calls_on_line
         )
 
+    def _attribute_escaped_pure_rename_nested_symbols(
+        self,
+        nested_summaries: Mapping[str, _NestedEscapeSummary],
+    ) -> frozenset[str]:
+        """Nested functions that only escape via attribute monkey-patch and only rename parameters."""
+        exempt: set[str] = set()
+        for change in self.changes:
+            if len(change.before) != len(change.after):
+                continue
+            pure_rename = True
+            for old_decl, new_decl in zip(change.before, change.after):
+                old_params = old_decl.call_signature.parameters
+                new_params = new_decl.call_signature.parameters
+                if len(old_params) != len(new_params):
+                    pure_rename = False
+                    break
+                if any(
+                    op.kind != np.kind or type(op) is not type(np)
+                    for op, np in zip(old_params, new_params)
+                ):
+                    pure_rename = False
+                    break
+            if not pure_rename:
+                continue
+            module_paths = {m.module_name: m.file_path for m in self.modules}
+            file_paths = {
+                module_paths[decl.identity.module_name]
+                for decl in change.after
+                if decl.identity.module_name in module_paths
+            }
+            if not file_paths:
+                continue
+            if all(
+                (summary := nested_summaries.get(fp)) is not None
+                and not summary.unbounded_escape
+                and bool(summary.escaped_attr_names)
+                for fp in file_paths
+            ):
+                exempt.add(change.symbol)
+        return frozenset(exempt)
+
     def require_closed(self) -> None:
         for change in self.parameter_changes:
             change.require_unique_declarations()
@@ -866,19 +943,32 @@ class ChangedCallBindingProof:
             bound_source_symbols.update(
                 declaration.identity.symbol for declaration in declarations
             )
-        missing = frozenset(self.changed_symbols) - bound_source_symbols
+        attribute_escaped_pure_renames = self._attribute_escaped_pure_rename_nested_symbols(
+            nested_summaries
+        )
+        missing = (
+            frozenset(self.changed_symbols)
+            - bound_source_symbols
+            - attribute_escaped_pure_renames
+        )
         if missing:
             raise ValueError(
                 "Native invocation coverage remains open for " + ", ".join(sorted(missing))
             )
-        self.require_call_family(
-            self.before,
-            {change.symbol: change.before for change in self.parameter_changes},
+        family_changes = tuple(
+            change
+            for change in self.parameter_changes
+            if change.symbol not in attribute_escaped_pure_renames
         )
-        self.require_call_family(
-            self.after,
-            {change.symbol: change.after for change in self.parameter_changes},
-        )
+        if family_changes:
+            self.require_call_family(
+                self.before,
+                {change.symbol: change.before for change in family_changes},
+            )
+            self.require_call_family(
+                self.after,
+                {change.symbol: change.after for change in family_changes},
+            )
 
     def require_call_family(
         self,
