@@ -687,11 +687,14 @@ class SemanticDescentModuleSignature(SemanticDescentModuleFamilySignature):
         cls,
         identity: PythonModulePathIdentity,
         roots: tuple[Path | str, ...],
+        *,
+        source_hash_for_path: Callable[[Path], str] | None = None,
     ) -> SemanticDescentModuleSignature:
+        hash_fn = _source_file_hash if source_hash_for_path is None else source_hash_for_path
         return cls(
             path=checkout_relative_path(identity.path, roots),
             parsed_import_name=identity.import_name,
-            source_hash=_source_file_hash(identity.path),
+            source_hash=hash_fn(identity.path),
         )
 
 
@@ -746,6 +749,7 @@ class SemanticDescentGraphCacheIdentity:
         identities: tuple[PythonModulePathIdentity, ...],
         *,
         roots: tuple[Path | str, ...] | None = None,
+        source_hash_for_path: Callable[[Path], str] | None = None,
     ) -> SemanticDescentGraphCacheIdentity:
         effective_roots = (
             inferred_checkout_roots(tuple(identity.path for identity in identities))
@@ -762,6 +766,7 @@ class SemanticDescentGraphCacheIdentity:
                         SemanticDescentModuleSignature.from_path_identity(
                             identity,
                             effective_roots,
+                            source_hash_for_path=source_hash_for_path,
                         )
                         for identity in identities
                     ),
@@ -777,6 +782,7 @@ class SemanticDescentGraphCacheIdentity:
         roots: tuple[Path, ...],
         *,
         source_policy: PythonSourcePathPolicy | None = None,
+        source_hash_for_path: Callable[[Path], str] | None = None,
     ) -> SemanticDescentGraphCacheIdentity:
         return cls.from_path_identities(
             python_module_path_identities_for_roots(
@@ -784,6 +790,7 @@ class SemanticDescentGraphCacheIdentity:
                 source_policy=source_policy,
             ),
             roots=roots,
+            source_hash_for_path=source_hash_for_path,
         )
 
     def relocated_to(
@@ -6046,64 +6053,119 @@ class MappingReadProjectionCollector(ast.NodeVisitor):
         ast.FunctionDef | ast.AsyncFunctionDef,
         dict[str, list[tuple[ast.AST, str, set[MappingReadArgument]]]],
     ]:
-        """Collect all lexical-function mapping reads in one pass over indexed Subscript and Call nodes."""
+        """Collect all lexical-function mapping reads in one direct AST walk without building syntax_index."""
 
-        syntax_index = parsed_module.syntax_index
-        nodes = syntax_index.depth_first_nodes
-        parent_indices = syntax_index.parent_indices
-        reads_by_function: dict[
+        subscripts_by_function: dict[
             ast.FunctionDef | ast.AsyncFunctionDef,
             dict[str, list[tuple[ast.AST, str, set[MappingReadArgument]]]],
         ] = {}
-        body_statement_ids: dict[ast.FunctionDef | ast.AsyncFunctionDef, frozenset[int]] = {}
+        calls_by_function: dict[
+            ast.FunctionDef | ast.AsyncFunctionDef,
+            dict[str, list[tuple[ast.AST, str, set[MappingReadArgument]]]],
+        ] = {}
+        leaf_types = _PROJECTION_VISITOR_LEAF_TYPES
+        function_types = _MAPPING_READ_FUNCTION_TYPES
+        class_types = _MAPPING_READ_CLASS_TYPES
+        lambda_types = _MAPPING_READ_LAMBDA_TYPES
+        subscript_types = _MAPPING_READ_SUBSCRIPT_TYPES
+        call_types = _MAPPING_READ_CALL_TYPES
+        load_types = _MAPPING_READ_LOAD_TYPES
+        attr_types = _MAPPING_READ_ATTR_TYPES
 
-        def record_indexed(node_index: int, node: ast.AST, subject: ast.AST, key_node: ast.AST) -> None:
+        def record_read(
+            target_map: dict[
+                ast.FunctionDef | ast.AsyncFunctionDef,
+                dict[str, list[tuple[ast.AST, str, set[MappingReadArgument]]]],
+            ],
+            enclosing_function: ast.FunctionDef | ast.AsyncFunctionDef,
+            chain: list[ast.AST],
+            node: ast.AST,
+            subject: ast.AST,
+            key_node: ast.AST,
+        ) -> None:
             if not isinstance(key_node, ast.Constant) or not isinstance(key_node.value, str):
                 return
             if not ExpressionReference.decoded(subject).attribute_chain:
                 return
-            chain: list[ast.AST] = [node]
-            current_index = parent_indices[node_index]
-            enclosing_function: ast.FunctionDef | ast.AsyncFunctionDef | None = None
-            while current_index >= 0:
-                ancestor = nodes[current_index]
-                if isinstance(ancestor, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    enclosing_function = ancestor
-                    break
-                if isinstance(ancestor, (ast.ClassDef, ast.Lambda, ast.Module)):
-                    return
-                chain.append(ancestor)
-                current_index = parent_indices[current_index]
-            if enclosing_function is None:
-                return
-            body_ids = body_statement_ids.get(enclosing_function)
-            if body_ids is None:
-                body_ids = frozenset(id(stmt) for stmt in enclosing_function.body)
-                body_statement_ids[enclosing_function] = body_ids
-            if id(chain[-1]) not in body_ids:
-                return
-            chain.reverse()
             key = key_node.value
             constructions = cls._constructions_for_ancestors(chain, key)
-            reads_by_function.setdefault(enclosing_function, {}).setdefault(
+            target_map.setdefault(enclosing_function, {}).setdefault(
                 ast.unparse(subject), []
             ).append((node, key, constructions))
 
-        for node_index in syntax_index.node_indices_by_type.get(ast.Subscript, ()):
-            subscript = nodes[node_index]
-            if isinstance(subscript, ast.Subscript) and isinstance(subscript.ctx, ast.Load):
-                record_indexed(node_index, subscript, subscript.value, subscript.slice)
+        def walk_function(function: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+            chain: list[ast.AST] = []
+            for stmt in function.body:
+                walk_in_function(stmt, function, chain)
 
-        for node_index in syntax_index.node_indices_by_type.get(ast.Call, ()):
-            call = nodes[node_index]
-            if (
-                isinstance(call, ast.Call)
-                and isinstance(call.func, ast.Attribute)
-                and call.func.attr == "get"
-                and 1 <= len(call.args) <= 2
-                and not call.keywords
-            ):
-                record_indexed(node_index, call, call.func.value, call.args[0])
+        def walk_in_function(
+            node: ast.AST,
+            enclosing_function: ast.FunctionDef | ast.AsyncFunctionDef,
+            chain: list[ast.AST],
+        ) -> None:
+            node_type = type(node)
+            if node_type in leaf_types or node_type in lambda_types:
+                return
+            if node_type in function_types:
+                walk_function(node)  # type: ignore[arg-type]
+                return
+            if node_type in class_types:
+                walk_outer_statements(node.body)  # type: ignore[attr-defined]
+                return
+            chain.append(node)
+            if node_type in subscript_types:
+                if type(node.ctx) in load_types:  # type: ignore[attr-defined]
+                    record_read(
+                        subscripts_by_function,
+                        enclosing_function,
+                        chain,
+                        node,
+                        node.value,  # type: ignore[attr-defined]
+                        node.slice,  # type: ignore[attr-defined]
+                    )
+            elif node_type in call_types:
+                func = node.func  # type: ignore[attr-defined]
+                if type(func) in attr_types and func.attr == "get":
+                    if 1 <= len(node.args) <= 2 and not node.keywords:  # type: ignore[attr-defined]
+                        record_read(
+                            calls_by_function,
+                            enclosing_function,
+                            chain,
+                            node,
+                            func.value,
+                            node.args[0],  # type: ignore[attr-defined]
+                        )
+            for child in ast.iter_child_nodes(node):
+                if type(child) not in leaf_types:
+                    walk_in_function(child, enclosing_function, chain)
+            chain.pop()
+
+        def walk_outer_statements(statements: list[ast.stmt]) -> None:
+            stack: list[ast.AST] = list(reversed(statements))
+            while stack:
+                node = stack.pop()
+                node_type = type(node)
+                if node_type in leaf_types or node_type in lambda_types:
+                    continue
+                if node_type in function_types:
+                    walk_function(node)  # type: ignore[arg-type]
+                    continue
+                if node_type in class_types:
+                    stack.extend(reversed(node.body))  # type: ignore[attr-defined]
+                    continue
+                children = [
+                    child for child in ast.iter_child_nodes(node) if type(child) not in leaf_types
+                ]
+                if children:
+                    stack.extend(reversed(children))
+
+        walk_outer_statements(parsed_module.module.body)
+
+        reads_by_function = subscripts_by_function
+        for enclosing_function, call_reads_by_subject in calls_by_function.items():
+            target_reads = reads_by_function.setdefault(enclosing_function, {})
+            for subject_key, entries in call_reads_by_subject.items():
+                target_reads.setdefault(subject_key, []).extend(entries)
 
         for enclosing_function, reads_by_subject in reads_by_function.items():
             cls._augment_with_local_flow_and_kwargs(enclosing_function, reads_by_subject)
@@ -6379,6 +6441,63 @@ class _ProjectionStatementValueQuestion(StatementValueQuestion[None]):
         self.visitor.generic_visit(self.statement)
 
 
+_MAPPING_READ_FUNCTION_TYPES: frozenset[type[ast.AST]] = frozenset(
+    {ast.FunctionDef, ast.AsyncFunctionDef}
+)
+_MAPPING_READ_CLASS_TYPES: frozenset[type[ast.AST]] = frozenset({ast.ClassDef})
+_MAPPING_READ_LAMBDA_TYPES: frozenset[type[ast.AST]] = frozenset({ast.Lambda})
+_MAPPING_READ_SUBSCRIPT_TYPES: frozenset[type[ast.AST]] = frozenset({ast.Subscript})
+_MAPPING_READ_CALL_TYPES: frozenset[type[ast.AST]] = frozenset({ast.Call})
+_MAPPING_READ_LOAD_TYPES: frozenset[type[ast.AST]] = frozenset({ast.Load})
+_MAPPING_READ_ATTR_TYPES: frozenset[type[ast.AST]] = frozenset({ast.Attribute})
+_PROJECTION_VISITOR_LEAF_TYPES: frozenset[type[ast.AST]] = frozenset(
+    (
+        ast.Name,
+        ast.Constant,
+        ast.Load,
+        ast.Store,
+        ast.Del,
+        ast.arg,
+        ast.alias,
+        ast.Pass,
+        ast.Break,
+        ast.Continue,
+        ast.Import,
+        ast.ImportFrom,
+        ast.Global,
+        ast.Nonlocal,
+        ast.Add,
+        ast.Sub,
+        ast.Mult,
+        ast.Div,
+        ast.FloorDiv,
+        ast.Mod,
+        ast.Pow,
+        ast.BitOr,
+        ast.BitAnd,
+        ast.BitXor,
+        ast.LShift,
+        ast.RShift,
+        ast.Eq,
+        ast.NotEq,
+        ast.Lt,
+        ast.LtE,
+        ast.Gt,
+        ast.GtE,
+        ast.Is,
+        ast.IsNot,
+        ast.In,
+        ast.NotIn,
+        ast.And,
+        ast.Or,
+        ast.Not,
+        ast.USub,
+        ast.UAdd,
+        ast.Invert,
+    )
+)
+
+
 @dataclass(frozen=True)
 class _AnnotatedPresentation(_ProjectionStatementValueQuestion):
     """A valued annotation may present a projection; anything else is descended."""
@@ -6389,9 +6508,7 @@ class _AnnotatedPresentation(_ProjectionStatementValueQuestion):
         if not self.visitor._collect_assignment_projection(
             self.statement,
             value.value,
-            axis_type_names=ProjectionTypeScope.annotation_type_names(
-                self.statement.annotation
-            ),
+            annotation=self.statement.annotation,
         ):
             self.visitor.generic_visit(self.statement)
 
@@ -6439,6 +6556,36 @@ class _ProjectionVisitor(ClassFunctionStackNodeVisitor):
             if include_presentations
             else {}
         )
+
+    def visit(self, node: ast.AST) -> None:
+        node_type = type(node)
+        if node_type in _PROJECTION_VISITOR_LEAF_TYPES:
+            return
+        handler = _PROJECTION_VISITOR_DISPATCH.get(node_type)
+        if handler is not None:
+            handler(self, node)
+            return
+        self.generic_visit(node)
+
+    def generic_visit(self, node: ast.AST) -> None:
+        leaf_types = _PROJECTION_VISITOR_LEAF_TYPES
+        dispatch = _PROJECTION_VISITOR_DISPATCH
+        stack: list[ast.AST] = [
+            child for child in ast.iter_child_nodes(node) if type(child) not in leaf_types
+        ]
+        stack.reverse()
+        while stack:
+            current = stack.pop()
+            handler = dispatch.get(type(current))
+            if handler is not None:
+                handler(self, current)
+                continue
+            children = [
+                child for child in ast.iter_child_nodes(current) if type(child) not in leaf_types
+            ]
+            if children:
+                children.reverse()
+                stack.extend(children)
 
     @property
     def class_supplements(self) -> tuple[SemanticClassSupplement, ...]:
@@ -6730,7 +6877,6 @@ class _ProjectionVisitor(ClassFunctionStackNodeVisitor):
                 node.iter,
                 label=PresentationProjectionSiteKind.FOR_ITER.label_for(self.qualname),
                 allow_call_projection=False,
-                axis_type_names=self._axis_type_names_for_node(node.iter),
             )
         self.generic_visit(node)
 
@@ -6745,7 +6891,7 @@ class _ProjectionVisitor(ClassFunctionStackNodeVisitor):
         node: ast.stmt,
         value: ast.AST,
         *,
-        axis_type_names: tuple[str, ...] = (),
+        annotation: ast.expr | None = None,
     ) -> bool:
         label = SingleAssignmentAndValueNameProjection.direct_name_for(node)
         if label is None:
@@ -6757,7 +6903,7 @@ class _ProjectionVisitor(ClassFunctionStackNodeVisitor):
             value,
             label=label,
             allow_call_projection=self.current_function_name is None,
-            axis_type_names=(axis_type_names or self._axis_type_names_for_node(value)),
+            annotation=annotation,
         )
 
     def _collect_return_projection(self, node: ast.Return, value: ast.AST) -> bool:
@@ -6766,14 +6912,7 @@ class _ProjectionVisitor(ClassFunctionStackNodeVisitor):
             value,
             label=PresentationProjectionSiteKind.RETURN.label_for(self.qualname),
             allow_call_projection=False,
-            axis_type_names=(
-                self.type_scopes[-1].projection_type_names(
-                    value,
-                    include_return=True,
-                )
-                if self.type_scopes
-                else ()
-            ),
+            include_return_axis=True,
         )
 
     def _collect_value_projection(
@@ -6783,7 +6922,8 @@ class _ProjectionVisitor(ClassFunctionStackNodeVisitor):
         *,
         label: str,
         allow_call_projection: bool,
-        axis_type_names: tuple[str, ...],
+        annotation: ast.expr | None = None,
+        include_return_axis: bool = False,
     ) -> bool:
         projection_kind = self._projection_kind(value, allow_call_projection)
         if projection_kind is None:
@@ -6843,6 +6983,22 @@ class _ProjectionVisitor(ClassFunctionStackNodeVisitor):
             return False
         if len({token.value for token in tokens}) < 2:
             return False
+        if annotation is not None:
+            axis_type_names = (
+                ProjectionTypeScope.annotation_type_names(annotation)
+                or self._axis_type_names_for_node(value)
+            )
+        elif include_return_axis:
+            axis_type_names = (
+                self.type_scopes[-1].projection_type_names(
+                    value,
+                    include_return=True,
+                )
+                if self.type_scopes
+                else ()
+            )
+        else:
+            axis_type_names = self._axis_type_names_for_node(value)
         self._record_class_construction_type_names_for_node(value)
         self._append_projection(
             node,
@@ -6977,6 +7133,21 @@ class _ProjectionVisitor(ClassFunctionStackNodeVisitor):
             self.owner_construction_stack[-1].projection_indices.append(
                 len(self.projections) - 1
             )
+
+
+_PROJECTION_VISITOR_DISPATCH: dict[type[ast.AST], Callable[[_ProjectionVisitor, ast.AST], None]] = {
+    ast.ClassDef: _ProjectionVisitor.visit_ClassDef,  # type: ignore[dict-item]
+    ast.FunctionDef: _ProjectionVisitor.visit_FunctionDef,  # type: ignore[dict-item]
+    ast.AsyncFunctionDef: _ProjectionVisitor.visit_AsyncFunctionDef,  # type: ignore[dict-item]
+    ast.Call: _ProjectionVisitor.visit_Call,  # type: ignore[dict-item]
+    ast.Assign: _ProjectionVisitor.visit_Assign,  # type: ignore[dict-item]
+    ast.AnnAssign: _ProjectionVisitor.visit_AnnAssign,  # type: ignore[dict-item]
+    ast.Return: _ProjectionVisitor.visit_Return,  # type: ignore[dict-item]
+    ast.If: _ProjectionVisitor.visit_If,  # type: ignore[dict-item]
+    ast.Match: _ProjectionVisitor.visit_Match,  # type: ignore[dict-item]
+    ast.For: _ProjectionVisitor.visit_For,  # type: ignore[dict-item]
+    ast.AsyncFor: _ProjectionVisitor.visit_AsyncFor,  # type: ignore[dict-item]
+}
 
 
 @dataclass(frozen=True)

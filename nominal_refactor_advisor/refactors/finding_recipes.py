@@ -4,7 +4,7 @@ from abc import abstractmethod
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cache, cached_property
 from pathlib import Path
 from typing import ClassVar
 
@@ -364,11 +364,10 @@ class FindingRecipeSynthesizer(FindingRecipeEvaluator):
     ) -> frozenset[str]:
         """Project detector identities through executable declaration MROs."""
 
-        return frozenset(
-            detector_id
-            for detector_type in cls.declarations_for_concept(concept_type)
-            for detector_id in (detector_type.effective_detector_id(),)
-            if detector_id is not None
+        return _cached_detector_ids_for_concept(
+            cls,
+            concept_type,
+            IssueDetector.registered_detector_types(),
         )
 
     @classmethod
@@ -378,10 +377,10 @@ class FindingRecipeSynthesizer(FindingRecipeEvaluator):
     ) -> tuple[type[IssueDetector], ...]:
         """The registered detectors declaring this synthesizer for the concept."""
 
-        return tuple(
-            detector_type
-            for detector_type in IssueDetector.registered_detector_types()
-            if issubclass(detector_type, cls) and issubclass(detector_type, concept_type)
+        return _cached_declarations_for_concept(
+            cls,
+            concept_type,
+            IssueDetector.registered_detector_types(),
         )
 
     @classmethod
@@ -886,3 +885,35 @@ class SingleEvidenceSiteFindingRecipeSynthesizer(FindingRecipeSynthesizer):
         snapshot: CodemodSourceSnapshot,
     ) -> RefactorRecipe:
         raise NotImplementedError
+
+
+@cache
+def _cached_declarations_for_concept(
+    synthesizer_type: type[FindingRecipeSynthesizer],
+    concept_type: type[RefactorConcept],
+    registered_detectors: tuple[type[IssueDetector], ...],
+) -> tuple[type[IssueDetector], ...]:
+    return tuple(
+        detector_type
+        for detector_type in registered_detectors
+        if issubclass(detector_type, synthesizer_type)
+        and issubclass(detector_type, concept_type)
+    )
+
+
+@cache
+def _cached_detector_ids_for_concept(
+    synthesizer_type: type[FindingRecipeSynthesizer],
+    concept_type: type[RefactorConcept],
+    registered_detectors: tuple[type[IssueDetector], ...],
+) -> frozenset[str]:
+    return frozenset(
+        detector_id
+        for detector_type in _cached_declarations_for_concept(
+            synthesizer_type,
+            concept_type,
+            registered_detectors,
+        )
+        for detector_id in (detector_type.effective_detector_id(),)
+        if detector_id is not None
+    )
