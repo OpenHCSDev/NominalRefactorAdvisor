@@ -276,9 +276,18 @@ class PrewarmTypeCheckerMixin(FindingRecipeEvaluator):
         snapshot: CodemodSourceSnapshot,
         findings: Sequence[RefactorFinding],
     ) -> None:
-        del findings
-        if len(snapshot.parsed_modules) >= 16:
-            snapshot.type_checker.prewarm()
+        if len(snapshot.parsed_modules) < 16:
+            return
+        prewarm_files = frozenset(
+            item.file_path
+            for finding in findings
+            if isinstance(FindingRecipeEvaluator.for_finding(finding), PrewarmTypeCheckerMixin)
+            for item in finding.evidence
+            if item.file_path
+        )
+        if not prewarm_files:
+            return
+        snapshot.type_checker.prewarm_files(prewarm_files)
 
 
 class FindingRecipeSynthesizer(FindingRecipeEvaluator):

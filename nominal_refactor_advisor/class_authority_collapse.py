@@ -279,6 +279,25 @@ class ClassAuthorityCollapseProofContext:
                 if resolver.symbol_for_reference(node) == displaced.symbol
             )
 
+        target_strings = frozenset(
+            (displaced.simple_name, displaced.qualname, displaced.symbol)
+        )
+        candidate_tokens: set[str] = {displaced.simple_name}
+        sample_resolver = next(iter(resolvers_by_path.values()), None)
+        if (
+            sample_resolver is not None
+            and sample_resolver.reference_resolution.import_aliases_by_module_name
+        ):
+            for mod_aliases in (
+                sample_resolver.reference_resolution.import_aliases_by_module_name.values()
+            ):
+                for alias_name, alias_target in mod_aliases.items():
+                    if alias_target == displaced.symbol or alias_target.endswith(
+                        f".{displaced.simple_name}"
+                    ):
+                        candidate_tokens.add(alias_name)
+        candidate_token_tuple = tuple(candidate_tokens)
+
         for parsed_module in self.modules_by_path.values():
             resolver = resolvers_by_path[parsed_module.file_path]
             if any(
@@ -298,6 +317,15 @@ class ClassAuthorityCollapseProofContext:
                     f"Class authority {displaced.qualname!r} has an open star-import "
                     "boundary"
                 )
+            source = parsed_module.source
+            if (
+                not any(token in source for token in candidate_token_tuple)
+                and not resolver.reference_resolution.has_inner_scope_imports
+                and "\\x" not in source
+                and "\\u" not in source
+                and "\\N{" not in source
+            ):
+                continue
             for node in ast.walk(parsed_module.module):
                 if (
                     isinstance(node, (ast.Attribute, ast.Call, ast.Name, ast.Subscript))
@@ -308,16 +336,12 @@ class ClassAuthorityCollapseProofContext:
                         f"Class authority {displaced.qualname!r} has a non-base "
                         "repository reference"
                     )
-                if (
-                    isinstance(node, ast.Constant)
-                    and isinstance(node.value, str)
-                    and node.value
-                    in {displaced.simple_name, displaced.qualname, displaced.symbol}
-                ):
-                    raise ValueError(
-                        f"Class authority {displaced.qualname!r} has a string "
-                        "repository reference"
-                    )
+                if isinstance(node, ast.Constant):
+                    if isinstance(node.value, str) and node.value in target_strings:
+                        raise ValueError(
+                            f"Class authority {displaced.qualname!r} has a string "
+                            "repository reference"
+                        )
 
     def obsolete_imports(self) -> tuple[ObsoleteClassAuthorityImport, ...]:
         parsed_module = self.required_module(self.displaced)

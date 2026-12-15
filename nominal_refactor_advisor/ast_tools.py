@@ -3578,11 +3578,14 @@ class CollectedFamilyCacheContext(ModulePathRecord):
                 hits = _FamilyEntryStore.lookup_many(
                     cache_dir, [token for _m, _c, _id, token in entries]
                 )
+                legacy_shards = cls._legacy_shard_dirs(cache_dir)
                 backfill: list[tuple[str, bytes]] = []
                 for module, cache, identity, token in entries:
                     raw_bytes = hits.get(token)
                     from_legacy = False
                     if raw_bytes is None:
+                        if token[:2] not in legacy_shards:
+                            continue
                         try:
                             raw_bytes = _collected_family_cache_path(
                                 cache_dir, identity

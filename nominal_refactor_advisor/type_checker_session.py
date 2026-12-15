@@ -20,6 +20,7 @@ import fcntl
 import gc
 import hashlib
 import importlib
+import json
 import importlib.util
 import io
 import os
@@ -33,6 +34,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import weakref
 import threading
 import tokenize
 import traceback
@@ -49,6 +51,7 @@ from types import ModuleType
 from typing import TYPE_CHECKING, ClassVar
 from uuid import uuid4
 
+from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.codemod_progress import CodemodProgress
 from nominal_refactor_advisor.compiler_source_paths import (
     CompilerNamespaceDirectory,
@@ -1086,6 +1089,10 @@ class TypeCheckerSession(ABC):
     ) -> Mapping[ReceiverSpan, ReceiverType]:
         raise NotImplementedError
 
+    def prewarm_files(self, paths: Iterable[str]) -> None:
+        """Ensure receiver types are ready for `paths` before parallel synthesis forks."""
+        del paths
+
     @abstractmethod
     def stop(self) -> None:
         raise NotImplementedError
@@ -1472,6 +1479,12 @@ class DeferredTypeChecker(TypeCheckerSession):
             self._started = TypeCheckerSession.started(self.sources, request)
         return self._started
 
+    def prewarm_files(self, paths: Iterable[str]) -> None:
+        asked = frozenset(paths)
+        if not asked:
+            return
+        self.prewarm(AskedFilesRequest(asked)).prewarm_files(asked)
+
     def receiver_types(
         self, spans: Iterable[ReceiverSpan]
     ) -> Mapping[ReceiverSpan, ReceiverType]:
@@ -1757,6 +1770,9 @@ class MypyImportReach(ParsedModuleFact):
 class ScannedBuild(ABC):
     """Which scanned modules a live receiver build holds, and what a delta grows it by."""
 
+    def covers_whole_scan(self) -> bool:
+        return False
+
     @abstractmethod
     def holds(self, module_name: str) -> bool:
         raise NotImplementedError
@@ -1788,6 +1804,9 @@ class ScannedBuild(ABC):
 
 class WholeScanBuild(ScannedBuild):
     """Every scanned module is built, and every one a delta brings."""
+
+    def covers_whole_scan(self) -> bool:
+        return True
 
     def holds(self, module_name: str) -> bool:
         del module_name
@@ -1944,6 +1963,292 @@ def _incremental_type_checker_slot() -> list[FineGrainedTypeChecker | None]:
     return [None]
 
 
+
+def _cleanup_owned_tempdir(
+    temp_dir: tempfile.TemporaryDirectory[str],
+    owner_pid: int,
+) -> None:
+    if os.getpid() != owner_pid:
+        return
+    try:
+        temp_dir.cleanup()
+    except OSError:
+        return
+
+
+@dataclass(frozen=True)
+class _FineGrainedSessionDiskCache:
+    """Persistent fine-grained SQLite cache for `FineGrainedTypeChecker.seeded`."""
+
+    cache_root: Path
+
+    @classmethod
+    def default(cls) -> _FineGrainedSessionDiskCache:
+        return cls(
+            cache_root=advisor_cache_layout.type_baseline_cache_dir() / "fg_sessions"
+        )
+
+    @staticmethod
+    def _lineage_digest(
+        unique: Sequence[tuple[str, BuildSource]],
+        options: Options,
+    ) -> str:
+        version_mod = importlib.import_module("mypy.version")
+        paths = sorted(path for path, _source in unique)
+        try:
+            common_root = os.path.commonpath(paths) if paths else ""
+        except ValueError:
+            common_root = ""
+        top_packages = sorted({source.module.split(".", 1)[0] for _path, source in unique})
+        payload = json.dumps(
+            {
+                "v": 1,
+                "mypy": str(getattr(version_mod, "__version__", "")),
+                "py": [sys.version_info.major, sys.version_info.minor],
+                "opt_py": list(options.python_version),
+                "untyped": bool(options.check_untyped_defs),
+                "root": common_root,
+                "packages": top_packages,
+            },
+            sort_keys=True,
+        ).encode("utf-8")
+        return hashlib.sha256(payload).hexdigest()
+
+    def db_path(self, digest: str) -> Path:
+        return self.cache_root / digest[:2] / f"{digest}.db"
+
+    def meta_path(self, digest: str) -> Path:
+        return self.cache_root / digest[:2] / f"{digest}.meta.json"
+
+    @staticmethod
+    def _source_hashes(unique: Sequence[tuple[str, BuildSource]]) -> dict[str, str]:
+        return {
+            path: hashlib.sha256((source.text or "").encode("utf-8")).hexdigest()
+            for path, source in unique
+        }
+
+    @staticmethod
+    def _disk_cache_policy(
+        namespace_scope: str,
+        *,
+        mtimes: Mapping[str, int],
+        absent_paths: frozenset[str] = frozenset(),
+    ) -> IncrementalCacheBuildPolicy:
+        return IncrementalCacheBuildPolicy(namespace_scope, mtimes, 1, absent_paths)
+
+    @staticmethod
+    def _read_meta(meta_file: Path) -> tuple[str, dict[str, str]] | None:
+        try:
+            lines = meta_file.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return None
+        if not lines or not lines[0]:
+            return None
+        namespace_scope = lines[0]
+        saved_hashes: dict[str, str] = {}
+        for entry in lines[1:]:
+            digest_val, sep, path = entry.partition("\t")
+            if not sep or not path:
+                return None
+            saved_hashes[path] = digest_val
+        return namespace_scope, saved_hashes
+
+    @staticmethod
+    def _format_meta(namespace_scope: str, hashes: Mapping[str, str]) -> str:
+        lines = [namespace_scope]
+        lines.extend(f"{hashes[path]}\t{path}" for path in sorted(hashes))
+        return "\n".join(lines) + "\n"
+
+    def _load_from_db(
+        self,
+        digest: str,
+        unique: Sequence[tuple[str, BuildSource]],
+    ) -> tuple[
+        FineGrainedBuildManager,
+        CompilerNamespaceSources,
+        Options,
+        tempfile.TemporaryDirectory[str],
+    ] | None:
+        db_file = self.db_path(digest)
+        meta_file = self.meta_path(digest)
+        if not db_file.is_file() or not meta_file.is_file():
+            return None
+        parsed_meta = self._read_meta(meta_file)
+        if parsed_meta is None:
+            return None
+        namespace_scope, saved_hashes = parsed_meta
+
+        current_hashes = self._source_hashes(unique)
+        mtimes: dict[str, int] = {}
+        changed_count = 0
+        for path, digest_val in current_hashes.items():
+            if saved_hashes.get(path) == digest_val:
+                mtimes[path] = 1
+            else:
+                mtimes[path] = 2
+                changed_count += 1
+        absent_paths = frozenset(
+            path for path in saved_hashes if path not in current_hashes
+        )
+        changed_count += len(absent_paths)
+        if changed_count * 4 > max(1, len(current_hashes)):
+            return None
+
+        build = importlib.import_module("mypy.build")
+        update_mod = importlib.import_module("mypy.server.update")
+        temp_dir = tempfile.TemporaryDirectory(prefix="nra-fg-session-")
+        try:
+            options = FineGrainedTypeChecker.options()
+            options.cache_dir = temp_dir.name
+            options.fine_grained_incremental = True
+            options.use_fine_grained_cache = True
+            options.cache_fine_grained = False
+            options.sqlite_cache = True
+            options.sqlite_num_shards = 1
+            options.fixed_format_cache = True
+            options.export_types = False
+            options.preserve_asts = False
+
+            target_db = Path(temp_dir.name) / _mypy_cache_db_relative_path(options)
+            target_db.parent.mkdir(parents=True, exist_ok=True)
+            linked = False
+            if changed_count == 0:
+                try:
+                    if not os.access(db_file, os.W_OK):
+                        os.chmod(db_file, 0o644)
+                    os.symlink(db_file, target_db)
+                    linked = True
+                except OSError:
+                    shutil.copyfile(db_file, target_db)
+                    os.chmod(target_db, 0o644)
+            else:
+                shutil.copyfile(db_file, target_db)
+                os.chmod(target_db, 0o644)
+
+            policy = self._disk_cache_policy(
+                namespace_scope,
+                mtimes=mtimes,
+                absent_paths=absent_paths,
+            )
+            fscache = TypeCheckerSession.compiler_filesystem()
+            compiler_sources = CompilerNamespaceSources.prepared(
+                unique,
+                [source for _path, source in unique],
+                fscache,
+                options,
+                cache_policy=policy,
+            )
+            try:
+                with suspend_cyclic_gc(), _quiet_mypy():
+                    result = build.build(
+                        compiler_sources.entries,
+                        options,
+                        fscache=compiler_sources.filesystem,
+                        extra_plugins=list(_deserialized_builtins_plugins(options)),
+                    )
+            except sqlite3.OperationalError:
+                if not linked:
+                    raise
+                target_db.unlink(missing_ok=True)
+                shutil.copyfile(db_file, target_db)
+                os.chmod(target_db, 0o644)
+                with suspend_cyclic_gc(), _quiet_mypy():
+                    result = build.build(
+                        compiler_sources.entries,
+                        options,
+                        fscache=compiler_sources.filesystem,
+                        extra_plugins=list(_deserialized_builtins_plugins(options)),
+                    )
+            manager: FineGrainedBuildManager = update_mod.FineGrainedBuildManager(result)
+            return manager, compiler_sources, options, temp_dir
+        except (OSError, sqlite3.Error):
+            temp_dir.cleanup()
+            return None
+
+    def _seed_db(
+        self,
+        digest: str,
+        unique: Sequence[tuple[str, BuildSource]],
+    ) -> bool:
+        build = importlib.import_module("mypy.build")
+        db_file = self.db_path(digest)
+        meta_file = self.meta_path(digest)
+        namespace_scope = f"fg-{digest[:16]}"
+        try:
+            db_file.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix="nra-fg-seed-") as staging_dir:
+                options = FineGrainedTypeChecker.options()
+                options.cache_dir = staging_dir
+                options.fine_grained_incremental = False
+                options.cache_fine_grained = True
+                options.use_fine_grained_cache = False
+                options.sqlite_cache = True
+                options.sqlite_num_shards = 1
+                options.fixed_format_cache = True
+                options.export_types = False
+                options.preserve_asts = False
+
+                policy = self._disk_cache_policy(
+                    namespace_scope,
+                    mtimes={},
+                )
+                fscache = TypeCheckerSession.compiler_filesystem()
+                compiler_sources = CompilerNamespaceSources.prepared(
+                    unique,
+                    [source for _path, source in unique],
+                    fscache,
+                    options,
+                    cache_policy=policy,
+                )
+                with suspend_cyclic_gc(), _quiet_mypy():
+                    build.build(
+                        compiler_sources.entries,
+                        options,
+                        fscache=compiler_sources.filesystem,
+                    )
+                staged_db = Path(staging_dir) / _mypy_cache_db_relative_path(options)
+                if not staged_db.is_file():
+                    return False
+                tmp_db = db_file.with_suffix(f".db.tmp.{os.getpid()}.{uuid4().hex[:8]}")
+                shutil.copyfile(staged_db, tmp_db)
+                os.chmod(tmp_db, 0o644)
+                os.replace(tmp_db, db_file)
+
+                meta_payload = self._format_meta(namespace_scope, self._source_hashes(unique))
+                tmp_meta = meta_file.with_suffix(f".json.tmp.{os.getpid()}.{uuid4().hex[:8]}")
+                tmp_meta.write_text(meta_payload, encoding="utf-8")
+                os.replace(tmp_meta, meta_file)
+            return True
+        except (OSError, sqlite3.Error):
+            db_file.unlink(missing_ok=True)
+            meta_file.unlink(missing_ok=True)
+            return False
+
+    def load_or_seed(
+        self,
+        unique: Sequence[tuple[str, BuildSource]],
+        options: Options,
+        *,
+        allow_seed: bool,
+    ) -> tuple[
+        FineGrainedBuildManager,
+        CompilerNamespaceSources,
+        Options,
+        tempfile.TemporaryDirectory[str],
+    ] | None:
+        if len(unique) < 16:
+            return None
+        digest = self._lineage_digest(unique, options)
+        loaded = self._load_from_db(digest, unique)
+        if loaded is not None:
+            return loaded
+        if not allow_seed:
+            return None
+        if not self._seed_db(digest, unique):
+            return None
+        return self._load_from_db(digest, unique)
+
+
 class FineGrainedTypeChecker(TypeCheckerSession):
     """One live in-memory mypy ``FineGrainedBuildManager`` updated on source deltas.
 
@@ -1966,6 +2271,8 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         path_by_module: dict[str, str],
         shared: dict[str, str],
         build_scope: ScannedBuild,
+        cache_tempdir: tempfile.TemporaryDirectory[str] | None = None,
+        lazy_export: bool = False,
     ) -> None:
         self._manager = manager
         self._compiler_sources = compiler_sources
@@ -2007,6 +2314,12 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             text_by_module=self._text_by_module,
         )
         self._build_scope = build_scope
+        self._exported_files: set[str] = (
+            set() if lazy_export else set(self._state_by_path)
+        )
+        self._cache_tempdir = cache_tempdir
+        if cache_tempdir is not None:
+            weakref.finalize(self, _cleanup_owned_tempdir, cache_tempdir, os.getpid())
 
     @staticmethod
     def options() -> Options:
@@ -2216,23 +2529,33 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         )
 
         started = perf_counter()
-        compiler_sources = CompilerNamespaceSources.prepared(
-            unique, build_sources, fscache, options,
+        disk_loaded = _FineGrainedSessionDiskCache.default().load_or_seed(
+            unique,
+            options,
+            allow_seed=build_scope.covers_whole_scan() or len(build_sources) * 2 >= len(unique),
         )
-        try:
-            with _quiet_mypy():
-                result = build.build(compiler_sources.entries, options, fscache=fscache)
-                manager: FineGrainedBuildManager = update_mod.FineGrainedBuildManager(
-                    result
+        if disk_loaded is not None:
+            manager, compiler_sources, options, cache_tempdir = disk_loaded
+            build_scope = WholeScanBuild()
+            lazy_export = True
+        else:
+            cache_tempdir = None
+            lazy_export = False
+            compiler_sources = CompilerNamespaceSources.prepared(
+                unique, build_sources, fscache, options,
+            )
+            try:
+                with _quiet_mypy():
+                    result = build.build(compiler_sources.entries, options, fscache=fscache)
+                    manager = update_mod.FineGrainedBuildManager(result)
+            except errors.CompileError as error:
+                return UnavailableTypeChecker(
+                    "the mypy build failed: " + "\n".join(error.messages)[-500:]
                 )
-        except errors.CompileError as error:
-            return UnavailableTypeChecker(
-                "the mypy build failed: " + "\n".join(error.messages)[-500:]
-            )
-        except (Exception, SystemExit) as error:  # noqa: BLE001 - mypy ICE
-            return UnavailableTypeChecker(
-                f"the mypy build hit an internal error: {type(error).__name__}: {error}"
-            )
+            except (Exception, SystemExit) as error:  # noqa: BLE001 - mypy ICE
+                return UnavailableTypeChecker(
+                    f"the mypy build hit an internal error: {type(error).__name__}: {error}"
+                )
         TypeCheckerTimingLedger.active().record(
             TypeCheckerTiming(build_seconds=perf_counter() - started)
         )
@@ -2249,6 +2572,8 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             path_by_module=path_by_module,
             shared=shared,
             build_scope=build_scope,
+            cache_tempdir=cache_tempdir,
+            lazy_export=lazy_export,
         )
         return checker
 
@@ -2276,6 +2601,12 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         if retired:
             self._manager.update([], retired)
         return tuple(name for name, _path in retired)
+
+    def _path_has_exported_types(self, path: str) -> bool:
+        if not self._options.export_types:
+            return False
+        state = self._state_by_path.get(path)
+        return state is not None and state.tree is not None
 
     def _apply_delta_and_touched(
         self,
@@ -2450,6 +2781,11 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         self._state_by_path.update(self._compiler_sources.canonical_states(
             self._manager.graph, canonical_names,
         ))
+        for touched_path in touched_paths:
+            if self._path_has_exported_types(touched_path):
+                self._exported_files.add(touched_path)
+            else:
+                self._exported_files.discard(touched_path)
         self._shared = shared
         TypeCheckerTimingLedger.active().record(
             TypeCheckerTiming(build_seconds=perf_counter() - started)
@@ -3363,7 +3699,72 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         self._raw_by_file[file_path] = raw
         return raw
 
+    def _ensure_exported_files(self, paths: Iterable[str]) -> None:
+        """Populate expression types and ASTs on demand for cached files."""
+        if self._failed:
+            return
+        to_export: list[tuple[str, str]] = []
+        export_paths: list[str] = []
+        seen_paths: set[str] = set()
+        for path in paths:
+            if path in seen_paths or path in self._exported_files:
+                continue
+            seen_paths.add(path)
+            state = self._state_by_path.get(path)
+            if state is None:
+                continue
+            views = self._compiler_sources.paths.by_original.get(path, ())
+            canonical_view = next(
+                (
+                    view
+                    for view in views
+                    if view.module in self._compiler_sources.paths.canonical_paths
+                ),
+                None,
+            )
+            if canonical_view is None:
+                continue
+            to_export.append((canonical_view.module, canonical_view.address))
+            export_paths.append(path)
+        if not to_export:
+            return
+        started = perf_counter()
+        self._options.export_types = True
+        self._options.preserve_asts = True
+        self._manager.manager.options.export_types = True
+        self._manager.manager.options.preserve_asts = True
+        update_mod = importlib.import_module("mypy.server.update")
+        with _quiet_mypy():
+            for mod_name, mod_addr in to_export:
+                update_mod.update_module_isolated(
+                    mod_name,
+                    mod_addr,
+                    self._manager.manager,
+                    self._manager.previous_modules,
+                    self._manager.graph,
+                    False,
+                    False,
+                )
+        canonical_names = {mod for mod, _addr in to_export}
+        self._state_by_path.update(
+            self._compiler_sources.canonical_states(self._manager.graph, canonical_names)
+        )
+        for path in export_paths:
+            self._raw_by_file.pop(path, None)
+            self._formatted_by_file.pop(path, None)
+            self._exported_files.add(path)
+        TypeCheckerTimingLedger.active().record(
+            TypeCheckerTiming(build_seconds=perf_counter() - started)
+        )
+
+    def prewarm_files(self, paths: Iterable[str]) -> None:
+        asked = tuple(paths)
+        self._build_asked(asked)
+        self._ensure_exported_files(asked)
+
     def answer(self, span: ReceiverSpan) -> ReceiverType:
+        if span.file_path not in self._exported_files and span.file_path in self._state_by_path:
+            self._ensure_exported_files((span.file_path,))
         formatted = self._formatted_by_file.get(span.file_path)
         if formatted is not None:
             hit = formatted.get(span)
@@ -3425,6 +3826,7 @@ class FineGrainedTypeChecker(TypeCheckerSession):
     ) -> Mapping[ReceiverSpan, ReceiverType]:
         spans = tuple(spans)
         self._build_asked(span.file_path for span in spans)
+        self._ensure_exported_files(span.file_path for span in spans)
         started = perf_counter()
         answers = {span: self.answer(span) for span in spans}
         TypeCheckerTimingLedger.active().record(

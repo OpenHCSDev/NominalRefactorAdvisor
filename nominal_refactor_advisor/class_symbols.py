@@ -25,10 +25,12 @@ class _InnerScopeBoundNameSuperset(ParsedModuleFact):
     ``ModuleNodeIndex`` or ``ModuleSyntaxIndex``."""
 
     names: frozenset[str]
+    imported_names: frozenset[str] = frozenset()
 
     @classmethod
     def derive(cls, parsed_module: ParsedModule) -> _InnerScopeBoundNameSuperset:
         bound: set[str] = set()
+        imported: set[str] = set()
         inner_scope_types = (
             ast.FunctionDef,
             ast.AsyncFunctionDef,
@@ -107,16 +109,20 @@ class _InnerScopeBoundNameSuperset(ParsedModuleFact):
             elif node_t is import_type:
                 assert isinstance(node, ast.Import)
                 for alias in node.names:
-                    bound.add(alias.asname or alias.name.split(".", 1)[0])
+                    local_name = alias.asname or alias.name.split(".", 1)[0]
+                    bound.add(local_name)
+                    imported.add(local_name)
                 continue
             elif node_t is import_from_type:
                 assert isinstance(node, ast.ImportFrom)
                 for alias in node.names:
                     if alias.name != "*":
-                        bound.add(alias.asname or alias.name)
+                        local_name = alias.asname or alias.name
+                        bound.add(local_name)
+                        imported.add(local_name)
                 continue
             stack.extend(ast.iter_child_nodes(node))
-        return cls(frozenset(bound))
+        return cls(frozenset(bound), frozenset(imported))
 
 
 def iter_class_definitions(
@@ -269,10 +275,25 @@ class ClassSymbolResolutionAuthority:
         default_factory=dict
     )
 
+    @property
+    def has_inner_scope_imports(self) -> bool:
+        return bool(self.parsed_module.fact(_InnerScopeBoundNameSuperset).imported_names)
+
     def symbol_for_node(self, node: ast.AST) -> str | None:
         reference = self.reference_node(node)
         parts = ExpressionReference.decoded(reference).attribute_chain
         if parts is None:
+            return None
+        outer_symbol = self._import_alias_symbol(parts)
+        if outer_symbol is None:
+            outer_symbol = self._module_local_symbol(parts)
+        if outer_symbol is None and self.allow_unique_unqualified:
+            outer_symbol = self._unique_unqualified_symbol(parts)
+        if (
+            outer_symbol is None
+            and parts[0]
+            not in self.parsed_module.fact(_InnerScopeBoundNameSuperset).imported_names
+        ):
             return None
         scope = self._inner_binding_scope(reference, parts[0])
         if scope is not None:
@@ -280,15 +301,7 @@ class ClassSymbolResolutionAuthority:
             if imported_name is None:
                 return None
             return self._imported_symbol(imported_name, parts[1:])
-        alias_symbol = self._import_alias_symbol(parts)
-        if alias_symbol is not None:
-            return alias_symbol
-        module_local_symbol = self._module_local_symbol(parts)
-        if module_local_symbol is not None:
-            return module_local_symbol
-        if self.allow_unique_unqualified:
-            return self._unique_unqualified_symbol(parts)
-        return None
+        return outer_symbol
 
     def imported_name_for_node(self, node: ast.AST) -> str | None:
         """The qualified name `node` spells through the import binding its root name,

@@ -26,6 +26,7 @@ from nominal_refactor_advisor.analysis_scope import AnalysisPathScope
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.worker_plan import DetectorAnalysisWorkerPlan
+from nominal_refactor_advisor.cache_paths import default_parse_cache_dir
 from nominal_refactor_advisor.analysis import (
     EvidenceLocalFindingReuseAuthority,
     EvidenceLocalPartialDetectorSelection,
@@ -34,6 +35,7 @@ from nominal_refactor_advisor.analysis import (
     _prewarm_compact_families,
     analyze_detector_types,
     analyze_modules,
+    analyze_modules_with_cache,
     default_detector_types_for_analysis,
     prewarm_compact_families_and_analyze_per_module,
 )
@@ -1836,9 +1838,21 @@ class CodemodWorkflowScan:
             cache_dir=cache_dir,
             use_parse_cache=use_parse_cache,
         )
+        analysis_cache_dir = (cache_dir or default_parse_cache_dir()) if use_parse_cache else None
+        findings = (
+            analyze_modules_with_cache(
+                roots,
+                modules,
+                config,
+                analysis_cache_dir=analysis_cache_dir,
+                analysis_workers=analysis_workers,
+            ).findings
+            if analysis_cache_dir is not None
+            else analyze_modules(modules, config, analysis_workers=analysis_workers)
+        )
         return cls(
             modules=modules,
-            findings=analyze_modules(modules, config, analysis_workers=analysis_workers),
+            findings=findings,
         )
 
 

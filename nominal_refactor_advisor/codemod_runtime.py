@@ -4408,7 +4408,7 @@ class FindingRecipePlanBuilder:
             requested_worker_count=0,
             work_item_count=len(scoped),
             minimum_auto_work_items=4,
-            max_auto_worker_count=4,
+            max_auto_worker_count=8,
         ).effective_worker_count
         if num_workers <= 1:
             return tuple(

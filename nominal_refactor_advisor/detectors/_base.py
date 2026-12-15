@@ -117,6 +117,7 @@ from nominal_refactor_advisor.semantic_shape_algebra import (
 
 from nominal_refactor_advisor.ast_projection import CallKeywords
 from nominal_refactor_advisor.ast_tools import (
+    CollectedFamilyCacheContext,
     ParsedModuleFact,
     BuilderCallShape,
     ClassFunctionStackNodeVisitor,
@@ -1352,13 +1353,16 @@ class CompactModuleProjectionDetectorMixin(
         cls,
         modules: Sequence[ParsedModule],
     ) -> CompactProjectionGroups:
+        families = cls.compact_projection_families()
+        for family in families:
+            CollectedFamilyCacheContext.preload_family_batches(modules, family)
         return {
             family: tuple(
                 projection
                 for module in modules
                 for projection in collect_family_items(module, family)
             )
-            for family in cls.compact_projection_families()
+            for family in families
         }
 
     @classmethod
