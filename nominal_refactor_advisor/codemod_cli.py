@@ -1831,7 +1831,7 @@ class ExtractMixinCodemodVerb(ExtractMixinArguments, CodemodCliVerb):
                 docstring=args.doc or f"Own the {', '.join(members)} declarations.",
                 home_module=None if home_module == anchor_module else home_module,
                 kwargify_callers=bool(args.kwargify_callers),
-                partial=bool(getattr(args, "partial", False)),
+                partial=bool(args.partial),
             ),
         )
 
@@ -1910,7 +1910,7 @@ class ComposeBasesCodemodVerb(ComposeBasesArguments, CodemodCliVerb):
                 docstring=args.doc
                 or "Composes " + ", ".join(base.rpartition(".")[2] for base in bases) + ".",
                 home_module=destination.module_name(snapshot),
-                partial=bool(getattr(args, "partial", False)),
+                partial=bool(args.partial),
             ),
         )
 

@@ -24,7 +24,7 @@ import inspect
 import textwrap
 from abc import ABCMeta
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib import import_module
 from typing import Self
 
@@ -690,6 +690,11 @@ class ComposeBasesOperation(RelocationStep, RepositorySourceReprovedOperation):
             self.rationale_text(base_summary + skipped_note),
         )
 
+    def _with_subset(
+        self, sources: tuple[SourceRewriteTarget, ...]
+    ) -> ComposeBasesOperation:
+        return replace(self, target=sources[0], sources=sources, partial=False)
+
     def _execute_partial(
         self,
         snapshot: CodemodSourceSnapshot,
@@ -700,15 +705,7 @@ class ComposeBasesOperation(RelocationStep, RepositorySourceReprovedOperation):
         skipped: list[tuple[str, str]] = []
         for idx, candidate in enumerate(self.sources):
             for partner in self.sources[idx + 1 :]:
-                pair_op = ComposeBasesOperation(
-                    target=candidate,
-                    sources=(candidate, partner),
-                    bases=self.bases,
-                    composite_name=self.composite_name,
-                    docstring=self.docstring,
-                    home_module=self.home_module,
-                    partial=False,
-                )
+                pair_op = self._with_subset((candidate, partner))
                 try:
                     pair_op._execute_full(snapshot)
                 except NeedsInput:
@@ -723,15 +720,7 @@ class ComposeBasesOperation(RelocationStep, RepositorySourceReprovedOperation):
             if source == anchor:
                 clean.append(source)
                 continue
-            pair_op = ComposeBasesOperation(
-                target=anchor,
-                sources=(anchor, source),
-                bases=self.bases,
-                composite_name=self.composite_name,
-                docstring=self.docstring,
-                home_module=self.home_module,
-                partial=False,
-            )
+            pair_op = self._with_subset((anchor, source))
             try:
                 pair_op._execute_full(snapshot)
             except NeedsInput as exc:
@@ -744,15 +733,7 @@ class ComposeBasesOperation(RelocationStep, RepositorySourceReprovedOperation):
         if skipped:
             details = "; ".join(f"`{name}` ({reason})" for name, reason in skipped)
             skipped_note = f" Skipped {len(skipped)} blocked source(s): {details}."
-        subset_op = ComposeBasesOperation(
-            target=clean[0],
-            sources=tuple(clean),
-            bases=self.bases,
-            composite_name=self.composite_name,
-            docstring=self.docstring,
-            home_module=self.home_module,
-            partial=False,
-        )
+        subset_op = self._with_subset(tuple(clean))
         return subset_op._execute_full(snapshot, skipped_note=skipped_note)
 
     def source_edits_from_snapshot(
