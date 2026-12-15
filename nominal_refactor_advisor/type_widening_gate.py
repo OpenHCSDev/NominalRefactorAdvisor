@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.relocation_hints import MemberReaderIndex
 
 _ERASED_TYPE_ATOMS: frozenset[str] = frozenset({
     "Any",
@@ -43,6 +44,7 @@ class TypeWideningRecord:
     slot_label: str
     before_type: str
     after_type: str
+    relocation_hint: str = ""
 
 
 class _SimpleNameTargetExtractor(ast.NodeVisitor):
@@ -169,4 +171,25 @@ def collect_type_widening_records(
                         after_type=head_ann,
                     )
                 )
-    return tuple(records)
+    if not records:
+        return ()
+    reader_index = MemberReaderIndex.from_modules(head_modules)
+    enriched: list[TypeWideningRecord] = []
+    for rec in records:
+        member_name = rec.symbol_key.rpartition(".")[2]
+        owner_module = ""
+        for mod_name in head_changed:
+            if rec.symbol_key.startswith(f"{mod_name}."):
+                owner_module = mod_name
+                break
+        hint = (
+            reader_index.relocation_hint_for_members(
+                (member_name,),
+                owner_module,
+                local_fix_label="adding a local Protocol/ABC seam",
+            )
+            if owner_module
+            else ""
+        )
+        enriched.append(replace(rec, relocation_hint=hint))
+    return tuple(enriched)

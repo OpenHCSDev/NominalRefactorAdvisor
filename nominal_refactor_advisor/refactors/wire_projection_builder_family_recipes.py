@@ -52,6 +52,8 @@ class WireBoundaryCodecStandaloneSynthesizer(
             "stringly_typed_wire_read",
             "family_member_flattened_to_builtin",
             "dropped_carrier_field",
+            "misplaced_carrier_field",
+            "literal_sentinel_coercion",
             "bare_primitive_unit_scope_conflation",
             "format_then_parse",
         )

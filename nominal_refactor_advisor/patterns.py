@@ -2022,6 +2022,33 @@ class PatternId(IntEnum):
         ),
     )
 
+    MISPLACED_CARRIER_FIELD = _pattern(
+        stable_id=156,
+        display_name="Lower-Layer Carrier Record Parks Fields Consumed Only in Upper Layer(s)",
+        required_relation=(
+            "Relocate upper-layer-only fields off the lower-layer carrier record into the "
+            "upper-layer package/stratum that consumes them instead of bridging them through "
+            "the lower layer."
+        ),
+        witness_capabilities=(
+            CapabilityTag.NOMINAL_IDENTITY,
+            CapabilityTag.PROVENANCE,
+        ),
+    )
+    LITERAL_SENTINEL_COERCION = _pattern(
+        stable_id=157,
+        display_name="Method or Property Coerces Optional Field (`None`) to Hardcoded Domain Literal",
+        required_relation=(
+            "Do not collapse `None` on an optional attribute into a hardcoded domain literal "
+            "(especially a string/int matching an enum member in another stratum); relocate the "
+            "field to its owning layer or model the absent state nominally."
+        ),
+        witness_capabilities=(
+            CapabilityTag.CLOSED_FAMILY_DISPATCH,
+            CapabilityTag.PROVENANCE,
+        ),
+    )
+
     is_micro_split: bool
 
     def __new__(

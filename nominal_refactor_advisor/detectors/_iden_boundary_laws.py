@@ -49,6 +49,9 @@ from nominal_refactor_advisor.detectors._base import (
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.declared_root import DeclaredRoot
+from nominal_refactor_advisor.relocation_hints import package_of_module
+from nominal_refactor_advisor.stratum_contract import StratumGraph
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_graph import FastSlottedState
 
@@ -1182,6 +1185,143 @@ class BooleanCapabilityPatchDetector(_IdenBoundaryDetector):
         return matches
 
 
+
+class MisplacedCarrierFieldDetector(_IdenBoundaryDetector):
+    """Flag fields on a lower-layer carrier record whose production readers all live in upper layer(s)."""
+
+    detector_id = "misplaced_carrier_field"
+    finding_spec = finding_spec_template(
+        PatternId.MISPLACED_CARRIER_FIELD,
+        "Lower-layer carrier record parks fields consumed only in upper layer(s)",
+        "relocate upper-layer-only fields off the lower-layer carrier record into the upper-layer package(s) that consume them",
+        "a carrier record whose own package reads other fields of the record, while one or more declared fields have zero readers in the defining package/stratum and all readers live in distinct upper package(s)/stratum(s)",
+        "Parking upper-layer-only fields on a lower-layer carrier record forces lower layers to bridge or erase upper-layer types; relocate the field group to the upper-layer package(s) that actually read it.",
+        (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.PROVENANCE),
+        (ObservationTag.ATTRIBUTE_PROBE,),
+    )
+
+    def _match_specs(
+        self,
+        class_index: CompactClassFamilyIndex,
+        projections: Sequence[IdenBoundaryModuleProjection],
+        in_scope_paths: frozenset[str],
+    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
+        reader_modules_by_attr: dict[str, set[str]] = defaultdict(set)
+        declared_pkgs_by_field: dict[str, set[str]] = defaultdict(set)
+        reflected_names: set[str] = set()
+
+        for proj in projections:
+            pkg = package_of_module(proj.module_name)
+            for attr in proj.attr_load_reads:
+                reader_modules_by_attr[attr].add(proj.module_name)
+            reflected_names.update(proj.reflected_class_names)
+            for carrier in proj.carrier_classes:
+                if carrier.is_excluded_carrier or carrier.uses_reflection:
+                    continue
+                for field in carrier.declared_fields:
+                    declared_pkgs_by_field[field].add(pkg or proj.module_name)
+            for schema in proj.nominal_schemas:
+                for field in schema.field_names:
+                    declared_pkgs_by_field[field].add(pkg or proj.module_name)
+
+        stratum_graph: StratumGraph | None = None
+        if projections:
+            candidate_graph = DeclaredRoot.stratum_graph_for(Path(projections[0].file_path))
+            if candidate_graph.has_strata:
+                stratum_graph = candidate_graph
+
+        matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
+        for proj in sorted(projections, key=lambda item: item.file_path):
+            if _path_outside_scope((proj.file_path,), in_scope_paths):
+                continue
+            owner_pkg = package_of_module(proj.module_name)
+            if not owner_pkg:
+                continue
+            owner_stratum = (
+                stratum_graph.stratum_for_module(proj.module_name)
+                if stratum_graph is not None
+                else None
+            )
+
+            for carrier in proj.carrier_classes:
+                if carrier.is_excluded_carrier or carrier.uses_reflection:
+                    continue
+                if carrier.location.symbol in reflected_names:
+                    continue
+                indexed = class_index.classes_by_symbol.get(carrier.carrier_symbol)
+                if indexed is not None and indexed.is_abstract:
+                    continue
+                if len(carrier.declared_fields) < 2:
+                    continue
+
+                # Require at least one field of this carrier to be read inside its own package
+                # so pure DTO/schema modules (e.g. models.py) are not misclassified.
+                has_local_read = False
+                for field in carrier.declared_fields:
+                    for reader_mod in reader_modules_by_attr.get(field, ()):
+                        reader_pkg = package_of_module(reader_mod)
+                        if reader_pkg == owner_pkg or reader_pkg.startswith(f"{owner_pkg}."):
+                            has_local_read = True
+                            break
+                    if has_local_read:
+                        break
+                if not has_local_read:
+                    continue
+
+                misplaced_fields: list[str] = []
+                external_reader_mods: set[str] = set()
+                external_reader_pkgs: set[str] = set()
+                for field in carrier.declared_fields:
+                    if field.startswith("_"):
+                        continue
+                    readers = reader_modules_by_attr.get(field, set())
+                    if not readers:
+                        continue
+                    field_pkgs: set[str] = set()
+                    in_owner_layer = False
+                    for reader_mod in readers:
+                        reader_pkg = package_of_module(reader_mod)
+                        if reader_pkg == owner_pkg or reader_pkg.startswith(f"{owner_pkg}."):
+                            in_owner_layer = True
+                            break
+                        if stratum_graph is not None and owner_stratum is not None:
+                            reader_stratum = stratum_graph.stratum_for_module(reader_mod)
+                            if reader_stratum is not None and (
+                                reader_stratum == owner_stratum
+                                or stratum_graph.allows(owner_stratum, reader_stratum)
+                            ):
+                                in_owner_layer = True
+                                break
+                        field_pkgs.add(reader_pkg or reader_mod)
+                    if in_owner_layer or not field_pkgs:
+                        continue
+                    # Skip common field names also declared on classes in the consumer packages.
+                    if declared_pkgs_by_field.get(field, set()) & field_pkgs:
+                        continue
+                    misplaced_fields.append(field)
+                    external_reader_mods.update(readers)
+                    external_reader_pkgs.update(field_pkgs)
+
+                if not misplaced_fields:
+                    continue
+                fields_preview = ", ".join(f"`{f}`" for f in misplaced_fields[:5])
+                if len(misplaced_fields) > 5:
+                    fields_preview += f" (+{len(misplaced_fields) - 5} more)"
+                pkgs_sorted = sorted(external_reader_pkgs)
+                pkgs_preview = ", ".join(f"`{p}`" for p in pkgs_sorted[:4])
+                if len(pkgs_sorted) > 4:
+                    pkgs_preview += f" (+{len(pkgs_sorted) - 4} more)"
+                summary = (
+                    f"`{carrier.location.symbol}` (in `{owner_pkg}`) parks field(s) "
+                    f"{fields_preview} with zero readers in `{owner_pkg}` — all "
+                    f"{len(external_reader_mods)} production reader module(s) live in "
+                    f"{pkgs_preview}. Relocate this field group to the upper-layer package(s) "
+                    f"rather than bridging it through `{carrier.location.symbol}`."
+                )
+                matches.append((summary, (carrier.location,)))
+        return matches
+
+
 __all__ = (
     "BarePrimitiveUnitScopeConflationDetector",
     "BooleanCapabilityPatchDetector",
@@ -1190,6 +1330,7 @@ __all__ = (
     "DeadDerivedCarrierReadRecord",
     "DictKeyReadGroupRecord",
     "DroppedCarrierFieldDetector",
+    "MisplacedCarrierFieldDetector",
     "IdenBoundaryModuleFamily",
     "IdenBoundaryModuleProjection",
     "NominalSchemaRecord",
