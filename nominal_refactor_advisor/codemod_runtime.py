@@ -13,7 +13,9 @@ import select
 import selectors
 import signal
 import stat
+import re
 import sys
+import time
 import tempfile
 import traceback
 import weakref
@@ -2856,15 +2858,61 @@ class FindingRecipeSetSimulation:
         return self.document_simulation
 
 
+def _finding_estimated_loc(finding: RefactorFinding) -> int:
+    """Estimated removable LOC for leverage ordering and refusal accounting."""
+
+    delta = finding.metrics.impact_delta
+    if delta is None:
+        return 0
+    return max(
+        0,
+        int(delta.upper_bound_removable_loc or delta.lower_bound_removable_loc or 0),
+    )
+
+
+_REFUSAL_BACKTICK_RE = re.compile(r"`[^`]+`")
+_REFUSAL_SINGLE_QUOTE_RE = re.compile(r"'[^']+'")
+_REFUSAL_PATH_LINE_RE = re.compile(r"\b[\w./-]+\.py:\d+\b")
+_REFUSAL_LINE_REF_RE = re.compile(r":\d+\b")
+
+
+def _normalize_refusal_reason(reason: str) -> str:
+    """Collapse symbol/file/line-specific refusal strings into a stable histogram pattern."""
+
+    collapsed = " ".join(reason.split())
+    collapsed = _REFUSAL_BACKTICK_RE.sub("`<symbol>`", collapsed)
+    collapsed = _REFUSAL_SINGLE_QUOTE_RE.sub("'<symbol>'", collapsed)
+    collapsed = _REFUSAL_PATH_LINE_RE.sub("<file>:<line>", collapsed)
+    collapsed = _REFUSAL_LINE_REF_RE.sub(":<line>", collapsed)
+    return collapsed[:160]
+
+
+@dataclass(frozen=True)
+class RefusalReasonBucket(DataclassJsonReport):
+    """One aggregated refusal pattern ranked by lost removable LOC."""
+
+    reason_pattern: str
+    count: int
+    lost_loc: int
+    detectors: tuple[str, ...]
+    sample_reason: str
+
+
 @dataclass(frozen=True)
 class FindingRecipeFrontierBudget(DataclassJsonReport):
-    """Explicit finite budget for exact current-state branch enumeration."""
+    """Explicit finite budget for exact current-state branch enumeration and simulation."""
 
     max_candidate_batches: int = 256
+    max_synthesis_seconds: float | None = 45.0
+    max_simulation_seconds: float | None = 45.0
 
     def __post_init__(self) -> None:
         if self.max_candidate_batches < 1:
             raise ValueError("trajectory branch budget must be at least 1")
+        if self.max_synthesis_seconds is not None and self.max_synthesis_seconds <= 0:
+            raise ValueError("synthesis wall-clock budget must be positive")
+        if self.max_simulation_seconds is not None and self.max_simulation_seconds <= 0:
+            raise ValueError("simulation wall-clock budget must be positive")
 
 
 class FindingRecipeTrajectoryObstacleKind(StrEnum):
@@ -3398,6 +3446,39 @@ class FindingRecipeSynthesisReport(DataclassJsonReport):
         """Group remaining work by owner (apply now, owner picks, NRA backlog, source overhaul)."""
 
         return SynthesisActionFrontier.from_report(self)
+
+    @json_report_property()
+    def refusal_histogram(self) -> tuple[RefusalReasonBucket, ...]:
+        """Aggregate non-ready refusal reasons ranked by lost estimated LOC."""
+
+        grouped_counts: Counter[str] = Counter()
+        grouped_loc: Counter[str] = Counter()
+        grouped_detectors: dict[str, set[str]] = {}
+        grouped_sample: dict[str, tuple[int, str]] = {}
+        for record in self.records:
+            if record.status.candidate or record.status.covered:
+                continue
+            reason = record.reason
+            pattern = _normalize_refusal_reason(reason)
+            loc = _finding_estimated_loc(record.finding)
+            grouped_counts[pattern] += 1
+            grouped_loc[pattern] += loc
+            grouped_detectors.setdefault(pattern, set()).add(record.detector_id)
+            prev = grouped_sample.get(pattern)
+            if prev is None or loc > prev[0]:
+                grouped_sample[pattern] = (loc, reason)
+        buckets = [
+            RefusalReasonBucket(
+                reason_pattern=pattern,
+                count=grouped_counts[pattern],
+                lost_loc=grouped_loc[pattern],
+                detectors=tuple(sorted(grouped_detectors[pattern])),
+                sample_reason=grouped_sample[pattern][1],
+            )
+            for pattern in grouped_counts
+        ]
+        buckets.sort(key=lambda b: (-b.lost_loc, -b.count, b.reason_pattern))
+        return tuple(buckets)
 
     @property
     def requires_trajectory_proof(self) -> bool:
@@ -4436,6 +4517,7 @@ class FindingRecipePlanBuilder:
                     if (det := detector_by_id.get(scoped[idx].detector_id)) is not None
                     else 0
                 ),
+                -_finding_estimated_loc(scoped[idx]),
                 idx,
             ),
         )
@@ -4449,6 +4531,23 @@ class FindingRecipePlanBuilder:
             gc.freeze()
         if gc_was_enabled:
             gc.disable()
+        synth_budget = self.frontier_budget.max_synthesis_seconds
+        synth_deadline = None if synth_budget is None else time.monotonic() + synth_budget
+
+        def _evaluate_or_skip(idx: int) -> FindingRecipeSynthesisRecord:
+            if synth_deadline is not None and time.monotonic() >= synth_deadline:
+                label = f"{synth_budget:.1f}s" if synth_budget is not None else "0s"
+                return FindingRecipeSynthesisRecord(
+                    finding=scoped[idx],
+                    evaluation=UnprovedRecipePlanEvaluation(
+                        reason=f"synthesis wall-clock budget ({label}) exhausted before evaluating finding",
+                    ),
+                )
+            return FindingRecipeSynthesisAttempt(
+                finding=scoped[idx],
+                selector_context=snapshot,
+            ).evaluate()
+
         children: dict[int, tuple[int, bytearray]] = {}
         ordered_records: list[FindingRecipeSynthesisRecord | None] = [None] * len(scoped)
         try:
@@ -4465,13 +4564,7 @@ class FindingRecipePlanBuilder:
                     try:
                         try:
                             child_records = tuple(
-                                (
-                                    idx,
-                                    FindingRecipeSynthesisAttempt(
-                                        finding=scoped[idx],
-                                        selector_context=snapshot,
-                                    ).evaluate(),
-                                )
+                                (idx, _evaluate_or_skip(idx))
                                 for idx in bucket
                             )
                             child_derivs: dict[Hashable, object] = {}
@@ -4504,10 +4597,7 @@ class FindingRecipePlanBuilder:
                 children[reader] = (pid, bytearray())
 
             for idx in buckets[0]:
-                ordered_records[idx] = FindingRecipeSynthesisAttempt(
-                    finding=scoped[idx],
-                    selector_context=snapshot,
-                ).evaluate()
+                ordered_records[idx] = _evaluate_or_skip(idx)
 
             with selectors.DefaultSelector() as selector:
                 for fd in children:
@@ -4700,16 +4790,47 @@ class CurrentSnapshotRecipeBatchEvaluation:
         FindingRecipeSetSimulation,
     ] = field(default_factory=dict, init=False, repr=False, compare=False)
 
+    def _budget_exhausted_simulation(self, index: int) -> FindingRecipeSetSimulation:
+        budget_s = self.frontier_budget.max_simulation_seconds
+        label = f"{budget_s:.1f}s" if budget_s is not None else "0s"
+        return FindingRecipeSetSimulation(
+            FindingRecipeSetAssessment(
+                candidate_indices=(index,),
+                disposition=FindingRecipeSetDisposition.UNPROVED,
+                reason=f"simulation wall-clock budget ({label}) exhausted before simulating candidate",
+            )
+        )
+
+    def _prioritized_candidate_indices(self) -> tuple[int, ...]:
+        return tuple(
+            sorted(
+                range(len(self.candidates)),
+                key=lambda idx: (-_finding_estimated_loc(self.candidates[idx].record.finding), idx),
+            )
+        )
+
+    def _simulate_candidates_serial(self) -> tuple[FindingRecipeSetSimulation, ...]:
+        count = len(self.candidates)
+        ordered: list[FindingRecipeSetSimulation | None] = [None] * count
+        budget_s = self.frontier_budget.max_simulation_seconds
+        deadline = None if budget_s is None else time.monotonic() + budget_s
+        for idx in self._prioritized_candidate_indices():
+            if deadline is not None and time.monotonic() >= deadline:
+                ordered[idx] = self._budget_exhausted_simulation(idx)
+            else:
+                ordered[idx] = self.simulate_recipe_set((idx,))
+        return tuple(sim for sim in ordered if sim is not None)
+
     @cached_property
     def candidate_simulations(self) -> tuple[FindingRecipeSetSimulation, ...]:
         count = len(self.candidates)
         if count < 4 or self.source_snapshot is None:
-            return tuple(self.simulate_recipe_set((index,)) for index in range(count))
+            return self._simulate_candidates_serial()
         if not hasattr(os, "fork") or multiprocessing.current_process().daemon:
-            return tuple(self.simulate_recipe_set((index,)) for index in range(count))
+            return self._simulate_candidates_serial()
         worker_count = min(4, count, os.cpu_count() or 1)
         if worker_count <= 1:
-            return tuple(self.simulate_recipe_set((index,)) for index in range(count))
+            return self._simulate_candidates_serial()
         return self._simulate_candidates_parallel(worker_count)
 
     def _simulate_candidates_parallel(
@@ -4719,11 +4840,14 @@ class CurrentSnapshotRecipeBatchEvaluation:
         count = len(self.candidates)
         snapshot = self.source_snapshot
         if snapshot is None:
-            return tuple(self.simulate_recipe_set((index,)) for index in range(count))
+            return self._simulate_candidates_serial()
+        prioritized = self._prioritized_candidate_indices()
         buckets: list[list[int]] = [[] for _ in range(worker_count)]
-        for idx in range(count):
-            buckets[idx % worker_count].append(idx)
+        for rank, idx in enumerate(prioritized):
+            buckets[rank % worker_count].append(idx)
         active_buckets = [bucket for bucket in buckets if bucket]
+        budget_s = self.frontier_budget.max_simulation_seconds
+        deadline = None if budget_s is None else time.monotonic() + budget_s
 
         children: dict[int, tuple[int, bytearray]] = {}
         ordered: list[FindingRecipeSetSimulation | None] = [None] * count
@@ -4758,7 +4882,10 @@ class CurrentSnapshotRecipeBatchEvaluation:
                             ]
                         ] = []
                         for idx in bucket:
-                            sim = self._simulate_recipe_set((idx,))
+                            if deadline is not None and time.monotonic() >= deadline:
+                                sim = self._budget_exhausted_simulation(idx)
+                            else:
+                                sim = self._simulate_recipe_set((idx,))
                             doc_sim = sim.document_simulation
                             if doc_sim is None:
                                 payload_items.append((idx, sim.assessment, None))
