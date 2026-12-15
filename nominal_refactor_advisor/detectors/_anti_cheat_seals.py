@@ -59,6 +59,8 @@ from nominal_refactor_advisor.value_graph import FastSlottedState
 _MAX_FACADE_FIELDS = 3
 _MAX_FACADE_CALL_SITES = 2
 _MIN_FACADE_DELEGATION_RATIO = 0.70
+_HIGH_FORWARDER_HOST_MIN_METHODS = 4
+_HIGH_FORWARDER_HOST_MIN_RATIO = 0.80
 _MIN_FREE_FUNC_PRIVATE_CLUSTER = 3
 
 _EXCLUDED_BASE_MARKERS = frozenset(
@@ -1106,7 +1108,8 @@ class SingleOwnerPassthroughFacadeDetector(_AntiCheatSealDetector):
             for inst in sm.instantiations:
                 inst_by_name[inst.called_name].append(inst.location)
 
-        matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
+        eligible: list[tuple[FacadeCandidateRecord, CompactIndexedClass, float]] = []
+        facade_owner_by_symbol: dict[str, tuple[str, str]] = {}
         for mod in seal_mods:
             for cand in mod.facade_candidates:
                 if cand.is_frozen_slotted_two_field:
@@ -1126,23 +1129,66 @@ class SingleOwnerPassthroughFacadeDetector(_AntiCheatSealDetector):
                 owner_cls = _is_repo_nominal_class(cand.owner_type_name, class_index)
                 if owner_cls is None:
                     continue
-                call_sites = inst_by_name.get(cand.simple_name, [])
-                if len(call_sites) > _MAX_FACADE_CALL_SITES:
-                    continue
-                involved = (
-                    cand.location.file_path,
-                    *(loc.file_path for loc in call_sites),
+                facade_owner_by_symbol[cand.class_symbol] = (cand.simple_name, owner_cls.symbol)
+                eligible.append((cand, owner_cls, ratio))
+
+        matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
+        for cand, owner_cls, ratio in eligible:
+            hop_chain: list[str] = [cand.simple_name, owner_cls.simple_name]
+            seen_syms: set[str] = {cand.class_symbol, owner_cls.symbol}
+            cur_sym = owner_cls.symbol
+            while cur_sym in facade_owner_by_symbol:
+                _cur_name, next_sym = facade_owner_by_symbol[cur_sym]
+                if next_sym in seen_syms:
+                    break
+                seen_syms.add(next_sym)
+                next_cls = class_index.classes_by_symbol.get(next_sym)
+                if next_cls is None:
+                    break
+                hop_chain.append(next_cls.simple_name)
+                cur_sym = next_sym
+
+            is_multi_hop = len(hop_chain) >= 3
+            is_high_forwarder_host = (
+                cand.delegating_method_count >= _HIGH_FORWARDER_HOST_MIN_METHODS
+                and ratio >= _HIGH_FORWARDER_HOST_MIN_RATIO
+            )
+            call_sites = inst_by_name.get(cand.simple_name, [])
+            exempt_from_call_limit = is_multi_hop or is_high_forwarder_host
+            if not exempt_from_call_limit and len(call_sites) > _MAX_FACADE_CALL_SITES:
+                continue
+            involved = (
+                cand.location.file_path,
+                *(loc.file_path for loc in call_sites),
+            )
+            if _path_outside_scope(involved, in_scope_paths):
+                continue
+            if is_multi_hop:
+                chain_str = " -> ".join(hop_chain)
+                summary = (
+                    f"Multi-hop pass-through chain `{chain_str}`: `{cand.simple_name}` holds "
+                    f"`{cand.owner_field_name}: {cand.owner_type_name}` with no independent state "
+                    f"({cand.delegating_method_count}/{cand.non_dunder_method_count} methods delegate, "
+                    f"{len(call_sites)} call site(s)): collapse intermediate pass-through hop(s) "
+                    "directly onto the underlying authority."
                 )
-                if _path_outside_scope(involved, in_scope_paths):
-                    continue
+            elif is_high_forwarder_host and len(call_sites) > _MAX_FACADE_CALL_SITES:
+                summary = (
+                    f"High-forwarder-ratio pass-through host `{cand.simple_name}` holds "
+                    f"`{cand.owner_field_name}: {cand.owner_type_name}` with no independent state "
+                    f"({cand.delegating_method_count}/{cand.non_dunder_method_count} methods delegate, "
+                    f"{len(call_sites)} call site(s)): fold forwarding methods onto the owner or "
+                    "expose the owner directly."
+                )
+            else:
                 summary = (
                     f"Pass-through facade `{cand.simple_name}` holds `{cand.owner_field_name}: "
                     f"{cand.owner_type_name}` with no independent state ({cand.delegating_method_count}/"
                     f"{cand.non_dunder_method_count} methods delegate, {len(call_sites)} call site(s)): "
                     "fold these methods onto the owner or extract a real stateful collaborator."
                 )
-                evidence = (cand.location, *call_sites[:2])
-                matches.append((summary, evidence))
+            evidence = (cand.location, *call_sites[:2])
+            matches.append((summary, evidence))
         return matches
 
 
