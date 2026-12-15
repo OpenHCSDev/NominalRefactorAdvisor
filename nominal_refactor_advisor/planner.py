@@ -666,7 +666,18 @@ class SubsystemNameProjection:
         )
 
     def common_parent_prefix(self, paths: tuple[Path, ...]) -> tuple[str, ...]:
-        parents = tuple(_safe_relative(path, self.root).parent.parts for path in paths)
+        resolved_root = _relative_root(self.root)
+        parents = tuple(
+            dict.fromkeys(
+                _cached_safe_relative(path, resolved_root).parent.parts
+                for path in dict.fromkeys(paths)
+            )
+        )
+        if not parents:
+            return ()
+        first_parent = parents[0]
+        if len(parents) == 1:
+            return first_parent
         prefix: list[str] = []
         for parts in zip(*parents):
             if all(part == parts[0] for part in parts):
@@ -1004,17 +1015,26 @@ def _unique_capabilities(findings: tuple[RefactorFinding, ...]) -> list[Capabili
     return capabilities
 
 
+@cache
+def _cached_evidence_path(file_path: str) -> Path:
+    return Path(file_path)
+
+
+@cache
+def _cached_safe_relative(path: Path, resolved_root: Path) -> Path:
+    try:
+        return path.relative_to(resolved_root)
+    except ValueError:
+        return path
+
+
 def _evidence_paths(finding: RefactorFinding) -> tuple[Path, ...]:
-    paths = {Path(item.file_path) for item in finding.evidence}
+    paths = {_cached_evidence_path(item.file_path) for item in finding.evidence}
     return sorted_tuple(paths)
 
 
 def _safe_relative(path: Path, root: Path) -> Path:
-    root = _relative_root(root)
-    try:
-        return path.relative_to(root)
-    except ValueError:
-        return path
+    return _cached_safe_relative(path, _relative_root(root))
 
 
 def _parent_prefixes(
