@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -100,6 +101,16 @@ class SliceQueryVerb(_FileTargetQueryVerb):
             "--full-sccs",
             action="store_true",
             help="List every symbol in each SCC instead of truncating after 6",
+        )
+        parser.add_argument(
+            "--emit-plan",
+            action="store_true",
+            help="Emit a JSON plan (`{'steps': [...]}`) of leaf-SCC extractions pipeable into `nra codemod chain --plan -`",
+        )
+        parser.add_argument(
+            "--dest-dir",
+            default=None,
+            help="Destination directory for extracted slice modules when --emit-plan is set (default: source module directory)",
         )
 
     @classmethod
@@ -224,6 +235,30 @@ class SliceQueryVerb(_FileTargetQueryVerb):
                     "Python (multi-stage, zero JSON): from nominal_refactor_advisor.codemod import "
                     "extract_symbol_closure, relocate_module, run_codemod"
                 )
+
+        if args.emit_plan:
+            src_path = Path(index.module_source_path(mod.import_name)).resolve()
+            dest_dir = (
+                Path(args.dest_dir).resolve()
+                if args.dest_dir
+                else src_path.parent
+            )
+            leaf_sccs = sorted(
+                (rec for rec in scc_records if rec.is_leaf and rec.symbols),
+                key=lambda rec: (-rec.lines, rec.scc_id),
+            )
+            steps = [
+                [
+                    "extract",
+                    str(src_path),
+                    str((dest_dir / f"{src_path.stem}_scc{rec.scc_id}.py").resolve()),
+                    "--roots",
+                    ",".join(rec.symbols),
+                ]
+                for rec in leaf_sccs
+            ]
+            plan_payload: dict[str, object] = {"steps": steps}
+            return QueryResult.from_lines([json.dumps(plan_payload, indent=2)], plan_payload)
 
         return QueryResult.from_lines(
             lines,
