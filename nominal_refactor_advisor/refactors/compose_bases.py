@@ -34,6 +34,7 @@ from nominal_refactor_advisor.codemod_declaration_source import (
     ClassHeaderSpanSourceAuthority,
 )
 from nominal_refactor_advisor.codemod_payload import (
+    BooleanPayloadValueCodec,
     PayloadRecordArrayValueCodec,
     PayloadRecordValueCodec,
     RequiredStringPayloadValueCodec,
@@ -618,6 +619,7 @@ class ComposeBasesOperation(RelocationStep, RepositorySourceReprovedOperation):
     composite_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
     docstring: str = codemod_payload_field(RequiredStringPayloadValueCodec())
     home_module: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    partial: bool = codemod_payload_field(BooleanPayloadValueCodec(), default=False)
     """The module the composite is declared in: the first source's own, or
     another one, existing or new, it moves to once declared."""
 
@@ -656,8 +658,11 @@ class ComposeBasesOperation(RelocationStep, RepositorySourceReprovedOperation):
     def relocation_state(self, snapshot: CodemodSourceSnapshot) -> CodemodSourceSnapshot:
         return in_order_states(snapshot, (self.declaration(snapshot),), f"compose-{self.composite_name}")[-1]
 
-    def source_edits_from_snapshot(
-        self, snapshot: CodemodSourceSnapshot
+    def _execute_full(
+        self,
+        snapshot: CodemodSourceSnapshot,
+        *,
+        skipped_note: str = "",
     ) -> tuple[NominalSourceEdit, ...]:
         bundle = self.bundle(snapshot)
         bundle.require_inert_creation(snapshot)
@@ -674,15 +679,91 @@ class ComposeBasesOperation(RelocationStep, RepositorySourceReprovedOperation):
             )
             for source in bundle.sources
         )
+        base_summary = (
+            f"Name the bases {', '.join(base.rpartition('.')[2] for base in bundle.order)} "
+            f"once as `{self.composite_name}`."
+        )
         return in_order_edits(
             snapshot,
             placement.steps(self.declaration(snapshot), rebases),
             f"compose-{self.composite_name}",
-            self.rationale_text(
-                f"Name the bases {', '.join(base.rpartition('.')[2] for base in bundle.order)} "
-                f"once as `{self.composite_name}`."
-            ),
+            self.rationale_text(base_summary + skipped_note),
         )
+
+    def _execute_partial(
+        self,
+        snapshot: CodemodSourceSnapshot,
+        original_error: NeedsInput,
+    ) -> tuple[NominalSourceEdit, ...]:
+        anchor: SourceRewriteTarget | None = None
+        clean: list[SourceRewriteTarget] = []
+        skipped: list[tuple[str, str]] = []
+        for idx, candidate in enumerate(self.sources):
+            for partner in self.sources[idx + 1 :]:
+                pair_op = ComposeBasesOperation(
+                    target=candidate,
+                    sources=(candidate, partner),
+                    bases=self.bases,
+                    composite_name=self.composite_name,
+                    docstring=self.docstring,
+                    home_module=self.home_module,
+                    partial=False,
+                )
+                try:
+                    pair_op._execute_full(snapshot)
+                except NeedsInput:
+                    continue
+                anchor = candidate
+                break
+            if anchor is not None:
+                break
+        if anchor is None:
+            raise original_error
+        for source in self.sources:
+            if source == anchor:
+                clean.append(source)
+                continue
+            pair_op = ComposeBasesOperation(
+                target=anchor,
+                sources=(anchor, source),
+                bases=self.bases,
+                composite_name=self.composite_name,
+                docstring=self.docstring,
+                home_module=self.home_module,
+                partial=False,
+            )
+            try:
+                pair_op._execute_full(snapshot)
+            except NeedsInput as exc:
+                skipped.append((source.qualname or str(source), str(exc)))
+            else:
+                clean.append(source)
+        if len(clean) < 2:
+            raise original_error
+        skipped_note = ""
+        if skipped:
+            details = "; ".join(f"`{name}` ({reason})" for name, reason in skipped)
+            skipped_note = f" Skipped {len(skipped)} blocked source(s): {details}."
+        subset_op = ComposeBasesOperation(
+            target=clean[0],
+            sources=tuple(clean),
+            bases=self.bases,
+            composite_name=self.composite_name,
+            docstring=self.docstring,
+            home_module=self.home_module,
+            partial=False,
+        )
+        return subset_op._execute_full(snapshot, skipped_note=skipped_note)
+
+    def source_edits_from_snapshot(
+        self, snapshot: CodemodSourceSnapshot
+    ) -> tuple[NominalSourceEdit, ...]:
+        try:
+            return self._execute_full(snapshot)
+        except NeedsInput as exc:
+            if not self.partial or len(self.sources) < 3:
+                raise
+            return self._execute_partial(snapshot, exc)
 
     def current_source_authority_claims(
         self, context: CodemodSelectorContext

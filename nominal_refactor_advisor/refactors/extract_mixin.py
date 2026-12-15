@@ -61,6 +61,7 @@ class ExtractMixinOperation(CreateMixinOperation):
         docstring: str,
         home_module: str | None = None,
         kwargify_callers: bool = False,
+        partial: bool = False,
     ) -> Self:
         """Select the real anchor and every composer once, for CLI and SDK calls."""
 
@@ -75,6 +76,23 @@ class ExtractMixinOperation(CreateMixinOperation):
             extracted_from=sources,
             home_module=home_module,
             kwargify_callers=kwargify_callers,
+            partial=partial,
+        )
+
+    def _partial_candidates(self) -> tuple[SourceRewriteTarget, ...]:
+        return self.extracted_from
+
+    def _with_partial_subset(
+        self, subset: tuple[SourceRewriteTarget, ...]
+    ) -> ExtractMixinOperation:
+        return ExtractMixinOperation.from_sources(
+            sources=subset,
+            member_names=self.member_names,
+            mixin_name=self.mixin_name,
+            docstring=self.docstring,
+            home_module=self.home_module,
+            kwargify_callers=self.kwargify_callers,
+            partial=False,
         )
 
     def creation(self, snapshot: CodemodSourceSnapshot) -> MixinCreation:
