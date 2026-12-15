@@ -15,7 +15,7 @@ mypy is NRA's `types` extra; without it the gate raises, rather than passing.
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,6 +23,7 @@ from typing import ClassVar
 
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet, PythonModuleInputs
 from nominal_refactor_advisor.audit.checkers import CheckerSite
+from nominal_refactor_advisor.type_checker_session import _LINE_IN_MESSAGE
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.fork_point_types import (
     ForkPointKey,
@@ -110,9 +111,17 @@ def _format_introduced_type_errors(
     base = TypeErrors(
         {moved.get(str(Path(path).resolve()), path): errors for path, errors in built.by_file.items()}
     )
+    gone_messages = Counter(
+        _LINE_IN_MESSAGE.sub("line N", error.message)
+        for error in base.introduced_since(head)
+    )
     by_line: defaultdict[tuple[str, int], list[CheckerSite]] = defaultdict(list)
     for error in head.introduced_since(base):
         if any(artifact in error.message for artifact in UNANALYZED_BASE_ARTIFACTS):
+            continue
+        norm_message = _LINE_IN_MESSAGE.sub("line N", error.message)
+        if gone_messages[norm_message]:
+            gone_messages[norm_message] -= 1
             continue
         by_line[(Path(error.path).resolve().as_posix(), error.line)].append(error)
     return tuple(
