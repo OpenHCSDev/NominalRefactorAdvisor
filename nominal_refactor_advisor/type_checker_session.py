@@ -41,7 +41,7 @@ import traceback
 from abc import ABC, abstractmethod
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from contextlib import closing, contextmanager, redirect_stderr, redirect_stdout
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from itertools import chain
@@ -1979,6 +1979,84 @@ def _cleanup_owned_tempdir(
 
 
 @dataclass(frozen=True)
+class _ExportedTypeDiskCache:
+    """Per-seed SQLite cache of formatted expression types for untouched seeded files."""
+
+    db_path: Path
+    sources_digest: str
+
+    def _connect(self) -> sqlite3.Connection:
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(self.db_path), timeout=30.0)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS exported_types ("
+            "sources_digest TEXT NOT NULL, "
+            "file_path TEXT NOT NULL, "
+            "payload BLOB NOT NULL, "
+            "PRIMARY KEY (sources_digest, file_path))"
+        )
+        return conn
+
+    def _reset_corrupt_files(self) -> None:
+        for path in (
+            self.db_path,
+            Path(f"{self.db_path}-wal"),
+            Path(f"{self.db_path}-shm"),
+        ):
+            path.unlink(missing_ok=True)
+
+    def load_many(
+        self,
+        file_paths: Sequence[str],
+    ) -> dict[str, dict[ExpressionCoords, InferredReceiverType]]:
+        if not file_paths or not self.db_path.is_file():
+            return {}
+        loaded: dict[str, dict[ExpressionCoords, InferredReceiverType]] = {}
+        try:
+            with closing(self._connect()) as conn:
+                for start in range(0, len(file_paths), 400):
+                    chunk = file_paths[start : start + 400]
+                    placeholders = ",".join("?" for _ in chunk)
+                    rows = conn.execute(
+                        "SELECT file_path, payload FROM exported_types "
+                        f"WHERE sources_digest = ? AND file_path IN ({placeholders})",
+                        (self.sources_digest, *chunk),
+                    ).fetchall()
+                    for file_path, payload in rows:
+                        loaded[file_path] = pickle.loads(payload)
+        except (OSError, sqlite3.Error, pickle.UnpicklingError, EOFError):
+            self._reset_corrupt_files()
+            return {}
+        return loaded
+
+    def store_many(
+        self,
+        entries: Mapping[str, dict[ExpressionCoords, InferredReceiverType]],
+    ) -> None:
+        if not entries:
+            return
+        rows = [
+            (
+                self.sources_digest,
+                file_path,
+                pickle.dumps(inferred_map, protocol=pickle.HIGHEST_PROTOCOL),
+            )
+            for file_path, inferred_map in entries.items()
+        ]
+        try:
+            with closing(self._connect()) as conn:
+                with conn:
+                    conn.executemany(
+                        "INSERT OR REPLACE INTO exported_types "
+                        "(sources_digest, file_path, payload) VALUES (?, ?, ?)",
+                        rows,
+                    )
+        except (OSError, sqlite3.Error):
+            self._reset_corrupt_files()
+
+
+@dataclass(frozen=True)
 class _FineGrainedSessionDiskCache:
     """Persistent fine-grained SQLite cache for `FineGrainedTypeChecker.seeded`."""
 
@@ -2018,6 +2096,9 @@ class _FineGrainedSessionDiskCache:
 
     def db_path(self, digest: str) -> Path:
         return self.cache_root / digest[:2] / f"{digest}.db"
+
+    def exported_types_db_path(self, digest: str) -> Path:
+        return self.cache_root / digest[:2] / f"{digest}.exported_types.sqlite"
 
     def meta_path(self, digest: str) -> Path:
         return self.cache_root / digest[:2] / f"{digest}.meta.json"
@@ -2238,18 +2319,26 @@ class _FineGrainedSessionDiskCache:
         CompilerNamespaceSources,
         Options,
         tempfile.TemporaryDirectory[str],
+        _ExportedTypeDiskCache,
     ] | None:
         if len(unique) < 16:
             return None
         digest = self._lineage_digest(unique, options)
         loaded = self._load_from_db(digest, unique)
-        if loaded is not None:
-            return loaded
-        if not allow_seed:
+        if loaded is None:
+            if not allow_seed or not self._seed_db(digest, unique):
+                return None
+            loaded = self._load_from_db(digest, unique)
+        if loaded is None:
             return None
-        if not self._seed_db(digest, unique):
-            return None
-        return self._load_from_db(digest, unique)
+        sources_digest = hashlib.sha256(
+            json.dumps(self._source_hashes(unique), sort_keys=True).encode("utf-8")
+        ).hexdigest()
+        exported_cache = _ExportedTypeDiskCache(
+            db_path=self.exported_types_db_path(digest),
+            sources_digest=sources_digest,
+        )
+        return (*loaded, exported_cache)
 
 
 class FineGrainedTypeChecker(TypeCheckerSession):
@@ -2276,6 +2365,7 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         build_scope: ScannedBuild,
         cache_tempdir: tempfile.TemporaryDirectory[str] | None = None,
         lazy_export: bool = False,
+        exported_types_cache: _ExportedTypeDiskCache | None = None,
     ) -> None:
         self._manager = manager
         self._compiler_sources = compiler_sources
@@ -2320,6 +2410,11 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         self._exported_files: set[str] = (
             set() if lazy_export else set(self._state_by_path)
         )
+        self._exported_types_cache = exported_types_cache
+        self._cached_inferred_by_file: dict[
+            str, dict[ExpressionCoords, InferredReceiverType]
+        ] = {}
+        self._has_applied_delta: bool = False
         self._cache_tempdir = cache_tempdir
         if cache_tempdir is not None:
             weakref.finalize(self, _cleanup_owned_tempdir, cache_tempdir, os.getpid())
@@ -2538,12 +2633,19 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             allow_seed=build_scope.covers_whole_scan() or len(build_sources) * 2 >= len(unique),
         )
         if disk_loaded is not None:
-            manager, compiler_sources, options, cache_tempdir = disk_loaded
+            (
+                manager,
+                compiler_sources,
+                options,
+                cache_tempdir,
+                exported_types_cache,
+            ) = disk_loaded
             build_scope = WholeScanBuild()
             lazy_export = True
         else:
             cache_tempdir = None
             lazy_export = False
+            exported_types_cache = None
             compiler_sources = CompilerNamespaceSources.prepared(
                 unique, build_sources, fscache, options,
             )
@@ -2577,6 +2679,7 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             build_scope=build_scope,
             cache_tempdir=cache_tempdir,
             lazy_export=lazy_export,
+            exported_types_cache=exported_types_cache,
         )
         return checker
 
@@ -2625,6 +2728,9 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         if not any((changed, removed, asked)):
             self._shared = shared
             return set()
+        if changed or removed:
+            self._has_applied_delta = True
+            self._cached_inferred_by_file.clear()
         started = perf_counter()
         entered = [
             module_name
@@ -3731,6 +3837,24 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             export_paths.append(path)
         if not to_export:
             return
+        if self._exported_types_cache is not None and not self._has_applied_delta:
+            cached_hits = self._exported_types_cache.load_many(export_paths)
+            if cached_hits:
+                remaining_export: list[tuple[str, str]] = []
+                remaining_paths: list[str] = []
+                for mod_pair, path in zip(to_export, export_paths, strict=True):
+                    hit = cached_hits.get(path)
+                    if hit is not None:
+                        self._cached_inferred_by_file[path] = hit
+                        self._formatted_by_file.pop(path, None)
+                        self._exported_files.add(path)
+                    else:
+                        remaining_export.append(mod_pair)
+                        remaining_paths.append(path)
+                to_export = remaining_export
+                export_paths = remaining_paths
+                if not to_export:
+                    return
         started = perf_counter()
         self._options.export_types = True
         self._options.preserve_asts = True
@@ -3756,6 +3880,22 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             self._raw_by_file.pop(path, None)
             self._formatted_by_file.pop(path, None)
             self._exported_files.add(path)
+        if self._exported_types_cache is not None and not self._has_applied_delta:
+            to_store: dict[str, dict[ExpressionCoords, InferredReceiverType]] = {}
+            for path in export_paths:
+                raw_types = self._file_raw_types(path)
+                inferred_map = {
+                    coords: ExpressionExtractionScope._inferred_type(
+                        found,
+                        self._options,
+                        self._format_type_bare,
+                        self._mypy_types,
+                    )
+                    for coords, found in raw_types.items()
+                }
+                self._cached_inferred_by_file[path] = inferred_map
+                to_store[path] = inferred_map
+            self._exported_types_cache.store_many(to_store)
         TypeCheckerTimingLedger.active().record(
             TypeCheckerTiming(build_seconds=perf_counter() - started)
         )
@@ -3783,21 +3923,33 @@ class FineGrainedTypeChecker(TypeCheckerSession):
                     f"the build exported no type at {span.location}"
                 )
             self._flush_deferred_split_delta()
-        raw = self._file_raw_types(span.file_path)
-        found = raw.get((span.line, span.column, span.end_line, span.end_column))
-        if found is not None:
-            inferred = ExpressionExtractionScope._inferred_type(
-                found,
-                self._options,
-                self._format_type_bare,
-                self._mypy_types,
-            )
-            if is_unresolved_any_type(inferred):
-                refined = self._ast_fallback.resolve_span(span)
-                if refined is not None:
-                    inferred = refined
-            self._formatted_by_file.setdefault(span.file_path, {})[span] = inferred
-            return inferred
+        coords = (span.line, span.column, span.end_line, span.end_column)
+        cached_inferred = self._cached_inferred_by_file.get(span.file_path)
+        if cached_inferred is not None:
+            inferred = cached_inferred.get(coords)
+            if inferred is not None:
+                if is_unresolved_any_type(inferred):
+                    refined = self._ast_fallback.resolve_span(span)
+                    if refined is not None:
+                        inferred = refined
+                self._formatted_by_file.setdefault(span.file_path, {})[span] = inferred
+                return inferred
+        else:
+            raw = self._file_raw_types(span.file_path)
+            found = raw.get(coords)
+            if found is not None:
+                inferred = ExpressionExtractionScope._inferred_type(
+                    found,
+                    self._options,
+                    self._format_type_bare,
+                    self._mypy_types,
+                )
+                if is_unresolved_any_type(inferred):
+                    refined = self._ast_fallback.resolve_span(span)
+                    if refined is not None:
+                        inferred = refined
+                self._formatted_by_file.setdefault(span.file_path, {})[span] = inferred
+                return inferred
         if span.file_path in self._shared:
             return FailedReceiverType(self._shared[span.file_path])
         refined = self._ast_fallback.resolve_span(span)

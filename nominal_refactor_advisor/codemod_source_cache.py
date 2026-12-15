@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import (
+    Sequence,
     Iterable,
     Mapping,
 )
@@ -18,6 +19,7 @@ from nominal_refactor_advisor.analysis_cache import (
     Miss,
 )
 from nominal_refactor_advisor.ast_tools import (
+    SourceModule,
     ParsedModule,
     SourceModuleBatchParser,
 )
@@ -71,17 +73,49 @@ class CodemodSourceContext(IndexedSourceAuthority):
     def snapshot_for_findings(
         self,
         findings: Iterable[RefactorFinding],
+        *,
+        preloaded_modules: Sequence[ParsedModule] = (),
+        collected_family_cache_dir: Path | None = None,
     ) -> CodemodSourceSnapshot:
-        module_tuple = self.parsed_modules_for_findings(
-            tuple(findings),
+        preloaded_by_path = {
+            module.file_path: module
+            for module in preloaded_modules
+            if module.file_path in self.sources_by_file_path
+        }
+        effective_cache_dir = collected_family_cache_dir
+        finding_paths = self.source_paths_for_findings(findings)
+        missing_paths = tuple(
+            file_path
+            for file_path in finding_paths
+            if file_path not in preloaded_by_path
         )
-        return CodemodSourceSnapshot(
+        if missing_paths:
+            parsed_missing = {
+                module.file_path: module
+                for module in self._parsed_modules_for_paths(
+                    missing_paths,
+                    collected_family_cache_dir=effective_cache_dir,
+                )
+            }
+        else:
+            parsed_missing = {}
+        module_tuple = tuple(
+            preloaded_by_path[file_path]
+            if file_path in preloaded_by_path
+            else parsed_missing[file_path]
+            for file_path in finding_paths
+        )
+        node_cache = {
+            file_path: module.module
+            for file_path, module in preloaded_by_path.items()
+        }
+        for module in module_tuple:
+            node_cache.setdefault(module.file_path, module.module)
+        snapshot = CodemodSourceSnapshot(
             source_index=self.source_index,
             sources_by_file_path=dict(self.sources_by_file_path),
             class_family_index=self.class_family_index,
-            module_node_cache={
-                module.file_path: module.module for module in module_tuple
-            },
+            module_node_cache=node_cache,
             ast_target_node_cache=(
                 AstTargetNodeIndex.from_modules(
                     self.source_index,
@@ -89,19 +123,44 @@ class CodemodSourceContext(IndexedSourceAuthority):
                 ).nodes_by_target_id
             ),
             module_import_graph_cache=self.module_import_graph,
+            collected_family_cache_dir=effective_cache_dir,
+            ast_target_node_cache_is_partial=(
+                len(module_tuple) < len(self.sources_by_file_path)
+            ),
         )
+        if preloaded_by_path:
+            snapshot._parsed_modules_by_file_path.update(preloaded_by_path)
+        for module in module_tuple:
+            snapshot._parsed_modules_by_file_path.setdefault(module.file_path, module)
+        return snapshot
 
     def parsed_modules_for_findings(
         self,
         findings: tuple[RefactorFinding, ...],
+        *,
+        collected_family_cache_dir: Path | None = None,
+    ) -> tuple[ParsedModule, ...]:
+        return self._parsed_modules_for_paths(
+            self.source_paths_for_findings(findings),
+            collected_family_cache_dir=collected_family_cache_dir,
+        )
+
+    def _parsed_modules_for_paths(
+        self,
+        file_paths: Sequence[str],
+        *,
+        collected_family_cache_dir: Path | None = None,
     ) -> tuple[ParsedModule, ...]:
         return SourceModuleBatchParser(
             source_modules=tuple(
-                self.source_index.module_path_authority.source_module(
-                    Path(file_path),
+                SourceModule.from_path_identity(
+                    self.source_index.module_path_authority.identity_for_path(
+                        Path(file_path)
+                    ),
                     self.sources_by_file_path[file_path],
+                    family_cache_dir=collected_family_cache_dir,
                 )
-                for file_path in self.source_paths_for_findings(findings)
+                for file_path in file_paths
             ),
         ).parsed_modules()
 

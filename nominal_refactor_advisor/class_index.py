@@ -6812,12 +6812,14 @@ class CompactModuleClassProjectionFamily(CollectedFamily[CompactModuleClassProje
         """Collect overlap-sufficient projections: reuse already-cached full module
         projections and derive only overlap facets for uncached virtual modules."""
 
+        modules = tuple(parsed_modules)
+        CollectedFamilyCacheContext.preload_family_batches(modules, cls)
         return repository_settled_projections(
             tuple(
                 cls._required_module_projection(module)
                 if module.cached_family_batch(cls) is not None
                 else module.fact(ModuleClassOverlapProjection).projection
-                for module in parsed_modules
+                for module in modules
             )
         )
 

@@ -5,7 +5,6 @@ from __future__ import annotations
 import ast
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import cached_property
 from typing import (
@@ -31,6 +30,7 @@ from nominal_refactor_advisor.declaration_dependencies import (
     _DeclarationDependencyCollector,
 )
 from nominal_refactor_advisor.lexical_scopes import (
+    _LexicalScopeGuard,
     LexicalNameResolution,
     LexicalScopeABC,
 )
@@ -775,8 +775,30 @@ class _SourceExecutionEffectCollector(_DeclarationDependencyCollector):
                 )
         super().visit(node)
 
-    @contextmanager
-    def _scope(self, scope: LexicalScopeABC) -> Iterator[None]:
-        with super()._scope(scope):
-            yield
-        self.completed_scopes.append(scope)
+    def _scope(self, scope: LexicalScopeABC) -> _CompletedScopeGuard:
+        return _CompletedScopeGuard(self.scopes, scope, self.completed_scopes)
+
+
+class _CompletedScopeGuard(_LexicalScopeGuard):
+    """Lightweight scope push/pop guard that records normally completed scopes."""
+
+    __slots__ = ("_completed",)
+
+    def __init__(
+        self,
+        scopes: list[LexicalScopeABC],
+        scope: LexicalScopeABC,
+        completed: list[LexicalScopeABC],
+    ) -> None:
+        super().__init__(scopes, scope)
+        self._completed = completed
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: object,
+    ) -> None:
+        self._scopes.pop()
+        if exc_type is None:
+            self._completed.append(self._scope)

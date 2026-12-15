@@ -6,7 +6,6 @@ import ast
 
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import cached_property
@@ -230,18 +229,13 @@ class ClassNamespaceScope(LexicalScopeABC):
             return LexicalNameResolution.UNPROVED
         return self.bindings.get(name, LexicalNameResolution.EXTERNAL)
 
-    @contextmanager
-    def unproved_execution(self, names: Iterable[str]) -> Iterator[None]:
+    def unproved_execution(self, names: Iterable[str]) -> _UnprovedExecutionGuard:
         """Keep affected reads open while traversing an unproved execution region."""
 
-        affected = frozenset(names).intersection(self.declarations.local_names)
-        previous = self.unproved_execution_names
-        self.unproved_execution_names = previous | affected
-        try:
-            yield
-        finally:
-            self.unproved_execution_names = previous
-            self.record(affected, LexicalNameResolution.UNPROVED)
+        return _UnprovedExecutionGuard(
+            self,
+            frozenset(names).intersection(self.declarations.local_names),
+        )
 
     def record(self, names: Iterable[str], resolution: LexicalNameResolution) -> None:
         for name in names:
@@ -307,10 +301,57 @@ class LexicalScopeContext:
             if (node := scope.class_declaration) is not None
         )
 
-    @contextmanager
-    def _scope(self, scope: LexicalScopeABC) -> Iterator[None]:
-        self.scopes.append(scope)
-        try:
-            yield
-        finally:
-            self.scopes.pop()
+    def _scope(self, scope: LexicalScopeABC) -> _LexicalScopeGuard:
+        return _LexicalScopeGuard(self.scopes, scope)
+
+
+class _UnprovedExecutionGuard:
+    """Lightweight context manager avoiding generator allocation on scope entry."""
+
+    __slots__ = ("_scope", "_affected", "_previous")
+
+    def __init__(
+        self,
+        scope: ClassNamespaceScope,
+        affected: frozenset[str],
+    ) -> None:
+        self._scope = scope
+        self._affected = affected
+        self._previous = scope.unproved_execution_names
+
+    def __enter__(self) -> None:
+        self._scope.unproved_execution_names = self._previous | self._affected
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: object,
+    ) -> None:
+        self._scope.unproved_execution_names = self._previous
+        self._scope.record(self._affected, LexicalNameResolution.UNPROVED)
+
+
+class _LexicalScopeGuard:
+    """Lightweight scope stack push/pop guard avoiding generator allocation."""
+
+    __slots__ = ("_scopes", "_scope")
+
+    def __init__(
+        self,
+        scopes: list[LexicalScopeABC],
+        scope: LexicalScopeABC,
+    ) -> None:
+        self._scopes = scopes
+        self._scope = scope
+
+    def __enter__(self) -> None:
+        self._scopes.append(self._scope)
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: object,
+    ) -> None:
+        self._scopes.pop()
