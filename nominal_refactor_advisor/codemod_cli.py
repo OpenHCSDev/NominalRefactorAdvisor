@@ -23,10 +23,12 @@ from typing import ClassVar, cast
 from nominal_refactor_advisor.agent_tasks import CHANGE, render_sections
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, InvocationScope
 from nominal_refactor_advisor.move_string_audit import (
-    StringModuleReference,
-    audit_remaining_module_string_refs,
+    StringRewriteOutcome,
     format_string_audit_lines,
+    format_string_rewrite_lines,
+    infer_module_name_for_path,
     moved_module_names_for_result,
+    rewrite_and_audit_moved_module_strings,
 )
 from nominal_refactor_advisor.codemod_arguments import (
     AdoptMixinArguments,
@@ -1580,15 +1582,16 @@ def _split_symbol_list(values: Sequence[str] | None) -> tuple[str, ...]:
 
 class CodemodCliVerb(CodemodArguments, ABC):
     @classmethod
-    def post_execution_string_refs(
+    def post_execution_string_outcome(
         cls,
         *,
+        args: argparse.Namespace,
         snapshot: CodemodSourceSnapshot,
         result: CodemodExecutionResult,
         roots: Sequence[str],
-    ) -> tuple[StringModuleReference, ...]:
-        del snapshot, result, roots
-        return ()
+    ) -> StringRewriteOutcome:
+        del args, snapshot, result, roots
+        return StringRewriteOutcome()
 
     """One direct `nra codemod <verb>` subcommand."""
 
@@ -1660,25 +1663,60 @@ class ExtractCodemodVerb(ExtractArguments, SingleOperationCodemodVerb):
 
 class _MovedModuleStringAuditMixin:
     @classmethod
-    def post_execution_string_refs(
+    def moved_module_mapping(
         cls,
         *,
+        args: argparse.Namespace,
         snapshot: CodemodSourceSnapshot,
         result: CodemodExecutionResult,
         roots: Sequence[str],
-    ) -> tuple[StringModuleReference, ...]:
+    ) -> dict[str, str]:
+        del args, snapshot, result, roots
+        return {}
+
+    @classmethod
+    def post_execution_string_outcome(
+        cls,
+        *,
+        args: argparse.Namespace,
+        snapshot: CodemodSourceSnapshot,
+        result: CodemodExecutionResult,
+        roots: Sequence[str],
+    ) -> StringRewriteOutcome:
         deleted = result.deleted_file_paths
         if not deleted:
-            return ()
-        return audit_remaining_module_string_refs(
-            moved_module_names_for_result(snapshot, deleted),
+            return StringRewriteOutcome()
+        module_map = cls.moved_module_mapping(
+            args=args,
+            snapshot=snapshot,
+            result=result,
+            roots=roots,
+        )
+        return rewrite_and_audit_moved_module_strings(
+            module_map,
             roots=roots,
             rewritten_text_by_path=result.simulation.simulation.rewritten_sources,
             deleted_paths=frozenset(deleted),
+            rewrite_strings=bool(args.rewrite_strings),
+            rewrite_configs=bool(args.rewrite_configs),
+            apply=result.applied,
         )
 
 
 class MoveCodemodVerb(_MovedModuleStringAuditMixin, MoveArguments, SingleOperationCodemodVerb):
+
+    @classmethod
+    def moved_module_mapping(
+        cls,
+        *,
+        args: argparse.Namespace,
+        snapshot: CodemodSourceSnapshot,
+        result: CodemodExecutionResult,
+        roots: Sequence[str],
+    ) -> dict[str, str]:
+        old_names = moved_module_names_for_result(snapshot, result.deleted_file_paths)
+        new_name = infer_module_name_for_path(Path(args.destination), roots)
+        return {old_name: new_name for old_name in old_names if new_name}
 
     @classmethod
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
@@ -1690,6 +1728,40 @@ class MoveCodemodVerb(_MovedModuleStringAuditMixin, MoveArguments, SingleOperati
 
 
 class MovePackageCodemodVerb(_MovedModuleStringAuditMixin, MovePackageArguments, CodemodCliVerb):
+
+    @classmethod
+    def moved_module_mapping(
+        cls,
+        *,
+        args: argparse.Namespace,
+        snapshot: CodemodSourceSnapshot,
+        result: CodemodExecutionResult,
+        roots: Sequence[str],
+    ) -> dict[str, str]:
+        src_dir = Path(args.source_dir).resolve()
+        dst_dir = Path(args.destination_dir).resolve()
+        mapping: dict[str, str] = {}
+        old_pkg = infer_module_name_for_path(src_dir, roots)
+        new_pkg = infer_module_name_for_path(dst_dir, roots)
+        if old_pkg and new_pkg:
+            mapping[old_pkg] = new_pkg
+        by_path = {
+            Path(mod.file_path).resolve().as_posix(): mod.module_name
+            for mod in snapshot.parsed_modules
+        }
+        for deleted in result.deleted_file_paths:
+            deleted_path = Path(deleted).resolve()
+            old_mod = by_path.get(deleted_path.as_posix())
+            if not old_mod:
+                continue
+            try:
+                rel = deleted_path.relative_to(src_dir)
+            except ValueError:
+                continue
+            new_mod = infer_module_name_for_path(dst_dir / rel, roots)
+            if new_mod:
+                mapping[old_mod] = new_mod
+        return mapping
 
     @classmethod
     def build_operations(
@@ -2716,11 +2788,13 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
     modified = tuple(
         path for path in result.changed_file_paths if path not in set(created)
     )
-    string_refs = verb_cls.post_execution_string_refs(
+    string_outcome = verb_cls.post_execution_string_outcome(
+        args=args,
         snapshot=snapshot,
         result=result,
         roots=roots,
     )
+    string_refs = string_outcome.remaining_references
     if options.json:
         payload: dict[str, object] = {
             "ok": result.is_clean,
@@ -2735,6 +2809,9 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
             "deleted_files": list(deleted),
             "written_files": list(result.written_paths),
         }
+        if string_outcome.rewritten_files:
+            payload["rewritten_string_files"] = list(string_outcome.rewritten_files)
+            payload["rewritten_string_count"] = string_outcome.rewritten_count
         if string_refs:
             payload["remaining_string_references"] = [ref.to_dict() for ref in string_refs]
         if options.diff:
@@ -2758,6 +2835,10 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
         print(f"  ~ {_relative_display(path, cwd)}")
     for path in deleted:
         print(f"  - {_relative_display(path, cwd)}")
+    for rewrite_line in format_string_rewrite_lines(
+        string_outcome, cwd=cwd, applied=result.applied
+    ):
+        print(rewrite_line)
     for audit_line in format_string_audit_lines(string_refs, cwd=cwd):
         print(audit_line)
     if not result.applied:
