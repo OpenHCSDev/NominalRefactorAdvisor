@@ -43,6 +43,8 @@ from nominal_refactor_advisor.query_verbs.sinks import (
 from nominal_refactor_advisor.query_verbs.state_shapes import (
     StateShapeCluster,
     StateSlotGroup,
+    find_converter_chains,
+    find_dto_overlap_clusters,
     find_state_shape_clusters,
     find_value_type_restatements,
 )
@@ -246,6 +248,10 @@ class _ParallelMethodCluster(_ClusterRow):
     def member_keys(self) -> frozenset[str]:
         return frozenset(f"{cls_fqn}.{self.method}" for cls_fqn, _loc in self.members)
 
+    @property
+    def estimated_removable_loc(self) -> int:
+        return max(4, round(self.avg_body_similarity * 12)) * max(self.member_count - 1, 1)
+
 
 @dataclass(frozen=True)
 class _ScopeMotifProfile:
@@ -286,6 +292,7 @@ class _MotifClusterRow(_ClusterRow):
     sole_loop_kernels: tuple[str, ...]
     members: tuple[tuple[str, str, tuple[str, ...]], ...]
     codemod_hint: str
+    differing_holes: tuple[str, ...] = ()
 
     def member_keys(self) -> frozenset[str]:
         return frozenset(scope_fqn for scope_fqn, _loc, _callers in self.members)
@@ -832,6 +839,23 @@ def _candidate_joins_seed_cluster(
     )
 
 
+def _summarize_cluster_holes(
+    member_profs: Sequence[_ScopeMotifProfile],
+    shared_ops: Sequence[str],
+) -> tuple[str, ...]:
+    """Summarize exact per-member differing ops (anti-unification holes) vs shared_ops."""
+    shared_set = set(shared_ops)
+    holes: list[str] = []
+    for prof in member_profs[:5]:
+        extras = sorted(prof.op_set - shared_set)
+        if extras:
+            short = prof.scope_fqn.rsplit(".", 1)[-1]
+            holes.append(f"{short}: +{', +'.join(extras[:4])}")
+    if not holes:
+        return ("identical op-set (parameter/literal-only variation)",)
+    return tuple(holes)
+
+
 def _find_parallel_motif_clusters(
     index: RepositoryQueryIndex,
     subtrees: Sequence[str],
@@ -1057,6 +1081,7 @@ def _find_parallel_motif_clusters(
         codemod_hint = SymbolQueryVerb.example_command(
             targets=tuple(hint_targets[:3]), root_override=str(index.root), source=True,
         )
+        differing_holes = _summarize_cluster_holes(member_profs, shared_ops)
         rows.append(
             _MotifClusterRow(
                 location=f"{lead.rel_file}:{lead.line}",
@@ -1070,6 +1095,7 @@ def _find_parallel_motif_clusters(
                 sole_loop_kernels=sole_loop_kernels,
                 members=tuple(member_rows),
                 codemod_hint=codemod_hint,
+                differing_holes=differing_holes,
             )
         )
 
@@ -1300,7 +1326,7 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
             )
             lines.append(
                 f"  {sig}  [{row.member_count} disjoint classes across {row.module_count} modules, "
-                f"body_sim={row.avg_body_similarity:.2f}]{consumers_note}"
+                f"body_sim={row.avg_body_similarity:.2f}, ~-{row.estimated_removable_loc} prod LOC]{consumers_note}"
             )
             for cls_fqn, loc in row.members[:6]:
                 mark = "+" if f"{cls_fqn}.{row.method}" in new_keys else "-"
@@ -1325,9 +1351,12 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
             )
             lines.append(
                 f"  [{mrow.relation}] ({mrow.relation_detail})  "
-                f"members={mrow.member_count}  score={mrow.score:.2f}{loop_tag}"
+                f"members={mrow.member_count}  score={mrow.score:.2f}  "
+                f"~-{mrow.estimated_removable_loc} prod LOC{loop_tag}"
             )
             lines.append(f"    shared ops: {', '.join(mrow.shared_ops)}")
+            if mrow.differing_holes:
+                lines.append(f"    holes (anti-unify): {'; '.join(mrow.differing_holes[:4])}")
             if mrow.sole_loop_kernels:
                 lines.append(
                     f"    sole in-loop callers of: {', '.join(mrow.sole_loop_kernels[:5])}"
@@ -1360,6 +1389,26 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
         for value_row in shown_v:
             lines.extend(value_row.lines())
 
+        dto_overlaps = find_dto_overlap_clusters(
+            index, subtrees, target_filter=target_filter
+        )
+        lines.append("")
+        lines.append(
+            f"[TRACK C] OVERLAPPING DATACLASS / TYPEDDICT DTOS ({len(dto_overlaps)}):"
+        )
+        for dto_row in limit.take(dto_overlaps):
+            lines.extend(dto_row.lines())
+
+        converter_chains = find_converter_chains(
+            index, subtrees, target_filter=target_filter
+        )
+        lines.append("")
+        lines.append(
+            f"[TRACK C] FIELD-COPYING CONVERTER CHAINS ({len(converter_chains)}):"
+        )
+        for conv_row in limit.take(converter_chains):
+            lines.extend(conv_row.lines())
+
         return QueryResult.from_lines(
             lines,
             {
@@ -1371,13 +1420,22 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
                 "min_ops": min_ops,
                 "min_similarity": min_similarity,
                 "edge_scope": edge_scope.scope_name,
-                "unrooted_method_contracts": [r.to_payload() for r in method_clusters],
+                "unrooted_method_contracts": [
+                    {**r.to_payload(), "estimated_removable_loc": r.estimated_removable_loc}
+                    for r in method_clusters
+                ],
                 "motif_clusters": [
-                    {**row.to_payload(), "downstream": downstream.get(position, "")}
+                    {
+                        **row.to_payload(),
+                        "estimated_removable_loc": row.estimated_removable_loc,
+                        "downstream": downstream.get(position, ""),
+                    }
                     for position, row in enumerate(motif_clusters)
                 ],
                 "state_shape_clusters": [row.to_payload() for row, _groups in state_clusters],
                 "value_type_restatements": [row.to_payload() for row in value_restatements],
+                "dto_overlap_clusters": [row.to_payload() for row in dto_overlaps],
+                "converter_chains": [row.to_payload() for row in converter_chains],
             },
             exit_code=int(bool(new_keys) and bool(args.diff_base)),
         )

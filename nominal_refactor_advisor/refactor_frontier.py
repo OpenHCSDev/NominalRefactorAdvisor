@@ -30,7 +30,7 @@ from nominal_refactor_advisor.query_verbs.shared_members import (
     SharedDeclarations,
 )
 from nominal_refactor_advisor.query_verbs.state_shapes import (
-    find_state_shape_clusters,
+    find_converter_chains, find_dto_overlap_clusters, find_state_shape_clusters,
 )
 from nominal_refactor_advisor.json_reports import (
     SemanticRecord,
@@ -287,14 +287,37 @@ def collect_horizontal_unification_candidates(
         min_cluster=2,
     )
     for mrow in method_rows:
-        est_loc = max(4, round(mrow.avg_body_similarity * 12)) * max(mrow.member_count - 1, 1)
+        if mrow.avg_body_similarity < 0.25:
+            continue
         _record(
             "parallel_methods",
             f"def {mrow.method}({', '.join(mrow.params)})",
-            est_loc,
+            mrow.estimated_removable_loc,
             mrow.member_count,
             f"nra query parallel-paths {mrow.method} .",
             f"{mrow.module_count} module(s), avg_sim={mrow.avg_body_similarity:.2f}",
+        )
+
+    for dto_row in find_dto_overlap_clusters(index, subtrees, target_filter=""):
+        short_names = ", ".join(c.rsplit(".", 1)[-1] for c in dto_row.classes[:3])
+        _record(
+            "dto_overlap",
+            short_names,
+            dto_row.estimated_removable_loc,
+            len(dto_row.classes),
+            "nra query parallel-paths .",
+            f"jaccard={dto_row.jaccard:.2f}, {len(dto_row.shared_fields)} shared typed field(s)",
+        )
+
+    for conv_row in find_converter_chains(index, subtrees, target_filter=""):
+        short_conv = conv_row.converter.rsplit(".", 1)[-1]
+        _record(
+            "converter_chain",
+            short_conv,
+            conv_row.estimated_removable_loc,
+            len(conv_row.copied_fields),
+            "nra query parallel-paths .",
+            f"{conv_row.source_type} -> {conv_row.target_type.rsplit('.', 1)[-1]} ({len(conv_row.copied_fields)} copied fields)",
         )
 
     state_rows = find_state_shape_clusters(index, subtrees, target_filter="")

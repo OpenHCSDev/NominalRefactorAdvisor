@@ -654,3 +654,348 @@ def _role_clusters(groups: Sequence[StateSlotGroup]) -> list[list[StateSlotGroup
                 owners.add(group.owner)
         clusters.append(members)
     return clusters
+@dataclass(frozen=True)
+class DtoOverlapCluster(QueryReportRow):
+    """Two or more unrelated dataclass/TypedDict types sharing most (field, type) pairs."""
+
+    classes: tuple[str, ...]
+    shared_fields: tuple[str, ...]
+    differing_fields: tuple[str, ...]
+    jaccard: float
+    estimated_removable_loc: int
+
+    def lines(self) -> list[str]:
+        diff_note = f"  diff: {', '.join(self.differing_fields[:6])}" if self.differing_fields else "  diff: none (exact shape match)"
+        return [
+            f"  [dto_overlap] jaccard={self.jaccard:.2f}  ~-{self.estimated_removable_loc} prod LOC  classes={len(self.classes)}  ({self.location})",
+            f"    types: {', '.join(self.classes)}",
+            f"    shared ({len(self.shared_fields)}): {', '.join(self.shared_fields[:8])}",
+            f"    {diff_note.strip()}",
+        ]
+
+
+@dataclass(frozen=True)
+class ConverterChainRow(QueryReportRow):
+    """Function or method copying >=3 fields from one object/mapping into a DTO constructor."""
+
+    converter: str
+    source_type: str
+    target_type: str
+    copied_fields: tuple[str, ...]
+    estimated_removable_loc: int
+
+    def lines(self) -> list[str]:
+        return [
+            f"  [converter_chain] {self.converter} ({self.location}): {self.source_type} -> {self.target_type}  "
+            f"({len(self.copied_fields)} copied field(s), ~-{self.estimated_removable_loc} prod LOC)",
+            f"    fields: {', '.join(self.copied_fields[:8])}",
+        ]
+
+
+def _is_typed_dict_class(raw_bases: Sequence[str], resolved_bases: Sequence[str]) -> bool:
+    return any(
+        b.endswith("TypedDict") or b == "TypedDict"
+        for b in (*raw_bases, *resolved_bases)
+    )
+
+
+def _dto_typed_fields(index: RepositoryQueryIndex, fqn: str) -> frozenset[tuple[str, str]]:
+    record = index.classes_by_fqn.get(fqn)
+    if record is None:
+        return frozenset()
+    is_dc = any(record.dataclass_flags) or bool(record.dataclass_fields)
+    is_td = _is_typed_dict_class(record.raw_bases, record.resolved_bases)
+    if not (is_dc or is_td):
+        return frozenset()
+    pairs: set[tuple[str, str]] = set()
+    member_type_map = {
+        name: (tname or "Any")
+        for name, (tname, _elem) in index.class_member_types(fqn).items()
+    }
+    for ancestor in index.c3_mro(fqn):
+        anc = index.classes_by_fqn.get(ancestor)
+        if anc is None:
+            continue
+        for dc_field in anc.dataclass_fields:
+            fname = dc_field[0]
+            ftype = member_type_map.get(fname, str(dc_field[1]) if len(dc_field) > 1 and dc_field[1] else "Any")
+            pairs.add((fname, ftype))
+    if not pairs and is_td:
+        for fname, ftype in member_type_map.items():
+            pairs.add((fname, ftype))
+        if not pairs:
+            for member in record.members:
+                if len(member) >= 2 and member[1] in ("field", "attribute", "class_var"):
+                    pairs.add((member[0], "Any"))
+    return frozenset(pairs)
+
+
+def find_dto_overlap_clusters(
+    index: RepositoryQueryIndex,
+    subtrees: Sequence[str] = (),
+    *,
+    target_filter: str = "",
+    min_shared: int = 3,
+    min_jaccard: float = 0.50,
+) -> list[DtoOverlapCluster]:
+    """Detect unrelated dataclass/TypedDict types with high (field, type) Jaccard overlap."""
+    candidates: list[tuple[str, frozenset[tuple[str, str]], int]] = []
+    for fqn, record in index.classes_by_fqn.items():
+        rel_path = index.relpath(index.module_source_path(record.owner_module))
+        if subtrees and not matches_subtrees(rel_path, tuple(subtrees)):
+            continue
+        typed_fields = _dto_typed_fields(index, fqn)
+        if len(typed_fields) < min_shared:
+            continue
+        span_loc = max(record.line_span[1] - record.line_span[0] + 1, len(typed_fields) + 2)
+        candidates.append((fqn, typed_fields, span_loc))
+
+    candidates.sort(key=lambda item: item[0])
+    adj: dict[str, set[str]] = defaultdict(set)
+    pair_jaccards: dict[tuple[str, str], float] = {}
+    fields_by_fqn = {fqn: fields for fqn, fields, _loc in candidates}
+    loc_by_fqn = {fqn: span_loc for fqn, _fields, span_loc in candidates}
+
+    for idx_a, (fqn_a, fields_a, _loc_a) in enumerate(candidates):
+        mro_a = set(index.c3_mro(fqn_a))
+        names_a = {n for n, _t in fields_a}
+        for fqn_b, fields_b, _loc_b in candidates[idx_a + 1 :]:
+            if fqn_b in mro_a or fqn_a in index.c3_mro(fqn_b):
+                continue
+            shared_typed = fields_a & fields_b
+            union_typed = fields_a | fields_b
+            jaccard = len(shared_typed) / len(union_typed) if union_typed else 0.0
+            if len(shared_typed) < min_shared:
+                names_b = {n for n, _t in fields_b}
+                shared_names = names_a & names_b
+                union_names = names_a | names_b
+                name_jacc = len(shared_names) / len(union_names) if union_names else 0.0
+                if len(shared_names) < min_shared or name_jacc < min_jaccard:
+                    continue
+                jaccard = name_jacc
+            elif jaccard < min_jaccard:
+                continue
+            adj[fqn_a].add(fqn_b)
+            adj[fqn_b].add(fqn_a)
+            pair_jaccards[(fqn_a, fqn_b)] = jaccard
+
+    visited: set[str] = set()
+    rows: list[DtoOverlapCluster] = []
+    for fqn, _fields, _loc in candidates:
+        if fqn in visited or fqn not in adj:
+            continue
+        comp: list[str] = []
+        stack = [fqn]
+        while stack:
+            cur = stack.pop()
+            if cur in visited:
+                continue
+            visited.add(cur)
+            comp.append(cur)
+            stack.extend(adj[cur] - visited)
+        comp_set = set(comp)
+        comp = [c for c in comp if not any(anc in comp_set for anc in index.c3_mro(c)[1:])]
+        if len(comp) < 2:
+            continue
+        comp.sort()
+        if target_filter and not any(target_filter in c for c in comp):
+            continue
+        field_sets = [fields_by_fqn[c] for c in comp]
+        shared = set.intersection(*(set(s) for s in field_sets))
+        union = set.union(*(set(s) for s in field_sets))
+        if not shared:
+            name_sets = [{n for n, _t in s} for s in field_sets]
+            shared_names_only = sorted(set.intersection(*name_sets))
+            diff_names_only = sorted(set.union(*name_sets) - set(shared_names_only))
+            shared_labels = tuple(shared_names_only)
+            diff_labels = tuple(diff_names_only)
+        else:
+            shared_labels = tuple(sorted(f"{n}: {t}" for n, t in shared))
+            diff_labels = tuple(sorted(f"{n}: {t}" for n, t in (union - shared)))
+        jacc_vals = [
+            pair_jaccards[(a, b)]
+            for i, a in enumerate(comp)
+            for b in comp[i + 1 :]
+            if (a, b) in pair_jaccards
+        ]
+        avg_jacc = sum(jacc_vals) / len(jacc_vals) if jacc_vals else 0.0
+        spans = sorted(loc_by_fqn[c] for c in comp)
+        est_loc = sum(spans[:-1])
+        rows.append(
+            DtoOverlapCluster(
+                location=_class_location(index, comp[0]),
+                classes=tuple(comp),
+                shared_fields=shared_labels,
+                differing_fields=diff_labels,
+                jaccard=round(avg_jacc, 2),
+                estimated_removable_loc=est_loc,
+            )
+        )
+    rows.sort(key=lambda r: (-r.estimated_removable_loc, -r.jaccard, r.location))
+    return rows
+
+
+def _unquote_string_literal(raw: str) -> str:
+    if len(raw) < 2:
+        return ""
+    quote = raw[0]
+    if quote in ("'", '"') and raw[-1] == quote:
+        return raw[1:-1]
+    return ""
+
+
+class _ExprInfoVisitor(ast.NodeVisitor):
+    """Extract target name or forwarded source var from an AST expr without type switches."""
+
+    def __init__(self) -> None:
+        self.leaf_name: str = ""
+        self.forwarded_source: str = ""
+
+    def visit_Name(self, node: ast.Name) -> None:
+        self.leaf_name = node.id
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        self.leaf_name = node.attr
+        inner = _ExprInfoVisitor()
+        inner.visit(node.value)
+        if inner.leaf_name:
+            self.forwarded_source = inner.leaf_name
+
+    def visit_Subscript(self, node: ast.Subscript) -> None:
+        inner = _ExprInfoVisitor()
+        inner.visit(node.value)
+        key = _unquote_string_literal(ast.unparse(node.slice).strip())
+        if inner.leaf_name and key:
+            self.forwarded_source = inner.leaf_name
+
+
+class _ConverterCallScanner(ast.NodeVisitor):
+    """Collect converter-chain rows from top-level functions and class methods in one module."""
+
+    def __init__(
+        self,
+        *,
+        import_name: str,
+        rel_path: str,
+        dto_short_names: Mapping[str, str],
+        target_filter: str,
+        min_copied_fields: int,
+    ) -> None:
+        self._import_name = import_name
+        self._rel_path = rel_path
+        self._dto_short_names = dto_short_names
+        self._target_filter = target_filter
+        self._min_copied_fields = min_copied_fields
+        self._owner_cls: str = ""
+        self._active_fn: ast.FunctionDef | ast.AsyncFunctionDef | None = None
+        self._matched_active_fn: bool = False
+        self.rows: list[ConverterChainRow] = []
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        prev = self._owner_cls
+        self._owner_cls = node.name
+        self.generic_visit(node)
+        self._owner_cls = prev
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._scan_function(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._scan_function(node)
+
+    def _scan_function(self, fn: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        prev_fn, prev_matched = self._active_fn, self._matched_active_fn
+        self._active_fn = fn
+        self._matched_active_fn = False
+        self.generic_visit(fn)
+        self._active_fn, self._matched_active_fn = prev_fn, prev_matched
+
+    def visit_Call(self, node: ast.Call) -> None:
+        fn = self._active_fn
+        if fn is None or self._matched_active_fn:
+            return
+        if len(node.keywords) < self._min_copied_fields:
+            return
+        func_info = _ExprInfoVisitor()
+        func_info.visit(node.func)
+        target_fqn = self._dto_short_names.get(func_info.leaf_name)
+        if target_fqn is None:
+            return
+        by_src: dict[str, list[str]] = defaultdict(list)
+        for kw in node.keywords:
+            kw_name = kw.arg or ""
+            if not kw_name:
+                continue
+            val_info = _ExprInfoVisitor()
+            val_info.visit(kw.value)
+            if val_info.forwarded_source:
+                by_src[val_info.forwarded_source].append(kw_name)
+        if not by_src:
+            return
+        src_var, copied = max(by_src.items(), key=lambda kv: len(kv[1]))
+        if len(copied) < self._min_copied_fields:
+            return
+        conv_fqn = (
+            f"{self._import_name}.{self._owner_cls}.{fn.name}"
+            if self._owner_cls
+            else f"{self._import_name}.{fn.name}"
+        )
+        source_label = self._owner_cls if src_var == "self" and self._owner_cls else src_var
+        if self._target_filter and not (
+            self._target_filter in conv_fqn
+            or self._target_filter in target_fqn
+            or self._target_filter in source_label
+        ):
+            return
+        est_loc = max((fn.end_lineno or fn.lineno) - fn.lineno + 1, len(copied) + 2)
+        self.rows.append(
+            ConverterChainRow(
+                location=f"{self._rel_path}:{fn.lineno}",
+                converter=conv_fqn,
+                source_type=source_label,
+                target_type=target_fqn,
+                copied_fields=tuple(copied),
+                estimated_removable_loc=est_loc,
+            )
+        )
+        self._matched_active_fn = True
+
+
+def find_converter_chains(
+    index: RepositoryQueryIndex,
+    subtrees: Sequence[str] = (),
+    *,
+    target_filter: str = "",
+    min_copied_fields: int = 3,
+) -> list[ConverterChainRow]:
+    """Detect functions/methods that construct a DTO by copying >=3 fields from a source object."""
+    dto_short_names: dict[str, str] = {}
+    for fqn, record in index.classes_by_fqn.items():
+        if _dto_typed_fields(index, fqn):
+            dto_short_names[record.short_name] = fqn
+
+    if not dto_short_names:
+        return []
+
+    rows: list[ConverterChainRow] = []
+    for mod in index.modules:
+        rel_path = index.relpath(mod.source_path)
+        if subtrees and not matches_subtrees(rel_path, tuple(subtrees)):
+            continue
+        try:
+            source = Path(mod.source_path).read_text(encoding="utf-8")
+            tree = ast.parse(source)
+        except (OSError, SyntaxError, UnicodeDecodeError):
+            continue
+        scanner = _ConverterCallScanner(
+            import_name=mod.import_name,
+            rel_path=rel_path,
+            dto_short_names=dto_short_names,
+            target_filter=target_filter,
+            min_copied_fields=min_copied_fields,
+        )
+        scanner.visit(tree)
+        rows.extend(scanner.rows)
+
+    rows.sort(key=lambda r: (-r.estimated_removable_loc, -len(r.copied_fields), r.location))
+    return rows
