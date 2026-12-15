@@ -200,6 +200,25 @@ class OwnerCandidate(ScoredByReceipts, SemanticRecord):
                 "carries no receipt of"
             )
 
+    def _auto_pick_priority(self) -> int:
+        return 0
+
+    def register_auto_pick(self, ranked: list[tuple[int, PickedOwner]]) -> None:
+        """Append a ranked automatic existing-owner pick when this candidate qualifies."""
+        priority = self._auto_pick_priority()
+        if priority > 0:
+            ranked.append(
+                (
+                    priority,
+                    PickedOwner(
+                        finding="",
+                        owner=self.candidate_id,
+                        because=OwnerPick.DEFAULT_SYNTHESIZED_BECAUSE,
+                        candidate=self,
+                    ),
+                )
+            )
+
     @abstractmethod
     def describe(self) -> str:
         """The candidate in a few words."""
@@ -289,6 +308,9 @@ class ExistingClassOwner(ScannedClassOwner):
     def describe(self) -> str:
         return f"existing class `{self.symbol}`"
 
+    def _auto_pick_priority(self) -> int:
+        return 1 + int(set(self.block).issubset(self.held))
+
 
 @dataclass(frozen=True, kw_only=True)
 class ComposeExistingOwner(BlockOwnerCandidate):
@@ -307,6 +329,9 @@ class ComposeExistingOwner(BlockOwnerCandidate):
 
     def describe(self) -> str:
         return "existing classes " + " + ".join(f"`{symbol}`" for symbol in self.symbols)
+
+    def _auto_pick_priority(self) -> int:
+        return 1
 
 
 @dataclass(frozen=True, kw_only=True)
