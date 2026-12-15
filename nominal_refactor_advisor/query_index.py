@@ -1319,19 +1319,31 @@ class RepositoryQueryIndex(_QueryIndexScope):
     def call_sites_by_path(self) -> Mapping[str, tuple[CallSiteTuple, ...]]:
         return {path: summary.call_sites for path, summary in self._summaries.items()}
 
+    @cached_property
+    def _relpath_memo(self) -> dict[str, str]:
+        return {}
+
     def relpath(self, source_path: str) -> str:
+        memo = self._relpath_memo
+        cached = memo.get(source_path)
+        if cached is not None:
+            return cached
         path = Path(source_path)
         if self.root.as_posix() in self._summaries:
             if path == self.root:
-                return path.name
+                result = path.name
+            else:
+                try:
+                    result = str(path.relative_to(self.root.parent))
+                except ValueError:
+                    result = source_path
+        else:
             try:
-                return str(path.relative_to(self.root.parent))
+                result = str(path.relative_to(self.root))
             except ValueError:
-                return source_path
-        try:
-            return str(path.relative_to(self.root))
-        except ValueError:
-            return source_path
+                result = source_path
+        memo[source_path] = result
+        return result
 
     def module_source_snapshot(self, module_name: str) -> QuerySourceSnapshot:
         """The exact snapshot supplying this repository module's facts."""
