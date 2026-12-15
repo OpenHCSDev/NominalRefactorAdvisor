@@ -1306,6 +1306,11 @@ class DiffBaseReport(DataclassJsonReport):
             promoted = self.autofix_coverage.promoted_bulk_plan_line()
             if promoted is not None:
                 lines.append(promoted)
+        touched_recipes = _touched_file_recipes_callout(
+            (*self.new_findings, *self.touched_symbol_existing)
+        )
+        if touched_recipes is not None:
+            lines.append(touched_recipes)
         if not self.changed_files:
             if self.yield_gate is not None:
                 lines.extend(self.yield_gate.format_lines())
@@ -1671,8 +1676,37 @@ def _batch_fix_banner(findings: Sequence[RefactorFinding]) -> str | None:
     return (
         f"BULK PLAN (1 command -> -{len(covered)} findings, {total_sites} sites across "
         f"{len(unique_files)} file(s)): "
-        f"`nra --codemod-synthesize-plan {targets} --plan-out plan.json && "
-        f"nra --codemod-plan plan.json --codemod-apply --drop-failing`"
+        f"`nra fix {targets} --apply --drop-failing`"
+    )
+
+
+def _touched_file_recipes_callout(
+    findings: Sequence[RefactorFinding],
+) -> str | None:
+    """Top-of-report 1-line callout when touched files have deterministic codemod recipes."""
+
+    covered_ids = codemod_detector_ids()
+    covered = [
+        finding
+        for finding in findings
+        if finding.detector_id in covered_ids and FixAnchor.of_finding(finding) is not None
+    ]
+    if not covered:
+        return None
+    counts: dict[str, int] = {}
+    for finding in covered:
+        counts[finding.detector_id] = counts.get(finding.detector_id, 0) + 1
+    breakdown = ", ".join(
+        f"{det} x{cnt}"
+        for det, cnt in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:4]
+    )
+    unique_files = sorted(
+        {loc.file_path for finding in covered for loc in finding.evidence}
+    )
+    targets = " ".join(unique_files) if 0 < len(unique_files) <= 4 else "."
+    return (
+        f"TOUCHED-FILE RECIPES: {len(covered)} deterministic auto-fixable finding(s) "
+        f"in touched files ({breakdown}) -> `nra fix {targets} --apply --drop-failing`"
     )
 
 

@@ -5849,23 +5849,37 @@ class CliScanDeadlineRequest:
         os._exit(124)
 
 
+def _try_parse_fix_anchor(raw: str) -> FixAnchor | None:
+    """Parse `FILE:LINE` when `raw` looks like a line-anchored target, else return None."""
+
+    if ":" not in raw:
+        return None
+    try:
+        return FixAnchor.parse(raw)
+    except ValueError:
+        return None
+
+
 def run_fix_argv(argv: tuple[str, ...]) -> int:
-    """`nra fix FILE:LINE`: scan FILE and fix the finding anchored at LINE through
-    `--codemod-fix-at`, the synthesize-plan command narrowed to that finding."""
+    """`nra fix FILE:LINE` or `nra fix PATH [PATH ...]`: one-shot synthesize and
+    optionally apply deterministic codemods (with optional `--drop-failing`)."""
 
     parser = argparse.ArgumentParser(
         prog="nra fix",
         description=(
-            "Fix the finding at FILE:LINE with the codemod that owns it. Dry run by "
-            "default: prints what would change, what it needs from you, and the "
-            "command that applies it."
+            "Fix the finding at FILE:LINE, or synthesize and apply all deterministic "
+            "codemods across one or more PATH targets in one command. Dry run by "
+            "default; pass --apply (and optionally --drop-failing) to write changes."
         ),
     )
     parser.add_argument(
-        "anchor",
-        nargs="?",
-        metavar="FILE:LINE|ROOT",
-        help="Finding anchor (FILE:LINE), or optional ROOT path when --frontier is set (default '.').",
+        "targets",
+        nargs="*",
+        metavar="FILE:LINE|PATH",
+        help=(
+            "Single finding anchor (FILE:LINE), one or more file/directory PATHs "
+            "for one-shot bulk fix, or optional ROOT path(s) when --frontier is set."
+        ),
     )
     parser.add_argument(
         "--frontier",
@@ -5874,9 +5888,14 @@ def run_fix_argv(argv: tuple[str, ...]) -> int:
     )
     parser.add_argument("--apply", action="store_true", help="Write the fix to disk.")
     parser.add_argument(
+        "--drop-failing",
+        action="store_true",
+        help="With --apply, transactionally keep passing ops and drop only ops that fail verification.",
+    )
+    parser.add_argument(
         "--detector",
         metavar="ID",
-        help="Fix this detector's finding when several sit at FILE:LINE (or focus --frontier on one detector).",
+        help="Fix this detector's finding when several sit at FILE:LINE (or focus bulk/--frontier on one detector).",
     )
     parser.add_argument(
         "--pick",
@@ -5898,27 +5917,30 @@ def run_fix_argv(argv: tuple[str, ...]) -> int:
     if args.frontier:
         if args.pick:
             parser.error("--pick only applies to a single FILE:LINE anchor, not --frontier")
-        root_target = args.anchor if args.anchor is not None else "."
-        scan_argv = [root_target, "--codemod-synthesize-plan"]
-    else:
-        if args.anchor is None:
-            parser.error("FILE:LINE anchor is required unless --frontier is set")
-        try:
-            anchor = FixAnchor.parse(args.anchor)
-        except ValueError as error:
-            parser.error(str(error))
+        root_targets = list(args.targets) if args.targets else ["."]
+        scan_argv = [*root_targets, "--codemod-synthesize-plan"]
+    elif not args.targets:
+        parser.error("FILE:LINE anchor or PATH target(s) required unless --frontier is set")
+    elif len(args.targets) == 1 and _try_parse_fix_anchor(args.targets[0]) is not None:
+        anchor = FixAnchor.parse(args.targets[0])
         malformed = [pick for pick in args.pick if "=" not in pick]
         if malformed:
             parser.error(f"--pick takes NAME=VALUE, got {', '.join(malformed)}")
-        scan_argv = [str(anchor.file_path), "--codemod-fix-at", args.anchor]
+        scan_argv = [str(anchor.file_path), "--codemod-fix-at", args.targets[0]]
         for pick in args.pick:
             scan_argv.extend(("--codemod-fix-pick", pick))
+    else:
+        if args.pick:
+            parser.error("--pick only applies to a single FILE:LINE anchor, not bulk PATH targets")
+        scan_argv = [*args.targets, "--codemod-synthesize-plan"]
     if args.detector is not None:
         scan_argv.extend(("--codemod-goal-detector", args.detector))
     for extra_root in args.with_roots:
         scan_argv.extend(("--with", extra_root))
     if args.apply:
         scan_argv.append("--codemod-apply")
+    if args.drop_failing:
+        scan_argv.append("--drop-failing")
     if args.json:
         scan_argv.append("--json")
     with ScanCache.scope():
