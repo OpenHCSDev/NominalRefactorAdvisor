@@ -332,3 +332,162 @@ def test_diff_base_blocks_concrete_to_object_any_widening(tmp_path: Path) -> Non
     assert "`ArrayBridge` -> `object`" in joined
     assert "`ArrayBridge` -> `Any`" in joined
     assert "`ArrayBridge` -> `object | None`" in joined
+
+
+def test_boundary_surfaces_1_command_split_recipes_and_stop_flags(tmp_path: Path) -> None:
+    import argparse
+    from nominal_refactor_advisor.query_index import RepositoryQueryIndex
+    from nominal_refactor_advisor.query_verbs.boundary import BoundaryQueryVerb
+
+    _write_files(
+        tmp_path,
+        {
+            "pyproject.toml": '[project]\nname = "demo"\n',
+            "demo/__init__.py": "",
+            "demo/lower/__init__.py": "",
+            "demo/upper/__init__.py": "",
+            "demo/upper/api.py": "def heavy() -> int:\n    return 99\n",
+            "demo/lower/mixed.py": (
+                "from demo.upper.api import heavy\n\n"
+                "def pure_helper(x: int) -> int:\n"
+                "    return x + 1\n\n"
+                "def upper_bridge() -> int:\n"
+                "    return heavy()\n"
+            ),
+        },
+    )
+    index = RepositoryQueryIndex.load(tmp_path)
+    parser = argparse.ArgumentParser()
+    BoundaryQueryVerb.configure_parser(parser)
+
+    # Text output surfaces per-file codemod command and 1-command bulk runner
+    args = parser.parse_args(
+        ["--lower", "demo.lower", "--upper", "demo.upper", "--dest-dir", "demo/lower"]
+    )
+    res = BoundaryQueryVerb.execute(index, args)
+    rendered = res.text
+    assert "cmd: nra codemod extract demo/lower/mixed.py demo/lower/mixed_extracted.py" in rendered
+    assert "--roots pure_helper" in rendered
+    assert "--stop upper_bridge" in rendered
+    assert "-> 1-command split: nra boundary" in rendered
+    assert "--execute-plan [--apply] [--drop-failing]" in rendered
+
+    # --emit-plan includes --stop for bridge symbols
+    plan_args = parser.parse_args(
+        [
+            "--lower", "demo.lower",
+            "--upper", "demo.upper",
+            "--dest-dir", "demo/lower",
+            "--emit-plan",
+        ]
+    )
+    plan_res = BoundaryQueryVerb.execute(index, plan_args)
+    steps = plan_res.json_payload["steps"]
+    assert len(steps) == 2
+    assert steps[0][0] == "move"
+    assert steps[1][0] == "extract"
+    assert "--roots" in steps[1]
+    assert "--stop" in steps[1]
+    assert "upper_bridge" in steps[1]
+
+
+def test_boundary_execute_plan_dry_run_and_apply_splits_mixed_file(tmp_path: Path) -> None:
+    import argparse
+    from nominal_refactor_advisor.query_index import RepositoryQueryIndex
+    from nominal_refactor_advisor.query_verbs.boundary import BoundaryQueryVerb
+
+    _write_files(
+        tmp_path,
+        {
+            "pyproject.toml": '[project]\nname = "demo"\n',
+            "demo/__init__.py": "",
+            "demo/lower/__init__.py": "",
+            "demo/upper/__init__.py": "",
+            "demo/upper/api.py": "def heavy() -> int:\n    return 99\n",
+            "demo/lower/mixed.py": (
+                "from demo.upper.api import heavy\n\n"
+                "def pure_helper(x: int) -> int:\n"
+                "    return x + 1\n\n"
+                "def upper_bridge() -> int:\n"
+                "    return heavy()\n"
+            ),
+            "demo/caller.py": (
+                "from demo.lower.mixed import pure_helper\n\n"
+                "VAL = pure_helper(41)\n"
+            ),
+        },
+    )
+    index = RepositoryQueryIndex.load(tmp_path)
+    parser = argparse.ArgumentParser()
+    BoundaryQueryVerb.configure_parser(parser)
+    extracted = tmp_path / "demo/lower/mixed_extracted.py"
+
+    # Dry-run preview does not write to disk
+    dry_args = parser.parse_args(
+        [
+            "--lower", "demo.lower",
+            "--upper", "demo.upper",
+            "--dest-dir", "demo/lower",
+            "--execute-plan",
+        ]
+    )
+    dry_res = BoundaryQueryVerb.execute(index, dry_args)
+    assert dry_res.json_payload["applied"] is False
+    assert len(dry_res.json_payload["executed_steps"]) == 2
+    assert any(p.endswith("mixed_extracted.py") for p in dry_res.json_payload["created_files"])
+    assert not extracted.exists()
+
+    # --apply splits the file and rewrites caller imports
+    apply_args = parser.parse_args(
+        [
+            "--lower", "demo.lower",
+            "--upper", "demo.upper",
+            "--dest-dir", "demo/lower",
+            "--apply",
+        ]
+    )
+    apply_res = BoundaryQueryVerb.execute(index, apply_args)
+    assert apply_res.json_payload["applied"] is True
+    assert extracted.exists()
+    extracted_src = extracted.read_text(encoding="utf-8")
+    assert "def pure_helper" in extracted_src
+    assert "upper_bridge" not in extracted_src
+    assert "demo.lower.mixed_extracted" in (tmp_path / "demo/caller.py").read_text(encoding="utf-8")
+
+
+def test_execute_boundary_plan_steps_drop_failing_skips_bad_step(tmp_path: Path) -> None:
+    from nominal_refactor_advisor.query_verbs.boundary import execute_boundary_plan_steps
+
+    _write_files(
+        tmp_path,
+        {
+            "pyproject.toml": '[project]\nname = "demo"\n',
+            "demo/__init__.py": "",
+            "demo/lower/__init__.py": "",
+            "demo/upper/__init__.py": "",
+            "demo/upper/api.py": "def heavy() -> int:\n    return 99\n",
+            "demo/lower/mixed.py": (
+                "from demo.upper.api import heavy\n\n"
+                "def pure_helper(x: int) -> int:\n"
+                "    return x + 1\n\n"
+                "def upper_bridge() -> int:\n"
+                "    return heavy()\n"
+            ),
+        },
+    )
+    src = tmp_path / "demo/lower/mixed.py"
+    dst = tmp_path / "demo/lower/mixed_extracted.py"
+    steps = [
+        ["extract", str(src), str(dst), "--roots", "pure_helper", "--stop", "upper_bridge"],
+        ["extract", str(tmp_path / "demo/missing.py"), str(tmp_path / "demo/out.py"), "--roots", "nope"],
+    ]
+    outcome = execute_boundary_plan_steps(
+        steps,
+        root=tmp_path,
+        apply=True,
+        drop_failing=True,
+    )
+    assert outcome.applied is True
+    assert len(outcome.executed_steps) == 1
+    assert len(outcome.dropped_steps) == 1
+    assert dst.exists()
