@@ -17,6 +17,7 @@ import json
 import shlex
 from pathlib import Path
 import sys
+import tempfile
 from abc import ABC, abstractmethod
 from typing import ClassVar, cast
 
@@ -1613,6 +1614,13 @@ class CodemodCliVerb(CodemodArguments, ABC):
         return False
 
     @classmethod
+    def materialize_stdin_argv(
+        cls, argv: Sequence[str], args: argparse.Namespace
+    ) -> tuple[tuple[str, ...], Path] | None:
+        del argv, args
+        return None
+
+    @classmethod
     @abstractmethod
     def build_operations(
         cls,
@@ -2515,9 +2523,19 @@ def run_codemod_argv(
         parser.print_help()
         return 2
 
-    return _execute_codemod_argv(CodemodInvocation(
-        argv=("codemod", *argv), args=args, verb_cls=verb_cls, submitted_options=execution_options,
-    ))
+    effective_argv: tuple[str, ...] = tuple(argv)
+    temp_stdin_path: Path | None = None
+    if execution_options is None:
+        materialized = verb_cls.materialize_stdin_argv(effective_argv, args)
+        if materialized is not None:
+            effective_argv, temp_stdin_path = materialized
+    try:
+        return _execute_codemod_argv(CodemodInvocation(
+            argv=("codemod", *effective_argv), args=args, verb_cls=verb_cls, submitted_options=execution_options,
+        ))
+    finally:
+        if temp_stdin_path is not None:
+            temp_stdin_path.unlink(missing_ok=True)
 
 
 @dataclass(frozen=True)
@@ -2694,6 +2712,40 @@ class ChainCodemodVerb(CodemodCliVerb):
     @classmethod
     def enforce_net_negative(cls, args: argparse.Namespace) -> bool:
         return bool(args.verify_net_negative)
+
+    @classmethod
+    def materialize_stdin_argv(
+        cls, argv: Sequence[str], args: argparse.Namespace
+    ) -> tuple[tuple[str, ...], Path] | None:
+        if args.plan != "-":
+            return None
+        payload = sys.stdin.read()
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            prefix="nra-chain-plan-",
+            suffix=".json",
+            delete=False,
+            encoding="utf-8",
+        ) as handle:
+            handle.write(payload)
+            temp_path = Path(handle.name)
+        rewritten: list[str] = []
+        tokens = list(argv)
+        idx = 0
+        while idx < len(tokens):
+            tok = tokens[idx]
+            if tokens[idx : idx + 2] == ["--plan", "-"]:
+                rewritten.extend(["--plan", str(temp_path)])
+                idx += 2
+                continue
+            if tok == "--plan=-":
+                rewritten.append(f"--plan={temp_path}")
+                idx += 1
+                continue
+            rewritten.append(tok)
+            idx += 1
+        args.plan = str(temp_path)
+        return tuple(rewritten), temp_path
 
     @classmethod
     def build_operations(

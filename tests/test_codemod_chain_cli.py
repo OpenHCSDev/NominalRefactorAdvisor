@@ -182,3 +182,26 @@ def test_chain_rejects_recursive_chain_and_unknown_verbs(tmp_path: Path) -> None
         run_codemod_argv(["chain", "--root", str(pkg), "--step", "does-not-exist foo"])
         == 1
     )
+
+
+def test_chain_materialize_stdin_argv_rewrites_plan_dash_and_cleans_up(
+    monkeypatch,
+) -> None:
+    import argparse
+    import io
+    from nominal_refactor_advisor.codemod_cli import ChainCodemodVerb
+
+    monkeypatch.setattr("sys.stdin", io.StringIO('{"steps": []}'))
+    args = argparse.Namespace(plan="-")
+    result = ChainCodemodVerb.materialize_stdin_argv(
+        ("chain", "--root", ".", "--plan", "-", "--apply"), args
+    )
+    assert result is not None
+    rewritten, temp_path = result
+    try:
+        assert temp_path.exists()
+        assert temp_path.read_text(encoding="utf-8") == '{"steps": []}'
+        assert args.plan == str(temp_path)
+        assert rewritten == ("chain", "--root", ".", "--plan", str(temp_path), "--apply")
+    finally:
+        temp_path.unlink(missing_ok=True)
