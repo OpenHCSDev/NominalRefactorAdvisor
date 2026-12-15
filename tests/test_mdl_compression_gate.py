@@ -394,3 +394,165 @@ def test_heavy_client_falls_back_to_runs_here_on_stale_socket(tmp_path: Path, mo
     outcome = HeavyRunClient.outcome(req)
     assert isinstance(outcome, RunsHere)
     assert "socket failed" in outcome.reason
+
+
+def test_compression_gate_blocks_local_helper_salami_slicing() -> None:
+    """Local _helper LOC trim with GONE: 0 and classes +0 must fail --require-compression."""
+    delta = ChangedCodeSizeDelta(loc_delta=-14, ast_node_delta=-42, class_delta=0)
+    salami = evaluate_compression_gate(
+        delta,
+        min_net_reduction=0,
+        certified_mdl_savings=0.0,
+        gone_finding_count=0,
+    )
+    assert not salami.passed
+    assert "zero structural compression" in salami.reason
+
+    real_collapse = evaluate_compression_gate(
+        delta,
+        min_net_reduction=0,
+        certified_mdl_savings=0.0,
+        gone_finding_count=2,
+    )
+    assert real_collapse.passed
+    assert real_collapse.gone_finding_count == 2
+
+    owner_collapse = evaluate_compression_gate(
+        ChangedCodeSizeDelta(loc_delta=-14, ast_node_delta=-42, class_delta=-1),
+        min_net_reduction=10,
+        certified_mdl_savings=0.0,
+        gone_finding_count=0,
+    )
+    assert owner_collapse.passed
+    assert owner_collapse.eliminated_class_count == 1
+
+
+def test_frontier_demotes_single_file_small_tweaks_to_long_tail() -> None:
+    """1-file tweaks under the impact floor must not be crowned HIGH-LEVERAGE."""
+    from nominal_refactor_advisor.refactor_frontier import (
+        RefactorPlanFrontier,
+        build_refactor_plans,
+    )
+
+    tiny_single_file = RefactorFinding(
+        detector_id="sibling_override_step",
+        pattern_id=PatternId.SIBLING_OVERRIDE_STEP,
+        title="Tiny local helper tweak",
+        summary="3-line local helper",
+        why="Small local overlap",
+        capability_gap="Extract helper",
+        relation_context="LocalBase",
+        evidence=(
+            SourceLocation(file_path="pkg/one.py", line=10, symbol="A.run"),
+            SourceLocation(file_path="pkg/one.py", line=20, symbol="B.run"),
+        ),
+    )
+    plans = build_refactor_plans([tiny_single_file], Path("/tmp/repo"))
+    frontier = RefactorPlanFrontier.from_plans(plans)
+    assert not frontier.frontier_slices
+    assert len(frontier.long_tail_slices) == 1
+
+
+def test_shared_members_demotes_coincidental_two_field_overlaps() -> None:
+    """Coincidental 2-field overlaps must sort below multi-method overlaps."""
+    from nominal_refactor_advisor.query_verbs.shared_members import Declaration, SharedBlock
+
+    thin_fields = SharedBlock(
+        location="pkg/a.py:1",
+        classes=tuple(f"pkg.M{i}" for i in range(12)),
+        declarations=(
+            Declaration("name", "name: str", is_method=False),
+            Declaration("title", "title: str", is_method=False),
+        ),
+        already_declared=(),
+        command="nra ...",
+    )
+    multi_method = SharedBlock(
+        location="pkg/b.py:1",
+        classes=("pkg.RunnerA", "pkg.RunnerB", "pkg.RunnerC", "pkg.RunnerD"),
+        declarations=(
+            Declaration("prepare", "def prepare(self)", is_method=True),
+            Declaration("execute", "def execute(self)", is_method=True),
+            Declaration("teardown", "def teardown(self)", is_method=True),
+        ),
+        already_declared=(),
+        command="nra ...",
+    )
+    ranked = sorted([thin_fields, multi_method], key=SharedBlock.leverage_sort_key)
+    assert ranked[0] is multi_method
+    assert thin_fields.leverage_sort_key()[0] == 1
+    assert multi_method.leverage_sort_key()[0] == 0
+
+
+def test_parallel_paths_demotes_local_motif_and_enriches_track_c_preview() -> None:
+    """Same-class Track B motifs demote below cross-file motifs, and Track C omits <target_file>."""
+    from nominal_refactor_advisor.query_verbs.analysis import _MotifClusterRow
+    from nominal_refactor_advisor.query_verbs.state_shapes import (
+        StateSlotGroup,
+        _DeclaredStateClass,
+        _LooseInstanceFields,
+        _cluster_row,
+    )
+
+    local_motif = _MotifClusterRow(
+        location="pkg/local.py:10",
+        relation="SHARED_CALLER",
+        relation_detail="same class",
+        is_convergent=True,
+        score=0.95,
+        member_count=3,
+        shared_ops=("a", "b", "c"),
+        shared_loop_ops=(),
+        sole_loop_kernels=(),
+        members=(
+            ("pkg.Local.m1", "pkg/local.py:10", ()),
+            ("pkg.Local.m2", "pkg/local.py:20", ()),
+            ("pkg.Local.m3", "pkg/local.py:30", ()),
+        ),
+        codemod_hint="nra query symbol pkg.Local.m1 --source",
+    )
+    cross_file_motif = _MotifClusterRow(
+        location="pkg/a.py:10",
+        relation="SHARED_CALLER",
+        relation_detail="cross-file",
+        is_convergent=True,
+        score=0.80,
+        member_count=3,
+        shared_ops=("a", "b", "c"),
+        shared_loop_ops=(),
+        sole_loop_kernels=(),
+        members=(
+            ("pkg.a.Alpha.run", "pkg/a.py:10", ()),
+            ("pkg.b.Beta.run", "pkg/b.py:20", ()),
+            ("pkg.c.Gamma.run", "pkg/c.py:30", ()),
+        ),
+        codemod_hint="nra query symbol pkg.a.Alpha.run --source",
+    )
+    assert local_motif.is_local_only
+    assert not cross_file_motif.is_local_only
+    assert cross_file_motif.blast_radius_score > local_motif.blast_radius_score
+
+    g1 = StateSlotGroup.of(
+        owner="pkg.store.CacheState",
+        form=_DeclaredStateClass,
+        token="cache",
+        slots=("cache_dir", "cache_ttl", "cache_size"),
+        location="pkg/store.py:10",
+        writers=("pkg.store.CacheState.__init__",),
+        readers=("pkg.store.CacheState.get",),
+    )
+    g2 = StateSlotGroup.of(
+        owner="pkg.worker.Worker",
+        form=_LooseInstanceFields,
+        token="cache",
+        slots=("cache_dir", "cache_ttl", "cache_size"),
+        location="pkg/worker.py:20",
+        writers=("pkg.worker.Worker.reset",),
+        readers=("pkg.worker.Worker.run", "pkg.worker.Worker.flush"),
+    )
+    result = _cluster_row("cache", [g1, g2])
+    assert result is not None
+    cluster, _groups = result
+    assert "<target_file>" not in cluster.codemod_hint
+    assert "pkg/store.py" in cluster.codemod_hint
+    assert "removable LOC" in cluster.codemod_hint

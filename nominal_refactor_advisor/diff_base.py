@@ -3588,6 +3588,7 @@ def run_diff_base_analysis(
                             size_delta,
                             min_net_reduction=min_net_reduction or 0,
                             certified_mdl_savings=float(diff_frontier.total_certified_savings),
+                            gone_finding_count=len(gone_findings),
                         )
                         if (require_compression or (min_net_reduction is not None and min_net_reduction > 0))
                         else None

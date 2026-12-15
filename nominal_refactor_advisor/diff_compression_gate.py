@@ -191,6 +191,8 @@ class CompressionGateVerdict:
     size_delta: ChangedCodeSizeDelta
     certified_mdl_savings: float
     reason: str
+    gone_finding_count: int = 0
+    eliminated_class_count: int = 0
 
     def format_lines(self) -> tuple[str, ...]:
         status = "PASSED" if self.passed else "FAILED"
@@ -200,7 +202,8 @@ class CompressionGateVerdict:
             f"## COMPRESSION GATE {status}",
             (
                 f"- Net delta: LOC {d.loc_delta:+d} | AST nodes {d.ast_node_delta:+d} | "
-                f"classes {d.class_delta:+d} | certified MDL savings {self.certified_mdl_savings:.1f} bits"
+                f"classes {d.class_delta:+d} | GONE {self.gone_finding_count} | "
+                f"certified MDL savings {self.certified_mdl_savings:.1f} bits"
             ),
             f"- Verdict: {self.reason}",
         )
@@ -209,44 +212,82 @@ class CompressionGateVerdict:
 def evaluate_compression_gate(
     size_delta: ChangedCodeSizeDelta,
     *,
-    min_net_reduction: int,
-    certified_mdl_savings: float,
+    min_net_reduction: int = 0,
+    certified_mdl_savings: float = 0.0,
+    gone_finding_count: int = 0,
 ) -> CompressionGateVerdict:
-    """Check whether a diff meets the required compression threshold."""
+    """Check whether a diff meets the required compression threshold.
 
+    Requires structural compression (eliminating at least one finding, class/owner, or
+    certified MDL duplicate) so local helper LOC trims with GONE: 0 and classes +0 cannot
+    salami-slice past the gate.
+    """
+
+    eliminated_classes = max(0, -size_delta.class_delta)
+    has_structural_progress = (
+        gone_finding_count > 0
+        or size_delta.class_delta < 0
+        or certified_mdl_savings > 0.0
+    )
     if min_net_reduction > 0:
-        passed = (-size_delta.loc_delta) >= min_net_reduction
-        reason = (
-            f"Removed {-size_delta.loc_delta} net LOC (>= required {min_net_reduction})."
-            if passed
-            else (
+        loc_ok = (-size_delta.loc_delta) >= min_net_reduction
+        passed = loc_ok and has_structural_progress
+        if passed:
+            reason = (
+                f"Removed {-size_delta.loc_delta} net LOC (>= required {min_net_reduction}) "
+                f"with structural compression (GONE: {gone_finding_count}, "
+                f"classes {size_delta.class_delta:+d}, certified MDL savings {certified_mdl_savings:.1f})."
+            )
+        elif loc_ok:
+            reason = (
+                f"Removed {-size_delta.loc_delta} net LOC (>= {min_net_reduction}) but achieved "
+                f"zero structural compression (GONE: {gone_finding_count}, classes {size_delta.class_delta:+d}, "
+                f"certified MDL savings {certified_mdl_savings:.1f}). Eliminate at least one finding, "
+                "class/owner, or certified MDL duplicate instead of extracting local helpers."
+            )
+        else:
+            reason = (
                 f"Required at least {min_net_reduction} net LOC removed, "
                 f"but net LOC delta is {size_delta.loc_delta:+d} "
-                f"(net AST {size_delta.ast_node_delta:+d}, classes {size_delta.class_delta:+d})."
+                f"(net AST {size_delta.ast_node_delta:+d}, classes {size_delta.class_delta:+d}, "
+                f"GONE: {gone_finding_count})."
             )
-        )
     else:
-        passed = (
+        size_compressed = (
             size_delta.loc_delta < 0
             or size_delta.ast_node_delta < 0
             or certified_mdl_savings > 0.0
         )
-        reason = (
-            "Diff achieved net code-size or certified MDL compression."
-            if passed
-            else (
+        passed = size_compressed and has_structural_progress
+        if passed:
+            reason = (
+                f"Diff achieved structural compression (GONE: {gone_finding_count}, "
+                f"classes {size_delta.class_delta:+d}, net LOC {size_delta.loc_delta:+d}, "
+                f"certified MDL savings {certified_mdl_savings:.1f})."
+            )
+        elif size_compressed:
+            reason = (
+                f"Local code-size trim (net LOC {size_delta.loc_delta:+d}, net AST {size_delta.ast_node_delta:+d}) "
+                f"achieved zero structural compression (GONE: {gone_finding_count}, classes {size_delta.class_delta:+d}, "
+                f"certified MDL savings {certified_mdl_savings:.1f}). Eliminate at least one finding, "
+                "class/owner, or certified MDL duplicate instead of extracting local helpers."
+            )
+        else:
+            reason = (
                 f"Cleanup PR did not compress code size or MDL "
                 f"(net LOC {size_delta.loc_delta:+d}, net AST {size_delta.ast_node_delta:+d}, "
-                f"classes {size_delta.class_delta:+d}, certified MDL savings {certified_mdl_savings:.1f}). "
+                f"classes {size_delta.class_delta:+d}, GONE: {gone_finding_count}, "
+                f"certified MDL savings {certified_mdl_savings:.1f}). "
                 "Pull a positive-MDL target from HIGH-LEVERAGE REFACTOR FRONTIER instead of farming micro-edits."
             )
-        )
     return CompressionGateVerdict(
         passed=passed,
         required_min_loc_reduction=min_net_reduction,
         size_delta=size_delta,
         certified_mdl_savings=certified_mdl_savings,
         reason=reason,
+        gone_finding_count=gone_finding_count,
+        eliminated_class_count=eliminated_classes,
     )
 
 
