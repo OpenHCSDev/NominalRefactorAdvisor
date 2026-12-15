@@ -62,6 +62,21 @@ class ExtractArguments(CodemodArguments):
         parser.add_argument("--registration-anchor", dest="registration_anchors", action="append", default=[], help="Module every importer of the source's package loads (e.g. pkg/__init__.py); it runtime-imports the source so subclasses left there still register. With no other wiring flag it also runtime-imports the destination when moved declarations register at import, once every registry reader is proved to load it first. Repeatable")
 
 
+def _add_move_string_rewrite_flags(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--rewrite-strings",
+        action="store_true",
+        default=False,
+        help="Opt-in: rewrite exact-boundary moved module paths in non-docstring, non-f-string Python string literals across all scanned roots (including --with sibling repos)",
+    )
+    parser.add_argument(
+        "--rewrite-configs",
+        action="store_true",
+        default=False,
+        help="Opt-in: rewrite exact-boundary moved module paths in config files (.toml, .yaml, .yml, .json, .ini, .cfg) across all scanned roots (including --with sibling repos)",
+    )
+
+
 class MoveArguments(CodemodArguments):
     verb_name = "move"
     help_text = "Relocate a whole Python module to a new or existing (--into-existing) path and rewrite all repo importers"
@@ -71,6 +86,7 @@ class MoveArguments(CodemodArguments):
         parser.add_argument("source", help="Source Python module file path")
         parser.add_argument("destination", help="Destination Python module file path")
         parser.add_argument("--into-existing", action="store_true", help="Cut over to an already-existing destination module (e.g. merged external submodule): prove every imported symbol exists there, delete source, and retarget all consumers without overwriting destination")
+        _add_move_string_rewrite_flags(parser)
 
 
 class MovePackageArguments(CodemodArguments):
@@ -82,6 +98,7 @@ class MovePackageArguments(CodemodArguments):
         parser.add_argument("source_dir", help="Source Python package directory path")
         parser.add_argument("destination_dir", help="Destination Python package directory path")
         parser.add_argument("--into-existing", action="store_true", help="Cut over every module in source_dir to already-merged counterparts under destination_dir (e.g. external submodule): prove symbol coverage, delete source_dir modules, and retarget all consumers without touching destination_dir")
+        _add_move_string_rewrite_flags(parser)
 
 
 class HoistBaseArguments(CodemodArguments):
