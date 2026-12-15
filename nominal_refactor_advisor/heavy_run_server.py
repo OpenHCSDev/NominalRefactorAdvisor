@@ -505,7 +505,9 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
         return HeavyRun.lock_path().with_name("heavy-run-server.log")
 
     def _spawn_server_process(self) -> subprocess.Popen[bytes]:
-        with self.log_path().open("ab") as output:
+        log_path = self.log_path()
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("ab") as output:
             return subprocess.Popen(
                 ChildSearchPath.this_package().isolated_argv(
                     f"from {main.__module__} import {main.__name__}; {main.__name__}()",
@@ -514,6 +516,7 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
                 stdin=subprocess.DEVNULL,
                 stdout=output,
                 stderr=subprocess.STDOUT,
+                cwd=str(log_path.parent),
                 env=ChildSearchPath.this_package().environment(),
                 start_new_session=True,
             )

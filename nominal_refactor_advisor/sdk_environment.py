@@ -20,10 +20,14 @@ class SdkEnvironment:
 
     @classmethod
     def running(cls) -> SdkEnvironment:
+        try:
+            cwd_entries: tuple[str, ...] = (str(Path.cwd()),)
+        except FileNotFoundError:
+            cwd_entries = ()
         return cls(
             sys.executable,
             sys.implementation.cache_tag,
-            tuple(dict.fromkeys((str(Path.cwd()), *sys.path[1:]))),
+            tuple(dict.fromkeys((*cwd_entries, *sys.path[1:]))),
             os.environ.get("VIRTUAL_ENV"),
             os.environ.get("PYTHONPATH"),
         )

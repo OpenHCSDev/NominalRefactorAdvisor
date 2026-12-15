@@ -6246,6 +6246,21 @@ class PrewarmSynthesizerMixin:
         _ = snapshot.module_import_graph
 
 
+def _auto_pick_existing_owner(
+    candidates: Sequence[OwnerCandidate],
+) -> PickedOwner | None:
+    """Select the unique top-ranked permitted existing-class owner when no explicit pick is given."""
+    ranked: list[tuple[int, PickedOwner]] = []
+    for candidate in candidates:
+        if candidate.permitted or candidate.keyword_cure:
+            candidate.register_auto_pick(ranked)
+    if not ranked:
+        return None
+    top_rank = max(rank for rank, _ in ranked)
+    best = [picked for rank, picked in ranked if rank == top_rank]
+    return best[0] if len(best) == 1 else None
+
+
 class ClassOverlapFindingRecipeSynthesizer(
     PrewarmSynthesizerMixin,
     FindingEvidenceActionKeysMixin,
@@ -6362,28 +6377,32 @@ class ClassOverlapFindingRecipeSynthesizer(
 
         pick = metrics.owner_pick
         if pick is None:
-            if not any(
-                owner.permitted or owner.keyword_cure for owner in metrics.owner_candidates
-            ):
-                blocking = tuple(
-                    receipt for owner in metrics.owner_candidates for receipt in owner.refusals
-                )
-                needs = tuple(
-                    dict.fromkeys(
-                        receipt.kind.needs
-                        for receipt in blocking
-                        if receipt.kind.needs is not NeededInput.OWNER_PICK
+            auto_pick = _auto_pick_existing_owner(metrics.owner_candidates)
+            if auto_pick is not None:
+                pick = auto_pick
+            else:
+                if not any(
+                    owner.permitted or owner.keyword_cure for owner in metrics.owner_candidates
+                ):
+                    blocking = tuple(
+                        receipt for owner in metrics.owner_candidates for receipt in owner.refusals
                     )
-                ) or (NeededInput.PROOF,)
+                    needs = tuple(
+                        dict.fromkeys(
+                            receipt.kind.needs
+                            for receipt in blocking
+                            if receipt.kind.needs is not NeededInput.OWNER_PICK
+                        )
+                    ) or (NeededInput.PROOF,)
+                    raise NeedsInput(
+                        "every owner candidate needs: "
+                        + "; ".join(dict.fromkeys(receipt.detail for receipt in blocking)),
+                        *needs,
+                    )
                 raise NeedsInput(
-                    "every owner candidate needs: "
-                    + "; ".join(dict.fromkeys(receipt.detail for receipt in blocking)),
-                    *needs,
+                    "an extract-mixin move needs an owner pick (--codemod-owner-picks)",
+                    NeededInput.OWNER_PICK,
                 )
-            raise NeedsInput(
-                "an extract-mixin move needs an owner pick (--codemod-owner-picks)",
-                NeededInput.OWNER_PICK,
-            )
         owner = pick.candidate
         verdicts = snapshot.class_overlap_verdicts
         # Refused before any stage: keywording constructions for a move that
