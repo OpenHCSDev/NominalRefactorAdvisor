@@ -72,19 +72,42 @@ class HeavyJobMemoryCost(WorkerMemoryCost):
     apart from the per-detector-worker peaks a scan records."""
 
     _RECORD_DIRECTORY = "heavy-job-peak"
+    _DOWNWARD_DECAY_NUMERATOR: ClassVar[int] = 3
+    _DOWNWARD_DECAY_DENOMINATOR: ClassVar[int] = 4
 
     def forecast_kib(self, parent_resident_kib: int) -> int:
-        """The measured high-water mark, or a fork grown by a fifth before any."""
+        """The measured peak, or a fork grown by a fifth before any."""
         return max(parent_resident_kib * 6 // 5, self._remembered_kib())
 
+    def _store_peak(self, recorded: int) -> None:
+        self._session_peaks[self.record] = recorded
+        self.record.parent.mkdir(parents=True, exist_ok=True)
+        staged = self.record.with_suffix(f".{os.getpid()}")
+        staged.write_text(str(recorded), encoding="ascii")
+        staged.replace(self.record)
+
     def remember_peak(self, peak: int) -> None:
-        """A tiny request must not erase a repository's measured audit peak."""
-        super().remember_peak(max(peak, self._remembered_kib()))
+        """Snap upward immediately on a higher clean peak; decay gently downward
+        when clean runs stay well below an older spike so a one-off cold-seed run
+        cannot pin the scheduler forecast at multiple GiB forever."""
+        if peak <= 0:
+            return
+        current = max(self._session_peaks.get(self.record, 0), self._remembered_kib())
+        if current <= 0 or peak >= current:
+            recorded = peak
+        else:
+            num = self._DOWNWARD_DECAY_NUMERATOR
+            den = self._DOWNWARD_DECAY_DENOMINATOR
+            recorded = max(peak, (current * num + peak * (den - num)) // den)
+        self._store_peak(recorded)
 
 
 @dataclass(frozen=True)
 class WorkloadMemoryCost(HeavyJobMemoryCost):
     """One supported exact workload, without erasing repository-wide history."""
+
+    _DOWNWARD_DECAY_NUMERATOR: ClassVar[int] = 1
+    _DOWNWARD_DECAY_DENOMINATOR: ClassVar[int] = 2
 
     repository_cost: HeavyJobMemoryCost
 
@@ -703,7 +726,7 @@ class Zygote[Request, Answer]:
             os.killpg(running.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-        self._reap(running)
+        self._reap(running, record_peak=False)
 
     def _start_admitted(self) -> None:
         while self.admission.waiting:
@@ -842,14 +865,15 @@ class Zygote[Request, Answer]:
                 running = self.admission.running[pid]
                 self.server.send(ProgressedJob[Answer](running.job.job_id, progress))
 
-    def _reap(self, running: RunningJob[Request]) -> int:
+    def _reap(self, running: RunningJob[Request], *, record_peak: bool = True) -> int:
         for key in tuple(running.leases):
             running.release_baseline(key)
         running.answers.close()
         _, status, usage = os.wait4(running.pid, 0)
         del self.admission.running[running.pid]
         self.reservations.release(running.job.job_id, running.owner)
-        running.job.memory_cost.remember_peak(max(running.peak_kib, usage.ru_maxrss))
+        if record_peak and os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0:
+            running.job.memory_cost.remember_peak(max(running.peak_kib, usage.ru_maxrss))
         return status
 
 
