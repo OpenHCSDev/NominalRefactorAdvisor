@@ -753,6 +753,7 @@ class CompactNominalReference(ABC):
     def followed_past_reexports(
         self,
         import_aliases_by_module_name: Mapping[str, Mapping[str, str]],
+        followed_cache: dict[str, str] | None = None,
     ) -> Self:
         """This reference with its qualified target followed through repository re-exports."""
         raise NotImplementedError
@@ -772,6 +773,22 @@ class BoundNominalReference(CompactNominalReference):
             *self.root_binding.qualified_name.split("."),
             *self.source_parts[1:],
         )
+
+    @property
+    def qualified_name(self) -> str:
+        if self.followed_qualified_name is not None:
+            return self.followed_qualified_name
+        if len(self.source_parts) <= 1:
+            return self.root_binding.qualified_name
+        return f"{self.root_binding.qualified_name}.{'.'.join(self.source_parts[1:])}"
+
+    @property
+    def simple_name(self) -> str:
+        if self.followed_qualified_name is not None:
+            return self.followed_qualified_name.rsplit(".", 1)[-1]
+        if len(self.source_parts) > 1:
+            return self.source_parts[-1]
+        return self.root_binding.qualified_name.rsplit(".", 1)[-1]
 
     def sort_into(
         self,
@@ -812,12 +829,21 @@ class BoundNominalReference(CompactNominalReference):
     def followed_past_reexports(
         self,
         import_aliases_by_module_name: Mapping[str, Mapping[str, str]],
+        followed_cache: dict[str, str] | None = None,
     ) -> Self:
         current = self.qualified_name
-        followed = followed_reexports(current, import_aliases_by_module_name)
+        if followed_cache is not None:
+            cached = followed_cache.get(current)
+            if cached is not None:
+                followed = cached
+            else:
+                followed = followed_reexports(current, import_aliases_by_module_name)
+                followed_cache[current] = followed
+        else:
+            followed = followed_reexports(current, import_aliases_by_module_name)
         if followed == current:
             return self
-        return replace(self, followed_qualified_name=followed)
+        return type(self)(self.source_parts, self.root_binding, followed)
 
 
 @dataclass(frozen=True)
@@ -871,8 +897,9 @@ class UnboundNominalReference(CompactNominalReference):
     def followed_past_reexports(
         self,
         import_aliases_by_module_name: Mapping[str, Mapping[str, str]],
+        followed_cache: dict[str, str] | None = None,
     ) -> Self:
-        del import_aliases_by_module_name
+        del import_aliases_by_module_name, followed_cache
         return self
 
 
@@ -1584,19 +1611,20 @@ class CompactIndexedClass(CompactClassHeader):
     def resolved_past_reexports(
         self,
         import_aliases_by_module_name: Mapping[str, Mapping[str, str]],
+        followed_cache: dict[str, str] | None = None,
     ) -> Self:
         """Follow explicit repository re-exports on base and metaclass references."""
 
         bases = tuple(
-            ref.followed_past_reexports(import_aliases_by_module_name)
+            ref.followed_past_reexports(import_aliases_by_module_name, followed_cache)
             for ref in self.base_references
         )
         reg_bases = tuple(
-            ref.followed_past_reexports(import_aliases_by_module_name)
+            ref.followed_past_reexports(import_aliases_by_module_name, followed_cache)
             for ref in self.registry_facts.base_references
         )
         reg_metas = tuple(
-            ref.followed_past_reexports(import_aliases_by_module_name)
+            ref.followed_past_reexports(import_aliases_by_module_name, followed_cache)
             for ref in self.registry_facts.metaclass_references
         )
         if (
@@ -6345,6 +6373,7 @@ def reexport_resolved_projections(
     }
     if not import_aliases_by_module_name:
         return projections
+    followed_cache: dict[str, str] = {}
     result: list[ClassProjectionT] = []
     changed_any = False
     for projection in projections:
@@ -6352,7 +6381,10 @@ def reexport_resolved_projections(
             result.append(projection)
             continue
         resolved_classes = tuple(
-            indexed_class.resolved_past_reexports(import_aliases_by_module_name)
+            indexed_class.resolved_past_reexports(
+                import_aliases_by_module_name,
+                followed_cache,
+            )
             for indexed_class in projection.classes
         )
         if all(
