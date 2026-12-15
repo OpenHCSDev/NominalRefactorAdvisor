@@ -147,6 +147,20 @@ class CompactTransparentSignatureDecorator(StrEnum):
             ("typing_extensions", "override"),
         ),
     )
+    CACHE = (
+        "cache",
+        (
+            ("cache",),
+            ("functools", "cache"),
+        ),
+    )
+    LRU_CACHE = (
+        "lru_cache",
+        (
+            ("lru_cache",),
+            ("functools", "lru_cache"),
+        ),
+    )
     STATIC_METHOD = "staticmethod", (("staticmethod",),)
 
     def __new__(
