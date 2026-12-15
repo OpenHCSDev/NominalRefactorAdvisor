@@ -1985,10 +1985,13 @@ class TypeAnnotationWideningEscape(_LocatedGateFinding):
     @property
     def summary(self) -> str:
         rec = self.record
+        reloc = f" {rec.relocation_hint}" if rec.relocation_hint else ""
         return (
             f"`{rec.symbol_key}` ({rec.slot_label}) widened `{rec.before_type}` -> `{rec.after_type}`. "
             "Do not erase concrete types to `object`/`Any` to dodge an import or stratum error — "
-            "move the symbol to its legal stratum or introduce a typed Protocol/ABC seam."
+            "relocate the field/method to its owning upper layer or legal stratum first, "
+            "and only introduce a typed Protocol/ABC seam if lower layers also consume it."
+            f"{reloc}"
         )
 
 

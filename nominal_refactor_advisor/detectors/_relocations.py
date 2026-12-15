@@ -12,7 +12,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, replace, field
 from functools import cached_property
 from operator import attrgetter
 from pathlib import Path
@@ -56,6 +56,7 @@ from nominal_refactor_advisor.models import (
     ZeroOneTupleMetrics,
 )
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.relocation_hints import MemberReaderIndex
 from nominal_refactor_advisor.refactors.constant_subtype_answer import (
     ConstantSubtypeAnswerFindingRecipeSynthesizer,
     DeleteConstantSubtypeAnswerOperation,
@@ -1332,7 +1333,7 @@ class ThreadedAbsenceDetector(
     restated = RestatedFact(
         fact="The caller already knows whether the value is there, yet passes it as `X | None` and the callee asks again, so absence is restated at every function the value is threaded through.",
         owner="The owner is the caller's contract or the value's type: narrow `X | None` to `X` if all callers pass non-optional values, split literal-`None` callers into two non-optional methods, or use a holding family when genuine runtime optionality must cross boundaries.",
-        factoring="First check whether all callers already pass non-optional `X` (narrow the parameter to `X`) or pass literal `None` (split into two non-optional methods, or read the default from its owner). Only when genuine runtime absence crosses boundaries, pass a member of a held/absent family instead of `X | None` so the callee calls one method on it and deletes the `is None` probes.",
+        factoring="First check whether all callers live in an upper-layer package (relocate the optional parameter/field to that consumer layer), or whether callers already pass non-optional `X` (narrow the parameter to `X`) or pass literal `None` (split into two non-optional methods, or read the default from its owner). Only when genuine runtime absence crosses boundaries, pass a member of a held/absent family instead of `X | None` so the callee calls one method on it and deletes the `is None` probes.",
         operations=(ThreadedAbsenceToFamilyOperation,),
     )
     finding_spec = restated.spec(
@@ -1570,17 +1571,69 @@ class OptionalFieldTrampolineDetector(SingleFamilyRestatedFactDetector):
     module_projection_family = OptionalFieldTrampolineSiteFamily
     restated = RestatedFact(
         fact="The class still stores a flat `T | None` attribute and hides the absence check behind a caller-supplied callback parameter (`resolve_*(cb)` / `with_*(fn)` / `render_content(on_a=..., on_b=...)`), relocating the `None` probe without splitting the state.",
-        owner="The owner is the class's nominal state family: separate present and absent subclasses decided once at construction.",
-        factoring="Split the flat `T | None` class into explicit nominal state subclasses (or use a shared present/absent family), move the caller's domain operation onto those subclasses as a polymorphic method, and delete the callback trampoline.",
+        owner="The owner is either the upper-layer package that exclusively consumes the optional attribute (relocate the field there) or the class's nominal state family (separate present and absent subclasses decided once at construction).",
+        factoring="First check who reads the optional attribute(s): if all external callers live in upper-layer package(s), relocate the field and method there instead of dressing up the lower-layer record. Otherwise split the flat `T | None` class into explicit nominal state subclasses, move the caller's domain operation onto those subclasses as a polymorphic method, and delete the callback trampoline.",
     )
     finding_spec = restated.spec(
         PatternId.OPTIONAL_FIELD_TRAMPOLINE,
         "A flat `T | None` class hides an absence check behind a callback trampoline",
-        "explicit present/absent state subclasses owning the domain operation directly",
+        "relocate upper-layer-only fields to their consumer package, or split into explicit present/absent state subclasses owning the domain operation directly",
         "an instance method that tests `self.<attr> is [not] None` solely to invoke caller-supplied callback parameters or forward `self.<attr>` to a callback parameter",
         (CapabilityTag.CLOSED_FAMILY_DISPATCH,),
         (ObservationTag.ATTRIBUTE_PROBE, ObservationTag.BRANCH_DISPATCH),
     )
+
+    def _enrich_with_relocation_hints(
+        self,
+        findings: list[RefactorFinding],
+        sites: Sequence[RestatingSite],
+        modules: ParsedModuleSet,
+    ) -> list[RefactorFinding]:
+        if not findings:
+            return findings
+        reader_index = MemberReaderIndex.from_modules(modules)
+        module_by_path = {str(m.path): m.module_name for m in modules}
+        sites_by_key = {(s.file_path, s.lineno, s.symbol): s for s in sites}
+        enriched: list[RefactorFinding] = []
+        for finding in findings:
+            loc = finding.evidence[0] if finding.evidence else None
+            site = sites_by_key.get((loc.file_path, loc.line, loc.symbol)) if loc is not None else None
+            owner_mod = module_by_path.get(loc.file_path, "") if loc is not None else ""
+            if site is not None and owner_mod:
+                attrs = tuple(
+                    part.strip() for part in site.detail[1].split(",") if part.strip()
+                )
+                method_name = site.symbol.rpartition(".")[2]
+                hint = reader_index.relocation_hint_for_members(
+                    (*attrs, method_name),
+                    owner_mod,
+                    local_fix_label="splitting `T | None` in place or adding a callback trampoline",
+                )
+                if hint:
+                    enriched.append(replace(finding, summary=f"{finding.summary} {hint}"))
+                    continue
+            enriched.append(finding)
+        return enriched
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        del config
+        family = type(self).module_projection_family
+        local_sites = [
+            site
+            for m in modules
+            if includes_path(m.path)
+            for item in collect_family_items(m, family)
+            for site in item.sites
+        ]
+        if not local_sites:
+            return []
+        findings = self.findings_from_sites(local_sites, None)
+        return self._enrich_with_relocation_hints(findings, local_sites, modules)
 
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
         del context
