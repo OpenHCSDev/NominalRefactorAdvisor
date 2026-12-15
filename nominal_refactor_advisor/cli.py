@@ -103,7 +103,10 @@ from nominal_refactor_advisor.calibration import (
     run_calibration_manifest,
 )
 from nominal_refactor_advisor.diff_compression_gate import is_low_leverage_micro_finding
-from nominal_refactor_advisor.diff_compression_gate import resolve_compression_gate_args
+from nominal_refactor_advisor.diff_compression_gate import (
+    RepoCompressionDefaults,
+    resolve_diff_base_policy,
+)
 from nominal_refactor_advisor.diff_base import (
     ClassCompleteAuditReport,
     _batch_fix_banner,
@@ -488,7 +491,8 @@ _CLI_ARGUMENT_SPECS = (
             default=None,
             help=(
                 "With --diff-base, exit 1 unless at least N GONE findings are "
-                "eliminated."
+                "eliminated. Can be set repo-wide via "
+                "[tool.nominal-refactor-advisor] min-gone = N."
             ),
         ),
         CliArgumentSpec(
@@ -497,7 +501,8 @@ _CLI_ARGUMENT_SPECS = (
             default=False,
             help=(
                 "With --diff-base, exit 1 while auto-fixable codemod plan "
-                "operations remain unapplied in the analyzed scope."
+                "operations remain unapplied in the analyzed scope. Can be "
+                "enabled repo-wide via [tool.nominal-refactor-advisor] drain-plan = true."
             ),
         ),
         CliArgumentSpec(
@@ -3084,8 +3089,22 @@ class DiffBaseCliCommand(NativeSourceCliCommand, CliReportCommand):
         return args.diff_base is not None
 
     @cached_property
+    def effective_policy(self) -> RepoCompressionDefaults:
+        requested_paths = self.requested_paths
+        return resolve_diff_base_policy(
+            start_path=requested_paths[0] if requested_paths else Path.cwd(),
+            require_compression=self.args.require_compression,
+            min_net_reduction=self.args.min_net_reduction or 0,
+            allow_zero_compression=self.args.allow_zero_compression,
+            min_gone=self.args.min_gone or 0,
+            drain_plan=self.args.drain_plan,
+            fail_on_new=self.args.fail_on_new,
+        )
+
+    @cached_property
     def report(self) -> DiffBaseReport:
         requested_paths = self.requested_paths
+        policy = self.effective_policy
         try:
             return run_diff_base_analysis(
                 requested_paths,
@@ -3099,17 +3118,10 @@ class DiffBaseCliCommand(NativeSourceCliCommand, CliReportCommand):
                 auto_context_root=True,
                 class_complete=self.args.class_complete,
                 target_class_tokens=tuple(self.args.target_classes or ()),
-                require_compression=(
-                    effective_compression := resolve_compression_gate_args(
-                        start_path=requested_paths[0] if requested_paths else Path.cwd(),
-                        require_compression=self.args.require_compression,
-                        min_net_reduction=self.args.min_net_reduction,
-                        allow_zero_compression=self.args.allow_zero_compression,
-                    )
-                )[0],
-                min_net_reduction=effective_compression[1],
-                min_gone=self.args.min_gone,
-                drain_plan=self.args.drain_plan,
+                require_compression=policy.require_compression,
+                min_net_reduction=policy.optional_min_net_reduction,
+                min_gone=policy.optional_min_gone,
+                drain_plan=policy.drain_plan,
             )
         except DiffBaseArgumentError as error:
             self.parser.error(str(error))
@@ -3120,7 +3132,7 @@ class DiffBaseCliCommand(NativeSourceCliCommand, CliReportCommand):
 
     @property
     def exit_code(self) -> int:
-        if self.args.fail_on_new and any(
+        if self.effective_policy.fail_on_new and any(
             (
                 self.report.new_findings,
                 self.report.omitted_changed_files,
@@ -3138,7 +3150,7 @@ class DiffBaseCliCommand(NativeSourceCliCommand, CliReportCommand):
 
     def run(self) -> int:
         code = super().run()
-        if code == 0 and self.args.fail_on_new:
+        if code == 0 and self.effective_policy.fail_on_new:
             write_clean_diff_base_receipt(self.report, self.requested_paths)
         return code
 
