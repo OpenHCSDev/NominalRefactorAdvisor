@@ -133,6 +133,74 @@ def compute_changed_code_size_delta(
     )
 
 
+_MIXIN_COLLAPSE_DETECTORS: frozenset[str] = frozenset(
+    {
+        "single_consumer_mixin",
+        "unnecessary_mixin",
+    }
+)
+_TOUCHED_COLLAPSE_DETECTORS: frozenset[str] = _MIXIN_COLLAPSE_DETECTORS | frozenset(
+    {
+        "single_subclass_hierarchy",
+        "trivial_subclass",
+        "dead_subclass",
+        "empty_subclass",
+        "redundant_wrapper_class",
+        "single_impl_base_class",
+    }
+)
+
+
+def _normalize_rel_posix(path: str) -> str:
+    return path.replace("\\", "/").lstrip("./")
+
+
+def touched_file_collapse_commands(
+    head_findings: Sequence[RefactorFinding],
+    changed_files: Sequence[str],
+    *,
+    limit: int = 3,
+) -> tuple[str, ...]:
+    """Return concrete touched-file collapse/fix commands for net-negative moves."""
+    if not head_findings or not changed_files:
+        return ()
+    changed_norm = {_normalize_rel_posix(p) for p in changed_files if p}
+    commands: list[str] = []
+    seen_keys: set[tuple[str, str, str]] = set()
+    for finding in head_findings:
+        primary = finding.primary_evidence
+        if primary is None:
+            continue
+        rel = _normalize_rel_posix(primary.file_path)
+        if rel not in changed_norm:
+            continue
+        is_collapse_detector = finding.detector_id in _TOUCHED_COLLAPSE_DETECTORS
+        if not is_collapse_detector:
+            continue
+        symbol = primary.symbol or ""
+        line = primary.line
+        dedup_key = (rel, finding.detector_id, symbol)
+        if dedup_key in seen_keys:
+            continue
+        seen_keys.add(dedup_key)
+        target_label = f"{symbol} ({rel}:{line})" if symbol else f"{rel}:{line}"
+        if finding.detector_id in _MIXIN_COLLAPSE_DETECTORS and symbol:
+            cmd = (
+                f"`nra codemod collapse-mixin {rel} --class {symbol} --apply` "
+                f"(or `nra fix {rel} --detector {finding.detector_id} --apply --drop-failing`) "
+                f"for `{target_label}`"
+            )
+        else:
+            cmd = (
+                f"`nra fix {rel} --detector {finding.detector_id} --apply --drop-failing` "
+                f"for `{target_label}`"
+            )
+        commands.append(cmd)
+        if len(commands) >= limit:
+            break
+    return tuple(commands)
+
+
 @dataclass(frozen=True, slots=True)
 class UncompressedHierarchySplitRecord:
     """Evidence for a negative-MDL additive class split that inflated LOC/AST."""
@@ -143,11 +211,22 @@ class UncompressedHierarchySplitRecord:
     added_class_names: tuple[str, ...]
     cleared_detectors: tuple[str, ...]
     size_delta: ChangedCodeSizeDelta
+    suggested_collapse_commands: tuple[str, ...] = ()
+
+    def format_collapse_hint(self) -> str:
+        """Render touched-file net-negative collapse command(s) for inline finding output."""
+        if not self.suggested_collapse_commands:
+            return ""
+        joined = "; ".join(self.suggested_collapse_commands)
+        return f" Touched-file collapse move(s): {joined}."
 
 
 def detect_uncompressed_hierarchy_split(
     size_delta: ChangedCodeSizeDelta,
     gone_findings: Sequence[RefactorFinding],
+    *,
+    head_findings: Sequence[RefactorFinding] = (),
+    changed_files: Sequence[str] = (),
 ) -> UncompressedHierarchySplitRecord | None:
     """Detect when a diff clears a minor/no-op finding by adding a class that inflates LOC & AST."""
 
@@ -174,6 +253,7 @@ def detect_uncompressed_hierarchy_split(
     rel_path, first_cls, first_line = size_delta.added_classes[0]
     added_names = tuple(dict.fromkeys(cls_name for _rel, cls_name, _ln in size_delta.added_classes))
     cleared_ids = tuple(dict.fromkeys(finding.detector_id for finding in low_mdl_cleared))
+    collapse_cmds = touched_file_collapse_commands(head_findings, changed_files)
     return UncompressedHierarchySplitRecord(
         rel_path=rel_path,
         line=first_line,
@@ -181,6 +261,7 @@ def detect_uncompressed_hierarchy_split(
         added_class_names=added_names,
         cleared_detectors=cleared_ids,
         size_delta=size_delta,
+        suggested_collapse_commands=collapse_cmds,
     )
 
 

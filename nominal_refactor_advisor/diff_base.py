@@ -110,6 +110,12 @@ from nominal_refactor_advisor.subgraph_leverage import (
     compute_seam_growth_comparisons,
     partition_partial_class_survivors,
 )
+from nominal_refactor_advisor.diff_report_grouping import (
+    format_compact_new_summary,
+    format_grouped_type_errors,
+    group_type_and_name_cascades,
+    partition_new_findings,
+)
 from nominal_refactor_advisor.diff_compression_gate import (
     AutoFixPlanCoverage,
     ChangedCodeSizeDelta,
@@ -1438,15 +1444,6 @@ class DiffBaseReport(DataclassJsonReport):
                     "`nra --search-refactors .` | apply top frontier in 1 command: "
                     "`nra fix --frontier .` (preview, then add `--apply`)"
                 )
-        if self.new_findings:
-            lines.append("")
-            lines.append(f"## NEW ({len(self.new_findings)})")
-            batch_banner = _batch_fix_banner(self.new_findings)
-            if batch_banner is not None:
-                lines.append(batch_banner)
-            for finding in sorted(self.new_findings, key=finding_leverage_sort_key):
-                lines.append(_finding_line(finding))
-                lines.append(_fix_line(finding))
         if self.unlocked_cascade_findings:
             lines.append("")
             lines.append(
@@ -1520,6 +1517,34 @@ class DiffBaseReport(DataclassJsonReport):
             lines.append(f"## GONE ({len(self.gone_findings)})")
             for finding in self.gone_findings:
                 lines.append(_finding_line(finding))
+        if self.new_findings:
+            lines.append("")
+            lines.append(f"## NEW ({len(self.new_findings)})")
+            batch_banner = _batch_fix_banner(self.new_findings)
+            if batch_banner is not None:
+                lines.append(batch_banner)
+            structural_new, type_cascade_new = partition_new_findings(self.new_findings)
+            structural_sorted = tuple(
+                sorted(structural_new, key=finding_leverage_sort_key)
+            )
+            if structural_sorted and type_cascade_new:
+                lines.append(f"### Structural NEW ({len(structural_sorted)})")
+            for finding in structural_sorted:
+                lines.append(_finding_line(finding))
+                lines.append(_fix_line(finding))
+            type_groups = group_type_and_name_cascades(type_cascade_new)
+            if type_cascade_new:
+                if len(type_cascade_new) >= 2 and len(type_groups) < len(type_cascade_new):
+                    lines.extend(format_grouped_type_errors(type_cascade_new))
+                else:
+                    if structural_sorted:
+                        lines.append(f"### Type/Name Errors ({len(type_cascade_new)})")
+                    for finding in sorted(
+                        type_cascade_new, key=finding_leverage_sort_key
+                    ):
+                        lines.append(_finding_line(finding))
+                        lines.append(_fix_line(finding))
+            lines.extend(format_compact_new_summary(structural_sorted, type_groups))
         return "\n".join(lines)
 
 
@@ -2180,6 +2205,7 @@ class UncompressedHierarchySplit(_LocatedGateFinding):
             f"net AST {d.ast_node_delta:+d}) while clearing low-MDL finding(s) [{cleared}]. "
             "Do not proliferate intermediate classes to farm GONE ticks — delete the unused hook "
             "or collapse a positive-MDL family from HIGH-LEVERAGE REFACTOR FRONTIER."
+            f"{rec.format_collapse_hint()}"
         )
 
 
@@ -3745,7 +3771,12 @@ def run_diff_base_analysis(
                     base_modules=base_modules,
                     changed_files=changed_files,
                 )
-                split_record = detect_uncompressed_hierarchy_split(size_delta, gone_findings)
+                split_record = detect_uncompressed_hierarchy_split(
+                    size_delta,
+                    gone_findings,
+                    head_findings=head_findings,
+                    changed_files=changed_files,
+                )
                 split_findings: tuple[RefactorFinding, ...] = (
                     (
                         UncompressedHierarchySplit(
