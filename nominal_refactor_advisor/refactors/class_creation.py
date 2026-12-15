@@ -2581,6 +2581,7 @@ class CreationReads:
                 or self.subclass_filtered_walk(parent)
                 or self.reversed_type_filtered_dict_walk(parent)
                 or self.prefixed_dict_member_walk(parent)
+                or self.mro_membership_unchanged(parent)
             ):
                 return
             case ast.Attribute(attr="__dict__", ctx=ast.Load()):
@@ -2799,6 +2800,20 @@ class CreationReads:
             owner is not None
             and self.proof.resolved(owner, func, self.proof.module_end(owner)) == qualified_name
         )
+
+    def mro_membership_unchanged(self, target: ast.expr) -> bool:
+        """Whether `X in cls.__mro__` / `X not in cls.__mro__` is unchanged because
+        re-homing direct bases into a composite keeps every prior ancestor in `__mro__`."""
+
+        if not isinstance(self.proof, BaseDropCreationProof):
+            return False
+        match self.parents.get(target):
+            case ast.Compare(
+                ops=[ast.In() | ast.NotIn()],
+                comparators=[comparator],
+            ) if comparator is target:
+                return True
+        return False
 
     def bases_membership_unchanged(self, target: ast.expr) -> bool:
         """Whether `Root in cls.__bases__` / `Root in bases` (or `not in`) tests an
