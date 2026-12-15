@@ -80,6 +80,8 @@ class JsonMappingKey(JsonProjectable):
 class JsonReport(JsonProjectable, ABC):
     """Nominal boundary for declarations that project to JSON objects."""
 
+    __slots__ = ()
+
     @classmethod
     @abstractmethod
     def project_json_object(cls, report: Self) -> JsonObject:
@@ -335,6 +337,8 @@ def json_report_alias(
 
 class DataclassJsonReport(JsonReport, ABC):
     """JSON projection derived from nominal fields and report properties."""
+
+    __slots__ = ()
 
     @classmethod
     @lru_cache(maxsize=None)

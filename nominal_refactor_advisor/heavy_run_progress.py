@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import time
 from collections.abc import Callable
@@ -21,14 +22,19 @@ class HeavyRunProgress:
 
     label: ClassVar[str] = 'UNKNOWN'
     _publisher: ClassVar[Callable[[HeavyRunProgress], None]] = _write_progress
+    _publisher_pid: ClassVar[int | None] = None
 
     @classmethod
     def publish_through(cls, publisher: Callable[[HeavyRunProgress], None]) -> None:
         """Bind this worker's existing progress channel before executing its request."""
         cls._publisher = publisher
+        cls._publisher_pid = os.getpid()
 
     def publish(self) -> None:
         """Publish partial progress, without completing or reaping the operation."""
+        owner_pid = HeavyRunProgress._publisher_pid
+        if owner_pid is not None and os.getpid() != owner_pid:
+            return
         HeavyRunProgress._publisher(self)
 
     @property

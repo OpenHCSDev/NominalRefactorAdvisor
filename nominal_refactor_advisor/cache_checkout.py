@@ -5,9 +5,10 @@ from __future__ import annotations
 import io
 import os
 import pickle
-from dataclasses import dataclass
-from functools import cached_property
-from pathlib import Path, PurePath, PurePosixPath
+from dataclasses import dataclass, fields as dataclass_fields
+from functools import cached_property, lru_cache
+from contextvars import ContextVar
+from pathlib import Path, PosixPath, PurePath, PurePosixPath, PureWindowsPath, WindowsPath, PurePosixPath
 from typing import BinaryIO
 
 from nominal_refactor_advisor.scan_cache import ScanCache
@@ -240,6 +241,19 @@ class CheckoutRelocation:
     def relative_text(self, path: Path | str) -> str:
         return f"checkout:{lexical_absolute_path(path).relative_to(self.root).as_posix()}"
 
+    def relocate_text(self, text: str) -> str | None:
+        for root in self.root_texts:
+            if text.startswith(root) and (
+                len(text) == len(root) or text[len(root)] == "/"
+            ):
+                return f"checkout:{text[len(root):]}"
+        return None
+
+    def restore_text(self, text: str) -> str:
+        if text.startswith("checkout:"):
+            return f"{self.root_texts[0]}{text[9:]}"
+        return text
+
     def relative_id(self, value: object) -> tuple[object, ...] | None:
         if type(value) is str:
             text, kind = value, None
@@ -284,13 +298,126 @@ class CheckoutRelocation:
 
         return data.find(self._CHECKOUT_PERSISTENT_TAG, start) != -1
 
+    def fast_portable_dumps(
+        self,
+        value: object,
+        file_path_types: tuple[type, ...] = (),
+    ) -> bytes | None:
+        """Serialize with native C pickle + dispatch_table, verifying no root text remains."""
+        buffer = io.BytesIO()
+        pickler = pickle.Pickler(buffer, protocol=pickle.HIGHEST_PROTOCOL)
+        root_texts = self.root_texts
+
+        def _reduce_path(path_obj: PurePath) -> tuple[object, ...]:
+            text = str(path_obj)
+            for root in root_texts:
+                if text.startswith(root) and (
+                    len(text) == len(root) or text[len(root)] == "/"
+                ):
+                    return (_restore_relocated_checkout_path, (type(path_obj), text[len(root):]))
+            return (type(path_obj), (text,))
+
+        dispatch: dict[type, object] = {
+            Path: _reduce_path,
+            PosixPath: _reduce_path,
+            PurePosixPath: _reduce_path,
+            WindowsPath: _reduce_path,
+            PureWindowsPath: _reduce_path,
+        }
+        if file_path_types:
+            relocate_text = self.relocate_text
+
+            def _make_file_path_reducer(cls: type) -> object:
+                field_names = _cached_dataclass_field_names(cls)
+                fp_index = field_names.index("file_path")
+
+                def _reduce_record(obj: object) -> tuple[object, ...]:
+                    vals = [getattr(obj, name) for name in field_names]
+                    fp_text: str = vals[fp_index]
+                    rel = relocate_text(fp_text)
+                    stored_fp = rel if rel is not None else fp_text
+                    vals[fp_index] = stored_fp
+                    return (_restore_file_path_dataclass, (cls, fp_index, stored_fp, tuple(vals)))
+
+                return _reduce_record
+
+            for record_type in file_path_types:
+                dispatch[record_type] = _make_file_path_reducer(record_type)
+
+        pickler.dispatch_table = dispatch  # type: ignore[assignment]
+        pickler.dump(value)
+        data = buffer.getvalue()
+        if self.is_mentioned_in(data):
+            return None
+        return data
+
+    def load_with_relocation_context(self, handle: BinaryIO) -> object:
+        token = _ACTIVE_RELOCATED_PATH_LOAD.set(self)
+        try:
+            return pickle.load(handle)
+        finally:
+            _ACTIVE_RELOCATED_PATH_LOAD.reset(token)
+
     def load(self, handle: BinaryIO) -> object:
-        return _RelocatingUnpickler(handle, self).load()
+        token = _ACTIVE_RELOCATED_PATH_LOAD.set(self)
+        try:
+            return _RelocatingUnpickler(handle, self).load()
+        finally:
+            _ACTIVE_RELOCATED_PATH_LOAD.reset(token)
 
     def load_bytes(self, data: bytes) -> object:
-        if not self.stream_needs_relocation(data):
-            return pickle.loads(data)
-        return _RelocatingUnpickler(io.BytesIO(data), self).load()
+        token = _ACTIVE_RELOCATED_PATH_LOAD.set(self)
+        try:
+            if not self.stream_needs_relocation(data):
+                return pickle.loads(data)
+            return _RelocatingUnpickler(io.BytesIO(data), self).load()
+        finally:
+            _ACTIVE_RELOCATED_PATH_LOAD.reset(token)
+
+
+_ACTIVE_RELOCATED_PATH_LOAD: ContextVar[CheckoutRelocation | None] = ContextVar(
+    "_ACTIVE_RELOCATED_PATH_LOAD",
+    default=None,
+)
+
+
+def _restore_relocated_checkout_path(
+    kind: type[PurePath],
+    suffix: str,
+) -> PurePath:
+    relocation = _ACTIVE_RELOCATED_PATH_LOAD.get()
+    if relocation is None:
+        raise pickle.UnpicklingError(
+            "CheckoutRelocation is required to restore a relocated checkout path"
+        )
+    return kind(f"{relocation.root_texts[0]}{suffix}")
+
+
+@lru_cache(maxsize=None)
+def _cached_dataclass_field_names(cls: type) -> tuple[str, ...]:
+    return tuple(f.name for f in dataclass_fields(cls))
+
+
+def _restore_file_path_dataclass(
+    cls: type,
+    file_path_index: int,
+    file_path: str,
+    values: tuple[object, ...],
+) -> object:
+    if file_path.startswith("checkout:"):
+        relocation = _ACTIVE_RELOCATED_PATH_LOAD.get()
+        if relocation is None:
+            raise pickle.UnpicklingError(
+                "CheckoutRelocation is required to restore a relocated file_path"
+            )
+        restored_fp: object = relocation.restore_text(file_path)
+    else:
+        restored_fp = file_path
+    instance: object = object.__new__(cls)
+    field_names = _cached_dataclass_field_names(cls)
+    for idx, (name, value) in enumerate(zip(field_names, values, strict=True)):
+        object.__setattr__(instance, name, restored_fp if idx == file_path_index else value)
+    return instance
 
 
 class _RelocatingPickler(pickle.Pickler):

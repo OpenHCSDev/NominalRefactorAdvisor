@@ -235,6 +235,8 @@ def _prewarm_compact_families(
                     if len(tasks) < 32
                     else max(1, len(tasks) // 16),
                 )
+                family_count_label = "1 family" if len(families) == 1 else f"{len(families)} families"
+                progress_prefix = f"Prewarming compact projections ({family_count_label})"
                 collected = _fork_map_batches(
                     tasks,
                     fork_workers,
@@ -255,6 +257,8 @@ def _prewarm_compact_families(
                         )
                         for module_index, missing in batch
                     ],
+                    progress_label=progress_prefix,
+                    item_label=lambda task: Path(module_tuple[task[0]].file_path).name,
                 )
             else:
                 collected = worker_plan.map(
@@ -268,10 +272,20 @@ def _prewarm_compact_families(
                 for family, (items, sig) in items_by_family.items():
                     module.install_family_batch(family, items, sig)
             return
-        for module_index, missing in tasks:
+        family_count_label = "1 family" if len(families) == 1 else f"{len(families)} families"
+        progress_prefix = f"Prewarming compact projections ({family_count_label})"
+        total_tasks = len(tasks)
+        last_progress = time.monotonic()
+        for completed, (module_index, missing) in enumerate(tasks, start=1):
             module = modules[module_index]
             for family in missing:
                 module.family_batch(family, skip_disk_cache_read=True)
+            now = time.monotonic()
+            if completed == total_tasks or now - last_progress >= 0.5:
+                last_progress = now
+                StructuralProgress(
+                    f"{progress_prefix}: {completed}/{total_tasks} ({Path(module.file_path).name})"
+                ).publish()
 
 
 def prewarm_compact_families_and_analyze_per_module(

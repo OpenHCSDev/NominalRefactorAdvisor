@@ -2249,6 +2249,20 @@ class CollectedFamily(
     focused_report_local_only: ClassVar[bool] = False
     isolate_build_shard: ClassVar[bool] = False
     focused_report_always_full_context: ClassVar[bool] = False
+    @classmethod
+    def stable_cache_digest_for_checkout(
+        cls,
+        items: tuple[ShapeItemT, ...],
+        relocation: CheckoutRelocation,
+    ) -> StableCacheDigest:
+        return StableCacheDigest.of(items, relocation)
+
+    @classmethod
+    def stable_cache_digest_local(
+        cls,
+        items: tuple[ShapeItemT, ...],
+    ) -> StableCacheDigest:
+        return StableCacheDigest.of(items, None)
 
     @classmethod
     def resolved_cache_payload_max_bytes(cls, default: int) -> int:
@@ -2905,14 +2919,52 @@ class PreSerializedCacheDigest(StableCacheDigest):
 
 _EMPTY_TUPLE: tuple[object, ...] = ()
 _EMPTY_TUPLE_PICKLE = pickle.dumps(_EMPTY_TUPLE, protocol=pickle.HIGHEST_PROTOCOL)
-_EMPTY_TUPLE_CACHE_DIGEST = PreSerializedCacheDigest(
-    signature=hashlib.blake2s(
-        b"pickle-v1:" + _EMPTY_TUPLE_PICKLE, digest_size=16
-    ).hexdigest(),
-    retains_syntax=False,
-    pickled_items=_EMPTY_TUPLE_PICKLE,
-    portable=True,
-)
+def _pre_serialized_cache_digest(data: bytes) -> PreSerializedCacheDigest:
+    return PreSerializedCacheDigest(
+        signature=hashlib.blake2s(b"pickle-v1:" + data, digest_size=16).hexdigest(),
+        retains_syntax=False,
+        pickled_items=data,
+        portable=True,
+    )
+
+
+_EMPTY_TUPLE_CACHE_DIGEST = _pre_serialized_cache_digest(_EMPTY_TUPLE_PICKLE)
+
+
+def fast_portable_cache_digest(
+    items: tuple[object, ...],
+    relocation: CheckoutRelocation,
+    *,
+    file_path_types: tuple[type, ...] = (),
+) -> StableCacheDigest:
+    if not items:
+        return _EMPTY_TUPLE_CACHE_DIGEST
+    portable_data = relocation.fast_portable_dumps(
+        items,
+        file_path_types=file_path_types,
+    )
+    if portable_data is not None:
+        return _pre_serialized_cache_digest(portable_data)
+    return StableCacheDigest.of(items, relocation)
+
+
+def fast_local_cache_digest(items: tuple[object, ...]) -> StableCacheDigest:
+    if not items:
+        return _EMPTY_TUPLE_CACHE_DIGEST
+    return _pre_serialized_cache_digest(
+        pickle.dumps(items, protocol=pickle.HIGHEST_PROTOCOL)
+    )
+
+
+class AstFreeCollectedFamily(CollectedFamily[ShapeItemT]):
+    """CollectedFamily whose items contain no AST nodes and pickle deterministically."""
+
+    @classmethod
+    def stable_cache_digest_local(
+        cls,
+        items: tuple[ShapeItemT, ...],
+    ) -> StableCacheDigest:
+        return fast_local_cache_digest(items)
 
 
 class _StableDigestPickler(pickle.Pickler):
@@ -3445,11 +3497,10 @@ class CollectedFamilyCacheContext(ModulePathRecord):
     def decode_portable_stream(
         self, raw_bytes: bytes, stream: io.BytesIO
     ) -> object:
-        if (
-            self.relocation is None
-            or not self.relocation.stream_needs_relocation(raw_bytes, stream.tell())
-        ):
+        if self.relocation is None:
             return pickle.load(stream)
+        if not self.relocation.stream_needs_relocation(raw_bytes, stream.tell()):
+            return self.relocation.load_with_relocation_context(stream)
         return self.relocation.load(stream)
 
     def read_signature(self, path: Path) -> str | None:
@@ -4133,7 +4184,12 @@ class CollectedFamilyCacheContext(ModulePathRecord):
     ) -> str | None:
         if self.family_cache_dir is None:
             return None
-        stable = StableCacheDigest.of(items, self.relocation)
+        relocation = self.relocation
+        stable = (
+            family.stable_cache_digest_for_checkout(items, relocation)
+            if relocation is not None
+            else family.stable_cache_digest_local(items)
+        )
         if stable.retains_syntax:
             return None
         identity = self.identity(family, demand_signature)
