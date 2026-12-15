@@ -1978,6 +1978,10 @@ class IdentitySpelling(ABC):
     """Whether an unimported target module is exempt when importing it adds a cycle or third-party deps."""
     _positions_cache: ClassVar[tuple[int, dict[str, type[IdentitySpelling]]] | None] = None
 
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        super().__init_subclass__(**kwargs)
+        IdentitySpelling._positions_cache = None
+
     @classmethod
     def detail(cls, *values: str) -> tuple[str, ...]:
         return (cls.tag, *(str(value) for value in values))
@@ -2022,13 +2026,13 @@ class IdentitySpelling(ABC):
 
     @classmethod
     def positions(cls) -> dict[str, type[IdentitySpelling]]:
-        tagged = cls._all_tagged_subclasses()
         cached = cls._positions_cache
-        if cached is None or cached[0] != len(tagged):
-            mapping = {position.tag: position for position in tagged}
-            cls._positions_cache = (len(tagged), mapping)
-            return mapping
-        return cached[1]
+        if cached is not None:
+            return cached[1]
+        tagged = cls._all_tagged_subclasses()
+        mapping = {position.tag: position for position in tagged}
+        cls._positions_cache = (len(tagged), mapping)
+        return mapping
 
     @classmethod
     def index_baseline_site(

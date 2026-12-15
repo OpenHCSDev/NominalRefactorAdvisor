@@ -1026,3 +1026,56 @@ def test_semantic_descent_caches_policy_filtered_token_refs_and_short_circuits_c
             analysis_workers=1,
         )
     assert len(findings) == 1 and findings[0].detector_id == "semantic_mirror_without_descent"
+
+
+def test_identity_spelling_positions_cache_invalidates_on_subclass() -> None:
+    """IdentitySpelling.positions() caches in O(1) and invalidates when a new subclass is defined."""
+    from nominal_refactor_advisor.class_identity_observations import IdentitySpelling
+
+    first = IdentitySpelling.positions()
+    second = IdentitySpelling.positions()
+    assert first is second
+
+    class _DynamicTestSpelling(IdentitySpelling):
+        tag = "_test_dynamic_wave_c_spelling"
+
+    try:
+        assert IdentitySpelling._positions_cache is None
+        refreshed = IdentitySpelling.positions()
+        assert "_test_dynamic_wave_c_spelling" in refreshed
+        assert refreshed["_test_dynamic_wave_c_spelling"] is _DynamicTestSpelling
+    finally:
+        IdentitySpelling._positions_cache = None
+
+
+def test_bound_nominal_reference_fast_qualified_name_and_reexport_cache() -> None:
+    """BoundNominalReference avoids split/join and caches followed_reexports cleanly."""
+    from nominal_refactor_advisor.class_index import (
+        BoundNominalReference,
+        CompactNominalBinding,
+        CompactNominalBindingKind,
+    )
+
+    binding = CompactNominalBinding(
+        qualified_name="pkg.api.Widget",
+        kind=CompactNominalBindingKind.NAME_IMPORT,
+    )
+    ref = BoundNominalReference(source_parts=("Widget",), root_binding=binding)
+    assert ref.qualified_name == "pkg.api.Widget"
+    assert ref.simple_name == "Widget"
+
+    nested = BoundNominalReference(
+        source_parts=("Widget", "Inner"),
+        root_binding=binding,
+    )
+    assert nested.qualified_name == "pkg.api.Widget.Inner"
+    assert nested.simple_name == "Inner"
+
+    aliases = {"pkg.api": {"Widget": "pkg.impl.RealWidget"}}
+    cache: dict[str, str] = {}
+    followed = ref.followed_past_reexports(aliases, cache)
+    assert followed.qualified_name == "pkg.impl.RealWidget"
+    assert followed.simple_name == "RealWidget"
+    assert cache["pkg.api.Widget"] == "pkg.impl.RealWidget"
+    followed2 = ref.followed_past_reexports(aliases, cache)
+    assert followed2 == followed
