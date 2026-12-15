@@ -8,6 +8,7 @@ import statistics
 import re
 from abc import ABC, abstractmethod
 from collections import Counter, defaultdict
+from itertools import combinations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -928,10 +929,7 @@ def _find_parallel_motif_clusters(
                     pair = (sid_a, sid_b) if sid_a < sid_b else (sid_b, sid_a)
                     pair_shared_rare[pair] += 1
         else:
-            for pos_a in range(len(scope_ids)):
-                sid_a = scope_ids[pos_a]
-                for pos_b in range(pos_a + 1, len(scope_ids)):
-                    pair_shared_rare[(sid_a, scope_ids[pos_b])] += 1
+            pair_shared_rare.update(combinations(scope_ids, 2))
 
     for pair in sole_kernel_pairs:
         if not target_indices or target_indices.intersection(pair):

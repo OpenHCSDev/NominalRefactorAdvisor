@@ -13,9 +13,15 @@ existing owner the others fold into.
 from __future__ import annotations
 
 import ast
+from functools import singledispatchmethod
+import sqlite3
+from nominal_refactor_advisor.cache_paths import default_query_index_cache_dir
+import pickle
+import os
 import re
 from abc import ABC, abstractmethod
 from collections import Counter, defaultdict
+from itertools import combinations
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -341,16 +347,27 @@ class _SlotCollector:
 
     def _ledger(self) -> _SlotLedger:
         ledger = _SlotLedger()
+        classes_by_fqn = self.index.classes_by_fqn
+        registry = _SlotAccess.__registry__
+        relpath = self.index.relpath
+        subtrees = self.subtrees
+        in_scope_cache: dict[str, bool] = {}
         for name, rows in self.index.field_accesses_by_name.items():
             for src_path, line, scope, mode, owner_hint, _depth, receiver in rows:
-                access = _SlotAccess.__registry__.get(mode)
-                if access is None or receiver not in self.index.classes_by_fqn:
+                access = registry.get(mode)
+                if access is None or receiver not in classes_by_fqn:
                     continue
-                if self._in_scope(src_path):
-                    access.record(
-                        ledger, receiver, name, scope.rsplit(".", 1)[-1],
-                        owner_hint == "self", f"{self.index.relpath(src_path)}:{line}",
-                    )
+                if subtrees:
+                    in_scope = in_scope_cache.get(src_path)
+                    if in_scope is None:
+                        in_scope = matches_subtrees(relpath(src_path), subtrees)
+                        in_scope_cache[src_path] = in_scope
+                    if not in_scope:
+                        continue
+                access.record(
+                    ledger, receiver, name, scope.rsplit(".", 1)[-1],
+                    owner_hint == "self", f"{relpath(src_path)}:{line}",
+                )
         return ledger
 
     def class_groups(self) -> Iterable[StateSlotGroup]:
@@ -383,17 +400,18 @@ class _SlotCollector:
                 )
 
     def closure_groups(self) -> Iterable[StateSlotGroup]:
-        for module in self.index.modules:
-            src_path = module.source_path
-            if not self._in_scope(src_path):
+        scoped = [
+            (module.source_path, module.import_name)
+            for module in self.index.modules
+            if self._in_scope(module.source_path)
+        ]
+        facts_by_path = _load_file_ast_facts_batch(scoped)
+        for src_path, _import_name in scoped:
+            nonlocal_facts = facts_by_path[src_path][0]
+            if not nonlocal_facts:
                 continue
-            text = Path(src_path).read_text(encoding="utf-8")
-            if "nonlocal " not in text:
-                continue
-            visitor = _NonlocalVisitor([module.import_name], {})
-            visitor.visit(ast.parse(text))
             rel_path = self.index.relpath(src_path)
-            for owner, (names, writers, line) in visitor.found.items():
+            for owner, names, writers, line in nonlocal_facts:
                 for token, slots in _by_leading_word(names).items():
                     yield StateSlotGroup.of(
                         owner, _ClosureState, token, slots, f"{rel_path}:{line}", writers, ()
@@ -401,30 +419,65 @@ class _SlotCollector:
 
 
 @dataclass
-class _NonlocalVisitor(ast.NodeVisitor):
+class _NonlocalVisitor:
     """Nonlocal names per enclosing function, named by its full dotted scope, with the nested
     functions that rebind them."""
 
     scope: list[str]
     found: dict[str, tuple[set[str], set[str], int]]
 
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self.scope.append(node.name)
-        self.generic_visit(node)
-        self.scope.pop()
+    def walk_body(self, stmts: Sequence[ast.stmt]) -> None:
+        for stmt in stmts:
+            self._walk_stmt(stmt)
 
-    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        self.scope.append(node.name)
-        self.generic_visit(node)
-        self.scope.pop()
+    @singledispatchmethod
+    def _walk_stmt(self, stmt: ast.stmt) -> None:
+        return None
 
-    visit_AsyncFunctionDef = visit_FunctionDef
-
-    def visit_Nonlocal(self, node: ast.Nonlocal) -> None:
+    @_walk_stmt.register
+    def _walk_nonlocal(self, stmt: ast.Nonlocal) -> None:
         owner = ".".join(self.scope[:-1])
-        names, writers, _line = self.found.setdefault(owner, (set(), set(), node.lineno))
-        names.update(node.names)
+        names, writers, _line = self.found.setdefault(owner, (set(), set(), stmt.lineno))
+        names.update(stmt.names)
         writers.add(self.scope[-1])
+
+    @_walk_stmt.register(ast.FunctionDef)
+    @_walk_stmt.register(ast.AsyncFunctionDef)
+    @_walk_stmt.register(ast.ClassDef)
+    def _walk_scoped(self, stmt: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> None:
+        self.scope.append(stmt.name)
+        self.walk_body(stmt.body)
+        self.scope.pop()
+
+    @_walk_stmt.register(ast.If)
+    @_walk_stmt.register(ast.For)
+    @_walk_stmt.register(ast.AsyncFor)
+    @_walk_stmt.register(ast.While)
+    def _walk_branch(self, stmt: ast.If | ast.For | ast.AsyncFor | ast.While) -> None:
+        self.walk_body(stmt.body)
+        if stmt.orelse:
+            self.walk_body(stmt.orelse)
+
+    @_walk_stmt.register(ast.With)
+    @_walk_stmt.register(ast.AsyncWith)
+    def _walk_with(self, stmt: ast.With | ast.AsyncWith) -> None:
+        self.walk_body(stmt.body)
+
+    @_walk_stmt.register(ast.Try)
+    @_walk_stmt.register(ast.TryStar)
+    def _walk_try(self, stmt: ast.Try | ast.TryStar) -> None:
+        self.walk_body(stmt.body)
+        for handler in stmt.handlers:
+            self.walk_body(handler.body)
+        if stmt.orelse:
+            self.walk_body(stmt.orelse)
+        if stmt.finalbody:
+            self.walk_body(stmt.finalbody)
+
+    @_walk_stmt.register
+    def _walk_match(self, stmt: ast.Match) -> None:
+        for case in stmt.cases:
+            self.walk_body(case.body)
 
 
 def find_state_shape_clusters(
@@ -756,28 +809,48 @@ def find_dto_overlap_clusters(
     fields_by_fqn = {fqn: fields for fqn, fields, _loc in candidates}
     loc_by_fqn = {fqn: span_loc for fqn, _fields, span_loc in candidates}
 
-    for idx_a, (fqn_a, fields_a, _loc_a) in enumerate(candidates):
-        mro_a = set(index.c3_mro(fqn_a))
-        names_a = {n for n, _t in fields_a}
-        for fqn_b, fields_b, _loc_b in candidates[idx_a + 1 :]:
-            if fqn_b in mro_a or fqn_a in index.c3_mro(fqn_b):
+    name_sets = [frozenset(n for n, _t in fields) for _fqn, fields, _loc in candidates]
+    postings: dict[str, list[int]] = defaultdict(list)
+    for idx_c, names in enumerate(name_sets):
+        for fname in names:
+            postings[fname].append(idx_c)
+    pair_shared_names: Counter[tuple[int, int]] = Counter()
+    for ids in postings.values():
+        if len(ids) >= 2:
+            pair_shared_names.update(combinations(ids, 2))
+    mro_cache: dict[int, frozenset[str]] = {}
+    for (idx_a, idx_b), shared_name_count in pair_shared_names.items():
+        if shared_name_count < min_shared:
+            continue
+        fqn_a, fields_a, _loc_a = candidates[idx_a]
+        fqn_b, fields_b, _loc_b = candidates[idx_b]
+        mro_a = mro_cache.get(idx_a)
+        if mro_a is None:
+            mro_a = frozenset(index.c3_mro(fqn_a))
+            mro_cache[idx_a] = mro_a
+        if fqn_b in mro_a:
+            continue
+        mro_b = mro_cache.get(idx_b)
+        if mro_b is None:
+            mro_b = frozenset(index.c3_mro(fqn_b))
+            mro_cache[idx_b] = mro_b
+        if fqn_a in mro_b:
+            continue
+        shared_typed_count = len(fields_a & fields_b)
+        if shared_typed_count >= min_shared:
+            union_typed_count = len(fields_a) + len(fields_b) - shared_typed_count
+            jaccard = shared_typed_count / union_typed_count if union_typed_count else 0.0
+            if jaccard < min_jaccard:
                 continue
-            shared_typed = fields_a & fields_b
-            union_typed = fields_a | fields_b
-            jaccard = len(shared_typed) / len(union_typed) if union_typed else 0.0
-            if len(shared_typed) < min_shared:
-                names_b = {n for n, _t in fields_b}
-                shared_names = names_a & names_b
-                union_names = names_a | names_b
-                name_jacc = len(shared_names) / len(union_names) if union_names else 0.0
-                if len(shared_names) < min_shared or name_jacc < min_jaccard:
-                    continue
-                jaccard = name_jacc
-            elif jaccard < min_jaccard:
+        else:
+            union_name_count = len(name_sets[idx_a]) + len(name_sets[idx_b]) - shared_name_count
+            name_jacc = shared_name_count / union_name_count if union_name_count else 0.0
+            if name_jacc < min_jaccard:
                 continue
-            adj[fqn_a].add(fqn_b)
-            adj[fqn_b].add(fqn_a)
-            pair_jaccards[(fqn_a, fqn_b)] = jaccard
+            jaccard = name_jacc
+        adj[fqn_a].add(fqn_b)
+        adj[fqn_b].add(fqn_a)
+        pair_jaccards[(fqn_a, fqn_b)] = jaccard
 
     visited: set[str] = set()
     rows: list[DtoOverlapCluster] = []
@@ -804,9 +877,9 @@ def find_dto_overlap_clusters(
         shared = set.intersection(*(set(s) for s in field_sets))
         union = set.union(*(set(s) for s in field_sets))
         if not shared:
-            name_sets = [{n for n, _t in s} for s in field_sets]
-            shared_names_only = sorted(set.intersection(*name_sets))
-            diff_names_only = sorted(set.union(*name_sets) - set(shared_names_only))
+            comp_name_sets: list[set[str]] = [{n for n, _t in s} for s in field_sets]
+            shared_names_only = sorted(set.intersection(*comp_name_sets))
+            diff_names_only = sorted(set.union(*comp_name_sets) - set(shared_names_only))
             shared_labels = tuple(shared_names_only)
             diff_labels = tuple(diff_names_only)
         else:
@@ -869,27 +942,118 @@ class _ExprInfoVisitor(ast.NodeVisitor):
             self.forwarded_source = inner.leaf_name
 
 
-class _ConverterCallScanner(ast.NodeVisitor):
-    """Collect converter-chain rows from top-level functions and class methods in one module."""
+_NonlocalFact = tuple[str, tuple[str, ...], tuple[str, ...], int]
+_ConverterCallFact = tuple[int, str, int, int, str, str, tuple[str, ...]]
+_FileAstFacts = tuple[tuple[_NonlocalFact, ...], tuple[_ConverterCallFact, ...]]
+_FILE_AST_FACTS_MEMO: dict[tuple[str, str, int, int], _FileAstFacts] = {}
 
-    def __init__(
-        self,
-        *,
-        import_name: str,
-        rel_path: str,
-        dto_short_names: Mapping[str, str],
-        target_filter: str,
-        min_copied_fields: int,
-    ) -> None:
+
+def _extract_file_ast_facts(source_path: str, import_name: str) -> _FileAstFacts:
+    """Parse one source file once to extract nonlocal closure facts and candidate converter calls."""
+    try:
+        source = Path(source_path).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+    except (OSError, SyntaxError, UnicodeDecodeError):
+        return (), ()
+
+    nonlocal_facts: tuple[_NonlocalFact, ...] = ()
+    if "nonlocal " in source:
+        nl_visitor = _NonlocalVisitor([import_name], {})
+        nl_visitor.walk_body(tree.body)
+        nonlocal_facts = tuple(
+            (owner, tuple(sorted(names)), tuple(sorted(writers)), line)
+            for owner, (names, writers, line) in nl_visitor.found.items()
+        )
+
+    conv_scanner = _RawConverterCallScanner(import_name=import_name)
+    conv_scanner.visit(tree)
+    return nonlocal_facts, tuple(conv_scanner.facts)
+
+
+def _load_file_ast_facts_batch(
+    modules: Sequence[tuple[str, str]],
+) -> dict[str, _FileAstFacts]:
+    """Stat-validated SQLite + in-memory cache of per-file AST facts for state_shapes queries."""
+    if not modules:
+        return {}
+    result: dict[str, _FileAstFacts] = {}
+    need_db: list[tuple[str, str, int, int]] = []
+    for src_path, import_name in modules:
+        try:
+            st = os.stat(src_path)
+        except OSError:
+            result[src_path] = ((), ())
+            continue
+        key = (src_path, import_name, st.st_mtime_ns, st.st_size)
+        cached = _FILE_AST_FACTS_MEMO.get(key)
+        if cached is not None:
+            result[src_path] = cached
+        else:
+            need_db.append(key)
+
+    if not need_db:
+        return result
+
+    cache_dir = default_query_index_cache_dir()
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    db_path = cache_dir / "state_shapes_ast_v1.sqlite"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("PRAGMA synchronous=OFF")
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS file_facts ("
+            "source_path TEXT PRIMARY KEY, "
+            "import_name TEXT NOT NULL, "
+            "mtime_ns INTEGER NOT NULL, "
+            "size INTEGER NOT NULL, "
+            "payload BLOB NOT NULL)"
+        )
+        paths_only = [item[0] for item in need_db]
+        db_rows: dict[str, tuple[str, int, int, bytes]] = {}
+        chunk_size = 500
+        for offset in range(0, len(paths_only), chunk_size):
+            chunk = paths_only[offset : offset + chunk_size]
+            placeholders = ",".join("?" for _ in chunk)
+            for row in conn.execute(
+                f"SELECT source_path, import_name, mtime_ns, size, payload "
+                f"FROM file_facts WHERE source_path IN ({placeholders})",
+                chunk,
+            ):
+                db_rows[row[0]] = (row[1], row[2], row[3], row[4])
+
+        to_store: list[tuple[str, str, int, int, bytes]] = []
+        for key in need_db:
+            src_path, import_name, mtime_ns, size = key
+            db_row = db_rows.get(src_path)
+            if db_row is not None and db_row[:3] == (import_name, mtime_ns, size):
+                facts: _FileAstFacts = pickle.loads(db_row[3])
+            else:
+                facts = _extract_file_ast_facts(src_path, import_name)
+                to_store.append((src_path, import_name, mtime_ns, size, pickle.dumps(facts, protocol=pickle.HIGHEST_PROTOCOL)))
+            _FILE_AST_FACTS_MEMO[key] = facts
+            result[src_path] = facts
+
+        if to_store:
+            conn.executemany(
+                "INSERT OR REPLACE INTO file_facts "
+                "(source_path, import_name, mtime_ns, size, payload) VALUES (?, ?, ?, ?, ?)",
+                to_store,
+            )
+            conn.commit()
+    return result
+
+
+class _RawConverterCallScanner(ast.NodeVisitor):
+    """Extracts candidate keyword-forwarding calls per function independent of DTO registry."""
+
+    def __init__(self, *, import_name: str, min_fields: int = 2) -> None:
         self._import_name = import_name
-        self._rel_path = rel_path
-        self._dto_short_names = dto_short_names
-        self._target_filter = target_filter
-        self._min_copied_fields = min_copied_fields
+        self._min_fields = min_fields
         self._owner_cls: str = ""
         self._active_fn: ast.FunctionDef | ast.AsyncFunctionDef | None = None
-        self._matched_active_fn: bool = False
-        self.rows: list[ConverterChainRow] = []
+        self._active_fn_id: int = 0
+        self._next_fn_id: int = 0
+        self.facts: list[_ConverterCallFact] = []
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         prev = self._owner_cls
@@ -904,22 +1068,21 @@ class _ConverterCallScanner(ast.NodeVisitor):
         self._scan_function(node)
 
     def _scan_function(self, fn: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        prev_fn, prev_matched = self._active_fn, self._matched_active_fn
+        prev_fn, prev_id = self._active_fn, self._active_fn_id
+        self._next_fn_id += 1
         self._active_fn = fn
-        self._matched_active_fn = False
+        self._active_fn_id = self._next_fn_id
         self.generic_visit(fn)
-        self._active_fn, self._matched_active_fn = prev_fn, prev_matched
+        self._active_fn, self._active_fn_id = prev_fn, prev_id
 
     def visit_Call(self, node: ast.Call) -> None:
         fn = self._active_fn
-        if fn is None or self._matched_active_fn:
-            return
-        if len(node.keywords) < self._min_copied_fields:
+        if fn is None or len(node.keywords) < self._min_fields:
             return
         func_info = _ExprInfoVisitor()
         func_info.visit(node.func)
-        target_fqn = self._dto_short_names.get(func_info.leaf_name)
-        if target_fqn is None:
+        leaf_name = func_info.leaf_name
+        if not leaf_name:
             return
         by_src: dict[str, list[str]] = defaultdict(list)
         for kw in node.keywords:
@@ -933,7 +1096,7 @@ class _ConverterCallScanner(ast.NodeVisitor):
         if not by_src:
             return
         src_var, copied = max(by_src.items(), key=lambda kv: len(kv[1]))
-        if len(copied) < self._min_copied_fields:
+        if len(copied) < self._min_fields:
             return
         conv_fqn = (
             f"{self._import_name}.{self._owner_cls}.{fn.name}"
@@ -941,24 +1104,17 @@ class _ConverterCallScanner(ast.NodeVisitor):
             else f"{self._import_name}.{fn.name}"
         )
         source_label = self._owner_cls if src_var == "self" and self._owner_cls else src_var
-        if self._target_filter and not (
-            self._target_filter in conv_fqn
-            or self._target_filter in target_fqn
-            or self._target_filter in source_label
-        ):
-            return
-        est_loc = max((fn.end_lineno or fn.lineno) - fn.lineno + 1, len(copied) + 2)
-        self.rows.append(
-            ConverterChainRow(
-                location=f"{self._rel_path}:{fn.lineno}",
-                converter=conv_fqn,
-                source_type=source_label,
-                target_type=target_fqn,
-                copied_fields=tuple(copied),
-                estimated_removable_loc=est_loc,
+        self.facts.append(
+            (
+                self._active_fn_id,
+                conv_fqn,
+                fn.lineno,
+                fn.end_lineno or fn.lineno,
+                leaf_name,
+                source_label,
+                tuple(copied),
             )
         )
-        self._matched_active_fn = True
 
 
 def find_converter_chains(
@@ -977,25 +1133,62 @@ def find_converter_chains(
     if not dto_short_names:
         return []
 
-    rows: list[ConverterChainRow] = []
+    subtrees_tuple = tuple(subtrees)
+    call_sites_by_path = index.call_sites_by_path
+    scoped_modules: list[tuple[str, str, str]] = []
     for mod in index.modules:
         rel_path = index.relpath(mod.source_path)
-        if subtrees and not matches_subtrees(rel_path, tuple(subtrees)):
+        if subtrees_tuple and not matches_subtrees(rel_path, subtrees_tuple):
             continue
-        try:
-            source = Path(mod.source_path).read_text(encoding="utf-8")
-            tree = ast.parse(source)
-        except (OSError, SyntaxError, UnicodeDecodeError):
+        sites = call_sites_by_path.get(mod.source_path)
+        if sites is not None and not any(site[0] in dto_short_names for site in sites):
             continue
-        scanner = _ConverterCallScanner(
-            import_name=mod.import_name,
-            rel_path=rel_path,
-            dto_short_names=dto_short_names,
-            target_filter=target_filter,
-            min_copied_fields=min_copied_fields,
+        scoped_modules.append((mod.source_path, mod.import_name, rel_path))
+
+    rows: list[ConverterChainRow] = []
+    if min_copied_fields < 2:
+        calls_by_path: dict[str, tuple[_ConverterCallFact, ...]] = {}
+        for src_path, import_name, _rel in scoped_modules:
+            try:
+                tree = ast.parse(Path(src_path).read_text(encoding="utf-8"))
+            except (OSError, SyntaxError, UnicodeDecodeError):
+                calls_by_path[src_path] = ()
+                continue
+            scanner = _RawConverterCallScanner(import_name=import_name, min_fields=min_copied_fields)
+            scanner.visit(tree)
+            calls_by_path[src_path] = tuple(scanner.facts)
+    else:
+        facts_by_path = _load_file_ast_facts_batch(
+            [(src_path, import_name) for src_path, import_name, _rel in scoped_modules]
         )
-        scanner.visit(tree)
-        rows.extend(scanner.rows)
+        calls_by_path = {src_path: facts_by_path[src_path][1] for src_path, _imp, _rel in scoped_modules}
+
+    for src_path, _import_name, rel_path in scoped_modules:
+        matched_fns: set[int] = set()
+        for fn_id, conv_fqn, fn_lineno, fn_end_lineno, leaf_name, source_label, copied in calls_by_path[src_path]:
+            if fn_id in matched_fns or len(copied) < min_copied_fields:
+                continue
+            target_fqn = dto_short_names.get(leaf_name)
+            if target_fqn is None:
+                continue
+            if target_filter and not (
+                target_filter in conv_fqn
+                or target_filter in target_fqn
+                or target_filter in source_label
+            ):
+                continue
+            matched_fns.add(fn_id)
+            est_loc = max(fn_end_lineno - fn_lineno + 1, len(copied) + 2)
+            rows.append(
+                ConverterChainRow(
+                    location=f"{rel_path}:{fn_lineno}",
+                    converter=conv_fqn,
+                    source_type=source_label,
+                    target_type=target_fqn,
+                    copied_fields=copied,
+                    estimated_removable_loc=est_loc,
+                )
+            )
 
     rows.sort(key=lambda r: (-r.estimated_removable_loc, -len(r.copied_fields), r.location))
     return rows
