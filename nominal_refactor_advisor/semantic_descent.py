@@ -3237,7 +3237,7 @@ class SemanticDescentGraph(SemanticDescentGraphSpace):
     """Repository graph with one nominal authority-projection relation set."""
 
     relations: tuple[SemanticAuthorityProjectionRelation, ...]
-    class_index: ClassFamilyIndex | None = None
+    supports_incremental_overlay: bool = False
 
     @property
     def certificates(self) -> tuple[SemanticDescentCertificate, ...]:
@@ -3263,14 +3263,14 @@ class SemanticDescentGraph(SemanticDescentGraphSpace):
         graph_space: SemanticDescentGraphSpace,
         resolution: SemanticAuthorityProjectionResolution,
         *,
-        class_index: ClassFamilyIndex | None = None,
+        supports_incremental_overlay: bool = False,
     ) -> SemanticDescentGraph:
         return cls(
             authorities=graph_space.authorities,
             facts=graph_space.facts,
             projections=graph_space.projections,
             relations=resolution.relations,
-            class_index=class_index,
+            supports_incremental_overlay=supports_incremental_overlay,
         )
 
     def as_incremental_predecessor(
@@ -3280,35 +3280,18 @@ class SemanticDescentGraph(SemanticDescentGraphSpace):
     ) -> SemanticDescentGraph | None:
         """Return this graph when it can serve as an incremental predecessor or exact match."""
 
-        if self.class_index is None and identity.cache_token != current_identity.cache_token:
+        if not self.supports_incremental_overlay and identity.cache_token != current_identity.cache_token:
             return None
         return self
-
-    def class_index_file_paths(self) -> tuple[str, ...]:
-        """Return all non-empty file paths recorded in this graph's class index."""
-
-        if self.class_index is None:
-            return ()
-        paths: list[str] = [
-            indexed_class.file_path
-            for indexed_class in self.class_index.classes_by_symbol.values()
-            if indexed_class.file_path
-        ]
-        paths.extend(
-            file_path
-            for file_path, _qualname in self.class_index.symbols_by_file_and_qualname
-            if file_path
-        )
-        return tuple(paths)
 
     def overlay_if_supported(
         self,
         modules: tuple[ParsedModule, ...],
         changed_modules: tuple[ParsedModule, ...],
     ) -> SemanticDescentGraph | None:
-        """Overlay changed modules when this graph retains an AST-backed class index."""
+        """Overlay changed modules when this graph supports incremental module overlay."""
 
-        if self.class_index is None:
+        if not self.supports_incremental_overlay:
             return None
         return self.overlay_modules(modules, changed_modules)
 
@@ -3319,7 +3302,7 @@ class SemanticDescentGraph(SemanticDescentGraphSpace):
     ) -> SemanticDescentGraph:
         """This graph over `modules`, of which `changed_modules` changed."""
 
-        if not changed_modules or self.class_index is None:
+        if not changed_modules or not self.supports_incremental_overlay:
             return self
         return SemanticDescentGraphModuleOverlay(
             base_graph=self,
@@ -3351,7 +3334,7 @@ class SemanticDescentGraphModuleOverlay:
         return SemanticDescentGraph.from_resolution(
             graph_space,
             resolution,
-            class_index=class_index,
+            supports_incremental_overlay=True,
         )
 
     def merged_resolution(
@@ -3925,28 +3908,6 @@ def _rebase_source_location(
     )
 
 
-def _rebase_class_family_index(
-    class_index: ClassFamilyIndex | None,
-    source_roots: tuple[str, ...],
-    target_roots: tuple[str, ...],
-) -> ClassFamilyIndex | None:
-    if class_index is None:
-        return None
-    return replace(
-        class_index,
-        classes_by_symbol={
-            symbol: replace(
-                indexed_class,
-                file_path=rebase_checkout_path(
-                    indexed_class.file_path,
-                    source_roots,
-                    target_roots,
-                ),
-            )
-            for symbol, indexed_class in class_index.classes_by_symbol.items()
-        },
-    )
-
 
 def rebase_semantic_descent_graph(
     graph: SemanticDescentGraph,
@@ -3979,7 +3940,6 @@ def rebase_semantic_descent_graph(
             for file_path in relation.proof_file_paths()
             if file_path
         )
-        file_paths.update(graph.class_index_file_paths())
         for file_path in file_paths:
             checkout_relative_path(file_path, source_roots)
         return graph
@@ -4021,11 +3981,6 @@ def rebase_semantic_descent_graph(
         relations=tuple(
             relation.rebase_proof_paths(source_roots, target_roots)
             for relation in graph.relations
-        ),
-        class_index=_rebase_class_family_index(
-            graph.class_index,
-            source_roots,
-            target_roots,
         ),
     )
 
@@ -4103,8 +4058,9 @@ class SemanticDescentGraphCache:
     ) -> SemanticDescentGraphCachePayloadT | None:
         scan_deadline_checkpoint("semantic_descent_cache_load")
         try:
-            with cache_path.open("rb") as handle:
-                payload = pickle.load(handle)
+            with suspend_cyclic_gc():
+                with cache_path.open("rb") as handle:
+                    payload = pickle.load(handle)
         except FileNotFoundError:
             return None
         except (
@@ -4358,7 +4314,7 @@ class SemanticDescentGraphBuildRequest:
         return SemanticDescentGraph.from_resolution(
             graph_space,
             resolution,
-            class_index=class_index,
+            supports_incremental_overlay=True,
         )
 
 
