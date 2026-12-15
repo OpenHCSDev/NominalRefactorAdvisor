@@ -190,7 +190,10 @@ def _collect_missing_module_families(
     return (
         module_index,
         {
-            family: ((b := module.family_batch(family)).items, b.content_signature)
+            family: (
+                (b := module.family_batch(family, skip_disk_cache_read=True)).items,
+                b.content_signature,
+            )
             for family in families
         },
     )
@@ -205,8 +208,7 @@ def _prewarm_compact_families(
 
     if not families or not modules:
         return
-    for family in families:
-        CollectedFamilyCacheContext.preload_family_batches(modules, family)
+    CollectedFamilyCacheContext.preload_families_batches(modules, families)
     tasks: list[tuple[int, tuple[type[CollectedFamily], ...]]] = []
     for index, module in enumerate(modules):
         missing = tuple(
@@ -240,7 +242,11 @@ def _prewarm_compact_families(
                             module_index,
                             {
                                 family: (
-                                    (b := module_tuple[module_index].family_batch(family)).items,
+                                    (
+                                        b := module_tuple[module_index].family_batch(
+                                            family, skip_disk_cache_read=True
+                                        )
+                                    ).items,
                                     b.content_signature,
                                 )
                                 for family in missing
@@ -264,7 +270,7 @@ def _prewarm_compact_families(
         for module_index, missing in tasks:
             module = modules[module_index]
             for family in missing:
-                module.family_batch(family)
+                module.family_batch(family, skip_disk_cache_read=True)
 
 
 def prewarm_compact_families_and_analyze_per_module(
@@ -293,6 +299,8 @@ def prewarm_compact_families_and_analyze_per_module(
         and worker_plan.uses_process_pool
         and _analysis_process_pool_mp_context() is not None
     ):
+        if families:
+            CollectedFamilyCacheContext.preload_families_batches(module_tuple, families)
         indices = sorted(
             range(len(module_tuple)),
             key=lambda idx: -len(module_tuple[idx].source),
@@ -335,12 +343,15 @@ def prewarm_compact_families_and_analyze_per_module(
                 ] = {}
                 for family in families:
                     if not module.has_family_batch(family):
-                        batch_obj = module.family_batch(family)
+                        batch_obj = module.family_batch(
+                            family, skip_disk_cache_read=True
+                        )
                         collected[family] = (
                             batch_obj.items,
                             batch_obj.content_signature,
                         )
-                collected_list.append((module_index, collected))
+                if collected:
+                    collected_list.append((module_index, collected))
             local_findings = (
                 analyze_detector_types(
                     ParsedModuleSet.of(tuple(batch_modules)),
