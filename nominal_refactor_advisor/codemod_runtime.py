@@ -6,8 +6,10 @@ import ast
 import difflib
 import gc
 import hashlib
+import multiprocessing
 import os
 import pickle
+import select
 import selectors
 import signal
 import stat
@@ -4700,9 +4702,162 @@ class CurrentSnapshotRecipeBatchEvaluation:
 
     @cached_property
     def candidate_simulations(self) -> tuple[FindingRecipeSetSimulation, ...]:
-        return tuple(
-            self.simulate_recipe_set((index,)) for index in range(len(self.candidates))
-        )
+        count = len(self.candidates)
+        if count < 4 or self.source_snapshot is None:
+            return tuple(self.simulate_recipe_set((index,)) for index in range(count))
+        if not hasattr(os, "fork") or multiprocessing.current_process().daemon:
+            return tuple(self.simulate_recipe_set((index,)) for index in range(count))
+        worker_count = min(4, count, os.cpu_count() or 1)
+        if worker_count <= 1:
+            return tuple(self.simulate_recipe_set((index,)) for index in range(count))
+        return self._simulate_candidates_parallel(worker_count)
+
+    def _simulate_candidates_parallel(
+        self,
+        worker_count: int,
+    ) -> tuple[FindingRecipeSetSimulation, ...]:
+        count = len(self.candidates)
+        snapshot = self.source_snapshot
+        if snapshot is None:
+            return tuple(self.simulate_recipe_set((index,)) for index in range(count))
+        buckets: list[list[int]] = [[] for _ in range(worker_count)]
+        for idx in range(count):
+            buckets[idx % worker_count].append(idx)
+        active_buckets = [bucket for bucket in buckets if bucket]
+
+        children: dict[int, tuple[int, bytearray]] = {}
+        ordered: list[FindingRecipeSetSimulation | None] = [None] * count
+        froze_here = not gc.get_freeze_count()
+        gc_was_enabled = gc.isenabled()
+        if froze_here:
+            gc.collect()
+            gc.freeze()
+            gc.disable()
+        try:
+            for bucket in active_buckets:
+                read_fd, write_fd = os.pipe()
+                pid = os.fork()
+                if pid == 0:
+                    os.close(read_fd)
+                    for prev_fd in children:
+                        os.close(prev_fd)
+                    try:
+                        payload_items: list[
+                            tuple[
+                                int,
+                                FindingRecipeSetAssessment,
+                                tuple[
+                                    CodemodPlanDocument,
+                                    CodemodPlanPreflightReport,
+                                    CodemodSimulationReport,
+                                    ArchitectureGuardReport,
+                                    tuple[NominalSourceEdit, ...],
+                                    dict[str, str],
+                                ]
+                                | None,
+                            ]
+                        ] = []
+                        for idx in bucket:
+                            sim = self._simulate_recipe_set((idx,))
+                            doc_sim = sim.document_simulation
+                            if doc_sim is None:
+                                payload_items.append((idx, sim.assessment, None))
+                            else:
+                                payload_items.append(
+                                    (
+                                        idx,
+                                        sim.assessment,
+                                        (
+                                            doc_sim.document,
+                                            doc_sim.preflight_report,
+                                            doc_sim.simulation,
+                                            doc_sim.architecture_guard_report,
+                                            doc_sim.edit_batch.edits,
+                                            dict(
+                                                doc_sim.after_snapshot_projection.source_overlay_by_file_path
+                                            ),
+                                        ),
+                                    )
+                                )
+                        data = pickle.dumps(
+                            ("ok", payload_items),
+                            protocol=pickle.HIGHEST_PROTOCOL,
+                        )
+                    except BaseException as exc:
+                        data = pickle.dumps(
+                            ("err", f"{type(exc).__name__}: {exc}"),
+                            protocol=pickle.HIGHEST_PROTOCOL,
+                        )
+                    with os.fdopen(write_fd, "wb") as stream:
+                        stream.write(data)
+                    os._exit(0)
+                os.close(write_fd)
+                children[read_fd] = (pid, bytearray())
+
+            while children:
+                ready_fds, _, _ = select.select(list(children.keys()), [], [])
+                for fd in ready_fds:
+                    chunk = os.read(fd, 1 << 20)
+                    if chunk:
+                        children[fd][1].extend(chunk)
+                    else:
+                        pid, buf = children.pop(fd)
+                        os.close(fd)
+                        _, status = os.waitpid(pid, 0)
+                        if not os.WIFEXITED(status) or os.WEXITSTATUS(status) != 0:
+                            raise RuntimeError(
+                                f"candidate simulation worker {pid} exited abnormally ({status})"
+                            )
+                        tag, payload_val = pickle.loads(bytes(buf))
+                        if tag != "ok":
+                            raise RuntimeError(
+                                f"candidate simulation worker failed: {payload_val}"
+                            )
+                        for idx, assessment, doc_tuple in payload_val:
+                            if doc_tuple is None:
+                                sim = FindingRecipeSetSimulation(assessment)
+                            else:
+                                (
+                                    doc,
+                                    preflight,
+                                    rewrite_sim,
+                                    guard_report,
+                                    edits,
+                                    overlay,
+                                ) = doc_tuple
+                                doc_sim = CodemodPlanDocumentSimulation(
+                                    document=doc,
+                                    preflight_report=preflight,
+                                    simulation=rewrite_sim,
+                                    architecture_guard_report=guard_report,
+                                    after_snapshot_projection=CodemodAfterSnapshotProjection(
+                                        base_snapshot=snapshot,
+                                        source_overlay_by_file_path=overlay,
+                                    ),
+                                    edit_batch=NominalEditBatch(
+                                        compiler=snapshot,
+                                        edits=edits,
+                                    ),
+                                )
+                                sim = FindingRecipeSetSimulation(
+                                    assessment=assessment,
+                                    document_simulation=doc_sim,
+                                )
+                            ordered[idx] = sim
+                            self.recipe_set_simulation_cache[(idx,)] = sim
+        finally:
+            for fd, (pid, _buf) in children.items():
+                os.close(fd)
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                os.waitpid(pid, 0)
+            if gc_was_enabled:
+                gc.enable()
+            if froze_here:
+                gc.unfreeze()
+        return tuple(cast(FindingRecipeSetSimulation, item) for item in ordered)
 
     @cached_property
     def pair_assessments(self) -> tuple[FindingRecipeCandidatePairAssessment, ...]:

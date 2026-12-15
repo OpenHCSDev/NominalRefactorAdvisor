@@ -53,6 +53,7 @@ from nominal_refactor_advisor.refactors.repeated_literal_roster import (
     _enclosing_top_level_stmt,
     _parent_map,
     _top_level_binding_count,
+    _top_level_binding_counts,
 )
 
 
@@ -65,9 +66,10 @@ def _top_level_imported_module_names(module_node: ast.Module) -> frozenset[str]:
             for alias in stmt.names:
                 local_name = alias.asname or alias.name.split(".")[0]
                 bound.add(local_name)
-    return frozenset(
-        name for name in bound if _top_level_binding_count(module_node, name) == 1
-    )
+    if not bound:
+        return frozenset()
+    binding_counts = _top_level_binding_counts(module_node)
+    return frozenset(name for name in bound if binding_counts.get(name, 0) == 1)
 
 
 def _expression_root_names(node: ast.AST) -> frozenset[str]:

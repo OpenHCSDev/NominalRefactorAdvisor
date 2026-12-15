@@ -23,6 +23,7 @@ from nominal_refactor_advisor.ast_projection import (
 from nominal_refactor_advisor.ast_tools import (
     ParsedModule,
     ParsedModuleSet,
+    ParsedModuleFact,
     ParsedModuleSetFact,
 )
 from nominal_refactor_advisor.class_index import CompactIndexedClass
@@ -473,6 +474,33 @@ class _FunctionBoundScope(_BoundScope):
         self, readers: ClassAttributeReaders, module: ParsedModule, name: str
     ) -> ast.expr | None:
         return readers._single_assigned_local_rhs(module, self.node, name)
+
+
+@dataclass(frozen=True)
+class _ModulePrivateNameRefs(ParsedModuleFact):
+    """Private names (`_*`) imported or attribute-accessed in one module, plus star-imported module names."""
+
+    private_names: frozenset[str]
+    star_import_modules: frozenset[str]
+
+    @classmethod
+    def derive(cls, parsed_module: ParsedModule) -> _ModulePrivateNameRefs:
+        private_names: set[str] = set()
+        star_import_modules: set[str] = set()
+        for node in ast.walk(parsed_module.module):
+            match node:
+                case ast.ImportFrom(module=imported_mod, names=aliases):
+                    for alias in aliases:
+                        if alias.name.startswith("_"):
+                            private_names.add(alias.name)
+                        elif alias.name == "*" and imported_mod is not None:
+                            star_import_modules.add(imported_mod)
+                case ast.Attribute(attr=attr) if attr.startswith("_"):
+                    private_names.add(attr)
+        return cls(
+            private_names=frozenset(private_names),
+            star_import_modules=frozenset(star_import_modules),
+        )
 
 
 @dataclass(frozen=True)
@@ -1032,16 +1060,12 @@ class ClassAttributeReaders:
                 continue
             if func_name not in other.source and "import *" not in other.source:
                 continue
-            for node in ast.walk(other.module):
-                match node:
-                    case ast.ImportFrom(module=imported_mod, names=aliases):
-                        for alias in aliases:
-                            if alias.name == func_name:
-                                return False
-                            if alias.name == "*" and imported_mod == module.module_name:
-                                return False
-                    case ast.Attribute(attr=attr) if attr == func_name:
-                        return False
+            refs = other.fact(_ModulePrivateNameRefs)
+            if (
+                func_name in refs.private_names
+                or module.module_name in refs.star_import_modules
+            ):
+                return False
         return True
 
     def private_helper_receiver_bound(
