@@ -130,6 +130,7 @@ class ExtractMixinArguments(CodemodArguments):
         parser.add_argument("--to", dest="destination", required=True, help="`path/to/module.py:Mixin`; the module is created when it does not exist")
         parser.add_argument("--doc", default="", help="The mixin's one-line docstring: what it owns (default names the selected members)")
         parser.add_argument("--kwargify-callers", action="store_true", help="Rewrite positional constructions of `--from` classes (and their descendants) to explicit keyword arguments before extracting the mixin")
+        parser.add_argument("--partial", action="store_true", help="When 3+ `--from` classes are given and some are blocked, execute the largest clean subset (>= 2 classes) and report skipped classes")
 
 
 
@@ -143,6 +144,7 @@ class ComposeBasesArguments(CodemodArguments):
         parser.add_argument("--from", dest="sources", required=True, action="append", help="Comma-separated classes listing every --bases class")
         parser.add_argument("--to", dest="destination", required=True, help="`path/to/module.py:Composite`; the module is created when it does not exist")
         parser.add_argument("--doc", default="", help="The composite's one-line docstring: what it is (default names the bases)")
+        parser.add_argument("--partial", action="store_true", help="When 3+ `--from` classes are given and some are blocked, rebase the largest clean subset (>= 2 classes) and report skipped classes")
 
 
 class BindLeadingArgArguments(CodemodArguments):

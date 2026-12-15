@@ -5905,6 +5905,9 @@ class CreateMixinOperation(RelocationStep, RepositorySourceReprovedOperation):
     kwargify_callers: bool = codemod_payload_field(
         BooleanPayloadValueCodec(), default=False
     )
+    partial: bool = codemod_payload_field(
+        BooleanPayloadValueCodec(), default=False
+    )
     """The module the mixin is declared in when declaring it beside the anchor
     closes an import cycle: an existing module, or a new one in its package. The
     mixin is created beside the anchor, moved there, then composed."""
@@ -5960,11 +5963,32 @@ class CreateMixinOperation(RelocationStep, RepositorySourceReprovedOperation):
 
         return replace(self, composers=(), kwargify_callers=False)
 
-    def source_edits_from_snapshot(
-        self, snapshot: CodemodSourceSnapshot
+    def _partial_candidates(self) -> tuple[SourceRewriteTarget, ...]:
+        return self.composers
+
+    def _with_partial_subset(
+        self, subset: tuple[SourceRewriteTarget, ...]
+    ) -> CreateMixinOperation:
+        return CreateMixinOperation(
+            target=self.target,
+            member_names=self.member_names,
+            mixin_name=self.mixin_name,
+            docstring=self.docstring,
+            composers=subset,
+            home_module=self.home_module,
+            kwargify_callers=self.kwargify_callers,
+            partial=False,
+        )
+
+    def _execute_full(
+        self,
+        snapshot: CodemodSourceSnapshot,
+        *,
+        skipped_note: str = "",
     ) -> tuple[NominalSourceEdit, ...]:
         rationale = self.rationale_text(
             f"Declare {', '.join(self.member_names)} once on `{self.mixin_name}`."
+            + skipped_note
         )
         creation = self.creation(snapshot)
         rationale = creation.documentation.rationale(rationale)
@@ -6001,6 +6025,58 @@ class CreateMixinOperation(RelocationStep, RepositorySourceReprovedOperation):
             f"create-{self.mixin_name}",
             rationale,
         )
+
+    def _execute_partial(
+        self,
+        snapshot: CodemodSourceSnapshot,
+        original_error: NeedsInput,
+    ) -> tuple[NominalSourceEdit, ...]:
+        candidates = self._partial_candidates()
+        anchor: SourceRewriteTarget | None = None
+        for idx, candidate in enumerate(candidates):
+            for partner in candidates[idx + 1 :]:
+                try:
+                    self._with_partial_subset((candidate, partner))._execute_full(snapshot)
+                except NeedsInput:
+                    continue
+                anchor = candidate
+                break
+            if anchor is not None:
+                break
+        if anchor is None:
+            raise original_error
+        clean: list[SourceRewriteTarget] = []
+        skipped: list[tuple[str, str]] = []
+        for candidate in candidates:
+            if candidate == anchor:
+                clean.append(candidate)
+                continue
+            try:
+                self._with_partial_subset((anchor, candidate))._execute_full(snapshot)
+            except NeedsInput as exc:
+                skipped.append((candidate.qualname or str(candidate), str(exc)))
+            else:
+                clean.append(candidate)
+        if len(clean) < 2:
+            raise original_error
+        skipped_note = ""
+        if skipped:
+            details = "; ".join(f"`{name}` ({reason})" for name, reason in skipped)
+            skipped_note = f" Skipped {len(skipped)} blocked class(es): {details}."
+        return self._with_partial_subset(tuple(clean))._execute_full(
+            snapshot,
+            skipped_note=skipped_note,
+        )
+
+    def source_edits_from_snapshot(
+        self, snapshot: CodemodSourceSnapshot
+    ) -> tuple[NominalSourceEdit, ...]:
+        try:
+            return self._execute_full(snapshot)
+        except NeedsInput as exc:
+            if not self.partial or len(self._partial_candidates()) < 3:
+                raise
+            return self._execute_partial(snapshot, exc)
 
     def keyword_cure(
         self,
@@ -6498,6 +6574,7 @@ class ClassOverlapFindingRecipeSynthesizer(
                     for indexed_class in composers
                 ),
                 home_module=home_module,
+                partial=len(composers) >= 3,
             ),
         )
 

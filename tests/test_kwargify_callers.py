@@ -175,6 +175,7 @@ def make_rows() -> tuple[FirstRow, SecondRow]:
         destination=f"{models_path}:RowIdentityMixin",
         doc="Own item_id and turn_id.",
         kwargify_callers=True,
+        partial=False,
     )
     ops = ExtractMixinCodemodVerb.build_operations(args, snapshot)
     recipe = RefactorRecipe(recipe_id="unblocked")
