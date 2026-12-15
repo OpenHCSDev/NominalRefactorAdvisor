@@ -242,3 +242,161 @@ def test_two_file_nested_function_rename_skips_unrelated_super_init(tmp_path: Pa
         summary_a,
         {},
     )
+
+
+def test_dotted_two_file_nested_function_rename_skips_unrelated_super_init(tmp_path: Path) -> None:
+    """Repro 69965/70736: two-file nested receiver rename skips FrameProbe.__init__ super().__init__."""
+    from nominal_refactor_advisor.ast_tools import parse_python_modules
+    from nominal_refactor_advisor.codemod_call_binding import (
+        ChangedCallBindingProof,
+        _NestedEscapeVisitor,
+        _NestedFunctionScopeVisitor,
+    )
+    from nominal_refactor_advisor.codemod_call_binding import SourceProductFlowRepository
+
+    before_a = (
+        "from external_qt import QObject\n"
+        "class Handle:\n"
+        "    def _run(self) -> int:\n"
+        "        return 1\n"
+        "class FrameProbe(QObject):\n"
+        "    def __init__(self, application: object) -> None:\n"
+        "        super().__init__(application)\n"
+        "class TimedHandles:\n"
+        "    def install(self) -> None:\n"
+        "        orig = asyncio.Handle._run\n"
+        "        def timed_run(handle: Handle) -> int:\n"
+        "            return orig(handle)\n"
+        "        asyncio.Handle._run = timed_run\n"
+        "        timed_run(Handle())\n"
+    )
+    after_a = before_a.replace(
+        "def timed_run(handle: Handle) -> int:\n            return orig(handle)",
+        "def timed_run(self: Handle) -> int:\n            return orig(self)",
+    )
+    before_b = (
+        "class OtherHandle:\n"
+        "    def _step(self) -> int:\n"
+        "        return 2\n"
+        "class OtherInstaller:\n"
+        "    def install(self) -> None:\n"
+        "        orig = OtherHandle._step\n"
+        "        def timed_step(handle: OtherHandle) -> int:\n"
+        "            return orig(handle)\n"
+        "        OtherHandle._step = timed_step\n"
+        "        timed_step(OtherHandle())\n"
+    )
+    after_b = before_b.replace(
+        "def timed_step(handle: OtherHandle) -> int:\n            return orig(handle)",
+        "def timed_step(self: OtherHandle) -> int:\n            return orig(self)",
+    )
+
+    fa = tmp_path / "frame_probe.py"
+    fb = tmp_path / "other_probe.py"
+    fa.write_text(before_a, encoding="utf-8")
+    fb.write_text(before_b, encoding="utf-8")
+    before_mods = parse_python_modules(tmp_path).modules
+    fa.write_text(after_a, encoding="utf-8")
+    fb.write_text(after_b, encoding="utf-8")
+    after_mods = parse_python_modules(tmp_path).modules
+
+    scope_visitor = _NestedFunctionScopeVisitor(after_mods[0].module_name)
+    scope_visitor.visit(after_mods[0].module)
+    loc = scope_visitor.nested[f"{after_mods[0].module_name}.TimedHandles.install.timed_run"]
+    esc = _NestedEscapeVisitor("timed_run", loc.nested_node)
+    esc.visit(loc.enclosing_node)
+    assert not esc.unbounded
+    assert esc.escaped_attrs == {"_run"}
+    assert esc.escaped_targets == {"asyncio.Handle"}
+
+    proof = ChangedCallBindingProof(
+        before=SourceProductFlowRepository.from_modules(before_mods),
+        after=SourceProductFlowRepository.from_modules(after_mods),
+        modules=after_mods,
+        before_modules=before_mods,
+    )
+    summaries = proof._nested_escape_summary_by_file({m.file_path: m for m in after_mods})
+    summary_a = summaries[after_mods[0].file_path]
+    assert not summary_a.unbounded_escape
+    assert summary_a.escaped_attr_names == frozenset({"_run"})
+    assert summary_a.escaped_target_names == frozenset({"asyncio.Handle"})
+    assert proof._is_unreachable_nested_call(
+        after_mods[0],
+        f"{after_mods[0].module_name}.FrameProbe.__init__",
+        7,
+        summary_a,
+        {},
+    )
+    assert not proof._is_unreachable_nested_call(
+        after_mods[0],
+        f"{after_mods[0].module_name}.TimedHandles.install",
+        14,
+        summary_a,
+        {},
+    )
+
+
+def test_two_file_monkey_patched_nested_receiver_rename_passes_end_to_end(tmp_path: Path) -> None:
+    """Two-file receiver rename on attribute-escaped nested functions (829f72bb) passes end-to-end."""
+    from nominal_refactor_advisor.codemod_cli import RenameFunctionParameterOperation, run_codemod
+    from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
+    from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
+
+    src_a = (
+        "import asyncio\n"
+        "from pathlib import Path\n\n"
+        "class BaseObj:\n"
+        "    def __init__(self, app: object) -> None:\n"
+        "        self.app = app\n\n"
+        "class FrameProbe(BaseObj):\n"
+        "    def __init__(self, app: object, sink: Path) -> None:\n"
+        "        super().__init__(app)\n"
+        "        self.sink = sink.open('a')\n"
+        "        self.kind = (FrameProbe if app else BaseObj)(app)\n\n"
+        "class TimedHandles:\n"
+        "    @classmethod\n"
+        "    def install(cls, probe: object) -> None:\n"
+        "        orig = asyncio.Handle._run\n"
+        "        def timed_run(handle: asyncio.Handle) -> None:\n"
+        "            orig(handle)\n"
+        "        asyncio.Handle._run = timed_run\n"
+        "    @staticmethod\n"
+        "    def describe(cb: object) -> object:\n"
+        "        return getattr(cb, '__qualname__', cb)\n"
+    )
+    src_b = (
+        "import os\n\n"
+        "class ConversationRow:\n"
+        "    def repaint(self) -> None:\n"
+        "        pass\n\n"
+        "class IdleScenario:\n"
+        "    def run(self) -> None:\n"
+        "        settle = float(os.environ.get('SETTLE', '1'))\n"
+        "        orig = ConversationRow.repaint\n"
+        "        def counted(row) -> None:\n"
+        "            orig(row)\n"
+        "        ConversationRow.repaint = counted\n"
+        "        _ = settle\n"
+    )
+    fa = (tmp_path / "frame_probe.py").resolve()
+    fb = (tmp_path / "qt_drive.py").resolve()
+    fa.write_text(src_a, encoding="utf-8")
+    fb.write_text(src_b, encoding="utf-8")
+
+    snap = CodemodSourceSnapshot.from_source_mapping({str(fa): src_a, str(fb): src_b})
+    all_t = list(snap.source_index.target_by_id.values())
+    t1 = next(t for t in all_t if t.file_path == str(fa) and t.qualname.endswith(".timed_run"))
+    t2 = next(t for t in all_t if t.file_path == str(fb) and t.qualname.endswith(".counted"))
+
+    op1 = RenameFunctionParameterOperation(
+        target=SourceRewriteTarget(target_id=t1.target_id, file_path=t1.file_path),
+        parameter_name="handle",
+        new_name="self",
+    )
+    op2 = RenameFunctionParameterOperation(
+        target=SourceRewriteTarget(target_id=t2.target_id, file_path=t2.file_path),
+        parameter_name="row",
+        new_name="self",
+    )
+    result = run_codemod((op1, op2), paths=(fa, fb), auto_context=False, apply=False, snapshot=snap)
+    assert result is not None

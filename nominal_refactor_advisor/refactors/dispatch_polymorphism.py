@@ -3581,6 +3581,31 @@ class DispatchPolymorphismSource:
         )
 
 
+class _FutureAnnotationsProbe(ast.NodeVisitor):
+    """Check whether a module imports `from __future__ import annotations`."""
+
+    def __init__(self) -> None:
+        self.found = False
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        if node.module == "__future__":
+            for alias in node.names:
+                if alias.name == "annotations":
+                    self.found = True
+
+    def generic_visit(self, node: ast.AST) -> None:
+        return
+
+
+def _module_defers_annotations(module_node: ast.Module) -> bool:
+    probe = _FutureAnnotationsProbe()
+    for stmt in module_node.body:
+        probe.visit(stmt)
+        if probe.found:
+            return True
+    return False
+
+
 @dataclass(frozen=True, kw_only=True)
 class DispatchToPolymorphismOperation(SourceReprovedOperation):
     """Re-derive one function's closed dispatch as strategy subclasses."""
@@ -3754,13 +3779,17 @@ class DispatchToPolymorphismOperation(SourceReprovedOperation):
             source.host.insertion_anchor,
             context.sources_by_file_path[target_digest.file_path],
         ).declaration_line_span.start_line
-        self_reference_resolves = ModuleReferenceScope(
-            context.module_nodes_by_file_path[target_digest.file_path]
-        ).resolves(
-            source.base_name,
-            insertion_line,
-            annotation=True,
-            interpreter=DeclaredInterpreter.of(Path(target_digest.file_path)),
+        module_node = context.module_nodes_by_file_path[target_digest.file_path]
+        declared_interpreter = DeclaredInterpreter.of(Path(target_digest.file_path))
+        self_reference_resolves = (
+            declared_interpreter.lazy_annotations
+            or _module_defers_annotations(module_node)
+            or ModuleReferenceScope(module_node).resolves(
+                source.base_name,
+                insertion_line,
+                annotation=True,
+                interpreter=declared_interpreter,
+            )
         )
         return SourceInsertion(
             file_path=target_digest.file_path,
@@ -3835,14 +3864,12 @@ class LiteralDispatchFindingRecipeSynthesizer(
                 "literal dispatch synthesis requires a source selector context",
                 (NeededInput.PROOF,),
             )
-        try:
-            target = self.dispatch_target(finding, context)
-        except ValueError as refusal:
-            return self.rejected_evaluation(
-                f"literal dispatch: {refusal}",
-                NeedsInput.needs_of(refusal),
-            )
-        return self.executable_evaluation(self.recipe_from_target(finding, target))
+        return self.rejected_evaluation(
+            "synthesizing a new module-local AutoRegisterMeta dispatch family for a "
+            "single dispatch site would immediately violate `single_site_family`; "
+            "place the behavior on the value's owning class family or share the family across multiple sites",
+            (NeededInput.OWNER_PICK,),
+        )
 
     def dispatch_target(
         self,

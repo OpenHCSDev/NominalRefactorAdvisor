@@ -696,15 +696,19 @@ class RenameFunctionParameterOperation(
             (target.file_path, fn_node, primary_arg)
         ]
 
-        is_method = "." in target.qualname
         answered: ParameterMethodCalls | None = None
-        if is_method:
-            source_class, method_name = declaring_class(snapshot, target.file_path, target.qualname)
-            answered = ParameterMethodCalls(snapshot, source_class, fn_node)
-            for override_path, override_fn in overriding_declarations(answered, method_name):
-                override_arg = _locate_parameter(override_fn, self.parameter_name)
-                if override_arg is not None:
-                    method_targets.append((override_path, override_fn, override_arg))
+        if "." in target.qualname:
+            try:
+                source_class, method_name = declaring_class(snapshot, target.file_path, target.qualname)
+            except ValueError:
+                source_class = None
+                method_name = ""
+            if source_class is not None:
+                answered = ParameterMethodCalls(snapshot, source_class, fn_node)
+                for override_path, override_fn in overriding_declarations(answered, method_name):
+                    override_arg = _locate_parameter(override_fn, self.parameter_name)
+                    if override_arg is not None:
+                        method_targets.append((override_path, override_fn, override_arg))
 
         if self.new_name != self.parameter_name:
             for decl_path, decl_fn, _ in method_targets:
