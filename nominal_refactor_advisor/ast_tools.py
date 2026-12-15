@@ -956,6 +956,12 @@ class ParsedModule(ModulePathRecord):
         batches[key] = loaded
         return loaded
 
+    def has_same_source_identity(self, other: ParsedModule) -> bool:
+        return (self.source_signature, self.module_name) == (
+            other.source_signature,
+            other.module_name,
+        )
+
     def family_batch(
         self,
         family: type[CollectedFamily[ShapeItemT]],
@@ -3308,36 +3314,6 @@ def collected_family_demand_cache_signature(demand: object) -> str:
     ).hexdigest()
 
 
-@ScanCache.cached
-def _cached_family_cache_identity(
-    path: str,
-    module_name: str,
-    source_signature: str,
-    family: type[CollectedFamily[object]],
-    demand_signature: str,
-) -> CollectedFamilyCacheIdentity:
-    family_schema = CollectedFamilySchemaIdentity.from_family(family)
-    python_version = PythonVersion.running()
-    if not demand_signature:
-        return CollectedFamilyCacheIdentity(
-            path=path,
-            module_name=module_name,
-            source_signature=source_signature,
-            family_schema=family_schema,
-            python_version=python_version,
-            schema=collected_family_cache_schema,
-        )
-    return CollectedFamilyDemandCacheIdentity(
-        path=path,
-        module_name=module_name,
-        source_signature=source_signature,
-        family_schema=family_schema,
-        python_version=python_version,
-        schema=collected_family_cache_schema,
-        demand_signature=demand_signature,
-    )
-
-
 @dataclass(frozen=True)
 class CollectedFamilyCacheContext(ModulePathRecord):
     """One source-owned authority for collected-family cache operations."""
@@ -3471,7 +3447,7 @@ class CollectedFamilyCacheContext(ModulePathRecord):
     ) -> object:
         if (
             self.relocation is None
-            or raw_bytes.find(b"checkout", stream.tell()) == -1
+            or not self.relocation.stream_needs_relocation(raw_bytes, stream.tell())
         ):
             return pickle.load(stream)
         return self.relocation.load(stream)
@@ -3490,18 +3466,42 @@ class CollectedFamilyCacheContext(ModulePathRecord):
         self,
         family: type[CollectedFamily[ShapeItemT]],
         demand_signature: str = "",
+        *,
+        family_schema: CollectedFamilySchemaIdentity | None = None,
+        python_version: PythonVersion | None = None,
     ) -> CollectedFamilyCacheIdentity:
         fam_key = cast(type[CollectedFamily[object]], family)
         key = (fam_key, demand_signature)
         cached = self._identity_cache.get(key)
         if cached is not None:
             return cached
-        resolved = _cached_family_cache_identity(
-            self.identity_path_text,
-            self.module_name,
-            self.source_signature,
-            fam_key,
-            demand_signature,
+        resolved_schema = (
+            family_schema
+            if family_schema is not None
+            else CollectedFamilySchemaIdentity.from_family(fam_key)
+        )
+        resolved_python = (
+            python_version if python_version is not None else PythonVersion.running()
+        )
+        resolved: CollectedFamilyCacheIdentity = (
+            CollectedFamilyCacheIdentity(
+                path=self.identity_path_text,
+                module_name=self.module_name,
+                source_signature=self.source_signature,
+                family_schema=resolved_schema,
+                python_version=resolved_python,
+                schema=collected_family_cache_schema,
+            )
+            if not demand_signature
+            else CollectedFamilyDemandCacheIdentity(
+                path=self.identity_path_text,
+                module_name=self.module_name,
+                source_signature=self.source_signature,
+                family_schema=resolved_schema,
+                python_version=resolved_python,
+                schema=collected_family_cache_schema,
+                demand_signature=demand_signature,
+            )
         )
         self._identity_cache[key] = resolved
         return resolved
@@ -3543,29 +3543,50 @@ class CollectedFamilyCacheContext(ModulePathRecord):
         raw_bytes: bytes,
         family: type[CollectedFamily[ShapeItemT]],
         identity: CollectedFamilyCacheIdentity,
+        *,
+        suspend_gc: bool = True,
     ) -> CollectedFamilyBatch[ShapeItemT] | None:
+        if suspend_gc:
+            with suspend_cyclic_gc():
+                return self._decode_raw_batch(
+                    raw_bytes, family, identity, suspend_gc=False
+                )
         try:
             if len(raw_bytes) <= self.SIGNATURE_BYTES:
                 return None
             content_signature = raw_bytes[: self.SIGNATURE_BYTES].decode("ascii")
             buf = io.BytesIO(raw_bytes)
             buf.seek(self.SIGNATURE_BYTES)
-            with suspend_cyclic_gc():
-                loaded: object = (
-                    pickle.load(buf)
-                    if self.relocation is None
-                    else self.relocation.load(buf)
+            split_header = (
+                raw_bytes.find(
+                    b"_SplitCollectedFamilyCacheHeader",
+                    self.SIGNATURE_BYTES,
+                    self.SIGNATURE_BYTES + 128,
                 )
-                if not isinstance(loaded, _CollectedFamilyCacheMetadata):
-                    return None
-                if not loaded.matches_cache_entry(identity, self):
-                    return None
-                items = loaded.decode_cached_items(
-                    content_signature=content_signature,
-                    raw_bytes=raw_bytes,
-                    stream=buf,
-                    context=self,
+                != -1
+            )
+            needs_header_relocation = (
+                self.relocation is not None
+                and not split_header
+                and self.relocation.stream_needs_relocation(
+                    raw_bytes, self.SIGNATURE_BYTES
                 )
+            )
+            loaded: object = (
+                self.relocation.load(buf)
+                if needs_header_relocation and self.relocation is not None
+                else pickle.load(buf)
+            )
+            if not isinstance(loaded, _CollectedFamilyCacheMetadata):
+                return None
+            if not loaded.matches_cache_entry(identity, self):
+                return None
+            items = loaded.decode_cached_items(
+                content_signature=content_signature,
+                raw_bytes=raw_bytes,
+                stream=buf,
+                context=self,
+            )
         except (
             OSError,
             pickle.PickleError,
@@ -3648,6 +3669,13 @@ class CollectedFamilyCacheContext(ModulePathRecord):
                 ]
             ],
         ] = {}
+        schema_by_family = {
+            family: CollectedFamilySchemaIdentity.from_family(
+                cast(type[CollectedFamily[object]], family)
+            )
+            for family in families
+        }
+        python_version = PythonVersion.running()
         for module in modules:
             cache = module.collected_family_cache
             cache_dir = cache.family_cache_dir
@@ -3657,7 +3685,11 @@ class CollectedFamilyCacheContext(ModulePathRecord):
             for family in families:
                 if module.has_family_batch(family):
                     continue
-                identity = cache.identity(family)
+                identity = cache.identity(
+                    family,
+                    family_schema=schema_by_family[family],
+                    python_version=python_version,
+                )
                 bucket.append((module, cache, family, identity, identity.cache_token))
         if not by_dir:
             return
@@ -3683,7 +3715,9 @@ class CollectedFamilyCacheContext(ModulePathRecord):
                         except OSError:
                             continue
                         from_legacy = True
-                    batch = cache._decode_raw_batch(raw_bytes, family, identity)
+                    batch = cache._decode_raw_batch(
+                        raw_bytes, family, identity, suspend_gc=False
+                    )
                     if batch is None:
                         continue
                     module.install_family_batch(
@@ -4166,6 +4200,17 @@ class CollectedFamilyBatch(Generic[ShapeItemT]):
 
     items: tuple[ShapeItemT, ...]
     content_signature: str | None
+
+    def matches_batch(self, other: CollectedFamilyBatch[ShapeItemT]) -> bool:
+        """Return whether two batches carry identical facts, using signatures when available."""
+
+        if self is other:
+            return True
+        self_sig = self.content_signature
+        other_sig = other.content_signature
+        if self_sig is None or other_sig is None:
+            return self.items == other.items
+        return self_sig == other_sig
 
 
 @dataclass(frozen=True, slots=True)
