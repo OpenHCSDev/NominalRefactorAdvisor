@@ -14,6 +14,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 import json
+import shlex
 from pathlib import Path
 import sys
 from abc import ABC, abstractmethod
@@ -1604,6 +1605,11 @@ class CodemodCliVerb(CodemodArguments, ABC):
         return verbs
 
     @classmethod
+    def enforce_net_negative(cls, args: argparse.Namespace) -> bool:
+        del args
+        return False
+
+    @classmethod
     @abstractmethod
     def build_operations(
         cls,
@@ -2505,6 +2511,143 @@ class CodemodInvocation(ParsedAnalysisInvocation):
         )
 
 
+
+
+def _diff_net_loc_delta(diff_text: str) -> int:
+    """Return net added-minus-removed non-header lines in a unified diff."""
+    delta = 0
+    for line in diff_text.splitlines():
+        if line.startswith("+++") or line.startswith("---"):
+            continue
+        if line.startswith("+"):
+            delta += 1
+        elif line.startswith("-"):
+            delta -= 1
+    return delta
+
+
+def _normalize_plan_entry(entry: object, index: int) -> list[str]:
+    try:
+        tokens = shlex.split(cast(str, entry))
+    except (AttributeError, TypeError, ValueError):
+        try:
+            tokens = [cast(str, tok) + "" for tok in cast(Iterable[object], entry)]
+        except TypeError as exc:
+            raise ValueError(
+                f"chain plan step {index} must be a command string or list of strings"
+            ) from exc
+    if not tokens:
+        raise ValueError(f"chain plan step {index} is empty")
+    return tokens
+
+
+def _extract_raw_plan_steps(loaded: object) -> Iterable[object]:
+    try:
+        candidate: object = cast(dict[str, object], loaded)["steps"]
+    except TypeError:
+        candidate = loaded
+    except KeyError as exc:
+        raise ValueError('chain --plan JSON object must contain a "steps" list') from exc
+    try:
+        return list(cast(Iterable[object], candidate))
+    except TypeError as exc:
+        raise ValueError('chain --plan JSON must be a list of steps or {"steps": [...]}') from exc
+
+
+def _load_chain_step_tokens(args: argparse.Namespace) -> list[list[str]]:
+    step_tokens: list[list[str]] = []
+    if args.plan is not None:
+        raw_json = (
+            sys.stdin.read()
+            if args.plan == "-"
+            else Path(args.plan).read_text(encoding="utf-8")
+        )
+        raw_steps = _extract_raw_plan_steps(json.loads(raw_json))
+        for idx, entry in enumerate(raw_steps, start=1):
+            step_tokens.append(_normalize_plan_entry(entry, idx))
+    for idx, raw_step in enumerate(args.step, start=len(step_tokens) + 1):
+        step_tokens.append(_normalize_plan_entry(raw_step, idx))
+    if not step_tokens:
+        raise ValueError("chain requires at least one --step or --plan entry")
+    return step_tokens
+
+
+def _parse_chain_step_args(
+    step_verb: type[CodemodCliVerb],
+    verb_args: Sequence[str],
+    step_index: int,
+) -> argparse.Namespace:
+    step_parser = argparse.ArgumentParser(
+        prog=f"nra codemod {step_verb.verb_name}",
+        add_help=False,
+        exit_on_error=False,
+    )
+    step_verb.configure_parser(step_parser)
+    try:
+        return step_parser.parse_args(list(verb_args))
+    except (argparse.ArgumentError, SystemExit) as exc:
+        raise ValueError(
+            f"chain step {step_index} (`{step_verb.verb_name}`) invalid arguments: {exc}"
+        ) from exc
+
+
+class ChainCodemodVerb(CodemodCliVerb):
+    """Execute multiple codemod verbs in one atomic transaction over a single parse."""
+
+    verb_name = "chain"
+    help_text = (
+        "Run multiple codemod steps atomically over one parse (`--step '<verb> <args...>'` "
+        "or `--plan file.json`), optionally enforcing net-negative LOC"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument(
+            "--step",
+            action="append",
+            default=[],
+            help="Codemod step to execute in order, e.g. --step 'collapse-mixin pkg/a.py Mixin'",
+        )
+        parser.add_argument(
+            "--plan",
+            default=None,
+            help="Path to JSON file (or '-' for stdin) containing a list of step strings/arg arrays",
+        )
+        parser.add_argument(
+            "--verify-net-negative",
+            action="store_true",
+            help="Refuse to apply unless the combined transaction diff is strictly net-negative LOC",
+        )
+
+    @classmethod
+    def enforce_net_negative(cls, args: argparse.Namespace) -> bool:
+        return bool(args.verify_net_negative)
+
+    @classmethod
+    def build_operations(
+        cls,
+        args: argparse.Namespace,
+        snapshot: CodemodSourceSnapshot,
+    ) -> tuple[RefactorRecipeOperation, ...]:
+        step_tokens = _load_chain_step_tokens(args)
+        verbs_by_name = {
+            verb.verb_name: verb
+            for verb in CodemodCliVerb.concrete_members()
+            if verb.verb_name != cls.verb_name
+        }
+        chained: list[RefactorRecipeOperation] = []
+        for idx, tokens in enumerate(step_tokens, start=1):
+            verb_name, *verb_args = tokens
+            step_verb = verbs_by_name.get(verb_name)
+            if step_verb is None:
+                raise ValueError(
+                    f"chain step {idx} references unknown or non-chainable verb `{verb_name}`"
+                )
+            step_args = _parse_chain_step_args(step_verb, verb_args, idx)
+            chained.extend(step_verb.build_operations(step_args, snapshot))
+        return tuple(chained)
+
+
 @heavy_run
 def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
     """Only a parsed executable command enters heavy admission."""
@@ -2523,11 +2666,29 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
             )
             CodemodProgress.phase(f"parsed {len(snapshot.parsed_modules)} modules; proving `{args.verb}`")
             operations = verb_cls.build_operations(args, snapshot)
-            result = run_codemod(
-                operations,
-                apply=options.apply,
-                snapshot=snapshot,
-            )
+            if verb_cls.enforce_net_negative(args):
+                preview = run_codemod(
+                    operations,
+                    apply=False,
+                    snapshot=snapshot,
+                )
+                net_delta = _diff_net_loc_delta(preview.unified_diff())
+                if net_delta >= 0:
+                    raise ValueError(
+                        f"transaction net LOC delta is {net_delta:+d} "
+                        "(requires < 0 under --verify-net-negative)"
+                    )
+                result = (
+                    run_codemod(operations, apply=True, snapshot=snapshot)
+                    if options.apply
+                    else preview
+                )
+            else:
+                result = run_codemod(
+                    operations,
+                    apply=options.apply,
+                    snapshot=snapshot,
+                )
     except (
         CodemodOperationPreflightError,
         CodemodPlanPreflightError,
