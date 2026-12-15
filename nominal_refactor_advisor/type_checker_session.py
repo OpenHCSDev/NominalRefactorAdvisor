@@ -250,6 +250,17 @@ class TypeCheckerSources(ABC):
         del request
         return TypeCheckerSession._built(self, AllBuiltExpressions())
 
+    @contextmanager
+    def scoped_session(
+        self, spans: Iterable[ReceiverSpan]
+    ) -> Iterator[TypeCheckerSession]:
+        """Build these sources once, formatting and exporting only `spans`."""
+        session = TypeCheckerSession._built(self, RequestedSpanExpressions.of(spans))
+        try:
+            yield session
+        finally:
+            session.stop()
+
 
 @dataclass(frozen=True)
 class SourceFiles(TypeCheckerSources):
@@ -328,7 +339,20 @@ class SourceTexts(SourceState):
                 return synced.receiver_types(asked)
             if existing._failed:
                 _incremental_type_checker_slot()[0] = None
-        return super().resolve_answers(asked)
+        asked_spans = tuple(asked)
+        if not asked_spans:
+            return {}
+        if len(self.modules) >= 16:
+            seeded = FineGrainedTypeChecker.seeded(
+                self,
+                AskedFilesRequest(frozenset(span.file_path for span in asked_spans)),
+            ).fine_grained_or_none()
+            if seeded is not None:
+                try:
+                    return seeded.receiver_types(asked_spans)
+                finally:
+                    seeded.stop()
+        return super().resolve_answers(asked_spans)
 
     def started(
         self, request: ScannedBuildRequest = WholeScanRequest()
@@ -340,12 +364,40 @@ class SourceTexts(SourceState):
                 return synced
             if existing._failed:
                 _incremental_type_checker_slot()[0] = None
-        if ScanCache.active() is not None and len(self.modules) >= 16:
-            seeded = FineGrainedTypeChecker.seeded(self, request)
-            if isinstance(seeded, FineGrainedTypeChecker):
-                _incremental_type_checker_slot()[0] = seeded
+        if len(self.modules) >= 16:
+            seeded = FineGrainedTypeChecker.seeded(self, request).fine_grained_or_none()
+            if seeded is not None:
+                if ScanCache.active() is not None:
+                    _incremental_type_checker_slot()[0] = seeded
                 return seeded
         return super().started()
+
+    @contextmanager
+    def scoped_session(
+        self, spans: Iterable[ReceiverSpan]
+    ) -> Iterator[TypeCheckerSession]:
+        existing = TypeCheckerSession._active_incremental()
+        if existing is not None:
+            synced = existing.sync_corpus(self)
+            if synced is not None:
+                yield synced
+                return
+        asked_spans = tuple(spans)
+        if len(self.modules) >= 16 and asked_spans:
+            seeded = FineGrainedTypeChecker.seeded(
+                self,
+                AskedFilesRequest(
+                    frozenset(span.file_path for span in asked_spans)
+                ),
+            ).fine_grained_or_none()
+            if seeded is not None:
+                try:
+                    yield seeded
+                finally:
+                    seeded.stop()
+                return
+        with super().scoped_session(asked_spans) as session:
+            yield session
 
 
 def _writes_receiver_attribute(node: ast.AST, receiver_names: frozenset[str]) -> bool:
@@ -1401,18 +1453,8 @@ class TypeCheckerSession(ABC):
     ) -> Iterator[TypeCheckerSession]:
         """Build these sources once, formatting and exporting only `spans`."""
 
-        if isinstance(sources, SourceTexts):
-            existing = TypeCheckerSession._active_incremental()
-            if existing is not None:
-                synced = existing.sync_corpus(sources)
-                if synced is not None:
-                    yield synced
-                    return
-        session = TypeCheckerSession._built(sources, RequestedSpanExpressions.of(spans))
-        try:
+        with sources.scoped_session(spans) as session:
             yield session
-        finally:
-            session.stop()
 
     def fine_grained_or_none(self):
         """Return this session when fine-grained, else None."""
@@ -1966,6 +2008,14 @@ def _incremental_type_checker_slot() -> list[FineGrainedTypeChecker | None]:
 
 
 
+def _type_checker_temp_dir() -> str:
+    """Scratch directory on the persistent cache filesystem (avoids small /tmp tmpfs
+    quotas and keeps SQLite temp files on the same filesystem as cached baselines)."""
+    temp_dir = advisor_cache_layout.type_baseline_cache_dir() / "tmp"
+    temp_dir.mkdir(parents=True, exist_ok=True)
+    return str(temp_dir)
+
+
 def _cleanup_owned_tempdir(
     temp_dir: tempfile.TemporaryDirectory[str],
     owner_pid: int,
@@ -2179,7 +2229,11 @@ class _FineGrainedSessionDiskCache:
 
         build = importlib.import_module("mypy.build")
         update_mod = importlib.import_module("mypy.server.update")
-        temp_dir = tempfile.TemporaryDirectory(prefix="nra-fg-session-")
+        scratch_dir = self.cache_root / "tmp"
+        scratch_dir.mkdir(parents=True, exist_ok=True)
+        temp_dir = tempfile.TemporaryDirectory(
+            prefix="nra-fg-session-", dir=str(scratch_dir)
+        )
         try:
             options = FineGrainedTypeChecker.options()
             options.cache_dir = temp_dir.name
@@ -2260,7 +2314,11 @@ class _FineGrainedSessionDiskCache:
         namespace_scope = f"fg-{digest[:16]}"
         try:
             db_file.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(prefix="nra-fg-seed-") as staging_dir:
+            scratch_dir = self.cache_root / "tmp"
+            scratch_dir.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(
+                prefix="nra-fg-seed-", dir=str(scratch_dir)
+            ) as staging_dir:
                 options = FineGrainedTypeChecker.options()
                 options.cache_dir = staging_dir
                 options.fine_grained_incremental = False
@@ -3990,7 +4048,12 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         return answers
 
     def stop(self) -> None:
-        """The live engine persists until the enclosing ``ScanCache.scope()`` exits."""
+        """Keep a ScanCache-owned engine alive; release standalone tempdirs immediately."""
+        if ScanCache.active() is not None and _incremental_type_checker_slot()[0] is self:
+            return
+        if self._cache_tempdir is not None:
+            _cleanup_owned_tempdir(self._cache_tempdir, os.getpid())
+            self._cache_tempdir = None
 
     @property
     def status(self) -> str:
@@ -4252,11 +4315,12 @@ class PendingTypeErrorsChild:
     def __init__(self, script: str, payload: bytes, label: str) -> None:
         self._label = label
         self._finished = False
-        stdin_file = tempfile.TemporaryFile()
+        temp_dir = _type_checker_temp_dir()
+        stdin_file = tempfile.TemporaryFile(dir=temp_dir)
         stdin_file.write(payload)
         stdin_file.seek(0)
-        self._stdout_file = tempfile.TemporaryFile()
-        self._stderr_file = tempfile.TemporaryFile()
+        self._stdout_file = tempfile.TemporaryFile(dir=temp_dir)
+        self._stderr_file = tempfile.TemporaryFile(dir=temp_dir)
         try:
             self._proc = subprocess.Popen(
                 ChildSearchPath.this_package().isolated_argv(script),
@@ -4501,7 +4565,9 @@ class TypeErrors:
         head_paths = frozenset(path for path, _module, _text in head.state)
         mtimes = _head_mtimes(head, base_by_path)
         absent_paths = frozenset(base_by_path) - head_paths
-        with tempfile.TemporaryDirectory(prefix="nra-mypy-head-") as head_dir:
+        with tempfile.TemporaryDirectory(
+            prefix="nra-mypy-head-", dir=str(baseline_db.parent)
+        ) as head_dir:
             options = TypeErrors.options()
             options.cache_dir = head_dir
             options.cache_fine_grained = False
@@ -4689,7 +4755,9 @@ class TypeErrors:
 
         build = importlib.import_module("mypy.build")
         update_mod = importlib.import_module("mypy.server.update")
-        with tempfile.TemporaryDirectory(prefix="nra-mypy-fg-head-") as head_dir:
+        with tempfile.TemporaryDirectory(
+            prefix="nra-mypy-fg-head-", dir=str(baseline_db.parent)
+        ) as head_dir:
             options = TypeErrors.options()
             options.cache_dir = head_dir
             options.fine_grained_incremental = True
@@ -4740,6 +4808,7 @@ class TypeErrors:
                     )
             if not result.used_cache:
                 return None
+            _finalize_deserialized_builtins_repair(result.manager)
 
             try:
                 fg = update_mod.FineGrainedBuildManager(result)
