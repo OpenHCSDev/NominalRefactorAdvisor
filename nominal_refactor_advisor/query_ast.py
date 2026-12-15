@@ -698,9 +698,31 @@ class _DeclarationFreeNames:
 _STMT_CONTAINER_FIELDS = frozenset({"body", "orelse", "finalbody", "handlers", "cases"})
 
 
+class _TypeCheckingGuardTestProbe(ShallowAstNodeProbe):
+    """Detect `if TYPE_CHECKING:` or `if typing.TYPE_CHECKING:` guard tests."""
+
+    def __init__(self) -> None:
+        self.matched = False
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if node.id == "TYPE_CHECKING":
+            self.matched = True
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if node.attr == "TYPE_CHECKING":
+            self.matched = True
+
+
+def _is_type_checking_guard_expr(expr: ast.expr) -> bool:
+    probe = _TypeCheckingGuardTestProbe()
+    probe.visit(expr)
+    return probe.matched
+
+
 class _NestedImportCollector(AstNodeVisitor):
     def __init__(self, recorder: _ImportStatementCollector) -> None:
         self._recorder = recorder
+        self._enclosing_symbol = ""
 
     def generic_visit(self, node: ast.AST) -> None:
         # Import statements only occur inside statement containers (Module/stmt/handler/case
@@ -710,11 +732,36 @@ class _NestedImportCollector(AstNodeVisitor):
                 for child in value:
                     self.visit(child)
 
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        prev = self._enclosing_symbol
+        if not prev:
+            self._enclosing_symbol = node.name
+        self.generic_visit(node)
+        self._enclosing_symbol = prev
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        prev = self._enclosing_symbol
+        if not prev:
+            self._enclosing_symbol = node.name
+        self.generic_visit(node)
+        self._enclosing_symbol = prev
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        prev = self._enclosing_symbol
+        if not prev:
+            self._enclosing_symbol = node.name
+        self.generic_visit(node)
+        self._enclosing_symbol = prev
+
     def visit_Import(self, node: ast.Import) -> None:
-        self._recorder.record_import(node, top_level=False)
+        self._recorder.record_import(
+            node, top_level=False, enclosing_symbol=self._enclosing_symbol
+        )
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        self._recorder.record_import_from(node, top_level=False)
+        self._recorder.record_import_from(
+            node, top_level=False, enclosing_symbol=self._enclosing_symbol
+        )
 
 
 class _TopLevelImportStatementCollector(ShallowAstNodeProbe):
@@ -724,18 +771,37 @@ class _TopLevelImportStatementCollector(ShallowAstNodeProbe):
         self._identity = identity
         self.edges: list[ImportEdgeTuple] = []
         self.top_bindings: dict[str, str] = {}
+        self.type_checking_imports: set[str] = set()
+        self.symbol_local_imports: set[tuple[str, str]] = set()
+        self._in_type_checking = False
 
-    def record_import(self, stmt: ast.Import, *, top_level: bool) -> None:
+    def record_import(
+        self,
+        stmt: ast.Import,
+        *,
+        top_level: bool,
+        enclosing_symbol: str = "",
+    ) -> None:
         for alias in stmt.names:
             self.edges.append((alias.name, (), stmt.lineno, top_level))
             if top_level:
+                if self._in_type_checking:
+                    self.type_checking_imports.add(alias.name)
                 if alias.asname:
                     self.top_bindings[alias.asname] = alias.name
                 else:
                     root = alias.name.split(".", 1)[0]
                     self.top_bindings[root] = root
+            elif enclosing_symbol:
+                self.symbol_local_imports.add((enclosing_symbol, alias.name))
 
-    def record_import_from(self, stmt: ast.ImportFrom, *, top_level: bool) -> None:
+    def record_import_from(
+        self,
+        stmt: ast.ImportFrom,
+        *,
+        top_level: bool,
+        enclosing_symbol: str = "",
+    ) -> None:
         mods = import_modules(stmt)
         resolved = self._identity.resolve_import_from_module(
             imported_module=mods[0] if mods else None,
@@ -746,11 +812,21 @@ class _TopLevelImportStatementCollector(ShallowAstNodeProbe):
         imported_names = tuple(alias.name for alias in stmt.names)
         self.edges.append((resolved, imported_names, stmt.lineno, top_level))
         if top_level:
+            if self._in_type_checking:
+                self.type_checking_imports.add(resolved)
             for alias in stmt.names:
                 if "*" in alias.name:
                     continue
                 local = alias.asname or alias.name
                 self.top_bindings[local] = f"{resolved}.{alias.name}"
+        elif enclosing_symbol:
+            for alias in stmt.names:
+                if "*" in alias.name:
+                    self.symbol_local_imports.add((enclosing_symbol, resolved))
+                else:
+                    self.symbol_local_imports.add(
+                        (enclosing_symbol, f"{resolved}.{alias.name}")
+                    )
 
     def walk_top_level(self, stmts: Sequence[ast.stmt]) -> None:
         for stmt in stmts:
@@ -763,6 +839,13 @@ class _TopLevelImportStatementCollector(ShallowAstNodeProbe):
         self.record_import_from(node, top_level=True)
 
     def visit_If(self, node: ast.If) -> None:
+        if _is_type_checking_guard_expr(node.test):
+            prev = self._in_type_checking
+            self._in_type_checking = True
+            self.walk_top_level(node.body)
+            self._in_type_checking = prev
+            self.walk_top_level(node.orelse)
+            return
         self.walk_top_level(node.body)
         self.walk_top_level(node.orelse)
 
@@ -788,12 +871,22 @@ class _ImportStatementCollector(_TopLevelImportStatementCollector):
 def _collect_imports(
     tree: ast.Module,
     identity: PythonImportNamespace,
-) -> tuple[tuple[ImportEdgeTuple, ...], dict[str, str]]:
-    """Collect top-level and local import edges plus top-level local-name bindings."""
+) -> tuple[
+    tuple[ImportEdgeTuple, ...],
+    dict[str, str],
+    tuple[str, ...],
+    tuple[tuple[str, str], ...],
+]:
+    """Collect top-level, TYPE_CHECKING, and local import edges plus bindings."""
 
     collector = _ImportStatementCollector(identity)
     collector.walk_top_level(tree.body)
-    return tuple(collector.edges), collector.top_bindings
+    return (
+        tuple(collector.edges),
+        collector.top_bindings,
+        tuple(sorted(collector.type_checking_imports)),
+        tuple(sorted(collector.symbol_local_imports)),
+    )
 
 
 def _classify_import_roots(
@@ -1296,7 +1389,9 @@ def _summarize_module(
     inputs: SummaryInput, tree: ast.Module, source_text: QuerySourceText,
 ) -> ModuleSummary:
     module_name = inputs.import_name
-    import_edges, top_bindings = _collect_imports(tree, inputs)
+    import_edges, top_bindings, type_checking_imports, symbol_local_imports = (
+        _collect_imports(tree, inputs)
+    )
     top_internal, all_internal, top_external, all_external = _classify_import_roots(
         import_edges, inputs.repo_roots
     )
@@ -1403,6 +1498,9 @@ def _summarize_module(
             for base in runtime_bases.bases
         ),
         docstrings=tuple(collector.docstrings),
+        top_import_bindings=tuple(sorted(top_bindings.items())),
+        type_checking_imports=type_checking_imports,
+        symbol_local_imports=symbol_local_imports,
     )
     return ModuleSummary(
         inputs=inputs,

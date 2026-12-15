@@ -95,6 +95,8 @@ from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.symbol_graph import SymbolDependencyGraph
+from nominal_refactor_advisor.type_widening_gate import TypeWideningRecord, collect_type_widening_records
 from nominal_refactor_advisor.query_ast import _extract_class_members
 from nominal_refactor_advisor.query_index import (
     QueryIndexIdentity,
@@ -1814,6 +1816,7 @@ def _newly_introduced_top_level_cycle_findings(
             if edge.target in cycle_module_names and edge.target != parsed.module_name:
                 edge_imports_mut[(parsed.module_name, edge.target)].append(edge)
     edge_imports = {pair: tuple(items) for pair, items in edge_imports_mut.items()}
+    sym_graph = SymbolDependencyGraph.from_parsed_modules(head_modules) if new_cycles else None
     findings: list[RefactorFinding] = []
     for item in new_cycles:
         rel_path = _relative_posix(item.file_path, repo_root)
@@ -1825,12 +1828,19 @@ def _newly_introduced_top_level_cycle_findings(
             marker_classes_by_module=marker_classes_by_mod,
             limit=3,
         )
+        sym_note = ""
+        if sym_graph is not None:
+            classification = sym_graph.classify_file_scc(item.cycle)
+            sym_note = f" Symbol graph: {classification.summary_line()}."
         cut_note = (
-            " Cheapest cut edge(s): "
-            + "; ".join(edge.format_prescription() for edge in cut_edges)
-            + "."
-            if cut_edges
-            else ""
+            sym_note
+            + (
+                " Cheapest cut edge(s): "
+                + "; ".join(edge.format_prescription() for edge in cut_edges)
+                + "."
+                if cut_edges
+                else ""
+            )
         )
         findings.append(
             NewTopLevelImportCycle(
@@ -1841,6 +1851,62 @@ def _newly_introduced_top_level_cycle_findings(
             ).finding()
         )
     return tuple(findings)
+
+
+@dataclass(frozen=True)
+class TypeAnnotationWideningEscape(_LocatedGateFinding):
+    """Diff widens a concrete type annotation to `object` or `Any` as a local escape hatch."""
+
+    record: TypeWideningRecord
+
+    pattern_id = PatternId.TYPE_ANNOTATION_WIDENING_ESCAPE
+    detector_id = "type_annotation_widening_escape"
+    title = "Diff widens a concrete type annotation to object/Any"
+    why = (
+        "Replacing a concrete parameter, return, or field type annotation with `object` or `Any` "
+        "hides a stratum or cycle violation by erasing nominal type information instead of moving "
+        "the symbol to its legal stratum or introducing a typed Protocol/ABC seam."
+    )
+    capability_gap = "a concrete nominal type in the legal stratum (or a typed ABC/Protocol seam)"
+    relation_context = (
+        "function/method parameter, return, or class field annotation widened from a concrete type "
+        "to `object` or `Any` in a changed file"
+    )
+    capability_tags = (CapabilityTag.PROVENANCE,)
+    observation_tags = (ObservationTag.PARTIAL_VIEW,)
+
+    @property
+    def summary(self) -> str:
+        rec = self.record
+        return (
+            f"`{rec.symbol_key}` ({rec.slot_label}) widened `{rec.before_type}` -> `{rec.after_type}`. "
+            "Do not erase concrete types to `object`/`Any` to dodge an import or stratum error — "
+            "move the symbol to its legal stratum or introduce a typed Protocol/ABC seam."
+        )
+
+
+
+def newly_introduced_type_widening_findings(
+    *,
+    repo_root: Path,
+    head_modules: Sequence[ParsedModule],
+    base_modules: Sequence[ParsedModule],
+    changed_files: Sequence[str],
+) -> tuple[RefactorFinding, ...]:
+    """Flag concrete type annotations widened to `object` or `Any` in changed files."""
+    records = collect_type_widening_records(
+        repo_root=repo_root,
+        head_modules=head_modules,
+        base_modules=base_modules,
+        changed_files=changed_files,
+    )
+    return tuple(
+        TypeAnnotationWideningEscape(
+            location=SourceLocation(rec.rel_path, rec.line, rec.symbol_key),
+            record=rec,
+        ).finding()
+        for rec in records
+    )
 
 
 _CAPABILITY_CLASS_SUFFIXES = ("Capability", "Policy", "Mixin", "Controller")
@@ -3305,8 +3371,15 @@ def run_diff_base_analysis(
                     )
                 )
 
+                widening_findings = newly_introduced_type_widening_findings(
+                    repo_root=repo_root,
+                    head_modules=head_modules,
+                    base_modules=base_modules,
+                    changed_files=changed_files,
+                )
                 extra_diff_findings = (
                     *cycle_findings,
+                    *widening_findings,
                     *adoption_gate_findings,
                     *orphaned_reader_findings,
                     *stale_read_findings,

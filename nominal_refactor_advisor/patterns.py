@@ -1978,6 +1978,34 @@ class PatternId(IntEnum):
             CapabilityTag.CLOSED_FAMILY_DISPATCH,
         ),
     )
+    STRATUM_BOUNDARY_VIOLATION = _pattern(
+        stable_id=153,
+        display_name="Cross-Stratum or Forbidden Dependency Violation (Including TYPE_CHECKING)",
+        required_relation=(
+            "Every symbol must reside in a stratum at or above its dependencies' strata and "
+            "free of that stratum's forbidden external roots; hiding an upward import behind "
+            "`if TYPE_CHECKING:` or a local import does not fix the architectural inversion. "
+            "Hoist lower-clean symbols, split mixed files, or introduce an ABC/hook at the "
+            "minimum inversion seam via `nra boundary`."
+        ),
+        witness_capabilities=(
+            CapabilityTag.PROVENANCE,
+            CapabilityTag.PROVENANCE,
+        ),
+    )
+    TYPE_ANNOTATION_WIDENING_ESCAPE = _pattern(
+        stable_id=154,
+        display_name="Diff Widens Concrete Type Annotation to `object` or `Any` Escape Hatch",
+        required_relation=(
+            "Do not erase a concrete domain type annotation to `object` or `Any` to silence a "
+            "layer or cycle error; move the owning type to its legal stratum or declare a narrow "
+            "ABC/Protocol at the boundary seam (`nra boundary`)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.NOMINAL_IDENTITY,
+            CapabilityTag.TYPE_LINEAGE,
+        ),
+    )
 
     def __new__(
         cls,

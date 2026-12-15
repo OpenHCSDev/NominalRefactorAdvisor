@@ -660,6 +660,14 @@ class QueryModuleRecord(FastSlottedState):
     namespace_dests: tuple[str, ...] = ()
     """The `argparse.Namespace` attributes the module's `add_argument(...)` calls declare: a
     read `args.<dest>` is a declared attribute, not a member of some class."""
+    top_import_bindings: tuple[tuple[str, str], ...] = ()
+    """Sorted `(local_name, resolved_fqn)` pairs bound by top-level imports (including
+    `if TYPE_CHECKING:` blocks) so symbol-level dependency graphs resolve aliases."""
+    type_checking_imports: tuple[str, ...] = ()
+    """Resolved module names imported inside top-level `if TYPE_CHECKING:` guards."""
+    symbol_local_imports: tuple[tuple[str, str], ...] = ()
+    """Sorted `(top_level_symbol_name, resolved_target)` pairs for local imports inside
+    top-level class or function bodies."""
 
     @property
     def call_keyword_names(self) -> frozenset[str]:

@@ -192,6 +192,20 @@ sys.exit(cli.process_main())
 """
 
 
+class _BoundarySubcommand(_FastSubcommand):
+    """`nra boundary --lower L1 --upper L3 [ROOT]`: fast global symbol-level boundary planner."""
+
+    name = "boundary"
+
+    @staticmethod
+    def run(argv: Sequence[str]) -> int:
+        query_module = cast(_CliQueryModule, import_module(f"{__package__}.query"))
+        global_flags = {"--json", "--no-cache", "--include-tests", "--timing"}
+        hoisted = [a for a in argv if a in global_flags]
+        rest = [a for a in argv if a not in global_flags]
+        return query_module.run_query_argv((*hoisted, "boundary", *rest))
+
+
 class _FixSubcommand(_FastSubcommand):
     name = "fix"
 

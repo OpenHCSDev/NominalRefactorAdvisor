@@ -17,6 +17,8 @@ keyword named by ``value``. A repository that declares nothing gets a handback.
 
 from __future__ import annotations
 
+from nominal_refactor_advisor.stratum_contract import StratumGraph
+
 import importlib
 import inspect
 import subprocess
@@ -342,6 +344,31 @@ class DeclaredRoot:
         """
 
         return cls.declared_names_for(path, "public-modules")
+
+    @classmethod
+    def stratum_graph_for(cls, path: Path) -> StratumGraph:
+        """The architectural stratum DAG ``path``'s repository declares under
+        ``[tool.nominal-refactor-advisor.strata.<name>]``, merged with any
+        ``forbidden-imports`` edges."""
+
+        lookup_path = path / "__init__.py" if path.is_dir() else path
+        pyproject = cls.nearest_pyproject(lookup_path)
+        if pyproject is None:
+            return StratumGraph.empty()
+        table_data = (
+            _pyproject_table(pyproject)
+            if ScanCache.active() is not None
+            else tomllib.loads(pyproject.read_text())
+        )
+        forbidden = cls.forbidden_imports_for(lookup_path)
+        match table_data:
+            case {"tool": {"nominal-refactor-advisor": {"strata": strata_table}}} if strata_table:
+                return StratumGraph.from_toml_table(
+                    pyproject,
+                    strata_table,
+                    forbidden_imports=forbidden,
+                )
+        return StratumGraph.empty(forbidden_imports=forbidden)
 
     @classmethod
     def forbidden_imports_for(cls, path: Path) -> tuple[ForbiddenImportEdge, ...]:
