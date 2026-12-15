@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import subprocess
 import tomllib
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
@@ -265,6 +266,117 @@ def detect_uncompressed_hierarchy_split(
     )
 
 
+
+@dataclass(frozen=True)
+class RepoProdLocDelta:
+    """Production Python line delta for one repository root."""
+
+    repo_name: str
+    added_lines: int
+    deleted_lines: int
+
+    @property
+    def net_loc(self) -> int:
+        return self.added_lines - self.deleted_lines
+
+
+@dataclass(frozen=True)
+class CrossRepoProdNetLoc:
+    """Combined production Python net LOC across primary repo and `--with` sibling repos."""
+
+    primary_loc_delta: int
+    sibling_deltas: tuple[RepoProdLocDelta, ...]
+
+    @property
+    def combined_net_loc(self) -> int:
+        return self.primary_loc_delta + sum(item.net_loc for item in self.sibling_deltas)
+
+    def format_lines(self) -> tuple[str, ...]:
+        total_repos = 1 + len(self.sibling_deltas)
+        lines = [
+            "",
+            (
+                f"## CROSS-REPO PROD NET LOC ({self.combined_net_loc:+d} net prod LOC "
+                f"across {total_repos} repo(s))"
+            ),
+            f"- Primary repo: {self.primary_loc_delta:+d} prod LOC",
+        ]
+        for item in self.sibling_deltas:
+            lines.append(
+                f"- Sibling `{item.repo_name}`: {item.net_loc:+d} prod LOC "
+                f"(+{item.added_lines}/-{item.deleted_lines})"
+            )
+        return tuple(lines)
+
+
+def _is_test_relpath(relpath: str) -> bool:
+    parts = relpath.replace("\\", "/").split("/")
+    filename = parts[-1]
+    if "tests" in parts or "test" in parts:
+        return True
+    return filename.startswith("test_") or filename.endswith("_test.py")
+
+
+def _parse_git_numstat_prod_py(stdout: str) -> tuple[int, int]:
+    added_total = 0
+    deleted_total = 0
+    for line in stdout.splitlines():
+        cols = line.split("\t")
+        if len(cols) < 3:
+            continue
+        add_s, del_s, rel = cols[0], cols[1], cols[2]
+        if not rel.endswith(".py") or _is_test_relpath(rel):
+            continue
+        if add_s.isdigit():
+            added_total += int(add_s)
+        if del_s.isdigit():
+            deleted_total += int(del_s)
+    return added_total, deleted_total
+
+
+def _git_numstat(root: Path, args: tuple[str, ...]) -> tuple[int, int] | None:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), "diff", "--numstat", *args, "--", "*.py"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    return _parse_git_numstat_prod_py(proc.stdout)
+
+
+def _git_repo_prod_loc_delta(root: Path) -> RepoProdLocDelta:
+    added, deleted = 0, 0
+    working = _git_numstat(root, ("HEAD",))
+    if working is not None and (working[0] > 0 or working[1] > 0):
+        added, deleted = working
+    else:
+        branch = _git_numstat(root, ("origin/main...HEAD",))
+        if branch is not None:
+            added, deleted = branch
+    return RepoProdLocDelta(repo_name=root.name, added_lines=added, deleted_lines=deleted)
+
+
+def compute_cross_repo_prod_net_loc(
+    primary_loc_delta: int,
+    context_roots: Sequence[Path],
+) -> CrossRepoProdNetLoc | None:
+    """Compute combined production Python net LOC across primary repo and `--with` sibling repos."""
+
+    if not context_roots:
+        return None
+    sibling_deltas = tuple(_git_repo_prod_loc_delta(root) for root in context_roots)
+    return CrossRepoProdNetLoc(
+        primary_loc_delta=primary_loc_delta,
+        sibling_deltas=sibling_deltas,
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class CompressionGateVerdict:
     """Result of evaluating ``--require-compression`` / ``--min-net-reduction``."""
@@ -276,11 +388,12 @@ class CompressionGateVerdict:
     reason: str
     gone_finding_count: int = 0
     eliminated_class_count: int = 0
+    cross_repo_net_loc: CrossRepoProdNetLoc | None = None
 
     def format_lines(self) -> tuple[str, ...]:
         status = "PASSED" if self.passed else "FAILED"
         d = self.size_delta
-        return (
+        lines = [
             "",
             f"## COMPRESSION GATE {status}",
             (
@@ -288,8 +401,15 @@ class CompressionGateVerdict:
                 f"classes {d.class_delta:+d} | GONE {self.gone_finding_count} | "
                 f"certified MDL savings {self.certified_mdl_savings:.1f} bits"
             ),
-            f"- Verdict: {self.reason}",
-        )
+        ]
+        cross = self.cross_repo_net_loc
+        if cross:
+            lines.append(
+                f"- Cross-repo combined prod net LOC: {cross.combined_net_loc:+d} "
+                f"({1 + len(cross.sibling_deltas)} repo(s))"
+            )
+        lines.append(f"- Verdict: {self.reason}")
+        return tuple(lines)
 
 
 def evaluate_compression_gate(
@@ -298,6 +418,7 @@ def evaluate_compression_gate(
     min_net_reduction: int = 0,
     certified_mdl_savings: float = 0.0,
     gone_finding_count: int = 0,
+    cross_repo_net_loc: CrossRepoProdNetLoc | None = None,
 ) -> CompressionGateVerdict:
     """Check whether a diff meets the required compression threshold.
 
@@ -306,6 +427,9 @@ def evaluate_compression_gate(
     salami-slice past the gate.
     """
 
+    effective_loc_delta = (
+        cross_repo_net_loc.combined_net_loc if cross_repo_net_loc else size_delta.loc_delta
+    )
     eliminated_classes = max(0, -size_delta.class_delta)
     has_structural_progress = (
         gone_finding_count > 0
@@ -313,7 +437,7 @@ def evaluate_compression_gate(
         or certified_mdl_savings > 0.0
     )
     if min_net_reduction > 0:
-        loc_ok = (-size_delta.loc_delta) >= min_net_reduction
+        loc_ok = (-effective_loc_delta) >= min_net_reduction
         passed = loc_ok and has_structural_progress
         if passed:
             reason = (
@@ -371,6 +495,7 @@ def evaluate_compression_gate(
         reason=reason,
         gone_finding_count=gone_finding_count,
         eliminated_class_count=eliminated_classes,
+        cross_repo_net_loc=cross_repo_net_loc,
     )
 
 

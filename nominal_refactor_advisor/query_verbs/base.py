@@ -299,3 +299,16 @@ class PlanEmittingQueryMixin:
     @classmethod
     def suppresses_read_footer(cls, args: argparse.Namespace) -> bool:
         return bool(args.emit_plan)
+
+
+class MergedSiblingsQueryVerbMixin(QueryVerb):
+    """Mixin for query verbs that merge `--with` sibling indexes into the primary index."""
+
+    @classmethod
+    def execute_for_siblings(
+        cls,
+        index: RepositoryQueryIndex,
+        args: argparse.Namespace,
+        siblings: Sequence[RepositoryQueryIndex],
+    ) -> QueryResult | None:
+        return cls.execute(index.merge_with_siblings(siblings), args)
