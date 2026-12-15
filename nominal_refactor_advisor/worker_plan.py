@@ -9,7 +9,9 @@ from functools import cached_property
 import gc
 import hashlib
 import multiprocessing
+import mmap
 import os
+import time
 from pathlib import Path
 import pickle
 import resource
@@ -25,6 +27,7 @@ from zmqruntime.messages import ProcessIdentity
 
 from nominal_refactor_advisor.ast_tools import flush_family_sqlite_stores
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
+from nominal_refactor_advisor.heavy_run_progress import StructuralProgress
 from nominal_refactor_advisor.scan_cache import ScanCache
 
 WorkItemT = TypeVar("WorkItemT")
@@ -126,6 +129,8 @@ def _fork_map_batches(
     parent_batch_count: int = ParentBatchAllocation().parent_batch_count,
     memory_cost: WorkerMemoryCost | None = None,
     parent_task: Callable[[], None] | None = None,
+    progress_label: str | None = None,
+    item_label: Callable[[WorkItemT], str] | None = None,
 ) -> list[WorkResultT]:
     """Distribute work dynamically between the parent and its admitted forked children."""
 
@@ -154,13 +159,52 @@ def _fork_map_batches(
         os.close(work_w)
     work_r_open = True
 
-    def _run_dynamic() -> list[tuple[int, list[WorkResultT]]]:
+    slot_size = 128
+    progress_map: mmap.mmap | None = (
+        mmap.mmap(-1, w * slot_size) if progress_label is not None else None
+    )
+
+    def _write_slot(slot_idx: int, completed: int, label: str) -> None:
+        if progress_map is None:
+            return
+        encoded = label.encode("utf-8", errors="ignore")[: slot_size - 8]
+        header = struct.pack("<II", completed, len(encoded))
+        base = slot_idx * slot_size
+        progress_map[base : base + 8] = header
+        if encoded:
+            progress_map[base + 8 : base + 8 + len(encoded)] = encoded
+
+    def _publish_fork_progress(total_items: int) -> None:
+        if progress_map is None or progress_label is None:
+            return
+        done_count = 0
+        active_labels: list[str] = []
+        for slot_idx in range(w):
+            base = slot_idx * slot_size
+            done_slot, label_len = struct.unpack("<II", progress_map[base : base + 8])
+            done_count += done_slot
+            if label_len > 0:
+                label_text = progress_map[base + 8 : base + 8 + min(label_len, slot_size - 8)].decode("utf-8", errors="ignore")
+                if label_text and label_text not in active_labels:
+                    active_labels.append(label_text)
+        suffix = f"; active: {', '.join(active_labels[:3])}" if active_labels else ""
+        StructuralProgress(
+            f"{progress_label} ({done_count}/{total_items} done{suffix})"
+        ).publish()
+
+    def _run_dynamic(slot_idx: int) -> list[tuple[int, list[WorkResultT]]]:
         claimed: list[tuple[int, list[WorkResultT]]] = []
+        completed = 0
         while True:
             chunk_idx = _claim_work_chunk(work_r)
             if chunk_idx is None:
                 break
-            claimed.append((chunk_idx, run_batch(chunks[chunk_idx])))
+            chunk = chunks[chunk_idx]
+            label = item_label(chunk[0]) if item_label is not None and chunk else ""
+            _write_slot(slot_idx, completed, label)
+            claimed.append((chunk_idx, run_batch(chunk)))
+            completed += len(chunk)
+            _write_slot(slot_idx, completed, "")
         return claimed
 
     froze_here = gc.isenabled() and gc.get_freeze_count() == 0
@@ -185,7 +229,7 @@ def _fork_map_batches(
                     ScanCache.initialize_worker()
                 try:
                     try:
-                        worker_results = _run_dynamic()
+                        worker_results = _run_dynamic(offset)
                         flush_family_sqlite_stores()
                         payload = pickle.dumps(
                             (True, worker_results, _child_private_kib(parent_rss_kib))
@@ -206,7 +250,7 @@ def _fork_map_batches(
         if parent_task is not None:
             parent_task()
         elif effective_parent_batch_count > 0:
-            chunk_results.extend(_run_dynamic())
+            chunk_results.extend(_run_dynamic(0))
         os.close(work_r)
         work_r_open = False
         flush_family_sqlite_stores()

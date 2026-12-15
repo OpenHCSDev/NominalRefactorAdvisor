@@ -827,10 +827,11 @@ class Zygote[Request, Answer]:
 
     def _attach_baseline(self, running: RunningJob[Request], slot: WarmBuildSlot) -> None:
         running.borrow_baseline(slot)
-        self.server.send(ProgressedJob[Answer](
-            running.job.job_id, slot.build.progress(slot.key),
-        ))
         self._deliver(slot)
+        if running.pid in slot.waiting:
+            self.server.send(ProgressedJob[Answer](
+                running.job.job_id, slot.build.progress(slot.key),
+            ))
 
     def _deliver(self, slot: WarmBuildSlot) -> None:
         waiting = slot.waiting.copy()

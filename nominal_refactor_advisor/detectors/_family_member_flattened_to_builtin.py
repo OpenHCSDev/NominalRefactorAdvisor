@@ -301,6 +301,8 @@ def _member_values(
 
     authority = class_index.declared_mro_authority
     for member in (root, *class_index.descendant_symbols(root)):
+        if (member, attr) not in literals:
+            continue
         for owner in authority.lookup_prefix(member):
             site = literals.get((owner.symbol, attr))
             if site is not None:
@@ -363,6 +365,8 @@ def _collapses(
                 if field.name in active_fields:
                     field_classes[field.name] |= symbols_by_leaf.get(field.class_leaf, set())
 
+    family_by_root: dict[str, frozenset[str]] = {}
+    member_values_by_root_attr: dict[tuple[str, str], tuple[FamilyLiteralSite, ...]] = {}
     for module in active_coercion_modules:
         for coercion in module.coercions:
             receivers = (
@@ -371,11 +375,28 @@ def _collapses(
                 else field_classes.get(coercion.receiver_field, set())
             )
             for root in roots.get(coercion.attr, ()):
-                family = {root, *class_index.descendant_symbols(root)}
+                family = family_by_root.get(root)
+                if family is None:
+                    family = frozenset((root, *class_index.descendant_symbols(root)))
+                    family_by_root[root] = family
                 if not receivers & family:
                     continue
+                cache_key = (root, coercion.attr)
+                cached_members = member_values_by_root_attr.get(cache_key)
+                if cached_members is None:
+                    resolved_members = tuple(
+                        _member_values(class_index, literals, root, coercion.attr)
+                    )
+                    cached_members = (
+                        resolved_members
+                        if len({type(member.value) for member in resolved_members}) > 1
+                        else ()
+                    )
+                    member_values_by_root_attr[cache_key] = cached_members
+                if not cached_members:
+                    continue
                 buckets: dict[tuple[type, Literal], list[FamilyLiteralSite]] = defaultdict(list)
-                for member in _member_values(class_index, literals, root, coercion.attr):
+                for member in cached_members:
                     try:
                         result = _COERCIONS[coercion.builtin](member.value)
                     except (TypeError, ValueError):

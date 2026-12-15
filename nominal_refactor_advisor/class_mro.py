@@ -158,6 +158,17 @@ class DeclarationMroType(ABCMeta, Generic[MroDeclarationT]):
     """An inert class carrying its source declaration; Python owns its C3 order."""
 
     declaration: MroDeclarationT
+    _declarations: tuple[MroDeclarationT, ...]
+
+    def __init__(
+        cls, name: str, bases: tuple[type, ...], namespace: dict[str, object]
+    ) -> None:
+        super().__init__(name, bases, namespace)
+        cls._declarations = tuple(
+            owner.declaration
+            for owner in cls.__mro__
+            if isinstance(owner, DeclarationMroType)
+        )
 
     @classmethod
     def from_declaration(
@@ -179,7 +190,7 @@ class DeclarationMroType(ABCMeta, Generic[MroDeclarationT]):
 
     @property
     def declarations(self) -> tuple[MroDeclarationT, ...]:
-        return self.declarations_before(lambda entry: False)
+        return self._declarations
 
     def declarations_before(
         self, stops: Callable[[type], bool]
@@ -445,6 +456,9 @@ class ClassMroAuthority:
     _resolutions: dict[str, ClassMroResolution] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
+    _lookup_prefixes: dict[str, tuple[CompactIndexedClass, ...]] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
 
 
     def resolve(self, symbol: str) -> ClassMroResolution:
@@ -466,7 +480,12 @@ class ClassMroAuthority:
         ancestor prevents closing the full C3 order. Never guess past that point.
         This does not strengthen an OpenClassMro into a runtime proof.
         """
-        return self.resolve(symbol).known_prefix(self, symbol)
+        cached = self._lookup_prefixes.get(symbol)
+        if cached is not None:
+            return cached
+        prefix = self.resolve(symbol).known_prefix(self, symbol)
+        self._lookup_prefixes[symbol] = prefix
+        return prefix
 
     def single_base_prefix(self, symbol: str) -> tuple[CompactIndexedClass, ...]:
         """The declarations reached from ``symbol`` through single static bases."""

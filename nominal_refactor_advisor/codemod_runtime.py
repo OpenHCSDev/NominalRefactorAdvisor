@@ -52,6 +52,7 @@ from nominal_refactor_advisor.codemod_call_binding import ChangedCallBindingProo
 from nominal_refactor_advisor.codemod_composed_imports import composed_import_report
 from nominal_refactor_advisor.worker_plan import DetectorAnalysisWorkerPlan
 from nominal_refactor_advisor.codemod_progress import CodemodProgress
+from nominal_refactor_advisor.heavy_run_progress import StructuralProgress
 from nominal_refactor_advisor.type_checker_session import DeferredTypeChecker, SourceTexts, TypeErrors
 from nominal_refactor_advisor.implementation_identity import AnswerFreeDeclaration
 from nominal_refactor_advisor.module_node_index import (
@@ -4694,6 +4695,9 @@ class FindingRecipePlanBuilder:
                 ).evaluate()
                 for finding in scoped
             )
+        StructuralProgress(
+            f"Prewarming codemod synthesis ({len(scoped)} findings)"
+        ).publish()
         seen_prewarms: set[object] = set()
         for det in detector_by_id.values():
             prewarm_fn = det.prewarm_parallel_synthesis.__func__
@@ -4743,6 +4747,9 @@ class FindingRecipePlanBuilder:
                 selector_context=snapshot,
             ).evaluate()
 
+        StructuralProgress(
+            f"Synthesizing codemod recipes ({len(scoped)} findings, {num_workers} workers)"
+        ).publish()
         children: dict[int, tuple[int, bytearray]] = {}
         ordered_records: list[FindingRecipeSynthesisRecord | None] = [None] * len(scoped)
         try:
