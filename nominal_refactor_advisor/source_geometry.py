@@ -20,6 +20,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
     end_column_offsets,
     end_line_numbers,
 )
+from nominal_refactor_advisor.value_graph import FastSlottedState
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
     RequiredIntegerPayloadValueCodec,
@@ -131,8 +132,8 @@ def unenclosed_python_tokens(
                 depth -= 1
 
 
-@dataclass(frozen=True)
-class SourceByteSpan(CodemodPayloadRecord):
+@dataclass(frozen=True, slots=True)
+class SourceByteSpan(FastSlottedState, CodemodPayloadRecord):
     """Validated UTF-8 byte span over one parsed source buffer."""
 
     start_line_index: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())

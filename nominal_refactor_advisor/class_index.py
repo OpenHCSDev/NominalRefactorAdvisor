@@ -75,7 +75,11 @@ from nominal_refactor_advisor.ast_projection import (
     SuppliedValue,
     single_name_targets,
 )
+from nominal_refactor_advisor.cache_checkout import CheckoutRelocation
 from nominal_refactor_advisor.ast_tools import (
+    AstFreeCollectedFamily,
+    StableCacheDigest,
+    fast_portable_cache_digest,
     CollectedFamilyCacheContext,
     CompactModuleIdentity,
     CollectedFamily,
@@ -117,6 +121,8 @@ from nominal_refactor_advisor.class_syntax_facets import (
     CompactClassMemberDeclaration,
     CompactClassSyntaxFacets,
     CompactKeyedTableAxis,
+    CompactNamedProjectionSurface,
+    CompactClosedAxisBranchFunction,
     CompactNamedProjectionSurface,
     CompactSortedKeyCall,
     CompactSourceLocation,
@@ -6546,7 +6552,25 @@ def _collect_demanded_class_projection_from_ast(
     )
 
 
-class CompactModuleClassProjectionFamily(CollectedFamily[CompactModuleClassProjection]):
+class CompactModuleClassProjectionFamily(AstFreeCollectedFamily[CompactModuleClassProjection]):
+    @classmethod
+    def stable_cache_digest_for_checkout(
+        cls,
+        items: tuple[CompactModuleClassProjection, ...],
+        relocation: CheckoutRelocation,
+    ) -> StableCacheDigest:
+        return fast_portable_cache_digest(
+            items,
+            relocation,
+            file_path_types=(
+                CompactModuleClassProjection,
+                CompactIndexedClass,
+                CompactClosedAxisBranchFunction,
+                CompactNamedProjectionSurface,
+                CompactSortedKeyCall,
+                LatentRosterObservation,
+            ),
+        )
     """Persist class/import facts needed by the global inheritance graph."""
 
     item_type = CompactModuleClassProjection

@@ -58,7 +58,11 @@ from nominal_refactor_advisor.ast_projection import (
     StatementValueQuestion,
     SuppliedValue,
 )
+from nominal_refactor_advisor.cache_checkout import CheckoutRelocation
 from nominal_refactor_advisor.ast_tools import (
+    AstFreeCollectedFamily,
+    StableCacheDigest,
+    fast_portable_cache_digest,
     ClassFunctionStackNodeVisitor,
     CollectedFamily,
     CollectedFamilyDemand,
@@ -4744,12 +4748,27 @@ def _collect_demanded_semantic_projection_from_ast(
 
 
 class CompactSemanticModuleProjectionFamily(
-    CollectedFamily[CompactSemanticModuleProjection]
+    AstFreeCollectedFamily[CompactSemanticModuleProjection]
 ):
     """Persist deferred semantic-descent facts without repository ASTs."""
 
     item_type = CompactSemanticModuleProjection
     cache_payload_max_bytes = 1_000_000
+
+    @classmethod
+    def stable_cache_digest_for_checkout(
+        cls,
+        items: tuple[CompactSemanticModuleProjection, ...],
+        relocation: CheckoutRelocation,
+    ) -> StableCacheDigest:
+        return fast_portable_cache_digest(
+            items,
+            relocation,
+            file_path_types=(
+                CompactSemanticModuleProjection,
+                SourceLocation,
+            ),
+        )
     ast_demand_collector = staticmethod(
         _collect_demanded_semantic_projection_from_ast
     )

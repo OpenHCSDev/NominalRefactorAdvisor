@@ -39,6 +39,8 @@ IntegerPayloadValueT = TypeVar("IntegerPayloadValueT", bound=int | None)
 class DataclassPayloadProjection(DataclassJsonReport):
     """JSON projection derived completely from nominal dataclass fields."""
 
+    __slots__ = ()
+
     omit_none_payload_values: ClassVar[bool] = False
 
     def records_of_type(
@@ -77,6 +79,8 @@ class DataclassPayloadProjection(DataclassJsonReport):
 
 class CodemodPayloadRecord(DataclassPayloadProjection):
     """Nominal JSON record that owns both decoding and encoding semantics."""
+
+    __slots__ = ()
 
     @classmethod
     def payload_fields(cls, value: JsonValue) -> Mapping[str, JsonValue]:

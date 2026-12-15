@@ -10,7 +10,7 @@ from __future__ import annotations
 import ast
 from abc import ABC, abstractmethod
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from functools import (
     cached_property,
@@ -43,7 +43,11 @@ from nominal_refactor_advisor.ast_projection import (
 from nominal_refactor_advisor.annotation_semantics import (
     NOMINAL_ANNOTATION_SOURCE_AUTHORITY,
 )
+from nominal_refactor_advisor.cache_checkout import CheckoutRelocation
 from nominal_refactor_advisor.ast_tools import (
+    AstFreeCollectedFamily,
+    StableCacheDigest,
+    fast_portable_cache_digest,
     CollectedFamily,
     CompactModuleIdentity,
     EagerFunctionAnnotationVisitor,
@@ -81,6 +85,7 @@ from nominal_refactor_advisor.native_compilation import (
     NativeCaptureSite,
     NativeClassCapture,
     NativeClassCaptureResolverABC,
+    NativeCompilationIdentity,
     NativeCompilationOutcome,
     NativeFunctionExecution,
     NativeItemStoreOperand,
@@ -1602,6 +1607,8 @@ class CompactAssignmentTargetABC(ValueExpressionShapeABC, DataclassGraphNode):
 class CompactLexicalBindingTargetABC(CompactAssignmentTargetABC):
     """Lexical write behaviour independent of how the binding name is supplied."""
 
+    __slots__ = ()
+
     @property
     @abstractmethod
     def bound_name(self) -> str:
@@ -1618,7 +1625,7 @@ class CompactLexicalBindingTargetABC(CompactAssignmentTargetABC):
     ) -> TargetResolutionT:
         return resolver._binding_mutation_resolution(context, mutation, self.bound_name)
 
-    @cached_property
+    @property
     def lexical_reference(self) -> LexicalValueReference:
         return LexicalValueReference(self.bound_name)
 
@@ -5216,13 +5223,27 @@ def source_product_flow_projection(
 
 
 class CompactProductFlowModuleProjectionFamily(
-    CollectedFamily[CompactProductFlowModuleProjection]
+    AstFreeCollectedFamily[CompactProductFlowModuleProjection]
 ):
     """Persist product-flow proof facts without retaining repository ASTs."""
 
     item_type = CompactProductFlowModuleProjection
     cache_payload_max_bytes = 5_000_000
     isolate_build_shard = True
+    @classmethod
+    def stable_cache_digest_for_checkout(
+        cls,
+        items: tuple[CompactProductFlowModuleProjection, ...],
+        relocation: CheckoutRelocation,
+    ) -> StableCacheDigest:
+        return fast_portable_cache_digest(
+            items,
+            relocation,
+            file_path_types=(
+                CompactProductFlowModuleProjection,
+                NativeCompilationIdentity,
+            ),
+        )
 
     @classmethod
     def collect(
