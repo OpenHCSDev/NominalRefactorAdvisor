@@ -12,7 +12,6 @@ from typing import ClassVar, Self
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_index import (
     CLASS_METHOD_OWNERSHIP_HOOK_NAMES,
-    ClosedLeafMethodAuthorityProof,
     CompactClassFamilyIndex,
     CompactIndexedClass,
     CompactModuleClassProjection,
@@ -21,6 +20,7 @@ from nominal_refactor_advisor.class_index import (
 )
 from nominal_refactor_advisor.class_method_facets import CompactClassMethod
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
+from nominal_refactor_advisor.closed_leaf_method_authority_proof import ClosedLeafMethodAuthorityProof
 from nominal_refactor_advisor.collection_algebra import (
     IdentityHandleMultiplicityProjection,
     UniqueIdentityIndexAuthority,
