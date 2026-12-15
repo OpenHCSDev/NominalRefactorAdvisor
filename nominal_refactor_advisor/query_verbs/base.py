@@ -39,6 +39,11 @@ class QueryVerb(CommandExamples, metaclass=AutoRegisterMeta):
     command_prefix = ("nra", "query")
 
     @classmethod
+    def suppresses_read_footer(cls, args: argparse.Namespace) -> bool:
+        del args
+        return False
+
+    @classmethod
     def configure_example_parser(cls, parser: argparse.ArgumentParser) -> None:
         QueryOptions.configure(parser)
         cls.configure_parser(parser)
@@ -286,3 +291,11 @@ class _OptionalTargetQueryVerb(SubtreeScoped):
             argv.append(targets[0])
         argv.extend(("--root", root))
         return argv
+
+
+class PlanEmittingQueryMixin:
+    """Shared mixin for query verbs that support `--emit-plan` JSON stdout."""
+
+    @classmethod
+    def suppresses_read_footer(cls, args: argparse.Namespace) -> bool:
+        return bool(args.emit_plan)

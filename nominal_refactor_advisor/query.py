@@ -148,6 +148,8 @@ def execute_query_with_index(
                 verb_cls.execute(index, args), index, siblings, verb_cls.target_tokens(args)
             )
         )
+    if verb_cls.suppresses_read_footer(args):
+        return result
     read = [index.coverage, *(sibling.coverage for sibling in siblings)]
     return result.extended(
         [

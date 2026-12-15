@@ -134,3 +134,33 @@ def test_slice_emit_plan_extracts_leaf_scc_via_chain(tmp_path: Path) -> None:
         encoding="utf-8"
     )
     assert dest_file.stem in (root / "pkg" / "caller.py").read_text(encoding="utf-8")
+
+
+def test_execute_query_suppresses_read_footer_for_emit_plan(
+    tmp_path: Path,
+    capsys: object,
+) -> None:
+    from nominal_refactor_advisor.query import run_query_argv
+
+    root = tmp_path / "repo"
+    (root / "pkg").mkdir(parents=True)
+    (root / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+    (root / "pkg" / "mono.py").write_text(
+        "def helper(x: int) -> int:\n    return x + 1\n\n"
+        "def cluster_fn(x: int) -> int:\n"
+        "    a = helper(x)\n"
+        "    b = a * 2\n"
+        "    c = b + 3\n"
+        "    return c\n",
+        encoding="utf-8",
+    )
+    code = run_query_argv(
+        ["slice", "pkg.mono", "--root", str(root), "--no-cache", "--min-lines", "4", "--emit-plan"]
+    )
+    assert code == 0
+    captured = capsys.readouterr()  # type: ignore[attr-defined]
+    assert "READ:" not in captured.out
+    plan = json.loads(captured.out)
+    assert len(plan["steps"]) == 1
+    assert plan["steps"][0][0] == "extract"
+    assert "cluster_fn" in plan["steps"][0][4]
