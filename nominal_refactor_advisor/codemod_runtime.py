@@ -5535,14 +5535,11 @@ class CurrentSnapshotRecipeBatchEvaluation:
             if len(component) == 1:
                 singleton_indices.update(component)
                 continue
-            has_unproved = any(
-                assessment.disposition.unproved
-                for assessment in self.pair_assessments
-                if assessment.left_index in component
-                and assessment.right_index in component
-            )
-            if not has_unproved:
-                proved_components.append(component)
+            # Every candidate in `component` was already proved clean on its own, and
+            # `maximal_compatible_sets` excludes both conflicting and unproved pairs, so
+            # pass the component through for greedy subset admission instead of discarding
+            # all healthy recipes in the component when one pair is unproved.
+            proved_components.append(component)
         proved_components.sort(
             key=lambda component: min(
                 self.candidates[index].stable_identity_key for index in component
@@ -5579,6 +5576,7 @@ class CurrentSnapshotRecipeBatchEvaluation:
                 reason = self.unproved_reason(unproved_assessments)
                 for index in component:
                     evaluations[index] = self.unproved_evaluation(index, reason)
+                proved_components.append(component)
                 continue
             evidence = self.conflict_evidence(component, component_assessments)
             for index in component:
