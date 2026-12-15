@@ -157,8 +157,15 @@ class SiblingOverrideStepDetector(
             f"; `{step.omitting.qualname}` alone does not call `self.{step.call}()`, and it reads `self.{step.call.split('.', 1)[0]}`"
             for step in candidate.omitted
         )
+        step_count = len(candidate.restated) + len(candidate.omitted)
+        micro_note = (
+            " (Low-leverage 2-sibling 1-step case: only extract if net LOC/AST decreases; "
+            "do not add template+hook boilerplate for a 1-line expression.)"
+            if len(candidate.overriding) <= 2 and step_count <= 1
+            else ""
+        )
         return self.build_finding(
-            f"{classes} each override `{declaring}.{candidate.name}` differently: {owner}{restated}{omitted}.",
+            f"{classes} each override `{declaring}.{candidate.name}` differently: {owner}{restated}{omitted}.{micro_note}",
             candidate.evidence,
             metrics=SiblingOverrideStepMetrics(
                 declaring_symbol=candidate.declaring.symbol,

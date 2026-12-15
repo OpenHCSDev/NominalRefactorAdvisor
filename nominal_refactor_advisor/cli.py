@@ -102,6 +102,7 @@ from nominal_refactor_advisor.calibration import (
     format_calibration_markdown,
     run_calibration_manifest,
 )
+from nominal_refactor_advisor.diff_compression_gate import is_low_leverage_micro_finding
 from nominal_refactor_advisor.diff_base import (
     ClassCompleteAuditReport,
     _batch_fix_banner,
@@ -450,6 +451,24 @@ _CLI_ARGUMENT_SPECS = (
             help=(
                 "With --diff-base, exit 1 when any NEW finding is introduced "
                 "relative to the base ref."
+            ),
+        ),
+        CliArgumentSpec(
+            flags=("--require-compression",),
+            action="store_true",
+            default=False,
+            help=(
+                "With --diff-base, exit 1 unless the diff achieves net LOC/AST reduction "
+                "or positive certified MDL savings."
+            ),
+        ),
+        CliArgumentSpec(
+            flags=("--min-net-reduction",),
+            value_type=int,
+            default=None,
+            help=(
+                "With --diff-base, exit 1 unless at least this many net logical LOC "
+                "are removed across changed Python files."
             ),
         ),
         CliArgumentSpec(
@@ -2290,7 +2309,10 @@ class MarkdownReportRenderer(ABC):
             lines.append(batch_banner)
         for index, finding in enumerate(ordered, start=1):
             pattern = finding.pattern_id
-            lines.append(f"{index}. {finding.title}")
+            est_loc = finding.metrics.estimated_removable_loc()
+            loc_suffix = f" (~{est_loc} removable LOC)" if est_loc > 0 else ""
+            demote_suffix = " [demoted: low-leverage micro-finding]" if is_low_leverage_micro_finding(finding) else ""
+            lines.append(f"{index}. {finding.title}{loc_suffix}{demote_suffix}")
             lines.append(f"   - Stable id: {finding.stable_id}")
             lines.append(f"   - Pattern {pattern.value}: {pattern.display_name}")
             lines.append(f"   - {_fix_line(finding).strip()}")
@@ -3031,6 +3053,8 @@ class DiffBaseCliCommand(NativeSourceCliCommand, CliReportCommand):
                 auto_context_root=True,
                 class_complete=self.args.class_complete,
                 target_class_tokens=tuple(self.args.target_classes or ()),
+                require_compression=self.args.require_compression,
+                min_net_reduction=self.args.min_net_reduction,
             )
         except DiffBaseArgumentError as error:
             self.parser.error(str(error))
@@ -3050,6 +3074,8 @@ class DiffBaseCliCommand(NativeSourceCliCommand, CliReportCommand):
         ):
             return 1
         if self.report.class_complete is not None and self.report.class_complete.survivors:
+            return 1
+        if self.report.compression_gate is not None and not self.report.compression_gate.passed:
             return 1
         return 0
 

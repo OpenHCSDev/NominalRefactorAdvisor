@@ -120,32 +120,46 @@ class SqliteSemanticHashStore(SemanticHashStore):
             return None
         key = (os.getpid(), db_path)
         connection = self._conns.get(key)
-        if connection is None:
-            if create:
-                self.cache_dir.mkdir(parents=True, exist_ok=True)
-            connection = sqlite3.connect(
-                db_path,
-                timeout=self._CONNECT_TIMEOUT_SECONDS,
-                isolation_level=None,
-            )
-            connection.execute("PRAGMA busy_timeout=30000")
-            self._conns[key] = connection
-        if create and key not in self._initialized_dbs:
-            mode_row = connection.execute("PRAGMA journal_mode").fetchone()
-            if mode_row is None or str(mode_row[0]).lower() != "wal":
-                connection.execute("PRAGMA journal_mode=WAL")
-            connection.execute("PRAGMA synchronous=NORMAL")
-            connection.execute(
-                "CREATE TABLE IF NOT EXISTS semantic_hashes ("
-                "source_signature TEXT NOT NULL, "
-                "python_version TEXT NOT NULL, "
-                "schema_version INTEGER NOT NULL, "
-                "semantic_hash TEXT NOT NULL, "
-                "PRIMARY KEY (source_signature, python_version, schema_version)"
-                ") WITHOUT ROWID"
-            )
-            self._initialized_dbs.add(key)
+        try:
+            if connection is None:
+                if create:
+                    self.cache_dir.mkdir(parents=True, exist_ok=True)
+                connection = sqlite3.connect(
+                    db_path,
+                    timeout=self._CONNECT_TIMEOUT_SECONDS,
+                    isolation_level=None,
+                )
+                connection.execute("PRAGMA busy_timeout=30000")
+                self._conns[key] = connection
+            if create and key not in self._initialized_dbs:
+                mode_row = connection.execute("PRAGMA journal_mode").fetchone()
+                if mode_row is None or str(mode_row[0]).lower() != "wal":
+                    connection.execute("PRAGMA journal_mode=WAL")
+                connection.execute("PRAGMA synchronous=NORMAL")
+                connection.execute(
+                    "CREATE TABLE IF NOT EXISTS semantic_hashes ("
+                    "source_signature TEXT NOT NULL, "
+                    "python_version TEXT NOT NULL, "
+                    "schema_version INTEGER NOT NULL, "
+                    "semantic_hash TEXT NOT NULL, "
+                    "PRIMARY KEY (source_signature, python_version, schema_version)"
+                    ") WITHOUT ROWID"
+                )
+                self._initialized_dbs.add(key)
+        except (sqlite3.Error, OSError):
+            self._drop_connection(key)
+            return None
         return connection
+
+    @classmethod
+    def _drop_connection(cls, key: tuple[int, Path]) -> None:
+        conn = cls._conns.pop(key, None)
+        cls._initialized_dbs.discard(key)
+        if conn is not None:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
 
     def _scope_key(self) -> tuple[str, int]:
         running = PythonVersion.running()
@@ -176,6 +190,7 @@ class SqliteSemanticHashStore(SemanticHashStore):
                 for signature, semantic_hash in rows:
                     found[signature] = semantic_hash
         except sqlite3.Error:
+            self._drop_connection((os.getpid(), self.db_path))
             return found
         return found
 
@@ -207,6 +222,7 @@ class SqliteSemanticHashStore(SemanticHashStore):
                 connection.execute("ROLLBACK")
             except sqlite3.Error:
                 pass
+            self._drop_connection((os.getpid(), self.db_path))
 
 
 def _discard_inherited_semantic_hash_connections() -> None:
@@ -505,7 +521,11 @@ class AdvisorCacheRetention:
         candidates: list[tuple[float, int, Path]] = []
         for directory_path, _, file_names in os.walk(root, followlinks=False):
             for file_name in file_names:
-                if file_name.endswith((".lock", ".tmp")):
+                if file_name.endswith((
+                    ".lock", ".tmp",
+                    ".sqlite", ".sqlite3", ".sqlite-wal", ".sqlite-shm",
+                    ".db", ".db-wal", ".db-shm",
+                )):
                     continue
                 file_path = Path(directory_path) / file_name
                 try:

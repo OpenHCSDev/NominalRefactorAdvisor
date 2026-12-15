@@ -1,0 +1,256 @@
+"""Anti-gaming MDL / code-size compression gates and leverage ranking for NRA."""
+
+from __future__ import annotations
+
+import ast
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.models import RefactorFinding
+from nominal_refactor_advisor.patterns import PatternId
+
+_ADDITIVE_SPLIT_GAMING_PATTERNS: frozenset[PatternId] = frozenset({
+    PatternId.BASE_CLASSVAR_DISCRIMINANT_OR_NOOP_OPTOUT,
+    PatternId.SIBLING_OVERRIDE_STEP,
+    PatternId.SINGLE_CONSUMER_MIXIN,
+    PatternId.OWN_STATE_BRANCH_ANSWER,
+    PatternId.CONSTANT_SUBTYPE_ANSWER,
+})
+
+
+def _logical_loc(source: str) -> int:
+    """Count non-blank, non-comment Python lines."""
+    count = 0
+    for line in source.splitlines():
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#"):
+            count += 1
+    return count
+
+
+class _ModuleSizeVisitor(ast.NodeVisitor):
+    """Counts AST nodes and collects declared class names with line numbers."""
+
+    def __init__(self) -> None:
+        self.node_count: int = 0
+        self.classes: dict[str, int] = {}
+
+    def generic_visit(self, node: ast.AST) -> None:
+        self.node_count += 1
+        super().generic_visit(node)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self.node_count += 1
+        self.classes.setdefault(node.name, node.lineno)
+        super().generic_visit(node)
+
+
+def _relative_posix(file_path: Path, repo_root: Path) -> str:
+    resolved_root = repo_root.resolve()
+    resolved_path = file_path.resolve()
+    try:
+        return resolved_path.relative_to(resolved_root).as_posix()
+    except ValueError:
+        return file_path.as_posix()
+
+
+@dataclass(frozen=True)
+class CodeSizeDelta:
+    """Shared net class-count, logical-LOC, and AST-node delta across changed modules."""
+
+    class_delta: int = 0
+    loc_delta: int = 0
+    ast_node_delta: int = 0
+
+
+@dataclass(frozen=True)
+class ChangedCodeSizeDelta(CodeSizeDelta):
+    """Exact net code-size and class-count delta across changed Python files."""
+
+    added_classes: tuple[tuple[str, str, int], ...] = ()
+
+
+def compute_changed_code_size_delta(
+    *,
+    repo_root: Path,
+    head_modules: Iterable[ParsedModule],
+    base_modules: Iterable[ParsedModule],
+    changed_files: Sequence[str],
+) -> ChangedCodeSizeDelta:
+    """Compute net LOC, AST node count, class count, and newly added classes."""
+
+    resolved_root = repo_root.resolve()
+    target_paths = frozenset(
+        str((resolved_root / rel_path).resolve()) for rel_path in changed_files
+    )
+    if not target_paths:
+        return ChangedCodeSizeDelta()
+
+    head_loc = 0
+    head_ast = 0
+    head_classes: dict[tuple[str, str], int] = {}
+    for mod in head_modules:
+        if mod.resolved_file_path not in target_paths:
+            continue
+        head_loc += _logical_loc(mod.source)
+        visitor = _ModuleSizeVisitor()
+        visitor.visit(mod.module)
+        head_ast += visitor.node_count
+        rel = _relative_posix(mod.path, repo_root)
+        for cls_name, lineno in visitor.classes.items():
+            head_classes[(rel, cls_name)] = lineno
+
+    base_loc = 0
+    base_ast = 0
+    base_class_names: set[str] = set()
+    base_class_count = 0
+    for mod in base_modules:
+        if mod.resolved_file_path not in target_paths:
+            continue
+        base_loc += _logical_loc(mod.source)
+        visitor = _ModuleSizeVisitor()
+        visitor.visit(mod.module)
+        base_ast += visitor.node_count
+        base_class_count += len(visitor.classes)
+        base_class_names.update(visitor.classes.keys())
+
+    added_classes = tuple(
+        sorted(
+            (rel, cls_name, lineno)
+            for (rel, cls_name), lineno in head_classes.items()
+            if cls_name not in base_class_names
+        )
+    )
+    return ChangedCodeSizeDelta(
+        loc_delta=head_loc - base_loc,
+        ast_node_delta=head_ast - base_ast,
+        class_delta=len(head_classes) - base_class_count,
+        added_classes=added_classes,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class UncompressedHierarchySplitRecord:
+    """Evidence for a negative-MDL additive class split that inflated LOC/AST."""
+
+    rel_path: str
+    line: int
+    symbol: str
+    added_class_names: tuple[str, ...]
+    cleared_detectors: tuple[str, ...]
+    size_delta: ChangedCodeSizeDelta
+
+
+def detect_uncompressed_hierarchy_split(
+    size_delta: ChangedCodeSizeDelta,
+    gone_findings: Sequence[RefactorFinding],
+) -> UncompressedHierarchySplitRecord | None:
+    """Detect when a diff clears a minor/no-op finding by adding a class that inflates LOC & AST."""
+
+    if not gone_findings:
+        return None
+    inflated = (
+        size_delta.class_delta > 0
+        and size_delta.loc_delta > 0
+        and size_delta.ast_node_delta > 0
+        and bool(size_delta.added_classes)
+    )
+    if not inflated:
+        return None
+
+    low_mdl_cleared = [
+        finding
+        for finding in gone_findings
+        if finding.pattern_id in _ADDITIVE_SPLIT_GAMING_PATTERNS
+        or finding.metrics.estimated_removable_loc() <= 4
+    ]
+    if not low_mdl_cleared:
+        return None
+
+    rel_path, first_cls, first_line = size_delta.added_classes[0]
+    added_names = tuple(dict.fromkeys(cls_name for _rel, cls_name, _ln in size_delta.added_classes))
+    cleared_ids = tuple(dict.fromkeys(finding.detector_id for finding in low_mdl_cleared))
+    return UncompressedHierarchySplitRecord(
+        rel_path=rel_path,
+        line=first_line,
+        symbol=first_cls,
+        added_class_names=added_names,
+        cleared_detectors=cleared_ids,
+        size_delta=size_delta,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class CompressionGateVerdict:
+    """Result of evaluating ``--require-compression`` / ``--min-net-reduction``."""
+
+    passed: bool
+    required_min_loc_reduction: int
+    size_delta: ChangedCodeSizeDelta
+    certified_mdl_savings: float
+    reason: str
+
+    def format_lines(self) -> tuple[str, ...]:
+        status = "PASSED" if self.passed else "FAILED"
+        d = self.size_delta
+        return (
+            "",
+            f"## COMPRESSION GATE {status}",
+            (
+                f"- Net delta: LOC {d.loc_delta:+d} | AST nodes {d.ast_node_delta:+d} | "
+                f"classes {d.class_delta:+d} | certified MDL savings {self.certified_mdl_savings:.1f} bits"
+            ),
+            f"- Verdict: {self.reason}",
+        )
+
+
+def evaluate_compression_gate(
+    size_delta: ChangedCodeSizeDelta,
+    *,
+    min_net_reduction: int,
+    certified_mdl_savings: float,
+) -> CompressionGateVerdict:
+    """Check whether a diff meets the required compression threshold."""
+
+    if min_net_reduction > 0:
+        passed = (-size_delta.loc_delta) >= min_net_reduction
+        reason = (
+            f"Removed {-size_delta.loc_delta} net LOC (>= required {min_net_reduction})."
+            if passed
+            else (
+                f"Required at least {min_net_reduction} net LOC removed, "
+                f"but net LOC delta is {size_delta.loc_delta:+d} "
+                f"(net AST {size_delta.ast_node_delta:+d}, classes {size_delta.class_delta:+d})."
+            )
+        )
+    else:
+        passed = (
+            size_delta.loc_delta < 0
+            or size_delta.ast_node_delta < 0
+            or certified_mdl_savings > 0.0
+        )
+        reason = (
+            "Diff achieved net code-size or certified MDL compression."
+            if passed
+            else (
+                f"Cleanup PR did not compress code size or MDL "
+                f"(net LOC {size_delta.loc_delta:+d}, net AST {size_delta.ast_node_delta:+d}, "
+                f"classes {size_delta.class_delta:+d}, certified MDL savings {certified_mdl_savings:.1f}). "
+                "Pull a positive-MDL target from HIGH-LEVERAGE REFACTOR FRONTIER instead of farming micro-edits."
+            )
+        )
+    return CompressionGateVerdict(
+        passed=passed,
+        required_min_loc_reduction=min_net_reduction,
+        size_delta=size_delta,
+        certified_mdl_savings=certified_mdl_savings,
+        reason=reason,
+    )
+
+
+def is_low_leverage_micro_finding(finding: RefactorFinding) -> bool:
+    """Return True for 1-line no-op opt-outs or tiny 2-sibling 1-line steps demoted below the frontier."""
+
+    return finding.pattern_id.is_micro_split or finding.metrics.is_micro_split_candidate()
