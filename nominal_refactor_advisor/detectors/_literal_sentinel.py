@@ -26,7 +26,9 @@ _ENUM_BASE_NAMES = frozenset({"Enum", "StrEnum", "IntEnum", "Flag", "IntFlag"})
 _IGNORED_DUNDERS = frozenset({"__str__", "__repr__", "__format__", "__hash__", "__bool__"})
 _OPTIONAL_SUBSCRIPT_NAMES = frozenset({"Optional"})
 _UNION_SUBSCRIPT_NAMES = frozenset({"Union"})
-_SCALAR_LITERAL_TYPES = (str, int, float, bytes)
+_SCALAR_LITERAL_TYPES = frozenset({str, int, float, bytes})
+_NUMERIC_LITERAL_TYPES = frozenset({int, float})
+_STR_LITERAL_TYPES = frozenset({str})
 
 type _ScalarLiteral = str | int | float | bytes
 type _CoercionHit = tuple[SourceLocation, str, _ScalarLiteral, str]
@@ -45,20 +47,8 @@ class _SimpleNameExtractor(ast.NodeVisitor):
         self.name = node.attr
 
 
-class _NoneLiteralProbe(ast.NodeVisitor):
-    """Check whether an AST expression is literally `None`."""
-
-    def __init__(self) -> None:
-        self.is_none = False
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        self.is_none = node.value is None
-
-
-def _is_none_constant(node: ast.expr) -> bool:
-    probe = _NoneLiteralProbe()
-    probe.visit(node)
-    return probe.is_none
+def _is_none_constant(node: ast.AST) -> bool:
+    return ast.dump(node) == "Constant(value=None)"
 
 
 class _SelfAttrExtractor(ast.NodeVisitor):
@@ -74,7 +64,7 @@ class _SelfAttrExtractor(ast.NodeVisitor):
             self.attr = node.attr
 
 
-def _self_attr(node: ast.expr) -> str:
+def _self_attr(node: ast.AST) -> str:
     extractor = _SelfAttrExtractor()
     extractor.visit(node)
     return extractor.attr
@@ -89,11 +79,9 @@ class _DomainLiteralExtractor(ast.NodeVisitor):
 
     def visit_Constant(self, node: ast.Constant) -> None:
         val = node.value
-        if isinstance(val, bool):
-            return
-        if isinstance(val, _SCALAR_LITERAL_TYPES):
+        if type(val) in _SCALAR_LITERAL_TYPES:
             self.found = True
-            self.value = val
+            self.value = val  # type: ignore[assignment]
 
     def visit_UnaryOp(self, node: ast.UnaryOp) -> None:
         neg = _NegationProbe()
@@ -123,14 +111,12 @@ class _NumericConstantExtractor(ast.NodeVisitor):
 
     def visit_Constant(self, node: ast.Constant) -> None:
         val = node.value
-        if isinstance(val, bool):
-            return
-        if isinstance(val, (int, float)):
+        if type(val) in _NUMERIC_LITERAL_TYPES:
             self.found = True
-            self.value = val
+            self.value = val  # type: ignore[assignment]
 
 
-def _extract_domain_literal(node: ast.expr) -> tuple[bool, _ScalarLiteral]:
+def _extract_domain_literal(node: ast.AST) -> tuple[bool, _ScalarLiteral]:
     extractor = _DomainLiteralExtractor()
     extractor.visit(node)
     return extractor.found, extractor.value
@@ -143,9 +129,7 @@ class _OptionalAnnotationProbe(ast.NodeVisitor):
         self.is_optional = False
 
     def visit_BinOp(self, node: ast.BinOp) -> None:
-        op_probe = _BitOrProbe()
-        op_probe.visit(node.op)
-        if not op_probe.is_bitor:
+        if ast.dump(node.op) != "BitOr()":
             return
         if _is_none_constant(node.left) or _is_none_constant(node.right):
             self.is_optional = True
@@ -164,15 +148,6 @@ class _OptionalAnnotationProbe(ast.NodeVisitor):
             tuple_probe = _TupleContainsNoneProbe()
             tuple_probe.visit(node.slice)
             self.is_optional = tuple_probe.contains_none
-
-
-class _BitOrProbe(ast.NodeVisitor):
-    def __init__(self) -> None:
-        self.is_bitor = False
-
-    def visit_BitOr(self, node: ast.BitOr) -> None:
-        del node
-        self.is_bitor = True
 
 
 class _TupleContainsNoneProbe(ast.NodeVisitor):
@@ -253,7 +228,7 @@ class _StrConstantProbe(ast.NodeVisitor):
         self.is_str = False
 
     def visit_Constant(self, node: ast.Constant) -> None:
-        self.is_str = isinstance(node.value, str)
+        self.is_str = type(node.value) in _STR_LITERAL_TYPES
 
 
 def _strip_docstring(body: list[ast.stmt]) -> list[ast.stmt]:
@@ -268,11 +243,11 @@ class _ReturnExprExtractor(ast.NodeVisitor):
     """Extract the returned expression from a single `return <expr>` statement."""
 
     def __init__(self) -> None:
-        self.expr: ast.expr | None = None
+        self.exprs: list[ast.AST] = []
         self.lineno = 0
 
     def visit_Return(self, node: ast.Return) -> None:
-        self.expr = node.value
+        self.exprs.extend(ast.iter_child_nodes(node))
         self.lineno = node.lineno
 
 
@@ -311,7 +286,7 @@ class _SingleReturnCoercionMatcher(ast.NodeVisitor):
 class _GuardReturnCoercionMatcher(ast.NodeVisitor):
     """Match `if self.<attr> is [not] None: return ...` followed by `return ...`."""
 
-    def __init__(self, fallback_expr: ast.expr) -> None:
+    def __init__(self, fallback_expr: ast.AST) -> None:
         self._fallback_expr = fallback_expr
         self.hit: tuple[str, _ScalarLiteral, int] | None = None
 
@@ -324,10 +299,11 @@ class _GuardReturnCoercionMatcher(ast.NodeVisitor):
             return
         branch_ret = _ReturnExprExtractor()
         branch_ret.visit(node.body[0])
-        if branch_ret.expr is None:
+        if not branch_ret.exprs:
             return
-        none_expr = branch_ret.expr if cmp_probe.is_none_branch else self._fallback_expr
-        present_expr = self._fallback_expr if cmp_probe.is_none_branch else branch_ret.expr
+        branch_expr = branch_ret.exprs[0]
+        none_expr = branch_expr if cmp_probe.is_none_branch else self._fallback_expr
+        present_expr = self._fallback_expr if cmp_probe.is_none_branch else branch_expr
         ok, lit = _extract_domain_literal(none_expr)
         if ok and _self_attr(present_expr) == cmp_probe.attr:
             self.hit = (cmp_probe.attr, lit, node.lineno)
@@ -341,17 +317,17 @@ def _match_coercion_in_body(
     if len(stmts) == 1:
         ret = _ReturnExprExtractor()
         ret.visit(stmts[0])
-        if ret.expr is None:
+        if not ret.exprs:
             return None
         matcher = _SingleReturnCoercionMatcher(optional_attrs, ret.lineno)
-        matcher.visit(ret.expr)
+        matcher.visit(ret.exprs[0])
         return matcher.hit
     if len(stmts) == 2:
         tail_ret = _ReturnExprExtractor()
         tail_ret.visit(stmts[1])
-        if tail_ret.expr is None:
+        if not tail_ret.exprs:
             return None
-        guard = _GuardReturnCoercionMatcher(tail_ret.expr)
+        guard = _GuardReturnCoercionMatcher(tail_ret.exprs[0])
         guard.visit(stmts[0])
         return guard.hit
     return None
@@ -423,7 +399,9 @@ class _MethodCoercionScanner(ast.NodeVisitor):
         pos_count = len(node.args.posonlyargs) + len(node.args.args)
         if pos_count != 1:
             return
-        if node.args.kwonlyargs or node.args.vararg or node.args.kwarg:
+        if node.args.kwonlyargs:
+            return
+        if node.args.vararg or node.args.kwarg:
             return
         matched = _match_coercion_in_body(node.body, self._optional_attrs)
         if matched is None:

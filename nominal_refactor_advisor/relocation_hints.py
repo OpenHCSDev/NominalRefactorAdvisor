@@ -31,7 +31,7 @@ class _ModuleAttrReadCollector(ast.NodeVisitor):
         self.attr_reads: set[str] = set()
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        if isinstance(node.ctx, ast.Load):
+        if ast.dump(node.ctx) == "Load()":
             self.attr_reads.add(node.attr)
         self.generic_visit(node)
 
