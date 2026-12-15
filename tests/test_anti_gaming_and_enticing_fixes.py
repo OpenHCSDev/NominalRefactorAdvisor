@@ -186,12 +186,12 @@ def test_high_leverage_sorting_and_batch_fix_banner_come_first() -> None:
     md = report.format_markdown()
     assert "## OMITTED CHANGED FILES (1)" in md
     assert "`pkg/hidden.py`" in md
-    assert "Fastest global fix (2 finding(s), 5 sites across 4 file(s) in 1 pass):" in md
+    assert "BULK PLAN (1 command -> -2 findings, 5 sites across 4 file(s)):" in md
     assert "nra --codemod-synthesize-plan" in md
     assert md.index("Big cross-file finding") < md.index("Small single-site finding")
 
     regular_md = StandardMarkdownReportRenderer().findings([small, big])
-    assert "Fastest global fix (2 finding(s), 5 sites across 4 file(s) in 1 pass):" in regular_md
+    assert "BULK PLAN (1 command -> -2 findings, 5 sites across 4 file(s)):" in regular_md
     assert regular_md.index("Big cross-file finding") < regular_md.index("Small single-site finding")
     assert "1-command global refactor — 4 sites across 3 file(s)" in regular_md
 
@@ -294,7 +294,7 @@ def test_partial_class_survivors_rendered_and_fail_on_new() -> None:
     )
     md = report.format_markdown()
     assert "## PARTIAL CLASS FIX — REMAINING SIBLINGS IN TOUCHED FILES (1;" in md
-    assert "Fastest global fix" in md
+    assert "BULK PLAN (1 command -> -" in md
     assert "nra --class" in md
 
     invocation = CliArguments.from_argv((".", "--diff-base", "origin/main", "--fail-on-new"))
