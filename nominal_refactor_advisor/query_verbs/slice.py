@@ -17,7 +17,7 @@ from nominal_refactor_advisor.query_records import (
     QueryModuleRecord,
     QuerySymbolRecord,
 )
-from nominal_refactor_advisor.query_verbs.base import _FileTargetQueryVerb
+from nominal_refactor_advisor.query_verbs.base import PlanEmittingQueryMixin, _FileTargetQueryVerb
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,7 +84,7 @@ class ModuleDeclarationGraph:
         return tuple(symbol.fqn for symbol in self.symbols.values() if symbol.declares(ClassDecl))
 
 
-class SliceQueryVerb(_FileTargetQueryVerb):
+class SliceQueryVerb(PlanEmittingQueryMixin, _FileTargetQueryVerb):
     verb_name = "slice"
     help_text = "Intra-module declaration SCCs & extractable closures for monolith carving"
     target_help = "Dotted module name or file path"
@@ -243,8 +243,14 @@ class SliceQueryVerb(_FileTargetQueryVerb):
                 if args.dest_dir
                 else src_path.parent
             )
-            leaf_sccs = sorted(
-                (rec for rec in scc_records if rec.is_leaf and rec.symbols),
+            leaf_sccs = [rec for rec in scc_records if rec.is_leaf and rec.symbols]
+            candidates = leaf_sccs or [
+                rec
+                for rec in scc_records
+                if rec.symbols and len(rec.deps) <= 2 and len(rec.symbols) <= 10
+            ]
+            extractable_sccs = sorted(
+                candidates,
                 key=lambda rec: (-rec.lines, rec.scc_id),
             )
             steps = [
@@ -255,7 +261,7 @@ class SliceQueryVerb(_FileTargetQueryVerb):
                     "--roots",
                     ",".join(rec.symbols),
                 ]
-                for rec in leaf_sccs
+                for rec in extractable_sccs
             ]
             plan_payload: dict[str, object] = {"steps": steps}
             return QueryResult.from_lines([json.dumps(plan_payload, indent=2)], plan_payload)
