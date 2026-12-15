@@ -99,10 +99,14 @@ from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.symbol_graph import SymbolDependencyGraph
 from nominal_refactor_advisor.type_widening_gate import TypeWideningRecord, collect_type_widening_records
+from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.subgraph_leverage import (
+    CleanSiblingCluster,
     CoRelocationCluster,
     SeamGrowthComparison,
+    TransitiveTaintReport,
     compute_co_relocation_clusters,
+    compute_proactive_stratum_nudges,
     compute_seam_growth_comparisons,
     partition_partial_class_survivors,
 )
@@ -1225,6 +1229,8 @@ class DiffBaseReport(DataclassJsonReport):
     autofix_coverage: AutoFixPlanCoverage | None = None
     yield_gate: YieldGateVerdict | None = None
     co_relocation_clusters: tuple[CoRelocationCluster, ...] = ()
+    clean_sibling_clusters: tuple[CleanSiblingCluster, ...] = ()
+    transitive_taint_reports: tuple[TransitiveTaintReport, ...] = ()
     seam_growth_comparisons: tuple[SeamGrowthComparison, ...] = ()
     unrelated_class_survivor_count: int = 0
 
@@ -1329,6 +1335,25 @@ class DiffBaseReport(DataclassJsonReport):
                     else ""
                 )
                 lines.append(f"    siblings: {preview}{more}")
+        if self.clean_sibling_clusters:
+            lines.append("")
+            lines.append(
+                f"## PROACTIVE CLEAN-SIBLING SUBGRAPHS ({len(self.clean_sibling_clusters)} cluster(s))"
+            )
+            for clean_cluster in self.clean_sibling_clusters[:5]:
+                lines.append(
+                    f"  - {clean_cluster.render_clean_sibling_summary()} "
+                    f"(`{clean_cluster.suggested_move_command()}`)"
+                )
+        if self.transitive_taint_reports:
+            lines.append("")
+            lines.append(
+                f"## TRANSITIVE TAINT HUBS ({len(self.transitive_taint_reports)} layer pair(s))"
+            )
+            for taint_report in self.transitive_taint_reports[:3]:
+                lines.append(f"  - {taint_report.render_taint_summary()}")
+                for rank, hub in enumerate(taint_report.hubs[:5], start=1):
+                    lines.append(f"    {hub.render_hub_line(rank)}")
         if self.seam_growth_comparisons:
             lines.append("")
             lines.append(
@@ -3712,6 +3737,14 @@ def run_diff_base_analysis(
                 )
                 if extra_diff_findings:
                     new_findings = (*new_findings, *extra_diff_findings)
+                proactive_clean_clusters, proactive_taint_reports = (
+                    compute_proactive_stratum_nudges(
+                        head_import_graph=head_import_graph,
+                        repo_root=repo_root,
+                        changed_files=changed_files,
+                        stratum_graph=DeclaredRoot.stratum_graph_for(repo_root),
+                    )
+                )
                 return DiffBaseReport(
                     base_ref=base_ref,
                     base_commit=base_commit,
@@ -3737,6 +3770,8 @@ def run_diff_base_analysis(
                         repo_root=repo_root,
                         changed_files=changed_files,
                     ),
+                    clean_sibling_clusters=proactive_clean_clusters,
+                    transitive_taint_reports=proactive_taint_reports,
                     seam_growth_comparisons=compute_seam_growth_comparisons(
                         head_modules=head_modules,
                         base_modules=base_modules,
