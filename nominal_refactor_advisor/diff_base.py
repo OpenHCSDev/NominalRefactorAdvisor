@@ -107,13 +107,16 @@ from nominal_refactor_advisor.subgraph_leverage import (
     partition_partial_class_survivors,
 )
 from nominal_refactor_advisor.diff_compression_gate import (
+    AutoFixPlanCoverage,
     ChangedCodeSizeDelta,
     CodeSizeDelta,
     CompressionGateVerdict,
     UncompressedHierarchySplitRecord,
+    YieldGateVerdict,
     compute_changed_code_size_delta,
     detect_uncompressed_hierarchy_split,
     evaluate_compression_gate,
+    evaluate_yield_gate,
     is_low_leverage_micro_finding,
 )
 from nominal_refactor_advisor.query_ast import _extract_class_members
@@ -1219,6 +1222,8 @@ class DiffBaseReport(DataclassJsonReport):
     unverified_zero_caller_candidates: tuple[UnverifiedZeroCallerCandidate, ...] = ()
     uncovered_context_roots: tuple[str, ...] = ()
     compression_gate: CompressionGateVerdict | None = None
+    autofix_coverage: AutoFixPlanCoverage | None = None
+    yield_gate: YieldGateVerdict | None = None
     co_relocation_clusters: tuple[CoRelocationCluster, ...] = ()
     seam_growth_comparisons: tuple[SeamGrowthComparison, ...] = ()
     unrelated_class_survivor_count: int = 0
@@ -1229,6 +1234,8 @@ class DiffBaseReport(DataclassJsonReport):
         if self.new_findings:
             return False
         if self.compression_gate is not None and not self.compression_gate.passed:
+            return False
+        if self.yield_gate is not None and not self.yield_gate.passed:
             return False
         return self.class_complete is None or not self.class_complete.survivors
 
@@ -1288,7 +1295,14 @@ class DiffBaseReport(DataclassJsonReport):
                 f"(head {self.head_seconds:.2f}s, base {self.base_seconds:.2f}s)"
             ),
         ]
+        if self.autofix_coverage is not None and self.autofix_coverage.total_autofix_count > 0:
+            lines.append(self.autofix_coverage.coverage_line())
+            promoted = self.autofix_coverage.promoted_bulk_plan_line()
+            if promoted is not None:
+                lines.append(promoted)
         if not self.changed_files:
+            if self.yield_gate is not None:
+                lines.extend(self.yield_gate.format_lines())
             lines.append("")
             lines.append("No changed Python files to analyze.")
             if self.class_complete is not None:
@@ -1299,6 +1313,8 @@ class DiffBaseReport(DataclassJsonReport):
         )
         if self.compression_gate is not None:
             lines.extend(self.compression_gate.format_lines())
+        if self.yield_gate is not None:
+            lines.extend(self.yield_gate.format_lines())
         if self.co_relocation_clusters:
             lines.append("")
             lines.append(
@@ -1568,6 +1584,47 @@ def finding_leverage_sort_key(
     return (micro_tier, -est_loc, -files, -sites, 0 if has_codemod else 1, finding.detector_id, where)
 
 
+def _compute_autofix_plan_coverage(
+    *,
+    gone_findings: Sequence[RefactorFinding],
+    remaining_findings: Sequence[RefactorFinding],
+) -> AutoFixPlanCoverage | None:
+    """Compute auto-fixable plan denominator paired with GONE counts."""
+
+    covered_ids = codemod_detector_ids()
+    gone_autofix = [
+        finding
+        for finding in gone_findings
+        if finding.detector_id in covered_ids and FixAnchor.of_finding(finding) is not None
+    ]
+    seen_remaining: set[str] = set()
+    remaining_autofix: list[RefactorFinding] = []
+    for finding in remaining_findings:
+        if finding.stable_id in seen_remaining:
+            continue
+        if finding.detector_id in covered_ids and FixAnchor.of_finding(finding) is not None:
+            seen_remaining.add(finding.stable_id)
+            remaining_autofix.append(finding)
+    total = len(gone_autofix) + len(remaining_autofix)
+    if total == 0:
+        return None
+    remaining_files = tuple(
+        sorted(
+            {
+                loc.file_path
+                for finding in remaining_autofix
+                for loc in finding.evidence
+            }
+        )
+    )
+    return AutoFixPlanCoverage(
+        gone_autofix_count=len(gone_autofix),
+        remaining_autofix_count=len(remaining_autofix),
+        total_autofix_count=total,
+        remaining_autofix_files=remaining_files,
+    )
+
+
 def _batch_fix_banner(findings: Sequence[RefactorFinding]) -> str | None:
     """One copy-pasteable global refactor command covering all codemod-ready findings."""
 
@@ -1587,10 +1644,10 @@ def _batch_fix_banner(findings: Sequence[RefactorFinding]) -> str | None:
         return None
     targets = " ".join(unique_files) if 0 < len(unique_files) <= 4 else "."
     return (
-        f"Fastest global fix ({len(covered)} finding(s), {total_sites} sites across "
-        f"{len(unique_files)} file(s) in 1 pass): "
+        f"BULK PLAN (1 command -> -{len(covered)} findings, {total_sites} sites across "
+        f"{len(unique_files)} file(s)): "
         f"`nra --codemod-synthesize-plan {targets} --plan-out plan.json && "
-        f"nra --codemod-plan plan.json --codemod-apply`"
+        f"nra --codemod-plan plan.json --codemod-apply --drop-failing`"
     )
 
 
@@ -3121,6 +3178,8 @@ def run_diff_base_analysis(
     target_class_tokens: Sequence[str] = (),
     require_compression: bool = False,
     min_net_reduction: int | None = None,
+    min_gone: int | None = None,
+    drain_plan: bool = False,
 ) -> DiffBaseReport:
     """Analyze changed Python files against `base_ref` and classify NEW/GONE/UNCHANGED."""
 
@@ -3167,7 +3226,7 @@ def run_diff_base_analysis(
                 survivors=(),
                 audit_seconds=0.0,
             )
-        return DiffBaseReport.empty(
+        empty_report = DiffBaseReport.empty(
             base_ref=base_ref,
             base_commit=base_commit,
             repo_root=str(repo_root),
@@ -3183,6 +3242,17 @@ def run_diff_base_analysis(
                 config=config,
             ),
         )
+        if (min_gone is not None and min_gone > 0) or drain_plan:
+            return replace(
+                empty_report,
+                yield_gate=evaluate_yield_gate(
+                    actual_gone=0,
+                    min_gone=min_gone or 0,
+                    drain_plan=drain_plan,
+                    autofix_coverage=AutoFixPlanCoverage(),
+                ),
+            )
+        return empty_report
 
     head_scope = submitted.head_scope
     base_scope = submitted.base_scope
@@ -3682,6 +3752,11 @@ def run_diff_base_analysis(
                             repo_root,
                         )
                     ),
+                    autofix_coverage=_compute_autofix_plan_coverage(
+                        gone_findings=gone_findings,
+                        remaining_findings=(*unchanged_findings, *new_findings),
+                    ),
+                    yield_gate=None,
                     compression_gate=(
                         evaluate_compression_gate(
                             size_delta,
@@ -3708,7 +3783,18 @@ def run_diff_base_analysis(
                     ),
                 )
 
-            return ResultReuse.reports.recall(report_key, report)
+            result_report = ResultReuse.reports.recall(report_key, report)
+        if (min_gone is not None and min_gone > 0) or drain_plan:
+            return replace(
+                result_report,
+                yield_gate=evaluate_yield_gate(
+                    actual_gone=len(result_report.gone_findings),
+                    min_gone=min_gone or 0,
+                    drain_plan=drain_plan,
+                    autofix_coverage=result_report.autofix_coverage or AutoFixPlanCoverage(),
+                ),
+            )
+        return result_report
 
 
 def _installed_nra_version() -> str:

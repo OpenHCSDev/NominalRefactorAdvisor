@@ -483,6 +483,24 @@ _CLI_ARGUMENT_SPECS = (
             ),
         ),
         CliArgumentSpec(
+            flags=("--min-gone",),
+            value_type=int,
+            default=None,
+            help=(
+                "With --diff-base, exit 1 unless at least N GONE findings are "
+                "eliminated."
+            ),
+        ),
+        CliArgumentSpec(
+            flags=("--drain-plan",),
+            action="store_true",
+            default=False,
+            help=(
+                "With --diff-base, exit 1 while auto-fixable codemod plan "
+                "operations remain unapplied in the analyzed scope."
+            ),
+        ),
+        CliArgumentSpec(
             flags=("--class-complete",),
             action="store_true",
             default=False,
@@ -791,6 +809,16 @@ _CLI_ARGUMENT_SPECS = (
             flags=("--codemod-apply",),
             action="store_true",
             help="Write all simulated codemod rewrites to disk after validation.",
+        ),
+        CliArgumentSpec(
+            flags=("--drop-failing",),
+            action="store_true",
+            default=False,
+            help=(
+                "With --codemod-apply or --codemod-simulate, transactionally keep "
+                "every passing recipe/operation and automatically drop/revert only "
+                "failing ones (reporting Kept X/Y ops, dropped Z)."
+            ),
         ),
         CliArgumentSpec(
             flags=("--codemod-refactor-goal",),
@@ -3080,6 +3108,8 @@ class DiffBaseCliCommand(NativeSourceCliCommand, CliReportCommand):
                     )
                 )[0],
                 min_net_reduction=effective_compression[1],
+                min_gone=self.args.min_gone,
+                drain_plan=self.args.drain_plan,
             )
         except DiffBaseArgumentError as error:
             self.parser.error(str(error))
@@ -3101,6 +3131,8 @@ class DiffBaseCliCommand(NativeSourceCliCommand, CliReportCommand):
         if self.report.class_complete is not None and self.report.class_complete.survivors:
             return 1
         if self.report.compression_gate is not None and not self.report.compression_gate.passed:
+            return 1
+        if self.report.yield_gate is not None and not self.report.yield_gate.passed:
             return 1
         return 0
 
@@ -3613,6 +3645,8 @@ class CodemodExecutionStrategy(ABC):
         sequence: CodemodPlanSequence,
         snapshot: CodemodSourceSnapshot,
         presenter: CodemodPlanExecutionPresenter,
+        *,
+        drop_failing: bool = False,
     ) -> int | None:
         raise NotImplementedError
 
@@ -3633,8 +3667,10 @@ class NoCodemodExecutionStrategy(CodemodExecutionStrategy):
         sequence: CodemodPlanSequence,
         snapshot: CodemodSourceSnapshot,
         presenter: CodemodPlanExecutionPresenter,
+        *,
+        drop_failing: bool = False,
     ) -> None:
-        del sequence, snapshot, presenter
+        del sequence, snapshot, presenter, drop_failing
         return None
 
 
@@ -3649,7 +3685,10 @@ class PreflightCodemodExecutionStrategy(CodemodExecutionStrategy):
         sequence: CodemodPlanSequence,
         snapshot: CodemodSourceSnapshot,
         presenter: CodemodPlanExecutionPresenter,
+        *,
+        drop_failing: bool = False,
     ) -> int:
+        del drop_failing
         report = sequence.preflight_snapshot(snapshot)
         presenter.present_preflight(report)
         return 0 if report.is_clean else 1
@@ -3672,17 +3711,24 @@ class SimulateCodemodExecutionStrategy(CodemodExecutionStrategy):
         sequence: CodemodPlanSequence,
         snapshot: CodemodSourceSnapshot,
         presenter: CodemodPlanExecutionPresenter,
+        *,
+        drop_failing: bool = False,
     ) -> int:
         try:
-            simulation = sequence.simulate(snapshot)
+            simulation = (
+                sequence.simulate_transactional(snapshot)
+                if drop_failing
+                else sequence.simulate(snapshot)
+            )
         except CodemodOperationPreflightError as error:
             presenter.present_operation_preflight_failure(error)
             return 1
-        applied = cls.applies_changes and simulation.is_clean
+        nothing_kept = simulation.is_empty_transactional_drop()
+        applied = cls.applies_changes and simulation.is_clean and not nothing_kept
         if applied:
             simulation.apply()
         presenter.present_simulation(simulation, applied=applied)
-        return 0 if simulation.is_clean else 1
+        return 0 if (simulation.is_clean and not nothing_kept) else 1
 
     @classmethod
     def require_valid(
@@ -3872,6 +3918,8 @@ class CodemodCliExecution(
                 f"{simulation.applied_rewrite_count} rewrite(s), "
                 f"{len(simulation.changed_file_paths)} file(s)."
             )
+            for line in plan_sequence_simulation.transactional_detail_lines():
+                print(line)
 
     def optional_unified_diff(
         self,
@@ -3972,8 +4020,12 @@ class CodemodExecutionMode(Enum):
         sequence: CodemodPlanSequence,
         snapshot: CodemodSourceSnapshot,
         presenter: CodemodPlanExecutionPresenter,
+        *,
+        drop_failing: bool = False,
     ) -> int | None:
-        return self.strategy.execute(sequence, snapshot, presenter)
+        return self.strategy.execute(
+            sequence, snapshot, presenter, drop_failing=drop_failing
+        )
 
 
 @dataclass(frozen=True)
@@ -3983,13 +4035,19 @@ class CodemodPlanExecutionRequest:
     sequence: CodemodPlanSequence
     mode: CodemodExecutionMode
     finding_projection: CodemodFindingProjectionAuthority | None = None
+    drop_failing: bool = False
 
     def execute(
         self,
         snapshot: CodemodSourceSnapshot,
         presenter: CodemodPlanExecutionPresenter,
     ) -> int | None:
-        return self.mode.execute(self.sequence, snapshot, presenter)
+        return self.mode.execute(
+            self.sequence,
+            snapshot,
+            presenter,
+            drop_failing=self.drop_failing,
+        )
 
     def for_sequence(
         self,
@@ -4557,6 +4615,9 @@ class CodemodSynthesisExecution(
                 for path in simulation.simulation.rewritten_sources
             )
             print(f"Applied: wrote {', '.join(written) or 'no files'}.")
+        if self.summary_apply_command is not None:
+            for line in sequence_simulation.transactional_detail_lines():
+                print(line)
 
     def present_operation_preflight_failure(
         self,
@@ -5382,6 +5443,7 @@ def _scan_main(
         sequence=codemod_plan_sequence,
         mode=codemod_execution_mode,
         finding_projection=finding_projection,
+        drop_failing=args.drop_failing,
     )
     scan_analysis_required = (
         selected_command_type.requires_analysis()

@@ -6,6 +6,7 @@ import ast
 import tomllib
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import ParsedModule
@@ -351,3 +352,105 @@ def resolve_compression_gate_args(
         else (defaults.min_net_reduction if defaults.min_net_reduction > 0 else None)
     )
     return effective_require, effective_min
+
+
+@dataclass(frozen=True)
+class AutoFixPlanCoverage(DataclassJsonReport):
+    """Auto-fixable plan denominator paired with GONE counts in --diff-base."""
+
+    gone_autofix_count: int = 0
+    remaining_autofix_count: int = 0
+    total_autofix_count: int = 0
+    remaining_autofix_files: tuple[str, ...] = ()
+
+    def coverage_percent(self) -> float:
+        if self.total_autofix_count <= 0:
+            return 100.0
+        return round((100.0 * self.gone_autofix_count) / self.total_autofix_count, 1)
+
+    def bulk_plan_command(self) -> str:
+        targets = (
+            " ".join(self.remaining_autofix_files)
+            if 0 < len(self.remaining_autofix_files) <= 4
+            else "."
+        )
+        return (
+            f"nra --codemod-synthesize-plan {targets} --plan-out plan.json && "
+            "nra --codemod-plan plan.json --codemod-apply --drop-failing"
+        )
+
+    def coverage_line(self) -> str:
+        return (
+            f"Auto-fixable plan coverage: {self.gone_autofix_count} / "
+            f"{self.total_autofix_count} ({self.coverage_percent():.1f}%) — "
+            f"{self.remaining_autofix_count} 1-command ops remaining"
+        )
+
+    def promoted_bulk_plan_line(self) -> str | None:
+        if self.remaining_autofix_count <= 0:
+            return None
+        file_count = len(self.remaining_autofix_files)
+        scope = f" across {file_count} file(s)" if file_count > 0 else ""
+        return (
+            f"BULK PLAN (1 command -> -{self.remaining_autofix_count} findings{scope}): "
+            f"`{self.bulk_plan_command()}`"
+        )
+
+
+@dataclass(frozen=True)
+class YieldGateVerdict(DataclassJsonReport):
+    """Hard gate enforcing --min-gone or --drain-plan batch yield floors."""
+
+    passed: bool
+    min_gone: int
+    actual_gone: int
+    drain_plan: bool
+    remaining_autofix_count: int
+    reasons: tuple[str, ...] = ()
+    recommended_command: str | None = None
+
+    def format_lines(self) -> list[str]:
+        if self.passed:
+            parts = [f"GONE {self.actual_gone}"]
+            if self.min_gone > 0:
+                parts.append(f"min_gone {self.min_gone}")
+            if self.drain_plan:
+                parts.append(f"remaining auto-fixable ops: {self.remaining_autofix_count}")
+            return [f"YIELD GATE: PASS ({', '.join(parts)})"]
+        lines = ["YIELD GATE: FAIL — batch yield below requested floor"]
+        for reason in self.reasons:
+            lines.append(f"  - {reason}")
+        if self.recommended_command:
+            lines.append(f"  -> Run bulk plan: `{self.recommended_command}`")
+        return lines
+
+
+def evaluate_yield_gate(
+    *,
+    actual_gone: int,
+    min_gone: int,
+    drain_plan: bool,
+    autofix_coverage: AutoFixPlanCoverage,
+) -> YieldGateVerdict:
+    """Evaluate --min-gone and --drain-plan yield gates for --diff-base."""
+
+    remaining = autofix_coverage.remaining_autofix_count
+    reasons: list[str] = []
+    if min_gone > 0 and actual_gone < min_gone:
+        reasons.append(
+            f"GONE findings ({actual_gone}) below required --min-gone floor ({min_gone})."
+        )
+    if drain_plan and remaining > 0:
+        reasons.append(
+            f"--drain-plan requires 0 remaining auto-fixable ops, but {remaining} remain unapplied."
+        )
+    recommended = autofix_coverage.bulk_plan_command() if remaining > 0 else None
+    return YieldGateVerdict(
+        passed=not reasons,
+        min_gone=min_gone,
+        actual_gone=actual_gone,
+        drain_plan=drain_plan,
+        remaining_autofix_count=remaining,
+        reasons=tuple(reasons),
+        recommended_command=recommended,
+    )
