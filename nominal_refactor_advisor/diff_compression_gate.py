@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 import tomllib
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from pathlib import Path
 
@@ -382,14 +382,31 @@ def is_low_leverage_micro_finding(finding: RefactorFinding) -> bool:
 
 @dataclass(frozen=True)
 class RepoCompressionDefaults:
-    """Repo-level compression gate defaults from [tool.nominal-refactor-advisor]."""
+    """Repo-level or resolved --diff-base gate policy from [tool.nominal-refactor-advisor]."""
 
     require_compression: bool = False
     min_net_reduction: int = 0
+    min_gone: int = 0
+    drain_plan: bool = False
+    fail_on_new: bool = False
+
+    @property
+    def optional_min_net_reduction(self) -> int | None:
+        return self.min_net_reduction if self.min_net_reduction > 0 else None
+
+    @property
+    def optional_min_gone(self) -> int | None:
+        return self.min_gone if self.min_gone > 0 else None
+
+
+def _parse_nonneg_int_setting(raw: object) -> int:
+    if raw in (True, False) or raw is None:
+        return 0
+    return max(int(str(raw)), 0)
 
 
 def load_repo_compression_defaults(start_path: Path) -> RepoCompressionDefaults:
-    """Walk up from start_path to the nearest pyproject.toml and read compression defaults."""
+    """Walk up from start_path to the nearest pyproject.toml and read gate defaults."""
 
     current = start_path.resolve()
     if current.is_file():
@@ -401,17 +418,53 @@ def load_repo_compression_defaults(start_path: Path) -> RepoCompressionDefaults:
         try:
             data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
             nra_cfg = data["tool"]["nominal-refactor-advisor"]
-            raw_req = nra_cfg.get("require-compression", False)
-            raw_min = nra_cfg.get("min-net-reduction", 0)
-            require_compression = raw_req is True
-            min_net_reduction = 0 if raw_min in (True, False) else max(int(raw_min), 0)
+            require_compression = nra_cfg.get("require-compression", False) is True
+            min_net_reduction = _parse_nonneg_int_setting(
+                nra_cfg.get("min-net-reduction", 0)
+            )
+            min_gone = _parse_nonneg_int_setting(nra_cfg.get("min-gone", 0))
+            drain_plan = nra_cfg.get("drain-plan", False) is True
+            fail_on_new = nra_cfg.get("fail-on-new", False) is True
         except (OSError, tomllib.TOMLDecodeError, AttributeError, KeyError, TypeError, ValueError):
             return RepoCompressionDefaults()
         return RepoCompressionDefaults(
             require_compression=require_compression,
             min_net_reduction=min_net_reduction,
+            min_gone=min_gone,
+            drain_plan=drain_plan,
+            fail_on_new=fail_on_new,
         )
     return RepoCompressionDefaults()
+
+
+def resolve_diff_base_policy(
+    *,
+    start_path: Path,
+    require_compression: bool,
+    min_net_reduction: int = 0,
+    allow_zero_compression: bool = False,
+    min_gone: int = 0,
+    drain_plan: bool = False,
+    fail_on_new: bool = False,
+) -> RepoCompressionDefaults:
+    """Combine CLI flags with pyproject.toml [tool.nominal-refactor-advisor] defaults."""
+
+    defaults = load_repo_compression_defaults(start_path)
+    if allow_zero_compression:
+        effective_require = False
+        effective_min_net = 0
+    else:
+        effective_require = require_compression or defaults.require_compression
+        effective_min_net = max(min_net_reduction, 0) or defaults.min_net_reduction
+    effective_min_gone = max(min_gone, 0) or defaults.min_gone
+    return replace(
+        defaults,
+        require_compression=effective_require,
+        min_net_reduction=effective_min_net,
+        min_gone=effective_min_gone,
+        drain_plan=drain_plan or defaults.drain_plan,
+        fail_on_new=fail_on_new or defaults.fail_on_new,
+    )
 
 
 def resolve_compression_gate_args(
@@ -423,16 +476,13 @@ def resolve_compression_gate_args(
 ) -> tuple[bool, int | None]:
     """Combine CLI flags with pyproject.toml [tool.nominal-refactor-advisor] defaults."""
 
-    if allow_zero_compression:
-        return False, None
-    defaults = load_repo_compression_defaults(start_path)
-    effective_require = require_compression or defaults.require_compression
-    effective_min = (
-        min_net_reduction
-        if min_net_reduction is not None
-        else (defaults.min_net_reduction if defaults.min_net_reduction > 0 else None)
+    policy = resolve_diff_base_policy(
+        start_path=start_path,
+        require_compression=require_compression,
+        min_net_reduction=min_net_reduction or 0,
+        allow_zero_compression=allow_zero_compression,
     )
-    return effective_require, effective_min
+    return policy.require_compression, policy.optional_min_net_reduction
 
 
 @dataclass(frozen=True)
