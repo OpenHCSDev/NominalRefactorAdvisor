@@ -34,6 +34,7 @@ from nominal_refactor_advisor.submission_inputs import (
 from nominal_refactor_advisor.planner import build_refactor_plans
 from nominal_refactor_advisor.refactor_frontier import (
     RefactorPlanFrontier,
+    collect_horizontal_unification_candidates_for_root,
     codemod_detector_ids,
 )
 from nominal_refactor_advisor.analysis import (
@@ -1420,7 +1421,7 @@ class DiffBaseReport(DataclassJsonReport):
             lines.append(
                 f"  -> Audit the full diff: `nra . --diff-base {self.base_ref} --fail-on-new`"
             )
-        if self.refactor_frontier.plans or self.refactor_frontier.lookahead:
+        if self.refactor_frontier.has_displayable_content():
             lines.append("")
             if self.refactor_frontier.total_certified_savings:
                 lines.append(
@@ -1765,13 +1766,15 @@ def _build_diff_refactor_frontier(
     actionable_findings: tuple[RefactorFinding, ...],
     repo_root: Path,
 ) -> RefactorPlanFrontier:
+    unification = collect_horizontal_unification_candidates_for_root(repo_root)
     unique_findings = list(
         {finding.stable_id: finding for finding in actionable_findings}.values()
     )
     if not unique_findings:
-        return RefactorPlanFrontier.from_plans(())
+        return RefactorPlanFrontier.from_plans((), unification_candidates=unification)
     return RefactorPlanFrontier.from_plans(
-        build_refactor_plans(unique_findings, repo_root)
+        build_refactor_plans(unique_findings, repo_root),
+        unification_candidates=unification,
     )
 
 

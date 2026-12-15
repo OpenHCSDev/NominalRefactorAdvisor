@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import cached_property
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Self
 
@@ -18,6 +19,19 @@ from nominal_refactor_advisor.analysis import default_detector_types_for_analysi
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
 from nominal_refactor_advisor.runtime_subclasses import runtime_subclasses
 from nominal_refactor_advisor.finding_fix import FixAnchor
+from nominal_refactor_advisor.query_index import RepositoryQueryIndex
+from nominal_refactor_advisor.query_verbs.analysis import (
+    _CrossModuleEdgeScope,
+    _find_parallel_method_contracts,
+    _find_parallel_motif_clusters,
+)
+from nominal_refactor_advisor.query_verbs.shared_members import (
+    MemberKind,
+    SharedDeclarations,
+)
+from nominal_refactor_advisor.query_verbs.state_shapes import (
+    find_state_shape_clusters,
+)
 from nominal_refactor_advisor.json_reports import (
     SemanticRecord,
     json_report_field,
@@ -187,6 +201,146 @@ class RefactorPlanSlice(SemanticRecord):
         return f"`{self.slice_id}` [{file_label}] {lead.momentum_headline()}{extra}"
 
 
+
+@dataclass(frozen=True)
+class HorizontalUnificationCandidate(SemanticRecord):
+    """One horizontal false-distinction / unification opportunity surfaced in the frontier."""
+
+    kind: str
+    title: str
+    estimated_removable_loc: int
+    member_count: int
+    command: str
+    detail: str
+
+    def headline(self) -> str:
+        return (
+            f"[{self.kind}] {self.title}: ~-{self.estimated_removable_loc} prod LOC "
+            f"across {self.member_count} member(s) — {self.detail}"
+        )
+
+
+def collect_horizontal_unification_candidates(
+    index: RepositoryQueryIndex,
+    *,
+    subtrees: Sequence[str] = (),
+    limit: int = 5,
+) -> tuple[HorizontalUnificationCandidate, ...]:
+    """Collect and rank horizontal unification opportunities by estimated removable prod LOC."""
+    if limit <= 0:
+        return ()
+
+    candidates: list[HorizontalUnificationCandidate] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _record(
+        kind: str,
+        title: str,
+        estimated_removable_loc: int,
+        member_count: int,
+        command: str,
+        detail: str,
+    ) -> None:
+        key = (kind, title)
+        if estimated_removable_loc <= 0 or key in seen:
+            return
+        seen.add(key)
+        candidates.append(
+            HorizontalUnificationCandidate(
+                kind=kind,
+                title=title,
+                estimated_removable_loc=estimated_removable_loc,
+                member_count=member_count,
+                command=command,
+                detail=detail,
+            )
+        )
+
+    motif_rows = _find_parallel_motif_clusters(
+        index,
+        subtrees,
+        target_filter="",
+        min_ops=3,
+        min_similarity=0.55,
+        min_cluster=2,
+        convergent_only=False,
+        edge_scope=_CrossModuleEdgeScope,
+    )
+    for row in motif_rows:
+        est_loc = row.estimated_removable_loc
+        if row.is_local_only and est_loc < 8:
+            continue
+        first_member = row.members[0][0] if row.members else "motif"
+        _record(
+            "parallel_motif",
+            first_member,
+            est_loc,
+            row.member_count,
+            "nra query parallel-paths .",
+            f"{row.relation} (sim={row.score:.2f}, {row.file_count} file(s))",
+        )
+
+    method_rows = _find_parallel_method_contracts(
+        index,
+        subtrees,
+        target_filter="",
+        min_cluster=2,
+    )
+    for mrow in method_rows:
+        est_loc = max(4, round(mrow.avg_body_similarity * 12)) * max(mrow.member_count - 1, 1)
+        _record(
+            "parallel_methods",
+            f"def {mrow.method}({', '.join(mrow.params)})",
+            est_loc,
+            mrow.member_count,
+            f"nra query parallel-paths {mrow.method} .",
+            f"{mrow.module_count} module(s), avg_sim={mrow.avg_body_similarity:.2f}",
+        )
+
+    state_rows = find_state_shape_clusters(index, subtrees, target_filter="")
+    for cluster, _groups in state_rows:
+        est_loc = max(cluster.owner_count - 1, 1) * max(len(cluster.shared_words), 2) * 2
+        _record(
+            "state_shape",
+            cluster.token,
+            est_loc,
+            cluster.owner_count,
+            "nra query state-shapes .",
+            f"shared slots: {', '.join(cluster.shared_words[:4])}",
+        )
+
+    all_classes = list(index.classes_by_fqn.values())
+    if len(all_classes) >= 2:
+        blocks = SharedDeclarations(index, MemberKind, all_classes).blocks(2)
+        for block in blocks[:limit]:
+            est_loc = block.weighted_copies * 3
+            decl_names = ", ".join(decl.name for decl in block.declarations[:3])
+            _record(
+                "shared_members",
+                decl_names or "shared_block",
+                est_loc,
+                len(block.classes),
+                block.command or "nra query shared-members .",
+                f"{len(block.declarations)} shared decl(s) across {len(block.classes)} class(es)",
+            )
+
+    candidates.sort(
+        key=lambda item: (-item.estimated_removable_loc, -item.member_count, item.title)
+    )
+    return tuple(candidates[:limit])
+
+
+def collect_horizontal_unification_candidates_for_root(
+    root: Path,
+    *,
+    limit: int = 5,
+) -> tuple[HorizontalUnificationCandidate, ...]:
+    """Load the cached query index for `root` and collect horizontal unification candidates."""
+    if not root.is_dir():
+        return ()
+    index = RepositoryQueryIndex.load(root, include_tests=False)
+    return collect_horizontal_unification_candidates(index, limit=limit)
+
 @dataclass(frozen=True)
 class RefactorPlanFrontier(SemanticRecord):
     """Bounded leverage frontier separating parallel-claimable wins from long-tail polish."""
@@ -196,6 +350,7 @@ class RefactorPlanFrontier(SemanticRecord):
     frontier_savings: int
     executions: tuple[RefactorFrontierExecution, ...] = ()
     lookahead: tuple[SearchTurn, ...] = ()
+    unification_candidates: tuple[HorizontalUnificationCandidate, ...] = ()
 
     @property
     def plans(self) -> tuple[RefactorPlan, ...]:
@@ -226,8 +381,29 @@ class RefactorPlanFrontier(SemanticRecord):
     def long_tail_slices(self) -> tuple[RefactorPlanSlice, ...]:
         return tuple(item for item in self.slices if not item.in_frontier)
 
+    @property
+    def compression_slices(self) -> tuple[RefactorPlanSlice, ...]:
+        return tuple(
+            item for item in self.frontier_slices if item.certified_mdl_savings > 0
+        )
+
+    @property
+    def hygiene_slices(self) -> tuple[RefactorPlanSlice, ...]:
+        return tuple(
+            item for item in self.slices if item.certified_mdl_savings <= 0
+        )
+
+    @property
+    def total_estimated_unification_loc(self) -> int:
+        return sum(
+            item.estimated_removable_loc for item in self.unification_candidates
+        )
+
     def has_high_leverage_moves(self) -> bool:
-        return bool(self.frontier_slices)
+        return bool(self.frontier_slices or self.unification_candidates)
+
+    def has_displayable_content(self) -> bool:
+        return bool(self.plans or self.lookahead or self.unification_candidates)
 
     @classmethod
     def from_scan(
@@ -236,6 +412,7 @@ class RefactorPlanFrontier(SemanticRecord):
         root: Path,
         *,
         lookahead: tuple[SearchTurn, ...] = (),
+        unification_candidates: tuple[HorizontalUnificationCandidate, ...] = (),
     ) -> Self:
         """Assess this scan's actual findings against its own source snapshot.
 
@@ -244,6 +421,11 @@ class RefactorPlanFrontier(SemanticRecord):
         """
 
         snapshot = scan.source_snapshot
+        resolved_unification = (
+            unification_candidates
+            if unification_candidates
+            else collect_horizontal_unification_candidates_for_root(root)
+        )
         return cls.from_plans(
             build_refactor_plans(scan.findings, root),
             executions=(RefactorFrontierExecution(
@@ -251,6 +433,7 @@ class RefactorPlanFrontier(SemanticRecord):
                 plan=snapshot.plan_from_findings(scan.findings),
             ),),
             lookahead=lookahead,
+            unification_candidates=resolved_unification,
         )
 
     @classmethod
@@ -260,6 +443,7 @@ class RefactorPlanFrontier(SemanticRecord):
         *,
         executions: tuple[RefactorFrontierExecution, ...] = (),
         lookahead: tuple[SearchTurn, ...] = (),
+        unification_candidates: tuple[HorizontalUnificationCandidate, ...] = (),
         target_share: float = 0.80,
         min_slice_savings: int = 2,
         min_single_file_savings: int = 10,
@@ -307,6 +491,7 @@ class RefactorPlanFrontier(SemanticRecord):
             frontier_savings=cumulative,
             executions=executions,
             lookahead=lookahead,
+            unification_candidates=unification_candidates,
         )
 
     @staticmethod
@@ -338,27 +523,51 @@ class RefactorPlanFrontier(SemanticRecord):
         return list(grouped.values())
 
     def markdown_summary_lines(self) -> tuple[str, ...]:
-        frontier = self.frontier_slices
-        if frontier:
+        lines: list[str] = []
+        if self.unification_candidates:
+            lines.append(
+                "   - Compression / Unification (-LOC) "
+                f"({len(self.unification_candidates)} horizontal cluster(s), "
+                f"~-{self.total_estimated_unification_loc} estimated prod LOC):"
+            )
+            for candidate in self.unification_candidates:
+                lines.append(f"     - {candidate.headline()}")
+                lines.append(f"       Inspect/unify: `{candidate.command}`")
+        compression = self.compression_slices
+        hygiene = self.hygiene_slices
+        if compression:
             pct = round(100 * self.frontier_savings / self.total_certified_savings)
-            lines = [
-                "   - High-leverage frontier "
-                f"({len(frontier)} disjoint claimable slice(s) — "
+            lines.append(
+                "   - High-leverage compression frontier "
+                f"({len(compression)} disjoint claimable slice(s) — "
                 f"{self.frontier_savings}/{self.total_certified_savings} certified MDL "
                 f"savings [{pct}%]; zero file overlap between slices):"
-            ]
-        else:
-            lines = [
+            )
+        elif not self.unification_candidates:
+            lines.append(
                 "   - No certified MDL slice above threshold. "
                 "This does not settle executable readiness or OPEN proof obligations."
-            ]
-        for item in (frontier or self.slices[:FRONTIER_ACTION_PREVIEW_LIMIT]):
+            )
+        preview_slices = (
+            compression
+            if compression
+            else ()
+            if self.unification_candidates
+            else tuple(s for s in self.slices[:FRONTIER_ACTION_PREVIEW_LIMIT] if s.plans)
+        )
+        for item in preview_slices:
             lines.append(f"     {item.headline()}")
             lines.extend(
                 f"       Preview (not an executable proof): `{command}`"
                 for command in item.preview_fix_commands[:FRONTIER_ACTION_PREVIEW_LIMIT]
             )
-        tail = self.long_tail_slices
+        if hygiene:
+            hygiene_plans = sum(len(item.plans) for item in hygiene)
+            lines.append(
+                f"   - Hygiene / Re-layering (~0 LOC): {hygiene_plans} plan(s) "
+                f"across {len(hygiene)} slice(s) — structural cleanup without net LOC deletion."
+            )
+        tail = tuple(item for item in self.long_tail_slices if item.certified_mdl_savings > 0)
         if tail:
             tail_plans = sum(len(item.plans) for item in tail)
             tail_savings = sum(item.certified_mdl_savings for item in tail)
