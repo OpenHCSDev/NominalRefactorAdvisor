@@ -1249,7 +1249,7 @@ def _probe_owner_context_from_modules(
     )
     return _probe_owner_context_cached(
         query,
-        SourceTexts(closure_modules),
+        SourceTexts(tuple(modules)),
         {
             module.file_path: module.source.encode("utf-8")
             for module in closure_modules

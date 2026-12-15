@@ -3536,6 +3536,8 @@ class CollectedFamilyCacheContext(ModulePathRecord):
         raw_bytes = indexed.get(token)
         from_legacy = False
         if raw_bytes is None:
+            if token[:2] not in self._legacy_shard_dirs(self.family_cache_dir):
+                return None
             cache_path = _collected_family_cache_path(self.family_cache_dir, identity)
             try:
                 raw_bytes = cache_path.read_bytes()
@@ -3547,6 +3549,8 @@ class CollectedFamilyCacheContext(ModulePathRecord):
             _FamilyEntryStore.record_one(self.family_cache_dir, token, raw_bytes)
         return batch
 
+    _legacy_shard_dirs_cache: ClassVar[dict[Path, tuple[int, frozenset[str]]]] = {}
+
     @classmethod
     def preload_family_batches(
         cls,
@@ -3557,30 +3561,55 @@ class CollectedFamilyCacheContext(ModulePathRecord):
         query per cache dir, installing hits directly onto each `ParsedModule` and
         backfilling any legacy `.pickle` hits into SQLite in one transaction."""
 
+        cls.preload_families_batches(modules, (family,))
+
+    @classmethod
+    def preload_families_batches(
+        cls,
+        modules: Sequence[ParsedModule],
+        families: Sequence[type[CollectedFamily]],
+    ) -> None:
+        """Batch-load cached batches for all `families` across `modules` in one
+        chunked SQLite query per cache dir, installing hits directly onto each
+        `ParsedModule` and backfilling any legacy `.pickle` hits in one transaction."""
+
+        if not modules or not families:
+            return
         by_dir: dict[
-            Path, list[tuple[ParsedModule, CollectedFamilyCacheContext, CollectedFamilyCacheIdentity, str]]
+            Path,
+            list[
+                tuple[
+                    ParsedModule,
+                    CollectedFamilyCacheContext,
+                    type[CollectedFamily],
+                    CollectedFamilyCacheIdentity,
+                    str,
+                ]
+            ],
         ] = {}
         for module in modules:
-            if module.has_family_batch(family):
-                continue
             cache = module.collected_family_cache
             cache_dir = cache.family_cache_dir
             if cache_dir is None:
                 continue
-            identity = cache.identity(family)
-            by_dir.setdefault(cache_dir, []).append(
-                (module, cache, identity, identity.cache_token)
-            )
+            bucket = by_dir.setdefault(cache_dir, [])
+            for family in families:
+                if module.has_family_batch(family):
+                    continue
+                identity = cache.identity(family)
+                bucket.append((module, cache, family, identity, identity.cache_token))
         if not by_dir:
             return
         with suspend_cyclic_gc():
             for cache_dir, entries in by_dir.items():
+                if not entries:
+                    continue
                 hits = _FamilyEntryStore.lookup_many(
-                    cache_dir, [token for _m, _c, _id, token in entries]
+                    cache_dir, [token for _m, _c, _f, _id, token in entries]
                 )
                 legacy_shards = cls._legacy_shard_dirs(cache_dir)
                 backfill: list[tuple[str, bytes]] = []
-                for module, cache, identity, token in entries:
+                for module, cache, family, identity, token in entries:
                     raw_bytes = hits.get(token)
                     from_legacy = False
                     if raw_bytes is None:
@@ -3606,16 +3635,26 @@ class CollectedFamilyCacheContext(ModulePathRecord):
                 if backfill:
                     _FamilyEntryStore.record_many(cache_dir, backfill)
 
-    @staticmethod
-    def _legacy_shard_dirs(cache_dir: Path) -> frozenset[str]:
+    @classmethod
+    def _legacy_shard_dirs(cls, cache_dir: Path) -> frozenset[str]:
         try:
-            return frozenset(
+            mtime_ns = cache_dir.stat().st_mtime_ns
+        except OSError:
+            cls._legacy_shard_dirs_cache.pop(cache_dir, None)
+            return frozenset()
+        cached = cls._legacy_shard_dirs_cache.get(cache_dir)
+        if cached is not None and cached[0] == mtime_ns:
+            return cached[1]
+        try:
+            shards = frozenset(
                 entry.name
                 for entry in os.scandir(cache_dir)
                 if len(entry.name) == 2 and entry.is_dir()
             )
         except OSError:
             return frozenset()
+        cls._legacy_shard_dirs_cache[cache_dir] = (mtime_ns, shards)
+        return shards
 
     @staticmethod
     def _group_entries_by_cache_dir(

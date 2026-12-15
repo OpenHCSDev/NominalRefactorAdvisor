@@ -1129,7 +1129,9 @@ class CompilerNamespaceSources:
             if name not in self.paths.canonical_paths:
                 continue
             state = graph.get(name)
-            if state is not None and state.xpath != self.paths.by_module[name].address:
+            if state is not None and os.path.abspath(state.xpath) != os.path.abspath(
+                self.paths.by_module[name].address
+            ):
                 raise ValueError(f"Canonical namespace loaded another provider: {name}")
         return self.paths.canonical_states(graph, selected_names)
 
