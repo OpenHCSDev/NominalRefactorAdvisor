@@ -18,6 +18,7 @@ from functools import cached_property
 import gc
 import hashlib
 import os
+import time
 from pathlib import Path
 import pickle
 import selectors
@@ -5941,6 +5942,9 @@ class IncrementalAnalysisCacheResolver:
             focused_detector_types = tuple(
                 detector_type for detector_type, _, _ in focused_missing
             )
+            StructuralProgress(
+                f"Prewarming focused global detectors ({len(focused_missing)} detectors)"
+            ).publish()
             self._prewarm_focused_detector_families(focused_detector_types)
             if ScanCache.active() is not None and any(
                 CompactModuleClassProjectionFamily
@@ -6007,6 +6011,9 @@ class IncrementalAnalysisCacheResolver:
                     DeclaredReceiverTyping.from_modules(self._modules)
                 module_context = self._modules
                 config = self._config
+                StructuralProgress(
+                    f"Running focused global detectors ({len(focused_missing)} detectors)"
+                ).publish()
                 focused_results.extend(
                     _fork_map_batches(
                         parallel_focused,
@@ -6025,11 +6032,27 @@ class IncrementalAnalysisCacheResolver:
                             for detector_type, identity, projection_identity in batch
                         ],
                         parent_task=_run_serial_focused if serial_focused else None,
+                        progress_label="Running focused global detectors",
+                        item_label=lambda item: item[0].detector_id or item[0].__name__,
                     )
                 )
                 focused_results.extend(serial_results)
             else:
-                for detector_type, identity, projection_identity in parallel_focused:
+                StructuralProgress(
+                    f"Running focused global detectors ({len(focused_missing)} detectors)"
+                ).publish()
+                last_progress_at = time.monotonic()
+                total_focused = len(parallel_focused)
+                for idx, (detector_type, identity, projection_identity) in enumerate(
+                    parallel_focused
+                ):
+                    now = time.monotonic()
+                    if now - last_progress_at >= 5.0:
+                        label = detector_type.detector_id or detector_type.__name__
+                        StructuralProgress(
+                            f"Running focused global detectors ({idx}/{total_focused} done; active: {label})"
+                        ).publish()
+                        last_progress_at = now
                     focused_results.append(
                         (
                             detector_type,
@@ -6083,6 +6106,10 @@ class IncrementalAnalysisCacheResolver:
         self,
         missing_entries: Sequence[_MissingContextualGlobalDetector],
     ) -> None:
+        if missing_entries:
+            StructuralProgress(
+                f"Prewarming contextual global detectors ({len(missing_entries)} detectors)"
+            ).publish()
         module_context = self._modules
         needs_class_context = any(
             CompactModuleClassProjectionFamily
@@ -6441,6 +6468,9 @@ class IncrementalAnalysisCacheResolver:
             config = self._config
             analysis_cache = self._analysis_cache
             presentation_roots = self._cache_identity.presentation_roots
+            StructuralProgress(
+                f"Running contextual global detectors ({len(missing_entries)} detectors)"
+            ).publish()
             evaluated.extend(
                 _fork_map_batches(
                     ordered_parallel,
@@ -6455,10 +6485,25 @@ class IncrementalAnalysisCacheResolver:
                         )
                         for entry in batch
                     ],
+                    progress_label="Running contextual global detectors",
+                    item_label=lambda entry: entry.detector_type.detector_id or entry.detector_type.__name__,
                 )
             )
         else:
-            for entry in parallel_entries:
+            if parallel_entries:
+                StructuralProgress(
+                    f"Running contextual global detectors ({len(parallel_entries)} detectors)"
+                ).publish()
+            last_progress_at = time.monotonic()
+            total_ctx = len(parallel_entries)
+            for idx, entry in enumerate(parallel_entries):
+                now = time.monotonic()
+                if now - last_progress_at >= 5.0:
+                    label = entry.detector_type.detector_id or entry.detector_type.__name__
+                    StructuralProgress(
+                        f"Running contextual global detectors ({idx}/{total_ctx} done; active: {label})"
+                    ).publish()
+                    last_progress_at = now
                 evaluated.append(self._run_serial_contextual_global_entry(entry))
 
         for entry in serial_entries:

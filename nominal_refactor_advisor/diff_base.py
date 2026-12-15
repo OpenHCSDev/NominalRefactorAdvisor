@@ -3540,6 +3540,7 @@ def run_diff_base_analysis(
                                     config=config,
                                 )
                             )
+                            StructuralProgress('Running baseline detector analysis').publish()
                             base_result = analyze_modules_with_cache(
                                 missing_scope.analysis_roots,
                                 base_modules,

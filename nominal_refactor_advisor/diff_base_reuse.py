@@ -302,6 +302,8 @@ def unchanged_pure_compact_detector_findings(
             continue
         differing_pairs_list.append((head_module, base_module))
     differing_pairs = tuple(differing_pairs_list)
+    if len(differing_pairs) > 64:
+        return {}
     families = tuple(
         dict.fromkeys(
             family
