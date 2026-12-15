@@ -8,9 +8,12 @@ CompactClassFamilyIndex, and SymbolDependencyGraph:
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from nominal_refactor_advisor.stratum_contract import StratumGraph
+
 import ast
 from collections import defaultdict, deque
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -666,3 +669,489 @@ def partition_partial_class_survivors(
             unrelated_count += 1
 
     return tuple(scoped), unrelated_count
+
+
+# ---------------------------------------------------------------------------
+# 5. Layer-graph queries: imports, transitive taint hubs, clean siblings
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class LayerImportEdge:
+    """One direct or transitive import path from a source prefix to a target prefix."""
+
+    source_module: str
+    target_module: str
+    via_path: tuple[str, ...]
+
+    def render_edge_line(self) -> str:
+        if len(self.via_path) <= 2:
+            return f"{self.source_module} -> {self.target_module}"
+        return " -> ".join(self.via_path)
+
+
+def _reverse_adjacency(
+    upstream: Mapping[str, Sequence[str] | frozenset[str]],
+) -> dict[str, list[str]]:
+    rev: dict[str, list[str]] = {mod: [] for mod in upstream}
+    for src, targets in upstream.items():
+        for dst in targets:
+            if dst != src:
+                rev.setdefault(dst, []).append(src)
+    return rev
+
+
+def _reverse_reachable(
+    rev: Mapping[str, Sequence[str]],
+    seeds: Iterable[str],
+    *,
+    blocked: frozenset[str] = frozenset(),
+) -> set[str]:
+    visited: set[str] = set()
+    queue: deque[str] = deque()
+    for seed in seeds:
+        if seed not in blocked and seed not in visited:
+            visited.add(seed)
+            queue.append(seed)
+    while queue:
+        node = queue.popleft()
+        for caller in rev.get(node, ()):
+            if caller not in blocked and caller not in visited:
+                visited.add(caller)
+                queue.append(caller)
+    return visited
+
+
+def compute_layer_import_edges(
+    upstream: Mapping[str, Sequence[str] | frozenset[str]],
+    *,
+    from_prefixes: Sequence[str],
+    to_prefixes: Sequence[str],
+    transitive: bool = False,
+) -> tuple[LayerImportEdge, ...]:
+    """Find direct or shortest transitive import paths from `from_prefixes` to `to_prefixes`."""
+
+    all_modules = sorted(upstream.keys())
+    to_nodes = {m for m in all_modules if _matches_any_prefix(m, to_prefixes)}
+    from_nodes = [
+        m for m in all_modules
+        if _matches_any_prefix(m, from_prefixes) and m not in to_nodes
+    ]
+    edges: list[LayerImportEdge] = []
+    if not transitive:
+        for src in from_nodes:
+            for dst in sorted(upstream.get(src, ())):
+                if dst in to_nodes:
+                    edges.append(
+                        LayerImportEdge(
+                            source_module=src,
+                            target_module=dst,
+                            via_path=(src, dst),
+                        )
+                    )
+        return tuple(edges)
+
+    for src in from_nodes:
+        parent: dict[str, str | None] = {src: None}
+        queue: deque[str] = deque([src])
+        found_target: str | None = None
+        while queue:
+            cur = queue.popleft()
+            for nxt in sorted(upstream.get(cur, ())):
+                if nxt in parent:
+                    continue
+                parent[nxt] = cur
+                if nxt in to_nodes:
+                    found_target = nxt
+                    break
+                queue.append(nxt)
+            if found_target is not None:
+                break
+        if found_target is not None:
+            path: list[str] = []
+            cursor: str | None = found_target
+            while cursor is not None:
+                path.append(cursor)
+                cursor = parent[cursor]
+            path.reverse()
+            edges.append(
+                LayerImportEdge(
+                    source_module=src,
+                    target_module=found_target,
+                    via_path=tuple(path),
+                )
+            )
+    return tuple(edges)
+
+
+@dataclass(frozen=True)
+class TransitiveTaintHub:
+    """One bottleneck hub module explaining transitive taint from `from_label` to `to_label`."""
+
+    hub_module: str
+    exclusive_clear_count: int
+    passing_source_count: int
+    total_tainted_sources: int
+    sample_tainted_sources: tuple[str, ...] = ()
+    sample_targets: tuple[str, ...] = ()
+
+    def render_hub_line(self, rank: int) -> str:
+        targets = ", ".join(self.sample_targets[:3])
+        target_note = f" -> [{targets}]" if targets else ""
+        return (
+            f"#{rank} `{self.hub_module}` — cutting clears {self.exclusive_clear_count}/"
+            f"{self.total_tainted_sources} tainted file(s) "
+            f"(on paths for {self.passing_source_count}){target_note}"
+        )
+
+
+@dataclass(frozen=True)
+class TransitiveTaintReport:
+    """Transitive taint bottleneck summary: which hubs taint `from_label` with `to_label`."""
+
+    from_label: str
+    to_label: str
+    tainted_sources: tuple[str, ...]
+    total_from_modules: int
+    hubs: tuple[TransitiveTaintHub, ...]
+
+    def render_taint_summary(self) -> str:
+        tainted_n = len(self.tainted_sources)
+        hub_n = len(self.hubs)
+        cleared_total = sum(h.exclusive_clear_count for h in self.hubs)
+        if hub_n == 0 or tainted_n == 0:
+            return (
+                f"TRANSITIVE TAINT: 0 files in `{self.from_label}` transitively depend on "
+                f"`{self.to_label}` (out of {self.total_from_modules})."
+            )
+        if cleared_total >= tainted_n:
+            return (
+                f"TRANSITIVE TAINT: These {hub_n} hub(s) are the ONLY reason {tainted_n} "
+                f"file(s) in `{self.from_label}` transitively depend on `{self.to_label}` "
+                f"— fix those {hub_n} instead of touching `{self.from_label}`."
+            )
+        return (
+            f"TRANSITIVE TAINT: Top {hub_n} hub(s) clear {cleared_total}/{tainted_n} "
+            f"tainted file(s) in `{self.from_label}` that transitively depend on `{self.to_label}`."
+        )
+
+
+def _beats_best_hub(
+    score: tuple[int, int, int],
+    cand: str,
+    best_score: tuple[int, int, int],
+    best_node: str,
+) -> bool:
+    if score != best_score:
+        return score > best_score
+    return cand < best_node
+
+
+def compute_transitive_taint(
+    upstream: Mapping[str, Sequence[str] | frozenset[str]],
+    *,
+    from_prefixes: Sequence[str],
+    to_prefixes: Sequence[str],
+    from_label: str,
+    to_label: str,
+    top_hubs: int = 5,
+) -> TransitiveTaintReport:
+    """Identify the smallest set of bottleneck hubs tainting `from_prefixes` with `to_prefixes`."""
+
+    all_modules = sorted(upstream.keys())
+    to_nodes = frozenset(m for m in all_modules if _matches_any_prefix(m, to_prefixes))
+    from_nodes = tuple(
+        m for m in all_modules
+        if _matches_any_prefix(m, from_prefixes) and m not in to_nodes
+    )
+    tainted: list[str] = []
+    selected_hubs: list[TransitiveTaintHub] = []
+
+    if to_nodes and from_nodes:
+        rev = _reverse_adjacency(upstream)
+        can_reach_to = _reverse_reachable(rev, to_nodes)
+        tainted = sorted(m for m in from_nodes if m in can_reach_to)
+
+    if tainted:
+        forward_from_tainted: dict[str, set[str]] = {}
+        for src in tainted:
+            seen: set[str] = {src}
+            q: deque[str] = deque([src])
+            while q:
+                cur = q.popleft()
+                for nxt in upstream.get(cur, ()):
+                    if nxt not in seen and nxt in can_reach_to:
+                        seen.add(nxt)
+                        q.append(nxt)
+            forward_from_tainted[src] = seen
+
+        pass_sources_by_node: dict[str, list[str]] = defaultdict(list)
+        for src, reached in forward_from_tainted.items():
+            for node in reached:
+                if node not in to_nodes:
+                    pass_sources_by_node[node].append(src)
+
+        from_set = frozenset(from_nodes)
+        candidate_pool = sorted(
+            pass_sources_by_node.keys(),
+            key=lambda n: (n in from_set, -len(pass_sources_by_node[n]), n),
+        )[:40]
+
+        blocked: set[str] = set()
+        remaining_tainted = set(tainted)
+
+        for _ in range(max(top_hubs, 1)):
+            if not remaining_tainted:
+                break
+            best_node: str | None = None
+            best_score: tuple[int, int, int] = (-1, -1, -1)
+            for cand in candidate_pool:
+                if cand in blocked:
+                    continue
+                still_reaching = _reverse_reachable(
+                    rev, to_nodes, blocked=frozenset(blocked | {cand})
+                )
+                newly_cleared = sum(1 for s in remaining_tainted if s not in still_reaching)
+                passing = sum(1 for s in remaining_tainted if cand in forward_from_tainted[s])
+                if newly_cleared <= 0 and passing <= 0:
+                    continue
+                non_source_bonus = 1 if cand not in from_set else 0
+                score = (newly_cleared, non_source_bonus, passing)
+                if best_node is None or _beats_best_hub(score, cand, best_score, best_node):
+                    best_node = cand
+                    best_score = score
+
+            if best_node is None or best_score[0] <= 0:
+                break
+            blocked.add(best_node)
+            still_reaching = _reverse_reachable(rev, to_nodes, blocked=frozenset(blocked))
+            cleared_now = sorted(s for s in remaining_tainted if s not in still_reaching)
+            remaining_tainted -= set(cleared_now)
+            direct_targets = tuple(
+                sorted(dst for dst in upstream.get(best_node, ()) if dst in to_nodes)[:4]
+            )
+            selected_hubs.append(
+                TransitiveTaintHub(
+                    hub_module=best_node,
+                    exclusive_clear_count=len(cleared_now),
+                    passing_source_count=len(pass_sources_by_node[best_node]),
+                    total_tainted_sources=len(tainted),
+                    sample_tainted_sources=tuple(cleared_now[:5]),
+                    sample_targets=direct_targets,
+                )
+            )
+
+    return TransitiveTaintReport(
+        from_label=from_label,
+        to_label=to_label,
+        tainted_sources=tuple(tainted),
+        total_from_modules=len(from_nodes),
+        hubs=tuple(selected_hubs),
+    )
+
+
+@dataclass(frozen=True)
+class CleanSiblingCluster:
+    """Sibling modules in a package that already have 0 transitive edges to a forbidden layer."""
+
+    package_prefix: str
+    avoid_label: str
+    target_stratum: str
+    touched_modules: tuple[str, ...]
+    clean_sibling_modules: tuple[str, ...]
+    tainted_sibling_modules: tuple[str, ...]
+
+    def render_clean_sibling_summary(self) -> str:
+        total_clean = len(self.clean_sibling_modules)
+        target_clause = (
+            f" and legally belong in `{self.target_stratum}`"
+            if self.target_stratum
+            else ""
+        )
+        if self.touched_modules:
+            cluster_size = len(set(self.touched_modules) | set(self.clean_sibling_modules))
+            return (
+                f"You're editing {len(self.touched_modules)} file(s) in `{self.package_prefix}`, "
+                f"while {total_clean} sibling module(s) there already have 0 `{self.avoid_label}` "
+                f"edges{target_clause} ({cluster_size}-module closed subgraph)."
+            )
+        return (
+            f"`{self.package_prefix}` has {total_clean} clean module(s) with 0 transitive "
+            f"`{self.avoid_label}` edges{target_clause} "
+            f"({len(self.tainted_sibling_modules)} module(s) still tainted)."
+        )
+
+    def suggested_move_command(self) -> str:
+        pkg_path = self.package_prefix.replace(".", "/")
+        if not self.tainted_sibling_modules and self.clean_sibling_modules:
+            dest = f"<target_pkg>/{pkg_path.rsplit('/', 1)[-1]}"
+            return f"nra move-package {pkg_path} {dest}"
+        sample = self.clean_sibling_modules[0].replace(".", "/") + ".py"
+        return f"nra move {sample} <target_pkg>/{sample.rsplit('/', 1)[-1]}"
+
+
+def compute_clean_siblings(
+    upstream: Mapping[str, Sequence[str] | frozenset[str]],
+    *,
+    package_prefixes: Sequence[str],
+    avoid_prefixes: Sequence[str],
+    avoid_label: str,
+    target_stratum: str = "",
+    touched_modules: Sequence[str] = (),
+) -> CleanSiblingCluster:
+    """Partition modules under `package_prefixes` into clean (0 transitive `avoid` edges) vs tainted."""
+
+    all_modules = sorted(upstream.keys())
+    avoid_nodes = frozenset(m for m in all_modules if _matches_any_prefix(m, avoid_prefixes))
+    rev = _reverse_adjacency(upstream)
+    tainted_all = _reverse_reachable(rev, avoid_nodes) if avoid_nodes else set()
+    touched_set = frozenset(touched_modules)
+
+    pkg_roots = frozenset(p.rstrip(".") for p in package_prefixes)
+    pkg_modules = [
+        m for m in all_modules
+        if _matches_any_prefix(m, package_prefixes)
+        and m not in avoid_nodes
+        and m not in pkg_roots
+        and not m.endswith(".__init__")
+    ]
+    clean = tuple(m for m in pkg_modules if m not in tainted_all and m not in touched_set)
+    tainted = tuple(m for m in pkg_modules if m in tainted_all)
+    label = package_prefixes[0] if package_prefixes else ""
+    return CleanSiblingCluster(
+        package_prefix=label,
+        avoid_label=avoid_label,
+        target_stratum=target_stratum,
+        touched_modules=tuple(sorted(touched_set)),
+        clean_sibling_modules=clean,
+        tainted_sibling_modules=tainted,
+    )
+
+
+def compute_proactive_stratum_nudges(
+    *,
+    head_import_graph: SourceModuleImportGraph,
+    repo_root: Path,
+    changed_files: Sequence[str],
+    stratum_graph: StratumGraph,
+) -> tuple[tuple[CleanSiblingCluster, ...], tuple[TransitiveTaintReport, ...]]:
+    """Use declared StratumGraph rules to emit proactive clean-sibling & taint-hub nudges on any diff."""
+
+    if not stratum_graph.has_strata or not changed_files:
+        return (), ()
+
+    mod_to_path, path_to_mod, fwd, _rev = _graph_maps(head_import_graph, repo_root)
+    resolved_root = repo_root.resolve()
+    normalized_changed: list[str] = []
+    for raw in changed_files:
+        p = Path(raw)
+        if p.is_absolute():
+            try:
+                normalized_changed.append(p.resolve().relative_to(resolved_root).as_posix())
+            except ValueError:
+                normalized_changed.append(p.as_posix())
+        else:
+            normalized_changed.append(p.as_posix())
+    touched_mods = sorted(
+        path_to_mod[rel] for rel in normalized_changed if rel in path_to_mod
+    )
+    if not touched_mods:
+        return (), ()
+
+    # Build stratum -> prefixes lookup
+    stratum_prefixes: dict[str, tuple[str, ...]] = {
+        decl.name: decl.modules for decl in stratum_graph.strata
+    }
+
+    # 1. Proactive clean-sibling clusters in packages touched by this diff
+    touched_by_pkg: dict[str, list[str]] = defaultdict(list)
+    for mod in touched_mods:
+        pkg = _package_of_module(mod, mod_to_path.get(mod, ""))
+        if pkg:
+            touched_by_pkg[pkg].append(mod)
+
+    clean_clusters: list[CleanSiblingCluster] = []
+    for pkg, pkg_touched in sorted(touched_by_pkg.items()):
+        pkg_stratum = stratum_graph.stratum_for_module(pkg_touched[0])
+        if pkg_stratum is None:
+            continue
+        # Find lower strata allowed by pkg_stratum that forbid pkg_stratum
+        lower_candidates = [
+            other.name
+            for other in stratum_graph.strata
+            if other.name != pkg_stratum
+            and stratum_graph.allows(pkg_stratum, other.name)
+            and not stratum_graph.allows(other.name, pkg_stratum)
+        ]
+        if not lower_candidates:
+            continue
+        target_stratum = lower_candidates[0]
+        # Forbidden prefixes for target_stratum: any stratum target_stratum cannot depend on
+        forbidden_strata = [
+            other.name
+            for other in stratum_graph.strata
+            if other.name != target_stratum
+            and not stratum_graph.allows(target_stratum, other.name)
+        ]
+        forbidden_prefixes = tuple(
+            p for sname in forbidden_strata for p in stratum_prefixes.get(sname, ())
+        )
+        if not forbidden_prefixes:
+            continue
+        external_forbidden_names = [
+            sname
+            for sname in forbidden_strata
+            if sname != pkg_stratum and stratum_graph.allows(pkg_stratum, sname)
+        ]
+        avoid_label = (
+            external_forbidden_names[0]
+            if external_forbidden_names
+            else (forbidden_strata[0] if forbidden_strata else pkg_stratum)
+        )
+        # Only count modules outside pkg itself as forbidden targets if pkg sits inside pkg_stratum
+        external_avoid_prefixes = tuple(
+            p for p in forbidden_prefixes if p != pkg and not pkg.startswith(f"{p}.")
+        )
+        if not external_avoid_prefixes:
+            continue
+        cluster = compute_clean_siblings(
+            fwd,
+            package_prefixes=(pkg,),
+            avoid_prefixes=external_avoid_prefixes,
+            avoid_label=avoid_label,
+            target_stratum=target_stratum,
+            touched_modules=pkg_touched,
+        )
+        if len(cluster.clean_sibling_modules) >= 2:
+            clean_clusters.append(cluster)
+
+    # 2. Proactive transitive taint hubs for forbidden stratum pairs touched by this diff
+    touched_strata = {
+        s for m in touched_mods if (s := stratum_graph.stratum_for_module(m)) is not None
+    }
+    taint_reports: list[TransitiveTaintReport] = []
+    seen_pairs: set[tuple[str, str]] = set()
+    for decl in stratum_graph.strata:
+        for other in stratum_graph.strata:
+            if decl.name == other.name or stratum_graph.allows(decl.name, other.name):
+                continue
+            if decl.name not in touched_strata and other.name not in touched_strata:
+                continue
+            pair = (decl.name, other.name)
+            if pair in seen_pairs:
+                continue
+            seen_pairs.add(pair)
+            report = compute_transitive_taint(
+                fwd,
+                from_prefixes=decl.modules,
+                to_prefixes=other.modules,
+                from_label=decl.name,
+                to_label=other.name,
+                top_hubs=5,
+            )
+            if report.tainted_sources and report.hubs:
+                taint_reports.append(report)
+
+    clean_clusters.sort(key=lambda c: (-len(c.clean_sibling_modules), c.package_prefix))
+    taint_reports.sort(key=lambda r: (-len(r.tainted_sources), r.from_label, r.to_label))
+    return tuple(clean_clusters), tuple(taint_reports)
