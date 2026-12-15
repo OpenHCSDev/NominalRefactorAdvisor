@@ -21,6 +21,11 @@ from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryInd
 from nominal_refactor_advisor.query_root import QueryRoot
 from nominal_refactor_advisor.query_verbs.base import UnscopedQueryVerb
 from nominal_refactor_advisor.stratum_contract import StratumGraph
+from nominal_refactor_advisor.subgraph_leverage import (
+    LayerHubRank,
+    compute_layer_hub_ranking,
+    parse_layer_rule,
+)
 from nominal_refactor_advisor.symbol_graph import (
     BoundaryPlan,
     SymbolDependencyGraph,
@@ -203,6 +208,13 @@ class BoundaryQueryVerb(UnscopedQueryVerb):
             help="External root package banned in --lower (repeatable, comma-separated allowed)",
         )
         parser.add_argument(
+            "--layer-rule",
+            action="append",
+            default=[],
+            dest="layer_rules",
+            help="First-class forbidden layer rule 'LOWER !-> UPPER' (e.g. 'L1 !-> L3', repeatable)",
+        )
+        parser.add_argument(
             "--limit",
             type=int,
             default=25,
@@ -223,7 +235,33 @@ class BoundaryQueryVerb(UnscopedQueryVerb):
                     extra_forbid.add(tok.split(".", 1)[0])
 
         plans: list[BoundaryPlan] = []
-        if args.lower or args.upper:
+        hub_sections: list[tuple[str, tuple[LayerHubRank, ...]]] = []
+
+        if args.layer_rules:
+            for raw_rule in args.layer_rules:
+                low_tok, up_tok = parse_layer_rule(raw_rule)
+                low_pref, low_forbid, low_lbl = _resolve_layer_spec((low_tok,), stratum_graph)
+                up_pref, _up_forbid, up_lbl = _resolve_layer_spec((up_tok,), stratum_graph)
+                forbid_ext = low_forbid | extra_forbid
+                plans.append(
+                    sym_graph.plan_boundary(
+                        lower_prefixes=low_pref,
+                        upper_prefixes=up_pref,
+                        lower_label=low_lbl,
+                        upper_label=up_lbl,
+                        forbid_externals=forbid_ext,
+                    )
+                )
+                hubs = compute_layer_hub_ranking(
+                    sym_graph,
+                    lower_prefixes=low_pref,
+                    upper_prefixes=up_pref,
+                    lower_label=low_lbl,
+                    upper_label=up_lbl,
+                    forbidden_externals=forbid_ext,
+                )
+                hub_sections.append((f"{low_lbl} !-> {up_lbl}", hubs))
+        elif args.lower or args.upper:
             lower_prefixes, lower_forbid, lower_label = _resolve_layer_spec(
                 args.lower, stratum_graph
             )
@@ -292,7 +330,34 @@ class BoundaryQueryVerb(UnscopedQueryVerb):
                 {"plans": [], "stratum_audit": None},
             )
 
+        if not hub_sections:
+            for plan in plans:
+                low_pref, low_forbid, _ = _resolve_layer_spec((plan.lower_label,), stratum_graph)
+                up_pref, _, _ = _resolve_layer_spec((plan.upper_label,), stratum_graph)
+                hubs = compute_layer_hub_ranking(
+                    sym_graph,
+                    lower_prefixes=low_pref,
+                    upper_prefixes=up_pref,
+                    lower_label=plan.lower_label,
+                    upper_label=plan.upper_label,
+                    forbidden_externals=low_forbid | extra_forbid,
+                )
+                if hubs:
+                    hub_sections.append((f"{plan.lower_label} !-> {plan.upper_label}", hubs))
+
         lines: list[str] = []
+        for rule_label, hubs in hub_sections:
+            lines.append(
+                f"HIGHEST-LEVERAGE HUBS ({rule_label}; {len(hubs)} violating hub(s)):"
+            )
+            if not hubs:
+                lines.append("  (0 remaining violations)")
+            for rank_idx, hub in enumerate(hubs[:limit], start=1):
+                lines.append(f"  {rank_idx}. {hub.headline()}")
+            if len(hubs) > limit:
+                lines.append(f"  ... (+{len(hubs) - limit} more hubs)")
+            lines.append("")
+
         for plan in plans:
             lines.extend(_format_plan_lines(plan, limit=limit))
             lines.append("")

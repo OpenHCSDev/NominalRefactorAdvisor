@@ -97,6 +97,13 @@ from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.symbol_graph import SymbolDependencyGraph
 from nominal_refactor_advisor.type_widening_gate import TypeWideningRecord, collect_type_widening_records
+from nominal_refactor_advisor.subgraph_leverage import (
+    CoRelocationCluster,
+    SeamGrowthComparison,
+    compute_co_relocation_clusters,
+    compute_seam_growth_comparisons,
+    partition_partial_class_survivors,
+)
 from nominal_refactor_advisor.diff_compression_gate import (
     ChangedCodeSizeDelta,
     CodeSizeDelta,
@@ -1210,6 +1217,9 @@ class DiffBaseReport(DataclassJsonReport):
     unverified_zero_caller_candidates: tuple[UnverifiedZeroCallerCandidate, ...] = ()
     uncovered_context_roots: tuple[str, ...] = ()
     compression_gate: CompressionGateVerdict | None = None
+    co_relocation_clusters: tuple[CoRelocationCluster, ...] = ()
+    seam_growth_comparisons: tuple[SeamGrowthComparison, ...] = ()
+    unrelated_class_survivor_count: int = 0
 
     def is_clean_pass(self) -> bool:
         """Return whether this diff report has zero new findings, zero class-complete survivors, and passes compression gate."""
@@ -1287,6 +1297,27 @@ class DiffBaseReport(DataclassJsonReport):
         )
         if self.compression_gate is not None:
             lines.extend(self.compression_gate.format_lines())
+        if self.co_relocation_clusters:
+            lines.append("")
+            lines.append(
+                f"## CO-RELOCATION SUBGRAPH HINTS ({len(self.co_relocation_clusters)} closed cluster(s))"
+            )
+            for cluster in self.co_relocation_clusters[:5]:
+                lines.append(f"  - {cluster.headline()}")
+                preview = ", ".join(cluster.sibling_paths[:6])
+                more = (
+                    f" (+{len(cluster.sibling_paths) - 6} more)"
+                    if len(cluster.sibling_paths) > 6
+                    else ""
+                )
+                lines.append(f"    siblings: {preview}{more}")
+        if self.seam_growth_comparisons:
+            lines.append("")
+            lines.append(
+                f"## SEAM GROWTH VS. RELOCATION ({len(self.seam_growth_comparisons)} site(s))"
+            )
+            for comp in self.seam_growth_comparisons[:5]:
+                lines.append(f"  - {comp.headline()}")
         if self.touched_family_contexts:
             lines.append("")
             lines.append(
@@ -1415,8 +1446,13 @@ class DiffBaseReport(DataclassJsonReport):
                 lines.append(_finding_line(finding))
                 lines.append(_fix_line(finding))
             lines.append(
-                f"  -> Verify repo-wide class elimination: "
-                f"`nra --class {detector_list} --expect-zero .`"
+                f"  -> Blocking `--fail-on-new` (scoped to touched hierarchy/subgraph). "
+                f"Verify repo-wide: `nra --class {detector_list} --expect-zero .`"
+            )
+        if self.unrelated_class_survivor_count > 0:
+            lines.append(
+                f"  (Skipped {self.unrelated_class_survivor_count} unrelated repo-wide survivor(s) "
+                "outside the touched type hierarchy / import neighborhood.)"
             )
         if self.touched_symbol_existing:
             lines.append("")
@@ -3417,28 +3453,26 @@ def run_diff_base_analysis(
                     changed_lines_by_file=changed_lines_by_file,
                     whole_files=whole_files,
                 )
+                head_import_graph = SourceModuleImportGraph.of_modules(head_modules)
+                base_import_graph = SourceModuleImportGraph.of_modules(base_modules)
                 partial_class_survivors: tuple[RefactorFinding, ...] = ()
+                unrelated_class_survivor_count = 0
                 if gone_findings and class_complete_report is None:
-                    gone_detector_ids = frozenset(
-                        finding.detector_id for finding in gone_findings
-                    )
                     import_only_changed_files = _import_only_changed_files(
                         head_modules,
                         repo_root=repo_root,
                         changed_lines_by_file=changed_lines_by_file,
                         whole_files=whole_files,
                     )
-                    partial_class_survivors = tuple(
-                        finding
-                        for finding in unchanged_findings
-                        if finding.detector_id in gone_detector_ids
-                        and any(
-                            loc.file_path in changed_file_set
-                            and not (
-                                finding.pattern_id is PatternId.DEAD_MODULE
-                                and loc.file_path in import_only_changed_files
-                            )
-                            for loc in finding.evidence
+                    partial_class_survivors, unrelated_class_survivor_count = (
+                        partition_partial_class_survivors(
+                            unchanged_findings=unchanged_findings,
+                            gone_findings=gone_findings,
+                            changed_file_set=changed_file_set,
+                            import_only_changed_files=import_only_changed_files,
+                            head_import_graph=head_import_graph,
+                            head_class_index=head_class_index_holder.index(),
+                            repo_root=repo_root,
                         )
                     )
                 touched_family_contexts = _build_touched_family_contexts(
@@ -3579,6 +3613,21 @@ def run_diff_base_analysis(
                     touched_family_contexts=touched_family_contexts,
                     omitted_changed_files=diff_scope.omitted_changed_files,
                     partial_class_survivors=partial_class_survivors,
+                    unrelated_class_survivor_count=unrelated_class_survivor_count,
+                    co_relocation_clusters=compute_co_relocation_clusters(
+                        head_import_graph=head_import_graph,
+                        base_import_graph=base_import_graph,
+                        repo_root=repo_root,
+                        changed_files=changed_files,
+                    ),
+                    seam_growth_comparisons=compute_seam_growth_comparisons(
+                        head_modules=head_modules,
+                        base_modules=base_modules,
+                        head_import_graph=head_import_graph,
+                        base_import_graph=base_import_graph,
+                        repo_root=repo_root,
+                        changed_files=changed_files,
+                    ),
                 unlocked_cascade_findings=unlocked_cascade_findings,
                     refactor_frontier=(
                         diff_frontier := _build_diff_refactor_frontier(

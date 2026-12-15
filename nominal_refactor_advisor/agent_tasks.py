@@ -45,7 +45,7 @@ UNDERSTAND = AgentTaskSection(
         AgentTask("Where is the biggest payoff in this repo?", "nra query leverage ."),
         AgentTask("Which cross-file families or state owners collapse?", "nra query parallel-paths ."),
         AgentTask("Which classes share members to hoist into a base?", "nra query shared-members ."),
-        AgentTask("How do I cut a layer boundary in one shot?", "nra boundary . --lower L1 --upper L3"),
+        AgentTask("How do I cut a layer boundary & rank keystone hubs?", 'nra boundary . --layer-rule "L1 !-> L3"'),
         FILE_CONTEXT,
         CLASS_SHAPE,
         FIND_SYMBOL,
