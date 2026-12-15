@@ -426,9 +426,10 @@ _CLI_ARGUMENT_SPECS = (
             value_type=Path,
             default=[],
             help=(
-                "Parse and analyze this root (such as a consumer repository) for "
-                "global source context while limiting reported findings and "
-                "synthesized edits to the positional paths."
+                "Parse and analyze this sibling/consumer repository for cross-repo "
+                "context, combined prod net-LOC accounting, and cross-repo consumer "
+                "counting (including generalization_tax) while limiting reported "
+                "findings and synthesized edits to the positional paths."
             ),
         ),
         CliArgumentSpec(
@@ -445,7 +446,10 @@ _CLI_ARGUMENT_SPECS = (
             default=None,
             help=(
                 "Compare findings on changed Python files against this git ref "
-                "(e.g. origin/main or HEAD~1) and report NEW, GONE, and UNCHANGED."
+                "(e.g. origin/main or HEAD~1), rank Compression (-LOC) vs. Hygiene "
+                "(~0 LOC) frontier targets, enforce generalization_tax on "
+                "single-consumer abstractions inflating net LOC, and report NEW, "
+                "GONE, and UNCHANGED."
             ),
         ),
         CliArgumentSpec(
@@ -2714,7 +2718,8 @@ class CliArguments(ParsedAnalysisInvocation):
                 "    nra query symbol <Name> . --source    # def + callers + member-read coverage\n"
                 "    nra query mro <Class> .               # full MRO, bases, subclasses, overrides\n"
                 "    nra query stale-members .             # instant AttributeError / stale-kwarg finder\n"
-                "    nra query shared-members .            # duplicate blocks ready for extract-mixin\n"
+                "    nra query parallel-paths . [--with R] # hole diffs, DTO overlaps, removable -LOC\n"
+                "    nra query shared-members . [--with R] # duplicate blocks ready for extract-mixin\n"
                 "    nra codemod <extract|move|extract-mixin|collapse-mixin> ... [--apply]\n"
                 "  HEAVY MERGE GATE (pre-merge only — [heavy-audit] full-repo diff check):\n"
                 "    nra --diff-base origin/main --fail-on-new .\n"

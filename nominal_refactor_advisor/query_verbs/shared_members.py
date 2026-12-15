@@ -419,8 +419,9 @@ class SharedDeclarations:
 class SharedMembersQueryVerb(MergedSiblingsQueryVerbMixin, SubtreeScopedQueryVerb):
     verb_name = "shared-members"
     help_text = (
-        "Declarations several classes each write: maximal class x member blocks, ranked by the "
-        "copies hoisting them into one mixin (or one composite base) deletes"
+        "Declarations several classes each write (single-repo or --with cross-repo): "
+        "maximal class x member blocks, ranked by the copies hoisting them into one mixin "
+        "(or one composite base) deletes"
     )
 
     @classmethod
