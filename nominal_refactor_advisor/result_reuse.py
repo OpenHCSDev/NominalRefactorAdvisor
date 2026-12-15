@@ -20,7 +20,7 @@ from __future__ import annotations
 import threading
 from abc import ABC, abstractmethod
 from collections import OrderedDict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future
 from dataclasses import dataclass
 from typing import ClassVar, cast
@@ -42,6 +42,16 @@ class ResultMemo(ABC):
         """The result for `key`: computed by `compute`, or one this memo already has."""
 
     @abstractmethod
+    def recall_many[Value](
+        self,
+        keys: Sequence[ReuseKey[Value]],
+        compute_missing: Callable[
+            [tuple[ReuseKey[Value], ...]], Mapping[ReuseKey[Value], Value]
+        ],
+    ) -> dict[ReuseKey[Value], Value]:
+        """Return cached values for `keys`, invoking `compute_missing` once for any uncached keys."""
+
+    @abstractmethod
     def produced(self) -> tuple[tuple[ReuseKey[object], object], ...]:
         """Entries newly computed in this process since the last drain, to carry back to a parent."""
 
@@ -55,6 +65,19 @@ class ForgottenResults(ResultMemo):
 
     def recall[Value](self, key: ReuseKey[Value], compute: Callable[[], Value]) -> Value:
         return compute()
+
+    def recall_many[Value](
+        self,
+        keys: Sequence[ReuseKey[Value]],
+        compute_missing: Callable[
+            [tuple[ReuseKey[Value], ...]], Mapping[ReuseKey[Value], Value]
+        ],
+    ) -> dict[ReuseKey[Value], Value]:
+        unique_keys = tuple(dict.fromkeys(keys))
+        if not unique_keys:
+            return {}
+        computed = compute_missing(unique_keys)
+        return {key: computed[key] for key in unique_keys}
 
     def produced(self) -> tuple[tuple[ReuseKey[object], object], ...]:
         return ()
@@ -102,6 +125,54 @@ class KeptResults(ResultMemo):
             self._trim_locked()
         return value
 
+    def recall_many[Value](
+        self,
+        keys: Sequence[ReuseKey[Value]],
+        compute_missing: Callable[
+            [tuple[ReuseKey[Value], ...]], Mapping[ReuseKey[Value], Value]
+        ],
+    ) -> dict[ReuseKey[Value], Value]:
+        unique_keys = tuple(dict.fromkeys(keys))
+        if not unique_keys:
+            return {}
+        claimed: list[tuple[ReuseKey[Value], ReuseKey[object], Future[Value]]] = []
+        waiting: list[tuple[ReuseKey[Value], Future[Value]]] = []
+        with self._lock:
+            for key in unique_keys:
+                stored = cast(ReuseKey[object], key)
+                if stored not in self._results:
+                    fresh: Future[object] = Future()
+                    self._results[stored] = fresh
+                    self._results.move_to_end(stored)
+                    claimed.append((key, stored, cast(Future[Value], fresh)))
+                else:
+                    self._results.move_to_end(stored)
+                    waiting.append((key, cast(Future[Value], self._results[stored])))
+        results: dict[ReuseKey[Value], Value] = {}
+        if claimed:
+            missing_keys = tuple(key for key, _, _ in claimed)
+            try:
+                computed = compute_missing(missing_keys)
+                claimed_values = [(key, stored, future, computed[key]) for key, stored, future in claimed]
+            except BaseException as error:
+                with self._lock:
+                    for _, stored, future in claimed:
+                        if self._results.get(stored) is future:
+                            del self._results[stored]
+                for _, _, future in claimed:
+                    future.set_exception(error)
+                raise
+            for key, _, future, value in claimed_values:
+                future.set_result(value)
+                results[key] = value
+            with self._lock:
+                for _, stored, _, value in claimed_values:
+                    self._produced.append((stored, value))
+                self._trim_locked()
+        for key, future in waiting:
+            results[key] = key.reused(future.result())
+        return {key: results[key] for key in unique_keys}
+
     def _trim_locked(self) -> None:
         finished = [stored for stored, kept in self._results.items() if kept.done()]
         for stale in finished[: max(0, len(finished) - self.capacity)]:
@@ -143,7 +214,7 @@ class ResultReuse:
     baselines: ClassVar[ResultMemo] = ForgottenResults()
 
     @classmethod
-    def keep(cls, *, reports: int, baselines: int = 16) -> None:
+    def keep(cls, *, reports: int, baselines: int = 256) -> None:
         cls.reports = KeptResults(reports)
         cls.baselines = KeptResults(baselines)
 

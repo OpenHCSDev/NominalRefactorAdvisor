@@ -40,6 +40,7 @@ from nominal_refactor_advisor.analysis import (
     DetectorConfig,
     ModuleSnapshotAnalysisCacheIdentity,
     analyze_detector_types,
+    SortedFindingsAuthority,
     analyze_modules_with_cache,
     default_detector_types_for_analysis,
     parse_python_module_roots,
@@ -56,9 +57,10 @@ from nominal_refactor_advisor.cache_paths import ParseCacheDirectory
 from nominal_refactor_advisor.class_overlap import top_subpackage
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.declared_root import DeclaredRoot
+from nominal_refactor_advisor.cache_checkout import checkout_relative_path
 from nominal_refactor_advisor.diff_base_reuse import (
-    DiffBaselineKey,
     DiffBaselineStore,
+    DiffCommitBaselineKey,
     unchanged_pure_compact_detector_findings,
 )
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
@@ -3332,7 +3334,7 @@ def run_diff_base_analysis(
                             parse_cache_dir=cache_dir,
                             use_parse_cache=use_parse_cache,
                         ).analysis_cache_dir
-                        baseline_key = DiffBaselineKey.from_base_snapshot(
+                        commit_baseline_key = DiffCommitBaselineKey.from_base_snapshot(
                             fork_point=base_commit,
                             repo_root=repo_root,
                             base_scope=base_scope,
@@ -3342,8 +3344,27 @@ def run_diff_base_analysis(
                             source_policy=source_policy,
                             code=code_identity(),
                         )
+                        root_by_label: dict[str | None, Path] = {
+                            checkout_relative_path(root, base_scope.analysis_roots): root
+                            for root in base_scope.report_roots
+                        }
+                        requested_labels: tuple[str | None, ...] = (
+                            tuple(root_by_label) if root_by_label else (None,)
+                        )
 
-                        def _compute_base_findings() -> tuple[RefactorFinding, ...]:
+                        def _compute_missing_base_findings(
+                            missing_labels: tuple[str | None, ...],
+                        ) -> dict[str | None, tuple[RefactorFinding, ...]]:
+                            missing_scope = (
+                                base_scope
+                                if missing_labels == (None,)
+                                else AnalysisPathScope(
+                                    analysis_roots=base_scope.analysis_roots,
+                                    report_roots=tuple(
+                                        root_by_label[label] for label in missing_labels
+                                    ),
+                                )
+                            )
                             carried = (
                                 {}
                                 if head_scope is None
@@ -3352,28 +3373,54 @@ def run_diff_base_analysis(
                                     base_modules=base_modules,
                                     head_findings_raw=head_findings_raw,
                                     head_scope=head_scope,
-                                    base_scope=base_scope,
+                                    base_scope=missing_scope,
                                     config=config,
                                 )
                             )
                             base_result = analyze_modules_with_cache(
-                                base_scope.analysis_roots,
+                                missing_scope.analysis_roots,
                                 base_modules,
                                 config,
                                 analysis_cache_dir=base_cache_dir,
                                 analysis_workers=analysis_workers,
                                 source_policy=source_policy,
-                                report_scope=base_scope,
+                                report_scope=missing_scope,
                                 cache_identity_policy=ModuleSnapshotAnalysisCacheIdentity,
                                 carried_detector_findings=carried,
                             )
-                            return tuple(
-                                _normalize_finding_paths(finding, repo_root)
-                                for finding in base_result.findings
+                            if len(missing_labels) == 1:
+                                return {
+                                    missing_labels[0]: tuple(
+                                        _normalize_finding_paths(finding, repo_root)
+                                        for finding in base_result.findings
+                                    )
+                                }
+                            per_root_scopes = tuple(
+                                (
+                                    label,
+                                    AnalysisPathScope(
+                                        analysis_roots=base_scope.analysis_roots,
+                                        report_roots=(root_by_label[label],),
+                                    ),
+                                )
+                                for label in missing_labels
                             )
+                            return {
+                                label: tuple(
+                                    SortedFindingsAuthority.sort(
+                                        _normalize_finding_paths(finding, repo_root)
+                                        for finding in root_scope.filter_findings(
+                                            base_result.findings
+                                        )
+                                    )
+                                )
+                                for label, root_scope in per_root_scopes
+                            }
 
-                        normalized_base = DiffBaselineStore(base_cache_dir).recall(
-                            baseline_key, _compute_base_findings
+                        normalized_base = DiffBaselineStore(base_cache_dir).recall_roots(
+                            commit_baseline_key,
+                            requested_labels,
+                            _compute_missing_base_findings,
                         )
                         base_findings = (
                             tuple(

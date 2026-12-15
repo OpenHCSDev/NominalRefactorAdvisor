@@ -596,6 +596,14 @@ class IssueDetector(
 
     supports_focused_report_scope: ClassVar[bool] = False
 
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        super().__init_subclass__(**kwargs)
+        if "supports_focused_report_scope" not in vars(cls):
+            cls.supports_focused_report_scope = (
+                cls.detect_focused_report_scope
+                is not IssueDetector.detect_focused_report_scope
+            )
+
     @classmethod
     def focused_context_modules_by_family(
         cls,
