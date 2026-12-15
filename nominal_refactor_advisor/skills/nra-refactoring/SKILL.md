@@ -27,6 +27,9 @@ Use `nra query --help` and `nra codemod --help` for the complete inventory of th
 | What does this module drag in? | `nra query closure pkg.mod`, `nra query deps pkg.mod`, `nra query external-deps --pkg torch` |
 | Reads of members that no longer exist | `nra query stale-members .` |
 | Where is the biggest payoff in this repo? | `nra query leverage .` |
+| Which cross-file families or state owners collapse? | `nra query parallel-paths .` |
+| Which classes share members to hoist into a base? | `nra query shared-members .` |
+| How do I cut a layer boundary in one shot? | `nra boundary . --lower L1 --upper L3` |
 | Hot loops calling `.item()`/`.cpu()` | `nra query calls item,cpu . --in-loop` |
 | How do I carve this monolith? | `nra query slice pkg.monolith` |
 
@@ -202,9 +205,9 @@ Admission, a completed result and process exit are separate observations. If a c
 
 ## The loop
 
-1. **Ask** with `nra query` until you know the owner, the callers and the family.
-2. **Change** with `nra codemod` (dry run, read the plan, then `--apply`); hand-edit only what no verb covers.
-3. **Prove** with `nra --diff-base origin/main --fail-on-new` (`NEW: 0`), plus `nra verify` when behaviour must not move.
+1. **Find the biggest collapse first** with `nra query leverage .`, `nra query parallel-paths .`, `nra query shared-members .`, or `nra boundary .` — then drill into the owner, callers, and family with `nra query` before editing.
+2. **Change** with `nra codemod` (dry run, read the plan, then `--apply`); hand-edit only what no verb covers. Avoid negative-MDL intermediate base splits and local `_helper` salami-slicing.
+3. **Prove** with `nra --diff-base origin/main --fail-on-new --require-compression` (`NEW: 0` plus genuine structural compression: `GONE > 0`, `class_delta < 0`, or certified MDL savings), or enable `require-compression = true` under `[tool.nominal-refactor-advisor]` in `pyproject.toml` (with `--allow-zero-compression` for pure feature/bugfix PRs). Add `nra verify` when behaviour must not move.
 
 Design to two rules: consumers never switch on kinds (`isinstance`, kind strings) outside one boundary decoder, and the next case is one new class, never an edit in several places. When a finding points at a missing base or family, declare it once and migrate every caller in the same change.
 

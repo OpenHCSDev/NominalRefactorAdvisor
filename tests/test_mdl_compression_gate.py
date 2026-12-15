@@ -556,3 +556,64 @@ def test_parallel_paths_demotes_local_motif_and_enriches_track_c_preview() -> No
     assert "<target_file>" not in cluster.codemod_hint
     assert "pkg/store.py" in cluster.codemod_hint
     assert "removable LOC" in cluster.codemod_hint
+
+
+def test_repo_compression_defaults_and_escape_hatch(tmp_path: Path) -> None:
+    """[tool.nominal-refactor-advisor] require-compression defaults apply unless bypassed."""
+    from nominal_refactor_advisor.diff_compression_gate import (
+        load_repo_compression_defaults,
+        resolve_compression_gate_args,
+    )
+
+    nested = tmp_path / "pkg" / "sub"
+    nested.mkdir(parents=True)
+    (tmp_path / "pyproject.toml").write_text(
+        "[tool.nominal-refactor-advisor]\n"
+        "require-compression = true\n"
+        "min-net-reduction = 15\n",
+        encoding="utf-8",
+    )
+
+    defaults = load_repo_compression_defaults(nested)
+    assert defaults.require_compression is True
+    assert defaults.min_net_reduction == 15
+
+    req, min_red = resolve_compression_gate_args(
+        start_path=nested,
+        require_compression=False,
+        min_net_reduction=None,
+        allow_zero_compression=False,
+    )
+    assert req is True
+    assert min_red == 15
+
+    req_override, min_override = resolve_compression_gate_args(
+        start_path=nested,
+        require_compression=False,
+        min_net_reduction=30,
+        allow_zero_compression=False,
+    )
+    assert req_override is True
+    assert min_override == 30
+
+    req_bypass, min_bypass = resolve_compression_gate_args(
+        start_path=nested,
+        require_compression=True,
+        min_net_reduction=20,
+        allow_zero_compression=True,
+    )
+    assert req_bypass is False
+    assert min_bypass is None
+
+
+def test_agent_tasks_surfaces_leverage_verbs_and_compression_gate_upfront() -> None:
+    """nra --help task catalog must lead with high-leverage discovery and compression gates."""
+    from nominal_refactor_advisor.agent_tasks import GATE, UNDERSTAND, render_sections
+
+    rendered = render_sections((UNDERSTAND, GATE))
+    assert "nra query leverage ." in rendered
+    assert "nra query parallel-paths ." in rendered
+    assert "nra query shared-members ." in rendered
+    assert "nra boundary ." in rendered
+    assert "--require-compression" in rendered
+    assert "--allow-zero-compression" in rendered

@@ -42,8 +42,11 @@ EXISTING_OWNER = AgentTask("Does something already do this?", 'nra query owners 
 UNDERSTAND = AgentTaskSection(
     "Understand code before you read or grep it (static, cached, no imports run):",
     (
-        FILE_CONTEXT,
         AgentTask("Where is the biggest payoff in this repo?", "nra query leverage ."),
+        AgentTask("Which cross-file families or state owners collapse?", "nra query parallel-paths ."),
+        AgentTask("Which classes share members to hoist into a base?", "nra query shared-members ."),
+        AgentTask("How do I cut a layer boundary in one shot?", "nra boundary . --lower L1 --upper L3"),
+        FILE_CONTEXT,
         CLASS_SHAPE,
         FIND_SYMBOL,
         FIELD_ACCESSES,
@@ -95,6 +98,9 @@ GATE = AgentTaskSection(
     "Prove it before you merge:",
     (
         MERGE_GATE,
+        AgentTask("Prove a cleanup PR compressed structure (blocks salami-slicing)", "nra PATHS --diff-base origin/main --fail-on-new --require-compression"),
+        AgentTask("Enforce a minimum net LOC + structural reduction", "nra PATHS --diff-base origin/main --fail-on-new --min-net-reduction 20"),
+        AgentTask("Bypass repo require-compression on a pure feature PR", "nra PATHS --diff-base origin/main --fail-on-new --allow-zero-compression"),
         AgentTask("Did my refactor change behaviour?", "nra verify --diff-base origin/main --probe probe.py"),
         AgentTask("Clear a whole pattern class at once", "nra PATHS --class P37 --expect-zero"),
         AgentTask("Rank multi-step refactors by edit-surface payoff", "nra PKG --search-refactors"),

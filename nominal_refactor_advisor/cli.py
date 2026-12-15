@@ -103,6 +103,7 @@ from nominal_refactor_advisor.calibration import (
     run_calibration_manifest,
 )
 from nominal_refactor_advisor.diff_compression_gate import is_low_leverage_micro_finding
+from nominal_refactor_advisor.diff_compression_gate import resolve_compression_gate_args
 from nominal_refactor_advisor.diff_base import (
     ClassCompleteAuditReport,
     _batch_fix_banner,
@@ -458,8 +459,18 @@ _CLI_ARGUMENT_SPECS = (
             action="store_true",
             default=False,
             help=(
-                "With --diff-base, exit 1 unless the diff achieves net LOC/AST reduction "
-                "or positive certified MDL savings."
+                "With --diff-base, exit 1 unless the diff achieves structural compression "
+                "(GONE > 0, class_delta < 0, or positive certified MDL savings) plus net code-size reduction. "
+                "Can be enabled repo-wide via [tool.nominal-refactor-advisor] require-compression = true."
+            ),
+        ),
+        CliArgumentSpec(
+            flags=("--allow-zero-compression",),
+            action="store_true",
+            default=False,
+            help=(
+                "With --diff-base, bypass [tool.nominal-refactor-advisor] require-compression / "
+                "min-net-reduction defaults for pure feature or bugfix PRs."
             ),
         ),
         CliArgumentSpec(
@@ -2231,8 +2242,15 @@ class MarkdownReportRenderer(ABC):
                             "finding count is only a proxy."
                         ),
                         (
+                            "- Start with the biggest cross-file collapses (`nra query leverage .`, "
+                            "`nra query parallel-paths .`, `nra query shared-members .`, `nra boundary .`) "
+                            "and verify cleanup PRs with `--diff-base origin/main --fail-on-new --require-compression` "
+                            "(or set `require-compression = true` under `[tool.nominal-refactor-advisor]` in pyproject.toml)."
+                        ),
+                        (
                             "- Never game the finding count by minting per-site `*Presence` "
-                            "wrappers, numbered sibling copies, Church-encoded `when_*`/`select_*` "
+                            "wrappers, negative-MDL intermediate base splits, local `_helper` salami-slicing, "
+                            "numbered sibling copies, Church-encoded `when_*`/`select_*` "
                             "callbacks, flat optional-field trampolines, or cross-package "
                             "attribute-coincidence mixins. If a finding names an unrelated "
                             "coincidence, report it instead of wiring a fake coupling."
@@ -3053,8 +3071,15 @@ class DiffBaseCliCommand(NativeSourceCliCommand, CliReportCommand):
                 auto_context_root=True,
                 class_complete=self.args.class_complete,
                 target_class_tokens=tuple(self.args.target_classes or ()),
-                require_compression=self.args.require_compression,
-                min_net_reduction=self.args.min_net_reduction,
+                require_compression=(
+                    effective_compression := resolve_compression_gate_args(
+                        start_path=requested_paths[0] if requested_paths else Path.cwd(),
+                        require_compression=self.args.require_compression,
+                        min_net_reduction=self.args.min_net_reduction,
+                        allow_zero_compression=self.args.allow_zero_compression,
+                    )
+                )[0],
+                min_net_reduction=effective_compression[1],
             )
         except DiffBaseArgumentError as error:
             self.parser.error(str(error))
