@@ -43,10 +43,53 @@ class _InnerScopeBoundNameSuperset(ParsedModuleFact):
         )
         # Walk top-level statements to find inner scope roots, then collect
         # every binding target inside those inner scopes.
+        leaf_types: frozenset[type[ast.AST]] = frozenset(
+            (
+                ast.Constant,
+                ast.Load,
+                ast.Store,
+                ast.Del,
+                ast.alias,
+                ast.Pass,
+                ast.Break,
+                ast.Continue,
+                ast.Add,
+                ast.Sub,
+                ast.Mult,
+                ast.Div,
+                ast.FloorDiv,
+                ast.Mod,
+                ast.Pow,
+                ast.BitOr,
+                ast.BitAnd,
+                ast.BitXor,
+                ast.LShift,
+                ast.RShift,
+                ast.Eq,
+                ast.NotEq,
+                ast.Lt,
+                ast.LtE,
+                ast.Gt,
+                ast.GtE,
+                ast.Is,
+                ast.IsNot,
+                ast.In,
+                ast.NotIn,
+                ast.And,
+                ast.Or,
+                ast.Not,
+                ast.USub,
+                ast.UAdd,
+                ast.Invert,
+            )
+        )
         inner_roots: list[ast.AST] = []
         top_stack: list[ast.AST] = list(parsed_module.module.body)
         while top_stack:
             node = top_stack.pop()
+            node_t = type(node)
+            if node_t in leaf_types or node_t is ast.Name:
+                continue
             if isinstance(node, inner_scope_types):
                 inner_roots.append(node)
                 continue
@@ -120,6 +163,8 @@ class _InnerScopeBoundNameSuperset(ParsedModuleFact):
                         local_name = alias.asname or alias.name
                         bound.add(local_name)
                         imported.add(local_name)
+                continue
+            if node_t in leaf_types:
                 continue
             stack.extend(ast.iter_child_nodes(node))
         return cls(frozenset(bound), frozenset(imported))

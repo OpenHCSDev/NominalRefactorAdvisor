@@ -666,10 +666,24 @@ class IssueDetector(
         del includes_path
         return self.detect(modules, config)
 
+    _registry_discovered_once: ClassVar[bool] = False
+    _cached_raw_detector_types: ClassVar[tuple[type[IssueDetector], ...]] = ()
+    _cached_ordered_detector_types: ClassVar[tuple[type[IssueDetector], ...]] = ()
+
     @classmethod
     def registered_detector_types(cls) -> tuple[type[IssueDetector], ...]:
         detector_registry = cast("dict[str, type[IssueDetector]]", cls.__registry__)
-        return cls._ordered_registered_detector_types(tuple(detector_registry.values()))
+        if cls._registry_discovered_once:
+            raw_types = tuple(dict.values(detector_registry))
+            if raw_types == cls._cached_raw_detector_types:
+                return cls._cached_ordered_detector_types
+        else:
+            raw_types = tuple(detector_registry.values())
+            cls._registry_discovered_once = True
+        ordered = cls._ordered_registered_detector_types(raw_types)
+        cls._cached_raw_detector_types = raw_types
+        cls._cached_ordered_detector_types = ordered
+        return ordered
 
     @classmethod
     def registered_detector_types_with_ids(

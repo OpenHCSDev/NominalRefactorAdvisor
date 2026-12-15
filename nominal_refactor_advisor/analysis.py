@@ -4679,6 +4679,7 @@ class SemanticDescentGraphCacheContext:
     """Nominal cache context for repository semantic-descent graphs."""
 
     storage_root: Path | None = None
+    analysis_cache_dir: Path | None = None
     roots: tuple[Path, ...] = ()
     source_policy: PythonSourcePathPolicy | None = None
     use_cache: bool = True
@@ -4698,6 +4699,7 @@ class SemanticDescentGraphCacheContext:
     ) -> SemanticDescentGraphCacheContext:
         return cls(
             storage_root=parse_cache.semantic_descent_cache_dir,
+            analysis_cache_dir=parse_cache.analysis_cache_dir,
             roots=roots,
             source_policy=source_policy,
             use_cache=parse_cache.use_parse_cache,
@@ -4779,10 +4781,26 @@ class SemanticDescentGraphCacheContext:
         return SemanticDescentGraphCache(self.storage_root)
 
     def root_identity(self) -> SemanticDescentGraphCacheIdentity:
-        return SemanticDescentGraphCacheIdentity.from_roots(
-            self.roots,
-            source_policy=self.source_policy,
+        source_signature_cache = (
+            AnalysisFindingCache(self.analysis_cache_dir).source_signature_cache()
+            if self.use_cache and self.analysis_cache_dir is not None
+            else None
         )
+        if source_signature_cache is None:
+            return SemanticDescentGraphCacheIdentity.from_roots(
+                self.roots,
+                source_policy=self.source_policy,
+            )
+        try:
+            return SemanticDescentGraphCacheIdentity.from_roots(
+                self.roots,
+                source_policy=self.source_policy,
+                source_hash_for_path=lambda path: source_signature_cache.source_file_signature(
+                    path
+                ).source_hash,
+            )
+        finally:
+            source_signature_cache.store_if_dirty()
 
 
 @dataclass(frozen=True)
