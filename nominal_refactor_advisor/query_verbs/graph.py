@@ -19,6 +19,7 @@ from nominal_refactor_advisor.query_index import (
 from nominal_refactor_advisor.codemod_arguments import ExtractArguments, MoveArguments, MovePackageArguments
 from nominal_refactor_advisor.query_verbs.base import UnscopedQueryVerb
 from nominal_refactor_advisor.query_verbs.slice import SliceQueryVerb
+from nominal_refactor_advisor.symbol_graph import SymbolDependencyGraph
 
 
 class DepsQueryVerb(UnscopedQueryVerb):
@@ -82,10 +83,18 @@ class DepsQueryVerb(UnscopedQueryVerb):
             f"  direct external roots ({len(mod.external_roots)}): {', '.join(mod.external_roots) if mod.external_roots else '(none)'}",
         ]
         cut_edges: tuple[CycleCutEdge, ...] = ()
+        cycle_class_payload: dict[str, object] | None = None
         if cycle_scc:
             lines.append(
                 f"  CYCLE SCC ({len(cycle_scc)} modules): {', '.join(cycle_scc)}"
             )
+            sym_graph = SymbolDependencyGraph.from_query_index(index)
+            classification = sym_graph.classify_file_scc(cycle_scc)
+            lines.append(f"  symbol-level cycle check: {classification.summary_line()}")
+            cycle_class_payload = {
+                "is_colocation_only": classification.is_colocation_only,
+                "semantic_symbol_sccs": [list(s) for s in classification.semantic_symbol_sccs],
+            }
             scc_set = frozenset(cycle_scc)
             scc_adj = {m: frozenset(upstream.get(m, ())) for m in cycle_scc}
             scc_edge_imports_mut: dict[tuple[str, str], list[TopLevelImportEdge]] = defaultdict(list)
@@ -158,6 +167,7 @@ class DepsQueryVerb(UnscopedQueryVerb):
             "transitive_upstream": transitive_up,
             "direct_external_roots": list(mod.external_roots),
             "cycle_scc": list(cycle_scc),
+            "symbol_cycle_classification": cycle_class_payload,
             "cheapest_cut_edges": [edge.to_json_dict() for edge in cut_edges],
         }
         return QueryResult.from_lines(lines, payload)

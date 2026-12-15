@@ -1,0 +1,341 @@
+"""Global symbol-level boundary planner & stratum DAG evaluator (`nra boundary` / `nra query boundary`).
+
+Partitions any architectural boundary (declared in `[tool.nominal-refactor-advisor.strata]` or
+passed via `--lower` / `--upper` / `--forbid-external`) into three exact buckets over the
+symbol-level dependency graph:
+  1. Pure hoists (modules with 0 transitive deps on upper/forbidden externals)
+  2. Mixed-file splits (modules whose symbol graph cleanly separates lower-clean vs upper-bound)
+  3. True min-cut inversion seams (globally minimum vertex cut needing an ABC/hook)
+plus symbol-level co-location vs semantic cycle classification and `min_legal_stratum` /
+`max_caller_stratum` inversion proofs.
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections.abc import Sequence
+from pathlib import Path
+
+from nominal_refactor_advisor.declared_root import DeclaredRoot
+from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
+from nominal_refactor_advisor.query_root import QueryRoot
+from nominal_refactor_advisor.query_verbs.base import UnscopedQueryVerb
+from nominal_refactor_advisor.stratum_contract import StratumGraph
+from nominal_refactor_advisor.symbol_graph import (
+    BoundaryPlan,
+    SymbolDependencyGraph,
+    SymbolStratumBounds,
+)
+
+
+def _resolve_layer_spec(
+    specs: Sequence[str],
+    stratum_graph: StratumGraph,
+) -> tuple[tuple[str, ...], frozenset[str], str]:
+    """Expand stratum names (if declared) or raw module prefixes into `(prefixes, forbid_ext, label)`."""
+
+    prefixes: list[str] = []
+    forbid_ext: set[str] = set()
+    labels: list[str] = []
+    for raw in specs:
+        for item in raw.split(","):
+            token = item.strip()
+            if not token:
+                continue
+            labels.append(token)
+            decl = stratum_graph.by_name.get(token)
+            if decl is not None:
+                prefixes.extend(decl.modules)
+                forbid_ext.update(decl.forbid_external)
+            else:
+                prefixes.append(token)
+    return (
+        tuple(dict.fromkeys(prefixes)),
+        frozenset(forbid_ext),
+        ",".join(labels) if labels else "",
+    )
+
+
+def _format_plan_lines(
+    plan: BoundaryPlan,
+    *,
+    limit: int,
+) -> list[str]:
+    lines: list[str] = [
+        f"BOUNDARY {plan.lower_label}  <-x-  {plan.upper_label}"
+        + (
+            f"  [forbid-external: {', '.join(plan.forbid_externals)}]"
+            if plan.forbid_externals
+            else ""
+        ),
+        (
+            f"  summary: {len(plan.pure_hoists)} pure hoist(s) | "
+            f"{len(plan.mixed_file_splits)} mixed-file split(s) | "
+            f"{len(plan.inversion_seams)} min-cut inversion seam(s) | "
+            f"{len(plan.colocation_cycles)} co-location cycle(s) | "
+            f"{len(plan.semantic_cycles)} true semantic cycle(s)"
+        ),
+    ]
+
+    if plan.pure_hoists:
+        lines.append(f"  1. PURE HOISTS ({len(plan.pure_hoists)} modules — 0 upper/forbidden deps, move whole file):")
+        for mod in plan.pure_hoists[:limit]:
+            lines.append(
+                f"     - {mod.module_name} ({mod.file_path}) — {mod.total_symbols} symbol(s) lower-clean"
+            )
+        if len(plan.pure_hoists) > limit:
+            lines.append(f"     ... (+{len(plan.pure_hoists) - limit} more)")
+
+    if plan.mixed_file_splits:
+        lines.append(f"  2. MIXED-FILE SPLITS ({len(plan.mixed_file_splits)} modules — clean symbol partition, 0 lower->upper edges):")
+        for mod in plan.mixed_file_splits[:limit]:
+            bridges = ", ".join(s.rsplit(".", 1)[-1] for s in mod.bridge_symbols[:5])
+            if len(mod.bridge_symbols) > 5:
+                bridges += f" (+{len(mod.bridge_symbols) - 5})"
+            lines.append(
+                f"     - {mod.module_name} ({mod.file_path}): "
+                f"{len(mod.clean_symbols)} of {mod.total_symbols} lower-clean | "
+                f"{len(mod.bridge_symbols)} bridge/upper [{bridges}]"
+            )
+        if len(plan.mixed_file_splits) > limit:
+            lines.append(f"     ... (+{len(plan.mixed_file_splits) - limit} more)")
+
+    if plan.inversion_seams:
+        lines.append(f"  3. TRUE MIN-CUT INVERSION SEAMS ({len(plan.inversion_seams)} symbol(s) — minimum ABC/hook cut set):")
+        for seam in plan.inversion_seams[:limit]:
+            reasons: list[str] = []
+            if seam.forbidden_externals:
+                reasons.append("ext:" + ",".join(seam.forbidden_externals))
+            if seam.crossing_targets:
+                reasons.append("deps:" + ",".join(seam.crossing_targets[:3]))
+            caller_note = (
+                f" | callers: {', '.join(seam.lower_callers[:3])}"
+                if seam.lower_callers
+                else ""
+            )
+            lines.append(
+                f"     - {seam.symbol.fqn} ({seam.symbol.file_path}:{seam.symbol.line}) "
+                f"[{'; '.join(reasons)}]{caller_note}"
+            )
+        if len(plan.inversion_seams) > limit:
+            lines.append(f"     ... (+{len(plan.inversion_seams) - limit} more)")
+    else:
+        lines.append("  3. TRUE MIN-CUT INVERSION SEAMS: 0 (boundary is cleanly separable without new ABCs!)")
+
+    if plan.colocation_cycles:
+        lines.append(f"  CO-LOCATION CYCLES ({len(plan.colocation_cycles)} — symbol graph is a DAG, split containers):")
+        for cyc in plan.colocation_cycles[:limit]:
+            lines.append(f"     - {', '.join(cyc.file_scc)}")
+    if plan.semantic_cycles:
+        lines.append(f"  TRUE SEMANTIC CYCLES ({len(plan.semantic_cycles)}):")
+        for cyc in plan.semantic_cycles[:limit]:
+            lines.append(f"     - {cyc.summary_line()}")
+
+    return lines
+
+
+def _format_stratum_bounds_lines(
+    bounds: Sequence[SymbolStratumBounds],
+    *,
+    limit: int,
+) -> list[str]:
+    inverted = [b for b in bounds if b.is_inverted]
+    misplaced = [b for b in bounds if b.is_misplaced]
+    lines: list[str] = [
+        f"STRATUM LATTICE AUDIT: {len(inverted)} proved inversion(s) | {len(misplaced)} misplaced symbol(s)",
+    ]
+    if inverted:
+        lines.append("  PROVED INVERSIONS (min_legal_stratum > max_caller_stratum — needs ABC/hook seam):")
+        for item in inverted[:limit]:
+            min_s = ",".join(item.min_legal_strata) or "(none: incompatible deps)"
+            max_s = ",".join(item.max_caller_strata) or "(none)"
+            lines.append(
+                f"    - {item.symbol.fqn} ({item.symbol.file_path}:{item.symbol.line}) "
+                f"[declared={item.declared_stratum or '?'} | min_legal={min_s} | max_caller={max_s}]"
+            )
+        if len(inverted) > limit:
+            lines.append(f"    ... (+{len(inverted) - limit} more)")
+    if misplaced:
+        lines.append("  MISPLACED SYMBOLS (feasible target stratum exists — move symbol):")
+        for item in misplaced[:limit]:
+            lines.append(
+                f"    - {item.symbol.fqn} ({item.symbol.file_path}:{item.symbol.line}) "
+                f"[declared={item.declared_stratum} -> legal={','.join(item.feasible_strata)}]"
+            )
+        if len(misplaced) > limit:
+            lines.append(f"    ... (+{len(misplaced) - limit} more)")
+    return lines
+
+
+class BoundaryQueryVerb(UnscopedQueryVerb):
+    """Global symbol-level boundary planner & stratum DAG evaluator."""
+
+    verb_name = "boundary"
+    help_text = (
+        "Global symbol-level boundary planner (pure hoists, mixed-file splits, min-cut inversion seams)"
+    )
+    unscoped_because = "Computes the global symbol-level min-cut boundary plan across the whole repository."
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument(
+            "root",
+            nargs="?",
+            default=None,
+            help="Repository root directory (default: current directory)",
+        )
+        parser.add_argument(
+            "--lower",
+            action="append",
+            default=[],
+            help="Lower stratum name (from pyproject.toml) or module prefix (repeatable)",
+        )
+        parser.add_argument(
+            "--upper",
+            action="append",
+            default=[],
+            help="Upper stratum name (from pyproject.toml) or module prefix (repeatable)",
+        )
+        parser.add_argument(
+            "--forbid-external",
+            action="append",
+            default=[],
+            help="External root package banned in --lower (repeatable, comma-separated allowed)",
+        )
+        parser.add_argument(
+            "--limit",
+            type=int,
+            default=25,
+            help="Maximum items shown per bucket (default: 25)",
+        )
+
+    @classmethod
+    def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:
+        stratum_graph = DeclaredRoot.stratum_graph_for(index.root)
+        sym_graph = SymbolDependencyGraph.from_query_index(index)
+        limit = max(1, int(args.limit))
+
+        extra_forbid: set[str] = set()
+        for raw in args.forbid_external:
+            for tok in raw.split(","):
+                tok = tok.strip()
+                if tok:
+                    extra_forbid.add(tok.split(".", 1)[0])
+
+        plans: list[BoundaryPlan] = []
+        if args.lower or args.upper:
+            lower_prefixes, lower_forbid, lower_label = _resolve_layer_spec(
+                args.lower, stratum_graph
+            )
+            upper_prefixes, _upper_forbid, upper_label = _resolve_layer_spec(
+                args.upper, stratum_graph
+            )
+            if not lower_prefixes:
+                return QueryResult.from_lines(
+                    ["boundary: --lower matched no stratum or module prefix"],
+                    {"error": "missing --lower"},
+                )
+            if not upper_prefixes:
+                # Default upper to all modules outside lower
+                upper_prefixes = tuple(
+                    sorted(
+                        {
+                            mod.split(".", 1)[0]
+                            for mod in sym_graph.module_paths
+                            if not any(
+                                mod == lp or mod.startswith(f"{lp}.") for lp in lower_prefixes
+                            )
+                        }
+                    )
+                )
+                upper_label = "non-" + lower_label
+            plans.append(
+                sym_graph.plan_boundary(
+                    lower_prefixes=lower_prefixes,
+                    upper_prefixes=upper_prefixes,
+                    forbid_externals=lower_forbid | frozenset(extra_forbid),
+                    lower_label=lower_label,
+                    upper_label=upper_label,
+                )
+            )
+        elif stratum_graph.has_strata:
+            # Plan every illegal lower -> upper stratum pair across the declared DAG!
+            for lower_decl in stratum_graph.strata:
+                upper_strata = [
+                    other
+                    for other in stratum_graph.strata
+                    if other.name != lower_decl.name
+                    and not stratum_graph.allows(lower_decl.name, other.name)
+                ]
+                upper_prefixes = tuple(
+                    dict.fromkeys(p for u in upper_strata for p in u.modules)
+                )
+                has_constraint = bool(upper_prefixes or lower_decl.forbid_external or extra_forbid)
+                if not has_constraint:
+                    continue
+                upper_label = ",".join(u.name for u in upper_strata) or "(externals)"
+                plans.append(
+                    sym_graph.plan_boundary(
+                        lower_prefixes=lower_decl.modules,
+                        upper_prefixes=upper_prefixes,
+                        forbid_externals=lower_decl.forbid_external | frozenset(extra_forbid),
+                        lower_label=lower_decl.name,
+                        upper_label=upper_label,
+                    )
+                )
+        else:
+            return QueryResult.from_lines(
+                [
+                    "No [tool.nominal-refactor-advisor.strata] declared in pyproject.toml and no --lower/--upper supplied.",
+                    "Usage: nra boundary --lower <stratum-or-pkg> --upper <stratum-or-pkg> [--forbid-external numpy,torch] [ROOT]",
+                ],
+                {"plans": [], "stratum_audit": None},
+            )
+
+        lines: list[str] = []
+        for plan in plans:
+            lines.extend(_format_plan_lines(plan, limit=limit))
+            lines.append("")
+
+        bounds_payload: dict[str, object] | None = None
+        if stratum_graph.has_strata:
+            bounds_map = sym_graph.evaluate_strata(stratum_graph)
+            ordered_bounds = sorted(
+                bounds_map.values(),
+                key=lambda b: (b.symbol.file_path, b.symbol.line, b.symbol.fqn),
+            )
+            lines.extend(_format_stratum_bounds_lines(ordered_bounds, limit=limit))
+            bounds_payload = {
+                "inverted": [
+                    {
+                        "symbol": b.symbol.fqn,
+                        "file": b.symbol.file_path,
+                        "line": b.symbol.line,
+                        "declared": b.declared_stratum,
+                        "min_legal": list(b.min_legal_strata),
+                        "max_caller": list(b.max_caller_strata),
+                    }
+                    for b in ordered_bounds
+                    if b.is_inverted
+                ],
+                "misplaced": [
+                    {
+                        "symbol": b.symbol.fqn,
+                        "file": b.symbol.file_path,
+                        "line": b.symbol.line,
+                        "declared": b.declared_stratum,
+                        "feasible": list(b.feasible_strata),
+                    }
+                    for b in ordered_bounds
+                    if b.is_misplaced
+                ],
+            }
+
+        payload: dict[str, object] = {
+            "plans": [p.to_json_dict() for p in plans],
+            "stratum_audit": bounds_payload,
+        }
+        return QueryResult.from_lines(lines, payload)
+
+
+__all__ = ("BoundaryQueryVerb",)

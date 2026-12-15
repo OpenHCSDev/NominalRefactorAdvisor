@@ -223,4 +223,5 @@ class FamilyAuthorityResidualStandaloneSynthesizer(
             "numbered_sibling",
             "structural_confusability",
             "dataclass_field_shadowed_by_descriptor",
+            "stratum_boundary_violation",
         )
