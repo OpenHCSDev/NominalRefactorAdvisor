@@ -48,7 +48,7 @@ from itertools import chain
 from pathlib import Path
 from time import perf_counter
 from types import ModuleType
-from typing import TYPE_CHECKING, ClassVar
+from typing import cast, TYPE_CHECKING, ClassVar
 from uuid import uuid4
 
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
@@ -102,6 +102,8 @@ if TYPE_CHECKING:
     from mypy.nodes import Expression, MypyFile
     from mypy.options import Options
     from mypy.plugin import Plugin
+    from mypy.build import BuildManager
+    from mypy.plugin import ChainedPlugin
     from mypy.server.update import FineGrainedBuildManager
 
     from mypy.types import Type
@@ -2159,6 +2161,7 @@ class _FineGrainedSessionDiskCache:
                         fscache=compiler_sources.filesystem,
                         extra_plugins=list(_deserialized_builtins_plugins(options)),
                     )
+            _finalize_deserialized_builtins_repair(result.manager)
             manager: FineGrainedBuildManager = update_mod.FineGrainedBuildManager(result)
             return manager, compiler_sources, options, temp_dir
         except (OSError, sqlite3.Error):
@@ -3960,6 +3963,18 @@ def _deserialized_builtins_plugins(options: Options) -> list[Plugin]:
         },
     )
     return [plugin_cls(options)]
+
+
+def _finalize_deserialized_builtins_repair(manager: BuildManager) -> None:
+    """Run the builtins repair once after `build.build` and detach the temporary
+    Python hook plugin so subsequent isolated type exports stay in compiled mypyc."""
+    _DeserializedBuiltinsRepair(modules=manager.modules).repair()
+    plugins = cast("ChainedPlugin", manager.plugin)._plugins
+    plugins[:] = [
+        entry
+        for entry in plugins
+        if type(entry).__name__ != "_DeserializedBuiltinsPropertyPlugin"
+    ]
 
 
 def _mypy_cache_db_relative_path(options: Options) -> Path:

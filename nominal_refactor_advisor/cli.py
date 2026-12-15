@@ -4910,10 +4910,12 @@ class FullScan(CacheStatusOutcome, IdentifiedOutcome):
         analysis_cache_dir: Path | None,
     ) -> CodemodSourceSnapshot:
         if eligibility.can_use_cached_source_context:
+            context = CodemodSourceContext.from_modules(self.modules, self.findings)
             CodemodSourceContextCache(analysis_cache_dir).store(
                 self.cache_identity,
-                CodemodSourceContext.from_modules(self.modules, self.findings),
+                context,
             )
+            return context.snapshot_for_findings(self.findings)
         return CodemodSourceSnapshot.from_modules(self.modules, self.findings)
 
 
