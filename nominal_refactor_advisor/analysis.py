@@ -3224,7 +3224,31 @@ def _analyze_compact_roots_with_cache_body(
         )
 
     if not aggregate_lookup.status.is_hit:
+        has_compact_report_filter = (
+            report_scope is not None and report_scope.has_report_filter
+        )
         for detector_type in partition.compact_global_detector_types:
+            if has_compact_report_filter:
+                unfocused_detector_identity = (
+                    GlobalDetectorAnalysisCacheIdentity.from_global_context(
+                        config,
+                        detector_type,
+                        global_context_signature,
+                        roots,
+                    )
+                )
+                unfocused_detector_lookup = analysis_cache.load(
+                    unfocused_detector_identity
+                )
+                unfocused_detector_findings = (
+                    unfocused_detector_lookup.status.cached_findings(
+                        unfocused_detector_lookup.findings
+                    )
+                )
+                if unfocused_detector_findings is not None:
+                    global_cache_hit_count += 1
+                    extend_report_findings(unfocused_detector_findings)
+                    continue
             detector_identity = GlobalDetectorAnalysisCacheIdentity.from_global_context(
                 config,
                 detector_type,
@@ -6139,6 +6163,55 @@ class IncrementalAnalysisCacheResolver:
             )
             if focused_semantic_detector or focused_scope_detector:
                 assert self._report_scope is not None
+                unfocused_identity = (
+                    GlobalDetectorAnalysisCacheIdentity.from_global_context(
+                        self._config,
+                        detector_type,
+                        context_signature,
+                        self._cache_identity.presentation_roots,
+                    )
+                )
+                unfocused_lookup = self._analysis_cache.load(unfocused_identity)
+                unfocused_findings = unfocused_lookup.status.cached_findings(
+                    unfocused_lookup.findings
+                )
+                if unfocused_findings is not None:
+                    hit_count += 1
+                    findings.extend(
+                        finding
+                        for finding in unfocused_findings
+                        if any(
+                            self._report_scope.includes_report_file_path(item.file_path)
+                            for item in finding.evidence
+                        )
+                    )
+                    continue
+                unfocused_projection_identity = self._projection_cache_identity(
+                    detector_type,
+                    has_report_filter=False,
+                )
+                if unfocused_projection_identity is not None:
+                    unfocused_projection_lookup = self._analysis_cache.load(
+                        unfocused_projection_identity
+                    )
+                    unfocused_projection_findings = (
+                        unfocused_projection_lookup.status.cached_findings(
+                            unfocused_projection_lookup.findings
+                        )
+                    )
+                    if unfocused_projection_findings is not None:
+                        hit_count += 1
+                        findings.extend(
+                            finding
+                            for finding in unfocused_projection_findings
+                            if any(
+                                self._report_scope.includes_report_file_path(
+                                    item.file_path
+                                )
+                                for item in finding.evidence
+                            )
+                        )
+                        continue
                 context_signature = self._report_scope.focused_context_signature(
                     context_signature
                 )

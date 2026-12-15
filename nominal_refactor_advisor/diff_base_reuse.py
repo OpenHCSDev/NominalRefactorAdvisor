@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 import hashlib
 from pathlib import Path
@@ -12,6 +12,7 @@ import pickle
 
 from nominal_refactor_advisor.analysis import (
     DetectorConfig,
+    SortedFindingsAuthority,
     default_detector_types_for_analysis,
 )
 from nominal_refactor_advisor.analysis_cache import PythonVersion
@@ -88,14 +89,12 @@ def relative_declaration_files_digest(
 
 
 @dataclass(frozen=True, kw_only=True)
-class DiffBaselineKey(
+class DiffCommitBaselineKey(
     CommitCodeIdentity,
     AnalysisTargetFields,
-    ReuseKey[tuple[RefactorFinding, ...]],
 ):
-    """Worktree-independent identity for pre-rename, repo-relative baseline findings."""
+    """Scope-invariant merge-base snapshot identity shared across all report roots for one commit."""
 
-    report_roots: tuple[str, ...]
     base_sources: str
     declarations: str
     source_policy: PythonSourcePathPolicy
@@ -113,15 +112,11 @@ class DiffBaselineKey(
         config: DetectorConfig,
         source_policy: PythonSourcePathPolicy,
         code: str,
-    ) -> DiffBaselineKey:
+    ) -> DiffCommitBaselineKey:
         roots = base_scope.analysis_roots
         return cls(
             fork_point=fork_point,
             analysis_roots=semantic_root_labels(roots),
-            report_roots=tuple(
-                checkout_relative_path(root, roots)
-                for root in base_scope.report_roots
-            ),
             base_sources=relative_module_sources_digest(base_modules, roots),
             declarations=relative_declaration_files_digest(
                 base_modules, repo_root, declaration_names
@@ -132,6 +127,14 @@ class DiffBaselineKey(
             code=code,
         )
 
+
+@dataclass(frozen=True)
+class DiffRootBaselineKey(ReuseKey[tuple[RefactorFinding, ...]]):
+    """Per-report-root merge-base baseline identity so adding/removing changed files reuses cached roots."""
+
+    commit: DiffCommitBaselineKey
+    report_root: str | None
+
     @cached_property
     def cache_token(self) -> str:
         return hashlib.blake2s(repr(self).encode("utf-8"), digest_size=16).hexdigest()
@@ -141,60 +144,90 @@ class DiffBaselineKey(
 
 
 @dataclass(frozen=True)
-class _PersistedDiffBaseline:
-    """Validated sharded disk entry for one exact `DiffBaselineKey`."""
-
-    key: DiffBaselineKey
-    findings: tuple[RefactorFinding, ...]
-
-
-@dataclass(frozen=True)
 class DiffBaselineStore:
-    """256-bucket sharded disk persistence backing `ResultReuse.baselines`."""
+    """256-bucket sharded disk persistence backing `ResultReuse.baselines` per report root."""
 
     analysis_cache_dir: Path | None
 
-    def _entry_path(self, key: DiffBaselineKey) -> Path | None:
+    def _entry_path(self, key: DiffRootBaselineKey) -> Path | None:
         if self.analysis_cache_dir is None:
             return None
         token = key.cache_token
         return self.analysis_cache_dir / "diff-baselines" / token[:2] / f"{token}.pkl"
 
-    def load(self, key: DiffBaselineKey) -> tuple[RefactorFinding, ...] | None:
+    def load(self, key: DiffRootBaselineKey) -> tuple[RefactorFinding, ...] | None:
         path = self._entry_path(key)
         if path is None:
             return None
         try:
-            raw: object = pickle.loads(path.read_bytes())
-        except FileNotFoundError:
+            saved_key, findings = pickle.loads(path.read_bytes())
+            if saved_key != key:
+                return None
+            return tuple(findings)
+        except (OSError, EOFError, pickle.UnpicklingError, AttributeError, TypeError, ValueError):
             return None
-        if not isinstance(raw, _PersistedDiffBaseline) or raw.key != key:
-            return None
-        return raw.findings
 
-    def store(self, key: DiffBaselineKey, findings: tuple[RefactorFinding, ...]) -> None:
+    def store(self, key: DiffRootBaselineKey, findings: tuple[RefactorFinding, ...]) -> None:
         path = self._entry_path(key)
         if path is None:
             return
         path.parent.mkdir(parents=True, exist_ok=True)
-        payload = _PersistedDiffBaseline(key=key, findings=findings)
-        _replace_atomically(path, pickle.dumps(payload, protocol=pickle.HIGHEST_PROTOCOL))
+        _replace_atomically(
+            path, pickle.dumps((key, findings), protocol=pickle.HIGHEST_PROTOCOL)
+        )
 
-    def recall(
+    def recall_roots(
         self,
-        key: DiffBaselineKey,
-        compute: Callable[[], tuple[RefactorFinding, ...]],
+        commit_key: DiffCommitBaselineKey,
+        report_roots: Sequence[str | None],
+        compute_missing: Callable[
+            [tuple[str | None, ...]], Mapping[str | None, tuple[RefactorFinding, ...]]
+        ],
     ) -> tuple[RefactorFinding, ...]:
-        def load_or_compute() -> tuple[RefactorFinding, ...]:
-            persisted = self.load(key)
-            if persisted is not None:
-                return persisted
-            findings = compute()
-            self.store(key, findings)
-            return findings
+        ordered_roots = tuple(dict.fromkeys(report_roots))
+        if not ordered_roots:
+            return ()
+        root_keys = tuple(
+            DiffRootBaselineKey(commit=commit_key, report_root=root) for root in ordered_roots
+        )
+        root_key_by_reuse: dict[ReuseKey[tuple[RefactorFinding, ...]], DiffRootBaselineKey] = {
+            key: key for key in root_keys
+        }
 
-        return ResultReuse.baselines.recall(key, load_or_compute)
+        def load_or_compute_missing(
+            missing_keys: tuple[ReuseKey[tuple[RefactorFinding, ...]], ...],
+        ) -> dict[ReuseKey[tuple[RefactorFinding, ...]], tuple[RefactorFinding, ...]]:
+            resolved: dict[ReuseKey[tuple[RefactorFinding, ...]], tuple[RefactorFinding, ...]] = {}
+            still_missing: list[DiffRootBaselineKey] = []
+            for reuse_key in missing_keys:
+                key = root_key_by_reuse[reuse_key]
+                persisted = self.load(key)
+                if persisted is not None:
+                    resolved[key] = persisted
+                else:
+                    still_missing.append(key)
+            if still_missing:
+                computed = compute_missing(tuple(key.report_root for key in still_missing))
+                for key in still_missing:
+                    findings = tuple(computed.get(key.report_root, ()))
+                    self.store(key, findings)
+                    resolved[key] = findings
+            return resolved
 
+        recalled = ResultReuse.baselines.recall_many(root_keys, load_or_compute_missing)
+        if len(root_keys) == 1:
+            return recalled[root_keys[0]]
+        unique_findings: list[RefactorFinding] = []
+        seen: set[RefactorFinding] = set()
+        for key in root_keys:
+            for finding in recalled[key]:
+                unnumbered = (
+                    finding if not finding.occurrence else replace(finding, occurrence=0)
+                )
+                if unnumbered not in seen:
+                    seen.add(unnumbered)
+                    unique_findings.append(unnumbered)
+        return tuple(SortedFindingsAuthority.sort(unique_findings))
 
 def _eligible_carry_forward_detectors(
     config: DetectorConfig,
