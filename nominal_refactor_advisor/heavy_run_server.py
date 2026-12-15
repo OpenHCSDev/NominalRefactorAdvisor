@@ -175,20 +175,28 @@ def _run_in_this_process(request: HeavyRequest) -> HeavyAnswer:
 class HeavyRunConfig(ZMQConfig):
     """The server's address, one per code/environment and cache home, apart from OpenHCS's.
 
-    Its sockets live in the user's runtime directory (`$XDG_RUNTIME_DIR`, else the temporary
-    directory), in a directory named for the cache home and loaded runtime. Not under the cache home:
-    a Unix socket path holds at most 107 bytes, and a cache home a user chooses can be longer,
-    which killed the server at startup (nra-forge, #nra 31189); and the cache sweep evicts
-    directories there, which removed a live server's sockets."""
+    Its sockets live in the user's OS runtime directory (`/run/user/<uid>` when writable,
+    else `$XDG_RUNTIME_DIR`, else the temporary directory), in a directory named for the cache
+    home and loaded runtime. Preferring `/run/user/<uid>` prevents ad-hoc `$XDG_RUNTIME_DIR`
+    overrides from spawning duplicate heavy-run servers and zygotes on one host. Not under the
+    cache home: a Unix socket path holds at most 107 bytes, and a cache home a user chooses can
+    be longer, which killed the server at startup (nra-forge, #nra 31189); and the cache sweep
+    evicts directories there, which removed a live server's sockets."""
 
     app_name: str = "nra"
     code: str = field(default_factory=code_identity)
 
+    @staticmethod
+    def _runtime_socket_base() -> Path:
+        uid_runtime = Path(f"/run/user/{os.getuid()}")
+        if uid_runtime.is_dir() and os.access(uid_runtime, os.W_OK | os.X_OK):
+            return uid_runtime
+        return Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir())
+
     def socket_root(self) -> Path:
         cache_home = str(advisor_cache_layout.persistent_cache_home().resolve())
         digest = hashlib.sha256(f"{cache_home}:{self.code}".encode()).hexdigest()[:12]
-        runtime = os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()
-        return Path(runtime) / f"nra-heavy-run-{digest}"
+        return self._runtime_socket_base() / f"nra-heavy-run-{digest}"
 
 
 class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
@@ -201,8 +209,8 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
 
     _server_type = "nra-heavy-run"
     idle_seconds: ClassVar[float] = 180.0
-    kept_reports: ClassVar[int] = 8
-    kept_baselines: ClassVar[int] = 16
+    kept_reports: ClassVar[int] = 4
+    kept_baselines: ClassVar[int] = 8
     queue_threads: ClassVar[int] = 8
 
     def __init__(self) -> None:
