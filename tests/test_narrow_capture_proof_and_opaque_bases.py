@@ -149,3 +149,96 @@ def test_require_param_distinguishes_opaque_external_base_from_known_override(tm
     text = str(exc_info.value)
     assert "opaque external base" in text
     assert "overrides" not in text
+
+
+
+def test_two_file_nested_function_rename_skips_unrelated_super_init(tmp_path: Path) -> None:
+    """Repro 69965/70736: two-file nested receiver rename skips FrameProbe.__init__ super().__init__."""
+    from nominal_refactor_advisor.ast_tools import parse_python_modules
+    from nominal_refactor_advisor.codemod_call_binding import (
+        ChangedCallBindingProof,
+        _NestedEscapeVisitor,
+        _NestedFunctionScopeVisitor,
+    )
+    from nominal_refactor_advisor.codemod_call_binding import SourceProductFlowRepository
+
+    before_a = (
+        "from external_qt import QObject\n"
+        "class Handle:\n"
+        "    def _run(self) -> int:\n"
+        "        return 1\n"
+        "class FrameProbe(QObject):\n"
+        "    def __init__(self, application: object) -> None:\n"
+        "        super().__init__(application)\n"
+        "class TimedHandles:\n"
+        "    def install(self) -> None:\n"
+        "        orig = Handle._run\n"
+        "        def timed_run(handle: Handle) -> int:\n"
+        "            return orig(handle)\n"
+        "        Handle._run = timed_run\n"
+        "        timed_run(Handle())\n"
+    )
+    after_a = before_a.replace(
+        "def timed_run(handle: Handle) -> int:\n            return orig(handle)",
+        "def timed_run(self: Handle) -> int:\n            return orig(self)",
+    )
+    before_b = (
+        "class OtherHandle:\n"
+        "    def _step(self) -> int:\n"
+        "        return 2\n"
+        "class OtherInstaller:\n"
+        "    def install(self) -> None:\n"
+        "        orig = OtherHandle._step\n"
+        "        def timed_step(handle: OtherHandle) -> int:\n"
+        "            return orig(handle)\n"
+        "        OtherHandle._step = timed_step\n"
+        "        timed_step(OtherHandle())\n"
+    )
+    after_b = before_b.replace(
+        "def timed_step(handle: OtherHandle) -> int:\n            return orig(handle)",
+        "def timed_step(self: OtherHandle) -> int:\n            return orig(self)",
+    )
+
+    fa = tmp_path / "frame_probe.py"
+    fb = tmp_path / "other_probe.py"
+    fa.write_text(before_a, encoding="utf-8")
+    fb.write_text(before_b, encoding="utf-8")
+    before_mods = parse_python_modules(tmp_path).modules
+    fa.write_text(after_a, encoding="utf-8")
+    fb.write_text(after_b, encoding="utf-8")
+    after_mods = parse_python_modules(tmp_path).modules
+
+    scope_visitor = _NestedFunctionScopeVisitor(after_mods[0].module_name)
+    scope_visitor.visit(after_mods[0].module)
+    loc = scope_visitor.nested[f"{after_mods[0].module_name}.TimedHandles.install.timed_run"]
+    esc = _NestedEscapeVisitor("timed_run", loc.nested_node)
+    esc.visit(loc.enclosing_node)
+    assert not esc.unbounded
+    assert esc.escaped_attrs == {"_run"}
+    assert esc.escaped_targets == {"Handle"}
+
+    proof = ChangedCallBindingProof(
+        before=SourceProductFlowRepository.from_modules(before_mods),
+        after=SourceProductFlowRepository.from_modules(after_mods),
+        modules=after_mods,
+        before_modules=before_mods,
+    )
+    summaries = proof._nested_escape_summary_by_file({m.file_path: m for m in after_mods})
+    summary_a = summaries[after_mods[0].file_path]
+    assert not summary_a.unbounded_escape
+    assert summary_a.escaped_attr_names == frozenset({"_run"})
+    assert summary_a.escaped_target_names == frozenset({"Handle"})
+    assert proof._is_unreachable_nested_call(
+        after_mods[0],
+        f"{after_mods[0].module_name}.FrameProbe.__init__",
+        7,
+        summary_a,
+        {},
+    )
+    assert not proof._is_unreachable_nested_call(
+        after_mods[0],
+        f"{after_mods[0].module_name}.TimedHandles.install",
+        14,
+        summary_a,
+        {},
+    )
