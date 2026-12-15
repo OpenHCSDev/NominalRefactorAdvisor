@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 from collections import Counter, defaultdict, deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from functools import cache
 from dataclasses import dataclass, field, replace
 import hashlib
@@ -1181,6 +1181,7 @@ class DiffBaseReport(DataclassJsonReport):
     touched_family_contexts: tuple[TouchedClassFamilyContext, ...] = ()
     omitted_changed_files: tuple[str, ...] = ()
     partial_class_survivors: tuple[RefactorFinding, ...] = ()
+    unlocked_cascade_findings: tuple[RefactorFinding, ...] = ()
     refactor_frontier: RefactorPlanFrontier = field(
         default_factory=lambda: RefactorPlanFrontier.from_plans(())
     )
@@ -1241,8 +1242,11 @@ class DiffBaseReport(DataclassJsonReport):
             "",
             (
                 f"Changed Python files: {len(self.changed_files)} | "
-                f"NEW: {len(self.new_findings)} | "
-                f"GONE: {len(self.gone_findings)} | "
+                f"NEW: {len(self.new_findings)}"
+                f"{f' (~{sum(_estimated_removable_loc(f) for f in self.new_findings)} LOC)' if sum(_estimated_removable_loc(f) for f in self.new_findings) > 0 else ''} | "
+                f"GONE: {len(self.gone_findings)}"
+                f"{f' (~{sum(_estimated_removable_loc(f) for f in self.gone_findings)} LOC)' if sum(_estimated_removable_loc(f) for f in self.gone_findings) > 0 else ''} | "
+                f"{f'CASCADE: {len(self.unlocked_cascade_findings)} | ' if self.unlocked_cascade_findings else ''}"
                 f"UNCHANGED: {self.unchanged_count}{touched_note}{class_complete_note} | "
                 f"Wall: {self.total_seconds:.2f}s "
                 f"(head {self.head_seconds:.2f}s, base {self.base_seconds:.2f}s)"
@@ -1338,6 +1342,17 @@ class DiffBaseReport(DataclassJsonReport):
             for finding in sorted(self.new_findings, key=finding_leverage_sort_key):
                 lines.append(_finding_line(finding))
                 lines.append(_fix_line(finding))
+        if self.unlocked_cascade_findings:
+            lines.append("")
+            lines.append(
+                f"## UNLOCKED CASCADE FOLLOW-UPS ({len(self.unlocked_cascade_findings)}; "
+                "not a regression — exposed by folding a consumer in this diff)"
+            )
+            for finding in sorted(
+                self.unlocked_cascade_findings, key=finding_leverage_sort_key
+            ):
+                lines.append(_finding_line(finding))
+                lines.append(_fix_line(finding))
         if self.unverified_zero_caller_candidates:
             scanned_n = self.unverified_zero_caller_candidates[0].scanned_module_count
             roots_label = ", ".join(f"`{root}`" for root in self.uncovered_context_roots)
@@ -1398,18 +1413,87 @@ class DiffBaseReport(DataclassJsonReport):
         return "\n".join(lines)
 
 
+def _estimated_removable_loc(finding: RefactorFinding) -> int:
+    """Estimated removable LOC for leverage ranking and summary reporting."""
+
+    delta = finding.metrics.impact_delta
+    if delta is None:
+        return 0
+    return max(0, int(delta.upper_bound_removable_loc or delta.lower_bound_removable_loc or 0))
+
+
+def _class_subclass_counts(modules: Iterable[ParsedModule]) -> dict[str, int]:
+    """Count direct subclass declarations by base simple name across parsed modules."""
+
+    counts: dict[str, int] = {}
+    defined: set[str] = set()
+    for module in modules:
+        for node in ast.walk(module.module):
+            if not isinstance(node, ast.ClassDef):
+                continue
+            defined.add(node.name)
+            for base in node.bases:
+                base_node = base.value if isinstance(base, ast.Subscript) else base
+                if isinstance(base_node, ast.Name):
+                    counts[base_node.id] = counts.get(base_node.id, 0) + 1
+                elif isinstance(base_node, ast.Attribute):
+                    counts[base_node.attr] = counts.get(base_node.attr, 0) + 1
+    return {name: counts.get(name, 0) for name in defined}
+
+
+def _split_unlocked_cascade_findings(
+    new_findings: tuple[RefactorFinding, ...],
+    gone_findings: tuple[RefactorFinding, ...],
+    *,
+    base_modules: Iterable[ParsedModule],
+    head_modules: Iterable[ParsedModule],
+) -> tuple[tuple[RefactorFinding, ...], tuple[RefactorFinding, ...]]:
+    """Separate newly exposed `single_consumer_mixin` cascade follow-ups from true regressions.
+
+    When folding a consumer in this diff drops a pre-existing base class from >=2 consumers
+    down to 1, the newly surfaced `single_consumer_mixin` is an unlocked cascade chain rather
+    than an introduced regression.
+    """
+
+    if not gone_findings or not any(
+        finding.pattern_id is PatternId.SINGLE_CONSUMER_MIXIN for finding in new_findings
+    ):
+        return new_findings, ()
+    base_counts = _class_subclass_counts(base_modules)
+    head_counts = _class_subclass_counts(head_modules)
+    remaining_new: list[RefactorFinding] = []
+    cascades: list[RefactorFinding] = []
+    for finding in new_findings:
+        if finding.pattern_id is PatternId.SINGLE_CONSUMER_MIXIN:
+            primary = finding.primary_evidence
+            class_name = primary.symbol.rpartition(".")[2] if primary is not None else ""
+            if (
+                class_name
+                and class_name in base_counts
+                and base_counts[class_name] >= 2
+                and head_counts.get(class_name, 0) < base_counts[class_name]
+            ):
+                cascades.append(finding)
+                continue
+        remaining_new.append(finding)
+    return tuple(remaining_new), tuple(cascades)
+
+
 def _finding_line(finding: RefactorFinding) -> str:
     loc = finding.primary_evidence
     where = f"{loc.file_path}:{loc.line}" if loc is not None else ""
-    return f"- [{finding.detector_id}] `{where}` {finding.title} — {finding.summary}"
+    est_loc = _estimated_removable_loc(finding)
+    loc_tag = f" (~{est_loc} LOC)" if est_loc > 0 else ""
+    return f"- [{finding.detector_id}]{loc_tag} `{where}` {finding.title} — {finding.summary}"
 
 
 def finding_leverage_sort_key(
     finding: RefactorFinding,
-) -> tuple[int, int, int, str, str]:
-    """Order highest-leverage global refactors first: widest file/site blast radius,
-    then 1-command codemod-covered findings, then stable detector/location tie-break."""
+) -> tuple[int, int, int, int, str, str]:
+    """Order highest-leverage global refactors first: estimated removable LOC,
+    widest file/site blast radius, then 1-command codemod-covered findings."""
 
+    est_loc = _estimated_removable_loc(finding)
     files = len({loc.file_path for loc in finding.evidence})
     sites = len(finding.evidence)
     has_codemod = (
@@ -1418,7 +1502,7 @@ def finding_leverage_sort_key(
     )
     primary = finding.primary_evidence
     where = f"{primary.file_path}:{primary.line}" if primary is not None else ""
-    return (-files, -sites, 0 if has_codemod else 1, finding.detector_id, where)
+    return (-est_loc, -files, -sites, 0 if has_codemod else 1, finding.detector_id, where)
 
 
 def _batch_fix_banner(findings: Sequence[RefactorFinding]) -> str | None:
@@ -3162,6 +3246,12 @@ def run_diff_base_analysis(
                         source_policy=source_policy,
                     )
                 )
+                new_findings, unlocked_cascade_findings = _split_unlocked_cascade_findings(
+                    new_findings,
+                    gone_findings,
+                    base_modules=base_modules,
+                    head_modules=head_modules,
+                )
                 unchanged_count = len(unchanged_findings) + surviving_unchanged
                 class_complete_report: ClassCompleteAuditReport | None = None
                 if class_complete or explicit_class_detector_ids:
@@ -3332,6 +3422,7 @@ def run_diff_base_analysis(
                     touched_family_contexts=touched_family_contexts,
                     omitted_changed_files=diff_scope.omitted_changed_files,
                     partial_class_survivors=partial_class_survivors,
+                unlocked_cascade_findings=unlocked_cascade_findings,
                     refactor_frontier=_build_diff_refactor_frontier(
                         (*new_findings, *partial_class_survivors, *touched_symbol_existing),
                         repo_root,

@@ -1104,12 +1104,36 @@ class SourceIndexBuildAuthority:
             self.modules,
             AstTargetDigestFamily,
         )
-        CollectedFamilyCacheContext.preload_family_batches(
-            self.modules, AstTargetDigestFamily
-        )
         targets: list[AstTargetDigest] = []
-        for module in self.modules:
-            targets.extend(module.family_batch(AstTargetDigestFamily).items)
+        for module, file_digest in zip(self.modules, files, strict=True):
+            cached = module.family_batch(AstTargetDigestFamily).items
+            if cached and cached[0].file_id != file_digest.file_id:
+                file_id = file_digest.file_id
+                file_path = file_digest.file_path
+                targets.extend(
+                    AstTargetDigest(
+                        target_id=STABLE_ID_AUTHORITY.ast_target_id(
+                            file_path=file_path,
+                            node_kind=item.node_kind,
+                            qualname=item.qualname,
+                            line=item.line,
+                            end_line=item.end_line,
+                        ),
+                        file_id=file_id,
+                        file_path=file_path,
+                        node_kind=item.node_kind,
+                        name=item.name,
+                        qualname=item.qualname,
+                        line=item.line,
+                        end_line=item.end_line,
+                        parameters=item.parameters,
+                        decorators=item.decorators,
+                        base_names=item.base_names,
+                    )
+                    for item in cached
+                )
+            else:
+                targets.extend(cached)
         source_index = SourceIndex(
             files=files,
             ast_targets=tuple(targets),

@@ -315,14 +315,15 @@ class CompositeSlot:
             except NeedsInput as refused:
                 refusals.append(f"slot {slot}: {refused}")
                 continue
-            if not changed:
+            reason = None if not changed else cls.mro_change_reason(snapshot, changed)
+            if reason is None:
                 owner_source = snapshot.sources_by_file_path[owner.file_path]
                 spelled = tuple(
                     ClassHeaderSpanSourceAuthority.item_source_in(owner_source, listed.nodes[index])
                     for index in kept
                 )
                 return cls(listed, bundle, composite.symbol, (*spelled[:slot], composite.name, *spelled[slot:]))
-            refusals.append(f"slot {slot}: " + cls.moved_owner(snapshot, changed))
+            refusals.append(f"slot {slot}: {reason}")
         raise NeedsInput(
             f"No slot for `{composite.name}` in `{owner.qualname}`'s bases keeps its MRO lookups: "
             + "; ".join(refusals),
@@ -330,20 +331,155 @@ class CompositeSlot:
         )
 
     @staticmethod
-    def moved_owner(
-        snapshot: CodemodSourceSnapshot, changed: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...]
-    ) -> str:
-        """The first member whose owner the new order changes, else the order change."""
+    def _is_order_independent_mro_read(
+        attr_node: ast.Attribute, parents: dict[ast.AST, ast.AST]
+    ) -> bool:
+        parent = parents.get(attr_node)
+        if isinstance(parent, ast.Compare):
+            return (
+                len(parent.ops) == 1
+                and isinstance(parent.ops[0], ast.In | ast.NotIn)
+                and len(parent.comparators) == 1
+                and parent.comparators[0] is attr_node
+            )
+        target: ast.AST = attr_node
+        if (
+            isinstance(parent, ast.Subscript)
+            and parent.value is attr_node
+            and isinstance(parent.slice, ast.Slice)
+            and isinstance(parent.slice.lower, ast.Constant)
+            and parent.slice.lower.value == 1
+            and parent.slice.upper is None
+            and parent.slice.step is None
+        ):
+            target = parent
+            parent = parents.get(target)
+        if isinstance(parent, ast.comprehension) and parent.iter is target:
+            comp_owner = parents.get(parent)
+            if isinstance(comp_owner, ast.SetComp):
+                return True
+            if isinstance(comp_owner, ast.GeneratorExp):
+                call = parents.get(comp_owner)
+                if (
+                    isinstance(call, ast.Call)
+                    and isinstance(call.func, ast.Name)
+                    and call.func.id in {"any", "all", "set", "frozenset"}
+                ):
+                    return True
+        return False
+
+    @classmethod
+    def _class_body_nodes(cls, class_node: ast.ClassDef) -> tuple[list[ast.AST], dict[ast.AST, ast.AST]]:
+        nodes: list[ast.AST] = []
+        parents: dict[ast.AST, ast.AST] = {}
+        stack: list[ast.AST] = list(class_node.body)
+        for stmt in class_node.body:
+            parents[stmt] = class_node
+        while stack:
+            current = stack.pop()
+            if isinstance(current, ast.ClassDef):
+                continue
+            nodes.append(current)
+            for child in ast.iter_child_nodes(current):
+                parents[child] = current
+                stack.append(child)
+        return nodes, parents
+
+    @classmethod
+    def mro_change_reason(
+        cls,
+        snapshot: CodemodSourceSnapshot,
+        changed: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...],
+    ) -> str | None:
+        """Return why an MRO order change is observable, or None when semantically equivalent."""
 
         resolver = MemberResolver(snapshot)
+        class_index = snapshot.class_overlap_verdicts.class_index
+        inert_external = frozenset({"builtins.object", "abc.ABC", "typing.Generic"})
+
+        def next_owner(tail: tuple[str, ...], attr: str) -> str | None:
+            for candidate in tail:
+                if class_index.class_for(candidate) is None:
+                    if candidate in inert_external:
+                        continue
+                    return candidate
+                if attr in resolver.own_members(candidate):
+                    return candidate
+            return None
+
         for symbol, before, after in changed:
             own = resolver.own_members(symbol)
             for member in sorted(resolver.offered_members(before)):
                 old, new = resolver.answer(member, before, own), resolver.answer(member, after, own)
                 if old != new:
                     return f"`{symbol}.{member}` would be answered by `{new}` instead of `{old}`"
-        symbol, before, after = changed[0]
-        return f"`{symbol}`'s MRO {list(before)} would become {list(after)}"
+            if set(before) != set(after):
+                return f"`{symbol}`'s MRO {list(before)} would become {list(after)}"
+            pos_before = {c: i for i, c in enumerate(before)}
+            pos_after = {c: i for i, c in enumerate(after)}
+            swapped = {
+                c
+                for i, a in enumerate(before)
+                for b in before[i + 1 :]
+                if pos_after[a] > pos_after[b]
+                for c in (a, b)
+            }
+            if not swapped:
+                continue
+            max_swapped_pos = max(pos_before[c] for c in swapped)
+            for cls_sym in before:
+                if class_index.class_for(cls_sym) is None:
+                    if cls_sym in swapped or pos_before[cls_sym] < max_swapped_pos:
+                        return f"`{symbol}`'s MRO {list(before)} would become {list(after)}"
+                    continue
+            if class_index.class_for(symbol) is not None:
+                overlap_sym = OverlapClass.for_symbol(snapshot, symbol)
+                if overlap_sym.facts.dataclass_declaration is not None:
+                    before_dc = tuple(
+                        c
+                        for c in before
+                        if class_index.class_for(c) is not None
+                        and OverlapClass.for_symbol(snapshot, c).facts.own_dataclass_field_names
+                    )
+                    after_dc = tuple(
+                        c
+                        for c in after
+                        if class_index.class_for(c) is not None
+                        and OverlapClass.for_symbol(snapshot, c).facts.own_dataclass_field_names
+                    )
+                    if before_dc != after_dc:
+                        return f"`{symbol}`'s dataclass base field order would change"
+            for cls_sym in before:
+                if class_index.class_for(cls_sym) is None:
+                    continue
+                overlap_cls = OverlapClass.for_symbol(snapshot, cls_sym)
+                nodes, parents = cls._class_body_nodes(overlap_cls.node)
+                old_tail = before[pos_before[cls_sym] + 1 :]
+                new_tail = after[pos_after[cls_sym] + 1 :]
+                for node in nodes:
+                    if (
+                        isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Name)
+                        and node.func.id == "super"
+                    ):
+                        parent = parents.get(node)
+                        if not (isinstance(parent, ast.Attribute) and parent.value is node):
+                            return f"`{cls_sym}` uses non-attribute `super()` under changed MRO"
+                        old_next = next_owner(old_tail, parent.attr)
+                        new_next = next_owner(new_tail, parent.attr)
+                        if old_next != new_next:
+                            return (
+                                f"`{cls_sym}`'s `super().{parent.attr}` would resolve to "
+                                f"`{new_next}` instead of `{old_next}`"
+                            )
+                    elif isinstance(node, ast.Attribute):
+                        if node.attr == "mro":
+                            return f"`{cls_sym}` reads `.mro()` under changed MRO"
+                        if node.attr == "__mro__" and not cls._is_order_independent_mro_read(
+                            node, parents
+                        ):
+                            return f"`{cls_sym}` reads `.__mro__` in an order-sensitive way under changed MRO"
+        return None
 
     def require_creation_unchanged(self, snapshot: CodemodSourceSnapshot) -> None:
         """The class's creation code reads no base the composite now supplies."""

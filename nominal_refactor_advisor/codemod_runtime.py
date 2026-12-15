@@ -5710,15 +5710,12 @@ class CurrentSnapshotRecipeBatchEvaluation:
                     reason=f"recipe set has conflicting source edits: {error}",
                 )
             )
-        except (
-            CodemodOperationPreflightError,
-            SyntaxError,
-        ) as error:
+        except Exception as error:  # noqa: BLE001
             return FindingRecipeSetSimulation(
                 FindingRecipeSetAssessment(
                     candidate_indices=candidate_indices,
                     disposition=FindingRecipeSetDisposition.UNPROVED,
-                    reason=f"recipe set cannot be simulated: {error}",
+                    reason=f"recipe set cannot be simulated ({type(error).__name__}): {error}",
                 )
             )
         if not simulation.is_clean:
