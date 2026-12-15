@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import ast
+import builtins
+from .native_call import NativeCallAuthority, NativeDeclaration
+
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property
@@ -119,6 +123,204 @@ class ComposedCallBindings(DataclassJsonReport):
         )
 
 
+_PURE_BUILTIN_CALLS: frozenset[str] = frozenset(
+    {
+        "abs", "all", "any", "ascii", "bin", "bool", "bytearray", "bytes",
+        "chr", "complex", "dict", "divmod", "enumerate", "float", "format",
+        "frozenset", "hash", "hex", "id", "int", "isinstance", "issubclass",
+        "iter", "len", "list", "max", "memoryview", "min", "next", "object",
+        "oct", "ord", "pow", "print", "range", "repr", "reversed", "round",
+        "set", "slice", "str", "sum", "tuple", "type", "zip",
+    }
+)
+
+
+class _WriteCtxVisitor(ast.NodeVisitor):
+    def __init__(self) -> None:
+        self.is_write = False
+
+    def visit_Store(self, node: ast.Store) -> None:
+        self.is_write = True
+
+    def visit_Del(self, node: ast.Del) -> None:
+        self.is_write = True
+
+
+class _ImportTargetsVisitor(ast.NodeVisitor):
+    def __init__(self, current_module: str) -> None:
+        self._current_module = current_module
+        self.targets: set[str] = set()
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            self.targets.add(alias.name)
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        base = _resolve_relative_import(self._current_module, node.module, node.level)
+        if base:
+            self.targets.add(base)
+        for alias in node.names:
+            if base and alias.name != "*":
+                self.targets.add(f"{base}.{alias.name}")
+
+
+class _MentionedNamesVisitor(ast.NodeVisitor):
+    def __init__(self, target_names: frozenset[str]) -> None:
+        self._target_names = target_names
+        self.found = False
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if node.id in self._target_names:
+            self.found = True
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if node.attr in self._target_names:
+            self.found = True
+        if not self.found:
+            self.generic_visit(node)
+
+
+class _ModuleBoundNamesAndCallsVisitor(ast.NodeVisitor):
+    def __init__(self) -> None:
+        self.bound: set[str] = set()
+        self.calls_by_line: dict[int, list[ast.Call]] = {}
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self.bound.add(node.name)
+        self.generic_visit(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self.bound.add(node.name)
+        self.generic_visit(node)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self.bound.add(node.name)
+        self.generic_visit(node)
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            self.bound.add(alias.asname or alias.name.split(".", 1)[0])
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        for alias in node.names:
+            self.bound.add(alias.asname or alias.name)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self.calls_by_line.setdefault(node.lineno, []).append(node)
+        self.generic_visit(node)
+
+    def visit_Name(self, node: ast.Name) -> None:
+        ctx_check = _WriteCtxVisitor()
+        ctx_check.visit(node.ctx)
+        if ctx_check.is_write:
+            self.bound.add(node.id)
+
+
+class _PureBuiltinCallProbe(ast.NodeVisitor):
+    def __init__(self, changed_leaf_names: frozenset[str]) -> None:
+        self._changed_leaf_names = changed_leaf_names
+        self.callee_name: str | None = None
+        self.has_hazard = False
+        self._checking_args = False
+
+    def probe_callee(self, expr: ast.expr) -> str | None:
+        self._checking_args = False
+        self.callee_name = None
+        self.visit(expr)
+        return self.callee_name
+
+    def probe_args(self, node: ast.Call) -> bool:
+        self._checking_args = True
+        self.has_hazard = False
+        for arg in (*node.args, *(kw.value for kw in node.keywords)):
+            self.visit(arg)
+            if self.has_hazard:
+                return True
+        return False
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if self._checking_args:
+            self.has_hazard = True
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if not self._checking_args:
+            self.callee_name = node.id
+            return
+        if node.id in self._changed_leaf_names:
+            self.has_hazard = True
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if not self._checking_args:
+            return
+        if node.attr in self._changed_leaf_names:
+            self.has_hazard = True
+        self.generic_visit(node)
+
+
+def _resolve_relative_import(
+    module_name: str, imported_module: str | None, level: int
+) -> str:
+    if level <= 0:
+        return imported_module or ""
+    parts = module_name.split(".")
+    prefix = parts[:-level] if level < len(parts) else []
+    if imported_module:
+        return ".".join((*prefix, imported_module))
+    return ".".join(prefix)
+
+
+def _imported_module_targets(tree: ast.AST, current_module: str) -> frozenset[str]:
+    visitor = _ImportTargetsVisitor(current_module)
+    visitor.visit(tree)
+    return frozenset(visitor.targets)
+
+
+def _module_mentions_any_name(tree: ast.AST, names: frozenset[str]) -> bool:
+    if not names:
+        return False
+    visitor = _MentionedNamesVisitor(names)
+    visitor.visit(tree)
+    return visitor.found
+
+
+def _module_bound_names(tree: ast.AST) -> frozenset[str]:
+    visitor = _ModuleBoundNamesAndCallsVisitor()
+    visitor.visit(tree)
+    return frozenset(visitor.bound)
+
+
+def _module_calls_by_line(tree: ast.AST) -> dict[int, tuple[ast.Call, ...]]:
+    visitor = _ModuleBoundNamesAndCallsVisitor()
+    visitor.visit(tree)
+    return {line: tuple(calls) for line, calls in visitor.calls_by_line.items()}
+
+
+def _is_admitted_pure_builtin_name(
+    name: str,
+    bound_names: frozenset[str],
+    changed_leaf_names: frozenset[str],
+) -> bool:
+    if name not in _PURE_BUILTIN_CALLS:
+        return False
+    if not hasattr(builtins, name):
+        return False
+    return name not in bound_names and name not in changed_leaf_names
+
+
+def _is_unshadowed_pure_builtin_call(
+    node: ast.Call,
+    bound_names: frozenset[str],
+    changed_leaf_names: frozenset[str],
+) -> bool:
+    probe = _PureBuiltinCallProbe(changed_leaf_names)
+    name = probe.probe_callee(node.func)
+    if name is None:
+        return False
+    if not _is_admitted_pure_builtin_name(name, bound_names, changed_leaf_names):
+        return False
+    return not probe.probe_args(node)
+
+
 @dataclass(frozen=True)
 class ChangedCallBindingProof:
     before: SourceProductFlowRepository
@@ -202,16 +404,142 @@ class ChangedCallBindingProof:
             self.parameter_changes, self.before_modules, self.modules
         )
 
+    def _candidate_consumer_files(
+        self, modules: Mapping[str, ParsedModule]
+    ) -> frozenset[str]:
+        """Files that define, transitively import, or syntactically name a changed symbol."""
+        changed_modules = {
+            declaration.identity.module_name
+            for change in self.changes
+            for declaration in (*change.before, *change.after)
+        }
+        changed_files = {
+            file_path
+            for file_path, module in modules.items()
+            if module.module_name in changed_modules
+        }
+        changed_leaf_names = frozenset(
+            symbol.rsplit(".", 1)[-1] for symbol in self.changed_symbols
+        )
+        imports_by_module = {
+            module.module_name: _imported_module_targets(module.module, module.module_name)
+            for module in modules.values()
+        }
+        reachable_modules = set(changed_modules)
+        changed = True
+        while changed:
+            changed = False
+            for module_name, targets in imports_by_module.items():
+                if module_name in reachable_modules:
+                    continue
+                if any(
+                    target in reachable_modules
+                    or any(
+                        target.startswith(f"{rm}.") or rm.startswith(f"{target}.")
+                        for rm in reachable_modules
+                    )
+                    for target in targets
+                ):
+                    reachable_modules.add(module_name)
+                    changed = True
+        return frozenset(
+            file_path
+            for file_path, module in modules.items()
+            if file_path in changed_files
+            or module.module_name in reachable_modules
+            or _module_mentions_any_name(module.module, changed_leaf_names)
+        )
+
+    def _same_module_earliest_changed_line(self) -> dict[str, int]:
+        """When all changed declarations live in one module, return its earliest def line."""
+        changed_modules = {
+            declaration.identity.module_name
+            for change in self.changes
+            for declaration in change.after
+        }
+        if len(changed_modules) != 1:
+            return {}
+        only_module = next(iter(changed_modules))
+        lines = [
+            declaration.line
+            for change in self.changes
+            for declaration in change.after
+            if declaration.identity.module_name == only_module
+        ]
+        return {only_module: min(lines)} if lines else {}
+
+    @staticmethod
+    def _is_pre_declaration_module_call(
+        module_name: str,
+        owner_symbol: str,
+        call_line: int,
+        same_module_earliest_line: Mapping[str, int],
+    ) -> bool:
+        earliest_line = same_module_earliest_line.get(module_name)
+        if earliest_line is None:
+            return False
+        return owner_symbol == module_name and call_line < earliest_line
+
+    @staticmethod
+    def _is_provably_unrelated_builtin_call(
+        module: ParsedModule,
+        line: int,
+        changed_leaf_names: frozenset[str],
+        bound_names_cache: dict[str, frozenset[str]],
+        call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]],
+    ) -> bool:
+        tree = module.module
+        call_map = call_nodes_cache.get(module.file_path)
+        if call_map is None:
+            call_map = _module_calls_by_line(tree)
+            call_nodes_cache[module.file_path] = call_map
+        calls_on_line = call_map.get(line)
+        if not calls_on_line:
+            return False
+        bound_names = bound_names_cache.get(module.file_path)
+        if bound_names is None:
+            bound_names = _module_bound_names(tree)
+            bound_names_cache[module.file_path] = bound_names
+        return all(
+            _is_unshadowed_pure_builtin_call(call_node, bound_names, changed_leaf_names)
+            for call_node in calls_on_line
+        )
+
     def require_closed(self) -> None:
         for change in self.parameter_changes:
             change.require_unique_declarations()
         modules = {module.file_path: module for module in self.modules}
+        reachable_files = self._candidate_consumer_files(modules)
+        changed_leaf_names = frozenset(
+            symbol.rsplit(".", 1)[-1] for symbol in self.changed_symbols
+        )
+        same_module_earliest_line = self._same_module_earliest_changed_line()
+        bound_names_cache: dict[str, frozenset[str]] = {}
+        call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]] = {}
         bound_source_symbols: set[str] = set()
-        # A missing nominal candidate is not an exclusion proof. Every original
-        # invocation must bind or name its unsupported native premise.
+        # A missing nominal candidate is not an exclusion proof. Every invocation
+        # that can reach a changed symbol must bind or name its unsupported premise.
         for resolution in self.after.function_call_resolutions:
             context, call = resolution.context, resolution.call
-            environment = self.after.native_reference_environment(modules[context.file_path])
+            if context.file_path not in reachable_files:
+                continue
+            module = modules[context.file_path]
+            if self._is_pre_declaration_module_call(
+                module.module_name,
+                context.owner_symbol,
+                call.line,
+                same_module_earliest_line,
+            ):
+                continue
+            if self._is_provably_unrelated_builtin_call(
+                module,
+                call.line,
+                changed_leaf_names,
+                bound_names_cache,
+                call_nodes_cache,
+            ):
+                continue
+            environment = self.after.native_reference_environment(module)
             try:
                 declarations = resolution.target_resolution.require_signature_binding(
                     environment, context, call
@@ -278,3 +606,66 @@ class ChangedCallBindingProof:
                 needs=(NeededInput.PROOF,),
             )
         return None
+
+
+class _PureLiteralContainerVisitor(ast.NodeVisitor):
+    """Verify an AST expression is built solely from constants and literal containers."""
+
+    def __init__(self) -> None:
+        self.pure = True
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        return
+
+    def visit_Tuple(self, node: ast.Tuple) -> None:
+        for elt in node.elts:
+            self.visit(elt)
+
+    def visit_List(self, node: ast.List) -> None:
+        for elt in node.elts:
+            self.visit(elt)
+
+    def visit_Set(self, node: ast.Set) -> None:
+        for elt in node.elts:
+            self.visit(elt)
+
+    def visit_Dict(self, node: ast.Dict) -> None:
+        for key in node.keys:
+            if key is None:
+                self.pure = False
+                return
+            self.visit(key)
+        for value in node.values:
+            self.visit(value)
+
+    def generic_visit(self, node: ast.AST) -> None:
+        self.pure = False
+
+
+def _is_pure_literal_container_arg(expr: ast.expr) -> bool:
+    visitor = _PureLiteralContainerVisitor()
+    visitor.visit(expr)
+    return visitor.pure
+
+
+class NativePureContainerCall(NativeCallAuthority):
+    """Pure builtin container construction (`frozenset`, `set`, `tuple`, `list`) over empty or literal arguments."""
+
+    native_declarations = (
+        NativeDeclaration(builtins.frozenset),
+        NativeDeclaration(builtins.set),
+        NativeDeclaration(builtins.tuple),
+        NativeDeclaration(builtins.list),
+    )
+
+    def require_closed(self) -> None:
+        self.require_original_operation()
+        if self.call.arguments.keywords or len(self.call.arguments.positional) > 1:
+            raise ValueError("Container construction takes at most one positional argument")
+        if not self.call.arguments.positional:
+            return
+        if self.call.arguments.positional[0].is_unpacked:
+            raise ValueError("Unpacked container argument remains unproved")
+        node = self.node
+        if not node.args or not _is_pure_literal_container_arg(node.args[0]):
+            raise ValueError("Container construction argument has unproved effects")

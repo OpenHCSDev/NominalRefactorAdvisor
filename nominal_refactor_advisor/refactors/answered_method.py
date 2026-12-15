@@ -214,16 +214,29 @@ class AnsweredMethod:
         return self.snapshot.compact_class_index.overridden_declarations(self.symbol, self.name)
 
     def require_sole_dispatch(self, verb: str) -> None:
-        """Raise (needs input) when the method takes part in dispatch: a descendant overrides it, or
-        it overrides an ancestor. Either way a receiver this proof cannot see reaches it
-        through the MRO, so removing it from this class changes what that call does."""
+        """Raise (needs input) when the method takes part in dispatch: a descendant overrides it,
+        it overrides a scanned ancestor, or an opaque external base cannot be proved free of it."""
 
         if self.overriding:
             raise ValueError(f"{self.overriding!r} override {self.name!r}; {verb} breaks their dispatch")
-        if self.overridden:
+        known_overridden = self.snapshot.compact_class_index.declaring_ancestors(self.symbol, self.name)
+        if known_overridden:
             raise ValueError(
-                f"{self.symbol}.{self.name} overrides {self.overridden!r}; {verb} sends every "
+                f"{self.symbol}.{self.name} overrides {known_overridden!r}; {verb} sends every "
                 "receiver typed as the base to the base's answer"
+            )
+        opaque_bases = tuple(
+            dict.fromkeys(
+                spelled
+                for _symbol, spelled in self.snapshot.compact_class_index.unscanned_bases_that_may_declare(
+                    self.symbol, self.name
+                )
+            )
+        )
+        if opaque_bases:
+            raise ValueError(
+                f"{self.symbol}.{self.name} inherits from opaque external base(s) {opaque_bases!r} "
+                f"not proved free of {self.name!r}; {verb} cannot rule out dispatch through an opaque base"
             )
 
     def named_class(
