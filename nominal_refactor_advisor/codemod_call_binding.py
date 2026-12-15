@@ -321,6 +321,210 @@ def _is_unshadowed_pure_builtin_call(
     return not probe.probe_args(node)
 
 
+
+
+@dataclass(frozen=True)
+class _NestedFunctionLocation:
+    symbol: str
+    leaf_name: str
+    nested_node: ast.AST
+    enclosing_symbol: str
+    enclosing_node: ast.AST
+
+
+@dataclass(frozen=True)
+class _NestedEscapeSummary:
+    enclosing_symbols: frozenset[str]
+    escaped_attr_names: frozenset[str]
+    escaped_target_names: frozenset[str]
+    leaf_names: frozenset[str]
+    unbounded_escape: bool
+
+
+class _NestedFunctionScopeVisitor(ast.NodeVisitor):
+    """Collect nested functions together with their immediate enclosing function AST."""
+
+    def __init__(self, module_name: str) -> None:
+        self._scope: list[str] = [module_name]
+        self._enclosing_funcs: list[tuple[str, ast.AST]] = []
+        self.nested: dict[str, _NestedFunctionLocation] = {}
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._scope.append(node.name)
+        self.generic_visit(node)
+        self._scope.pop()
+
+    def _visit_func(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        symbol = ".".join((*self._scope, node.name))
+        if self._enclosing_funcs:
+            enc_symbol, enc_node = self._enclosing_funcs[-1]
+            self.nested[symbol] = _NestedFunctionLocation(
+                symbol=symbol,
+                leaf_name=node.name,
+                nested_node=node,
+                enclosing_symbol=enc_symbol,
+                enclosing_node=enc_node,
+            )
+        self._scope.append(node.name)
+        self._enclosing_funcs.append((symbol, node))
+        self.generic_visit(node)
+        self._enclosing_funcs.pop()
+        self._scope.pop()
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._visit_func(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._visit_func(node)
+
+
+class _NestedSyntaxProbe(ast.NodeVisitor):
+    """Single-dispatch AST probe for Name, Target.attr, and super().<method>."""
+
+    def __init__(self) -> None:
+        self._name: str | None = None
+        self._attr_pair: tuple[str, str] | None = None
+        self._is_super = False
+        self._super_method: str | None = None
+
+    def name_id(self, node: ast.AST) -> str | None:
+        self._name = None
+        self.visit(node)
+        return self._name
+
+    def attr_target(self, node: ast.AST) -> tuple[str, str] | None:
+        self._attr_pair = None
+        self.visit(node)
+        return self._attr_pair
+
+    def is_super_call(self, node: ast.AST) -> bool:
+        self._is_super = False
+        self.visit(node)
+        return self._is_super
+
+    def super_call_method(self, call_node: ast.Call) -> str | None:
+        self._super_method = None
+        self.visit(call_node.func)
+        return self._super_method
+
+    def visit_Name(self, node: ast.Name) -> None:
+        self._name = node.id
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        sub = _NestedSyntaxProbe()
+        base_name = sub.name_id(node.value)
+        if base_name is not None:
+            self._attr_pair = (base_name, node.attr)
+        if sub.is_super_call(node.value):
+            self._super_method = node.attr
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if _NestedSyntaxProbe().name_id(node.func) == "super":
+            self._is_super = True
+
+    def generic_visit(self, node: ast.AST) -> None:
+        return
+
+
+class _NestedEscapeVisitor(ast.NodeVisitor):
+    """Classify all references to `leaf_name` inside its enclosing function."""
+
+    def __init__(self, leaf_name: str, nested_symbol_node: ast.AST) -> None:
+        self._leaf_name = leaf_name
+        self._nested_node = nested_symbol_node
+        self.escaped_attrs: set[str] = set()
+        self.escaped_targets: set[str] = set()
+        self.unbounded = False
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        if node is self._nested_node:
+            return
+        self.generic_visit(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        if node is self._nested_node:
+            return
+        self.generic_visit(node)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if _NestedSyntaxProbe().name_id(node.func) == self._leaf_name:
+            for arg in node.args:
+                self.visit(arg)
+            for kw in node.keywords:
+                self.visit(kw.value)
+            return
+        self.generic_visit(node)
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        if _NestedSyntaxProbe().name_id(node.value) == self._leaf_name and node.targets:
+            pairs = [_NestedSyntaxProbe().attr_target(target) for target in node.targets]
+            if all(pair is not None for pair in pairs):
+                for pair in pairs:
+                    if pair is not None:
+                        self.escaped_targets.add(pair[0])
+                        self.escaped_attrs.add(pair[1])
+                return
+        self.generic_visit(node)
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if node.id == self._leaf_name:
+            self.unbounded = True
+
+
+class _CallArgsMentionVisitor(ast.NodeVisitor):
+    """Check whether a call's arguments mention any name or attribute in `targets`."""
+
+    def __init__(self, targets: frozenset[str]) -> None:
+        self._targets = targets
+        self.found = False
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if node.id in self._targets:
+            self.found = True
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if node.attr in self._targets:
+            self.found = True
+        self.generic_visit(node)
+
+
+def _is_unrelated_super_call_on_line(
+    module: ParsedModule,
+    owner_symbol: str,
+    line: int,
+    summary: _NestedEscapeSummary,
+    call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]],
+) -> bool:
+    """Return True when every call on `line` is `super().<m>(...)` outside escape scope."""
+    call_map = call_nodes_cache.get(module.file_path)
+    if call_map is None:
+        call_map = _module_calls_by_line(module.module)
+        call_nodes_cache[module.file_path] = call_map
+    calls_on_line = call_map.get(line)
+    if not calls_on_line:
+        return False
+    owner_parts = owner_symbol.split(".")
+    owner_class = owner_parts[-2] if len(owner_parts) >= 2 else ""
+    if owner_class in summary.escaped_target_names:
+        return False
+    forbidden = (
+        summary.leaf_names | summary.escaped_attr_names | summary.escaped_target_names
+    )
+    for call_node in calls_on_line:
+        if not _NestedSyntaxProbe().is_super_call(call_node):
+            method_name = _NestedSyntaxProbe().super_call_method(call_node)
+            if method_name is None or method_name in summary.escaped_attr_names:
+                return False
+        arg_visitor = _CallArgsMentionVisitor(forbidden)
+        for arg in call_node.args:
+            arg_visitor.visit(arg)
+        for kw in call_node.keywords:
+            arg_visitor.visit(kw.value)
+        if arg_visitor.found:
+            return False
+    return True
+
+
 @dataclass(frozen=True)
 class ChangedCallBindingProof:
     before: SourceProductFlowRepository
@@ -450,6 +654,106 @@ class ChangedCallBindingProof:
             or _module_mentions_any_name(module.module, changed_leaf_names)
         )
 
+    def _nested_escape_summary_by_file(
+        self,
+        modules: Mapping[str, ParsedModule],
+    ) -> dict[str, _NestedEscapeSummary]:
+        """Compute bounded nested-function escape summaries per module.
+
+        For each module, consider only changed declarations that belong to that
+        module or to modules it imports / leaf names it mentions. If every such
+        reachable changed declaration is a nested function, return its escape
+        summary so provably unreachable calls in sibling methods can be skipped.
+        """
+        nested_by_file: dict[str, dict[str, _NestedFunctionLocation]] = {}
+        for file_path, module in modules.items():
+            visitor = _NestedFunctionScopeVisitor(module.module_name)
+            visitor.visit(module.module)
+            nested_by_file[file_path] = visitor.nested
+
+        changed_decls = tuple(
+            declaration
+            for change in self.changes
+            for declaration in change.after
+        )
+        if not changed_decls:
+            return {}
+
+        imports_by_file = {
+            file_path: _imported_module_targets(module.module, module.module_name)
+            for file_path, module in modules.items()
+        }
+        summaries: dict[str, _NestedEscapeSummary] = {}
+        for file_path, module in modules.items():
+            imported = imports_by_file[file_path]
+            relevant = [
+                decl
+                for decl in changed_decls
+                if decl.identity.module_name == module.module_name
+                or decl.identity.module_name in imported
+                or any(
+                    target.startswith(f"{decl.identity.module_name}.")
+                    or decl.identity.module_name.startswith(f"{target}.")
+                    for target in imported
+                )
+                or _module_mentions_any_name(
+                    module.module,
+                    frozenset((decl.identity.symbol.rsplit(".", 1)[-1],)),
+                )
+            ]
+            if not relevant:
+                continue
+            enclosing_symbols: set[str] = set()
+            escaped_attrs: set[str] = set()
+            escaped_targets: set[str] = set()
+            leaf_names: set[str] = set()
+            all_nested = True
+            unbounded = False
+            for decl in relevant:
+                decl_file = decl.execution.compilation.file_path
+                loc = nested_by_file.get(decl_file, {}).get(decl.identity.symbol)
+                if loc is None:
+                    all_nested = False
+                    break
+                enclosing_symbols.add(loc.enclosing_symbol)
+                leaf_names.add(loc.leaf_name)
+                esc_visitor = _NestedEscapeVisitor(loc.leaf_name, loc.nested_node)
+                esc_visitor.visit(loc.enclosing_node)
+                if esc_visitor.unbounded:
+                    unbounded = True
+                escaped_attrs.update(esc_visitor.escaped_attrs)
+                escaped_targets.update(esc_visitor.escaped_targets)
+            if all_nested:
+                summaries[file_path] = _NestedEscapeSummary(
+                    enclosing_symbols=frozenset(enclosing_symbols),
+                    escaped_attr_names=frozenset(escaped_attrs),
+                    escaped_target_names=frozenset(escaped_targets),
+                    leaf_names=frozenset(leaf_names),
+                    unbounded_escape=unbounded,
+                )
+        return summaries
+
+    @staticmethod
+    def _is_unreachable_nested_call(
+        module: ParsedModule,
+        owner_symbol: str,
+        line: int,
+        summary: _NestedEscapeSummary,
+        call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]],
+    ) -> bool:
+        if summary.unbounded_escape:
+            return False
+        if any(
+            owner_symbol == enc or owner_symbol.startswith(f"{enc}.")
+            for enc in summary.enclosing_symbols
+        ):
+            return False
+        if not summary.escaped_attr_names:
+            return True
+        return _is_unrelated_super_call_on_line(
+            module, owner_symbol, line, summary, call_nodes_cache
+        )
+
     def _same_module_earliest_changed_line(self) -> dict[str, int]:
         """When all changed declarations live in one module, return its earliest def line."""
         changed_modules = {
@@ -514,6 +818,7 @@ class ChangedCallBindingProof:
             symbol.rsplit(".", 1)[-1] for symbol in self.changed_symbols
         )
         same_module_earliest_line = self._same_module_earliest_changed_line()
+        nested_summaries = self._nested_escape_summary_by_file(modules)
         bound_names_cache: dict[str, frozenset[str]] = {}
         call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]] = {}
         bound_source_symbols: set[str] = set()
@@ -536,6 +841,16 @@ class ChangedCallBindingProof:
                 call.line,
                 changed_leaf_names,
                 bound_names_cache,
+                call_nodes_cache,
+            ):
+                continue
+            if (
+                nested_summary := nested_summaries.get(context.file_path)
+            ) is not None and self._is_unreachable_nested_call(
+                module,
+                context.owner_symbol,
+                call.line,
+                nested_summary,
                 call_nodes_cache,
             ):
                 continue
