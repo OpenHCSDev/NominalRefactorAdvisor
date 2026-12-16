@@ -17,11 +17,14 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from nominal_refactor_advisor.ast_field_decoders import optional_values
+from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.query_ast_probes import _bare_name_id, _is_property_decorator
 from nominal_refactor_advisor.symbol_graph import SymbolDependencyGraph
 
 _SEAM_BASE_NAMES = frozenset({"Protocol", "ABC", "ABCMeta"})
@@ -351,41 +354,56 @@ def _extract_base_name(expr: ast.expr) -> str:
     return ast.unparse(expr).split("[", 1)[0].rsplit(".", 1)[-1]
 
 
-class _ExprKindProbe(ast.NodeVisitor):
-    """Classify a single top-level expression without isinstance or __class__ switches."""
+class _ExprKindProbe(ShallowAstNodeProbe):
+    """Classify a single top-level expression without descending into nested expressions."""
 
     def __init__(self) -> None:
         self.is_constant = False
-        self.is_call = False
+        self.call_nodes: list[ast.Call] = []
 
     def visit_Constant(self, node: ast.Constant) -> None:
+        del node
         self.is_constant = True
 
     def visit_Call(self, node: ast.Call) -> None:
-        self.is_call = True
+        self.call_nodes.append(node)
 
 
-class _ForwardingBodyCheck(ast.NodeVisitor):
-    """Check whether a statement is a docstring constant or a single forwarding call."""
+class _SelfAttrReadProbe(ast.NodeVisitor):
+    """Detect whether an expression reads attributes off the receiver (`self.<attr>`)."""
+
+    def __init__(self, receiver_name: str) -> None:
+        self._receiver_name = receiver_name
+        self.reads_receiver_attr = False
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if _bare_name_id(node.value) == self._receiver_name:
+            self.reads_receiver_attr = True
+            return
+        self.generic_visit(node)
+
+
+class _ForwardingBodyCheck(ShallowAstNodeProbe):
+    """Check whether a statement is a docstring constant or a single top-level call."""
 
     def __init__(self) -> None:
         self.is_docstring = False
-        self.is_forwarding_call = False
+        self.call_nodes: list[ast.Call] = []
 
     def visit_Expr(self, node: ast.Expr) -> None:
         probe = _ExprKindProbe()
         probe.visit(node.value)
         self.is_docstring = probe.is_constant
-        self.is_forwarding_call = probe.is_call
+        self.call_nodes.extend(probe.call_nodes)
 
     def visit_Return(self, node: ast.Return) -> None:
         probe = _ExprKindProbe()
-        for child in ast.iter_child_nodes(node):
-            probe.visit(child)
-        self.is_forwarding_call = probe.is_call
+        for value in optional_values(node):
+            probe.visit(value)
+        self.call_nodes.extend(probe.call_nodes)
 
 
-def _is_forwarding_body(body: Sequence[ast.stmt]) -> bool:
+def _single_forwarding_call(body: Sequence[ast.stmt]) -> tuple[ast.Call, ...]:
     non_doc: list[_ForwardingBodyCheck] = []
     for stmt in body:
         chk = _ForwardingBodyCheck()
@@ -393,44 +411,93 @@ def _is_forwarding_body(body: Sequence[ast.stmt]) -> bool:
         if chk.is_docstring:
             continue
         non_doc.append(chk)
-    return len(non_doc) == 1 and non_doc[0].is_forwarding_call
+    if len(non_doc) != 1:
+        return ()
+    return tuple(non_doc[0].call_nodes)
+
+
+def _is_owner_state_projection(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+    call: ast.Call,
+    *,
+    is_method: bool,
+) -> bool:
+    """Return True when a 1-line method projects receiver state rather than blindly forwarding args."""
+    if any(_is_property_decorator(dec) for dec in node.decorator_list):
+        return True
+    if not is_method:
+        return False
+    pos_args = (*node.args.posonlyargs, *node.args.args)
+    if not pos_args:
+        return False
+    receiver_name = pos_args[0].arg
+    non_receiver_params = len(pos_args) - 1 + len(node.args.kwonlyargs)
+    has_varargs = bool(node.args.vararg or node.args.kwarg)
+    if non_receiver_params == 0 and not has_varargs:
+        return True
+    probe = _SelfAttrReadProbe(receiver_name)
+    for arg in call.args:
+        probe.visit(arg)
+    for kw in call.keywords:
+        probe.visit(kw.value)
+    return probe.reads_receiver_attr
 
 
 class _SeamCollector(ast.NodeVisitor):
-    """Collect Protocol/ABC/Adapter classes and 1-line forwarding methods/functions."""
+    """Collect Protocol/ABC/Adapter classes and genuine passthrough forwarding methods/functions."""
 
     def __init__(self) -> None:
-        self.seams: set[str] = set()
+        self.class_seams: set[str] = set()
+        self.func_seams: set[str] = set()
         self._class_stack: list[str] = []
+        self._non_forwarding_methods: set[str] = set()
+        self._candidate_method_seams: list[tuple[str, str]] = []
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         base_names = {_extract_base_name(b) for b in node.bases}
         if (base_names & _SEAM_BASE_NAMES) or node.name.endswith(_SEAM_SUFFIXES):
-            self.seams.add(node.name)
+            self.class_seams.add(node.name)
         self._class_stack.append(node.name)
         for item in node.body:
             self.visit(item)
         self._class_stack.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._record_func(node.name, node.body)
+        self._record_func(node)
 
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._record_func(node.name, node.body)
+        self._record_func(node)
 
-    def _record_func(self, name: str, body: Sequence[ast.stmt]) -> None:
-        if self._class_stack:
-            if not name.startswith("__") and _is_forwarding_body(body):
-                self.seams.add(f"{self._class_stack[-1]}.{name}")
-        elif _is_forwarding_body(body):
-            self.seams.add(name)
+    def _record_func(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        is_method = bool(self._class_stack)
+        calls = _single_forwarding_call(node.body)
+        is_passthrough = bool(calls) and not _is_owner_state_projection(
+            node, calls[0], is_method=is_method
+        )
+        if is_method:
+            if not is_passthrough:
+                self._non_forwarding_methods.add(node.name)
+            elif not node.name.startswith("__"):
+                self._candidate_method_seams.append((self._class_stack[-1], node.name))
+        elif is_passthrough:
+            self.func_seams.add(node.name)
+
+    def finalized_seams(self) -> tuple[set[str], set[str]]:
+        # Polymorphic base defaults overridden by a non-forwarding subclass method
+        # in the same module are domain contracts, not indirection seams.
+        method_seams = {
+            f"{cls_name}.{method_name}"
+            for cls_name, method_name in self._candidate_method_seams
+            if method_name not in self._non_forwarding_methods
+        }
+        return set(self.class_seams), self.func_seams | method_seams
 
 
-def _collect_indirection_seams(tree: ast.Module) -> set[str]:
+def _collect_indirection_seams(tree: ast.Module) -> tuple[set[str], set[str]]:
     collector = _SeamCollector()
     for stmt in tree.body:
         collector.visit(stmt)
-    return collector.seams
+    return collector.finalized_seams()
 
 
 @dataclass(frozen=True)
@@ -483,20 +550,25 @@ def compute_seam_growth_comparisons(
     base_by_rel = {_mod_rel(m): m for m in base_modules}
 
     added_seams_by_file: dict[str, set[str]] = {}
-    all_added_seams: list[str] = []
+    all_added_class_seams: set[str] = set()
     for rel in changed_files:
         head_mod = head_by_rel.get(rel)
         if head_mod is None:
             continue
-        head_seams = _collect_indirection_seams(head_mod.module)
+        head_class_seams, head_func_seams = _collect_indirection_seams(head_mod.module)
         base_mod = base_by_rel.get(rel)
-        base_seams = _collect_indirection_seams(base_mod.module) if base_mod is not None else set()
-        new_seams = head_seams - base_seams
+        if base_mod is not None:
+            base_class_seams, base_func_seams = _collect_indirection_seams(base_mod.module)
+        else:
+            base_class_seams, base_func_seams = set(), set()
+        new_class_seams = head_class_seams - base_class_seams
+        new_func_seams = head_func_seams - base_func_seams
+        new_seams = new_class_seams | new_func_seams
         if new_seams:
             added_seams_by_file[rel] = new_seams
-            all_added_seams.extend(sorted(new_seams))
+        all_added_class_seams.update(new_class_seams)
 
-    if not all_added_seams:
+    if not added_seams_by_file:
         return ()
 
     comparisons: list[SeamGrowthComparison] = []
@@ -513,7 +585,9 @@ def compute_seam_growth_comparisons(
         )
         if not cut_deps:
             continue
-        local_seams = sorted(added_seams_by_file.get(rel, set())) or sorted(set(all_added_seams))
+        local_seams = sorted(added_seams_by_file.get(rel, set()) | all_added_class_seams)
+        if not local_seams:
+            continue
         comparisons.append(
             SeamGrowthComparison(
                 caller_path=rel,
