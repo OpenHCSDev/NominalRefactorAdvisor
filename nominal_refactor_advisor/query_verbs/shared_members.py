@@ -23,7 +23,7 @@ import re
 from abc import abstractmethod
 from collections import defaultdict, deque
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import ClassVar, cast
 
@@ -108,6 +108,7 @@ class Declaration:
     text: str
     digest: str = ""
     is_method: bool = False
+    loc: int = field(default=1, compare=False)
 
 
 def _pascal_token(raw_name: str) -> str:
@@ -131,6 +132,45 @@ class SharedKind(LabelledKind, metaclass=AutoRegisterMeta):
     """Which declarations of a class `shared-members` compares; `--kind` names one by label."""
 
     target_suffix: ClassVar[str] = "Mixin"
+    default_min_classes: ClassVar[int] = 2
+    header_overhead_loc: ClassVar[int] = 3
+
+    @classmethod
+    def estimated_net_loc(cls, class_count: int, declarations: tuple[Declaration, ...]) -> int:
+        removed_loc = (class_count - 1) * sum(item.loc for item in declarations)
+        return cls.header_overhead_loc - removed_loc
+
+    @classmethod
+    def skips_covered_non_methods(
+        cls,
+        declarations: tuple[Declaration, ...],
+        covered_names: frozenset[str],
+    ) -> bool:
+        if any(declaration.is_method for declaration in declarations):
+            return False
+        return covered_names >= {declaration.name for declaration in declarations}
+
+    @classmethod
+    def non_negative_tier(cls, estimated_net_loc: int) -> int:
+        return int(estimated_net_loc >= 0)
+
+    @classmethod
+    def admits_chain_block(cls, block: SharedBlock) -> bool:
+        del block
+        return True
+
+    @classmethod
+    def format_block_header(
+        cls,
+        class_count: int,
+        decl_count: int,
+        copies: int,
+        estimated_net_loc: int,
+    ) -> str:
+        return (
+            f"  {class_count} classes x {decl_count} declarations: "
+            f"{copies} copies to delete (~{estimated_net_loc:+d} net LOC)"
+        )
 
     @classmethod
     def next_command(cls, declarations: tuple[Declaration, ...], sources: tuple[str, ...], root: str) -> str:
@@ -204,16 +244,37 @@ class _MemberDeclarations(SharedKind):
     def text(cls, signature: str, body: str) -> str:
         """What two copies of the member must agree on."""
 
+    @staticmethod
+    def _member_loc_by_line(record: QueryClassRecord) -> dict[tuple[str, int], int]:
+        ordered = sorted(record.members, key=lambda member: member[2])
+        locs: dict[tuple[str, int], int] = {}
+        class_stop = record.stop_line
+        for idx, member in enumerate(ordered):
+            name, _kind, line, _sig, _abstract, is_function = member
+            if not is_function:
+                locs[(name, line)] = 1
+                continue
+            next_line = ordered[idx + 1][2] if idx + 1 < len(ordered) else class_stop + 1
+            locs[(name, line)] = max(1, next_line - line)
+        return locs
+
     @classmethod
     def declarations(
         cls, index: RepositoryQueryIndex, record: QueryClassRecord
     ) -> Iterator[Declaration]:
         del index
         bodies = dict(record.method_digests)
-        for name, _kind, _line, signature, abstract, is_function in record.members:
+        locs = cls._member_loc_by_line(record)
+        for name, _kind, line, signature, abstract, is_function in record.members:
             if cls.compares(name, is_function, abstract):
                 digest = bodies.get(name, "")
-                yield Declaration(name, cls.text(signature, digest), digest, is_method=is_function)
+                yield Declaration(
+                    name,
+                    cls.text(signature, digest),
+                    digest,
+                    is_method=is_function,
+                    loc=locs.get((name, line), 1),
+                )
 
 
 def _field_layout_bucket(
@@ -307,9 +368,42 @@ class BaseKind(SharedKind):
 
     label = "base"
     target_suffix = "Composite"
+    default_min_classes = 3
     _UNCOMPOSABLE_BASES: ClassVar[frozenset[str]] = frozenset(
         {"typing.Generic", "typing_extensions.Generic"}
     )
+
+    @classmethod
+    def skips_covered_non_methods(
+        cls,
+        declarations: tuple[Declaration, ...],
+        covered_names: frozenset[str],
+    ) -> bool:
+        del declarations, covered_names
+        return False
+
+    @classmethod
+    def non_negative_tier(cls, estimated_net_loc: int) -> int:
+        del estimated_net_loc
+        return 1
+
+    @classmethod
+    def admits_chain_block(cls, block: SharedBlock) -> bool:
+        return len(block.classes) >= cls.default_min_classes
+
+    @classmethod
+    def format_block_header(
+        cls,
+        class_count: int,
+        decl_count: int,
+        copies: int,
+        estimated_net_loc: int,
+    ) -> str:
+        return (
+            f"  {class_count} classes x {decl_count} bases: "
+            f"{copies} header copies "
+            f"(+1 class, ~{estimated_net_loc:+d} net LOC — base-bundle dedup only, 0 impl LOC deleted)"
+        )
 
     @classmethod
     def next_command(cls, declarations: tuple[Declaration, ...], sources: tuple[str, ...], root: str) -> str:
@@ -347,7 +441,7 @@ class BaseKind(SharedKind):
         for base in record.resolved_bases:
             if base in cls._UNCOMPOSABLE_BASES:
                 continue
-            yield Declaration(base.rsplit(".", 1)[-1], base)
+            yield Declaration(base.rsplit(".", 1)[-1], base, loc=0)
 
 
 @dataclass(frozen=True)
@@ -358,6 +452,8 @@ class SharedBlock(TextReportRow):
     declarations: tuple[Declaration, ...]
     already_declared: tuple[str, ...]
     command: str
+    estimated_net_loc: int = 0
+    kind: type[SharedKind] = field(default=MemberKind, repr=False)
 
     @property
     def copies(self) -> int:
@@ -372,21 +468,29 @@ class SharedBlock(TextReportRow):
         field_count = len(self.declarations) - self.method_count
         return (len(self.classes) - 1) * (4 * self.method_count + field_count)
 
-    def leverage_sort_key(self) -> tuple[int, int, int, tuple[str, ...]]:
-        thin_field_tier = int(self.method_count == 0 and len(self.declarations) <= 2)
+    def leverage_sort_key(self) -> tuple[int, int, int, int, tuple[str, ...]]:
         return (
-            thin_field_tier,
+            self.kind.non_negative_tier(self.estimated_net_loc),
+            self.estimated_net_loc,
             -self.weighted_copies,
             -self.copies,
             self.classes,
         )
 
+    def to_payload(self) -> dict[str, object]:
+        payload = super().to_payload()
+        payload["kind"] = self.kind.label
+        return payload
+
     def lines(self) -> list[str]:
+        header = self.kind.format_block_header(
+            len(self.classes),
+            len(self.declarations),
+            self.copies,
+            self.estimated_net_loc,
+        )
         return [
-            (
-                f"  {len(self.classes)} classes x {len(self.declarations)} declarations: "
-                f"{self.copies} copies to delete"
-            ),
+            header,
             *(f"    class  {cls}" for cls in self.classes),
             *(f"    shared {declaration.text}" for declaration in self.declarations),
             *(f"    already on a common base: {owner}" for owner in self.already_declared),
@@ -429,6 +533,7 @@ class SharedDeclarations:
             declaration: frozenset(col_fqns) for declaration, col_fqns in all_columns.items()
         }
         self.truncated = False
+        self.suppressed_classitis_blocks = 0
 
     def extents(self) -> set[frozenset[str]]:
         """Every layout-compatible set of two or more classes that is exactly the holders of some
@@ -448,32 +553,43 @@ class SharedDeclarations:
                 break
         return all_closed
 
-    def blocks(self, min_declarations: int) -> list[SharedBlock]:
+    def blocks(
+        self,
+        min_declarations: int,
+        *,
+        min_classes: int | None = None,
+    ) -> list[SharedBlock]:
+        required_classes = (
+            self.kind.default_min_classes if min_classes is None else max(min_classes, 2)
+        )
+        self.suppressed_classitis_blocks = 0
         blocks = []
         for extent in self.extents():
             shared = frozenset.intersection(*(self.declared[fqn] for fqn in extent))
-            if len(shared) >= min_declarations:
-                ordered = tuple(sorted(shared))
-                already_declared, covered_names = self._common_owners(extent, ordered)
-                if (
-                    self.kind is not BaseKind
-                    and all(not declaration.is_method for declaration in ordered)
-                    and covered_names >= {declaration.name for declaration in ordered}
-                ):
-                    continue
-                blocks.append(
-                    SharedBlock(
-                        location=self._location(min(extent)),
-                        classes=tuple(sorted(extent)),
-                        declarations=ordered,
-                        already_declared=already_declared,
-                        command=self.kind.next_command(
-                            ordered,
-                            tuple(self._selector(fqn) for fqn in sorted(extent)),
-                            str(self.index.root),
-                        ),
-                    )
+            if len(shared) < min_declarations:
+                continue
+            if len(extent) < required_classes:
+                self.suppressed_classitis_blocks += 1
+                continue
+            ordered = tuple(sorted(shared))
+            already_declared, covered_names = self._common_owners(extent, ordered)
+            if self.kind.skips_covered_non_methods(ordered, covered_names):
+                continue
+            blocks.append(
+                SharedBlock(
+                    location=self._location(min(extent)),
+                    classes=tuple(sorted(extent)),
+                    declarations=ordered,
+                    already_declared=already_declared,
+                    command=self.kind.next_command(
+                        ordered,
+                        tuple(self._selector(fqn) for fqn in sorted(extent)),
+                        str(self.index.root),
+                    ),
+                    estimated_net_loc=self.kind.estimated_net_loc(len(extent), ordered),
+                    kind=self.kind,
                 )
+            )
         return sorted(blocks, key=SharedBlock.leverage_sort_key)
 
     def _selector(self, fqn: str) -> str:
@@ -600,6 +716,8 @@ class SharedDeclarations:
         for block in blocks:
             if limit.full(len(steps)):
                 break
+            if not self.kind.admits_chain_block(block):
+                continue
             cells = {(cls_fqn, decl) for cls_fqn in block.classes for decl in block.declarations}
             if cells & claimed_cells:
                 continue
@@ -669,6 +787,15 @@ class SharedMembersQueryVerb(
             help="Shared declarations a block needs (default: 2)",
         )
         parser.add_argument(
+            "--min-classes",
+            type=int,
+            default=None,
+            help=(
+                "Minimum classes sharing a block (default: 2 for member/method/field, "
+                "3 for base to suppress 2-leaf classitis wrappers)"
+            ),
+        )
+        parser.add_argument(
             "--emit-chain",
             "--emit-plan",
             dest="emit_plan",
@@ -692,13 +819,14 @@ class SharedMembersQueryVerb(
             if cls.in_scope(args, cls.location(index, record))
         ]
         grid = SharedDeclarations(index, args.kind, classes)
-        blocks = grid.blocks(args.min_declarations)
+        blocks = grid.blocks(args.min_declarations, min_classes=args.min_classes)
         if args.emit_plan:
             steps = grid.chain_steps(blocks, limit=args.limit)
             plan_payload: dict[str, object] = {
                 "root": str(index.root),
                 "kind": args.kind.label,
                 "in_subtrees": list(cls.scoped_subtrees(args)),
+                "suppressed_classitis_blocks": grid.suppressed_classitis_blocks,
                 "steps": steps,
                 "chain_command": (
                     f"nra codemod chain --root {index.root} --skip-unproved --plan -"
@@ -708,12 +836,17 @@ class SharedMembersQueryVerb(
                 [json.dumps({"steps": steps}, indent=2)],
                 plan_payload,
             )
+        suppressed_note = (
+            f" suppressed_2_leaf_classitis={grid.suppressed_classitis_blocks}"
+            if grid.suppressed_classitis_blocks
+            else ""
+        )
         lines = [
             cls.heading(index, args),
             (
                 f"  summary: kind={args.kind.label} classes={len(classes)} "
                 f"shared declarations={len(grid.columns)} blocks={len(blocks)} "
-                f"copies={sum(block.copies for block in blocks)}"
+                f"copies={sum(block.copies for block in blocks)}{suppressed_note}"
             ),
             *(
                 [f"  stopped after {grid.max_extents} class sets: blocks below are incomplete"]
@@ -729,6 +862,7 @@ class SharedMembersQueryVerb(
                 "root": str(index.root),
                 "kind": args.kind.label,
                 "in_subtrees": list(cls.scoped_subtrees(args)),
+                "suppressed_classitis_blocks": grid.suppressed_classitis_blocks,
                 "blocks": [block.to_payload() for block in blocks],
             },
         )
