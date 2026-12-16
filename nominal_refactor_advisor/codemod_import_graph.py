@@ -819,7 +819,8 @@ class SourceModuleImportGraph:
         visitor.visit(statement)
         return frozenset(visitor.edges)
 
-    def _runtime_edges_and_lines(
+    @cached_property
+    def _cached_runtime_edges_and_lines(
         self,
     ) -> tuple[dict[str, frozenset[str]], dict[tuple[str, str], int]]:
         edges_by_module: dict[str, frozenset[str]] = {}
@@ -856,24 +857,18 @@ class SourceModuleImportGraph:
             edges_by_module[source_file.module_name] = frozenset(edges)
         return edges_by_module, line_by_edge
 
-    def newly_introduced_cycles_against(
+    def _runtime_edges_and_lines(
         self,
-        base_graph: SourceModuleImportGraph,
-        *,
+    ) -> tuple[dict[str, frozenset[str]], dict[tuple[str, str], int]]:
+        return self._cached_runtime_edges_and_lines
+
+    def _introduced_cycles_from_edges(
+        self,
+        base_edges: Mapping[str, frozenset[str]],
+        head_edges: Mapping[str, frozenset[str]],
+        head_lines: Mapping[tuple[str, str], int],
         changed_modules: frozenset[str],
     ) -> tuple[IntroducedImportCycle, ...]:
-        """Return newly closed top-level runtime import cycles in `changed_modules`.
-
-        Inspects every top-level runtime edge added in `changed_modules` relative
-        to `base_graph`, emitting at most one shortest cycle per offending import
-        statement when the endpoints were not already mutually reachable in
-        `base_graph`.
-        """
-
-        if not changed_modules:
-            return ()
-        head_edges, head_lines = self._runtime_edges_and_lines()
-        base_edges, _ = base_graph._runtime_edges_and_lines()
         best_by_site: dict[tuple[str, int], IntroducedImportCycle] = {}
         for importer in sorted(changed_modules):
             source_file = self.unique_source_file_for_module_name(importer)
@@ -905,6 +900,40 @@ class SourceModuleImportGraph:
                     )
         return tuple(best_by_site[key] for key in sorted(best_by_site))
 
+    @staticmethod
+    def _raise_for_cycles(cycles: tuple[IntroducedImportCycle, ...]) -> None:
+        if not cycles:
+            return
+        detail = "; ".join(item.summary() for item in cycles)
+        prefix = (
+            "codemod closes a top-level import cycle: "
+            if len(cycles) == 1
+            else f"codemod closes {len(cycles)} top-level import cycles: "
+        )
+        raise NeedsInput(prefix + detail, NeededInput.SOURCE_CHANGE)
+
+    def newly_introduced_cycles_against(
+        self,
+        base_graph: SourceModuleImportGraph,
+        *,
+        changed_modules: frozenset[str],
+    ) -> tuple[IntroducedImportCycle, ...]:
+        """Return newly closed top-level runtime import cycles in `changed_modules`.
+
+        Inspects every top-level runtime edge added in `changed_modules` relative
+        to `base_graph`, emitting at most one shortest cycle per offending import
+        statement when the endpoints were not already mutually reachable in
+        `base_graph`.
+        """
+
+        if not changed_modules:
+            return ()
+        head_edges, head_lines = self._runtime_edges_and_lines()
+        base_edges, _ = base_graph._runtime_edges_and_lines()
+        return self._introduced_cycles_from_edges(
+            base_edges, head_edges, head_lines, changed_modules
+        )
+
     def newly_introduced_cycles_for_files(
         self,
         base_graph: SourceModuleImportGraph,
@@ -931,19 +960,51 @@ class SourceModuleImportGraph:
     ) -> None:
         """Refuse any simulated edit set that closes a new top-level import cycle."""
 
-        cycles = self.newly_introduced_cycles_for_files(
-            base_graph,
-            changed_file_paths=changed_file_paths,
+        self._raise_for_cycles(
+            self.newly_introduced_cycles_for_files(
+                base_graph,
+                changed_file_paths=changed_file_paths,
+            )
         )
-        if not cycles:
+
+    def require_no_newly_introduced_cycles_for_sources(
+        self,
+        rewritten_sources: Mapping[str, str],
+    ) -> None:
+        """Fast pre-wave cycle check against rewritten file text without rebuilding a snapshot."""
+
+        if not rewritten_sources:
             return
-        detail = "; ".join(item.summary() for item in cycles)
-        prefix = (
-            "codemod closes a top-level import cycle: "
-            if len(cycles) == 1
-            else f"codemod closes {len(cycles)} top-level import cycles: "
+        base_edges, _ = self._runtime_edges_and_lines()
+        head_edges = dict(base_edges)
+        head_lines: dict[tuple[str, str], int] = {}
+        changed_modules: set[str] = set()
+        for file_path, source in rewritten_sources.items():
+            source_file = self.source_file_for_path(file_path)
+            if source_file is None:
+                continue
+            module_node = ast.parse(source, filename=file_path)
+            edges: set[str] = set()
+            for statement in module_node.body:
+                stmt_edges = self.runtime_statement_edges(source_file, statement)
+                if not stmt_edges:
+                    continue
+                lineno = statement.lineno
+                for target in stmt_edges:
+                    head_lines.setdefault((source_file.module_name, target), lineno)
+                edges.update(stmt_edges)
+            head_edges[source_file.module_name] = frozenset(edges)
+            changed_modules.add(source_file.module_name)
+        if not changed_modules:
+            return
+        self._raise_for_cycles(
+            self._introduced_cycles_from_edges(
+                base_edges,
+                head_edges,
+                head_lines,
+                frozenset(changed_modules),
+            )
         )
-        raise NeedsInput(prefix + detail, NeededInput.SOURCE_CHANGE)
 
     def runtime_cycle_for_added_edge(
         self,

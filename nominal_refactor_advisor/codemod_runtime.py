@@ -1777,6 +1777,89 @@ class CodemodPlanDocumentPreflight:
             raise ValueError("Clean document preflight requires a compiled edit batch")
         return self.edit_batch
 
+    @property
+    def touched_file_paths(self) -> frozenset[str]:
+        """Every file path this clean preflight rewrites, creates, deletes, or edits as text."""
+        return frozenset(
+            (
+                *(edit.file_path for edit in self.required_edit_batch.physical_edits),
+                *(
+                    creation.file_path
+                    for creation in self.document.source_file_creations(self.base_snapshot)
+                ),
+                *(
+                    deletion.file_path
+                    for deletion in self.document.source_file_deletions(self.rewrite_snapshot)
+                ),
+                *(
+                    change.file_path
+                    for change in self.document.text_file_changes(self.rewrite_snapshot)
+                ),
+            )
+        )
+
+    def validate_rewrites(
+        self,
+        *,
+        backend: CodemodBackend | None = None,
+    ) -> None:
+        """Validate rewritten syntax, lexical scopes, and import cycles without building `after_snapshot`."""
+        edit_batch = self.required_edit_batch
+        simulation = edit_batch.compiler.simulate_rewrites(
+            edit_batch.planned_rewrites,
+            backend=backend,
+        )
+        self.base_snapshot.module_import_graph.require_no_newly_introduced_cycles_for_sources(
+            simulation.rewritten_sources
+        )
+
+    @classmethod
+    def compose_disjoint(
+        cls,
+        preflights: Iterable[CodemodPlanDocumentPreflight],
+    ) -> CodemodPlanDocumentPreflight:
+        """Combine clean, disjoint-file preflights over one shared snapshot into one wave."""
+        preflight_tuple = tuple(preflights)
+        if not preflight_tuple:
+            raise ValueError("compose_disjoint requires at least one preflight")
+        if len(preflight_tuple) == 1:
+            return preflight_tuple[0]
+        base_snapshot = preflight_tuple[0].base_snapshot
+        if any(preflight.base_snapshot is not base_snapshot for preflight in preflight_tuple[1:]):
+            raise ValueError("compose_disjoint requires preflights over the same base_snapshot")
+        combined_document = CodemodPlanDocument.compose(
+            preflight.document for preflight in preflight_tuple
+        )
+        combined_creations = tuple(
+            creation
+            for preflight in preflight_tuple
+            for creation in preflight.document.source_file_creations(base_snapshot)
+        )
+        combined_rewrite_snapshot = (
+            base_snapshot.with_source_file_creations(combined_creations)
+            if combined_creations
+            else base_snapshot
+        )
+        combined_edits = tuple(
+            edit
+            for preflight in preflight_tuple
+            for edit in preflight.required_edit_batch.edits
+        )
+        combined_report = CodemodPlanPreflightReport(
+            tuple(
+                report
+                for preflight in preflight_tuple
+                for report in preflight.report.reports
+            )
+        )
+        return cls(
+            document=combined_document,
+            base_snapshot=base_snapshot,
+            rewrite_snapshot=combined_rewrite_snapshot,
+            report=combined_report,
+            edit_batch=NominalEditBatch(combined_rewrite_snapshot, combined_edits),
+        )
+
     @classmethod
     @ScanCache.scope()
     def from_snapshot(

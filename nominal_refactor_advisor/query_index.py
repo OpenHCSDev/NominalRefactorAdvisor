@@ -847,7 +847,12 @@ class RepositoryQueryIndex(_QueryIndexScope):
                 _source_bases=source_bases,
             )
 
-    def with_parsed_modules(self, modules: Sequence[ParsedModule]) -> RepositoryQueryIndex:
+    def with_parsed_modules(
+        self,
+        modules: Sequence[ParsedModule],
+        *,
+        deleted_paths: frozenset[str] = frozenset(),
+    ) -> RepositoryQueryIndex:
         """Overlay captures; reclassify EVERY reader if the namespace changes.
 
         Existing readers retain positioned syntax certificates, so even a context
@@ -857,9 +862,12 @@ class RepositoryQueryIndex(_QueryIndexScope):
         sources: dict[str, _QuerySource] = {
             record.source_path: _RecordedQuerySource(record, self._summaries[record.source_path])
             for record in self.modules
+            if record.source_path not in deleted_paths
         }
         for module in modules:
             source = _CapturedQuerySource(module)
+            if source.source_path in deleted_paths:
+                continue
             sources[source.source_path] = source
         roots = frozenset(source.identity.import_name.split(".", 1)[0] for source in sources.values())
         return type(self)._from_sources(
