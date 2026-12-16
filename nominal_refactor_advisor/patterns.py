@@ -2180,6 +2180,22 @@ class PatternId(IntEnum):
         ),
     )
 
+    SHADOW_ENUM_STRATEGY = _pattern(
+        stable_id=167,
+        display_name="Shadow-Enum Strategy Hierarchy Mirroring an Existing Enum",
+        required_relation=(
+            "Do not maintain a parallel AutoRegisterMeta, KeyedAutoRegistry, or ABC "
+            "strategy hierarchy whose concrete leaves map 1:1 onto an existing Enum via a "
+            "class-attribute key; fold stateless behavior directly onto the Enum and delete "
+            "the shadow hierarchy (`CollapseShadowEnumStrategyOperation`, IMPL-2 / Paper1 Theorem 4.8)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.NOMINAL_IDENTITY,
+            CapabilityTag.ENUMERATION,
+            CapabilityTag.TYPE_LINEAGE,
+        ),
+    )
+
     is_micro_split: bool
 
     def __new__(
