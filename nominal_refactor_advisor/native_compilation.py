@@ -4536,7 +4536,7 @@ class ContiguousNativeCreationBackend(NativeCreationBackend):
         )
 
     def instructions(self, parent: CodeType) -> Iterable[dis.Instruction]:
-        return _fast_cpython_instructions(parent)
+        return dis.get_instructions(parent)
 
     def observe(
         self,
@@ -5234,6 +5234,13 @@ class CPython311CreationBackend(
     call_operand_order = NativeCallOperandOrder.NULL_CALLEE
 
 
+class CPython312CreationBackend(CPython311CreationBackend):
+    """Admit CPython 3.12's eager-annotation, PRECALL-free creation protocol."""
+
+    compiler_identity = CompilerIdentity("cpython", PythonVersion(3, 12))
+    application_prelude = ()
+
+
 class CPythonGeneratedClassBinding(StrEnum):
     """Compiler-owned class-body closure fields and their exact native types."""
 
@@ -5297,6 +5304,9 @@ class CPython314CreationBackend(
     application_prelude = ()
 
     call_operand_order = NativeCallOperandOrder.CALLEE_NULL
+
+    def instructions(self, parent: CodeType) -> Iterable[dis.Instruction]:
+        return _fast_cpython_instructions(parent)
 
     def __init__(self) -> None:
         # Access only after explicit compiler admission; missing capability is
