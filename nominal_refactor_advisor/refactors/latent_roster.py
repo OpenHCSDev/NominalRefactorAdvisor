@@ -72,20 +72,7 @@ def is_effectively_abstract_class(
     `declared_name=None`) or by inheriting an unimplemented `@abstractmethod` from a
     scanned ancestor."""
 
-    if indexed_class.is_abstract:
-        return True
-    ancestors = class_index.ancestor_symbols(indexed_class.symbol)
-    abstract_needed: set[str] = set()
-    implemented: set[str] = set(indexed_class.method_names) - set(
-        indexed_class.abstract_method_names
-    )
-    for anc_symbol in ancestors:
-        anc = class_index.class_for(anc_symbol)
-        if anc is None:
-            continue
-        abstract_needed.update(anc.abstract_method_names)
-        implemented.update(set(anc.method_names) - set(anc.abstract_method_names))
-    return bool(abstract_needed - implemented)
+    return class_index.is_effectively_abstract(indexed_class.symbol)
 
 
 def concrete_descendants_of(

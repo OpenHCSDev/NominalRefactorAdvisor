@@ -1224,38 +1224,6 @@ class PartialTemplateHelperSweepCallout(SiblingSweepCallout):
         )
 
 
-def _is_effectively_abstract_compact(
-    decl: CompactIndexedClass,
-    class_index: CompactClassFamilyIndex,
-) -> bool:
-    """True when `decl` is abstract directly or inherits unimplemented `@abstractmethod`s."""
-    if decl.is_abstract:
-        return True
-    required_abstract: set[str] = set()
-    ancestors = class_index.ancestor_symbols(decl.symbol)
-    for anc_sym in ancestors:
-        anc = class_index.classes_by_symbol.get(anc_sym)
-        if anc is not None and anc.abstract_method_names:
-            required_abstract.update(anc.abstract_method_names)
-    if not required_abstract:
-        return False
-    implemented: set[str] = set()
-    for sym in (decl.symbol, *ancestors):
-        cls_rec = class_index.classes_by_symbol.get(sym)
-        if cls_rec is None:
-            continue
-        own_abstract = frozenset(cls_rec.abstract_method_names)
-        for method_name in cls_rec.method_names:
-            if method_name not in own_abstract:
-                implemented.add(method_name)
-        for member_name in cls_rec.direct_declared_member_names:
-            if member_name not in own_abstract:
-                implemented.add(member_name)
-        for attr_name, _ann in cls_rec.init_attribute_annotations:
-            implemented.add(attr_name)
-    return bool(required_abstract - implemented)
-
-
 def _concrete_non_test_descendants(
     base_symbol: str,
     class_index: CompactClassFamilyIndex,
@@ -1263,7 +1231,7 @@ def _concrete_non_test_descendants(
     result: list[CompactIndexedClass] = []
     for desc in class_index.descendant_symbols(base_symbol):
         decl = class_index.classes_by_symbol.get(desc)
-        if decl is None or _is_effectively_abstract_compact(decl, class_index):
+        if decl is None or class_index.is_effectively_abstract(desc):
             continue
         if PythonSourcePathPolicy.is_test_path(Path(decl.file_path)):
             continue
@@ -1492,7 +1460,10 @@ def _build_partial_base_cluster_callouts(
     """Surface untouched concrete peers when a diff edits a slice of a repeated multi-base cluster."""
     by_base_key: dict[tuple[str, ...], list[CompactIndexedClass]] = defaultdict(list)
     for decl in class_index.classes_by_symbol.values():
-        if _is_effectively_abstract_compact(decl, class_index) or len(decl.resolved_base_symbols) < 2:
+        if (
+            class_index.is_effectively_abstract(decl.symbol)
+            or len(decl.resolved_base_symbols) < 2
+        ):
             continue
         if PythonSourcePathPolicy.is_test_path(Path(decl.file_path)):
             continue
