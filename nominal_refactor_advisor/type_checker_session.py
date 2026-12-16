@@ -73,10 +73,12 @@ from nominal_refactor_advisor.ast_tools import (
 )
 from nominal_refactor_advisor.audit.checkers import CheckerSite
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
+from nominal_refactor_advisor.heavy_run_reservations import HostMemory
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.module_node_index import (
     ModuleImportFromTargets,
     ModuleImportStatements,
+    ModuleNodeIndex,
 )
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.resident_store import ExecutionCancelToken
@@ -1957,9 +1959,58 @@ def _expression_coords(expression: Expression) -> ExpressionCoords:
     return (expression.line, expression.column, expression.end_line, expression.end_column)
 
 
+_DOTTED_IDENT_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+\b")
+_LARGE_REPO_SEED_MODULE_THRESHOLD = 200
+_LARGE_REPO_SEED_MIN_AVAILABLE_KIB = 2_621_440  # 2.5 GiB
+
+
+def _host_has_seed_headroom(unique_module_count: int) -> bool:
+    """Skip whole-repo cold disk-cache seeding when host RAM is already tight for a large repo."""
+    if unique_module_count < _LARGE_REPO_SEED_MODULE_THRESHOLD:
+        return True
+    try:
+        memory = HostMemory.read()
+    except OSError:
+        return True
+    floor = max(memory.critical_floor_kib(), _LARGE_REPO_SEED_MIN_AVAILABLE_KIB)
+    return memory.available_kib >= floor
+
+
 def _ancestor_modules(module_name: str) -> tuple[str, ...]:
     parts = module_name.split(".")
     return tuple(".".join(parts[:end]) for end in range(1, len(parts)))
+
+
+class _ImportedAttrChainProbe(ast.NodeVisitor):
+    """Single-node visitor checking `Load` context and peeling enclosing `Attribute` parents."""
+
+    def __init__(self) -> None:
+        self.is_load = False
+        self.attr_match: tuple[ast.Attribute, str] | None = None
+        self._expected_base: ast.AST | None = None
+
+    def check_load(self, ctx: ast.expr_context) -> bool:
+        self.is_load = False
+        self.visit(ctx)
+        return self.is_load
+
+    def visit_Load(self, _node: ast.Load) -> None:
+        self.is_load = True
+
+    def peel_attribute(
+        self, parent: ast.AST, base: ast.AST
+    ) -> tuple[ast.Attribute, str] | None:
+        self.attr_match = None
+        self._expected_base = base
+        self.visit(parent)
+        return self.attr_match
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if node.value is self._expected_base:
+            self.attr_match = (node, node.attr)
+
+    def generic_visit(self, _node: ast.AST) -> None:
+        return
 
 
 @dataclass(frozen=True)
@@ -1983,6 +2034,7 @@ class MypyImportReach(ParsedModuleFact):
     def derive(cls, parsed_module: ParsedModule) -> MypyImportReach:
         modules = set(_ancestor_modules(parsed_module.module_name))
         packages: set[str] = set()
+        bound_targets: dict[str, set[str]] = {}
         statements = parsed_module.fact(ModuleImportStatements)
         from_statements = frozenset(statements.import_froms)
         for statement in statements.imports:
@@ -1991,13 +2043,62 @@ class MypyImportReach(ParsedModuleFact):
             for alias in statement.names:
                 modules.add(alias.name)
                 modules.update(_ancestor_modules(alias.name))
-                packages.add(alias.name if alias.asname else alias.name.partition(".")[0])
+                local = alias.asname if alias.asname else alias.name.partition(".")[0]
+                target = alias.name if alias.asname else alias.name.partition(".")[0]
+                bound_targets.setdefault(local, set()).add(target)
         for statement, base in parsed_module.fact(ModuleImportFromTargets).entries:
             modules.add(base)
             modules.update(_ancestor_modules(base))
             for alias in statement.names:
-                modules.add(f"{base}.{alias.name}")
-                packages.add(f"{base}.{alias.name}")
+                if alias.name == "*":
+                    packages.add(base)
+                    continue
+                fq = f"{base}.{alias.name}"
+                modules.add(fq)
+                local = alias.asname or alias.name
+                bound_targets.setdefault(local, set()).add(fq)
+
+        if bound_targets:
+            node_index = parsed_module.fact(ModuleNodeIndex)
+            parents = node_index.parents
+            probe = _ImportedAttrChainProbe()
+            for local, prefixes in bound_targets.items():
+                for name_node in node_index.names_by_id.get(local, ()):
+                    if not probe.check_load(name_node.ctx):
+                        continue
+                    cur: ast.AST = name_node
+                    attrs: list[str] = []
+                    while True:
+                        parent = parents.get(cur)
+                        if parent is None:
+                            break
+                        matched = probe.peel_attribute(parent, cur)
+                        if matched is None:
+                            break
+                        cur, attr = matched
+                        attrs.append(attr)
+                    if attrs:
+                        for prefix in prefixes:
+                            acc = prefix
+                            for attr in attrs:
+                                acc = f"{acc}.{attr}"
+                                modules.add(acc)
+                    else:
+                        packages.update(prefixes)
+            for const in node_index.string_constants:
+                text = str(const.value)
+                if "." not in text:
+                    continue
+                for token in _DOTTED_IDENT_RE.findall(text):
+                    head, _, tail = token.partition(".")
+                    matched_prefixes = bound_targets.get(head)
+                    if not matched_prefixes:
+                        continue
+                    for prefix in matched_prefixes:
+                        acc = prefix
+                        for attr in tail.split("."):
+                            acc = f"{acc}.{attr}"
+                            modules.add(acc)
         return cls(frozenset(modules), frozenset(packages))
 
 
@@ -2541,6 +2642,8 @@ class _FineGrainedSessionDiskCache:
                         options,
                         fscache=compiler_sources.filesystem,
                     )
+                del compiler_sources, fscache
+                gc.collect()
                 staged_db = Path(staging_dir) / _mypy_cache_db_relative_path(options)
                 if not staged_db.is_file():
                     return False
@@ -2884,7 +2987,11 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         disk_loaded = _FineGrainedSessionDiskCache.default().load_or_seed(
             unique,
             options,
-            allow_seed=build_scope.covers_whole_scan() or len(build_sources) * 2 >= len(unique),
+            allow_seed=(
+                build_scope.covers_whole_scan()
+                or len(build_sources) * 4 >= len(unique) * 3
+            )
+            and _host_has_seed_headroom(len(unique)),
         )
         if disk_loaded is not None:
             (
