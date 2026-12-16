@@ -24,7 +24,10 @@ from nominal_refactor_advisor.query_callers import (
     TypedReceiverEdge,
 )
 from nominal_refactor_advisor.query_limit import ResultLimit
-from nominal_refactor_advisor.query_verbs.base import MergedSiblingsQueryVerbMixin
+from nominal_refactor_advisor.query_verbs.base import (
+    IndexRepoMap,
+    MergedSiblingsQueryVerbMixin,
+)
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import (
     UseAccess,
@@ -1163,6 +1166,11 @@ class ParallelPathsQueryVerb(MergedSiblingsQueryVerbMixin, _OptionalTargetQueryV
             default=_AnyModuleEdgeScope,
             help="Track B: drop same-module motif edges so clusters only join copies living in different modules",
         )
+        parser.add_argument(
+            "--cross-repo-only",
+            action="store_true",
+            help="When --with sibling repos are provided, retain only clusters spanning >= 2 repositories",
+        )
         ResultLimit.add_argument(parser, default=20, what="Max clusters per section")
         parser.add_argument(
             "--diff-base",
@@ -1216,11 +1224,55 @@ class ParallelPathsQueryVerb(MergedSiblingsQueryVerbMixin, _OptionalTargetQueryV
         min_ops = max(int(args.min_ops), 2)
         min_similarity = float(args.min_similarity)
         edge_scope: type[_MotifEdgeScope] = args.edge_scope
+        cross_repo_only = bool(args.cross_repo_only)
         limit = args.limit
+        repo_map = IndexRepoMap.from_index(index)
 
         method_clusters, motif_clusters, state_clusters = cls._findings(
             index, args, target_filter, subtrees
         )
+        value_restatements = find_value_type_restatements(
+            index, subtrees, target_filter=target_filter
+        )
+        dto_overlaps = find_dto_overlap_clusters(
+            index, subtrees, target_filter=target_filter
+        )
+        converter_chains = find_converter_chains(
+            index, subtrees, target_filter=target_filter
+        )
+        if cross_repo_only:
+            method_clusters = [
+                row
+                for row in method_clusters
+                if repo_map.spans_multiple_repos(loc for _cls, loc in row.members)
+            ]
+            motif_clusters = [
+                row
+                for row in motif_clusters
+                if repo_map.spans_multiple_repos(loc for _scope, loc, _callers in row.members)
+            ]
+            state_clusters = [
+                (row, groups)
+                for row, groups in state_clusters
+                if repo_map.spans_multiple_repos(g.location for g in groups)
+            ]
+            value_restatements = [
+                row
+                for row in value_restatements
+                if repo_map.spans_multiple_repos(
+                    (row.location, *(item.partition("(")[2].rstrip(")") for item in row.restated_by))
+                )
+            ]
+            dto_overlaps = [
+                row
+                for row in dto_overlaps
+                if repo_map.classes_span_multiple_repos(row.classes)
+            ]
+            converter_chains = [
+                row
+                for row in converter_chains
+                if repo_map.classes_span_multiple_repos((row.source_type, row.target_type))
+            ]
         new_keys: frozenset[str] = frozenset()
         if args.diff_base:
             with index.at_revision(args.diff_base) as base_index:
@@ -1246,6 +1298,8 @@ class ParallelPathsQueryVerb(MergedSiblingsQueryVerbMixin, _OptionalTargetQueryV
 
         scope_note = f" in {', '.join(subtrees)}" if subtrees else ""
         target_note = f" filter={target_filter!r}" if target_filter else ""
+        if cross_repo_only:
+            target_note += " cross_repo_only=True"
         if args.diff_base:
             target_note += (
                 f" since={args.diff_base} (only clusters that gained a member; + marks new members)"
@@ -1256,22 +1310,26 @@ class ParallelPathsQueryVerb(MergedSiblingsQueryVerbMixin, _OptionalTargetQueryV
             (
                 f"  summary: unrooted_method_contracts={len(method_clusters)} | "
                 f"motif_clusters={len(motif_clusters)} (convergent={convergent_count}) | "
-                f"state_shapes={len(state_clusters)} | "
+                f"state_shapes={len(state_clusters)} | dto_overlaps={len(dto_overlaps)} | "
+                f"converter_chains={len(converter_chains)} | "
                 f"min_ops={min_ops} min_sim={min_similarity:.2f} edges={edge_scope.scope_name}"
             ),
         ]
 
-        cross_track: list[tuple[int, int, str, str, int, int]] = []
+        cross_track: list[tuple[int, int, int, str, str, int, int]] = []
         for row in method_clusters:
             eliminated = max(row.member_count - 1, 1)
-            est_loc = eliminated * 4
+            est_loc = max(row.estimated_removable_loc, eliminated * 4)
             score = max(row.module_count, 1) * est_loc
+            is_cross = repo_map.spans_multiple_repos(loc for _cls, loc in row.members)
+            tag = "[CROSS-REPO] " if is_cross else ""
             cross_track.append(
                 (
+                    0 if is_cross else 1,
                     1 if row.module_count <= 1 else 0,
                     -score,
                     "TRACK A",
-                    f"{row.method}({', '.join(row.params)})",
+                    f"{tag}{row.method}({', '.join(row.params)})",
                     row.module_count,
                     est_loc,
                 )
@@ -1281,32 +1339,53 @@ class ParallelPathsQueryVerb(MergedSiblingsQueryVerbMixin, _OptionalTargetQueryV
             eliminated = max(state_row.owner_count - 1, 1)
             est_loc = eliminated * max(len(state_row.shared_words), 1)
             score = max(file_count, 1) * est_loc * 2
+            is_cross = repo_map.spans_multiple_repos(g.location for g in groups)
+            tag = "[CROSS-REPO] " if is_cross else ""
             cross_track.append(
                 (
+                    0 if is_cross else 1,
                     1 if (file_count <= 1 and state_row.owner_count <= 1) else 0,
                     -score,
                     "TRACK C",
-                    f"state role `{state_row.token}` ({state_row.owner_count} owners)",
+                    f"{tag}state role `{state_row.token}` ({state_row.owner_count} owners)",
                     file_count,
                     est_loc,
                 )
             )
-        for mrow in motif_clusters:
+        for dto_row in dto_overlaps:
+            is_cross = repo_map.classes_span_multiple_repos(dto_row.classes)
+            tag = "[CROSS-REPO] " if is_cross else ""
+            dto_score = max(len(dto_row.classes), 1) * max(dto_row.estimated_removable_loc, 1) * 2
             cross_track.append(
                 (
+                    0 if is_cross else 1,
+                    0,
+                    -dto_score,
+                    "TRACK C",
+                    f"{tag}DTO overlap {', '.join(c.rsplit('.', 1)[-1] for c in dto_row.classes[:3])}",
+                    len(dto_row.classes),
+                    dto_row.estimated_removable_loc,
+                )
+            )
+        for mrow in motif_clusters:
+            is_cross = repo_map.spans_multiple_repos(loc for _scope, loc, _callers in mrow.members)
+            tag = "[CROSS-REPO] " if is_cross else ""
+            cross_track.append(
+                (
+                    0 if is_cross else 1,
                     1 if mrow.is_local_only else 0,
                     -mrow.blast_radius_score,
                     "TRACK B",
-                    f"{mrow.relation} motif at {mrow.location} ({mrow.member_count} members)",
+                    f"{tag}{mrow.relation} motif at {mrow.location} ({mrow.member_count} members)",
                     mrow.file_count,
                     mrow.estimated_removable_loc,
                 )
             )
-        cross_track.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+        cross_track.sort(key=lambda item: (item[0], item[1], item[2], item[3], item[4]))
         if cross_track:
             lines.append("")
             lines.append("[CROSS-TRACK PRIORITY] RANKED BY BLAST RADIUS x REMOVABLE LOC:")
-            for local_flag, neg_score, track, label, files_n, est_loc in cross_track[:5]:
+            for _cross_flag, local_flag, neg_score, track, label, files_n, est_loc in cross_track[:5]:
                 scope_tag = "local-only" if local_flag else f"{files_n} file(s)"
                 lines.append(
                     f"  [{track}] {label}  ({scope_tag}, ~{est_loc} removable LOC, score={-neg_score})"
@@ -1324,8 +1403,13 @@ class ParallelPathsQueryVerb(MergedSiblingsQueryVerbMixin, _OptionalTargetQueryV
                 if row.shared_consumers
                 else ""
             )
+            cross_tag = (
+                "[CROSS-REPO] "
+                if repo_map.spans_multiple_repos(loc for _cls, loc in row.members)
+                else ""
+            )
             lines.append(
-                f"  {sig}  [{row.member_count} disjoint classes across {row.module_count} modules, "
+                f"  {cross_tag}{sig}  [{row.member_count} disjoint classes across {row.module_count} modules, "
                 f"body_sim={row.avg_body_similarity:.2f}, ~-{row.estimated_removable_loc} prod LOC]{consumers_note}"
             )
             for cls_fqn, loc in row.members[:6]:
@@ -1349,8 +1433,13 @@ class ParallelPathsQueryVerb(MergedSiblingsQueryVerbMixin, _OptionalTargetQueryV
                 if mrow.shared_loop_ops
                 else ""
             )
+            cross_tag = (
+                "[CROSS-REPO] "
+                if repo_map.spans_multiple_repos(loc for _scope, loc, _callers in mrow.members)
+                else ""
+            )
             lines.append(
-                f"  [{mrow.relation}] ({mrow.relation_detail})  "
+                f"  {cross_tag}[{mrow.relation}] ({mrow.relation_detail})  "
                 f"members={mrow.member_count}  score={mrow.score:.2f}  "
                 f"~-{mrow.estimated_removable_loc} prod LOC{loop_tag}"
             )
@@ -1378,9 +1467,6 @@ class ParallelPathsQueryVerb(MergedSiblingsQueryVerbMixin, _OptionalTargetQueryV
             lines.extend(state_row.slot_lines(groups, new_keys))
         lines.extend(limit.more(len(state_clusters), "  "))
 
-        value_restatements = find_value_type_restatements(
-            index, subtrees, target_filter=target_filter
-        )
         lines.append("")
         lines.append(
             f"[TRACK C] LOOSE FIELDS RESTATING A DECLARED VALUE TYPE ({len(value_restatements)}):"
@@ -1389,9 +1475,6 @@ class ParallelPathsQueryVerb(MergedSiblingsQueryVerbMixin, _OptionalTargetQueryV
         for value_row in shown_v:
             lines.extend(value_row.lines())
 
-        dto_overlaps = find_dto_overlap_clusters(
-            index, subtrees, target_filter=target_filter
-        )
         lines.append("")
         lines.append(
             f"[TRACK C] OVERLAPPING DATACLASS / TYPEDDICT DTOS ({len(dto_overlaps)}):"
@@ -1399,9 +1482,6 @@ class ParallelPathsQueryVerb(MergedSiblingsQueryVerbMixin, _OptionalTargetQueryV
         for dto_row in limit.take(dto_overlaps):
             lines.extend(dto_row.lines())
 
-        converter_chains = find_converter_chains(
-            index, subtrees, target_filter=target_filter
-        )
         lines.append("")
         lines.append(
             f"[TRACK C] FIELD-COPYING CONVERTER CHAINS ({len(converter_chains)}):"
@@ -1415,6 +1495,7 @@ class ParallelPathsQueryVerb(MergedSiblingsQueryVerbMixin, _OptionalTargetQueryV
                 "root": str(index.root),
                 "in_subtrees": list(subtrees),
                 "target_filter": target_filter,
+                "cross_repo_only": cross_repo_only,
                 "diff_base": args.diff_base,
                 "new_members": sorted(new_keys),
                 "min_ops": min_ops,

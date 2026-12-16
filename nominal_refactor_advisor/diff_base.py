@@ -1580,6 +1580,49 @@ def _build_partial_template_helper_callouts(
     return tuple(callouts)
 
 
+def _method_owned_by_stricter_ancestor(
+    base_sym: str,
+    method_name: str,
+    touching_syms: frozenset[str],
+    class_index: CompactClassFamilyIndex,
+    declared_by_sym: Mapping[str, frozenset[str]],
+) -> bool:
+    """True when every class touching `method_name` sits under a stricter base below `base_sym`."""
+    if not touching_syms or base_sym in touching_syms:
+        return False
+    it = iter(touching_syms)
+    first = next(it)
+    common: set[str] = {first, *class_index.ancestor_symbols(first)}
+    for sym in it:
+        common &= {sym, *class_index.ancestor_symbols(sym)}
+        if not common:
+            return False
+    for sub_sym in common:
+        if sub_sym == base_sym or sub_sym not in class_index.classes_by_symbol:
+            continue
+        if base_sym not in class_index.ancestor_symbols(sub_sym):
+            continue
+        if method_name in declared_by_sym.get(sub_sym, frozenset()):
+            return True
+        if _concrete_descendant_count(sub_sym, class_index) >= 2:
+            return True
+    return False
+
+
+def _concrete_inherited_methods_under_base(
+    sib_sym: str,
+    base_sym: str,
+    class_index: CompactClassFamilyIndex,
+    concrete_declared_by_sym: Mapping[str, frozenset[str]],
+) -> frozenset[str]:
+    """Concrete (non-abstract) methods `sib_sym` inherits from `base_sym` or an intermediate under it."""
+    inherited: set[str] = set()
+    for anc_sym in class_index.ancestor_symbols(sib_sym):
+        if anc_sym == base_sym or base_sym in class_index.ancestor_symbols(anc_sym):
+            inherited.update(concrete_declared_by_sym.get(anc_sym, frozenset()))
+    return frozenset(inherited)
+
+
 def _build_partial_family_sweep_callouts(
     head_modules: ParsedModuleSet,
     base_modules: ParsedModuleSet,
@@ -1620,6 +1663,15 @@ def _build_partial_family_sweep_callouts(
     verbatim_classes = relocated.verbatim_classes if relocated is not None else frozenset()
     relocated_classes = relocated.relocated_classes if relocated is not None else frozenset()
     verbatim_methods = relocated.verbatim_methods if relocated is not None else frozenset()
+
+    declared_by_sym: dict[str, frozenset[str]] = {
+        sym: frozenset(m.name for m in decl.callable_member_declarations)
+        for sym, decl in class_index.classes_by_symbol.items()
+    }
+    concrete_declared_by_sym: dict[str, frozenset[str]] = {
+        sym: declared_by_sym[sym].difference(decl.abstract_method_names)
+        for sym, decl in class_index.classes_by_symbol.items()
+    }
 
     candidate_bases: dict[str, CompactIndexedClass] = {}
     touched_methods_by_class: dict[str, tuple[str, ...]] = {}
@@ -1671,26 +1723,41 @@ def _build_partial_family_sweep_callouts(
         if not touched_siblings and not base_touched_methods:
             continue
 
-        raw_touched_methods = list(base_touched_methods)
+        raw_touched_methods: list[str] = []
+        touching_syms_by_method: dict[str, set[str]] = defaultdict(set)
+        for name in base_touched_methods:
+            raw_touched_methods.append(name)
+            touching_syms_by_method[name].add(base_sym)
         for sib in touched_siblings:
-            raw_touched_methods.extend(touched_methods_by_class.get(sib.symbol, ()))
+            for name in touched_methods_by_class.get(sib.symbol, ()):
+                raw_touched_methods.append(name)
+                touching_syms_by_method[name].add(sib.symbol)
         if not raw_touched_methods:
             continue
 
-        base_declared = frozenset(m.name for m in base_cls.callable_member_declarations)
+        base_declared = declared_by_sym.get(base_sym, frozenset())
         sib_method_counts: dict[str, int] = defaultdict(int)
-        sib_declared_by_sym: dict[str, frozenset[str]] = {}
         for sib in concrete_siblings:
-            names = frozenset(m.name for m in sib.callable_member_declarations)
-            sib_declared_by_sym[sib.symbol] = names
-            for name in names:
+            for name in declared_by_sym.get(sib.symbol, frozenset()):
                 sib_method_counts[name] += 1
 
         family_methods = tuple(
             dict.fromkeys(
                 name
                 for name in raw_touched_methods
-                if name in base_declared or sib_method_counts[name] >= 2
+                if (
+                    name in base_declared
+                    or (
+                        sib_method_counts[name] >= 2
+                        and not _method_owned_by_stricter_ancestor(
+                            base_sym,
+                            name,
+                            frozenset(touching_syms_by_method[name]),
+                            class_index,
+                            declared_by_sym,
+                        )
+                    )
+                )
             )
         )
         if not family_methods:
@@ -1700,14 +1767,21 @@ def _build_partial_family_sweep_callouts(
         untouched_missing: list[str] = []
         for sib in untouched_siblings:
             sib_rel = _relative_posix(sib.file_path, repo_root)
-            sib_names = sib_declared_by_sym[sib.symbol]
+            sib_names = declared_by_sym.get(sib.symbol, frozenset())
             matching = [name for name in family_methods if name in sib_names]
             if matching:
                 untouched_defining.append(
                     f"`{sib_rel}:{sib.line}` `{sib.simple_name}` ({', '.join(matching[:3])})"
                 )
             else:
-                untouched_missing.append(f"`{sib_rel}:{sib.line}` `{sib.simple_name}`")
+                inherited = _concrete_inherited_methods_under_base(
+                    sib.symbol,
+                    base_sym,
+                    class_index,
+                    concrete_declared_by_sym,
+                )
+                if any(name not in inherited for name in family_methods):
+                    untouched_missing.append(f"`{sib_rel}:{sib.line}` `{sib.simple_name}`")
 
         if not untouched_defining and not untouched_missing:
             continue
