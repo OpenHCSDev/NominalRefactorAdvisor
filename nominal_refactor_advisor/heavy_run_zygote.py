@@ -97,6 +97,13 @@ class QueuedJob[Request]:
     request: Request
     memory_workload_identity: str | None = None
     admission_lane: AdmissionLane = HeavyAuditLane()
+    cancel_on_caller_exit: ProcessIdentity | None = None
+
+    def caller_exited(self) -> bool:
+        return (
+            self.cancel_on_caller_exit is not None
+            and self.cancel_on_caller_exit.is_alive() is False
+        )
 
     @cached_property
     def repository(self) -> str:
@@ -498,14 +505,8 @@ class ZygoteCommand[Request, Answer](ABC):
 
 
 @dataclass(frozen=True)
-class RunJob[Request, Answer](ZygoteCommand[Request, Answer]):
+class RunJob[Request, Answer](QueuedJob[Request], ZygoteCommand[Request, Answer]):
     """Queue one heavy job for admission and execution."""
-
-    job_id: str
-    directory: str
-    request: Request
-    memory_workload_identity: str | None = None
-    admission_lane: AdmissionLane = HeavyAuditLane()
 
     def apply(self, target: JobCommandTarget[Request, Answer]) -> bool:
         target.enqueue_job(self)
@@ -708,16 +709,9 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
     """Consecutive 1 s polls below `HostMemory.critical_floor_kib()` before terminating largest worker."""
 
     def enqueue_job(self, command: RunJob[Request, Answer]) -> None:
-        job = QueuedJob(
-            command.job_id,
-            command.directory,
-            command.request,
-            command.memory_workload_identity,
-            command.admission_lane,
-        )
-        self.admission.waiting.append(job)
-        forecast_kib = self._forecast(job)
-        lane = job.effective_lane(forecast_kib)
+        self.admission.waiting.append(command)
+        forecast_kib = self._forecast(command)
+        lane = command.effective_lane(forecast_kib)
         reservations = self.reservations.snapshot()
         progress = QueuedMemoryProgress(
             forecast_kib=forecast_kib,
@@ -792,7 +786,26 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
             targets[fd] = partial(self._handle_seed_poll, slot)
         return poller, targets
 
+    def _reap_disconnected_callers(self) -> None:
+        """Cancel queued or running workspace-mutating jobs whose submitting client exited."""
+        for queued in list(self.admission.waiting):
+            if queued.caller_exited():
+                self.admission.waiting.remove(queued)
+                self.server.send(
+                    FinishedJob(queued.job_id, self.failed("cancelled: submitting client exited"))
+                )
+        for running in list(self.admission.running.values()):
+            if running.job.caller_exited():
+                self._kill_and_reap(running)
+                self.server.send(
+                    FinishedJob(
+                        running.job.job_id,
+                        self.failed("cancelled: submitting client exited"),
+                    )
+                )
+
     def _observe_and_enforce(self) -> None:
+        self._reap_disconnected_callers()
         self.admission.observe()
         for running in self.admission.running.values():
             self.reservations.observe(
@@ -958,6 +971,7 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
         self._reap(running, record_peak=False)
 
     def _start_admitted(self) -> None:
+        self._reap_disconnected_callers()
         while self.admission.waiting:
             admitted = self.admission.next_job(self._forecast, self._reserve)
             if admitted is not None:

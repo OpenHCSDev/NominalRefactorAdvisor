@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Protocol, cast
 
 from pycodify import Assignment, generate_python_source
-from zmqruntime.messages import ExecutionRecord
+from zmqruntime.messages import ExecutionRecord, ProcessIdentity
 
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, SubmittedAnalysisPathScope
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
@@ -82,6 +82,15 @@ class HeavyRequest(AdmittedInLane, ABC):
     virtual_env: str | None = field(default_factory=lambda: os.environ.get("VIRTUAL_ENV"))
     code: str = field(default_factory=code_identity)
     operation: OperationIdentity = field(default_factory=OperationIdentity.new)
+    caller: ProcessIdentity = field(default_factory=ProcessIdentity.current)
+
+    @property
+    def cancels_on_caller_exit(self) -> bool:
+        """Whether a dead submitting client cancels this job before or during execution."""
+        return False
+
+    def caller_exited(self) -> bool:
+        return self.caller.is_alive() is False
 
     @property
     def resource_directory(self) -> str:
@@ -130,6 +139,11 @@ class ExecutionOptions(AdmittedInLane, ABC):
         """
         return None
 
+    @property
+    def mutates_workspace(self) -> bool:
+        """Whether executing these options writes changes back to the user's workspace."""
+        return False
+
     @abstractmethod
     def invoke(self) -> int: ...
 
@@ -169,9 +183,17 @@ class AnalysisRequest(CapturedSourceRequest):
     scope: SubmittedAnalysisPathScope
     execution_options: ExecutionOptions
 
+    @property
+    def cancels_on_caller_exit(self) -> bool:
+        return self.execution_options.mutates_workspace
+
     def invoke(self) -> int:
         with InstalledModule.with_virtual_env(self.virtual_env), self.scope.activated():
-            return self.execution_options.invoke()
+            if not self.cancels_on_caller_exit:
+                return self.execution_options.invoke()
+            with ExecutionCancelled.guard_caller(self.caller.is_alive):
+                ExecutionCancelled.require_live_caller(action="execution")
+                return self.execution_options.invoke()
 
     def memory_workload_identity(
         self, inputs: Callable[[], SubmittedInputReceipt],
@@ -195,7 +217,7 @@ class AnalysisRequest(CapturedSourceRequest):
         request_inputs = tuple(
             (item.name, getattr(self, item.name))
             for item in fields(self)
-            if item.name != 'operation'
+            if item.name not in ("operation", "caller")
         )
         digest = hashlib.sha256(b'nra-memory-workload-v2\0')
         digest.update(pickle.dumps(

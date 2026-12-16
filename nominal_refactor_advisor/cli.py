@@ -2423,6 +2423,10 @@ class SubmittedCliExecutionOptions(CliExecutionOptions, ExecutionOptions):
     def select_command(self, invocation: CliArguments) -> type[CliCommand] | None:
         return self.command
 
+    @property
+    def mutates_workspace(self) -> bool:
+        return self.execution_mode.applies_changes
+
     def invoke(self) -> int:
         return main(execution_options=self)
 

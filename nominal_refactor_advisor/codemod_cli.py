@@ -3293,6 +3293,10 @@ class SubmittedCodemodExecutionOptions(NativeExecutionOptions):
     def admission_lane(self) -> AdmissionLane:
         return CodemodFastLane()
 
+    @property
+    def mutates_workspace(self) -> bool:
+        return self.apply
+
     def invoke(self) -> int:
         return run_codemod_argv(tuple(sys.argv[2:]), execution_options=self)
 

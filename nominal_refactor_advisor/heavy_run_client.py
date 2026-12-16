@@ -243,16 +243,19 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
                 flush=True,
             )
             try:
-                submitted = client.submit_execution(request)
-                submission = ExecutionSubmissionResponse.from_wire(submitted)
-                if not submission.accepted:
-                    waited = ExecutionWaitResult.from_wire(submitted)
-                    return HeavyOutcome.from_wait(waited, request, journal)
-                execution_id = submission.require_execution_id("Execution submission")
+                execution_id: str | None = None
                 try:
                     with cls._sigterm_as_interrupt():
+                        submitted = client.submit_execution(request)
+                        submission = ExecutionSubmissionResponse.from_wire(submitted)
+                        if not submission.accepted:
+                            waited = ExecutionWaitResult.from_wire(submitted)
+                            return HeavyOutcome.from_wait(waited, request, journal)
+                        execution_id = submission.require_execution_id("Execution submission")
                         waited = ExecutionWaitResult.from_wire(client.wait_for_completion(execution_id))
                 except KeyboardInterrupt:
+                    if execution_id is None:
+                        raise
                     return cls._cancel_on_interrupt(client, execution_id, request, journal)
                 return HeavyOutcome.from_wait(waited, request, journal)
             except OSError as error:
