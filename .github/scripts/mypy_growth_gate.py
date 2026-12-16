@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -65,6 +66,12 @@ def main() -> int:
     parser.add_argument(
         "--base-ref", required=True, help="commit the head may not regress"
     )
+    parser.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=None,
+        help="persistent directory holding incremental base/head mypy caches",
+    )
     arguments = parser.parse_args()
     if importlib.util.find_spec("mypy") is None:
         # Without this, `python -m mypy` exits 1 with no error lines, which reads as a
@@ -73,14 +80,26 @@ def main() -> int:
     head_tree = Path.cwd()
     with tempfile.TemporaryDirectory() as scratch:
         base_tree = Path(scratch) / "base"
+        if arguments.cache_dir is not None:
+            cache_root = arguments.cache_dir.resolve()
+            cache_base = cache_root / "base"
+            cache_head = cache_root / "head"
+            cache_base.mkdir(parents=True, exist_ok=True)
+            if not cache_head.exists() and any(cache_base.iterdir()):
+                shutil.copytree(cache_base, cache_head)
+            else:
+                cache_head.mkdir(parents=True, exist_ok=True)
+        else:
+            cache_base = Path(scratch) / "cache-base"
+            cache_head = Path(scratch) / "cache-head"
         subprocess.run(
             ["git", "worktree", "add", "--detach", str(base_tree), arguments.base_ref],
             check=True,
             capture_output=True,
         )
         try:
-            base = MypyRun.of(base_tree, Path(scratch) / "cache-base")
-            head = MypyRun.of(head_tree, Path(scratch) / "cache-head")
+            base = MypyRun.of(base_tree, cache_base)
+            head = MypyRun.of(head_tree, cache_head)
         finally:
             subprocess.run(
                 ["git", "worktree", "remove", "--force", str(base_tree)], check=False
