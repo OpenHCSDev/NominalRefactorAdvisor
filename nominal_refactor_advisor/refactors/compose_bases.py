@@ -402,18 +402,7 @@ class CompositeSlot:
                 and len(parent.comparators) == 1
                 and parent.comparators[0] is attr_node
             )
-        target: ast.AST = attr_node
-        if (
-            isinstance(parent, ast.Subscript)
-            and parent.value is attr_node
-            and isinstance(parent.slice, ast.Slice)
-            and isinstance(parent.slice.lower, ast.Constant)
-            and parent.slice.lower.value == 1
-            and parent.slice.upper is None
-            and parent.slice.step is None
-        ):
-            target = parent
-            parent = parents.get(target)
+        target, parent = _unwrap_mro_tail_slice(attr_node, parents)
         if isinstance(parent, ast.comprehension) and parent.iter is target:
             comp_owner = parents.get(parent)
             if isinstance(comp_owner, ast.SetComp):
@@ -2112,15 +2101,38 @@ def _init_subclass_safe_for_empty_composite(
     return True
 
 
+def _unwrap_mro_tail_slice(
+    attr_node: ast.Attribute, parents: dict[ast.AST, ast.AST]
+) -> tuple[ast.AST, ast.AST | None]:
+    """Return `(target, parent)` unwrapping an optional `[1:]` slice over `.__mro__`."""
+
+    parent = parents.get(attr_node)
+    match parent:
+        case ast.Subscript(
+            value=value,
+            slice=ast.Slice(lower=ast.Constant(value=1), upper=None, step=None),
+        ) if value is attr_node:
+            return parent, parents.get(parent)
+    return attr_node, parent
+
+
 def _enclosing_function(
     node: ast.AST, parents: dict[ast.AST, ast.AST]
 ) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
     current: ast.AST | None = node
     while current is not None:
-        if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            return current
+        match current:
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                return current
         current = parents.get(current)
     return None
+
+
+def _is_set_initializer(val: ast.expr) -> bool:
+    match val:
+        case ast.Set() | ast.SetComp() | ast.Call(func=ast.Name(id="set")):
+            return True
+    return False
 
 
 def _local_var_initialized_as_set(
@@ -2132,22 +2144,10 @@ def _local_var_initialized_as_set(
     initialized = False
     for stmt in fn.body:
         match stmt:
-            case ast.Assign(targets=[ast.Name(id=name)], value=val) if name == var_name:
-                if not isinstance(val, (ast.Set, ast.SetComp)) and not (
-                    isinstance(val, ast.Call)
-                    and isinstance(val.func, ast.Name)
-                    and val.func.id == "set"
-                ):
-                    return False
-                initialized = True
-            case ast.AnnAssign(target=ast.Name(id=name), value=val) if (
-                name == var_name and val is not None
-            ):
-                if not isinstance(val, (ast.Set, ast.SetComp)) and not (
-                    isinstance(val, ast.Call)
-                    and isinstance(val.func, ast.Name)
-                    and val.func.id == "set"
-                ):
+            case ast.Assign(targets=[ast.Name(id=name)], value=val) | ast.AnnAssign(
+                target=ast.Name(id=name), value=ast.expr() as val
+            ) if name == var_name:
+                if not _is_set_initializer(val):
                     return False
                 initialized = True
     return initialized
@@ -2156,13 +2156,13 @@ def _local_var_initialized_as_set(
 def _vars_membership_attr(test: ast.expr, loop_var: str) -> str:
     match test:
         case ast.Compare(
-            left=ast.Constant(value=str(attr_name)),
+            left=ast.Constant(value=attr_name),
             ops=[ast.In()],
             comparators=[
                 ast.Call(func=ast.Name(id="vars"), args=[ast.Name(id=owner)], keywords=[])
                 | ast.Attribute(value=ast.Name(id=owner), attr="__dict__")
             ],
-        ) if owner == loop_var:
+        ) if owner == loop_var and attr_name.__class__ is str:
             return attr_name
     return ""
 
@@ -2181,19 +2181,7 @@ def _is_first_own_member_mro_read_invariant(
     """`next(expr for x in cls.__mro__ if "<attr>" in vars(x))` depends only on the
     first class in `cls.__mro__` that declares `<attr>` in its own namespace."""
 
-    target: ast.AST = attr_node
-    parent = parents.get(attr_node)
-    if (
-        isinstance(parent, ast.Subscript)
-        and parent.value is attr_node
-        and isinstance(parent.slice, ast.Slice)
-        and isinstance(parent.slice.lower, ast.Constant)
-        and parent.slice.lower.value == 1
-        and parent.slice.upper is None
-        and parent.slice.step is None
-    ):
-        target = parent
-        parent = parents.get(target)
+    target, parent = _unwrap_mro_tail_slice(attr_node, parents)
     if not (isinstance(parent, ast.comprehension) and parent.iter is target):
         return False
     comp = parents.get(parent)
@@ -2317,9 +2305,12 @@ def _class_body_may_bind_instance_of_guard(
         return sym not in ("builtins.object", "abc.ABC", "typing.Generic")
     owner = OverlapClass.for_symbol(snapshot, sym)
     for stmt in owner.node.body:
-        if not isinstance(stmt, ast.AnnAssign) or stmt.value is None:
-            continue
-        match stmt.value:
+        match stmt:
+            case ast.AnnAssign(value=ast.expr() as assigned_value):
+                pass
+            case _:
+                continue
+        match assigned_value:
             case ast.Constant():
                 continue
             case ast.Tuple(elts=[]) | ast.List(elts=[]) | ast.Dict(keys=[]) | ast.Set(elts=[]):
@@ -2327,7 +2318,7 @@ def _class_body_may_bind_instance_of_guard(
             case ast.Name():
                 module = snapshot.parsed_module_for_source_path(owner.file_path)
                 witness = snapshot.module_binding_proof.reference_or_builtin_witness_at(
-                    module, stmt.value, line=stmt.lineno
+                    module, assigned_value, line=stmt.lineno
                 )
                 if witness is not None and (
                     class_index.class_for(witness.qualified_name) is not None

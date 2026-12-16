@@ -1792,6 +1792,16 @@ class KeywordBinders:
                     return False
         return True
 
+    @staticmethod
+    def _forwarded_call_for(
+        qualified_name: str, call: ast.Call, argument: ast.expr
+    ) -> ast.Call | None:
+        if qualified_name not in ("asyncio.to_thread", "functools.partial"):
+            return None
+        if not call.args or argument is call.args[0]:
+            return None
+        return ast.Call(func=call.args[0], args=call.args[1:], keywords=call.keywords)
+
     def call_binds_by_keyword(
         self,
         module: ParsedModule,
@@ -1848,16 +1858,7 @@ class KeywordBinders:
             )
         if witness.qualified_name == self.SUPER and call.args[:1] == [argument]:
             return True
-        if (
-            witness.qualified_name in ("asyncio.to_thread", "functools.partial")
-            and call.args
-            and argument is not call.args[0]
-        ):
-            forwarded = ast.Call(
-                func=call.args[0],
-                args=call.args[1:],
-                keywords=call.keywords,
-            )
+        if (forwarded := self._forwarded_call_for(witness.qualified_name, call, argument)) is not None:
             return self.call_binds_by_keyword(
                 module,
                 forwarded,

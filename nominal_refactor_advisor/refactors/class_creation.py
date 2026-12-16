@@ -4911,12 +4911,11 @@ class BaseDropReads(OrderPreservingReads):
         indexed = self.proof.snapshot.class_overlap_verdicts.ancestor(symbol)
         if indexed is None:
             return False
-        return any(
-            kw.arg == "declared_name"
-            and isinstance(kw.value, ast.Constant)
-            and kw.value.value is None
-            for kw in self.proof.class_node(indexed).keywords
-        )
+        for kw in self.proof.class_node(indexed).keywords:
+            match kw:
+                case ast.keyword(arg="declared_name", value=ast.Constant(value=None)):
+                    return True
+        return False
 
     def handled_symbol(self, name: str, handler: ast.FunctionDef) -> str:
         """The qualified name a handler's `@handles` argument spells in its module."""
