@@ -1151,8 +1151,7 @@ def _collect_cross_file_imports(
 
 def _apply_cross_file_import_edits(
     edits: list[NominalSourceEdit],
-    snapshot: CodemodSourceSnapshot,
-    dropped_bases: tuple[ast.expr, ...],
+    mixin_module_name: str,
     owner_file_path: str,
     owner_source: str,
     owner_mod: ast.Module,
@@ -1161,11 +1160,15 @@ def _apply_cross_file_import_edits(
     imports_to_add: tuple[str, ...],
     rationale: str,
 ) -> None:
-    """Drop obsolete imports of `mixin_name` and add `imports_to_add` without line conflicts."""
+    """Drop all imports of deleted `mixin_name` in `owner_file_path` and add `imports_to_add`."""
     matching_imports = [
         imp_from
         for imp in owner_bindings.import_nodes
         if (imp_from := _CollapseAstProbe().as_import_from(imp)) is not None
+        and (
+            (resolved := owner_bindings._resolve_import_from_module(imp_from)) == mixin_module_name
+            or resolved.endswith(f".{mixin_module_name}")
+        )
         and any(alias.name == mixin_name for alias in imp_from.names)
     ]
     dropped_import_lines = frozenset(
@@ -1173,24 +1176,30 @@ def _apply_cross_file_import_edits(
         for imp_from in matching_imports
         for ln in range(imp_from.lineno, (imp_from.end_lineno or imp_from.lineno) + 1)
     )
-    can_replace_in_place = bool(imports_to_add and matching_imports) and (
+    replace_in_place = bool(imports_to_add and matching_imports) and (
         _import_insertion_line(owner_mod, owner_bindings.import_nodes, dropped_import_lines) <= 0
     )
-    if can_replace_in_place:
-        # All imports in `owner_file_path` are being dropped; replace the first dropped import
-        # in-place instead of anchoring onto line 2 (which collides with `class Owner(...)`).
-        first_imp = matching_imports[0]
-        start_ln = first_imp.lineno
-        end_ln = first_imp.end_lineno or first_imp.lineno
-        remaining = [alias for alias in first_imp.names if alias.name != mixin_name]
+    inserted_in_place = False
+    for imp_from in matching_imports:
+        if any(alias.name == mixin_name and alias.asname for alias in imp_from.names):
+            raise NeedsInput(
+                f"`{mixin_name}` is imported with an alias in `{owner_file_path}`.",
+                NeededInput.PROOF,
+            )
+        start_ln = imp_from.lineno
+        end_ln = imp_from.end_lineno or imp_from.lineno
+        remaining = [alias for alias in imp_from.names if alias.name != mixin_name]
+        indent = " " * imp_from.col_offset
         replacement_lines: list[str] = []
         if remaining:
-            mod_str = f"{'.' * first_imp.level}{first_imp.module or ''}"
+            mod_str = f"{'.' * imp_from.level}{imp_from.module or ''}"
             names_str = ", ".join(
                 f"{a.name} as {a.asname}" if a.asname else a.name for a in remaining
             )
-            replacement_lines.append(f"from {mod_str} import {names_str}\n")
-        replacement_lines.extend(f"{line}\n" for line in imports_to_add)
+            replacement_lines.append(f"{indent}from {mod_str} import {names_str}\n")
+        if replace_in_place and not inserted_in_place:
+            replacement_lines.extend(f"{line}\n" for line in imports_to_add)
+            inserted_in_place = True
         edits.append(
             SourceSpanEdit.from_replacement_lines(
                 file_path=owner_file_path,
@@ -1200,9 +1209,7 @@ def _apply_cross_file_import_edits(
                 rationale=rationale,
             )
         )
-        return
-    edits.extend(obsolete_import_edits(snapshot, owner_file_path, dropped_bases, rationale))
-    if imports_to_add:
+    if imports_to_add and not inserted_in_place:
         edits.append(
             _append_import_lines_edit(
                 owner_file_path,
@@ -2262,8 +2269,7 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
                 )
                 _apply_cross_file_import_edits(
                     edits=edits,
-                    snapshot=snapshot,
-                    dropped_bases=dropped_bases,
+                    mixin_module_name=mixin_parsed.module_name,
                     owner_file_path=owner.file_path,
                     owner_source=owner_source,
                     owner_mod=owner_mod,
