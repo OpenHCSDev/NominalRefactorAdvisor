@@ -107,6 +107,9 @@ from nominal_refactor_advisor.refactors.compose_bases import ComposeBasesOperati
 from nominal_refactor_advisor.refactors.rebase_class import RebaseClassOperation
 from nominal_refactor_advisor.refactors.bind_leading_arg import BindLeadingArgOperation
 from nominal_refactor_advisor.refactors.collapse_mixin import CollapseSingleConsumerMixinOperation
+from nominal_refactor_advisor.refactors.collapse_namespace_class import (
+    CollapseNamespaceClassOperation,
+)
 from nominal_refactor_advisor.refactors.horizontal_collapse import (
     CollapseHollowSubclassesOperation,
     MergeParallelClassesOperation,
@@ -2798,6 +2801,31 @@ class CollapseMixinCodemodVerb(SingleOperationCodemodVerb):
     @classmethod
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
         return CollapseSingleConsumerMixinOperation(target=_qualified_rewrite_target(args.target_file, args.target_class))
+
+
+class CollapseNamespaceClassCodemodVerb(SingleOperationCodemodVerb):
+    verb_name = "collapse-namespace-class"
+    help_text = (
+        "Collapse a stateless namespace-bag class (only @staticmethod/@classmethod/stateless "
+        "methods and constants, zero instance state) into module-level functions and rewrite callers"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target_file", help="Python file declaring the stateless namespace class")
+        parser.add_argument("target_class", help="Top-level class name to un-nest into module functions")
+        parser.add_argument(
+            "--prefix",
+            default=None,
+            help="Optional explicit snake_case prefix for un-nested top-level names",
+        )
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return CollapseNamespaceClassOperation(
+            target=_qualified_rewrite_target(args.target_file, args.target_class),
+            prefix=args.prefix,
+        )
 
 
 class CollapseHollowSubclassesCodemodVerb(SingleOperationCodemodVerb):
