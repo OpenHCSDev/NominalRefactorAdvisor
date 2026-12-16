@@ -22,6 +22,7 @@ from nominal_refactor_advisor.ast_projection import (
 from nominal_refactor_advisor.refactors.answered_method import (
     AnsweredMethod,
     AnsweredProperty,
+    AnsweredUse,
 )
 from nominal_refactor_advisor.refactors.declaration_operations import (
     DeclarationDecoratorsPayload,
@@ -1109,21 +1110,28 @@ class InlineForwarderOperation(RepositorySourceReprovedOperation):
                 f"{qualname!r} is a @classmethod forwarder whose target is not a proved @classmethod on the family",
                 NeededInput.OPERATION,
             )
+        callee = _ForwardedNames(snapshot, source_path, forwarder)
         answered = forwarder.answered_type(snapshot, source_class, method)
         answered.require_sole_dispatch("inlining it")
-        _MethodNameStrings.require_none(answered)
-        replacements: dict[str, list[tuple[ast.AST, str]]] = {source_path: [(method, "")]}
-        for call in answered.answering_calls():
-            parents = snapshot.parsed_module_for_source_path(call.file_path).fact(ModuleNodeIndex).parents
+
+        def _inlined_use_source(call: AnsweredUse) -> str:
+            parents = snapshot.parsed_module_for_source_path(call.file_path).fact(
+                ModuleNodeIndex
+            ).parents
             if not forwarder.returns and forwarder.value_used(call.node, parents):
                 raise NeedsInput(
                     f"{call.where} uses the value of {method_name!r}, which returns None",
                     NeededInput.PROOF,
                 )
+            return forwarder.inlined(call.node, call.attribute.value, call.file_path)
+
+        calls = tuple(answered.answering_calls(prevalidate_use=_inlined_use_source))
+        replacements: dict[str, list[tuple[ast.AST, str]]] = {source_path: [(method, "")]}
+        for call in calls:
             replacements.setdefault(call.file_path, []).append(
-                (call.node, forwarder.inlined(call.node, call.attribute.value, call.file_path))
+                (call.node, _inlined_use_source(call))
             )
-        callee = _ForwardedNames(snapshot, source_path, forwarder)
+        _MethodNameStrings.require_none(answered)
         edits: list[NominalSourceEdit] = []
         for file_path, file_replacements in replacements.items():
             geometry = SourceTextGeometry(snapshot.sources_by_file_path[file_path])
@@ -1164,10 +1172,13 @@ class _MethodNameStrings:
         answered: AnsweredMethod,
     ) -> None:
         name = answered.name
+        double_quoted = f'"{name}"'
+        single_quoted = f"'{name}'"
         lookups: tuple[str, ...] | None = None
         refused: list[ValueError] = []
         for parsed in answered.snapshot.parsed_modules:
-            if name not in parsed.source:
+            source = parsed.source
+            if double_quoted not in source and single_quoted not in source:
                 continue
             index = parsed.fact(ModuleNodeIndex)
             for node in index.string_constants:

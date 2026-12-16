@@ -6579,7 +6579,7 @@ def field_declaration_settled_projections(
     return settled_tuple
 
 
-class CompactModuleClassHeaderFamily(CollectedFamily[CompactModuleClassHeader]):
+class CompactModuleClassHeaderFamily(AstFreeCollectedFamily[CompactModuleClassHeader]):
     """Persist complete per-module class/import header declarations across runs."""
 
     item_type = CompactModuleClassHeader

@@ -250,6 +250,14 @@ class CodemodSelectorContext(IndexedSourceAuthority, ABC):
             raise ValueError("Class-family selector requires ClassFamilyIndex")
         return self.class_family_index
 
+    def class_symbol_for(self, *, file_path: str, qualname: str) -> str | None:
+        index = (
+            self.class_family_index
+            if self.class_family_index is not None
+            else self.execution_snapshot().overlap_class_index
+        )
+        return index.symbol_for(file_path=file_path, qualname=qualname)
+
     @cached_property
     def ast_target_nodes_by_id(
         self,
@@ -504,7 +512,7 @@ class ResolvedClassTarget(AstTargetDigest):
     def symbol_in(self, context: CodemodSelectorContext) -> str | None:
         """Project this resolved source class into the repository class graph."""
 
-        return context.required_class_family_index.symbol_for(
+        return context.class_symbol_for(
             file_path=self.file_path,
             qualname=self.qualname,
         )

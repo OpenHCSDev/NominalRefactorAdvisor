@@ -742,6 +742,8 @@ class SourceIndexBuildArtifacts:
             self.source_index.files,
             lambda source_file: source_file.file_path,
         )
+        targets_by_file = self.source_index.targets_by_file
+        existing_nodes = self.node_index.nodes_by_target_id
         projected_files: list[SourceFileDigest] = []
         projected_targets: list[AstTargetDigest] = []
         projected_nodes: AstTargetNodeMap = {}
@@ -750,24 +752,27 @@ class SourceIndexBuildArtifacts:
             if file_path in changed_modules_by_path:
                 file_digest = SourceFileDigest.from_module(module)
                 target_artifacts = module.fact(ModuleAstTargetArtifacts).artifacts
+                projected_files.append(file_digest)
+                projected_targets.extend(target_artifacts.targets)
+                projected_nodes.update(target_artifacts.node_index.nodes_by_target_id)
             else:
-                file_digest = files_by_path.get(file_path)
-                if file_digest is None:
+                existing_file = files_by_path.get(file_path)
+                if existing_file is None:
                     raise ValueError(
                         "Every new projected module must be declared as changed"
                     )
-                if file_digest.module_path_identity != module.module_path_identity:
+                if existing_file.module_path_identity != module.module_path_identity:
                     raise ValueError(
                         "Unchanged projected modules must preserve module identity"
                     )
-                target_artifacts = module.fact(ModuleAstTargetArtifacts).artifacts
-                if target_artifacts.targets != self.source_index.targets_by_file[file_path]:
-                    raise ValueError(
-                        "Unchanged source produced different target identities"
-                    )
-            projected_files.append(file_digest)
-            projected_targets.extend(target_artifacts.targets)
-            projected_nodes.update(target_artifacts.node_index.nodes_by_target_id)
+                unchanged_targets = targets_by_file[file_path]
+                projected_files.append(existing_file)
+                projected_targets.extend(unchanged_targets)
+                if existing_nodes:
+                    for target in unchanged_targets:
+                        existing_node = existing_nodes.get(target.target_id)
+                        if existing_node is not None:
+                            projected_nodes[target.target_id] = existing_node
         return type(self)(
             source_index=SourceIndex(
                 files=tuple(projected_files),
