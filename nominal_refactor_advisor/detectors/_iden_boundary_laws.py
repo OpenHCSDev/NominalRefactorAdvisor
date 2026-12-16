@@ -37,6 +37,7 @@ from nominal_refactor_advisor.ast_tools import (
 )
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
+    CompactIndexedClass,
     CompactModuleClassProjectionFamily,
 )
 from nominal_refactor_advisor.declared_family import DeclaredFamily
@@ -140,6 +141,11 @@ class DictKeyReadGroupRecord(FastSlottedState):
     location: SourceLocation
 
 
+_BUILTIN_CARRIER_BASES = frozenset(
+    {"object", "ABC", "Generic", "Protocol", "NamedTuple", "TypedDict"}
+)
+
+
 @dataclass(frozen=True, slots=True)
 class CarrierClassRecord(FastSlottedState):
     """A repository class declaring instance fields that may act as a mutable carrier."""
@@ -149,6 +155,7 @@ class CarrierClassRecord(FastSlottedState):
     declared_fields: tuple[str, ...]
     is_excluded_carrier: bool
     uses_reflection: bool
+    annotated_fields: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -591,6 +598,7 @@ def _collect_class_info(
     )
 
     instance_fields: list[str] = []
+    annotated_fields: list[str] = []
     optional_none_fields: set[str] = set()
     uses_reflection = False
 
@@ -611,6 +619,7 @@ def _collect_class_info(
                     )
             elif not (name.startswith("__") and name.endswith("__")):
                 instance_fields.append(name)
+                annotated_fields.append(name)
                 if _is_none_constant(item.value):
                     optional_none_fields.add(name)
         elif isinstance(item, ast.Assign) and len(item.targets) == 1:
@@ -663,6 +672,7 @@ def _collect_class_info(
                 declared_fields=tuple(dict.fromkeys(instance_fields)),
                 is_excluded_carrier=is_excluded_carrier,
                 uses_reflection=uses_reflection,
+                annotated_fields=tuple(dict.fromkeys(annotated_fields)),
             )
         )
 
@@ -929,6 +939,30 @@ class StringlyTypedWireReadDetector(_IdenBoundaryDetector):
         return matches
 
 
+def _inherits_external_framework_base(
+    indexed: CompactIndexedClass,
+    class_index: CompactClassFamilyIndex,
+) -> bool:
+    """True when `indexed` or any scanned ancestor inherits a non-builtin base outside the scan."""
+    lineage: list[CompactIndexedClass] = [indexed]
+    for anc_sym in class_index.ancestor_symbols(indexed.symbol):
+        anc = class_index.classes_by_symbol.get(anc_sym)
+        if anc is not None:
+            lineage.append(anc)
+    for cls in lineage:
+        non_builtin_declared = sum(
+            1
+            for base in cls.declared_base_names
+            if base.rsplit(".", 1)[-1] not in _BUILTIN_CARRIER_BASES
+        )
+        resolved_local = sum(
+            1 for sym in cls.resolved_base_symbols if sym in class_index.classes_by_symbol
+        )
+        if non_builtin_declared > resolved_local:
+            return True
+    return False
+
+
 class DroppedCarrierFieldDetector(_IdenBoundaryDetector):
     """Flag fields accumulated on an intermediate carrier or omitted at record emission."""
 
@@ -992,12 +1026,18 @@ class DroppedCarrierFieldDetector(_IdenBoundaryDetector):
                 indexed = class_index.classes_by_symbol.get(carrier.carrier_symbol)
                 if indexed is not None and indexed.is_abstract:
                     continue
+                candidate_fields = (
+                    carrier.annotated_fields
+                    if indexed is not None
+                    and _inherits_external_framework_base(indexed, class_index)
+                    else carrier.declared_fields
+                )
                 read_fields = [f for f in carrier.declared_fields if f in all_reads]
                 if not read_fields:
                     continue
                 dropped_fields = [
                     f
-                    for f in carrier.declared_fields
+                    for f in candidate_fields
                     if f in all_writes and f not in all_reads
                 ]
                 if not dropped_fields:

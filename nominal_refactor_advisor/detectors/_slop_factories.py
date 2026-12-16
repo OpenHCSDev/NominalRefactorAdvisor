@@ -14,6 +14,7 @@ Implements three structural detectors over a single shared per-module projection
 from __future__ import annotations
 
 import ast
+import re
 from abc import abstractmethod
 from collections import defaultdict
 from collections.abc import Mapping, Callable, Sequence
@@ -48,6 +49,7 @@ from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.registration_facets import _string_constant
 from nominal_refactor_advisor.refactors.anti_cheat_codemods import (
     evaluate_inline_delegating_wrapper_finding,
 )
@@ -249,6 +251,32 @@ def _wrapper_candidate_from_class(
     )
 
 
+_TYPE_REF_NAME_RE = re.compile(r"\b_?[A-Z][A-Za-z0-9_]*\b")
+
+
+class _AnnotationTypeNameCollector(ast.NodeVisitor):
+    """Collect CamelCase class names referenced inside type annotations (including forward-ref strings)."""
+
+    def __init__(self) -> None:
+        self.names: set[str] = set()
+
+    def visit_Name(self, node: ast.Name) -> None:
+        stripped = node.id.lstrip("_")
+        if stripped and stripped[0].isupper():
+            self.names.add(node.id)
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        stripped = node.attr.lstrip("_")
+        if stripped and stripped[0].isupper():
+            self.names.add(node.attr)
+        self.visit(node.value)
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        text = _string_constant(node)
+        if text:
+            self.names.update(_TYPE_REF_NAME_RE.findall(text))
+
+
 class SlopFactoryModuleFamily(CollectedFamily[SlopFactoryModuleProjection]):
     """Per-module projection of frozen/slotted delegating wrappers and instantiation sites."""
 
@@ -314,7 +342,17 @@ class SlopFactoryModuleFamily(CollectedFamily[SlopFactoryModuleProjection]):
                     self.visit(stmt)
                 self._class_stack.pop()
 
+            def _record_annotation(self, expr: ast.expr | None) -> None:
+                if not expr:
+                    return
+                collector = _AnnotationTypeNameCollector()
+                collector.visit(expr)
+                owner = self._enclosing()
+                for name in collector.names:
+                    direct_refs.add((name, owner))
+
             def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+                self._record_annotation(node.annotation)
                 if node.value:
                     self.visit(node.value)
 
@@ -330,6 +368,17 @@ class SlopFactoryModuleFamily(CollectedFamily[SlopFactoryModuleProjection]):
             def _visit_func(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
                 for dec in node.decorator_list:
                     self.visit(dec)
+                for arg in (
+                    *node.args.posonlyargs,
+                    *node.args.args,
+                    *node.args.kwonlyargs,
+                ):
+                    self._record_annotation(arg.annotation)
+                if node.args.vararg:
+                    self._record_annotation(node.args.vararg.annotation)
+                if node.args.kwarg:
+                    self._record_annotation(node.args.kwarg.annotation)
+                self._record_annotation(node.returns)
                 for default in node.args.defaults:
                     self.visit(default)
                 for kw_default in node.args.kw_defaults:
