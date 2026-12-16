@@ -410,63 +410,82 @@ def _single_consumer_preflight_incompatible(
     return False
 
 
+def _collect_sibling_referenced_symbols(
+    siblings: Sequence[RepositoryQueryIndex],
+) -> tuple[frozenset[str], frozenset[str]]:
+    """Collect every FQN and simple name imported, subclassed, called, or referenced in `--with` sibling repos."""
+    used_fqns: set[str] = set()
+    used_names: set[str] = set()
+    for sib in siblings:
+        for mod in sib.modules:
+            for local_name, target_fqn in mod.top_import_bindings:
+                used_names.add(local_name)
+                used_fqns.add(target_fqn)
+                used_names.add(target_fqn.rsplit(".", 1)[-1])
+            for constructed_fqn, *_rest in mod.constructions:
+                used_fqns.add(constructed_fqn)
+                used_names.add(constructed_fqn.rsplit(".", 1)[-1])
+            used_fqns.update(mod.runtime_class_bases)
+            used_names.update(b.rsplit(".", 1)[-1] for b in mod.runtime_class_bases)
+        for sib_cls in sib.classes_by_fqn.values():
+            for base in sib_cls.resolved_bases:
+                used_fqns.add(base)
+                used_names.add(base.rsplit(".", 1)[-1])
+            for raw_base in sib_cls.raw_bases:
+                used_names.add(raw_base.rsplit(".", 1)[-1].split("[", 1)[0])
+        for _path, refs in sib.references_by_path.items():
+            for sym_fqn, _line, _scope, _kind, _ctx in refs:
+                used_fqns.add(sym_fqn)
+                used_names.add(sym_fqn.rsplit(".", 1)[-1])
+        for calls in sib.call_sites_by_path.values():
+            for callee_leaf, dotted, _line, _scope, _depth, _expr in calls:
+                if callee_leaf and callee_leaf[0].isupper():
+                    used_names.add(callee_leaf)
+                if dotted and "." in dotted:
+                    head = dotted.split(".", 1)[0]
+                    if head and head[0].isupper():
+                        used_names.add(head)
+    return frozenset(used_fqns), frozenset(used_names)
+
+
 def _find_single_consumer_collapses(
     index: RepositoryQueryIndex,
     subtrees: Sequence[str],
     siblings: Sequence[RepositoryQueryIndex],
 ) -> list[SingleConsumerCollapseRow]:
     """Find single-consumer mixin/wrapper bases whose collapse deletes a class (`-1` class)."""
-    all_indexes = (index, *siblings)
+    sibling_used_fqns, sibling_used_names = _collect_sibling_referenced_symbols(siblings)
     constructed_fqns: set[str] = set()
     called_class_names: set[str] = set()
-    sibling_used_fqns: set[str] = set()
-    sibling_used_names: set[str] = set()
     non_base_ref_scopes: dict[str, set[str]] = {}
     importers_by_fqn: dict[str, set[str]] = {}
     super_methods_by_class: dict[str, set[str]] = {}
     imports_by_module: dict[str, frozenset[str]] = {}
     reach_cache: dict[str, frozenset[str]] = {}
 
-    for idx in all_indexes:
-        for mod in idx.modules:
-            for constructed_fqn, *_rest in mod.constructions:
-                constructed_fqns.add(constructed_fqn)
-            for _scope, _line, enclosing_fqn in mod.receiver_constructions:
-                constructed_fqns.add(enclosing_fqn)
-            constructed_fqns.update(mod.runtime_class_bases)
-            if idx is index:
-                imports_by_module[mod.import_name] = frozenset(mod.all_internal_imports)
-                for _method_scope, _line, cls_fqn, attr_name in mod.super_calls:
-                    super_methods_by_class.setdefault(cls_fqn, set()).add(attr_name)
-                for _local_name, target_fqn in mod.top_import_bindings:
-                    importers_by_fqn.setdefault(target_fqn, set()).add(mod.import_name)
-            else:
-                for local_name, target_fqn in mod.top_import_bindings:
-                    sibling_used_names.add(local_name)
-                    sibling_used_fqns.add(target_fqn)
-                    sibling_used_names.add(target_fqn.rsplit(".", 1)[-1])
-        for calls in idx.call_sites_by_path.values():
-            for callee_leaf, dotted, _line, _scope, _depth, _expr in calls:
-                if callee_leaf and callee_leaf[0].isupper():
-                    called_class_names.add(callee_leaf)
-                if dotted and "." in dotted:
-                    dotted_head = dotted.split(".", 1)[0]
-                    if dotted_head and dotted_head[0].isupper():
-                        called_class_names.add(dotted_head)
-        for _path, refs in idx.references_by_path.items():
-            for sym_fqn, _line, scope, kind, _ctx in refs:
-                if kind != "base":
-                    non_base_ref_scopes.setdefault(sym_fqn, set()).add(scope)
-                if idx is not index:
-                    sibling_used_fqns.add(sym_fqn)
-                    sibling_used_names.add(sym_fqn.rsplit(".", 1)[-1])
-        if idx is not index:
-            for sib_cls in idx.classes_by_fqn.values():
-                for base in sib_cls.resolved_bases:
-                    sibling_used_fqns.add(base)
-                    sibling_used_names.add(base.rsplit(".", 1)[-1])
-                for raw_base in sib_cls.raw_bases:
-                    sibling_used_names.add(raw_base.rsplit(".", 1)[-1])
+    for mod in index.modules:
+        for constructed_fqn, *_rest in mod.constructions:
+            constructed_fqns.add(constructed_fqn)
+        for _scope, _line, enclosing_fqn in mod.receiver_constructions:
+            constructed_fqns.add(enclosing_fqn)
+        constructed_fqns.update(mod.runtime_class_bases)
+        imports_by_module[mod.import_name] = frozenset(mod.all_internal_imports)
+        for _method_scope, _line, cls_fqn, attr_name in mod.super_calls:
+            super_methods_by_class.setdefault(cls_fqn, set()).add(attr_name)
+        for _local_name, target_fqn in mod.top_import_bindings:
+            importers_by_fqn.setdefault(target_fqn, set()).add(mod.import_name)
+    for calls in index.call_sites_by_path.values():
+        for callee_leaf, dotted, _line, _scope, _depth, _expr in calls:
+            if callee_leaf and callee_leaf[0].isupper():
+                called_class_names.add(callee_leaf)
+            if dotted and "." in dotted:
+                dotted_head = dotted.split(".", 1)[0]
+                if dotted_head and dotted_head[0].isupper():
+                    called_class_names.add(dotted_head)
+    for _path, refs in index.references_by_path.items():
+        for sym_fqn, _line, scope, kind, _ctx in refs:
+            if kind != "base":
+                non_base_ref_scopes.setdefault(sym_fqn, set()).add(scope)
 
     rows: list[SingleConsumerCollapseRow] = []
     for cls_rec in index.classes_by_fqn.values():
@@ -656,16 +675,7 @@ def _find_hollow_subclass_collapses(
     siblings: Sequence[RepositoryQueryIndex],
 ) -> list[HollowSubclassCollapseRow]:
     """Find non-family, non-dataclass bases with >= 2 preflight-viable hollow leaf subclasses."""
-    sibling_used_fqns: set[str] = set()
-    sibling_used_names: set[str] = set()
-    for sib in siblings:
-        for sib_cls in sib.classes_by_fqn.values():
-            sibling_used_fqns.update(sib_cls.resolved_bases)
-            sibling_used_names.update(b.rsplit(".", 1)[-1] for b in (*sib_cls.resolved_bases, *sib_cls.raw_bases))
-        for _path, refs in sib.references_by_path.items():
-            for sym_fqn, _line, _scope, _kind, _ctx in refs:
-                sibling_used_fqns.add(sym_fqn)
-                sibling_used_names.add(sym_fqn.rsplit(".", 1)[-1])
+    sibling_used_fqns, sibling_used_names = _collect_sibling_referenced_symbols(siblings)
 
     # Track FQNs appearing in non-call contexts (type annotations / bare runtime refs / bases),
     # direct instantiation calls, and `__subclasses__()` introspection receivers.
@@ -831,11 +841,7 @@ def _find_parallel_class_merges(
     converter_chains: Sequence[ConverterChainRow],
 ) -> list[ParallelClassMergeRow]:
     """Find preflight-viable twin DTO / converter-chain parallel classes to merge."""
-    sibling_subclasses_set: set[str] = set()
-    for sib in siblings:
-        for sib_cls in sib.classes_by_fqn.values():
-            sibling_subclasses_set.update(sib_cls.resolved_bases)
-    sibling_subclasses = frozenset(sibling_subclasses_set)
+    sibling_used_fqns, sibling_used_names = _collect_sibling_referenced_symbols(siblings)
 
     ref_counts: dict[str, int] = {}
     for _path, refs in index.references_by_path.items():
@@ -876,7 +882,9 @@ def _find_parallel_class_merges(
             dup_rec
             for dup_rec in recs[1:]
             if dup_rec.fqn not in claimed_drops
-            and _is_parallel_merge_subsumed(index, keep_rec, dup_rec, sibling_subclasses)
+            and dup_rec.fqn not in sibling_used_fqns
+            and dup_rec.short_name not in sibling_used_names
+            and _is_parallel_merge_subsumed(index, keep_rec, dup_rec, sibling_used_fqns)
         ]
         if not drops:
             continue
