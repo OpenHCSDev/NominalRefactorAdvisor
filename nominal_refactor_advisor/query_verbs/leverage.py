@@ -30,6 +30,7 @@ from nominal_refactor_advisor.refactors.module_collapse import (
     _is_type_checking_guard,
     class_def_module_identity_hook,
     declarations_module_global_dependency,
+    is_file_path_reached,
     is_package_entry_path,
 )
 from nominal_refactor_advisor.restated_fact_observations import (
@@ -1552,6 +1553,44 @@ def _module_is_entry_or_test(
     return test_collection.collects(mod.source_path)
 
 
+def _candidate_path_needles(
+    candidates: Sequence[QueryModuleRecord],
+    root: Path,
+) -> tuple[str, ...]:
+    """Cheap substring markers for `.py` file or directory paths referencing `candidates`."""
+    needles: set[str] = set()
+    for mod in candidates:
+        path = Path(mod.source_path)
+        if path.name:
+            needles.add(path.name)
+        for parent in path.parents:
+            if parent == root or not parent.is_relative_to(root):
+                break
+            if parent.name:
+                needles.add(f"{parent.name}/")
+                needles.add(f"/{parent.name}")
+    return tuple(sorted(needles))
+
+
+def _all_consumer_modules(
+    index: RepositoryQueryIndex,
+    siblings: Sequence[RepositoryQueryIndex],
+) -> tuple[QueryModuleRecord, ...]:
+    """All modules in `index` plus every `--with`/auto-discovered sibling, deduped by path."""
+    seen: set[str] = set()
+    out: list[QueryModuleRecord] = []
+    for mod in index.modules:
+        if mod.source_path not in seen:
+            seen.add(mod.source_path)
+            out.append(mod)
+    for sib in siblings:
+        for mod in sib.modules:
+            if mod.source_path not in seen:
+                seen.add(mod.source_path)
+                out.append(mod)
+    return tuple(out)
+
+
 def _find_dead_and_thin_modules(
     index: RepositoryQueryIndex,
     subtrees: Sequence[str],
@@ -1619,10 +1658,24 @@ def _find_dead_and_thin_modules(
 
     walk_roots: set[PackageWalkRoot] = set()
     dead_names = {mod.import_name for mod in dead_pre_candidates}
+    root_prefix = index.root.name
+    root_dot_prefix = f"{root_prefix}."
+    prefixed_to_dead: dict[str, str] = {
+        f"{root_dot_prefix}{name}": name
+        for name in dead_names
+        if root_prefix and not name.startswith(root_dot_prefix)
+    }
     mentioned_or_walked: set[str] = set()
     dynamically_named: set[str] = set()
+    reached_paths: set[str] = set()
     if dead_pre_candidates or thin_pre_candidates:
-        for other in index.modules:
+        all_candidates = (
+            *dead_pre_candidates,
+            *(mod for mod, _dest in thin_pre_candidates),
+        )
+        path_needles = _candidate_path_needles(all_candidates, index.root)
+        consumer_modules = _all_consumer_modules(index, siblings)
+        for other in consumer_modules:
             try:
                 other_text = Path(other.source_path).read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError):
@@ -1631,13 +1684,18 @@ def _find_dead_and_thin_modules(
                 for cand_name in tuple(dead_names - mentioned_or_walked):
                     if other.import_name != cand_name and cand_name in other_text:
                         mentioned_or_walked.add(cand_name)
+                for prefixed_name, cand_name in prefixed_to_dead.items():
+                    if cand_name not in mentioned_or_walked and prefixed_name in other_text:
+                        mentioned_or_walked.add(cand_name)
             has_walk_marker = (
                 "discovery_package" in other_text
                 or "walk_packages" in other_text
                 or "iter_modules" in other_text
             )
             has_dynamic_marker = ModuleReferenceFamily.has_dynamic_import_marker(other_text)
-            if has_walk_marker or has_dynamic_marker:
+            has_path_marker = any(needle in other_text for needle in path_needles)
+            needs_reference_parse = has_walk_marker or has_dynamic_marker or has_path_marker
+            if needs_reference_parse:
                 try:
                     other_tree = ast.parse(other_text)
                 except SyntaxError:
@@ -1654,6 +1712,12 @@ def _find_dead_and_thin_modules(
                             if named_mod != other.import_name:
                                 dynamically_named.add(named_mod)
                                 mentioned_or_walked.add(named_mod)
+                                if root_prefix and named_mod.startswith(root_dot_prefix):
+                                    unprefixed = named_mod[len(root_dot_prefix) :]
+                                    dynamically_named.add(unprefixed)
+                                    mentioned_or_walked.add(unprefixed)
+                    if has_path_marker and facts.paths:
+                        reached_paths.update(facts.reached_files())
                     for root in facts.enumerated:
                         walk_roots.add(root)
                         stripped = root.package.lstrip(".")
@@ -1661,9 +1725,12 @@ def _find_dead_and_thin_modules(
                             walk_roots.add(
                                 PackageWalkRoot(package=stripped, recursive=root.recursive)
                             )
-        if walk_roots and dead_pre_candidates:
+        if (walk_roots or reached_paths) and dead_pre_candidates:
             for cand in dead_pre_candidates:
                 if cand.import_name in mentioned_or_walked:
+                    continue
+                if is_file_path_reached(cand.source_path, reached_paths):
+                    mentioned_or_walked.add(cand.import_name)
                     continue
                 if any(
                     walk_root.walks(cand.import_name)
@@ -1721,6 +1788,8 @@ def _find_dead_and_thin_modules(
     dest_ast_cache: dict[str, tuple[str, ast.Module, _TopLevelStatementClassifier] | None] = {}
     for mod, dest_mod in thin_pre_candidates:
         if mod.import_name in dynamically_named:
+            continue
+        if is_file_path_reached(mod.source_path, reached_paths):
             continue
         if walk_roots and any(
             walk_root.leaving_reason(mod.import_name, dest_mod.import_name) is not None

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import collections.abc
+import os
 import re
 import typing
 from collections.abc import Iterable, Mapping, Sequence
@@ -1027,6 +1028,17 @@ def _actual_importer_paths(
     )
 
 
+def is_file_path_reached(
+    file_path: str,
+    reached_paths: set[str] | frozenset[str],
+) -> bool:
+    """True when `file_path` or an enclosing directory appears in `reached_paths`."""
+    if not reached_paths:
+        return False
+    path = Path(os.path.normpath(file_path))
+    return any(str(candidate) in reached_paths for candidate in (path, *path.parents))
+
+
 def _require_not_public_or_dynamic_entry(
     snapshot: CodemodSourceSnapshot,
     source_parsed: ParsedModule,
@@ -1068,6 +1080,10 @@ def _require_not_public_or_dynamic_entry(
         if source_module in fact.named:
             raise ValueError(
                 f"cannot {verb_label} {source_module!r}: referenced by string in {fact.file_path!r}"
+            )
+        if fact.paths and is_file_path_reached(source_path, frozenset(fact.reached_files())):
+            raise ValueError(
+                f"cannot {verb_label} {source_module!r}: file path referenced in {fact.file_path!r}"
             )
         if fact.enumerated and not TestCollection.declared_for(Path(fact.file_path)).collects(
             fact.file_path
