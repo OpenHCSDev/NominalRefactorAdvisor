@@ -787,19 +787,69 @@ class TouchedClassFamilyContext(DataclassJsonReport):
         return "- " + " | ".join(parts)
 
 
+@dataclass(frozen=True)
+class PartialFamilySweepCallout(DataclassJsonReport):
+    """Untouched-sibling coverage callout when `--diff-base` edits only a slice of a class family."""
+
+    base_name: str
+    base_location: str
+    touched_sibling_count: int
+    total_sibling_count: int
+    touched_methods: tuple[str, ...]
+    untouched_defining: tuple[str, ...] = ()
+    untouched_missing: tuple[str, ...] = ()
+
+    def render_callout_lines(self) -> tuple[str, ...]:
+        methods_text = ", ".join(f"`{name}`" for name in self.touched_methods[:6])
+        lines = [
+            f"- `{self.base_name}` (`{self.base_location}`): touched "
+            f"{self.touched_sibling_count}/{self.total_sibling_count} concrete sibling(s) "
+            f"on [{methods_text}]"
+        ]
+        if self.untouched_defining:
+            preview = ", ".join(self.untouched_defining[:8])
+            more = (
+                f" (+{len(self.untouched_defining) - 8} more)"
+                if len(self.untouched_defining) > 8
+                else ""
+            )
+            lines.append(
+                f"  - untouched siblings still defining same method(s): {preview}{more}"
+            )
+        if self.untouched_missing:
+            preview = ", ".join(self.untouched_missing[:8])
+            more = (
+                f" (+{len(self.untouched_missing) - 8} more)"
+                if len(self.untouched_missing) > 8
+                else ""
+            )
+            lines.append(
+                f"  - untouched siblings missing touched/hoisted method(s): {preview}{more}"
+            )
+        return tuple(lines)
+
+
+def _concrete_non_test_descendants(
+    base_symbol: str,
+    class_index: CompactClassFamilyIndex,
+) -> tuple[CompactIndexedClass, ...]:
+    result: list[CompactIndexedClass] = []
+    for desc in class_index.descendant_symbols(base_symbol):
+        decl = class_index.classes_by_symbol.get(desc)
+        if decl is None or decl.is_abstract:
+            continue
+        if PythonSourcePathPolicy.is_test_path(Path(decl.file_path)):
+            continue
+        result.append(decl)
+    result.sort(key=lambda item: (item.file_path, item.line, item.symbol))
+    return tuple(result)
+
+
 def _concrete_descendant_count(
     base_symbol: str,
     class_index: CompactClassFamilyIndex,
 ) -> int:
-    return sum(
-        1
-        for desc in class_index.descendant_symbols(base_symbol)
-        if desc in class_index.classes_by_symbol
-        and not class_index.classes_by_symbol[desc].is_abstract
-        and not PythonSourcePathPolicy.is_test_path(
-            Path(class_index.classes_by_symbol[desc].file_path)
-        )
-    )
+    return len(_concrete_non_test_descendants(base_symbol, class_index))
 
 
 def _primary_repo_base(
@@ -971,6 +1021,168 @@ def _build_touched_family_contexts(
             )
         )
     return tuple(contexts)
+
+
+def _touched_non_dunder_methods(
+    decl: CompactIndexedClass,
+    changed_lines: frozenset[int],
+    is_whole: bool,
+) -> tuple[str, ...]:
+    """Return non-dunder method names on `decl` whose source spans overlap changed lines."""
+    members = sorted(decl.callable_member_declarations, key=lambda item: item.line)
+    class_end = decl.end_line if decl.end_line else decl.line
+    touched: list[str] = []
+    for idx, member in enumerate(members):
+        if member.name.startswith("__") and member.name.endswith("__"):
+            continue
+        next_line = members[idx + 1].line - 1 if idx + 1 < len(members) else class_end
+        stop = max(member.line, next_line)
+        if _line_overlaps_changed(member.line, stop, changed_lines, is_whole):
+            touched.append(member.name)
+    return tuple(dict.fromkeys(touched))
+
+
+def _class_overlaps_diff(
+    decl: CompactIndexedClass,
+    rel_by_file_path: dict[str, str],
+    changed_lines_by_file: dict[str, frozenset[int]],
+    whole_files: frozenset[str],
+) -> tuple[bool, frozenset[int], bool]:
+    """Return `(overlaps, changed_lines, is_whole)` for `decl` against the current diff."""
+    rel_path = rel_by_file_path.get(decl.file_path)
+    if rel_path is None:
+        return False, frozenset(), False
+    is_whole = rel_path in whole_files
+    changed_lines = changed_lines_by_file.get(rel_path, frozenset())
+    if not is_whole and not changed_lines:
+        return False, frozenset(), False
+    stop = decl.end_line if decl.end_line else decl.line
+    overlaps = _line_overlaps_changed(decl.line, stop, changed_lines, is_whole)
+    return overlaps, changed_lines, is_whole
+
+
+def _build_partial_family_sweep_callouts(
+    head_modules: ParsedModuleSet,
+    *,
+    repo_root: Path,
+    changed_lines_by_file: dict[str, frozenset[int]],
+    whole_files: frozenset[str],
+    class_index_holder: _HeadClassFamilyIndexHolder,
+) -> tuple[PartialFamilySweepCallout, ...]:
+    """Surface untouched concrete siblings when a diff edits a partial slice of a class family."""
+    if not head_modules or not _has_touched_non_test_class(
+        head_modules,
+        repo_root=repo_root,
+        changed_lines_by_file=changed_lines_by_file,
+        whole_files=whole_files,
+    ):
+        return ()
+    class_index = class_index_holder.index()
+    changed_abs = {
+        str((repo_root / rel_path).resolve()): rel_path
+        for rel_path in (*whole_files, *changed_lines_by_file)
+    }
+    rel_by_file_path = {
+        module.file_path: changed_abs[module.resolved_file_path]
+        for module in head_modules
+        if module.resolved_file_path in changed_abs
+    }
+
+    candidate_bases: dict[str, CompactIndexedClass] = {}
+    touched_methods_by_class: dict[str, tuple[str, ...]] = {}
+    for sym, decl in class_index.classes_by_symbol.items():
+        if PythonSourcePathPolicy.is_test_path(Path(decl.file_path)):
+            continue
+        overlaps, changed_lines, is_whole = _class_overlaps_diff(
+            decl, rel_by_file_path, changed_lines_by_file, whole_files
+        )
+        if not overlaps:
+            continue
+        touched_methods = _touched_non_dunder_methods(decl, changed_lines, is_whole)
+        if touched_methods:
+            touched_methods_by_class[sym] = touched_methods
+        primary_base = _primary_repo_base(decl, class_index)
+        if primary_base is not None:
+            candidate_bases[primary_base.symbol] = primary_base
+        if _concrete_descendant_count(sym, class_index) >= 3:
+            candidate_bases[sym] = decl
+
+    callouts: list[PartialFamilySweepCallout] = []
+    for base_sym, base_cls in sorted(
+        candidate_bases.items(), key=lambda item: (item[1].file_path, item[1].line, item[0])
+    ):
+        concrete_siblings = _concrete_non_test_descendants(base_sym, class_index)
+        if len(concrete_siblings) < 3:
+            continue
+        touched_siblings: list[CompactIndexedClass] = []
+        untouched_siblings: list[CompactIndexedClass] = []
+        for sib in concrete_siblings:
+            sib_overlaps, _, _ = _class_overlaps_diff(
+                sib, rel_by_file_path, changed_lines_by_file, whole_files
+            )
+            if sib_overlaps:
+                touched_siblings.append(sib)
+            else:
+                untouched_siblings.append(sib)
+        if not untouched_siblings:
+            continue
+        base_touched_methods = touched_methods_by_class.get(base_sym, ())
+        if not touched_siblings and not base_touched_methods:
+            continue
+
+        raw_touched_methods = list(base_touched_methods)
+        for sib in touched_siblings:
+            raw_touched_methods.extend(touched_methods_by_class.get(sib.symbol, ()))
+        if not raw_touched_methods:
+            continue
+
+        base_declared = frozenset(m.name for m in base_cls.callable_member_declarations)
+        sib_method_counts: dict[str, int] = defaultdict(int)
+        sib_declared_by_sym: dict[str, frozenset[str]] = {}
+        for sib in concrete_siblings:
+            names = frozenset(m.name for m in sib.callable_member_declarations)
+            sib_declared_by_sym[sib.symbol] = names
+            for name in names:
+                sib_method_counts[name] += 1
+
+        family_methods = tuple(
+            dict.fromkeys(
+                name
+                for name in raw_touched_methods
+                if name in base_declared or sib_method_counts[name] >= 2
+            )
+        )
+        if not family_methods:
+            continue
+
+        untouched_defining: list[str] = []
+        untouched_missing: list[str] = []
+        for sib in untouched_siblings:
+            sib_rel = _relative_posix(sib.file_path, repo_root)
+            sib_names = sib_declared_by_sym[sib.symbol]
+            matching = [name for name in family_methods if name in sib_names]
+            if matching:
+                untouched_defining.append(
+                    f"`{sib_rel}:{sib.line}` `{sib.simple_name}` ({', '.join(matching[:3])})"
+                )
+            else:
+                untouched_missing.append(f"`{sib_rel}:{sib.line}` `{sib.simple_name}`")
+
+        if not untouched_defining and not untouched_missing:
+            continue
+        base_rel = _relative_posix(base_cls.file_path, repo_root)
+        callouts.append(
+            PartialFamilySweepCallout(
+                base_name=base_cls.qualname,
+                base_location=f"{base_rel}:{base_cls.line}",
+                touched_sibling_count=len(touched_siblings),
+                total_sibling_count=len(concrete_siblings),
+                touched_methods=family_methods,
+                untouched_defining=tuple(untouched_defining),
+                untouched_missing=tuple(untouched_missing),
+            )
+        )
+    return tuple(callouts)
 
 
 def resolve_detector_ids_for_class_tokens(
@@ -1227,6 +1439,7 @@ class DiffBaseReport(DataclassJsonReport):
     )
     touched_symbol_existing: tuple[RefactorFinding, ...] = ()
     touched_family_contexts: tuple[TouchedClassFamilyContext, ...] = ()
+    partial_family_callouts: tuple[PartialFamilySweepCallout, ...] = ()
     omitted_changed_files: tuple[str, ...] = ()
     partial_class_survivors: tuple[RefactorFinding, ...] = ()
     unlocked_cascade_findings: tuple[RefactorFinding, ...] = ()
@@ -1413,6 +1626,16 @@ class DiffBaseReport(DataclassJsonReport):
                     f"`nra codemod hoist-base` | "
                     f"`nra --codemod-synthesize-class-plan {sample_files} --plan-out plan.json`"
                 )
+        if self.partial_family_callouts:
+            lines.append("")
+            lines.append(
+                f"## SIBLING COVERAGE ({len(self.partial_family_callouts)} partial family slice(s))"
+            )
+            for callout in self.partial_family_callouts[:6]:
+                lines.extend(callout.render_callout_lines())
+            lines.append(
+                "  -> Sweep the whole family in one overhaul instead of per-sibling PRs."
+            )
         if self.omitted_changed_files:
             lines.append("")
             lines.append(
@@ -3728,6 +3951,13 @@ def run_diff_base_analysis(
                     whole_files=whole_files,
                     class_index_holder=head_class_index_holder,
                 )
+                partial_family_callouts = _build_partial_family_sweep_callouts(
+                    head_modules,
+                    repo_root=repo_root,
+                    changed_lines_by_file=changed_lines_by_file,
+                    whole_files=whole_files,
+                    class_index_holder=head_class_index_holder,
+                )
                 StructuralProgress('Comparing structure and checking dependency cycles').publish()
                 structural_delta = StructuralCouplingDelta.from_module_sets(
                     head_modules,
@@ -3890,6 +4120,7 @@ def run_diff_base_analysis(
                     structural_delta=structural_delta,
                     touched_symbol_existing=touched_symbol_existing,
                     touched_family_contexts=touched_family_contexts,
+                    partial_family_callouts=partial_family_callouts,
                     omitted_changed_files=diff_scope.omitted_changed_files,
                     partial_class_survivors=partial_class_survivors,
                     unrelated_class_survivor_count=unrelated_class_survivor_count,

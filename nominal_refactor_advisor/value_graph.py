@@ -127,52 +127,60 @@ def _dataclass_slot_setter(
     n = len(descriptors)
     if n == 0:
         def _set0(obj: object, state: tuple[object, ...]) -> None:
-            del obj, state
+            del obj
+            if state:
+                raise ValueError(f"Expected 0 slot values, got {len(state)}")
         return _set0
     if n == 1:
         s0 = descriptors[0]
         def _set1(obj: object, state: tuple[object, ...]) -> None:
-            s0(obj, state[0])
+            (v0,) = state
+            s0(obj, v0)
         return _set1
     if n == 2:
         s0, s1 = descriptors
         def _set2(obj: object, state: tuple[object, ...]) -> None:
-            s0(obj, state[0])
-            s1(obj, state[1])
+            v0, v1 = state
+            s0(obj, v0)
+            s1(obj, v1)
         return _set2
     if n == 3:
         s0, s1, s2 = descriptors
         def _set3(obj: object, state: tuple[object, ...]) -> None:
-            s0(obj, state[0])
-            s1(obj, state[1])
-            s2(obj, state[2])
+            v0, v1, v2 = state
+            s0(obj, v0)
+            s1(obj, v1)
+            s2(obj, v2)
         return _set3
     if n == 4:
         s0, s1, s2, s3 = descriptors
         def _set4(obj: object, state: tuple[object, ...]) -> None:
-            s0(obj, state[0])
-            s1(obj, state[1])
-            s2(obj, state[2])
-            s3(obj, state[3])
+            v0, v1, v2, v3 = state
+            s0(obj, v0)
+            s1(obj, v1)
+            s2(obj, v2)
+            s3(obj, v3)
         return _set4
     if n == 5:
         s0, s1, s2, s3, s4 = descriptors
         def _set5(obj: object, state: tuple[object, ...]) -> None:
-            s0(obj, state[0])
-            s1(obj, state[1])
-            s2(obj, state[2])
-            s3(obj, state[3])
-            s4(obj, state[4])
+            v0, v1, v2, v3, v4 = state
+            s0(obj, v0)
+            s1(obj, v1)
+            s2(obj, v2)
+            s3(obj, v3)
+            s4(obj, v4)
         return _set5
     if n == 6:
         s0, s1, s2, s3, s4, s5 = descriptors
         def _set6(obj: object, state: tuple[object, ...]) -> None:
-            s0(obj, state[0])
-            s1(obj, state[1])
-            s2(obj, state[2])
-            s3(obj, state[3])
-            s4(obj, state[4])
-            s5(obj, state[5])
+            v0, v1, v2, v3, v4, v5 = state
+            s0(obj, v0)
+            s1(obj, v1)
+            s2(obj, v2)
+            s3(obj, v3)
+            s4(obj, v4)
+            s5(obj, v5)
         return _set6
     setters = tuple(descriptors)
     def _setn(obj: object, state: tuple[object, ...]) -> None:

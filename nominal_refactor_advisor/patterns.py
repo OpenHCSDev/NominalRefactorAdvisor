@@ -2135,6 +2135,20 @@ class PatternId(IntEnum):
         ),
     )
 
+    NEAR_DUPLICATE_TEMPLATE_BLOCK = _pattern(
+        stable_id=164,
+        display_name="Near-Duplicate Multi-Clause Template String or Sibling Method Body",
+        required_relation=(
+            "Do not copy multi-clause template strings (QSS/CSS/HTML/SQL/f-string stylesheets) "
+            "or near-verbatim sibling method bodies across classes; hoist one parameterized "
+            "template/hook onto the shared base or owning renderer and call it everywhere."
+        ),
+        witness_capabilities=(
+            CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
+            CapabilityTag.TYPE_LINEAGE,
+        ),
+    )
+
     is_micro_split: bool
 
     def __new__(
