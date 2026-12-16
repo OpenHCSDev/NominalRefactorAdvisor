@@ -36,6 +36,15 @@ class CheckoutRoot:
         text = self.posix_text
         return "/" if text == "/" else f"{text.rstrip('/')}/"
 
+    @cached_property
+    def resolved_posix_text(self) -> str:
+        return self.path.resolve().as_posix()
+
+    @cached_property
+    def resolved_posix_prefix(self) -> str:
+        text = self.resolved_posix_text
+        return "/" if text == "/" else f"{text.rstrip('/')}/"
+
     @classmethod
     def capture(cls, root: Path | str) -> CheckoutRoot:
         path = lexical_absolute_path(root)
@@ -60,6 +69,37 @@ class CheckoutRoot:
             return "."
         return None
 
+    def resolved_relative_text(self, resolved_candidate_posix: str) -> str | None:
+        """Fallback POSIX prefix match after symlink resolution of roots or parent directories."""
+        if self.is_file:
+            return "." if resolved_candidate_posix == self.resolved_posix_text else None
+        prefix = self.resolved_posix_prefix
+        if resolved_candidate_posix.startswith(prefix):
+            return resolved_candidate_posix[len(prefix) :]
+        if resolved_candidate_posix == self.resolved_posix_text:
+            return "."
+        return None
+
+
+def _resolved_candidate_forms(
+    candidate_posix: str,
+    roots: tuple[CheckoutRoot, ...],
+) -> tuple[str, ...]:
+    """Candidate spellings for symlink-mismatch fallback without dereferencing outside file symlinks."""
+    forms: list[str] = [candidate_posix]
+    parent_dir, sep, leaf = candidate_posix.rpartition("/")
+    if sep and leaf:
+        resolved_parent = Path(parent_dir or "/").resolve().as_posix()
+        dir_resolved = f"/{leaf}" if resolved_parent == "/" else f"{resolved_parent.rstrip('/')}/{leaf}"
+        if dir_resolved not in forms:
+            forms.append(dir_resolved)
+    candidate_path = Path(candidate_posix)
+    if candidate_path.is_dir() or any(root.is_file for root in roots):
+        full_resolved = candidate_path.resolve().as_posix()
+        if full_resolved not in forms:
+            forms.append(full_resolved)
+    return tuple(forms)
+
 
 def _admitted_checkout_text(
     candidate_posix: str,
@@ -70,6 +110,12 @@ def _admitted_checkout_text(
         if relative_text is not None:
             _validate_relative_text(relative_text)
             return f"{index}:{relative_text}"
+    for candidate_form in _resolved_candidate_forms(candidate_posix, roots):
+        for index, root in enumerate(roots):
+            relative_text = root.resolved_relative_text(candidate_form)
+            if relative_text is not None:
+                _validate_relative_text(relative_text)
+                return f"{index}:{relative_text}"
     raise CacheCheckoutPathError(f"{candidate_posix} outside every admitted root")
 
 
@@ -127,9 +173,9 @@ def relative_posix_path(path_text: str | Path, root: Path) -> str:
 
 
 def presentation_root_texts(roots: tuple[Path | str, ...]) -> tuple[str, ...]:
-    """Return canonical absolute presentation roots without giving them identity."""
+    """Return canonical lexical absolute presentation roots without dereferencing symlinks."""
 
-    return tuple(str(Path(root).resolve()) for root in roots)
+    return tuple(str(lexical_absolute_path(root)) for root in roots)
 
 
 def semantic_root_labels(roots: tuple[Path | str, ...]) -> tuple[str, ...]:

@@ -205,12 +205,13 @@ class AnalysisPathScope:
             # requested root, so requested roots and their siblings stay analysis
             # roots too. Keep nested contexts as distinct readers: git submodules
             # and ignored source trees need not occur in the parent's roster.
+            inputs = PythonModuleInputs.current()
             context_selection = ReportRootSelection(tuple(
-                ReportRoot.for_path(root) for root in context_roots
+                ReportRoot.for_path(inputs.normalized_path(root)) for root in context_roots
             ))
             uncovered = tuple(
                 root for root in resolved_requested
-                if not context_selection.includes_parent(root)
+                if not context_selection.includes(inputs.normalized_path(root))
             )
             return cls(
                 analysis_roots=(*uncovered, *context_roots),
