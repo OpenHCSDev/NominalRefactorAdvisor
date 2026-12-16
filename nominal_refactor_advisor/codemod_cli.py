@@ -1312,6 +1312,7 @@ def inline_thin_module_operation(
     source_path: str | Path,
     *,
     destination_path: str | Path | None = None,
+    allow_internal: bool = False,
     rationale: str = "",
 ) -> InlineThinModuleOperation:
     """Build an atomic thin-module inline operation."""
@@ -1321,6 +1322,7 @@ def inline_thin_module_operation(
         destination_path=(
             None if destination_path is None else _resolved_posix(destination_path)
         ),
+        allow_internal=allow_internal,
         rationale=rationale,
     )
 
@@ -2520,10 +2522,23 @@ class InlineThinModuleCodemodVerb(SingleOperationCodemodVerb):
             default=None,
             help="Optional destination module path (defaults to the sole scanned importer)",
         )
+        parser.add_argument(
+            "--allow-internal",
+            action="store_true",
+            help=(
+                "Allow inlining modules under [tool.nominal-refactor-advisor] public-modules "
+                "prefixes when cross-repo callers are verified via --with (console/gui/manifest "
+                "entry points remain protected)"
+            ),
+        )
 
     @classmethod
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
-        return inline_thin_module_operation(args.source, destination_path=args.into)
+        return inline_thin_module_operation(
+            args.source,
+            destination_path=args.into,
+            allow_internal=bool(args.allow_internal),
+        )
 
 
 class PruneUnusedImportsCodemodVerb(SingleOperationCodemodVerb):

@@ -2352,6 +2352,11 @@ class ProjectEntryPoints:
             return True
         return any(module_name.startswith(f"{prefix}.") for prefix in self.public_prefixes)
 
+    def protects_entry_point(self, module_name: str) -> bool:
+        """True when `module_name` is an exact declared script/gui/manifest entry point."""
+
+        return module_name in self.module_names
+
     @classmethod
     def from_pyproject(cls, pyproject: Path) -> ProjectEntryPoints:
         modules = frozenset(

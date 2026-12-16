@@ -29,6 +29,7 @@ from nominal_refactor_advisor.codemod_paths import (
     SourcePathResolutionAuthority,
 )
 from nominal_refactor_advisor.codemod_payload import (
+    BooleanPayloadValueCodec,
     OptionalStringPayloadValueCodec,
     StringArrayPayloadValueCodec,
     codemod_payload_field,
@@ -1028,15 +1029,40 @@ def _actual_importer_paths(
     )
 
 
+def _enclosing_repo_root(path: Path) -> Path | None:
+    """Nearest enclosing repository root (`pyproject.toml` or `.git`) for `path`, if any."""
+
+    for parent in path.parents:
+        if (parent / "pyproject.toml").is_file() or (parent / ".git").exists():
+            return parent
+    return None
+
+
 def is_file_path_reached(
     file_path: str,
     reached_paths: set[str] | frozenset[str],
+    *,
+    stop_at: Path | None = None,
 ) -> bool:
-    """True when `file_path` or an enclosing directory appears in `reached_paths`."""
+    """True when `file_path` or an intra-repo enclosing directory appears in `reached_paths`."""
     if not reached_paths:
         return False
     path = Path(os.path.normpath(file_path))
-    return any(str(candidate) in reached_paths for candidate in (path, *path.parents))
+    if str(path) in reached_paths:
+        return True
+    boundary = (
+        Path(os.path.normpath(str(stop_at)))
+        if stop_at is not None
+        else _enclosing_repo_root(path)
+    )
+    for parent in path.parents:
+        if boundary is not None and (parent == boundary or not parent.is_relative_to(boundary)):
+            break
+        if boundary is None and parent == parent.parent:
+            break
+        if str(parent) in reached_paths:
+            return True
+    return False
 
 
 def _require_not_public_or_dynamic_entry(
@@ -1045,6 +1071,7 @@ def _require_not_public_or_dynamic_entry(
     *,
     verb_label: str,
     dest_parsed: ParsedModule | None = None,
+    allow_public_prefixes: bool = False,
 ) -> None:
     """Refuse entry points, scripts, package-walked modules, tests, and string-named modules."""
 
@@ -1064,10 +1091,18 @@ def _require_not_public_or_dynamic_entry(
             f"cannot {verb_label} {source_module!r}: module has an `if __name__ == '__main__':` guard"
         )
     entry_points = ProjectEntryPoints.declared_for(Path(fact.file_path) for fact in all_facts)
-    if entry_points.protects(source_module):
-        raise ValueError(
-            f"cannot {verb_label} {source_module!r}: declared as a pyproject entry point or public-module"
+    protected = (
+        entry_points.protects_entry_point(source_module)
+        if allow_public_prefixes
+        else entry_points.protects(source_module)
+    )
+    if protected:
+        reason = (
+            "declared as a pyproject entry point"
+            if allow_public_prefixes
+            else "declared as a pyproject entry point or public-module (pass --allow-internal with --with to relax public-modules)"
         )
+        raise ValueError(f"cannot {verb_label} {source_module!r}: {reason}")
     if TestCollection.declared_for(Path(source_path)).collects(source_path):
         raise ValueError(
             f"cannot {verb_label} {source_module!r}: collected as a test module"
@@ -1181,6 +1216,10 @@ class InlineThinModuleOperation(_ModuleDeletionOperation):
         OptionalStringPayloadValueCodec(),
         default=None,
     )
+    allow_internal: bool = codemod_payload_field(
+        BooleanPayloadValueCodec(),
+        default=False,
+    )
 
     def _resolve_destination_path(
         self,
@@ -1253,6 +1292,7 @@ class InlineThinModuleOperation(_ModuleDeletionOperation):
             source_parsed,
             verb_label="inline thin module",
             dest_parsed=dest_parsed,
+            allow_public_prefixes=self.allow_internal,
         )
         dest_module = dest_parsed.module_name
 
