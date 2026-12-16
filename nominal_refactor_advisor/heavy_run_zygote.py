@@ -948,6 +948,7 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
             self._low_memory_ticks = 0
 
     def _terminate_for_memory(self, running: RunningJob[Request], detail: str) -> None:
+        running.job.memory_cost.remember_lower_bound(max(running.peak_kib, running.current_kib))
         self._kill_and_reap(running)
         while self.warm_builds.evict_idle(
             expired_only=False, before_drop=self._revoke_baseline
