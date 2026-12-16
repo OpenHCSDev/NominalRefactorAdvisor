@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ast
+import collections.abc
 import re
+import typing
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -71,6 +73,9 @@ from nominal_refactor_advisor.restated_fact_observations import (
 
 _PACKAGE_ENTRY_FILENAMES: frozenset[str] = frozenset({"__init__.py", "__main__.py"})
 _IDENT_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
+_TYPING_COLLECTIONS_ABC_REEXPORTS: frozenset[str] = frozenset(
+    collections.abc.__all__
+) & frozenset(typing.__all__)
 MODULE_IDENTITY_BOUND_BASES: frozenset[str] = frozenset({"ModuleMembers", "Sealed"})
 CLASS_MODULE_IDENTITY_HOOKS: frozenset[str] = frozenset(
     {"__init_subclass__", "validate_module_name"}
@@ -748,11 +753,11 @@ def _render_absolute_import_for_alias(
 
 def _top_level_import_signatures(
     parsed: ParsedModule,
-) -> dict[str, tuple[str, str, str]]:
-    """Map every top-level bound import name to its canonical target signature."""
+) -> dict[str, tuple[tuple[str, str, str], ModuleImportScope]]:
+    """Map every top-level bound import name to its canonical target signature and widest scope."""
 
-    signatures: dict[str, tuple[str, str, str]] = {}
-    for scope in ModuleImportScope:
+    signatures: dict[str, tuple[tuple[str, str, str], ModuleImportScope]] = {}
+    for scope in (ModuleImportScope.TYPE_CHECKING, ModuleImportScope.RUNTIME):
         for stmt in scope.import_statements(parsed.module):
             if _is_future_import_stmt(stmt):
                 continue
@@ -761,8 +766,61 @@ def _top_level_import_signatures(
                 if alias.name == "*":
                     continue
                 bound = projection.alias_bound_name(alias)
-                signatures[bound] = _canonical_import_binding_signature(parsed, stmt, alias)
+                signatures[bound] = (
+                    _canonical_import_binding_signature(parsed, stmt, alias),
+                    scope,
+                )
     return signatures
+
+
+def _module_binding_surface(
+    snapshot: CodemodSourceSnapshot,
+    file_path: str,
+) -> tuple[Mapping[str, tuple[tuple[str, str, str], ModuleImportScope]], frozenset[str]]:
+    """Cached `(top_level_imports, local_declared_names)` for re-export chain resolution."""
+
+    def _build() -> tuple[
+        dict[str, tuple[tuple[str, str, str], ModuleImportScope]],
+        frozenset[str],
+    ]:
+        parsed = snapshot.parsed_module_for_source_path(file_path)
+        classifier = _TopLevelStatementClassifier(allow_docstring=True)
+        for idx, stmt in enumerate(parsed.module.body):
+            classifier.classify(stmt, is_first=(idx == 0))
+        return _top_level_import_signatures(parsed), frozenset(classifier.declared_names)
+
+    return snapshot.retained_operation_derivation(("module_binding_surface", file_path), _build)
+
+
+def _resolve_canonical_import_signature(
+    snapshot: CodemodSourceSnapshot,
+    sig: tuple[str, str, str],
+) -> tuple[str, str, str]:
+    """Resolve stdlib `typing`/`collections.abc` aliases and scanned in-repo re-export chains."""
+
+    current = sig
+    seen: set[tuple[str, str, str]] = set()
+    graph = snapshot.module_import_graph
+    while current not in seen:
+        seen.add(current)
+        _kind, mod_name, symbol_name = current
+        if not symbol_name:
+            return current
+        if mod_name == "typing" and symbol_name in _TYPING_COLLECTIONS_ABC_REEXPORTS:
+            return (_kind, "collections.abc", symbol_name)
+        source_file = graph.unique_source_file_for_module_name(mod_name)
+        if source_file is None:
+            return current
+        imports_by_bound, declared_names = _module_binding_surface(
+            snapshot, source_file.file_path
+        )
+        if symbol_name in declared_names:
+            return current
+        reexported = imports_by_bound.get(symbol_name)
+        if reexported is None:
+            return current
+        current = reexported[0]
+    return current
 
 
 def _would_introduce_import_cycle_without_source(
@@ -1130,6 +1188,7 @@ class InlineThinModuleOperation(_ModuleDeletionOperation):
 
         referenced_by_decls = _referenced_names_in_nodes(source_classifier.declarations)
         carried_import_edits, carried_runtime_targets = self._build_carried_import_edits(
+            snapshot=snapshot,
             source_parsed=source_parsed,
             dest_parsed=dest_parsed,
             source_classifier=source_classifier,
@@ -1257,12 +1316,13 @@ class InlineThinModuleOperation(_ModuleDeletionOperation):
     def _build_carried_import_edits(
         self,
         *,
+        snapshot: CodemodSourceSnapshot,
         source_parsed: ParsedModule,
         dest_parsed: ParsedModule,
         source_classifier: _TopLevelStatementClassifier,
         referenced_by_decls: frozenset[str],
         dest_declared_set: frozenset[str],
-        dest_import_sigs: Mapping[str, tuple[str, str, str]],
+        dest_import_sigs: Mapping[str, tuple[tuple[str, str, str], ModuleImportScope]],
         dest_imported_from_source: frozenset[str],
     ) -> tuple[tuple[ModuleImportMutation, ...], tuple[str, ...]]:
         source_module = source_parsed.module_name
@@ -1303,13 +1363,32 @@ class InlineThinModuleOperation(_ModuleDeletionOperation):
                             f"cannot inline {source_module!r} into {dest_module!r}: "
                             f"carried import `{bound}` collides with declaration in {dest_module!r}"
                         )
-                    existing_sig = dest_import_sigs.get(bound)
-                    if existing_sig is not None and bound not in dest_imported_from_source:
-                        if existing_sig == sig:
+                    existing_entry = dest_import_sigs.get(bound)
+                    if existing_entry is not None and bound not in dest_imported_from_source:
+                        existing_sig, existing_scope = existing_entry
+                        canonical_existing = _resolve_canonical_import_signature(
+                            snapshot, existing_sig
+                        )
+                        canonical_carried = _resolve_canonical_import_signature(snapshot, sig)
+                        if canonical_existing != canonical_carried:
+                            raise ValueError(
+                                f"cannot inline {source_module!r} into {dest_module!r}: "
+                                f"carried import `{bound}` conflicts with existing import in {dest_module!r}"
+                            )
+                        if (
+                            scope is ModuleImportScope.TYPE_CHECKING
+                            or existing_scope is ModuleImportScope.RUNTIME
+                        ):
                             continue
-                        raise ValueError(
-                            f"cannot inline {source_module!r} into {dest_module!r}: "
-                            f"carried import `{bound}` conflicts with existing import in {dest_module!r}"
+                        edits.append(
+                            ModuleImportMutation.remove_bound_names(
+                                file_path=dest_path,
+                                names=(bound,),
+                                scope=ModuleImportScope.TYPE_CHECKING,
+                                rationale=self.rationale_text(
+                                    f"Promote `TYPE_CHECKING` import `{bound}` to runtime for inlined module {source_module!r}."
+                                ),
+                            )
                         )
                     rendered, targets = _render_absolute_import_for_alias(
                         source_parsed, stmt, alias
