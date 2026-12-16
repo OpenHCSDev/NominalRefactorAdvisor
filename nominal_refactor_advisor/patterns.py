@@ -2164,6 +2164,22 @@ class PatternId(IntEnum):
         ),
     )
 
+    FIELD_SHADOWS_PARENT_METHOD = _pattern(
+        stable_id=166,
+        display_name="Subclass Field or Class Attribute Shadows Ancestor Method",
+        required_relation=(
+            "A subclass dataclass field, non-callable class attribute, or annotated `__init__` "
+            "instance attribute must not share a name with a non-property method (instance, "
+            "`@classmethod`, `@staticmethod`, concrete or `@abstractmethod`) declared on an "
+            "ancestor in C3 MRO; shadowing replaces the callable with data and breaks method "
+            "dispatch with `TypeError: ... is not callable` (IDEN-2 / Paper1 §4.1)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.MRO_ORDERING,
+            CapabilityTag.PROVENANCE,
+        ),
+    )
+
     is_micro_split: bool
 
     def __new__(

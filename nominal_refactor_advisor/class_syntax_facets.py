@@ -13,7 +13,7 @@ from dataclasses import (
     dataclass,
     field,
 )
-from functools import cached_property
+from functools import cached_property, singledispatch
 from heapq import merge
 from typing import (
     ClassVar,
@@ -114,6 +114,70 @@ class CompactClassMemberDeclaration(NamedTuple):
         ):
             annotation = annotation.slice
         return NOMINAL_ANNOTATION_SOURCE_AUTHORITY.reference_parts_or_none(annotation)
+
+    @property
+    def is_proved_non_callable_binding(self) -> bool:
+        """Whether this class-body binding is proved to hold a non-callable value."""
+
+        if self.expression is not None and _is_lambda_source(self.expression):
+            return False
+        if self.annotation_expression is not None:
+            return not NOMINAL_ANNOTATION_SOURCE_AUTHORITY.annotation_allows_callable(
+                self.annotation_expression
+            )
+        if self.constructor_name is not None or self.expression is None:
+            return False
+        return _is_non_callable_literal_source(self.expression)
+
+
+@singledispatch
+def _is_lambda_ast(node: ast.AST) -> bool:
+    del node
+    return False
+
+
+@_is_lambda_ast.register(ast.Lambda)
+def _is_lambda_node(node: ast.Lambda) -> bool:
+    del node
+    return True
+
+
+def _is_lambda_source(expression_source: str) -> bool:
+    try:
+        node = ast.parse(expression_source, mode="eval").body
+    except SyntaxError:
+        return False
+    return _is_lambda_ast(node)
+
+
+@singledispatch
+def _is_non_callable_literal_ast(node: ast.AST) -> bool:
+    del node
+    return False
+
+
+@_is_non_callable_literal_ast.register(ast.Tuple)
+@_is_non_callable_literal_ast.register(ast.List)
+@_is_non_callable_literal_ast.register(ast.Dict)
+@_is_non_callable_literal_ast.register(ast.Set)
+@_is_non_callable_literal_ast.register(ast.Constant)
+@_is_non_callable_literal_ast.register(ast.JoinedStr)
+def _is_proved_non_callable_ast_literal(node: ast.AST) -> bool:
+    del node
+    return True
+
+
+@_is_non_callable_literal_ast.register(ast.UnaryOp)
+def _is_proved_non_callable_unary_literal(node: ast.UnaryOp) -> bool:
+    return _is_non_callable_literal_ast(node.operand)
+
+
+def _is_non_callable_literal_source(expression_source: str) -> bool:
+    try:
+        node = ast.parse(expression_source, mode="eval").body
+    except SyntaxError:
+        return False
+    return _is_non_callable_literal_ast(node)
 
 
 @dataclass(frozen=True)
