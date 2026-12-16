@@ -65,7 +65,7 @@ from nominal_refactor_advisor.ast_tools import (
 )
 from nominal_refactor_advisor.heavy_run_messages import NativeExecutionOptions, ParsedAnalysisInvocation
 from nominal_refactor_advisor.heavy_run_reservations import AdmissionLane, CodemodFastLane
-from nominal_refactor_advisor.heavy_run_server import heavy_run
+from nominal_refactor_advisor.heavy_run_client import heavy_run
 from nominal_refactor_advisor.codemod_module_declarations import (
     ModuleSymbolTable,
 )

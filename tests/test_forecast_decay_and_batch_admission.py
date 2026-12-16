@@ -6,11 +6,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from nominal_refactor_advisor.heavy_run_zygote import (
+from nominal_refactor_advisor.heavy_run_memory_cost import (
     HeavyJobMemoryCost,
-    Zygote,
     WorkloadMemoryCost,
 )
+from nominal_refactor_advisor.heavy_run_zygote import Zygote
 
 
 def test_workload_and_repo_memory_cost_decay_on_clean_runs(tmp_path: Path) -> None:

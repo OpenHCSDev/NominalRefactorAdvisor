@@ -17,6 +17,7 @@ from typing import ClassVar, Protocol, cast
 
 from metaclass_registry import AutoRegisterMeta
 
+from nominal_refactor_advisor.ghost_telemetry import record_ghost_hit
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
 
 
@@ -39,6 +40,8 @@ class _CliUpdateModule(Protocol):
 
 
 class _CliProcessMainModule(Protocol):
+    def main(self, *, hard_exit_on_deadline: bool = False) -> int: ...
+    def flush_family_sqlite_stores(self) -> None: ...
     def process_main(self) -> int: ...
 
 
@@ -216,17 +219,38 @@ class _ImpactSubcommand(_QueryFastSubcommand):
     name = "impact"
 
 
+class _CodemodSubcommand(_FastSubcommand):
+    name = "codemod"
+
+    @staticmethod
+    def run(argv: Sequence[str]) -> int:
+        sub = argv[0] if argv and not argv[0].startswith("-") else "help"
+        record_ghost_hit(f"nra:codemod:{sub}", repo="NominalRefactorAdvisor")
+        return int(import_module(f"{__package__}.codemod_cli").run_codemod_argv(tuple(argv)))
+
+
 class _FixSubcommand(_FastSubcommand):
     name = "fix"
 
     @staticmethod
     def run(argv: Sequence[str]) -> int:
-        cli_module = cast(_CliFixModule, import_module(".cli", __package__))
+        cli_module = cast(_CliFixModule, import_module(f"{__package__}.cli"))
         return cli_module.run_fix_argv(tuple(argv))
 
 
+_HELP_FLAGS = frozenset({"-h", "--help"})
+
+
+def _run_full_cli_in_process() -> int:
+    cli_module = cast(_CliProcessMainModule, import_module(f"{__package__}.cli"))
+    try:
+        return cli_module.main(hard_exit_on_deadline=True)
+    finally:
+        cli_module.flush_family_sqlite_stores()
+
+
 def process_main() -> int:
-    """Run a fast subcommand, or delegate to the full NRA CLI."""
+    """Run a fast subcommand, submit standard `--diff-base` via the thin client, or delegate to the full NRA CLI."""
 
     subcommand = _FastSubcommand.__registry__.get(sys.argv[1]) if len(sys.argv) >= 2 else None
     if subcommand is not None:
@@ -234,6 +258,22 @@ def process_main() -> int:
         sys.stdout.flush()
         sys.stderr.flush()
         raise SystemExit(code)
+
+    raw_argv = tuple(sys.argv[1:])
+    if (
+        not _HELP_FLAGS.intersection(raw_argv)
+        and any(token == "--diff-base" or token.startswith("--diff-base=") for token in raw_argv)
+    ):
+        thin_code: int | None = import_module(
+            f"{__package__}.cli_diff_specs"
+        ).try_submit_thin_diff_base(
+            raw_argv,
+            fallback=_run_full_cli_in_process,
+        )
+        if thin_code is not None:
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os._exit(thin_code)
 
     cli_module = cast(
         _CliProcessMainModule,

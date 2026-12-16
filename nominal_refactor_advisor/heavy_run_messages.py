@@ -143,6 +143,15 @@ class NativeExecutionOptions(ExecutionOptions):
         )))
 
 
+@dataclass(frozen=True)
+class ThinCliExecutionOptions(NativeExecutionOptions):
+    """Defer full CLI/detector import until execution inside the already-warm server."""
+
+    def invoke(self) -> int:
+        cli = cast(_Cli, import_module(f"{__package__}.cli"))
+        return cli.main(hard_exit_on_deadline=False)
+
+
 @dataclass(frozen=True, kw_only=True)
 class CapturedSourceRequest(HeavyRequest):
     """A request captures its declared reader roots before entering the queue."""

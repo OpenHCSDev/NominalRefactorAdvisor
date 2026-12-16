@@ -11,6 +11,7 @@ from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.cache_checkout import relative_posix_path
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
 
@@ -48,15 +49,6 @@ class _ModuleSizeVisitor(ast.NodeVisitor):
         self.node_count += 1
         self.classes.setdefault(node.name, node.lineno)
         super().generic_visit(node)
-
-
-def _relative_posix(file_path: Path, repo_root: Path) -> str:
-    resolved_root = repo_root.resolve()
-    resolved_path = file_path.resolve()
-    try:
-        return resolved_path.relative_to(resolved_root).as_posix()
-    except ValueError:
-        return file_path.as_posix()
 
 
 @dataclass(frozen=True)
@@ -101,7 +93,7 @@ def compute_changed_code_size_delta(
         visitor = _ModuleSizeVisitor()
         visitor.visit(mod.module)
         head_ast += visitor.node_count
-        rel = _relative_posix(mod.path, repo_root)
+        rel = relative_posix_path(mod.resolved_file_path, repo_root)
         for cls_name, lineno in visitor.classes.items():
             head_classes[(rel, cls_name)] = lineno
 
@@ -854,7 +846,6 @@ def detect_generalization_tax(
     if effective_loc_delta <= 0 or not size_delta.added_classes:
         return ()
 
-    resolved_root = repo_root.resolve()
     changed_set = set(changed_files)
     added_by_rel: dict[str, set[str]] = {}
     for rel_path, cls_name, _line in size_delta.added_classes:
@@ -863,7 +854,7 @@ def detect_generalization_tax(
     modules_list = list(head_modules)
     candidates: list[tuple[str, str, int, str, int]] = []
     for mod in modules_list:
-        rel = _relative_posix(mod.path, repo_root)
+        rel = relative_posix_path(mod.resolved_file_path, repo_root)
         if rel not in changed_set or rel not in added_by_rel:
             continue
         collector = _AddedAbstractionCollector(frozenset(added_by_rel[rel]))
@@ -878,7 +869,7 @@ def detect_generalization_tax(
     consumers_by_name: dict[str, set[str]] = {name: set() for name in tracked}
 
     for mod in modules_list:
-        rel = _relative_posix(mod.path, repo_root)
+        rel = relative_posix_path(mod.resolved_file_path, repo_root)
         if _is_test_relpath(rel):
             continue
         counter = _ConsumerCounterVisitor(tracked, rel)

@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.cache_checkout import relative_posix_path
 from nominal_refactor_advisor.relocation_hints import MemberReaderIndex
 
 _ERASED_TYPE_ATOMS: frozenset[str] = frozenset({
@@ -110,15 +111,6 @@ class _AnnotationMapCollector(ast.NodeVisitor):
         self.slots[(sym, "field")] = (ast.unparse(node.annotation), node.lineno)
 
 
-def _relative_posix_path(file_path: Path, repo_root: Path) -> str:
-    resolved_root = repo_root.resolve()
-    resolved_path = file_path.resolve()
-    try:
-        return resolved_path.relative_to(resolved_root).as_posix()
-    except ValueError:
-        return file_path.as_posix()
-
-
 def collect_type_widening_records(
     *,
     repo_root: Path,
@@ -151,7 +143,7 @@ def collect_type_widening_records(
         base_col.visit(base_mod.module)
         head_col = _AnnotationMapCollector(mod_name)
         head_col.visit(head_mod.module)
-        rel_path = _relative_posix_path(head_mod.path, repo_root)
+        rel_path = relative_posix_path(head_mod.resolved_file_path, repo_root)
         for key, (head_ann, head_line) in sorted(head_col.slots.items()):
             base_entry = base_col.slots.get(key)
             if base_entry is None:
