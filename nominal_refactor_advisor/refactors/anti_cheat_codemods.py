@@ -31,6 +31,7 @@ from nominal_refactor_advisor.refactors.class_overlap import (
     OverlapClass,
     source_rewrite_target,
 )
+from nominal_refactor_advisor.refactors.collapse_mixin import reindent_source_lines
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
 
 
@@ -79,23 +80,6 @@ def _declared_member_names(node: ast.ClassDef) -> frozenset[str]:
                 if isinstance(target, ast.Name):
                     names.add(target.id)
     return frozenset(names)
-
-
-def _reindent_lines(lines: list[str], target_indent: str) -> list[str]:
-    non_empty = [line for line in lines if line.strip()]
-    if not non_empty:
-        return []
-    min_indent = min(len(line) - len(line.lstrip(" ")) for line in non_empty)
-    out: list[str] = []
-    for line in lines:
-        if line.strip():
-            body = line[min_indent:]
-            if not body.endswith("\n"):
-                body = f"{body}\n"
-            out.append(f"{target_indent}{body}")
-        else:
-            out.append("\n")
-    return out
 
 
 def _extract_wrapper_fields(
@@ -152,7 +136,7 @@ def _rewrite_method_for_owner(
             text,
             count=1,
         )
-    return _reindent_lines(text.splitlines(keepends=True), owner_indent)
+    return reindent_source_lines(text.splitlines(keepends=True), owner_indent)
 
 
 def _append_methods_to_class_edit(
@@ -454,7 +438,7 @@ def _rewrite_free_func_to_method(
         re.sub(rf"\b{re.escape(first_param)}\b", "self", ln)
         for ln in split_lines[body_start_idx:]
     ]
-    return _reindent_lines(split_lines[:body_start_idx] + rewritten_body, owner_indent)
+    return reindent_source_lines(split_lines[:body_start_idx] + rewritten_body, owner_indent)
 
 
 @dataclass(frozen=True, kw_only=True)

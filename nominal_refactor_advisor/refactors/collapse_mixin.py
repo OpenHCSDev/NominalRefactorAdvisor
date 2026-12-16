@@ -10,8 +10,10 @@ Never replaces a mixin with a 1-caller pass-through facade.
 from __future__ import annotations
 
 import ast
+import io
 import re
-from collections.abc import Iterable, Sequence
+import tokenize
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Generic, TypeVar
 
@@ -24,6 +26,7 @@ from nominal_refactor_advisor.codemod_runtime import (
     RefactorRecipe,
 )
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.declared_c3 import InconsistentDeclaredC3
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
@@ -130,7 +133,7 @@ def _decorator_source_lines(
     for decorator in decorators:
         start_line = decorator.lineno
         end_line = decorator.end_lineno or decorator.lineno
-        rendered.extend(_reindent_lines(src_lines[start_line - 1 : end_line], target_indent))
+        rendered.extend(reindent_source_lines(src_lines[start_line - 1 : end_line], target_indent))
     return tuple(rendered)
 
 
@@ -245,19 +248,49 @@ def _statement_name(stmt: ast.stmt) -> str:
     return ""
 
 
-def _reindent_lines(lines: list[str], target_indent: str) -> list[str]:
+def _multiline_string_continuation_lines(lines: Sequence[str]) -> frozenset[int]:
+    """Return 0-based indices of lines inside multiline string/f-string literals (after opening line)."""
+    text = "".join(line if line.endswith("\n") else f"{line}\n" for line in lines)
+    protected: set[int] = set()
+    fstring_open_lines: list[int] = []
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type == tokenize.STRING:
+                if tok.end[0] > tok.start[0]:
+                    protected.update(range(tok.start[0], tok.end[0]))
+            elif tok.type == tokenize.FSTRING_START:
+                fstring_open_lines.append(tok.start[0])
+            elif tok.type == tokenize.FSTRING_END and fstring_open_lines:
+                open_line = fstring_open_lines.pop()
+                if tok.end[0] > open_line:
+                    protected.update(range(open_line, tok.end[0]))
+    except (tokenize.TokenError, IndentationError):
+        pass
+    return frozenset(protected)
+
+
+def reindent_source_lines(lines: list[str], target_indent: str) -> list[str]:
+    """Reindent a statement's source lines to `target_indent` without shifting multiline string interiors."""
     non_empty = [line for line in lines if line.strip()]
     if not non_empty:
         return []
-    min_indent = min(len(line) - len(line.lstrip(" ")) for line in non_empty)
+    base_indent = len(non_empty[0]) - len(non_empty[0].lstrip(" "))
+    if base_indent == len(target_indent):
+        return [line if line.endswith("\n") else f"{line}\n" for line in lines]
+    protected = _multiline_string_continuation_lines(lines)
     result: list[str] = []
-    for line in lines:
-        if line.strip():
-            body = line[min_indent:]
-            result.append(body if body.endswith("\n") else f"{body}\n")
-        else:
+    for idx, line in enumerate(lines):
+        normalized = line if line.endswith("\n") else f"{line}\n"
+        if idx in protected:
+            result.append(normalized)
+            continue
+        if not normalized.strip():
             result.append("\n")
-    return [f"{target_indent}{line}" if line.strip() else "\n" for line in result]
+            continue
+        leading = len(normalized) - len(normalized.lstrip(" "))
+        strip_count = min(base_indent, leading)
+        result.append(f"{target_indent}{normalized[strip_count:]}")
+    return result
 
 
 def _is_empty_slots_stmt(stmt: ast.stmt) -> bool:
@@ -345,7 +378,7 @@ def _extract_mixin_member_lines(
                 continue
         start_line = statement_start_line(stmt)
         end_line = stmt.end_lineno or stmt.lineno
-        reindented = _reindent_lines(src_lines[start_line - 1 : end_line], owner_indent)
+        reindented = reindent_source_lines(src_lines[start_line - 1 : end_line], owner_indent)
         if not reindented:
             continue
         if _is_field_declaration_stmt(stmt):
@@ -1939,6 +1972,40 @@ def _non_direct_import_refusal_reason(
     return ""
 
 
+def _direct_base_symbols_best_effort(
+    snapshot: CodemodSourceSnapshot,
+    symbol: str,
+) -> tuple[str, ...]:
+    """Direct base symbols for `symbol`, preserving external bases from `base_references`."""
+    verdicts = snapshot.class_overlap_verdicts
+    try:
+        listed = verdicts.bases(symbol)
+    except (ValueError, NeedsInput):
+        listed = ()
+    if listed:
+        return tuple(sym for sym in listed if sym and sym != "builtins.object")
+    index = snapshot.overlap_class_index
+    cls_facts = index.classes_by_symbol.get(symbol) or verdicts.ancestor(symbol)
+    if cls_facts is None:
+        return ()
+    raw_candidates = (
+        *(".".join(ref.resolved_parts) for ref in cls_facts.base_references),
+        *cls_facts.resolved_base_symbols,
+    )
+    out: list[str] = []
+    seen: set[str] = set()
+    for candidate in raw_candidates:
+        if not candidate or candidate == "builtins.object":
+            continue
+        resolved = _resolve_symbol_following_aliases(snapshot, candidate)
+        if not resolved or resolved == "builtins.object":
+            continue
+        if resolved not in seen:
+            seen.add(resolved)
+            out.append(resolved)
+    return tuple(out)
+
+
 def _ancestor_closure_for_symbols(
     snapshot: CodemodSourceSnapshot,
     symbols: Iterable[str],
@@ -1956,10 +2023,7 @@ def _ancestor_closure_for_symbols(
             queue: list[str] = [sym]
             while queue:
                 cur = queue.pop(0)
-                anc_cls = verdicts.ancestor(cur)
-                if anc_cls is None:
-                    continue
-                for base_sym in anc_cls.resolved_base_symbols:
+                for base_sym in _direct_base_symbols_best_effort(snapshot, cur):
                     if base_sym not in closure:
                         closure.add(base_sym)
                         queue.append(base_sym)
@@ -1992,22 +2056,66 @@ def _c3_merge(sequences: list[list[str]]) -> tuple[str, ...] | None:
     return tuple(result)
 
 
+def _partial_c3_mro(
+    snapshot: CodemodSourceSnapshot,
+    symbol: str,
+    overrides: Mapping[str, tuple[str, ...]],
+    memo: dict[str, tuple[str, ...] | None],
+    visiting: set[str],
+) -> tuple[str, ...] | None:
+    """Best-effort C3 linearization over scanned + external-ref bases (uninstalled leaves are opaque)."""
+    if symbol in memo:
+        return memo[symbol]
+    if symbol in visiting:
+        return None
+    visiting.add(symbol)
+    try:
+        raw_bases = (
+            overrides[symbol]
+            if symbol in overrides
+            else _direct_base_symbols_best_effort(snapshot, symbol)
+        )
+        bases = tuple(b for b in raw_bases if b and b != "builtins.object")
+        if not bases:
+            memo[symbol] = (symbol,)
+            return memo[symbol]
+        if len(set(bases)) != len(bases):
+            memo[symbol] = None
+            return None
+        parent_seqs: list[list[str]] = []
+        for base in bases:
+            base_mro = _partial_c3_mro(snapshot, base, overrides, memo, visiting)
+            if base_mro is None:
+                memo[symbol] = None
+                return None
+            parent_seqs.append(list(base_mro))
+        parent_seqs.append(list(bases))
+        merged = _c3_merge(parent_seqs)
+        result = (symbol, *merged) if merged is not None else None
+        memo[symbol] = result
+        return result
+    finally:
+        visiting.discard(symbol)
+
+
 def _c3_bases_are_consistent(
     snapshot: CodemodSourceSnapshot,
     base_symbols: Sequence[str],
 ) -> bool:
     """True when `base_symbols` admit a valid C3 linearization under known parent MROs."""
-    if len(base_symbols) <= 1:
+    bases = tuple(sym for sym in base_symbols if sym and sym != "builtins.object")
+    if len(bases) <= 1:
         return True
-    verdicts = snapshot.class_overlap_verdicts
+    if len(set(bases)) != len(bases):
+        return False
+    memo: dict[str, tuple[str, ...] | None] = {}
     parent_seqs: list[list[str]] = []
-    for sym in base_symbols:
-        try:
-            lin = list(verdicts.linearized(sym))
-        except (ValueError, NeedsInput):
-            lin = [sym]
-        parent_seqs.append(lin if lin else [sym])
-    parent_seqs.append(list(base_symbols))
+    for sym in bases:
+        mro = _partial_c3_mro(snapshot, sym, {}, memo, set())
+        if mro is None:
+            return False
+        parent_seqs.append(list(mro))
+    parent_seqs.append(list(bases))
     return _c3_merge(parent_seqs) is not None
 
 
@@ -2371,6 +2479,43 @@ def _resolved_direct_bases(
     return listed[: len(cls_obj.node.bases)]
 
 
+def _is_unresolved_external_symbol(
+    snapshot: CodemodSourceSnapshot,
+    symbol: str,
+) -> bool:
+    if symbol in _KNOWN_EMPTY_EXTERNAL_SYMBOLS:
+        return False
+    index = snapshot.overlap_class_index
+    if symbol in index.classes_by_symbol:
+        return False
+    return snapshot.class_overlap_verdicts.ancestor(symbol) is None
+
+
+def _promoted_external_mro_risk(
+    snapshot: CodemodSourceSnapshot,
+    promoted_entries: Sequence[tuple[str, str | None]],
+    right_owner_syms: Sequence[str],
+) -> str:
+    """Refuse promoting an unresolved external base ahead of a right-hand base sharing that external package."""
+    if not promoted_entries or not right_owner_syms:
+        return ""
+    right_ancestors = _ancestor_closure_for_symbols(snapshot, right_owner_syms)
+    right_unresolved_pkgs = frozenset(
+        anc.split(".", 1)[0]
+        for anc in right_ancestors
+        if "." in anc and _is_unresolved_external_symbol(snapshot, anc)
+    )
+    if not right_unresolved_pkgs:
+        return ""
+    for src_text, sym in promoted_entries:
+        if sym is None:
+            return src_text
+        if "." in sym and _is_unresolved_external_symbol(snapshot, sym):
+            if sym.split(".", 1)[0] in right_unresolved_pkgs:
+                return sym
+    return ""
+
+
 def _c3_lineage_is_consistent(
     snapshot: CodemodSourceSnapshot,
     owner: OverlapClass,
@@ -2385,15 +2530,35 @@ def _c3_lineage_is_consistent(
         implicit_owner = listed_owner[len(owner.node.bases) :]
     except (ValueError, NeedsInput):
         implicit_owner = ()
-    overrides = {owner.symbol: (*rebuilt_base_symbols, *implicit_owner)}
+    owner_override = tuple(
+        sym
+        for sym in (*rebuilt_base_symbols, *implicit_owner)
+        if sym and sym != "builtins.object"
+    )
+    overrides = {owner.symbol: owner_override}
+    partial_memo: dict[str, tuple[str, ...] | None] = {}
     index = snapshot.overlap_class_index
     family = (owner.symbol, *sorted(index.descendant_symbols(owner.symbol)))
     for sym in family:
+        cls_facts = index.classes_by_symbol.get(sym)
+        label = cls_facts.qualname if cls_facts is not None else sym
         try:
             verdicts.linearized_with(sym, overrides)
+            continue
+        except InconsistentDeclaredC3:
+            return (False, label)
+        except NeedsInput:
+            pass
+        except ValueError:
+            return (False, label)
+        try:
+            verdicts.linearized(sym)
+        except InconsistentDeclaredC3:
+            return (False, label)
         except (ValueError, NeedsInput):
-            cls_facts = index.classes_by_symbol.get(sym)
-            label = cls_facts.qualname if cls_facts is not None else sym
+            if _partial_c3_mro(snapshot, sym, overrides, partial_memo, set()) is None:
+                return (False, label)
+        else:
             return (False, label)
     return (True, "")
 
@@ -2748,15 +2913,6 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
                 continue
             promoted_entries.append((ast.unparse(base), resolved_sym))
 
-        verdicts = snapshot.class_overlap_verdicts
-
-        def _is_c3_known(sym: str) -> bool:
-            return (
-                sym in _KNOWN_EMPTY_EXTERNAL_SYMBOLS
-                or sym in index.classes_by_symbol
-                or verdicts.ancestor(sym) is not None
-            )
-
         rebuilt_bases: list[str] = []
         rebuilt_base_symbols: list[str] = []
         inserted_promoted = False
@@ -2765,14 +2921,29 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
                 if not inserted_promoted:
                     for src_text, sym in promoted_entries:
                         rebuilt_bases.append(src_text)
-                        if sym is not None and _is_c3_known(sym):
+                        if sym is not None and sym != "builtins.object":
                             rebuilt_base_symbols.append(sym)
                     inserted_promoted = True
             else:
                 rebuilt_bases.append(owner_header.item_source_in(owner_header.source, base))
-                if (sym := owner_base_syms.get(idx)) is not None and _is_c3_known(sym):
+                if (sym := owner_base_syms.get(idx)) is not None and sym != "builtins.object":
                     rebuilt_base_symbols.append(sym)
         new_base_items = tuple(rebuilt_bases)
+
+        right_owner_syms = tuple(
+            sym
+            for idx in range(mixin_pos + 1, len(owner.node.bases))
+            if (sym := owner_base_syms.get(idx)) is not None
+        )
+        unresolved_promo = _promoted_external_mro_risk(
+            snapshot, promoted_entries, right_owner_syms
+        )
+        if unresolved_promo:
+            raise NeedsInput(
+                f"promoting unresolved external base `{unresolved_promo}` from `{mixin.qualname}` "
+                f"ahead of `{owner.qualname}`'s remaining bases cannot be proved C3-consistent.",
+                NeededInput.PROOF,
+            )
 
         c3_ok, c3_broken = _c3_lineage_is_consistent(snapshot, owner, rebuilt_base_symbols)
         if not c3_ok:
