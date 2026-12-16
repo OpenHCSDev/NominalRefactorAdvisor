@@ -2320,6 +2320,14 @@ class CollectedFamily(
     focused_report_local_only: ClassVar[bool] = False
     isolate_build_shard: ClassVar[bool] = False
     focused_report_always_full_context: ClassVar[bool] = False
+
+    @classmethod
+    def prewarm_full_context_in_focused_scope(
+        cls,
+        full_context_user_count: int,
+    ) -> bool:
+        """Whether a report-scoped scan should prewarm this family across all context modules."""
+        return cls.focused_report_always_full_context or full_context_user_count >= 2
     @classmethod
     def stable_cache_digest_for_checkout(
         cls,

@@ -17,6 +17,7 @@ from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import (
     AstFreeCollectedFamily,
+    CollectedFamilyCacheContext,
     ParsedModule,
     ParsedModuleSet,
     collect_family_items,
@@ -525,6 +526,10 @@ class RedundantProtocolDetector(CompactClassIndexMultiProjectionDetector):
         if not in_scope_paths:
             return []
         class_index = CompactClassFamilyIndex.from_modules(modules.modules)
+        CollectedFamilyCacheContext.preload_family_batches(
+            modules.modules,
+            RedundantProtocolModuleFamily,
+        )
         projections = tuple(
             projection
             for module in modules.modules

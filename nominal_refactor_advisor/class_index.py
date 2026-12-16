@@ -6618,6 +6618,13 @@ def _collect_demanded_class_projection_from_ast(
 
 class CompactModuleClassProjectionFamily(AstFreeCollectedFamily[CompactModuleClassProjection]):
     @classmethod
+    def prewarm_full_context_in_focused_scope(
+        cls,
+        full_context_user_count: int,
+    ) -> bool:
+        return True
+
+    @classmethod
     def stable_cache_digest_for_checkout(
         cls,
         items: tuple[CompactModuleClassProjection, ...],

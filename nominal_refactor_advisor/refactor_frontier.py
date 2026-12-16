@@ -16,7 +16,11 @@ from nominal_refactor_advisor.codemod_runtime import (
     FindingRecipePlan,
 )
 from nominal_refactor_advisor.codemod_workflow import CodemodWorkflowScan
-from nominal_refactor_advisor.detectors._base import DetectorConfig
+from nominal_refactor_advisor.detectors._base import (
+    DetectorCacheGranularity,
+    DetectorConfig,
+    IssueDetector,
+)
 from functools import cache
 
 from nominal_refactor_advisor.analysis import default_detector_types_for_analysis
@@ -74,6 +78,27 @@ def codemod_detector_ids() -> frozenset[str]:
         if detector in covered_types
         and (detector_id := detector.effective_detector_id()) is not None
     )
+
+
+@cache
+def fast_local_codemod_detector_ids() -> frozenset[str]:
+    """Codemod-backed detectors that evaluate strictly within the requested report
+    scope without full-repo global projection prewarm of unrelated subtrees."""
+
+    covered = codemod_detector_ids()
+    selected: set[str] = set()
+    for detector in default_detector_types_for_analysis():
+        detector_id = detector.effective_detector_id()
+        if not detector_id or detector_id not in covered:
+            continue
+        if detector.cache_granularity is DetectorCacheGranularity.PER_MODULE:
+            selected.add(detector_id)
+            continue
+        if detector.detect_focused_report_scope is not IssueDetector.detect_focused_report_scope:
+            families = detector.compact_projection_families()
+            if families and all(family.focused_report_local_only for family in families):
+                selected.add(detector_id)
+    return frozenset(selected)
 
 
 def build_refactor_search(

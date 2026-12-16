@@ -30,6 +30,7 @@ from nominal_refactor_advisor.agent_tasks import CHANGE, GATE, UNDERSTAND, rende
 from nominal_refactor_advisor.refactor_frontier import (
     RefactorPlanFrontier,
     build_refactor_search,
+    fast_local_codemod_detector_ids,
 )
 from nominal_refactor_advisor.type_checker_session import TypeCheckerTimingLedger
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet, flush_family_sqlite_stores
@@ -593,6 +594,14 @@ _CLI_ARGUMENT_SPECS = (
             help=(
                 "Restrict one-shot plan synthesis to findings from this detector "
                 "(can be repeated)."
+            ),
+        ),
+        CliArgumentSpec(
+            flags=("--codemod-fast",),
+            action="store_true",
+            help=(
+                "Restrict one-shot plan synthesis to report-local codemod detectors "
+                "without full-repo global projection prewarm of unrelated subtrees."
             ),
         ),
         CliArgumentSpec(
@@ -3105,6 +3114,12 @@ class CodemodScanCliCommand(CliCommand):
     execution_request: CodemodPlanExecutionRequest
 
     def _existing_declared_names(self) -> set[str]:
+        if self.source_snapshot is not None:
+            return {
+                target.name
+                for target in self.source_snapshot.source_index.ast_targets
+                if target.name
+            }
         names: set[str] = set()
         for module in self.modules:
             for stmt in module.module.body:
@@ -3962,12 +3977,17 @@ class CodemodSynthesisExecutionCliCommand(
         args: argparse.Namespace,
         config: DetectorConfig,
     ) -> DetectorConfig:
-        if not args.codemod_goal_detectors:
-            return config
-        return replace(
-            config,
-            included_detector_ids=tuple(sorted(set(args.codemod_goal_detectors))),
-        )
+        if args.codemod_goal_detectors:
+            return replace(
+                config,
+                included_detector_ids=tuple(sorted(set(args.codemod_goal_detectors))),
+            )
+        if args.codemod_fast:
+            return replace(
+                config,
+                included_detector_ids=tuple(sorted(fast_local_codemod_detector_ids())),
+            )
+        return config
 
     apply_flag: ClassVar[str] = "--codemod-apply"
     """The flag that turns this command's dry run into an apply."""
@@ -4771,26 +4791,6 @@ class CompactGlobalScan(
 class FullScan(CacheStatusOutcome, IdentifiedOutcome):
     """Every detector over parsed modules, stored under the request identity."""
 
-    def source_snapshot(
-        self,
-        eligibility: SourceSnapshotCacheEligibility,
-        analysis_cache_dir: Path | None,
-        *,
-        collected_family_cache_dir: Path | None = None,
-    ) -> CodemodSourceSnapshot:
-        if eligibility.can_use_cached_source_context:
-            context = CodemodSourceContext.from_modules(self.modules, self.findings)
-            CodemodSourceContextCache(analysis_cache_dir).store(
-                self.cache_identity,
-                context,
-            )
-            return context.snapshot_for_findings(
-                self.findings,
-                preloaded_modules=self.modules.modules,
-                collected_family_cache_dir=collected_family_cache_dir,
-            )
-        return CodemodSourceSnapshot.from_modules(self.modules, self.findings)
-
 
 @dataclass(frozen=True)
 class UnpersistedFullScan(CacheStatusOutcome):
@@ -4961,16 +4961,35 @@ class FullScanOutcome(AnalysisResultQuestion[ScanAnalysisOutcome]):
     parsed: UnanalysedScan
     path_scope: AnalysisPathScope
 
-    def persisted(self, result: PersistedAnalysisResult) -> ScanAnalysisOutcome:
+    def _full_scan(
+        self,
+        findings: list[RefactorFinding],
+        cache_status: type[AnalysisCacheStatus],
+        cache_identity: AnalysisCacheIdentity,
+    ) -> ScanAnalysisOutcome:
         parsed = self.parsed
         return FullScan(
             modules=parsed.modules,
-            findings=self.path_scope.filter_findings(result.findings),
+            findings=self.path_scope.filter_findings(findings),
             parse_seconds=parsed.parse_seconds,
             analysis_seconds=parsed.analysis_seconds,
             semantic_descent_graph=parsed.semantic_descent_graph,
-            analysis_cache_status=result.cache_status,
-            cache_identity=result.cache_identity,
+            analysis_cache_status=cache_status,
+            cache_identity=cache_identity,
+        )
+
+    def persisted(self, result: PersistedAnalysisResult) -> ScanAnalysisOutcome:
+        return self._full_scan(
+            result.findings,
+            result.cache_status,
+            result.cache_identity,
+        )
+
+    def reused(self, result: ReusedCacheResult) -> ScanAnalysisOutcome:
+        return self._full_scan(
+            result.findings,
+            result.cache_status,
+            result.cache_identity,
         )
 
     def unpersisted(self, result: UnpersistedAnalysisResult) -> ScanAnalysisOutcome:
@@ -5096,7 +5115,15 @@ class FastCacheScan(FastCacheQuestion[ScanAnalysisOutcome]):
                 scan_status=scan_status,
                 source_context=source_context,
             )
-        return self.cold.outcome()
+        parsed = self.cold.parsed()
+        return FullScanOutcome(
+            replace(
+                parsed,
+                analysis_seconds=round(perf_counter() - self.started, 3),
+                semantic_descent_graph=served.semantic_descent_graph,
+            ),
+            self.cold.path_scope,
+        ).reused(result)
 
 
 @TypeCheckerTimingLedger.scope()
@@ -5628,6 +5655,14 @@ def run_fix_argv(argv: tuple[str, ...]) -> int:
         action="store_true",
         help="Synthesize and optionally apply the top multi-finding refactor frontier plan across ROOT in one pass.",
     )
+    parser.add_argument(
+        "--fast",
+        action="store_true",
+        help=(
+            "Fast scoped mode: run only report-local codemod detectors without "
+            "full-repo global projection prewarm of unrelated subtrees."
+        ),
+    )
     parser.add_argument("--apply", action="store_true", help="Write the fix to disk.")
     parser.add_argument(
         "--drop-failing",
@@ -5677,6 +5712,8 @@ def run_fix_argv(argv: tuple[str, ...]) -> int:
         scan_argv = [*args.targets, "--codemod-synthesize-plan"]
     if args.detector is not None:
         scan_argv.extend(("--codemod-goal-detector", args.detector))
+    if args.fast:
+        scan_argv.append("--codemod-fast")
     for extra_root in args.with_roots:
         scan_argv.extend(("--with", extra_root))
     if args.apply:

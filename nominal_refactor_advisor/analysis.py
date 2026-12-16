@@ -6073,7 +6073,11 @@ class IncrementalAnalysisCacheResolver:
                     )
 
             if can_fork_focused:
-                if ScanCache.active() is not None:
+                if ScanCache.active() is not None and any(
+                    not self._is_focused_report_local_family(family)
+                    for detector_type, _, _ in parallel_focused
+                    for family in detector_type.compact_projection_families()
+                ):
                     CompactClassFamilyIndex.from_modules(self._modules.modules)
                     _prewarm_compact_families(
                         self._modules,
@@ -6231,6 +6235,8 @@ class IncrementalAnalysisCacheResolver:
         includes_report_path = self._report_scope.includes_report_path
         modules_by_family: dict[type[CollectedFamily], dict[int, ParsedModule]] = {}
         report_modules: tuple[ParsedModule, ...] | None = None
+        unplanned_detectors: list[type[IssueDetector]] = []
+        full_context_users_by_family: dict[type[CollectedFamily], int] = {}
         for detector_type in detector_types:
             prewarm_plan = detector_type.focused_prewarm_plan(
                 module_context,
@@ -6245,19 +6251,33 @@ class IncrementalAnalysisCacheResolver:
                     for module in plan_modules:
                         mod_map.setdefault(id(module), module)
                 continue
+            unplanned_detectors.append(detector_type)
+            if not detector_type.narrows_focused_context:
+                for family in detector_type.compact_projection_families():
+                    if family not in skip_families and not self._is_focused_report_local_family(family):
+                        full_context_users_by_family[family] = (
+                            full_context_users_by_family.get(family, 0) + 1
+                        )
+        for detector_type in unplanned_detectors:
             for family in detector_type.compact_projection_families():
                 if family in skip_families:
                     continue
-                if self._is_focused_report_local_family(family):
+                needs_full_context = (
+                    not self._is_focused_report_local_family(family)
+                    and family.prewarm_full_context_in_focused_scope(
+                        full_context_users_by_family.get(family, 0)
+                    )
+                )
+                if needs_full_context:
+                    target_modules: Sequence[ParsedModule] = module_context
+                else:
                     if report_modules is None:
                         report_modules = tuple(
                             module
                             for module in module_context
                             if includes_report_path(module.path)
                         )
-                    target_modules: Sequence[ParsedModule] = report_modules
-                else:
-                    target_modules = module_context
+                    target_modules = report_modules
                 mod_map = modules_by_family.setdefault(family, {})
                 for module in target_modules:
                     mod_map.setdefault(id(module), module)
