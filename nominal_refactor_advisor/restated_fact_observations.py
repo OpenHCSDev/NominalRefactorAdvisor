@@ -2439,20 +2439,6 @@ class UnreachedModules:
         for module in facts:
             for name in (*module.imported, *module.named):
                 reached_by[name].add(module.module_name)
-        # Explicit package walks (`iter_modules`/`walk_packages` over `__path__`,
-        # `RegistryConfig(discovery_package=...)`, or `discovery_package=` class headers)
-        # reach their package's modules even when the underlying loader lives in a dependency.
-        walks = tuple(walk for module in facts for walk in module.enumerated)
-        # A generic loader that lists modules reaches those of the packages it can list: its
-        # own, and any a string names. Which one it lists is not decidable here.
-        listable = (
-            {module.package_name for module in facts if module.enumerates_modules}
-            | {name for module in facts for name in module.named}
-            if any(module.enumerates_modules for module in facts)
-            else set()
-        )
-        # A module run or read by its file path, or kept in a directory a path names.
-        by_path = frozenset(path for module in facts for path in module.reached_files())
         collections: dict[Path, TestCollection] = {}
 
         def collected(file_path: str) -> bool:
@@ -2460,6 +2446,23 @@ class UnreachedModules:
             if directory not in collections:
                 collections[directory] = TestCollection.declared_for(Path(file_path))
             return collections[directory].collects(file_path)
+
+        # Explicit package walks (`iter_modules`/`walk_packages` over `__path__`,
+        # `RegistryConfig(discovery_package=...)`, or `discovery_package=` class headers)
+        # reach their package's modules even when the underlying loader lives in a dependency.
+        # Test-only `walk_packages` audits enumerate whatever exists and never pin dead modules.
+        prod_facts = tuple(module for module in facts if not collected(module.file_path))
+        walks = tuple(walk for module in prod_facts for walk in module.enumerated)
+        # A generic loader that lists modules reaches those of the packages it can list: its
+        # own, and any a string names. Which one it lists is not decidable here.
+        listable = (
+            {module.package_name for module in prod_facts if module.enumerates_modules}
+            | {name for module in prod_facts for name in module.named}
+            if any(module.enumerates_modules for module in prod_facts)
+            else set()
+        )
+        # A module run or read by its file path, or kept in a directory a path names.
+        by_path = frozenset(path for module in facts for path in module.reached_files())
 
         def reached_by_path(file_path: str) -> bool:
             path = Path(os.path.normpath(file_path))
@@ -2492,12 +2495,19 @@ class UnreachedModules:
                 for module in extra_facts:
                     for name in (*module.imported, *module.named):
                         reached_by[name].add(module.module_name)
-                walks = (*walks, *(walk for module in extra_facts for walk in module.enumerated))
-                if any(module.enumerates_modules for module in extra_facts):
+                prod_extra = tuple(
+                    module for module in extra_facts if not collected(module.file_path)
+                )
+                walks = (*walks, *(walk for module in prod_extra for walk in module.enumerated))
+                if any(module.enumerates_modules for module in prod_extra):
                     listable = (
                         listable
-                        | {module.package_name for module in extra_facts if module.enumerates_modules}
-                        | {name for module in extra_facts for name in module.named}
+                        | {
+                            module.package_name
+                            for module in prod_extra
+                            if module.enumerates_modules
+                        }
+                        | {name for module in prod_extra for name in module.named}
                     )
                 by_path = by_path | frozenset(
                     path for module in extra_facts for path in module.reached_files()
