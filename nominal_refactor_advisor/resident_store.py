@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 import gc
 import io
+import os
 from pathlib import Path
 import sys
 import threading
@@ -201,12 +202,16 @@ class ContextStreamCapture:
 class _BoundedLRU[K, V]:
     """Thread-safe bounded LRU cache."""
 
+    _fork_readonly: ClassVar[bool] = False
+
     def __init__(self, capacity: int) -> None:
         self._capacity = capacity
         self._lock = threading.Lock()
         self._entries: OrderedDict[K, V] = OrderedDict()
 
     def get(self, key: K) -> V | None:
+        if self._fork_readonly:
+            return self._entries.get(key)
         with self._lock:
             entries = self._entries
             value = entries.get(key)
@@ -215,6 +220,13 @@ class _BoundedLRU[K, V]:
             return value
 
     def get_many(self, keys: Sequence[K]) -> dict[K, V]:
+        if self._fork_readonly:
+            entries = self._entries
+            return {
+                key: value
+                for key in keys
+                if (value := entries.get(key)) is not None
+            }
         found: dict[K, V] = {}
         with self._lock:
             entries = self._entries
@@ -228,10 +240,14 @@ class _BoundedLRU[K, V]:
         return found
 
     def values_snapshot(self) -> tuple[V, ...]:
+        if self._fork_readonly:
+            return tuple(self._entries.values())
         with self._lock:
             return tuple(self._entries.values())
 
     def put(self, key: K, value: V) -> None:
+        if self._fork_readonly:
+            return
         with self._lock:
             self._entries[key] = value
             self._entries.move_to_end(key)
@@ -239,7 +255,7 @@ class _BoundedLRU[K, V]:
                 self._entries.popitem(last=False)
 
     def put_many(self, pairs: Sequence[tuple[K, V]]) -> None:
-        if not pairs:
+        if self._fork_readonly or not pairs:
             return
         with self._lock:
             entries = self._entries
@@ -269,6 +285,7 @@ class ResidentRepoStore:
     """
 
     _enabled: ClassVar[bool] = False
+    _writable: ClassVar[bool] = True
     _semantic_hashes: ClassVar[_BoundedLRU[tuple[str, str], str]] = _BoundedLRU(8192)
     _query_records: ClassVar[_BoundedLRU[tuple[str, str, object, str], object]] = _BoundedLRU(8192)
     _unification: ClassVar[_BoundedLRU[tuple[str, str, str, int], object]] = _BoundedLRU(32)
@@ -310,6 +327,15 @@ class ResidentRepoStore:
         cls._unification_stages = _BoundedLRU(max(unification_capacity * 2, 64))
         cls._type_comparisons = _BoundedLRU(32)
         cls._enabled = True
+        cls._writable = True
+        _BoundedLRU._fork_readonly = False
+
+    @classmethod
+    def freeze_for_forked_child(cls) -> None:
+        """Keep inherited parent cache entries readable in forked children while
+        dropping writes and LRU mutations that would dirty parent COW pages."""
+        cls._writable = False
+        _BoundedLRU._fork_readonly = True
 
     @classmethod
     def disable(cls) -> None:
@@ -489,6 +515,9 @@ class ResidentRepoStore:
         if not cls._enabled:
             return [None] * len(mod_keys)
         cache = cls._module_family_sigs
+        if not cls._writable:
+            entries = cache._entries
+            return [entries.get(key) for key in mod_keys]
         with cache._lock:
             entries = cache._entries
             return [entries.get(key) for key in mod_keys]
@@ -498,7 +527,7 @@ class ResidentRepoStore:
         cls,
         updates: Sequence[tuple[tuple[str, str, str], object, str]],
     ) -> None:
-        if not cls._enabled or not updates:
+        if not cls._enabled or not cls._writable or not updates:
             return
         cache = cls._module_family_sigs
         with cache._lock:
@@ -654,3 +683,7 @@ class ResidentRepoStore:
         if evicted > 0:
             gc.collect()
         return evicted
+
+
+if sys.platform != "win32":
+    os.register_at_fork(after_in_child=ResidentRepoStore.freeze_for_forked_child)
