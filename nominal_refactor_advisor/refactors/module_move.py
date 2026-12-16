@@ -4671,7 +4671,7 @@ class RetargetModuleMentionsOperation(RetainedCallOperation):
         context: CodemodSelectorContext,
     ) -> tuple[CodemodOperationPreflightReport, ...]:
         try:
-            self.required_reproof(lambda: self.source_edits_from_snapshot(context))
+            self.source_edits(context)
         except CodemodOperationPreflightError as error:
             return (error.report,)
         return (

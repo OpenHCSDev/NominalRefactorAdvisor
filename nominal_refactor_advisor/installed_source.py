@@ -147,6 +147,28 @@ class InstalledModule:
 
     @classmethod
     @contextmanager
+    def in_repo(
+        cls,
+        scanned: Path,
+    ) -> Iterator[None]:
+        """Resolve external modules through the repository enclosing `scanned` when unset,
+        preserving the configured or default collected-family cache directory."""
+
+        if cls._repo_root.get() is not None:
+            yield
+            return
+        repo_root = DeclaredRoot.enclosing_repo_root(scanned)
+        if repo_root is None:
+            yield
+            return
+        root_token = cls._repo_root.set(repo_root)
+        try:
+            yield
+        finally:
+            cls._repo_root.reset(root_token)
+
+    @classmethod
+    @contextmanager
     def cached_if_unset(
         cls,
         family_cache_dir: Path | None,
