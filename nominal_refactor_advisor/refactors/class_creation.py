@@ -2515,15 +2515,13 @@ class CreationReads:
         parent = self.parents.get(node)
         if isinstance(parent, ast.Call) and node in parent.args and self.is_super_call(parent):
             return
-        if (
-            isinstance(parent, ast.Call)
-            and isinstance(parent.func, ast.Name)
-            and parent.func.id == "super"
-            and node in parent.args
-            and isinstance(grandparent := self.parents.get(parent), ast.Attribute)
-            and self.is_super_call(self.parents.get(grandparent))
-        ):
-            return
+        match parent:
+            case ast.Call(func=ast.Name(id="super"), args=args) if node in args:
+                grandparent = self.parents.get(parent)
+                if isinstance(grandparent, ast.Attribute) and self.is_super_call(
+                    self.parents.get(grandparent)
+                ):
+                    return
         if isinstance(parent, _ITERATING_LOOP_NODES) and parent.iter is node:
             return
         role.require(self, node, parent)
@@ -3776,6 +3774,22 @@ class CreationReads:
                             return None
         return found
 
+    @staticmethod
+    def _creation_code(
+        node: ast.FunctionDef | ast.AsyncFunctionDef,
+        parsed: ParsedModule,
+        owner: CompactIndexedClass | None,
+        *,
+        is_method: bool,
+    ) -> CreationCode:
+        return CreationCode(
+            node,
+            f"{parsed.file_path}:{node.lineno}",
+            owner,
+            is_method=is_method,
+            parsed_module=parsed,
+        )
+
     def callee(self, func: ast.expr) -> CreationCode | bool | None:
         """The function a call reaches, in the scan or an installed module's source,
         or True for a modelled one."""
@@ -3812,21 +3826,13 @@ class CreationReads:
                     return None
                 same_mod_fn = self._single_module_function(parsed, func_name)
                 if same_mod_fn is not None:
-                    return CreationCode(
-                        same_mod_fn,
-                        f"{parsed.file_path}:{same_mod_fn.lineno}",
-                        self.code.owner,
-                        is_method=False,
-                        parsed_module=parsed,
+                    return self._creation_code(
+                        same_mod_fn, parsed, self.code.owner, is_method=False
                     )
                 same_mod_ctor = module_callees(parsed.module.body).get(func_name)
                 if same_mod_ctor is not None and same_mod_ctor.binds_receiver:
-                    return CreationCode(
-                        same_mod_ctor.function,
-                        f"{parsed.file_path}:{same_mod_ctor.function.lineno}",
-                        self.code.owner,
-                        is_method=True,
-                        parsed_module=parsed,
+                    return self._creation_code(
+                        same_mod_ctor.function, parsed, self.code.owner, is_method=True
                     )
                 end_line = (
                     parsed.module.body[-1].end_lineno
@@ -3855,12 +3861,11 @@ class CreationReads:
                 target_fn = self._single_module_function(target_parsed, attr)
                 if target_fn is None:
                     return None
-                return CreationCode(
+                return self._creation_code(
                     target_fn,
-                    f"{target_parsed.file_path}:{target_fn.lineno}",
+                    target_parsed,
                     self.code.owner if target_parsed.file_path == parsed.file_path else None,
                     is_method=False,
-                    parsed_module=target_parsed,
                 )
             case ast.Attribute(value=ast.Name(id=receiver), attr=attr):
                 if (
@@ -4678,11 +4683,8 @@ class BaseDropReads(OrderPreservingReads):
             indexed = verdicts.ancestor(current_symbol)
             if indexed is None:
                 return None
-            node = self.proof.class_node(indexed)
-            for keyword in node.keywords:
-                if keyword.arg != "metaclass":
-                    continue
-                meta_symbol = self.proof.qualified(indexed, keyword.value, node.lineno)
+            for ref in indexed.registry_facts.metaclass_references:
+                meta_symbol = self.proof.canonical(".".join(ref.resolved_parts))
                 if (native_meta := native_root_type(meta_symbol)) is not None:
                     meta_mros.append(
                         tuple(
@@ -4736,8 +4738,7 @@ class BaseDropReads(OrderPreservingReads):
         handler_by_symbol: dict[str, ast.FunctionDef] = {}
         for names, handler in self.handlers(table):
             for name in names:
-                sym = "builtins.type" if name == "type" else self.handled_symbol(name, handler)
-                handler_by_symbol[sym] = handler
+                handler_by_symbol[self.handled_symbol(name, handler)] = handler
         for symbol in self.proof.dropped:
             meta_mro = self.metaclass_mro_of(symbol)
             if meta_mro is None:

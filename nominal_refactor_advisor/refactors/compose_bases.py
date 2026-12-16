@@ -25,8 +25,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Self
 
+from metaclass_registry.declared_family import DeclaredFamily, FamilyMeta
+
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.class_creation_store import ABSTRACT_HOOKS_META, module_callees
+from nominal_refactor_advisor.class_creation_store import (
+    ABSTRACT_HOOKS_META,
+    module_callees,
+    unwrap_cast,
+)
 from nominal_refactor_advisor.class_mro import NativeMroBase
 from nominal_refactor_advisor.class_symbols import referenced_bases
 from nominal_refactor_advisor.codemod_authority_claims import AstTargetAuthorityClaim
@@ -807,6 +813,9 @@ _SAFE_LOCAL_CONTAINER_MUTATORS: frozenset[str] = frozenset(
 _SAFE_CLASS_DUNDERS: frozenset[str] = frozenset(
     {"__name__", "__qualname__", "__module__", "__mro__", "__bases__", "__dict__", "__doc__"}
 )
+_CREATION_HOOK_METHOD_NAMES: frozenset[str] = frozenset(
+    {"__init_subclass__", "__new__", "__init__"}
+)
 
 
 def _class_def_in_module(module: ParsedModule, qualname: str) -> ast.ClassDef | None:
@@ -881,15 +890,14 @@ def _dataclass_base_has_no_creation_hooks(
     base_cls = class_defs.get(base.id)
     if base_cls is None:
         for stmt in module.module.body:
-            if not isinstance(stmt, ast.ImportFrom) or stmt.level != 0 or not stmt.module:
-                continue
-            for alias in stmt.names:
-                bound = alias.asname or alias.name
-                if bound == base.id:
-                    imported_mod = InstalledModule.parsed(stmt.module)
-                    if imported_mod is not None:
-                        base_cls = _class_def_in_module(imported_mod, alias.name)
-                    break
+            match stmt:
+                case ast.ImportFrom(level=0, module=str(mod_name), names=aliases):
+                    for alias in aliases:
+                        if (alias.asname or alias.name) == base.id:
+                            imported_mod = InstalledModule.parsed(mod_name)
+                            if imported_mod is not None:
+                                base_cls = _class_def_in_module(imported_mod, alias.name)
+                            break
             if base_cls is not None:
                 break
     if base_cls is None:
@@ -1026,6 +1034,24 @@ def _dotted_local_container(expr: ast.expr) -> str | None:
     return None
 
 
+def _is_fresh_receiver_ctor_call(val: ast.expr, receiver_name: str | None) -> bool:
+    if receiver_name is None:
+        return False
+    match val:
+        case ast.Call(func=ast.Name(id=called)) if called == receiver_name:
+            return True
+    return False
+
+
+def _is_pure_local_assign_target(target: ast.expr, local_containers: set[str]) -> bool:
+    if _target_is_local_names(target):
+        return True
+    match target:
+        case ast.Attribute(value=ast.Name(id=owner)) if owner in local_containers:
+            return True
+    return False
+
+
 def _pure_helper_stmt(
     stmt: ast.stmt,
     *,
@@ -1046,25 +1072,12 @@ def _pure_helper_stmt(
                 val, extra_calls=allowed_calls, allow_yield=allow_yield
             )
         case ast.Assign(targets=targets, value=val) if all(
-            _target_is_local_names(t)
-            or (
-                isinstance(t, ast.Attribute)
-                and isinstance(t.value, ast.Name)
-                and t.value.id in local_containers
-            )
-            for t in targets
+            _is_pure_local_assign_target(t, local_containers) for t in targets
         ) and _expr_is_pure_read(val, extra_calls=allowed_calls, allow_yield=allow_yield):
-            for t in targets:
-                if isinstance(t, ast.Name) and (
-                    _is_fresh_local_container(val)
-                    or (
-                        receiver_name is not None
-                        and isinstance(val, ast.Call)
-                        and isinstance(val.func, ast.Name)
-                        and val.func.id == receiver_name
-                    )
-                ):
-                    local_containers.add(t.id)
+            if _is_fresh_local_container(val) or _is_fresh_receiver_ctor_call(val, receiver_name):
+                for t in targets:
+                    if isinstance(t, ast.Name):
+                        local_containers.add(t.id)
             return True
         case ast.AnnAssign(target=ast.Name(id=var_name), value=val) if (
             val is None
@@ -1188,7 +1201,9 @@ def _same_package_imported_modules(
                         continue
                     prefix = base_pkg_parts[: len(base_pkg_parts) - up] if up else base_pkg_parts
                     target_mod = ".".join((*prefix, stmt.module)) if stmt.module else ".".join(prefix)
-                if not target_mod or target_mod.split(".", 1)[0] != top_pkg or target_mod in seen:
+                if not target_mod or target_mod in seen:
+                    continue
+                if target_mod.split(".", 1)[0] != top_pkg:
                     continue
                 seen.add(target_mod)
                 parsed = InstalledModule.parsed(target_mod)
@@ -1218,10 +1233,9 @@ def _pure_class_helper_methods(
                 methods.append((None, stmt))
             elif isinstance(stmt, ast.ClassDef):
                 for member in stmt.body:
-                    if isinstance(member, ast.FunctionDef) and member.name not in (
-                        "__init_subclass__",
-                        "__new__",
-                        "__init__",
+                    if (
+                        isinstance(member, ast.FunctionDef)
+                        and member.name not in _CREATION_HOOK_METHOD_NAMES
                     ):
                         methods.append((stmt.name, member))
     for mro_sym in composite_mro:
@@ -1230,10 +1244,9 @@ def _pure_class_helper_methods(
             continue
         cls_node, _ = located
         for stmt in cls_node.body:
-            if isinstance(stmt, ast.FunctionDef) and stmt.name not in (
-                "__init_subclass__",
-                "__new__",
-                "__init__",
+            if (
+                isinstance(stmt, ast.FunctionDef)
+                and stmt.name not in _CREATION_HOOK_METHOD_NAMES
             ):
                 methods.append((cls_node.name, stmt))
     for _pass in range(6):
@@ -1468,15 +1481,7 @@ def _declaration_filter_new_pattern(
 
 
 def _is_super_new_call(expr: ast.expr) -> bool:
-    inner = expr
-    if (
-        isinstance(inner, ast.Call)
-        and isinstance(inner.func, ast.Name)
-        and inner.func.id == "cast"
-        and len(inner.args) == 2
-    ):
-        inner = inner.args[1]
-    match inner:
+    match unwrap_cast(expr):
         case ast.Call(
             func=ast.Attribute(
                 value=ast.Call(func=ast.Name(id="super")),
@@ -1484,6 +1489,24 @@ def _is_super_new_call(expr: ast.expr) -> bool:
             )
         ):
             return True
+    return False
+
+
+def _returns_empty_tuple(body: list[ast.stmt] | None) -> bool:
+    if body is None or len(body) != 1:
+        return False
+    match body[0]:
+        case ast.Return(value=ast.Tuple(elts=[])):
+            return True
+    return False
+
+
+def _returns_registered_only_tuple(body: list[ast.stmt] | None) -> bool:
+    if body is None or len(body) != 1:
+        return False
+    match body[0]:
+        case ast.Return(value=ast.IfExp(test=guard, orelse=ast.Tuple(elts=[]))):
+            return "registry_dict" in ast.unparse(guard)
     return False
 
 
@@ -1496,49 +1519,23 @@ def _declaration_filter_returns_empty_for_meta_and_plain(
     helper_node = _class_def_in_module(module, helper_name)
     if helper_node is None:
         return False
-    handles_meta_empty = False
-    handles_type_empty = False
-    handles_family_meta_registered_only = False
+    bodies_by_target: dict[str, list[ast.stmt]] = {}
     for stmt in helper_node.body:
         if not isinstance(stmt, ast.FunctionDef):
             continue
-        handled_target: str | None = None
         for dec in stmt.decorator_list:
             match dec:
                 case ast.Call(func=ast.Name(id="handles"), args=[ast.Name(id=target)]):
-                    handled_target = target
-        if handled_target is None:
-            continue
-        effective_body = [
-            s for s in stmt.body if not isinstance(s, ast.Expr) or not isinstance(s.value, ast.Constant)
-        ]
-        if handled_target == meta_name:
-            if (
-                len(effective_body) == 1
-                and isinstance(effective_body[0], ast.Return)
-                and isinstance(effective_body[0].value, ast.Tuple)
-                and not effective_body[0].value.elts
-            ):
-                handles_meta_empty = True
-        elif handled_target == "type":
-            if (
-                len(effective_body) == 1
-                and isinstance(effective_body[0], ast.Return)
-                and isinstance(effective_body[0].value, ast.Tuple)
-                and not effective_body[0].value.elts
-            ):
-                handles_type_empty = True
-        elif handled_target == "FamilyMeta":
-            if (
-                len(effective_body) == 1
-                and isinstance(effective_body[0], ast.Return)
-                and isinstance(effective_body[0].value, ast.IfExp)
-                and isinstance(effective_body[0].value.orelse, ast.Tuple)
-                and not effective_body[0].value.orelse.elts
-                and "registry_dict" in ast.unparse(effective_body[0].value.test)
-            ):
-                handles_family_meta_registered_only = True
-    return handles_meta_empty and handles_type_empty and handles_family_meta_registered_only
+                    bodies_by_target[target] = [
+                        s
+                        for s in stmt.body
+                        if not isinstance(s, ast.Expr) or not isinstance(s.value, ast.Constant)
+                    ]
+    return (
+        _returns_empty_tuple(bodies_by_target.get(meta_name))
+        and _returns_empty_tuple(bodies_by_target.get(type.__name__))
+        and _returns_registered_only_tuple(bodies_by_target.get(FamilyMeta.__name__))
+    )
 
 
 def _base_excluded_from_family_declaration_filter(
@@ -1565,21 +1562,19 @@ def _base_excluded_from_family_declaration_filter(
     )
     if meta_symbol in base_metas:
         return True
-    has_family_meta = any(_metaclass_inherits_family_meta(snapshot, m) for m in base_metas)
-    if not has_family_meta:
+    if not any(_metaclass_inherits_family_meta(snapshot, m) for m in base_metas):
         return True
-    if base_symbol.rsplit(".", 1)[-1] == "DeclaredFamily":
+    if base_symbol.rsplit(".", 1)[-1] == DeclaredFamily.__name__:
         return True
     located = _class_def_and_module(snapshot, base_symbol)
     if located is None:
         return False
     base_node, _ = located
-    return any(
-        kw.arg == "declared_name"
-        and isinstance(kw.value, ast.Constant)
-        and kw.value.value is None
-        for kw in base_node.keywords
-    )
+    for kw in base_node.keywords:
+        match kw:
+            case ast.keyword(arg="declared_name", value=ast.Constant(value=None)):
+                return True
+    return False
 
 
 def _composite_creation_keywords(
@@ -1646,14 +1641,12 @@ def _default_falsy_hook_params(hook: ast.FunctionDef) -> tuple[frozenset[str], f
 
 
 def _expr_names_cls_name(
-    expr: ast.expr, cls_param: str | None, name_aliases: frozenset[str]
+    expr: ast.expr, cls_param: str, name_aliases: frozenset[str]
 ) -> bool:
     match expr:
         case ast.Name(id=alias) if alias in name_aliases:
             return True
-        case ast.Attribute(value=ast.Name(id=param), attr="__name__") if (
-            cls_param is not None and param == cls_param
-        ):
+        case ast.Attribute(value=ast.Name(id=param), attr="__name__") if param == cls_param:
             return True
     return False
 
@@ -1661,7 +1654,7 @@ def _expr_names_cls_name(
 def _condition_always_false_for_empty_composite(
     test: ast.expr,
     *,
-    cls_param: str | None,
+    cls_param: str,
     ancestor_name: str,
     is_direct_base: bool,
     none_defaults: frozenset[str],
@@ -1721,8 +1714,6 @@ def _condition_always_false_for_empty_composite(
             return True
         case ast.Name(id=param) if param in falsy_defaults:
             return True
-    if cls_param is None:
-        return False
     match test:
         case ast.Compare(
             left=ast.Name(id=tested),
@@ -1779,20 +1770,20 @@ def _expr_is_pure_read(
 ) -> bool:
     allowed = _SAFE_COMPOSITE_HOOK_CALLS | extra_calls
     for node in ast.walk(expr):
-        if isinstance(node, ast.Await):
-            return False
-        if isinstance(node, ast.NamedExpr) and not isinstance(node.target, ast.Name):
-            return False
-        if not allow_yield and isinstance(node, (ast.Yield, ast.YieldFrom)):
-            return False
-        if isinstance(node, ast.Call):
-            if isinstance(node.func, ast.Name):
-                if node.func.id not in allowed:
+        match node:
+            case ast.Await():
+                return False
+            case ast.NamedExpr(target=target) if not isinstance(target, ast.Name):
+                return False
+            case ast.Yield() | ast.YieldFrom() if not allow_yield:
+                return False
+            case ast.Call(func=ast.Name(id=name)):
+                if name not in allowed:
                     return False
-            elif isinstance(node.func, ast.Attribute):
-                if node.func.attr not in allowed:
+            case ast.Call(func=ast.Attribute(attr=attr)):
+                if attr not in allowed:
                     return False
-            else:
+            case ast.Call():
                 return False
     return True
 
@@ -1805,20 +1796,17 @@ def _target_is_local_names(target: ast.expr) -> bool:
     return False
 
 
-def _target_is_own_cls_non_dunder_attr(target: ast.expr, cls_param: str | None) -> bool:
-    return (
-        cls_param is not None
-        and isinstance(target, ast.Attribute)
-        and isinstance(target.value, ast.Name)
-        and target.value.id == cls_param
-        and not (target.attr.startswith("__") and target.attr.endswith("__"))
-    )
+def _target_is_own_cls_non_dunder_attr(target: ast.expr, cls_param: str) -> bool:
+    match target:
+        case ast.Attribute(value=ast.Name(id=owner), attr=attr) if owner == cls_param:
+            return not (attr.startswith("__") and attr.endswith("__"))
+    return False
 
 
 def _is_pure_non_mutating_cls_attr_init_stmt(
     statement: ast.stmt,
     *,
-    cls_param: str | None,
+    cls_param: str,
     local_containers: set[str],
     allowed_calls: frozenset[str],
 ) -> bool:
@@ -1839,11 +1827,14 @@ def _is_pure_non_mutating_cls_attr_init_stmt(
                     if isinstance(t, ast.Name):
                         local_containers.add(t.id)
             return True
-        case ast.AnnAssign(target=target, value=val) if (
-            (_target_is_local_names(target) or _target_is_own_cls_non_dunder_attr(target, cls_param))
-            and (val is None or _expr_is_pure_read(val, extra_calls=allowed_calls))
-        ):
-            if isinstance(target, ast.Name) and val is not None and _is_fresh_local_container(val):
+        case ast.AnnAssign(target=target, value=val):
+            if not (_target_is_local_names(target) or _target_is_own_cls_non_dunder_attr(target, cls_param)):
+                return False
+            if val is None:
+                return True
+            if not _expr_is_pure_read(val, extra_calls=allowed_calls):
+                return False
+            if isinstance(target, ast.Name) and _is_fresh_local_container(val):
                 local_containers.add(target.id)
             return True
         case ast.For(target=target, iter=iter_expr, body=body, orelse=[]) if (
@@ -1873,7 +1864,9 @@ def _init_subclass_safe_for_empty_composite(
     if located is None:
         return False
     hook, hook_module = located
-    cls_param = hook.args.args[0].arg if hook.args.args else None
+    if not hook.args.args:
+        return False
+    cls_param = hook.args.args[0].arg
     ancestor_name = symbol.rsplit(".", 1)[-1]
     is_direct_base = symbol in direct_bases
     none_defaults, falsy_defaults = _default_falsy_hook_params(hook)
@@ -1887,18 +1880,13 @@ def _init_subclass_safe_for_empty_composite(
     for statement in hook.body:
         if _is_super_init_subclass_stmt(statement):
             continue
-        if (
-            cls_param is not None
-            and isinstance(statement, ast.Assign)
-            and len(statement.targets) == 1
-            and isinstance(statement.targets[0], ast.Name)
-            and isinstance(statement.value, ast.Attribute)
-            and isinstance(statement.value.value, ast.Name)
-            and statement.value.value.id == cls_param
-            and statement.value.attr == "__name__"
-        ):
-            name_aliases.add(statement.targets[0].id)
-            continue
+        match statement:
+            case ast.Assign(
+                targets=[ast.Name(id=alias_name)],
+                value=ast.Attribute(value=ast.Name(id=recv_name), attr="__name__"),
+            ) if recv_name == cls_param:
+                name_aliases.add(alias_name)
+                continue
         if isinstance(statement, ast.If) and not statement.orelse:
             if _condition_always_false_for_empty_composite(
                 statement.test,
@@ -1926,7 +1914,7 @@ def _init_subclass_safe_for_empty_composite(
         ):
             continue
         return False
-    if checked_validation and cls_param is not None:
+    if checked_validation:
         assigned_cls_attrs = {
             t.attr
             for s in hook.body

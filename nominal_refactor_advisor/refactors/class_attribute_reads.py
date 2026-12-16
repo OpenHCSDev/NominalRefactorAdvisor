@@ -709,6 +709,18 @@ class ClassAttributeReaders:
                         return family
         return None
 
+    @staticmethod
+    def _declared_return_annotation(
+        body: Sequence[ast.stmt], function_name: str
+    ) -> ast.expr | None:
+        for stmt in body:
+            match stmt:
+                case ast.FunctionDef(name=found, returns=ret) | ast.AsyncFunctionDef(
+                    name=found, returns=ret
+                ) if found == function_name:
+                    return ret
+        return None
+
     def _call_return_iterable_type_family(
         self,
         module: ParsedModule,
@@ -741,24 +753,18 @@ class ClassAttributeReaders:
                     )
                     cls_node = ResolvedClassTarget.from_rewrite_target(
                         self.snapshot,
-                        SourceRewriteTarget(
-                            file_path=indexed.file_path, qualname=indexed.qualname
+                        SourceRewriteTarget.for_symbol(
+                            indexed.file_path, indexed.qualname
                         ),
                     ).node
-                    for stmt in cls_node.body:
-                        if (
-                            isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
-                            and stmt.name == method_name
-                        ):
-                            return self._iterable_type_family(candidate_mod, stmt.returns)
+                    ret_ann = self._declared_return_annotation(cls_node.body, method_name)
+                    if ret_ann is not None:
+                        return self._iterable_type_family(candidate_mod, ret_ann)
                 return None
             case ast.Name(id=func_name):
-                for stmt in module.module.body:
-                    if (
-                        isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
-                        and stmt.name == func_name
-                    ):
-                        return self._iterable_type_family(module, stmt.returns)
+                ret_ann = self._declared_return_annotation(module.module.body, func_name)
+                if ret_ann is not None:
+                    return self._iterable_type_family(module, ret_ann)
                 return None
         return None
 
@@ -2323,11 +2329,10 @@ class BasesReaders(ClassAttributeReaders):
                         return False
                     continue
                 indexed = verdicts.ancestor(anc)
-                if (
-                    indexed is None
-                    or indexed.dataclass_declaration.runtime_declaration is not None
-                    or bool(indexed.dataclass_declaration.failures)
-                ):
+                if indexed is None:
+                    return False
+                facet = indexed.dataclass_declaration
+                if facet.generates_construction or facet.failures:
                     return False
         return True
 
