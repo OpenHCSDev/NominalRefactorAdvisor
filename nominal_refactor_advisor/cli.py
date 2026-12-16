@@ -479,7 +479,8 @@ _CLI_ARGUMENT_SPECS = (
             default=False,
             help=(
                 "With --diff-base --fail-on-new (or --fail-on-partial-sweep), bypass "
-                "## SIBLING COVERAGE partial-sweep gating when a single-slice change is justified."
+                "## SIBLING COVERAGE and pre-existing ## PARTIAL CLASS FIX partial-sweep "
+                "gating when a single-slice change is justified."
             ),
         ),
         CliArgumentSpec(
@@ -3165,7 +3166,7 @@ class DiffBaseCliCommand(NativeSourceCliCommand, CliReportCommand):
             (
                 self.report.new_findings,
                 self.report.omitted_changed_files,
-                self.report.partial_class_survivors,
+                () if policy.allow_partial_sweep else self.report.partial_class_survivors,
                 () if policy.allow_partial_sweep else self.report.blocking_partial_family_callouts,
             )
         ):

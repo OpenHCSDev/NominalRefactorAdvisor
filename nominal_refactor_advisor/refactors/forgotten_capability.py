@@ -30,7 +30,7 @@ family's default, and nothing is reported. Abstract members (`ABC`, `@abstractme
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -39,6 +39,7 @@ from nominal_refactor_advisor.semantic_description_length import CompressionCert
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactIndexedClass,
+    CompactModuleClassProjection,
 )
 from nominal_refactor_advisor.codemod_runtime import (
     FindingRecipeEvaluation,
@@ -61,8 +62,11 @@ from nominal_refactor_advisor.refactors.repeated_leaf_mixin import (
     HoistRepeatedLeafMixinOperation,
     RepeatedLeafMixinHoistProof,
     _class_member_names,
+    _detector_hoist_mro_is_sound,
+    _identity_discriminated_names,
     _is_hoistable_mixin,
     _shares_domain_ancestor,
+    identity_discriminated_predicate,
 )
 from nominal_refactor_advisor.restated_fact_observations import is_dunder
 from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
@@ -251,6 +255,7 @@ class ForgottenCapabilityCandidate:
         *,
         members_cache: dict[str, tuple[str, ...]] | None = None,
         non_dunder_cache: dict[str, frozenset[str]] | None = None,
+        is_discriminated: Callable[[str], bool] | None = None,
     ) -> ForgottenCapabilityCandidate | None:
         """The forgotten-capability relation between family `base_symbol` and capability
         `mixin_symbol`, or None when it does not hold."""
@@ -267,6 +272,8 @@ class ForgottenCapabilityCandidate:
         if not _is_family_base(base) or not _is_hoistable_mixin(mixin):
             return None
         if _shares_domain_ancestor(class_index, mixin_symbol, base_symbol):
+            return None
+        if is_discriminated is not None and is_discriminated(mixin.simple_name):
             return None
         capability_names = _declared_names(
             class_index, mixin_lineage - base_lineage, non_dunder_cache
@@ -328,7 +335,27 @@ class ForgottenCapabilityCandidate:
                 and mixin_symbol in classes[symbol].resolved_base_symbols
             ),
         )
-        return candidate if candidate.establishes_forgetting else None
+        if not candidate.establishes_forgetting:
+            return None
+        covered_symbols = frozenset(cls_item.symbol for cls_item in candidate.covered)
+        if not (
+            _detector_hoist_mro_is_sound(
+                class_index,
+                base_symbol,
+                mixin_symbol,
+                covered_symbols,
+                prepend=True,
+            )
+            or _detector_hoist_mro_is_sound(
+                class_index,
+                base_symbol,
+                mixin_symbol,
+                covered_symbols,
+                prepend=False,
+            )
+        ):
+            return None
+        return candidate
 
     @property
     def holders_are_default(self) -> bool:
@@ -402,6 +429,7 @@ def _pair_candidates(
     *,
     includes_path: Callable[[Path], bool] | None = None,
     focused_symbols: frozenset[str] | None = None,
+    is_discriminated: Callable[[str], bool] | None = None,
 ) -> Iterator[ForgottenCapabilityCandidate]:
     classes = class_index.classes_by_symbol
     in_scope_paths: frozenset[str] | None = None
@@ -473,6 +501,7 @@ def _pair_candidates(
                     mixin_symbol,
                     members_cache=members_cache,
                     non_dunder_cache=non_dunder_cache,
+                    is_discriminated=is_discriminated,
                 )
                 if candidate is not None:
                     yield candidate
@@ -481,19 +510,26 @@ def _pair_candidates(
 def forgotten_capability_candidates(
     class_index: CompactClassFamilyIndex,
     *,
+    projections: Iterable[CompactModuleClassProjection] | None = None,
     includes_path: Callable[[Path], bool] | None = None,
     focused_symbols: frozenset[str] | None = None,
+    is_discriminated: Callable[[str], bool] | None = None,
 ) -> tuple[ForgottenCapabilityCandidate, ...]:
     """Every family member that forgot a capability its siblings inherit, one per
     (family base, capability). Per capability, a base is dropped when a descendant base
     has the same holders (the tighter family owns them) or another base's holders are a
     strict superset (the wider family owns them)."""
 
+    if is_discriminated is None and projections is not None:
+        discriminated_names = _identity_discriminated_names(projections)
+        is_discriminated = discriminated_names.__contains__
+
     by_mixin: dict[str, list[ForgottenCapabilityCandidate]] = defaultdict(list)
     for candidate in _pair_candidates(
         class_index,
         includes_path=includes_path,
         focused_symbols=focused_symbols,
+        is_discriminated=is_discriminated,
     ):
         by_mixin[candidate.mixin.symbol].append(candidate)
     kept: list[ForgottenCapabilityCandidate] = []
@@ -578,7 +614,14 @@ class ForgottenCapabilityFindingRecipeSynthesizer(
         candidate = (
             None
             if base_symbol is None or mixin_symbol is None
-            else ForgottenCapabilityCandidate.for_pair(index, base_symbol, mixin_symbol)
+            else ForgottenCapabilityCandidate.for_pair(
+                index,
+                base_symbol,
+                mixin_symbol,
+                is_discriminated=identity_discriminated_predicate(
+                    snapshot.parsed_modules
+                ),
+            )
         )
         if candidate is None:
             return self.rejected_evaluation(

@@ -402,10 +402,24 @@ class _RelocatedSymbols:
         contrib_rel: dict[str, set[str]] = defaultdict(set)
         contrib_mod: dict[str, set[str]] = defaultdict(set)
 
+        removed_method_digests: dict[str, set[str]] = defaultdict(set)
+        for items in removed_classes.values():
+            for _mod_name, _rel, _digest, _header, methods in items:
+                for m_name, m_digest in methods.items():
+                    removed_method_digests[m_name].add(m_digest)
+
         for head_mod, (head_rel, classes) in head_classes_by_mod.items():
             base_cls = base_classes_by_mod.get(head_mod, ("", {}))[1]
             for name, (head_digest, head_header, head_methods) in classes.items():
                 if name in base_cls:
+                    base_methods_existing = base_cls[name][2]
+                    head_fqn = f"{head_mod}.{name}"
+                    for m_name, m_digest in head_methods.items():
+                        if (
+                            m_name not in base_methods_existing
+                            and m_digest in removed_method_digests.get(m_name, ())
+                        ):
+                            verbatim_methods.add((head_fqn, m_name))
                     continue
                 candidates = [
                     item for item in removed_classes.get(name, ()) if item[0] != head_mod
@@ -1686,11 +1700,11 @@ def _build_partial_family_sweep_callouts(
         if not overlaps:
             continue
         touched_methods = _touched_non_dunder_methods(decl, changed_lines, is_whole)
-        if sym in relocated_classes:
+        if verbatim_methods and touched_methods:
             touched_methods = tuple(
                 name for name in touched_methods if (sym, name) not in verbatim_methods
             )
-            if not touched_methods:
+            if sym in relocated_classes and not touched_methods:
                 continue
         if touched_methods:
             touched_methods_by_class[sym] = touched_methods
@@ -1765,10 +1779,21 @@ def _build_partial_family_sweep_callouts(
 
         untouched_defining: list[str] = []
         untouched_missing: list[str] = []
+        base_abstract = frozenset(base_cls.abstract_method_names)
+        sibling_touched_methods: frozenset[str] = frozenset(
+            name
+            for sib in touched_siblings
+            for name in touched_methods_by_class.get(sib.symbol, ())
+        )
         for sib in untouched_siblings:
             sib_rel = _relative_posix(sib.file_path, repo_root)
             sib_names = declared_by_sym.get(sib.symbol, frozenset())
-            matching = [name for name in family_methods if name in sib_names]
+            matching = [
+                name
+                for name in family_methods
+                if name in sib_names
+                and (name not in base_abstract or name in sibling_touched_methods)
+            ]
             if matching:
                 untouched_defining.append(
                     f"`{sib_rel}:{sib.line}` `{sib.simple_name}` ({', '.join(matching[:3])})"
@@ -1780,7 +1805,10 @@ def _build_partial_family_sweep_callouts(
                     class_index,
                     concrete_declared_by_sym,
                 )
-                if any(name not in inherited for name in family_methods):
+                if any(
+                    name not in inherited and name not in sib_names
+                    for name in family_methods
+                ):
                     untouched_missing.append(f"`{sib_rel}:{sib.line}` `{sib.simple_name}`")
 
         if not untouched_defining and not untouched_missing:
