@@ -15,8 +15,6 @@ from typing import ClassVar
 
 from zmqruntime.execution.responses import WireResponse
 from zmqruntime.messages import (
-    CancelRequest,
-    CancelResponse,
     ExecutionRecord,
     ExecutionStatus,
     ExecutionStatusSnapshot,
@@ -142,10 +140,10 @@ class OriginalOperationClient(HeavyRunClient):
         with cls.at_original_endpoint(request, deadline) as client:
             if not client.connect(timeout=deadline.remaining_seconds(), operation_deadline=deadline):
                 raise ConnectionError('The original cancellation endpoint is unavailable; no server will be started')
-            response = CancelResponse.from_dict(client._send_control_request(
-                CancelRequest(execution_id=execution_id).to_dict(),
+            response = client.cancel_execution_reply(
+                execution_id,
                 timeout_ms=deadline.remaining_milliseconds(),
-            ))
+            )
             if response.status is not ResponseType.OK:
                 raise RuntimeError(f'The original cancellation failed: {response.error}')
             retained = journal.read(request.operation)
