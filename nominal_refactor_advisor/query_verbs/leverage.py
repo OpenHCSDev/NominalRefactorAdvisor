@@ -12,8 +12,10 @@ from typing import ClassVar
 
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.refactors.horizontal_collapse import (
+    _BOILERPLATE_DUNDER_MEMBERS,
     _node_accesses_subclasses_dunder,
     is_hollow_subclass_ast_compatible,
+    normalize_type_annotation_text,
 )
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import FirstRows, ResultLimit
@@ -491,7 +493,7 @@ def _find_single_consumer_collapses(
     for cls_rec in index.classes_by_fqn.values():
         if _class_has_non_collapsible_ancestor(index, cls_rec):
             continue
-        if any(member[0] == "__init_subclass__" for member in cls_rec.members):
+        if any(member[0] in ("__init_subclass__", "__registry__") for member in cls_rec.members):
             continue
         if cls_rec.fqn in constructed_fqns or cls_rec.short_name in called_class_names:
             continue
@@ -592,15 +594,15 @@ def _class_has_non_collapsible_ancestor(
 def _mro_dataclass_field_map(
     index: RepositoryQueryIndex,
     fqn: str,
-) -> dict[str, bool]:
-    """Return `{field_name: has_default}` along `fqn`'s MRO."""
-    fields_map: dict[str, bool] = {}
+) -> dict[str, tuple[bool, str]]:
+    """Return `{field_name: (has_default, normalized_type)}` along `fqn`'s MRO."""
+    fields_map: dict[str, tuple[bool, str]] = {}
     for anc_fqn in reversed(index.c3_mro(fqn)):
         anc = index.classes_by_fqn.get(anc_fqn)
         if anc is None:
             continue
-        for fname, _ftype, default_text in anc.dataclass_fields:
-            fields_map[fname] = bool(default_text)
+        for fname, ftype, default_text in anc.dataclass_fields:
+            fields_map[fname] = (bool(default_text), normalize_type_annotation_text(ftype))
     return fields_map
 
 
@@ -612,6 +614,18 @@ def _mro_member_names(index: RepositoryQueryIndex, fqn: str) -> frozenset[str]:
             continue
         for member in anc.members:
             names.add(member[0])
+    return frozenset(names)
+
+
+def _mro_non_init_callable_names(index: RepositoryQueryIndex, fqn: str) -> frozenset[str]:
+    names: set[str] = set()
+    for anc_fqn in index.c3_mro(fqn):
+        anc = index.classes_by_fqn.get(anc_fqn)
+        if anc is None:
+            continue
+        for member in anc.members:
+            if member[5] and member[0] not in _BOILERPLATE_DUNDER_MEMBERS:
+                names.add(member[0])
     return frozenset(names)
 
 
@@ -826,10 +840,17 @@ def _is_parallel_merge_subsumed(
         return False
     if not set(dup_fields).issubset(set(keep_fields)):
         return False
-    if any(not has_def and fname not in dup_fields for fname, has_def in keep_fields.items()):
+    if any(
+        not has_def and fname not in dup_fields
+        for fname, (has_def, _keep_type) in keep_fields.items()
+    ):
         return False
+    for fname, (_dup_def, dup_type) in dup_fields.items():
+        _keep_def, keep_type = keep_fields[fname]
+        if dup_type and keep_type and dup_type != keep_type:
+            return False
     keep_members = _mro_member_names(index, keep_rec.fqn)
-    dup_methods = {m[0] for m in dup_rec.members if m[5] and m[0] != "__init__"}
+    dup_methods = _mro_non_init_callable_names(index, dup_rec.fqn)
     return dup_methods.issubset(keep_members)
 
 
@@ -920,12 +941,128 @@ def _find_parallel_class_merges(
     return rows
 
 
+_SAFE_EXTERNAL_MARKER_BASES: frozenset[str] = frozenset(
+    {"object", "ABC", "Generic", "Protocol"}
+)
+
+
+def _class_has_opaque_external_base(
+    index: RepositoryQueryIndex,
+    cls_rec: QueryClassRecord,
+) -> bool:
+    """True when `cls_rec` or a scanned ancestor inherits an unscanned external base (e.g. `nn.Module`)."""
+    for anc_fqn in index.c3_mro(cls_rec.fqn):
+        anc = index.classes_by_fqn.get(anc_fqn)
+        if anc is None:
+            tail = anc_fqn.rsplit(".", 1)[-1].split("[", 1)[0]
+            if tail and tail not in _SAFE_EXTERNAL_MARKER_BASES:
+                return True
+            continue
+        for raw_base, res_base in zip(anc.raw_bases, anc.resolved_bases):
+            if res_base in index.classes_by_fqn:
+                continue
+            tail = raw_base.rsplit(".", 1)[-1].split("[", 1)[0]
+            if tail and tail not in _SAFE_EXTERNAL_MARKER_BASES:
+                return True
+        if len(anc.raw_bases) > len(anc.resolved_bases):
+            for raw_base in anc.raw_bases[len(anc.resolved_bases) :]:
+                tail = raw_base.rsplit(".", 1)[-1].split("[", 1)[0]
+                if tail and tail not in _SAFE_EXTERNAL_MARKER_BASES:
+                    return True
+    return False
+
+
+def _is_plain_alias_forwarder_ast(
+    cls_node: ast.ClassDef,
+    method_name: str,
+    target_method: str,
+) -> bool:
+    """True only when `method_name` is a 1:1 pass-through forwarder to `self.<target_method>`."""
+    fn_node: ast.FunctionDef | ast.AsyncFunctionDef | None = None
+    for stmt in cls_node.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name == method_name:
+            fn_node = stmt
+            break
+    if fn_node is None:
+        return False
+    is_classmethod = False
+    is_property = False
+    for dec in fn_node.decorator_list:
+        dec_name = dec.id if isinstance(dec, ast.Name) else (dec.attr if isinstance(dec, ast.Attribute) else "")
+        if dec_name == "classmethod":
+            is_classmethod = True
+        elif dec_name == "property":
+            is_property = True
+        else:
+            return False
+    if is_classmethod and is_property:
+        return False
+    args = fn_node.args
+    if args.vararg or args.kwarg or args.posonlyargs or not args.args:
+        return False
+    body = [
+        stmt
+        for stmt in fn_node.body
+        if not (
+            isinstance(stmt, ast.Expr)
+            and isinstance(stmt.value, ast.Constant)
+            and isinstance(stmt.value.value, str)
+        )
+    ]
+    if len(body) != 1:
+        return False
+    stmt = body[0]
+    value = stmt.value if isinstance(stmt, (ast.Return, ast.Expr)) else None
+    if isinstance(fn_node, ast.AsyncFunctionDef):
+        value = value.value if isinstance(value, ast.Await) else None
+    if value is None:
+        return False
+    self_name = args.args[0].arg
+    if is_property:
+        if len(args.args) != 1 or args.kwonlyargs:
+            return False
+        match value:
+            case ast.Attribute(value=ast.Name(id=recv), attr=attr) if (
+                recv == self_name and attr == target_method
+            ):
+                return True
+            case ast.Call(
+                func=ast.Attribute(value=ast.Name(id=recv), attr=attr),
+                args=[],
+                keywords=[],
+            ) if recv == self_name and attr == target_method:
+                return True
+        return False
+    if not isinstance(value, ast.Call):
+        return False
+    match value.func:
+        case ast.Attribute(value=ast.Name(id=recv), attr=attr) if (
+            recv == self_name and attr == target_method
+        ):
+            pass
+        case _:
+            return False
+    param_names = [a.arg for a in (*args.args[1:], *args.kwonlyargs)]
+    param_set = set(param_names)
+    forwarded_names: list[str] = []
+    for call_arg in value.args:
+        if not isinstance(call_arg, ast.Name) or call_arg.id not in param_set:
+            return False
+        forwarded_names.append(call_arg.id)
+    for kw in value.keywords:
+        if kw.arg is None or not isinstance(kw.value, ast.Name) or kw.value.id not in param_set:
+            return False
+        forwarded_names.append(kw.value.id)
+    # Require strict 1:1 parameter pass-through (no extra computed args, no repeated or dropped params).
+    return len(forwarded_names) == len(param_names) and len(set(forwarded_names)) == len(param_names)
+
+
 def _find_pure_forwarders(
     index: RepositoryQueryIndex,
     subtrees: Sequence[str],
     siblings: Sequence[RepositoryQueryIndex],
 ) -> list[PureForwarderRow]:
-    """Find non-overriding pure alias forwarding methods eligible for `inline-forwarder`."""
+    """Find non-overriding pure 1:1 alias forwarding methods eligible for `inline-forwarder`."""
     symbol_loc_by_key: dict[tuple[str, str], tuple[int, int]] = {}
     for mod in index.modules:
         for sym in mod.symbols:
@@ -941,6 +1078,7 @@ def _find_pure_forwarders(
                 for name in declared:
                     sibling_overridden[(base, name)] = True
 
+    ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
     rows: list[PureForwarderRow] = []
     for func_fqn, (target_method, fallback) in index.answered_from.items():
         if fallback != "no fallback (an alias)" or "." not in func_fqn:
@@ -953,16 +1091,23 @@ def _find_pure_forwarders(
             continue
         if index.method_owner(cls_fqn, method_name, skip_self=True) is not None:
             continue
+        if _class_has_opaque_external_base(index, cls_rec):
+            continue
         if sibling_overridden.get((cls_fqn, method_name), False):
             continue
         if any(
-            any(member[0] == method_name for member in sub.members)
+            (owner := index.method_owner(sub.fqn, method_name)) is not None
+            and owner[0].fqn != cls_fqn
             for sub in index.all_subclasses(cls_fqn)
         ):
             continue
         abs_path = str(index.module_source_path(cls_rec.owner_module))
         rel = index.relpath(abs_path)
         if subtrees and not matches_subtrees(rel, subtrees):
+            continue
+        _src_text, by_line = _load_class_nodes_by_line(abs_path, ast_cache)
+        cls_node = by_line.get(cls_rec.start_line)
+        if cls_node is None or not _is_plain_alias_forwarder_ast(cls_node, method_name, target_method):
             continue
         method_qual = f"{cls_rec.local_qualname}.{method_name}"
         start_line, method_loc = symbol_loc_by_key.get(
@@ -1146,19 +1291,38 @@ _ALL_CHAIN_VERBS: frozenset[str] = _FAST_CHAIN_VERBS | frozenset(
 )
 
 
-def _parse_chain_verbs(raw_verbs: str, *, fast_only: bool) -> frozenset[str] | None:
+def _parse_chain_verbs(
+    raw_verbs: str,
+    *,
+    fast_only: bool,
+    raw_exclude_verbs: str = "",
+) -> frozenset[str] | None:
     if fast_only:
-        return _FAST_CHAIN_VERBS
-    if not raw_verbs.strip():
+        selected = set(_FAST_CHAIN_VERBS)
+    elif raw_verbs.strip():
+        requested = frozenset(part.strip() for part in raw_verbs.split(",") if part.strip())
+        unknown = sorted(requested - _ALL_CHAIN_VERBS)
+        if unknown:
+            raise ValueError(
+                f"unknown --verbs value(s): {', '.join(unknown)} "
+                f"(valid: {', '.join(sorted(_ALL_CHAIN_VERBS))})"
+            )
+        selected = set(requested)
+    elif not raw_exclude_verbs.strip():
         return None
-    requested = frozenset(part.strip() for part in raw_verbs.split(",") if part.strip())
-    unknown = sorted(requested - _ALL_CHAIN_VERBS)
-    if unknown:
-        raise ValueError(
-            f"unknown --verbs value(s): {', '.join(unknown)} "
-            f"(valid: {', '.join(sorted(_ALL_CHAIN_VERBS))})"
-        )
-    return requested
+    else:
+        selected = set(_ALL_CHAIN_VERBS)
+
+    if raw_exclude_verbs.strip():
+        excluded = frozenset(part.strip() for part in raw_exclude_verbs.split(",") if part.strip())
+        unknown_excl = sorted(excluded - _ALL_CHAIN_VERBS)
+        if unknown_excl:
+            raise ValueError(
+                f"unknown --exclude-verbs/--exclude-ops value(s): {', '.join(unknown_excl)} "
+                f"(valid: {', '.join(sorted(_ALL_CHAIN_VERBS))})"
+            )
+        selected.difference_update(excluded)
+    return frozenset(selected)
 
 
 class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVerb):
@@ -1199,7 +1363,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             help=(
                 "Emit one unified dependency-ordered JSON plan (`{'steps': [...]}`) combining "
                 "all executable net-negative targets (fast zero-mypy class collapses first, then "
-                "delete-member, inline-forwarder, extract-mixin) pipeable into "
+                "extract-mixin, delete-member, inline-forwarder) pipeable into "
                 "`nra codemod chain --skip-unproved --plan -`"
             ),
         )
@@ -1209,7 +1373,17 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             help=(
                 "Comma-separated subset of chain verbs for --emit-chain "
                 "(collapse-mixin,collapse-hollow-subclasses,merge-parallel-classes,"
-                "delete-member,inline-forwarder,extract-mixin)"
+                "extract-mixin,delete-member,inline-forwarder)"
+            ),
+        )
+        parser.add_argument(
+            "--exclude-verbs",
+            "--exclude-ops",
+            dest="exclude_verbs",
+            default="",
+            help=(
+                "Comma-separated chain verbs to omit from --emit-chain "
+                "(e.g. --exclude-ops inline-forwarder)"
             ),
         )
         parser.add_argument(
@@ -1371,33 +1545,9 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             )
             phase1_dropped_specs.update(pm.drop_specs)
 
-        # Phase 2: Dead zero-caller suitcase methods (no unresolved external ABC base).
-        for zero_row in zero_caller_list:
-            if zero_row.unresolved_external_bases:
-                continue
-            cls_rec = index.classes_by_fqn.get(zero_row.capability_fqn)
-            if cls_rec is None:
-                continue
-            abs_path = str(index.module_source_path(cls_rec.owner_module))
-            _add_candidate(
-                2,
-                ("delete-member", abs_path, cls_rec.local_qualname, zero_row.method),
-                verb="delete-member",
-                net_loc=-8,
-                net_classes=0,
-            )
-
-        # Phase 3: Pure alias forwarders (`inline-forwarder`).
-        for fwd in pure_forwarders:
-            _add_candidate(
-                3,
-                fwd.chain_step(),
-                verb="inline-forwarder",
-                net_loc=fwd.estimated_net_loc,
-                net_classes=0,
-            )
-
-        # Phase 4: Net-negative shared-member and shared-method hoists (`extract-mixin`).
+        # Phase 2: Net-negative shared-member and shared-method hoists (`extract-mixin`) —
+        # ordered ahead of mypy-heavy `delete-member` and `inline-forwarder` so fast structural
+        # hoists land before receiver-typed waves run.
         for grid, hoist_blocks in (
             (shared_grid, shared_member_hoists),
             (shared_method_grid, shared_method_hoists),
@@ -1414,15 +1564,41 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 if from_specs and sum(1 for spec in from_specs if spec not in phase1_dropped_specs) < 2:
                     continue
                 _add_candidate(
-                    4,
+                    2,
                     step_tuple,
                     verb=step_tuple[0] if step_tuple else "extract-mixin",
                     net_loc=block.estimated_net_loc,
                     net_classes=1,
                 )
 
-        # Pick the highest-leverage candidates across all phases, then order fast zero-mypy
-        # collapses first (`collapse-*`/`merge-*` -> `delete-member` -> `inline-forwarder` -> `extract-mixin`).
+        # Phase 3: Dead zero-caller suitcase methods (no unresolved external ABC base).
+        for zero_row in zero_caller_list:
+            if zero_row.unresolved_external_bases:
+                continue
+            cls_rec = index.classes_by_fqn.get(zero_row.capability_fqn)
+            if cls_rec is None:
+                continue
+            abs_path = str(index.module_source_path(cls_rec.owner_module))
+            _add_candidate(
+                3,
+                ("delete-member", abs_path, cls_rec.local_qualname, zero_row.method),
+                verb="delete-member",
+                net_loc=-8,
+                net_classes=0,
+            )
+
+        # Phase 4: Pure 1:1 alias forwarders (`inline-forwarder`).
+        for fwd in pure_forwarders:
+            _add_candidate(
+                4,
+                fwd.chain_step(),
+                verb="inline-forwarder",
+                net_loc=fwd.estimated_net_loc,
+                net_classes=0,
+            )
+
+        # Pick the highest-leverage candidates across all phases, then order fast collapses
+        # and hoists first (`collapse-*`/`merge-*` -> `extract-mixin` -> `delete-member` -> `inline-forwarder`).
         candidates.sort(key=lambda item: (-item[1], item[2], item[0], item[5]))
         selected = sorted(
             limit.take(candidates),
@@ -1492,6 +1668,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             selected_verbs = _parse_chain_verbs(
                 str(args.verbs),
                 fast_only=bool(args.fast_only),
+                raw_exclude_verbs=str(args.exclude_verbs),
             )
             plan = cls.collect_chain_plan(
                 index,
