@@ -461,6 +461,10 @@ class ZygoteReplyTarget[Answer](ABC):
     @abstractmethod
     def job_progressed(self, job_id: str, progress: HeavyRunProgress) -> None: ...
 
+    def worker_ready(self, job_id: str) -> None:
+        """A single-job worker finished post-job cleanup and can accept its next job."""
+        del job_id
+
 
 class ZygoteReply[Answer](ABC):
     @abstractmethod
@@ -474,6 +478,16 @@ class FinishedJob[Answer](ZygoteReply[Answer]):
 
     def deliver(self, target: ZygoteReplyTarget[Answer]) -> None:
         target.job_completed(self.job_id, self.answer)
+
+
+@dataclass(frozen=True)
+class WorkerReady[Answer](ZygoteReply[Answer]):
+    """Single-job worker finished post-job cleanup without recycling and is ready for work."""
+
+    job_id: str
+
+    def deliver(self, target: ZygoteReplyTarget[Answer]) -> None:
+        target.worker_ready(self.job_id)
 
 
 @dataclass(frozen=True)
@@ -1147,23 +1161,19 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
         return status
 
 
-def start_zygote[Request, Answer](
+def run_zygote[Request, Answer](
+    zygote_end: Connection,
     run: Callable[[Request], Answer],
     failed: Callable[[str], Answer],
     warm: Callable[[], None],
-) -> tuple[int, Connection]:
-    """Fork the zygote now, while this process has one thread; warm it, then serve jobs. Returns
-    the zygote's pid and the server's end of the pipe to it."""
+) -> None:
+    """Warm this single-threaded zygote process and serve jobs until stopped."""
 
-    server_end, zygote_end = Pipe(duplex=True)
-    pid = os.fork()
-    if pid == 0:
-        server_end.close()
-        try:
-            warm()
-            Zygote(NonBlockingConnection(zygote_end), run, failed).serve()
-        finally:
-            flush_family_sqlite_stores()
-            os._exit(0)
-    zygote_end.close()
-    return pid, server_end
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGUSR1, signal.SIGUSR2})
+    try:
+        warm()
+        Zygote(NonBlockingConnection(zygote_end), run, failed).serve()
+    finally:
+        flush_family_sqlite_stores()
+        os._exit(0)

@@ -24,7 +24,7 @@ from nominal_refactor_advisor.detectors._base import (
     FocusedCompactScopeContext,
 )
 from nominal_refactor_advisor.detectors._relocation_escapes import (
-    FileScopedEscapeDetector,
+    ScanJoinedEscapeDetector,
     is_test_module_path,
 )
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, _listed
@@ -116,7 +116,7 @@ class DeadPrivateFunctionSiteFamily(
 
 
 class DeadPrivateFunctionDetector(
-    FileScopedEscapeDetector[RestatingSite, PrivateNameReads, frozenset[str]],
+    ScanJoinedEscapeDetector[RestatingSite, PrivateNameReads, frozenset[str]],
     PrimaryEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
     RefactorConcept,

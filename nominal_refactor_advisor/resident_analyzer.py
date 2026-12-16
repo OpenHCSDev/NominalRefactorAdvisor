@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import gc
-from multiprocessing.connection import Connection, Pipe
+from multiprocessing.connection import Connection
 import os
 import signal
 import threading
@@ -30,6 +30,7 @@ from nominal_refactor_advisor.heavy_run_zygote import (
     JobCommandTarget,
     ProgressedJob,
     RunJob,
+    WorkerReady,
     ZygoteCommand,
 )
 from nominal_refactor_advisor.resident_store import (
@@ -97,7 +98,6 @@ class ResidentAnalyzer[Request, Answer](JobCommandTarget[Request, Answer]):
     def enqueue_job(self, command: RunJob[Request, Answer]) -> None:
         job_id = command.job_id
         self._maybe_shed()
-        self._cancel_event.clear()
 
         def _publish(progress: HeavyRunProgress) -> None:
             self._maybe_shed()
@@ -110,6 +110,7 @@ class ResidentAnalyzer[Request, Answer](JobCommandTarget[Request, Answer]):
                 HeavyRunProgress.scoped_publisher(_publish),
                 ForkPointTypes.scoped(NeverWarm()),
             ):
+                ExecutionCancelToken.check("startup")
                 answer = self._run(command.request)
             self._send_reply(FinishedJob(job_id, answer))
         except ExecutionCancelled:
@@ -117,15 +118,20 @@ class ResidentAnalyzer[Request, Answer](JobCommandTarget[Request, Answer]):
         except BaseException:  # noqa: BLE001
             self._send_reply(FinishedJob(job_id, self._failed(traceback.format_exc())))
         finally:
-            self._cancel_event.clear()
+            self._maybe_shed()
             flush_family_sqlite_stores()
             gc.collect()
             release_process_heap_pages()
             self._enforce_rss_ceiling()
+            self._cancel_event.clear()
+            if not self._recycle_requested:
+                self._send_reply(WorkerReady[Answer](job_id))
 
     def interrupt(self, job_id: str) -> None:
         self._cancel_event.set()
         self._send_reply(FinishedJob(job_id, self._failed("cancelled")))
+        self._cancel_event.clear()
+        self._send_reply(WorkerReady[Answer](job_id))
 
     def stop_all(self) -> None:
         self._cancel_event.set()
@@ -156,28 +162,23 @@ class ResidentAnalyzer[Request, Answer](JobCommandTarget[Request, Answer]):
                 pass
 
 
-def start_resident_analyzer[Request, Answer](
+def run_resident_analyzer[Request, Answer](
+    worker_end: Connection,
     run: Callable[[Request], Answer],
     failed: Callable[[str], Answer],
     warm: Callable[[], None],
-) -> tuple[int, Connection]:
-    """Fork a single-threaded resident analyzer while the server has one thread; warm and serve."""
-    server_end, worker_end = Pipe(duplex=True)
-    pid = os.fork()
-    if pid == 0:
-        server_end.close()
-        os.setpgrp()
-        signal.signal(signal.SIGINT, signal.SIG_IGN)
-        try:
-            ContextStreamCapture.install()
-            ResidentRepoStore.enable()
-            warm()
-            analyzer = ResidentAnalyzer(worker_end, run, failed)
-            signal.signal(signal.SIGUSR1, analyzer.handle_cancel_signal)
-            signal.signal(signal.SIGUSR2, analyzer.handle_shed_signal)
-            analyzer.serve()
-        finally:
-            flush_family_sqlite_stores()
-            os._exit(0)
-    worker_end.close()
-    return pid, server_end
+) -> None:
+    """Install signal handlers before warming, then serve resident diff-base jobs until exit."""
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    analyzer = ResidentAnalyzer(worker_end, run, failed)
+    signal.signal(signal.SIGUSR1, analyzer.handle_cancel_signal)
+    signal.signal(signal.SIGUSR2, analyzer.handle_shed_signal)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGUSR1, signal.SIGUSR2})
+    try:
+        ContextStreamCapture.install()
+        ResidentRepoStore.enable()
+        warm()
+        analyzer.serve()
+    finally:
+        flush_family_sqlite_stores()
+        os._exit(0)
