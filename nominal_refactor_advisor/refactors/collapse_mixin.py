@@ -492,39 +492,18 @@ class _MixinNameRefCollector(ast.NodeVisitor):
         else:
             self.unsafe_ref = True
 
+    def _can_rewrite_to_promoted_base(self, attr_name: str) -> bool:
+        if not (self._promoted_base and self._can_use_promoted_base):
+            return False
+        return attr_name not in self._mixin_members
+
     def visit_Attribute(self, node: ast.Attribute) -> None:
         if node.attr == self._target:
             self.unsafe_ref = True
             return
         match node.value:
             case ast.Name(id=base_id) if base_id == self._target:
-                if node.attr in self._owner_members:
-                    if (
-                        node.attr not in self._mixin_members
-                        and self._promoted_base
-                        and self._can_use_promoted_base
-                    ):
-                        self.span_replacements.append(
-                            (
-                                node.value.lineno,
-                                node.value.col_offset,
-                                node.value.col_offset + len(base_id),
-                                self._promoted_base,
-                            )
-                        )
-                        return
-                    self.unsafe_ref = True
-                    self.unsafe_reason = (
-                        f"`{self._target}.{node.attr}` targets a member overridden by "
-                        f"`{self._owner_name}` and cannot be rewritten to "
-                        f"`{self._owner_name}.{node.attr}`."
-                    )
-                    return
-                if (
-                    node.attr not in self._mixin_members
-                    and self._promoted_base
-                    and self._can_use_promoted_base
-                ):
+                if self._can_rewrite_to_promoted_base(node.attr):
                     self.span_replacements.append(
                         (
                             node.value.lineno,
@@ -532,6 +511,14 @@ class _MixinNameRefCollector(ast.NodeVisitor):
                             node.value.col_offset + len(base_id),
                             self._promoted_base,
                         )
+                    )
+                    return
+                if node.attr in self._owner_members:
+                    self.unsafe_ref = True
+                    self.unsafe_reason = (
+                        f"`{self._target}.{node.attr}` targets a member overridden by "
+                        f"`{self._owner_name}` and cannot be rewritten to "
+                        f"`{self._owner_name}.{node.attr}`."
                     )
                     return
         self.generic_visit(node)
@@ -752,23 +739,19 @@ def _rewrite_external_mixin_references(
                         rationale,
                     )
                 )
-                if (
-                    uses_owner_name
-                    and file_path == mixin_file_path
-                    and mixin_file_path != owner_file_path
-                    and owner_name not in bindings.all_bound
-                ):
-                    edits.append(
-                        _append_import_lines_edit(
-                            file_path,
-                            parsed.source,
-                            tree,
-                            bindings.import_nodes,
-                            (f"from {owner_module_name} import {owner_name}",),
-                            frozenset(),
-                            rationale,
+                if uses_owner_name and file_path == mixin_file_path:
+                    if mixin_file_path != owner_file_path and owner_name not in bindings.all_bound:
+                        edits.append(
+                            _append_import_lines_edit(
+                                file_path,
+                                parsed.source,
+                                tree,
+                                bindings.import_nodes,
+                                (f"from {owner_module_name} import {owner_name}",),
+                                frozenset(),
+                                rationale,
+                            )
                         )
-                    )
             continue
 
         # Third-party module: check ImportFrom statements importing mixin_name

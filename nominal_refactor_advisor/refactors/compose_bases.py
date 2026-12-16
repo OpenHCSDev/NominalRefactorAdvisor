@@ -249,8 +249,8 @@ class BaseBundle:
         """When every source class declares the same explicit `metaclass=...`, return
         the anchor's exact keyword text so the composite inherits that metaclass."""
 
-        identities = tuple(_explicit_metaclass_identity(each) for each in self.sources)
-        if not identities or not all(identities) or len(set(identities)) != 1:
+        unique = frozenset(_explicit_metaclass_identity(each) for each in self.sources)
+        if "" in unique or len(unique) != 1:
             return ""
         return _explicit_metaclass_keyword_text(snapshot, self.anchor)
 

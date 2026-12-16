@@ -1582,6 +1582,23 @@ def _split_symbol_list(values: Sequence[str] | None) -> tuple[str, ...]:
     return tuple(dict.fromkeys(names))
 
 
+def _execution_result(
+    snapshot: CodemodSourceSnapshot,
+    sequence: CodemodPlanSequence,
+    simulation: CodemodPlanSequenceSimulation,
+    *,
+    apply: bool,
+) -> CodemodExecutionResult:
+    written_paths = simulation.apply() if apply else ()
+    return CodemodExecutionResult(
+        snapshot=snapshot,
+        sequence=sequence,
+        simulation=simulation,
+        applied=apply,
+        written_paths=written_paths,
+    )
+
+
 @dataclass(frozen=True)
 class _SkippedChainStep:
     step_index: int
@@ -1655,12 +1672,11 @@ class CodemodCliVerb(CodemodArguments, ABC):
                     "(requires < 0 under --verify-net-negative)"
                 )
             result = (
-                CodemodExecutionResult(
-                    snapshot=preview.snapshot,
-                    sequence=preview.sequence,
-                    simulation=preview.simulation,
-                    applied=True,
-                    written_paths=preview.simulation.apply(),
+                _execution_result(
+                    preview.snapshot,
+                    preview.sequence,
+                    preview.simulation,
+                    apply=True,
                 )
                 if apply
                 else preview
@@ -2923,15 +2939,13 @@ class ChainCodemodVerb(CodemodCliVerb):
                         f"transaction net LOC delta is {net_delta:+d} "
                         "(requires < 0 under --verify-net-negative)"
                     )
-            written_paths = combined_sim.apply() if apply else ()
         return _CodemodCliExecution(
             operations=tuple(proved_operations),
-            result=CodemodExecutionResult(
-                snapshot=snapshot,
-                sequence=combined_sequence,
-                simulation=combined_sim,
-                applied=apply,
-                written_paths=written_paths,
+            result=_execution_result(
+                snapshot,
+                combined_sequence,
+                combined_sim,
+                apply=apply,
             ),
             skipped_steps=tuple(skipped_steps),
         )
