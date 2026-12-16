@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 from nominal_refactor_advisor.ast_tools import ParsedModule
@@ -29,11 +29,23 @@ class _ModuleAttrReadCollector(ast.NodeVisitor):
 
     def __init__(self) -> None:
         self.attr_reads: set[str] = set()
+        self._pending_attr: str = ""
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        if ast.dump(node.ctx) == "Load()":
-            self.attr_reads.add(node.attr)
-        self.generic_visit(node)
+        self._pending_attr = node.attr
+        self.visit(node.ctx)
+        self._pending_attr = ""
+        self.visit(node.value)
+
+    def visit_Load(self, node: ast.Load) -> None:
+        if self._pending_attr:
+            self.attr_reads.add(self._pending_attr)
+
+
+def _module_attr_reads(mod: ParsedModule) -> set[str]:
+    collector = _ModuleAttrReadCollector()
+    collector.visit(mod.module)
+    return collector.attr_reads
 
 
 @dataclass(frozen=True)
@@ -43,19 +55,41 @@ class MemberReaderIndex:
     readers_by_member: dict[str, tuple[str, ...]]
 
     @classmethod
-    def from_modules(cls, modules: Sequence[ParsedModule]) -> MemberReaderIndex:
+    def _build_index(
+        cls,
+        module_reads: Iterable[tuple[str, Iterable[str]]],
+    ) -> MemberReaderIndex:
         readers: dict[str, set[str]] = defaultdict(set)
-        for mod in modules:
-            if _is_test_module(mod):
-                continue
-            collector = _ModuleAttrReadCollector()
-            collector.visit(mod.module)
-            for attr in collector.attr_reads:
-                readers[attr].add(mod.module_name)
+        for module_name, attrs in module_reads:
+            for attr in attrs:
+                readers[attr].add(module_name)
         return cls(
             readers_by_member={
                 attr: tuple(sorted(mods)) for attr, mods in readers.items()
             }
+        )
+
+    @classmethod
+    def from_modules(cls, modules: Sequence[ParsedModule]) -> MemberReaderIndex:
+        return cls._build_index(
+            (mod.module_name, _module_attr_reads(mod))
+            for mod in modules
+            if not _is_test_module(mod)
+        )
+
+    @classmethod
+    def from_modules_for_names(
+        cls,
+        modules: Sequence[ParsedModule],
+        wanted_names: frozenset[str],
+    ) -> MemberReaderIndex:
+        if not wanted_names:
+            return cls(readers_by_member={})
+        return cls._build_index(
+            (mod.module_name, _module_attr_reads(mod) & wanted_names)
+            for mod in modules
+            if not _is_test_module(mod)
+            and any(name in mod.source for name in wanted_names)
         )
 
     def external_reader_modules(
@@ -117,7 +151,11 @@ def format_member_relocation_hint(
     local_fix_label: str,
 ) -> str:
     """Convenience wrapper building a `MemberReaderIndex` for a one-shot relocation hint."""
-    return MemberReaderIndex.from_modules(modules).relocation_hint_for_members(
+    wanted = frozenset(name for name in member_names if name and not name.startswith("_"))
+    return MemberReaderIndex.from_modules_for_names(
+        modules,
+        wanted,
+    ).relocation_hint_for_members(
         member_names,
         owner_module,
         local_fix_label=local_fix_label,

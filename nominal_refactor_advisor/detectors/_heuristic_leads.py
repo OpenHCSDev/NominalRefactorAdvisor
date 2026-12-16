@@ -20,6 +20,7 @@ from nominal_refactor_advisor.ast_projection import (
 )
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
+    CollectedFamilyCacheContext,
     ModuleSyntaxIndex,
     ParsedModule,
     ParsedModuleSet,
@@ -390,15 +391,21 @@ class RepeatedModuleExpressionLeadDetector(
         grouped: dict[str, list[ModuleExpressionShape]] = defaultdict(list)
         for shape in target_shapes:
             grouped[shape.expression_key].append(shape)
-        for module in modules:
-            if includes_path(module.path):
-                continue
-            source = module.source
-            if not any(
-                tokens and all(token in source for token in tokens)
+        matching_modules = tuple(
+            module
+            for module in modules
+            if not includes_path(module.path)
+            and any(
+                tokens and all(token in module.source for token in tokens)
                 for tokens in token_groups
-            ):
-                continue
+            )
+        )
+        if matching_modules:
+            CollectedFamilyCacheContext.preload_family_batches(
+                matching_modules,
+                ModuleExpressionShapeFamily,
+            )
+        for module in matching_modules:
             for shape in CANDIDATE_COLLECTION_AUTHORITY.typed_family_items(
                 module, ModuleExpressionShapeFamily, ModuleExpressionShape
             ):

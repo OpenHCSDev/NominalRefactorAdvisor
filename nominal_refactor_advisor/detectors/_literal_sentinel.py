@@ -460,6 +460,9 @@ def _collect_enum_member_values(
 ) -> dict[_ScalarLiteral, list[tuple[str, str]]]:
     enum_values: dict[_ScalarLiteral, list[tuple[str, str]]] = defaultdict(list)
     for mod in modules:
+        source = mod.source
+        if "class " not in source or not any(base in source for base in _ENUM_BASE_NAMES):
+            continue
         collector = _ModuleEnumCollector(mod.module_name, enum_values)
         for stmt in mod.module.body:
             collector.visit(stmt)
@@ -514,7 +517,16 @@ class LiteralSentinelCoercionDetector(IssueDetector):
             return []
 
         enum_values = _collect_enum_member_values(modules)
-        reader_index = MemberReaderIndex.from_modules(modules)
+        wanted_member_names = frozenset(
+            name
+            for loc, attr_name, _lit_val, _mod_name in hits
+            for name in (attr_name, loc.symbol.rpartition(".")[2])
+            if name and not name.startswith("_")
+        )
+        reader_index = MemberReaderIndex.from_modules_for_names(
+            modules,
+            wanted_member_names,
+        )
         findings: list[RefactorFinding] = []
         for loc, attr_name, lit_val, mod_name in hits:
             owner_pkg = package_of_module(mod_name)
