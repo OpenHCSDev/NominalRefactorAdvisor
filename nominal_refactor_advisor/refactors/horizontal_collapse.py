@@ -930,6 +930,137 @@ def _extra_imports_for_injected_exprs(
     return tuple(needed)
 
 
+_STANDARD_INIT_SUBCLASS_PROVIDERS: frozenset[str] = frozenset(
+    {
+        "builtins.object",
+        "typing.Generic",
+        "typing.Protocol",
+        "typing_extensions.Protocol",
+    }
+)
+
+
+def _node_accesses_subclasses_dunder(node: ast.AST) -> bool:
+    """True when `node` contains any `.__subclasses__` attribute access."""
+    for child in ast.walk(node):
+        match child:
+            case ast.Attribute(attr="__subclasses__"):
+                return True
+    return False
+
+
+def _module_calls_subclasses_on_names(tree: ast.AST, target_names: frozenset[str]) -> int:
+    """Return lineno of first `<Target>.__subclasses__` access in `tree`, or 0."""
+    for child in ast.walk(tree):
+        match child:
+            case ast.Attribute(value=ast.Name(id=ident), attr="__subclasses__") if (
+                ident in target_names
+            ):
+                return child.lineno
+            case ast.Attribute(value=ast.Attribute(attr=ident), attr="__subclasses__") if (
+                ident in target_names
+            ):
+                return child.lineno
+    return 0
+
+
+def _is_classmethod_only_namespace(cls_node: ast.ClassDef) -> bool:
+    """True when `cls_node` defines methods and ALL of them are `@classmethod`/`@staticmethod` (no `__init__`)."""
+    fn_nodes = [
+        stmt
+        for stmt in cls_node.body
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
+    ]
+    if not fn_nodes:
+        return False
+    for fn in fn_nodes:
+        if fn.name == "__init__":
+            return False
+        dec_names = {
+            dec.id
+            if isinstance(dec, ast.Name)
+            else (dec.attr if isinstance(dec, ast.Attribute) else "")
+            for dec in fn.decorator_list
+        }
+        if not (dec_names & {"classmethod", "staticmethod"}):
+            return False
+    return True
+
+
+def _hollow_family_discovery_refusal_reason(
+    snapshot: CodemodSourceSnapshot,
+    base: OverlapClass,
+) -> str:
+    """Refuse collapsing subclasses of a family that uses `__subclasses__()`, `__init_subclass__`, or class-only namespaces."""
+    index = snapshot.overlap_class_index
+    verdicts = snapshot.class_overlap_verdicts
+    lineage: list[str] = [base.symbol]
+    try:
+        lineage.extend(
+            sym for sym in verdicts.linearized(base.symbol) if sym != base.symbol
+        )
+    except (ValueError, NeedsInput):
+        seen: set[str] = {base.symbol}
+        queue: list[str] = list(base.facts.resolved_base_symbols)
+        while queue:
+            cur = queue.pop(0)
+            if cur in seen:
+                continue
+            seen.add(cur)
+            lineage.append(cur)
+            anc_cls = verdicts.ancestor(cur)
+            if anc_cls is not None:
+                queue.extend(anc_cls.resolved_base_symbols)
+
+    lineage_simple_names: set[str] = {base.facts.simple_name}
+    for sym in lineage:
+        if sym in _STANDARD_INIT_SUBCLASS_PROVIDERS:
+            continue
+        facts = index.classes_by_symbol.get(sym) or verdicts.ancestor(sym)
+        if facts is not None:
+            lineage_simple_names.add(facts.simple_name)
+            if "__init_subclass__" in facts.method_names:
+                return (
+                    f"`{facts.qualname}` defines `__init_subclass__`; collapsing subclasses of "
+                    f"`{base.qualname}` would break subclass registration."
+                )
+        if sym in index.classes_by_symbol:
+            anc_obj = OverlapClass.for_symbol(snapshot, sym)
+            if "__init_subclass__" in _declared_member_names(anc_obj.node):
+                return (
+                    f"`{anc_obj.qualname}` defines `__init_subclass__`; collapsing subclasses of "
+                    f"`{base.qualname}` would break subclass registration."
+                )
+            if _node_accesses_subclasses_dunder(anc_obj.node):
+                return (
+                    f"`{anc_obj.qualname}` discovers subclasses dynamically via `.__subclasses__()`; "
+                    f"deleting hollow subclasses of `{base.qualname}` would drop discovered members."
+                )
+
+    frozen_names = frozenset(lineage_simple_names)
+    for parsed in snapshot.parsed_modules:
+        if "__subclasses__" not in parsed.source:
+            continue
+        if not any(name in parsed.source for name in frozen_names):
+            continue
+        hit_line = _module_calls_subclasses_on_names(parsed.module, frozen_names)
+        if hit_line:
+            return (
+                f"`{parsed.file_path}:{hit_line}` enumerates `{base.qualname}` via "
+                "`.__subclasses__()`; deleting subclasses would break runtime discovery."
+            )
+
+    if (
+        not base.facts.dataclass_declaration.generates_construction
+        and _is_classmethod_only_namespace(base.node)
+    ):
+        return (
+            f"`{base.qualname}` is a classmethod/staticmethod-only namespace (never instantiated); "
+            "its subclasses are class-level declarations, not instantiable hollow wrappers."
+        )
+    return ""
+
+
 @dataclass(frozen=True, kw_only=True)
 class CollapseHollowSubclassesOperation(RepositorySourceReprovedOperation):
     """Collapse hollow config-only sibling subclasses into parameterized `Base(...)` calls."""
@@ -943,6 +1074,9 @@ class CollapseHollowSubclassesOperation(RepositorySourceReprovedOperation):
         self, snapshot: CodemodSourceSnapshot
     ) -> tuple[NominalSourceEdit, ...]:
         base = OverlapClass.require(snapshot, self.target)
+        family_discovery_reason = _hollow_family_discovery_refusal_reason(snapshot, base)
+        if family_discovery_reason:
+            raise NeedsInput(family_discovery_reason, NeededInput.PROOF)
         parsed_by_path = {m.file_path: m for m in snapshot.parsed_modules}
         base_parsed = parsed_by_path[base.file_path]
 
@@ -1014,6 +1148,7 @@ class CollapseHollowSubclassesOperation(RepositorySourceReprovedOperation):
 
         frozen_dropped_by_mod = {mod: frozenset(names) for mod, names in dropped_by_module.items()}
         all_dropped_names = frozenset(specs_by_name)
+        all_rewritten_subclasses: set[str] = set()
 
         for parsed in snapshot.parsed_modules:
             if not any(name in parsed.source for name in all_dropped_names):
@@ -1060,6 +1195,7 @@ class CollapseHollowSubclassesOperation(RepositorySourceReprovedOperation):
                 )
             )
             rewritten_specs = [active_specs[n] for n in sorted(collector.rewritten_subclasses)]
+            all_rewritten_subclasses.update(collector.rewritten_subclasses)
             extra_imports = _extra_imports_for_injected_exprs(
                 rewritten_specs=rewritten_specs,
                 caller_file_path=parsed.file_path,
@@ -1090,6 +1226,16 @@ class CollapseHollowSubclassesOperation(RepositorySourceReprovedOperation):
                         rationale,
                     )
                 )
+
+        uncalled_subclasses = sorted(all_dropped_names - all_rewritten_subclasses)
+        if uncalled_subclasses:
+            raise NeedsInput(
+                f"hollow subclass(es) {', '.join(uncalled_subclasses)} have zero direct "
+                f"instantiation calls in the repository; collapsing `{base.qualname}` without "
+                "call sites could drop dynamically-discovered or class-object members "
+                "(Paper1 Theorem 4.8).",
+                NeededInput.PROOF,
+            )
 
         return tuple(edits)
 
