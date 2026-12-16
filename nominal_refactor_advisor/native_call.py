@@ -206,9 +206,14 @@ class NativeCallAuthority(SignatureCallAuthorityABC, NativeDeclarationFamily):
 
     signature = AliasProperty[CompactFunctionSignature]("python_source.signature")
 
-    python_defaults = AliasProperty[tuple[NativeParameterDefault, ...]](
-        "python_source.defaults"
-    )
+    @property
+    def bound_arguments(self) -> CompactCallBinding[CompactValueUse]:
+        inputs = self.python_inputs
+        binding = super().bound_arguments
+        inputs.require_current()
+        return binding
+
+    python_inputs = AliasProperty["NativePythonFunctionInputs"]("python_source.inputs")
 
     python_definition = AliasProperty[ast.FunctionDef | ast.AsyncFunctionDef](
         "python_source.definition"
@@ -337,13 +342,23 @@ class NativePythonFunctionSource:
         return flow
 
     @property
-    def signature(self) -> CompactFunctionSignature:
-        """Source parameter structure with the function's current default presence."""
-        return CompactFunctionSignature.from_arguments(
-            self.definition.args
-        ).with_default_names(
-            frozenset(default.parameter_name for default in self.defaults)
+    def inputs(self) -> NativePythonFunctionInputs:
+        """Observe current entry inputs separately from cached physical source."""
+        function = self.function
+        result = NativePythonFunctionInputs(
+            self,
+            function.__code__,
+            function.__defaults__,
+            function.__kwdefaults__,
+            self.defaults,
         )
+        result.require_current()
+        return result
+
+    @property
+    def signature(self) -> CompactFunctionSignature:
+        """Source parameter structure with one current default observation."""
+        return self.inputs.signature
 
     @property
     def defaults(self) -> tuple[NativeParameterDefault, ...]:
@@ -387,34 +402,95 @@ class NativePythonFunctionSource:
         source_span = self.compilation.function_source_span(self.function)
         return compact_function_flow_projection(parsed, source_span)
 
-    def require_builtin_at_call(
-        self, authority: CallAuthority, name: str, expected: NativeDeclaration
+    def require_builtin_at_prefix(
+        self,
+        kernel: CapturedReferenceKernel,
+        prefix: AdmittedExecutionPrefixABC,
+        name: str,
+        expected: NativeDeclaration,
     ) -> None:
-        """Join one creator-global lookup to entry facts and revalidate its dependencies."""
+        """Prove the current global/builtin at this cut, not later body execution."""
+        _ = self.definition
         code = self.function.__code__
         if name in (*code.co_varnames, *code.co_cellvars, *code.co_freevars):
             raise ValueError("Native body dependency is not a global/builtin lookup")
-        initial = authority.environment.kernel.initial
+        initial = kernel.initial
         globals_namespace = initial.namespace_for_storage(self.function.__globals__)
-        prefix = authority.activation_prefix
-        globals_namespace.require_available(authority.environment.kernel, prefix)
+        globals_namespace.require_available(kernel, prefix)
         # Revalidate the relevant mutable binding (including original absence),
         # never a cached validation receipt. Iteration admits keys before lookup.
         globals_namespace.require_current_binding(name)
-        captured = authority.environment.kernel._namespace_resolution(
+        captured = kernel._namespace_resolution(
             globals_namespace, name, prefix, frozenset()
         )
         if captured is None:
             builtins_namespace = initial.namespace_for_storage(
                 self.function.__builtins__
             )
+            builtins_namespace.require_available(kernel, prefix)
             builtins_namespace.require_current_binding(name)
-            captured = authority.environment.kernel._namespace_resolution(
+            captured = kernel._namespace_resolution(
                 builtins_namespace, name, prefix, frozenset()
             )
         if captured is None:
             raise ValueError("Native function dependency lookup remains unproved")
         captured.require_native((expected,))
+
+
+@dataclass(frozen=True, eq=False)
+class NativePythonFunctionInputs:
+    """One current code/default association, not an earlier activation receipt.
+
+    The physical source cache deliberately excludes mutable defaults. Retain their
+    real storage and selected values together; a consumer must revalidate after
+    inspecting them. This proves neither source-prefix effects nor frame creation,
+    closure-cell contents, body completion, or generated-function installation.
+    """
+
+    source: NativePythonFunctionSource
+    code: CodeType
+    positional_storage: tuple[object, ...] | None
+    keyword_storage: dict[str, object] | None
+    defaults: tuple[NativeParameterDefault, ...]
+
+    def require_current(self) -> None:
+        """Detect replacement and in-place reassociation without user equality."""
+        function = self.source.function
+        if (
+            function.__code__ is not self.code
+            or function.__defaults__ is not self.positional_storage
+            or function.__kwdefaults__ is not self.keyword_storage
+        ):
+            raise ValueError("Native function entry input storage changed")
+        current = {
+            default.parameter_name: default.value for default in self.source.defaults
+        }
+        if len(current) != len(self.defaults) or any(
+            default.parameter_name not in current
+            or current[default.parameter_name] is not default.value
+            for default in self.defaults
+        ):
+            raise ValueError("Native function default associations changed")
+
+    @property
+    def signature(self) -> CompactFunctionSignature:
+        self.require_current()
+        return CompactFunctionSignature.from_arguments(
+            self.source.definition.args
+        ).with_default_names(
+            frozenset(default.parameter_name for default in self.defaults)
+        )
+
+    def default_for(self, parameter_name: str) -> NativeParameterDefault:
+        """Select a current associated default, never evaluate source defaults."""
+        self.require_current()
+        matches = tuple(
+            default for default in self.defaults
+            if default.parameter_name == parameter_name
+        )
+        if len(matches) != 1:
+            raise ValueError("Native function parameter has no unique current default")
+        return matches[0]
 
 
 class NativeMroRegistryLookupCall(NativeCallAuthority):
@@ -494,8 +570,11 @@ class NativeMroRegistryLookupCall(NativeCallAuthority):
             raise ValueError(
                 "MRO registry lookup has unproved mapping or subscription behavior"
             )
-        source.require_builtin_at_call(
-            self, invocation.func.id, NativeDeclaration(next)
+        source.require_builtin_at_prefix(
+            self.environment.kernel,
+            self.activation_prefix,
+            invocation.func.id,
+            NativeDeclaration(next),
         )
         return source
 
@@ -808,16 +887,7 @@ class NativeDataclassDefinitionApplicationABC(
         explicit = self.explicit_parameter_value(parameter)
         if explicit is not None:
             return explicit
-        defaults = tuple(
-            default
-            for default in NativeParameterDefault.from_function(
-                cast(FunctionType, self.factory_declaration.declaration)
-            )
-            if default.parameter_name == parameter.name
-        )
-        if len(defaults) != 1:
-            raise ValueError("Native dataclass parameter has no unique default")
-        return defaults[0]
+        return self.factory_source.source.inputs.default_for(parameter.name)
 
     @staticmethod
     def _require_boolean(value: NativeConstantContentsABC) -> bool:
@@ -904,14 +974,12 @@ class NativeDataclassDefinitionApplicationABC(
             raise ValueError("Native dataclass processor call binding is not exact")
 
     def require_processor_at_application(self) -> None:
-        environment = self.application.environment
-        namespace = environment.initial.namespace_for_storage(vars(dataclasses))
-        value = NamespaceMemberInventory(
-            environment.kernel,
-            namespace,
+        self.factory_source.source.require_builtin_at_prefix(
+            self.application.environment.kernel,
             self.application.application_prefix,
-        ).require_member(self.processor_declaration.declaration.__name__)
-        value.require_native_identity(self.processor_declaration)
+            self.processor_declaration.declaration.__name__,
+            self.processor_declaration,
+        )
 
     def require_factory_activation(self) -> None:
         """Require any earlier factory call before using its captured options."""
@@ -982,7 +1050,9 @@ class NativeDataclassFactoryCall(NativeTypeCapture, NativeCallAuthority):
 
     def require_closed(self) -> None:
         with ScanCache.scope():
+            inputs = self.python_inputs
             binding = self.bound_arguments
+            inputs.require_current()
             declaration = self.python_definition
             if not isinstance(declaration, ast.FunctionDef):
                 raise ValueError(
@@ -993,16 +1063,7 @@ class NativeDataclassFactoryCall(NativeTypeCapture, NativeCallAuthority):
             parameter = FunctionParameterSource.from_arguments(declaration.args)[0]
             argument = binding.argument_for(parameter.argument.arg)
             if argument is None:
-                defaults = tuple(
-                    default
-                    for default in self.python_defaults
-                    if default.parameter_name == parameter.argument.arg
-                )
-                if len(defaults) != 1:
-                    raise ValueError(
-                        "Native dataclass factory default remains unproved"
-                    )
-                defaults[0].require_constant_contents(None)
+                inputs.default_for(parameter.argument.arg).require_constant_contents(None)
             else:
                 self.environment.kernel._read_use(
                     argument.values[0], self.context, frozenset()
@@ -1010,6 +1071,7 @@ class NativeDataclassFactoryCall(NativeTypeCapture, NativeCallAuthority):
             NativeReturnedClosureFactorySource(
                 self.python_source
             ).require_returned_closure(parameter.argument.arg)
+            inputs.require_current()
 
 
 @dataclass(frozen=True, eq=False)

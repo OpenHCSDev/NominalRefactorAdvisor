@@ -68,6 +68,7 @@ class CompactProductAuthorityViolation(StrEnum):
         "field_member_collision",
         "a dataclass field name is rebound by another class member",
         (),
+        True,
     )
     UNRESOLVED_FIELD_ROLE = (
         "unresolved_field_role",
