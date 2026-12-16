@@ -105,6 +105,20 @@ class ModuleTree:
             if target in targets:
                 yield from self._unbound(module, node, target)
 
+    def unresolved_for(
+        self,
+        module: ParsedModule,
+        touched_file_paths: frozenset[str],
+        touched_modules: frozenset[str],
+    ) -> Iterator[UnresolvedImport]:
+        """The imports of `module` that a batch touching `touched_file_paths` /
+        `touched_modules` must check."""
+
+        if module.file_path in touched_file_paths:
+            yield from self.unresolved(module)
+        else:
+            yield from self.unresolved_reaching(module, touched_modules)
+
     def _unbound(
         self, module: ParsedModule, node: ast.ImportFrom, target: str
     ) -> Iterator[UnresolvedImport]:
@@ -130,17 +144,12 @@ def composed_import_report(
     broken_before = {
         (found.file_path, found.module, found.name)
         for module in before
-        if module.file_path in touched_file_paths
-        for found in before_tree.unresolved(module)
+        for found in before_tree.unresolved_for(module, touched_file_paths, touched)
     }
     unresolved = tuple(
         found
         for module in after
-        for found in (
-            after_tree.unresolved(module)
-            if module.file_path in touched_file_paths
-            else after_tree.unresolved_reaching(module, touched)
-        )
+        for found in after_tree.unresolved_for(module, touched_file_paths, touched)
         if (found.file_path, found.module, found.name) not in broken_before
     )
     if not unresolved:
