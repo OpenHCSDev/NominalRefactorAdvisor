@@ -2587,6 +2587,7 @@ class CliCommand(CliArguments, metaclass=AutoRegisterMeta):
 
     __registry_key__ = "command_id"
     __skip_if_no_key__ = True
+    command_prefix: ClassVar[tuple[str, ...]] = ("nra", "cli")
 
     command_id: ClassVar[str | None] = None
     selection_error_message: ClassVar[str] = "CLI commands are mutually exclusive"
@@ -5700,7 +5701,7 @@ def main(
         ExecutionArgv.current(), execution_options=execution_options
     )
     cmd_cls = invocation.selected_command_type
-    cmd_label = cmd_cls.__name__ if cmd_cls else "scan"
+    cmd_label = (cmd_cls.command_id or cmd_cls.__name__) if cmd_cls else "scan"
     record_ghost_hit(f"nra:cli:{cmd_label}", repo="NominalRefactorAdvisor")
     request = invocation.scan_deadline_request
     if request is None:

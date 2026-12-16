@@ -31,6 +31,29 @@ _SECONDS_PER_DAY = 86400.0
 _DEFAULT_UNUSED_DAYS = 14.0
 
 
+def _default_repo_name(root: Path) -> str:
+    """Resolve the canonical repository directory name for `root`, handling worktrees."""
+    resolved = root.resolve()
+    for candidate in (resolved, *resolved.parents):
+        git_entry = candidate / ".git"
+        if git_entry.is_dir():
+            return candidate.name
+        if git_entry.is_file():
+            line = git_entry.read_text(encoding="utf-8", errors="ignore").strip()
+            if line.startswith("gitdir:"):
+                raw_gitdir = line[len("gitdir:") :].strip()
+                gitdir = Path(raw_gitdir)
+                if not gitdir.is_absolute():
+                    gitdir = (candidate / gitdir).resolve()
+                # Linked worktree: `<repo>/.git/worktrees/<wt>` -> `<repo>`
+                if gitdir.parent.name == "worktrees" and gitdir.parent.parent.name == ".git":
+                    return gitdir.parent.parent.parent.name
+                if gitdir.name == ".git":
+                    return gitdir.parent.name
+            return candidate.name
+    return resolved.name
+
+
 def _format_utc(ts: float) -> str:
     if ts <= 0.0:
         return "never"
@@ -177,7 +200,12 @@ class GhostPathsQueryVerb(SubtreeScopedQueryVerb):
         parser.add_argument(
             "--repo",
             default="",
-            help="Filter telemetry rows to one repo name (default: all repos in local telemetry DB)",
+            help="Filter telemetry rows to one repo name (default: inferred from audited root)",
+        )
+        parser.add_argument(
+            "--all-repos",
+            action="store_true",
+            help="Include telemetry rows from all repositories in the local telemetry DB",
         )
         parser.add_argument(
             "--db",
@@ -199,7 +227,10 @@ class GhostPathsQueryVerb(SubtreeScopedQueryVerb):
     ) -> QueryResult:
         subtrees = normalize_subtree_prefixes(args.in_subtrees)
         unused_days = max(0.0, float(args.unused_days))
-        repo_filter = str(args.repo or "").strip()
+        explicit_repo = str(args.repo or "").strip()
+        all_repos = bool(args.all_repos)
+        repo_filter = "" if all_repos else (explicit_repo or _default_repo_name(index.root))
+        repo_label = repo_filter or "all"
         db_override = str(args.db or "").strip()
         include_hit = bool(args.include_hit)
         limit: ResultLimit = args.limit
@@ -277,7 +308,7 @@ class GhostPathsQueryVerb(SubtreeScopedQueryVerb):
 
         lines = [
             cls.heading(index, args),
-            f"  telemetry db: {store.db_path} | recorded ids: {len(hits_by_id)} | "
+            f"  telemetry db: {store.db_path} | repo: {repo_label} | recorded ids: {len(hits_by_id)} | "
             f"observation window: {window_days:.1f}d | threshold: >= {unused_days:g}d",
             f"  summary: stale={stale_count}, never_hit={never_count}, active={active_count} "
             f"(showing {len(shown)}/{len(visible)})",
@@ -292,6 +323,7 @@ class GhostPathsQueryVerb(SubtreeScopedQueryVerb):
 
         payload: dict[str, object] = {
             "root": str(index.root),
+            "repo": repo_label,
             "db_path": str(store.db_path),
             "unused_days": unused_days,
             "observation_window_days": round(window_days, 3),
