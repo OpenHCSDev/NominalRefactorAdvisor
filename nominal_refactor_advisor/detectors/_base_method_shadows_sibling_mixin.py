@@ -82,6 +82,21 @@ class FieldShadowedSiblingMixinSite(ShadowedSiblingMixinSite):
 
 
 @dataclass(frozen=True)
+class AbstractMethodShadowedSiblingMixinSite(ShadowedSiblingMixinSite):
+    """One MI shadowing site where an `@abstractmethod` precedes a concrete sibling provider in C3 MRO."""
+
+    def describe(self) -> str:
+        return (
+            f"`{self.subclass_qualname}.{self.method_name}` resolves in C3 MRO to "
+            f"`@abstractmethod` `{self.base_qualname}.{self.method_name}` BEFORE concrete "
+            f"sibling provider `{self.mixin_qualname}.{self.method_name}`, leaving "
+            f"`{self.method_name}` abstract at runtime (`TypeError: Can't instantiate`); "
+            f"place `{self.mixin_qualname}` (or its owning base) ahead of "
+            f"`{self.base_qualname}` in `{self.subclass_qualname}`'s base list."
+        )
+
+
+@dataclass(frozen=True)
 class ClassMethodStubSite(RestatingSite):
     """Compact per-method summary for C3 MRO shadowing analysis."""
 
@@ -91,6 +106,10 @@ class ClassMethodStubSite(RestatingSite):
     is_noop_stub: bool
     is_raise_only: bool
     is_property: bool = False
+
+    def is_concrete_implementation(self) -> bool:
+        """Return True when this method supplies a non-abstract, non-refusal body."""
+        return not self.is_abstract and not self.is_raise_only
 
 
 @dataclass(frozen=True)
@@ -298,15 +317,74 @@ def _find_shadowed_sites_from_compact(
         if len(ancestors) < 2:
             continue
         own_methods = methods_by_symbol.get(sym, {})
+        own_bindings = indexed_sub.member_binding_names
         providers_by_method: dict[str, list[str]] = {}
-        for ancestor in ancestors:
+        all_providers_by_method: dict[str, list[tuple[int, str, ClassMethodStubSite]]] = {}
+        first_non_method_binding_idx: dict[str, int] = {}
+        for anc_idx, ancestor in enumerate(ancestors):
+            anc_cls = class_index.classes_by_symbol.get(ancestor)
             ancestor_methods = methods_by_symbol.get(ancestor, {})
             for method_name, method_site in ancestor_methods.items():
                 if method_name.startswith("__") and method_name.endswith("__"):
                     continue
+                all_providers_by_method.setdefault(method_name, []).append(
+                    (anc_idx, ancestor, method_site)
+                )
                 if method_site.is_abstract:
                     continue
                 providers_by_method.setdefault(method_name, []).append(ancestor)
+            if anc_cls is not None:
+                for binding_name in anc_cls.member_binding_names:
+                    if binding_name not in ancestor_methods:
+                        first_non_method_binding_idx.setdefault(binding_name, anc_idx)
+
+        own_member_names = frozenset(own_methods) | own_bindings
+        is_genuinely_abstract = (
+            indexed_sub.is_abstract
+            or bool(indexed_sub.abstract_method_names)
+            or "affix" in indexed_sub.class_keyword_names
+            or any(
+                method_name not in own_member_names
+                and method_name not in first_non_method_binding_idx
+                and all(site.is_abstract for _, _, site in all_providers)
+                for method_name, all_providers in all_providers_by_method.items()
+            )
+        )
+        if not is_genuinely_abstract:
+            for method_name, all_providers in sorted(all_providers_by_method.items()):
+                if method_name in own_member_names or len(all_providers) < 2:
+                    continue
+                first_idx, first_anc, first_site = all_providers[0]
+                if not first_site.is_abstract:
+                    continue
+                earlier_binding = first_non_method_binding_idx.get(method_name)
+                if earlier_binding is not None and earlier_binding < first_idx:
+                    continue
+                first_cls = class_index.classes_by_symbol.get(first_anc)
+                if first_cls is None:
+                    continue
+                first_mro = frozenset(c3_mros.get(first_anc, (first_anc,)))
+                for _, later_anc, later_site in all_providers[1:]:
+                    if not later_site.is_concrete_implementation() or later_anc in first_mro:
+                        continue
+                    later_cls = class_index.classes_by_symbol.get(later_anc)
+                    if later_cls is None:
+                        continue
+                    sites.append(
+                        AbstractMethodShadowedSiblingMixinSite(
+                            subclass_file_path=indexed_sub.file_path,
+                            subclass_line=indexed_sub.line,
+                            subclass_qualname=indexed_sub.qualname,
+                            method_name=method_name,
+                            base_file_path=first_cls.file_path,
+                            base_method_line=first_site.lineno,
+                            base_qualname=first_cls.qualname,
+                            mixin_file_path=later_cls.file_path,
+                            mixin_method_line=later_site.lineno,
+                            mixin_qualname=later_cls.qualname,
+                        )
+                    )
+                    break
 
         direct_base_set = frozenset(direct_bases)
         for method_name, providers in sorted(providers_by_method.items()):
@@ -421,7 +499,7 @@ def find_base_methods_shadowing_sibling_mixins(
 ) -> tuple[ShadowedSiblingMixinSite, ...]:
     """Find MI classes where a base no-op hook appears before a sibling mixin's override in C3 MRO."""
 
-    class_index = CompactClassFamilyIndex.from_modules(modules)
+    class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
     stub_modules = tuple(
         ClassMethodStubModule(
             module_name=mod.module_name,
@@ -599,10 +677,12 @@ class BaseMethodShadowsSiblingMixinDetector(
 
 
 __all__ = (
+    "AbstractMethodShadowedSiblingMixinSite",
     "BaseMethodShadowsSiblingMixinDetector",
     "ClassMethodStubModule",
     "ClassMethodStubProjectionFamily",
     "ClassMethodStubSite",
+    "FieldShadowedSiblingMixinSite",
     "ShadowedSiblingMixinSite",
     "find_base_methods_shadowing_sibling_mixins",
 )
