@@ -600,6 +600,22 @@ def _extract_statement_block_source(
     return tuple(joined.splitlines(keepends=True))
 
 
+def _actual_importer_paths(
+    snapshot: CodemodSourceSnapshot,
+    source_path: str,
+    source_module: str,
+) -> tuple[str, ...]:
+    """Paths of other scanned modules that actually import `source_module` via AST."""
+
+    return tuple(
+        sorted(
+            fact.file_path
+            for fact in _snapshot_module_reference_facts(snapshot)
+            if fact.file_path != source_path and source_module in fact.imported
+        )
+    )
+
+
 def _require_not_public_or_dynamic_entry(
     snapshot: CodemodSourceSnapshot,
     source_parsed: ParsedModule,
@@ -642,17 +658,20 @@ def _require_not_public_or_dynamic_entry(
             raise ValueError(
                 f"cannot {verb_label} {source_module!r}: referenced by string in {fact.file_path!r}"
             )
-        for walk in fact.enumerated:
-            if not (walk.walks(source_module) or walk.walks_file_path(source_path)):
-                continue
-            if dest_parsed is not None and (
-                walk.walks(dest_parsed.module_name)
-                or walk.walks_file_path(dest_parsed.file_path)
-            ):
-                continue
-            raise ValueError(
-                f"cannot {verb_label} {source_module!r}: enumerated by a package walk in {fact.file_path!r}"
-            )
+        if fact.enumerated and not TestCollection.declared_for(Path(fact.file_path)).collects(
+            fact.file_path
+        ):
+            for walk in fact.enumerated:
+                if not (walk.walks(source_module) or walk.walks_file_path(source_path)):
+                    continue
+                if dest_parsed is not None and (
+                    walk.walks(dest_parsed.module_name)
+                    or walk.walks_file_path(dest_parsed.file_path)
+                ):
+                    continue
+                raise ValueError(
+                    f"cannot {verb_label} {source_module!r}: enumerated by a package walk in {fact.file_path!r}"
+                )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -712,11 +731,7 @@ class DeleteDeadModuleOperation(_ModuleDeletionOperation):
         _require_not_public_or_dynamic_entry(
             snapshot, parsed, verb_label="delete dead module"
         )
-        importers = tuple(
-            sf.file_path
-            for sf, _importer_parsed in FilesReachingModule(snapshot, source_module)
-            if sf.file_path != source_path
-        )
+        importers = _actual_importer_paths(snapshot, source_path, source_module)
         if importers:
             sample = ", ".join(importers[:4])
             raise ValueError(
@@ -759,11 +774,7 @@ class InlineThinModuleOperation(_ModuleDeletionOperation):
                     f"inline_thin_module destination must differ from source: {source_path!r}"
                 )
             return resolved
-        importers = tuple(
-            sf.file_path
-            for sf, _parsed in FilesReachingModule(snapshot, source_module)
-            if sf.file_path != source_path
-        )
+        importers = _actual_importer_paths(snapshot, source_path, source_module)
         if not importers:
             raise ValueError(
                 f"{source_module!r} has 0 importers; use `delete-dead-module` instead"
