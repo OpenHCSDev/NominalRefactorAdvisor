@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import ast
 from abc import ABC, ABCMeta, abstractmethod
+from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Self
@@ -28,6 +29,7 @@ from typing import Self
 from metaclass_registry.declared_family import DeclaredFamily, FamilyMeta
 
 from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.foreign_family import ImportFromStatement
 from nominal_refactor_advisor.class_creation_store import (
     ABSTRACT_HOOKS_META,
     module_callees,
@@ -914,8 +916,10 @@ _SAFE_COMPOSITE_HOOK_CALLS: frozenset[str] = frozenset(
         "list",
         "lower",
         "lstrip",
+        "members_with",
         "methodcaller",
         "name",
+        "partialmethod",
         "replace",
         "reversed",
         "set",
@@ -1297,7 +1301,7 @@ def _is_fresh_local_container(expr: ast.expr) -> bool:
 
 
 def _same_package_imported_modules(
-    owner_module: ParsedModule, *, max_depth: int = 2
+    snapshot: CodemodSourceSnapshot, owner_module: ParsedModule, *, max_depth: int = 2
 ) -> tuple[ParsedModule, ...]:
     top_pkg = owner_module.module_name.split(".", 1)[0]
     seen: set[str] = {owner_module.module_name}
@@ -1327,7 +1331,14 @@ def _same_package_imported_modules(
                 if target_mod.split(".", 1)[0] != top_pkg:
                     continue
                 seen.add(target_mod)
-                parsed = InstalledModule.parsed(target_mod)
+                source_file = snapshot.module_import_graph.unique_source_file_for_module_name(
+                    target_mod
+                )
+                parsed = (
+                    snapshot.parsed_module_for_source_path(source_file.file_path)
+                    if source_file is not None
+                    else InstalledModule.parsed(target_mod)
+                )
                 if parsed is not None:
                     found.append(parsed)
                     next_frontier.append(parsed)
@@ -1345,7 +1356,7 @@ def _pure_class_helper_methods(
     """Pure read-only helper methods on `composite_mro` plus pure constructors/helpers in
     `owner_module` and its same-package imports."""
 
-    related_modules = (owner_module, *_same_package_imported_modules(owner_module))
+    related_modules = (owner_module, *_same_package_imported_modules(snapshot, owner_module))
     allowed: set[str] = set()
     methods: list[tuple[str | None, ast.FunctionDef]] = []
     for mod in related_modules:
@@ -1359,17 +1370,42 @@ def _pure_class_helper_methods(
                         and member.name not in _CREATION_HOOK_METHOD_NAMES
                     ):
                         methods.append((stmt.name, member))
-    for mro_sym in composite_mro:
+    mro_seen: set[str] = set()
+    mro_queue: deque[str] = deque(composite_mro)
+    verdicts = snapshot.class_overlap_verdicts
+    while mro_queue:
+        mro_sym = mro_queue.popleft()
+        if mro_sym in mro_seen:
+            continue
+        mro_seen.add(mro_sym)
         located = _class_def_and_module(snapshot, mro_sym)
         if located is None:
             continue
-        cls_node, _ = located
+        cls_node, cls_mod = located
         for stmt in cls_node.body:
             if (
                 isinstance(stmt, ast.FunctionDef)
                 and stmt.name not in _CREATION_HOOK_METHOD_NAMES
             ):
                 methods.append((cls_node.name, stmt))
+        indexed = verdicts.ancestor(mro_sym)
+        if indexed is not None:
+            for ref in indexed.base_references:
+                base_sym = ".".join(ref.resolved_parts)
+                if base_sym and base_sym not in mro_seen:
+                    mro_queue.append(base_sym)
+        imported_symbols = {
+            (alias.asname or alias.name): f"{imp.module}.{alias.name}"
+            for imp in ImportFromStatement.within(cls_mod.module.body)
+            if imp.module and imp.level == 0
+            for alias in imp.names
+        }
+        for base_expr in cls_node.bases:
+            match base_expr:
+                case ast.Subscript(value=ast.Name(id=base_name)) | ast.Name(id=base_name):
+                    resolved_sym = imported_symbols.get(base_name)
+                    if resolved_sym and resolved_sym not in mro_seen:
+                        mro_queue.append(resolved_sym)
     for _pass in range(6):
         changed = False
         for mod in related_modules:
@@ -1966,6 +2002,56 @@ def _target_is_own_cls_non_dunder_attr(target: ast.expr, cls_param: str) -> bool
     return False
 
 
+def _expr_is_non_dunder_attr_name(
+    expr: ast.expr, non_dunder_vars: frozenset[str]
+) -> bool:
+    match expr:
+        case ast.Constant(value=str(text)):
+            return bool(text) and not (text.startswith("__") and text.endswith("__"))
+        case ast.Name(id=var_name):
+            return var_name in non_dunder_vars
+        case ast.JoinedStr(values=[ast.Constant(value=str(prefix)), *_]):
+            return bool(prefix) and not prefix.startswith("__")
+    return False
+
+
+def _is_pure_cls_init_loop_stmt(
+    stmt: ast.stmt,
+    *,
+    cls_param: str,
+    local_containers: set[str],
+    non_dunder_vars: set[str],
+    allowed_calls: frozenset[str],
+) -> bool:
+    if _pure_helper_stmt(
+        stmt, local_containers=local_containers, allowed_calls=allowed_calls
+    ):
+        match stmt:
+            case ast.Assign(targets=[ast.Name(id=var_name)], value=val) if (
+                _expr_is_non_dunder_attr_name(val, frozenset(non_dunder_vars))
+            ):
+                non_dunder_vars.add(var_name)
+        return True
+    match stmt:
+        case ast.Expr(
+            value=ast.Call(
+                func=ast.Name(id="setattr"),
+                args=[ast.Name(id=owner), attr_expr, val_expr],
+                keywords=[],
+            )
+        ) if (
+            owner == cls_param
+            and _expr_is_non_dunder_attr_name(attr_expr, frozenset(non_dunder_vars))
+            and _expr_is_pure_read(val_expr, extra_calls=allowed_calls)
+        ):
+            return True
+        case ast.Expr(value=ast.Call() as call) if _expr_is_pure_read(
+            call, extra_calls=allowed_calls
+        ):
+            return True
+    return False
+
+
 def _is_pure_non_mutating_cls_attr_init_stmt(
     statement: ast.stmt,
     *,
@@ -2004,8 +2090,15 @@ def _is_pure_non_mutating_cls_attr_init_stmt(
             _target_is_local_names(target)
             and _expr_is_pure_read(iter_expr, extra_calls=allowed_calls)
         ):
+            non_dunder_vars: set[str] = set()
             return all(
-                _pure_helper_stmt(s, local_containers=local_containers, allowed_calls=allowed_calls)
+                _is_pure_cls_init_loop_stmt(
+                    s,
+                    cls_param=cls_param,
+                    local_containers=local_containers,
+                    non_dunder_vars=non_dunder_vars,
+                    allowed_calls=allowed_calls,
+                )
                 for s in body
             )
     return False

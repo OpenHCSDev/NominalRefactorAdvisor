@@ -499,11 +499,12 @@ def _linearized_or_direct_bases(
 _CLASS_LOCAL_BUILTIN_CALLS = frozenset(
     (
         "setattr", "getattr", "hasattr", "delattr", "isinstance", "issubclass",
-        "type", "vars", "super", "len", "any", "all", "tuple", "list", "dict",
+        "type", "vars", "dir", "super", "len", "any", "all", "tuple", "list", "dict",
         "set", "frozenset", "sorted", "reversed", "iter", "next", "callable",
-        "repr", "str", "id", "enumerate", "zip", "map", "filter",
+        "repr", "str", "id", "enumerate", "zip", "map", "filter", "_abc_init",
     )
 )
+_FRESH_CONTAINER_CONSTRUCTORS = frozenset(("dict", "list", "set"))
 _FRESH_CONTAINERS = (
     ast.Dict, ast.List, ast.Set, ast.Tuple, ast.DictComp, ast.ListComp, ast.SetComp
 )
@@ -562,6 +563,9 @@ class _FreshValueProbe(ShallowAstNodeProbe):
     visit_DictComp = visit_ListComp = visit_SetComp = _mark
 
     def visit_Call(self, node: ast.Call) -> None:
+        if ExpressionReference.decoded(node.func).identifier in _FRESH_CONTAINER_CONSTRUCTORS:
+            self.fresh = True
+            return
         self.fresh = any(
             _is_super_call(receiver) for receiver in _AttributeReceiverProbe.of(node.func)
         )
@@ -693,8 +697,15 @@ class _InitSubclassEscapeProbe(_SkipsNestedScopes):
             self._write(target, node.value)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        self.generic_visit(node)
-        self._write_unowned(node.target)
+        if node.value is None:
+            self.generic_visit(node)
+            self._write_unowned(node.target)
+            return
+        if self.binds_on_owned(node.target):
+            self._visit_kept_construction(node.value)
+        else:
+            self.visit(node.value)
+        self._write(node.target, node.value)
 
     def visit_AugAssign(self, node: ast.AugAssign) -> None:
         self.visit(node.value)

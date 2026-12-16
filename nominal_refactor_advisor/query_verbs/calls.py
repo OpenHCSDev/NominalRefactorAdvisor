@@ -3,9 +3,11 @@ from __future__ import annotations
 import argparse
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import ResultLimit
+from nominal_refactor_advisor.query_root import QueryRoot
 from nominal_refactor_advisor.query_records import (
     ReadAccess,
     UseAccess,
@@ -85,6 +87,12 @@ class CallsQueryVerb(SubtreeScoped):
             help="Only show sites inside for/async for/while/comprehension loops",
         )
         ResultLimit.add_argument(parser, default=80, what="Max matching sites")
+
+    @classmethod
+    def resolve_root(cls, args: argparse.Namespace) -> Path:
+        if not QueryRoot.has_root(args.root, args.root_override):
+            QueryRoot.reject_directory_as_target(cls.verb_name, str(args.target))
+        return super().resolve_root(args)
 
     @classmethod
     def build_mcp_argv(cls, *, targets: Sequence[str], root: str) -> list[str]:

@@ -192,6 +192,8 @@ class _BatchTargetQueryVerb(SubtreeScoped):
 
     @classmethod
     def require_implicit_root_targets(cls, targets: tuple[str, ...]) -> None:
+        if len(targets) == 1:
+            QueryRoot.reject_directory_as_target(cls.verb_name, targets[0])
         file_targets: list[str] = []
         for target in targets:
             if Path(target).is_file():

@@ -64,3 +64,13 @@ class QueryRoot:
     @classmethod
     def resolve(cls, positional: str | None, explicit: str | None) -> Path:
         return Path(cls._merge_roots(positional, explicit) or '.')
+
+    @staticmethod
+    def reject_directory_as_target(verb_name: str, target: str) -> None:
+        if target and Path(target).is_dir():
+            raise ValueError(
+                f"Positional argument {target!r} is a directory, not a `{verb_name}` target; "
+                f"pass both target and root: `nra query {verb_name} <TARGET> {target}` "
+                f"or `nra query {verb_name} <TARGET> --root {target}` "
+                "(or pass `--root .` to query a target with that name)"
+            )
