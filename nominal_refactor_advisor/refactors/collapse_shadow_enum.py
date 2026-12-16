@@ -89,6 +89,7 @@ _ENUM_VALUE_ATTR_NAMES: frozenset[str] = frozenset({"value"})
 _ABSTRACTMETHOD_NAMES: frozenset[str] = frozenset({"abstractmethod", "abc.abstractmethod"})
 _ABSTRACT_DECORATOR_LINES: frozenset[str] = frozenset({"@abstractmethod", "@abc.abstractmethod"})
 _CLASSMETHOD_BINDING = _DECORATOR_BINDINGS["classmethod"]
+_STATICMETHOD_BINDING = _DECORATOR_BINDINGS["staticmethod"]
 _REGISTRY_ITER_METHODS: frozenset[str] = frozenset({"items", "values"})
 _SELF_INTROSPECTION_ATTRS: frozenset[str] = frozenset({"__class__", "__dict__"})
 _EXHAUSTIVE_CMP_NAMES: frozenset[str] = frozenset({"set"})
@@ -1192,6 +1193,8 @@ def _rewrite_self_key_attr_in_text(
     line_offsets: Sequence[int],
 ) -> str:
     """Replace `self.<key_attr>` reads inside `fn_node` with `self`."""
+    if _method_binding_kind(fn_node) is _STATICMETHOD_BINDING:
+        return method_source
     pos_args = fn_node.args.posonlyargs + fn_node.args.args
     if not pos_args:
         return method_source
@@ -1247,14 +1250,16 @@ def _extract_method_body_source(
     raw_block = "".join(source_lines[start_line - 1 : end_line])
 
     pos_args = fn_node.args.posonlyargs + fn_node.args.args
-    self_name = pos_args[0].arg if pos_args else "self"
+    is_static = _method_binding_kind(fn_node) is _STATICMETHOD_BINDING
+    self_name = "" if is_static else (pos_args[0].arg if pos_args else "self")
     probe = _MethodSafetyProbe(
         self_name=self_name,
         key_attr=key_attr,
         forbidden_names=frozenset(),
     )
-    for stmt in stmts:
-        probe.visit(stmt)
+    if not is_static:
+        for stmt in stmts:
+            probe.visit(stmt)
     if probe.key_attr_nodes:
         replacements: list[_CharSpanEdit] = []
         for attr_node in probe.key_attr_nodes:
@@ -1825,7 +1830,8 @@ def _build_folded_methods(
             if _is_abstract_method_def(fn) and _is_placeholder_body(fn.body):
                 continue
             pos_args = fn.args.posonlyargs + fn.args.args
-            self_name = pos_args[0].arg if pos_args else "self"
+            is_static = _method_binding_kind(fn) is _STATICMETHOD_BINDING
+            self_name = "" if is_static else (pos_args[0].arg if pos_args else "self")
             probe = _MethodSafetyProbe(
                 self_name=self_name,
                 key_attr=key_attribute,
@@ -2012,7 +2018,13 @@ def _build_folded_methods(
             continue
 
         unique_fn_ids = {id(fn) for fn in concrete_impls}
-        if len(unique_fn_ids) == 1 and len(concrete_impls) == len(ordered_members_all):
+        is_single_static = (
+            len(unique_fn_ids) == 1
+            and _method_binding_kind(concrete_impls[0]) is _STATICMETHOD_BINDING
+        )
+        if len(unique_fn_ids) == 1 and (
+            len(concrete_impls) == len(ordered_members_all) or is_single_static
+        ):
             sole_fn = concrete_impls[0]
             start_l = statement_start_line(sole_fn)
             end_lines = end_line_numbers(sole_fn)

@@ -345,49 +345,36 @@ class TargetsByFileIndex:
             ),
         )
 
-@dataclass
-class EvidenceDigestBuilder:
-    """Build evidence rows while preserving stable evidence identity."""
-
-    _source_location_index: UniqueIdentityIndexAuthority[
+def evidence_digest_builder_append_finding(_source_location_index: UniqueIdentityIndexAuthority[
         str, SourceLocation, SourceLocation
-    ]
-    _finding_ids_by_evidence_id: TupleListIndexBuilder[str, str]
-
-    def __init__(self) -> None:
-        self._source_location_index = UniqueIdentityIndexAuthority()
-        self._finding_ids_by_evidence_id = TupleListIndexBuilder()
-
-    def append_finding(self, finding: RefactorFinding) -> None:
-        for source_location in finding.evidence:
-            evidence_id = stable_source_location_id(source_location)
-            self._source_location_index.add(
-                evidence_id,
-                source_location,
-                source_location,
-            )
-            self._finding_ids_by_evidence_id.append(evidence_id, finding.stable_id)
-
-    def build(
-        self,
-        *,
-        file_ids_by_path: dict[str, str],
-        target_resolver: EvidenceTargetResolver,
-    ) -> tuple[EvidenceDigest, ...]:
-        finding_ids_by_evidence = self._finding_ids_by_evidence_id.to_tuple_index()
-        source_locations_by_id = self._source_location_index.values_by_handle()
-        return tuple(
-            EvidenceDigest(
-                evidence_id=evidence_id,
-                file_id=_optional_file_id(source_location.file_path, file_ids_by_path),
-                file_path=source_location.file_path,
-                line=source_location.line,
-                symbol=source_location.symbol,
-                finding_ids=sorted_tuple(set(finding_ids_by_evidence[evidence_id])),
-                target_ids=target_resolver.target_ids_for_evidence(source_location),
-            )
-            for evidence_id, source_location in sorted(source_locations_by_id.items())
+    ], _finding_ids_by_evidence_id: TupleListIndexBuilder[str, str], finding: RefactorFinding) -> None:
+    for source_location in finding.evidence:
+        evidence_id = stable_source_location_id(source_location)
+        _source_location_index.add(
+            evidence_id,
+            source_location,
+            source_location,
         )
+        _finding_ids_by_evidence_id.append(evidence_id, finding.stable_id)
+
+
+def evidence_digest_builder_build(_source_location_index: UniqueIdentityIndexAuthority[
+        str, SourceLocation, SourceLocation
+    ], _finding_ids_by_evidence_id: TupleListIndexBuilder[str, str], *, file_ids_by_path: dict[str, str], target_resolver: EvidenceTargetResolver) -> tuple[EvidenceDigest, ...]:
+    finding_ids_by_evidence = _finding_ids_by_evidence_id.to_tuple_index()
+    source_locations_by_id = _source_location_index.values_by_handle()
+    return tuple(
+        EvidenceDigest(
+            evidence_id=evidence_id,
+            file_id=_optional_file_id(source_location.file_path, file_ids_by_path),
+            file_path=source_location.file_path,
+            line=source_location.line,
+            symbol=source_location.symbol,
+            finding_ids=sorted_tuple(set(finding_ids_by_evidence[evidence_id])),
+            target_ids=target_resolver.target_ids_for_evidence(source_location),
+        )
+        for evidence_id, source_location in sorted(source_locations_by_id.items())
+    )
 
 
 def _optional_file_id(file_path: str, file_ids_by_path: dict[str, str]) -> str | None:
@@ -1046,10 +1033,13 @@ class EvidenceTargetResolver:
 
 
 def evidence_digests_authority_digests(file_ids_by_path: dict[str, str], targets_by_file: TargetsByFileIndex, findings: Iterable[RefactorFinding]) -> tuple[EvidenceDigest, ...]:
-    builder = EvidenceDigestBuilder()
+    _builder__source_location_index: UniqueIdentityIndexAuthority[
+        str, SourceLocation, SourceLocation
+    ] = UniqueIdentityIndexAuthority()
+    _builder__finding_ids_by_evidence_id: TupleListIndexBuilder[str, str] = TupleListIndexBuilder()
     for finding in findings:
-        builder.append_finding(finding)
-    return builder.build(
+        evidence_digest_builder_append_finding(_builder__source_location_index, _builder__finding_ids_by_evidence_id, finding)
+    return evidence_digest_builder_build(_builder__source_location_index, _builder__finding_ids_by_evidence_id, 
         file_ids_by_path=file_ids_by_path,
         target_resolver=EvidenceTargetResolver(targets_by_file),
     )

@@ -2752,6 +2752,7 @@ def _build_owner_delegate_plan(
 
     is_dc = _class_is_dataclass(wrapper.node)
     init_fn, post_init_fn = _find_init_lifecycle_methods(wrapper.node, wrapper.qualname)
+    uses_dc_init = is_dc and init_fn is None
 
     stmt_indent = " " * ctor_stmt.col_offset
     owner_passthrough_map: dict[str, str] = {}
@@ -2759,7 +2760,7 @@ def _build_owner_delegate_plan(
     init_replacement_lines: list[str] = []
     caller_locals = _LocalBindingCollector(caller_fn).all_names
 
-    if is_dc:
+    if uses_dc_init:
         dc_fields = _extract_dataclass_fields(wrapper.node, wrapper_lines)
         bound = _bind_dataclass_call(dc_fields, ctor_call, owner_lines, wrapper_lines, wrapper_simple)
         for bf in bound:
@@ -3229,16 +3230,17 @@ def _build_ephemeral_helper_plan(
 
     is_dc = _class_is_dataclass(wrapper.node)
     init_fn, _post_init = _find_init_lifecycle_methods(wrapper.node, wrapper.qualname)
+    uses_dc_init = is_dc and init_fn is None
 
     dc_fields: tuple[_WrapperFieldSpec, ...] = (
-        _extract_dataclass_fields(wrapper.node, wrapper_lines) if is_dc else ()
+        _extract_dataclass_fields(wrapper.node, wrapper_lines) if uses_dc_init else ()
     )
     class_body_anns = (
-        {} if is_dc else _extract_class_body_attr_annotations(wrapper.node, wrapper_lines)
+        {} if uses_dc_init else _extract_class_body_attr_annotations(wrapper.node, wrapper_lines)
     )
 
     def _bind_site_call(ctor_call: ast.Call) -> tuple[_BoundFieldValue, ...]:
-        if is_dc:
+        if uses_dc_init:
             return _bind_dataclass_call(dc_fields, ctor_call, caller_lines, wrapper_lines, wrapper_simple)
         if init_fn is not None:
             return _extract_readonly_init_fields(

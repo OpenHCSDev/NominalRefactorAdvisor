@@ -237,6 +237,528 @@ class SemanticAuthorityKind(StrEnum):
     def missing_derivation_instruction(self) -> str:
         return self._missing_derivation_instruction
 
+    def _record_dataclass_authority_class_family(
+        self,
+        authority: SemanticAuthority,
+        out: list[SemanticAuthority],
+    ) -> None:
+        del authority, out
+
+    def _record_dataclass_authority_dataclass_schema(
+        self,
+        authority: SemanticAuthority,
+        out: list[SemanticAuthority],
+    ) -> None:
+        out.append(authority)
+
+    def record_dataclass_authority(
+        self,
+        authority: SemanticAuthority,
+        out: list[SemanticAuthority],
+    ) -> None:
+        {
+            SemanticAuthorityKind.CLASS_FAMILY: SemanticAuthorityKind._record_dataclass_authority_class_family,
+            SemanticAuthorityKind.AUTOREGISTER_FAMILY: SemanticAuthorityKind._record_dataclass_authority_class_family,
+            SemanticAuthorityKind.DATACLASS_SCHEMA: SemanticAuthorityKind._record_dataclass_authority_dataclass_schema,
+            SemanticAuthorityKind.ENUM: SemanticAuthorityKind._record_dataclass_authority_class_family,
+            SemanticAuthorityKind.FINDING_DECLARED_AUTHORITY: SemanticAuthorityKind._record_dataclass_authority_class_family,
+        }[self](self, authority, out)
+
+    def _record_qualified_token_authority_id_class_family(
+        self,
+        authority_id: str,
+        out: set[str],
+    ) -> None:
+        out.add(authority_id)
+
+    def _record_qualified_token_authority_id_enum(
+        self,
+        authority_id: str,
+        out: set[str],
+    ) -> None:
+        del authority_id, out
+
+    def record_qualified_token_authority_id(
+        self,
+        authority_id: str,
+        out: set[str],
+    ) -> None:
+        {
+            SemanticAuthorityKind.CLASS_FAMILY: SemanticAuthorityKind._record_qualified_token_authority_id_class_family,
+            SemanticAuthorityKind.AUTOREGISTER_FAMILY: SemanticAuthorityKind._record_qualified_token_authority_id_class_family,
+            SemanticAuthorityKind.DATACLASS_SCHEMA: SemanticAuthorityKind._record_qualified_token_authority_id_class_family,
+            SemanticAuthorityKind.ENUM: SemanticAuthorityKind._record_qualified_token_authority_id_enum,
+            SemanticAuthorityKind.FINDING_DECLARED_AUTHORITY: SemanticAuthorityKind._record_qualified_token_authority_id_class_family,
+        }[self](self, authority_id, out)
+
+    def _semantic_mirror_metrics_class_family(
+        self,
+        relation: SemanticMirrorMetricRelation,
+    ) -> FindingMetrics:
+        return RegistrationMetrics.from_class_names(
+            registration_site_count=len(relation.fact_names),
+            class_names=relation.fact_names,
+            registry_name=relation.projection_name,
+            class_key_pairs=relation.class_key_pairs,
+        )
+
+    def _semantic_mirror_metrics_dataclass_schema(
+        self,
+        relation: SemanticMirrorMetricRelation,
+    ) -> FindingMetrics:
+        return MappingMetrics.from_field_names(
+            mapping_site_count=max(2, len(relation.fact_names)),
+            field_names=relation.fact_names,
+            mapping_name=relation.projection_name,
+            source_name=relation.authority_name,
+            identity_field_names=relation.identity_field_names,
+        )
+
+    def semantic_mirror_metrics(
+        self,
+        relation: SemanticMirrorMetricRelation,
+    ) -> FindingMetrics:
+        return {
+            SemanticAuthorityKind.CLASS_FAMILY: SemanticAuthorityKind._semantic_mirror_metrics_class_family,
+            SemanticAuthorityKind.AUTOREGISTER_FAMILY: SemanticAuthorityKind._semantic_mirror_metrics_class_family,
+            SemanticAuthorityKind.DATACLASS_SCHEMA: SemanticAuthorityKind._semantic_mirror_metrics_dataclass_schema,
+            SemanticAuthorityKind.ENUM: SemanticAuthorityKind._semantic_mirror_metrics_dataclass_schema,
+            SemanticAuthorityKind.FINDING_DECLARED_AUTHORITY: SemanticAuthorityKind._semantic_mirror_metrics_dataclass_schema,
+        }[self](self, relation)
+
+    def _token_names_fact_class_family(self, token: PresentationToken, fact: SemanticFact) -> bool:
+        if not token.kind.is_string_literal:
+            return False
+        if token.written == fact.name:
+            return CLASS_NAME_ALGEBRA.names_several_words(token.written)
+        return token.written in fact.aliases
+
+    def _token_names_fact_dataclass_schema(self, token: PresentationToken, fact: SemanticFact) -> bool:
+        del token, fact
+        return True
+
+    def token_names_fact(self, token: PresentationToken, fact: SemanticFact) -> bool:
+        """Whether a projection token spelling one of the fact's names names the fact.
+
+            A field-like authority's facts are names, so spelling one names it.
+            """
+        return {
+            SemanticAuthorityKind.CLASS_FAMILY: SemanticAuthorityKind._token_names_fact_class_family,
+            SemanticAuthorityKind.AUTOREGISTER_FAMILY: SemanticAuthorityKind._token_names_fact_class_family,
+            SemanticAuthorityKind.DATACLASS_SCHEMA: SemanticAuthorityKind._token_names_fact_dataclass_schema,
+            SemanticAuthorityKind.ENUM: SemanticAuthorityKind._token_names_fact_dataclass_schema,
+            SemanticAuthorityKind.FINDING_DECLARED_AUTHORITY: SemanticAuthorityKind._token_names_fact_dataclass_schema,
+        }[self](self, token, fact)
+
+    def _edge_is_admissible_class_family(
+        self,
+        context: SemanticAuthorityProjectionResolutionContext,
+        candidate: SemanticMirrorEdgeCandidate,
+    ) -> bool:
+        if candidate.projection.kind.is_mapping_read:
+            return False
+        if candidate.projection.is_public_export_contract:
+            return False
+        if len(candidate.match.tokens) < 2:
+            return False
+        if self.call_projection_is_inadmissible(context, candidate):
+            return False
+        matched_tokens = frozenset(candidate.match.tokens)
+        matched_proj_tokens = tuple(
+            token
+            for token in candidate.projection.tokens
+            if token.value in matched_tokens
+        )
+        all_matched_dict_keys = bool(matched_proj_tokens) and all(
+            token.role.is_dict_key for token in matched_proj_tokens
+        )
+        has_class_ref = context.projection_semantics.has_matched_class_reference(
+            candidate.projection,
+            candidate.matched_facts,
+        )
+        has_affinity = context.projection_semantics.has_authority_affinity(
+            candidate.projection,
+            candidate.authority,
+        )
+        has_qualified = (
+            context.projection_semantics.has_qualified_authority_reference(
+                candidate.projection,
+                candidate.authority,
+            )
+        )
+        if len(candidate.match.tokens) < candidate.match.fact_count and not (
+            has_class_ref or has_qualified
+        ):
+            return False
+        cross_file = (
+            candidate.projection.location.file_path
+            != candidate.authority.location.file_path
+        )
+        non_call_target_tokens = frozenset(
+            token.value
+            for token in candidate.projection.tokens
+            if token.role is not PresentationTokenRole.CALL_TARGET
+        )
+        exact_full_call_mirror = (
+            candidate.projection.kind.is_call_literal
+            and candidate.match.coverage_ratio == 1.0
+            and matched_tokens == non_call_target_tokens
+        )
+        has_nominal_anchor = has_class_ref or has_qualified or has_affinity
+        if cross_file and not has_nominal_anchor:
+            if not exact_full_call_mirror and candidate.match.fact_count <= 2:
+                if candidate.projection.kind.cross_file_pair_affinity_required:
+                    return False
+            if candidate.projection.kind.low_precision_cross_file_filter_applies:
+                unique_proj_tokens = frozenset(
+                    token.value for token in candidate.projection.tokens
+                )
+                if (
+                    len(unique_proj_tokens) >= 20
+                    and len(matched_tokens) * 4 < len(unique_proj_tokens)
+                ):
+                    return False
+        if (
+            candidate.projection.kind.has_structured_key_source(
+                has_key_value_pairs=True
+            )
+            or all_matched_dict_keys
+        ):
+            if not (has_class_ref or has_qualified):
+                if not has_affinity and candidate.match.coverage_ratio < 1.0:
+                    if candidate.match.fact_count <= 2:
+                        return False
+                if context.dataclass_descent.matched_tokens_belong_to_co_located_dataclass_schema(
+                    candidate.authority,
+                    matched_tokens,
+                ):
+                    return False
+        has_uniform_attr_roster = (
+            has_class_ref
+            and candidate.projection.is_uniform_class_attribute_roster(
+                frozenset(fact.name for fact in candidate.matched_facts)
+            )
+        )
+        if self._is_call_value_only_collection(
+            candidate, has_class_ref, matched_proj_tokens
+        ):
+            return False
+        if self._is_low_coverage_cross_file_collection(
+            candidate,
+            cross_file=cross_file,
+            has_qualified=has_qualified,
+            has_uniform_attr_roster=has_uniform_attr_roster,
+            has_affinity=has_affinity,
+        ):
+            return False
+        has_nominal_evidence = has_uniform_attr_roster or has_affinity or has_qualified
+        if (
+            context.fact_specificity.matched_facts_are_reused_roles(
+                candidate.matched_facts
+            )
+            and not has_nominal_evidence
+        ):
+            return False
+        return not (
+            candidate.projection.kind.low_coverage_authority_affinity_required
+            and candidate.match.fact_count <= 2
+            and not has_affinity
+        )
+
+    def _edge_is_admissible_dataclass_schema(
+        self,
+        context: SemanticAuthorityProjectionResolutionContext,
+        candidate: SemanticMirrorEdgeCandidate,
+    ) -> bool:
+        if candidate.projection.kind.is_mapping_read:
+            if (
+                candidate.projection.class_symbols
+                and candidate.authority.authority_id
+                not in candidate.projection.class_symbols
+            ):
+                return False
+            if not (
+                set(candidate.projection.normalized_tokens)
+                <= {fact.name for fact in candidate.facts}
+            ):
+                return False
+            if self._is_unreferenced_two_key_cross_file_mapping(context, candidate):
+                return False
+            return True
+        names_authority = context.projection_semantics.names_authority(
+            candidate.projection,
+            candidate.authority,
+        )
+        has_qualified = context.projection_semantics.has_qualified_authority_reference(
+            candidate.projection,
+            candidate.authority,
+        )
+        has_declared_relation = (
+            has_qualified
+            or context.dataclass_descent.projection_has_nominal_authority_relation(
+                candidate.projection,
+                candidate.authority,
+                candidate.matched_facts,
+            )
+        )
+        if not (names_authority or has_declared_relation):
+            return False
+        if (
+            not has_declared_relation
+            and context.dataclass_descent.matched_facts_are_reused_roles(
+                candidate.matched_facts
+            )
+        ):
+            return False
+        if not names_authority and candidate.match.coverage_ratio < 1.0:
+            if candidate.match.fact_count <= 2:
+                return False
+        if candidate.branch_like_projection and not has_qualified:
+            if not context.projection_semantics.dataclass_branch_has_field_syntax(
+                candidate.projection,
+                frozenset(candidate.match.tokens),
+            ):
+                return False
+        if context.dataclass_descent.projection_constructs_distinct_dataclass_authority(
+            candidate.projection,
+            candidate.authority,
+        ):
+            return False
+        materializes_any_dataclass = (
+            context.dataclass_descent.projection_materializes_any_dataclass_authority(
+                candidate.projection,
+            )
+        )
+        has_direct_authority = names_authority or has_qualified
+        if materializes_any_dataclass and not has_direct_authority:
+            return False
+        if candidate.match.coverage_ratio < 1.0:
+            if materializes_any_dataclass:
+                return False
+            if context.dataclass_descent.projection_descends_to_any_dataclass_authority(
+                candidate.projection,
+            ):
+                return False
+        return True
+
+    def _edge_is_admissible_enum(
+        self,
+        context: SemanticAuthorityProjectionResolutionContext,
+        candidate: SemanticMirrorEdgeCandidate,
+    ) -> bool:
+        if not context.projection_semantics.has_typed_authority_axis(
+            candidate.projection,
+            candidate.authority,
+        ):
+            return False
+        if candidate.branch_like_projection:
+            return context.projection_semantics.enum_branch_has_case_syntax(
+                candidate.projection,
+                frozenset(candidate.match.tokens),
+            )
+        return context.projection_semantics.enum_projection_has_literal_syntax(
+            candidate.projection,
+            frozenset(candidate.match.tokens),
+        )
+
+    def _edge_is_admissible_finding_declared_authority(
+        self,
+        context: SemanticAuthorityProjectionResolutionContext,
+        candidate: SemanticMirrorEdgeCandidate,
+    ) -> bool:
+        del context, candidate
+        return True
+
+    def edge_is_admissible(
+        self,
+        context: SemanticAuthorityProjectionResolutionContext,
+        candidate: SemanticMirrorEdgeCandidate,
+    ) -> bool:
+        return {
+            SemanticAuthorityKind.CLASS_FAMILY: SemanticAuthorityKind._edge_is_admissible_class_family,
+            SemanticAuthorityKind.AUTOREGISTER_FAMILY: SemanticAuthorityKind._edge_is_admissible_class_family,
+            SemanticAuthorityKind.DATACLASS_SCHEMA: SemanticAuthorityKind._edge_is_admissible_dataclass_schema,
+            SemanticAuthorityKind.ENUM: SemanticAuthorityKind._edge_is_admissible_enum,
+            SemanticAuthorityKind.FINDING_DECLARED_AUTHORITY: SemanticAuthorityKind._edge_is_admissible_finding_declared_authority,
+        }[self](self, context, candidate)
+
+    def classify(
+        self,
+        context: SemanticAuthorityProjectionResolutionContext,
+        candidate: SemanticMirrorEdgeCandidate,
+    ) -> SemanticAuthorityProjectionResolution:
+        if candidate.selects or not self.edge_is_admissible(context, candidate):
+            return SemanticAuthorityProjectionResolution.suppressed()
+        return self.classify_admissible(context, candidate)
+
+    def _classify_admissible_class_family(
+        self,
+        context: SemanticAuthorityProjectionResolutionContext,
+        candidate: SemanticMirrorEdgeCandidate,
+    ) -> SemanticAuthorityProjectionResolution:
+        proof_edge = context.construction_resolver.family_member_proof_edge(
+            candidate.projection,
+            candidate.authority,
+            candidate.matched_facts,
+        )
+        if proof_edge is not None:
+            return SemanticAuthorityProjectionResolution.derived(
+                candidate,
+                (proof_edge,),
+            )
+        return SemanticAuthorityProjectionResolution.mirrored(candidate)
+
+    def _classify_admissible_dataclass_schema(
+        self,
+        context: SemanticAuthorityProjectionResolutionContext,
+        candidate: SemanticMirrorEdgeCandidate,
+    ) -> SemanticAuthorityProjectionResolution:
+        if candidate.projection.kind.is_mapping_read:
+            if candidate.authority.authority_id in candidate.projection.class_symbols:
+                return SemanticAuthorityProjectionResolution.derived(
+                    candidate,
+                    (
+                        AuthorityProofEdge.from_location(
+                            candidate.authority,
+                            candidate.projection.location,
+                            AuthorityProofEdgeKind.OWNS_FIELD_SET,
+                            detail="mapping reads feed the resolved schema constructor's fields",
+                        ),
+                    ),
+                )
+            return SemanticAuthorityProjectionResolution.mirrored(candidate)
+        proof_edges = context.dataclass_descent.derivation_proof_edges(
+            candidate.projection,
+            candidate.authority,
+            candidate.matched_facts,
+        )
+        if proof_edges:
+            return SemanticAuthorityProjectionResolution.derived(
+                candidate,
+                proof_edges,
+            )
+        if context.dataclass_descent.projection_owner_constructs_dataclass_authority(
+            candidate.projection,
+            candidate.authority,
+            candidate.matched_facts,
+        ):
+            return SemanticAuthorityProjectionResolution.suppressed()
+        return SemanticAuthorityProjectionResolution.mirrored(candidate)
+
+    def _classify_admissible_enum(
+        self,
+        context: SemanticAuthorityProjectionResolutionContext,
+        candidate: SemanticMirrorEdgeCandidate,
+    ) -> SemanticAuthorityProjectionResolution:
+        del context
+        return SemanticAuthorityProjectionResolution.mirrored(candidate)
+
+    def classify_admissible(
+        self,
+        context: SemanticAuthorityProjectionResolutionContext,
+        candidate: SemanticMirrorEdgeCandidate,
+    ) -> SemanticAuthorityProjectionResolution:
+        return {
+            SemanticAuthorityKind.CLASS_FAMILY: SemanticAuthorityKind._classify_admissible_class_family,
+            SemanticAuthorityKind.AUTOREGISTER_FAMILY: SemanticAuthorityKind._classify_admissible_class_family,
+            SemanticAuthorityKind.DATACLASS_SCHEMA: SemanticAuthorityKind._classify_admissible_dataclass_schema,
+            SemanticAuthorityKind.ENUM: SemanticAuthorityKind._classify_admissible_enum,
+            SemanticAuthorityKind.FINDING_DECLARED_AUTHORITY: SemanticAuthorityKind._classify_admissible_enum,
+        }[self](self, context, candidate)
+
+    @staticmethod
+    def call_projection_is_inadmissible(
+        context: SemanticAuthorityProjectionResolutionContext,
+        candidate: SemanticMirrorEdgeCandidate,
+    ) -> bool:
+        matched_tokens = frozenset(candidate.match.tokens)
+        matched_token_roles = frozenset(
+            token.role
+            for token in candidate.projection.tokens
+            if token.value in matched_tokens
+        )
+        has_matched_class_reference = (
+            context.projection_semantics.has_matched_class_reference(
+                candidate.projection,
+                candidate.matched_facts,
+            )
+        )
+        return candidate.projection.kind.class_family_call_policy_applies and (
+            (
+                context.dataclass_descent.projection_constructs_any_dataclass_authority(
+                    candidate.projection,
+                )
+                and not has_matched_class_reference
+            )
+            or (
+                candidate.match.coverage_ratio < 1.0
+                and matched_token_roles
+                == frozenset((PresentationTokenRole.CALL_TARGET,))
+                and has_matched_class_reference
+            )
+        )
+
+    @staticmethod
+    def _is_call_value_only_collection(
+        candidate: SemanticMirrorEdgeCandidate,
+        has_class_ref: bool,
+        matched_proj_tokens: tuple[PresentationToken, ...],
+    ) -> bool:
+        if candidate.projection.kind is not PresentationProjectionKind.COLLECTION_LITERAL:
+            return False
+        if has_class_ref or not matched_proj_tokens:
+            return False
+        return all(token.role.is_call_value for token in matched_proj_tokens)
+
+    @staticmethod
+    def _is_low_coverage_cross_file_collection(
+        candidate: SemanticMirrorEdgeCandidate,
+        *,
+        cross_file: bool,
+        has_qualified: bool,
+        has_uniform_attr_roster: bool,
+        has_affinity: bool,
+    ) -> bool:
+        if candidate.projection.kind is not PresentationProjectionKind.COLLECTION_LITERAL:
+            return False
+        if not cross_file or candidate.match.coverage_ratio >= 0.5:
+            return False
+        if has_qualified or has_uniform_attr_roster:
+            return False
+        if not has_affinity:
+            return True
+        label_has_affinity = SemanticAuthorityAffinityPolicy(
+            authority_name=candidate.authority.name,
+            projection_label=candidate.projection.label,
+            projection_owner_symbol="",
+            projection_location_symbol="",
+        ).has_authority_affinity()
+        return candidate.match.coverage_ratio < 0.35 and not label_has_affinity
+
+    @staticmethod
+    def _is_unreferenced_two_key_cross_file_mapping(
+        context: SemanticAuthorityProjectionResolutionContext,
+        candidate: SemanticMirrorEdgeCandidate,
+    ) -> bool:
+        if candidate.match.fact_count > 2:
+            return False
+        if (
+            candidate.projection.location.file_path
+            == candidate.authority.location.file_path
+        ):
+            return False
+        if candidate.authority.authority_id in candidate.projection.class_symbols:
+            return False
+        if context.projection_semantics.names_authority(
+            candidate.projection,
+            candidate.authority,
+        ):
+            return False
+        return not context.projection_semantics.has_qualified_authority_reference(
+            candidate.projection,
+            candidate.authority,
+        )
+
 
 class SemanticFactKind(StrEnum):
     """Facts owned by a semantic authority."""
@@ -2124,567 +2646,6 @@ class SemanticMirrorEdgeCandidate:
             f"{self.authority.kind.value} `{self.authority.name}`; "
             f"{self.authority.kind.missing_derivation_instruction}"
         )
-
-
-class SemanticAuthorityMirrorPolicy(ABC, metaclass=AutoRegisterMeta):
-    """Authority-kind-specific mirror admissibility and descent rules."""
-
-    __registry__: ClassVar[
-        dict[SemanticAuthorityKind, type[SemanticAuthorityMirrorPolicy]]
-    ] = {}
-    __registry_key__ = "authority_kind"
-    __skip_if_no_key__ = True
-
-    authority_kind: ClassVar[SemanticAuthorityKind | None] = None
-
-    def record_dataclass_authority(
-        self,
-        authority: SemanticAuthority,
-        out: list[SemanticAuthority],
-    ) -> None:
-        del authority, out
-
-    def record_qualified_token_authority_id(
-        self,
-        authority_id: str,
-        out: set[str],
-    ) -> None:
-        out.add(authority_id)
-
-    @classmethod
-    def for_authority(
-        cls,
-        authority: SemanticAuthority,
-    ) -> SemanticAuthorityMirrorPolicy:
-        return cls.for_authority_kind(authority.kind)
-
-    @classmethod
-    @lru_cache(maxsize=None)
-    def for_authority_kind(
-        cls,
-        authority_kind: SemanticAuthorityKind,
-    ) -> SemanticAuthorityMirrorPolicy:
-        return cls.__registry__[authority_kind]()
-
-    @abstractmethod
-    def semantic_mirror_metrics(
-        self,
-        relation: SemanticMirrorMetricRelation,
-    ) -> FindingMetrics:
-        raise NotImplementedError
-
-    def token_names_fact(self, token: PresentationToken, fact: SemanticFact) -> bool:
-        """Whether a projection token spelling one of the fact's names names the fact.
-
-        A field-like authority's facts are names, so spelling one names it.
-        """
-
-        del token, fact
-        return True
-
-    def edge_is_admissible(
-        self,
-        context: SemanticAuthorityProjectionResolutionContext,
-        candidate: SemanticMirrorEdgeCandidate,
-    ) -> bool:
-        del context, candidate
-        return True
-
-    def classify(
-        self,
-        context: SemanticAuthorityProjectionResolutionContext,
-        candidate: SemanticMirrorEdgeCandidate,
-    ) -> SemanticAuthorityProjectionResolution:
-        if candidate.selects or not self.edge_is_admissible(context, candidate):
-            return SemanticAuthorityProjectionResolution.suppressed()
-        return self.classify_admissible(context, candidate)
-
-    def classify_admissible(
-        self,
-        context: SemanticAuthorityProjectionResolutionContext,
-        candidate: SemanticMirrorEdgeCandidate,
-    ) -> SemanticAuthorityProjectionResolution:
-        del context
-        return SemanticAuthorityProjectionResolution.mirrored(candidate)
-
-
-class ClassFamilyLikeMirrorPolicy(SemanticAuthorityMirrorPolicy):
-    """Shared policy for class-family authorities and AutoRegister families."""
-
-    def token_names_fact(self, token: PresentationToken, fact: SemanticFact) -> bool:
-        """A member class is named by a string of its exact multi-word `__name__`,
-        or by a string constant the member declares (`key = "move_left"`).
-
-        Any other spelling only resembles the class: `"left"` in a terminal key
-        map is not the `Left` editor command, and a one-word `"Left"` is also an
-        ordinary word (`ClassNameAlgebra.names_several_words`). A declared
-        constant is the member's own key, so its exact text names it. A
-        projection holding the class itself links through
-        `ProjectionClassSymbolFactMatcher`, by resolved symbol.
-        """
-
-        if not token.kind.is_string_literal:
-            return False
-        if token.written == fact.name:
-            return CLASS_NAME_ALGEBRA.names_several_words(token.written)
-        return token.written in fact.aliases
-
-    def semantic_mirror_metrics(
-        self,
-        relation: SemanticMirrorMetricRelation,
-    ) -> FindingMetrics:
-        return RegistrationMetrics.from_class_names(
-            registration_site_count=len(relation.fact_names),
-            class_names=relation.fact_names,
-            registry_name=relation.projection_name,
-            class_key_pairs=relation.class_key_pairs,
-        )
-
-    @staticmethod
-    def call_projection_is_inadmissible(
-        context: SemanticAuthorityProjectionResolutionContext,
-        candidate: SemanticMirrorEdgeCandidate,
-    ) -> bool:
-        matched_tokens = frozenset(candidate.match.tokens)
-        matched_token_roles = frozenset(
-            token.role
-            for token in candidate.projection.tokens
-            if token.value in matched_tokens
-        )
-        has_matched_class_reference = (
-            context.projection_semantics.has_matched_class_reference(
-                candidate.projection,
-                candidate.matched_facts,
-            )
-        )
-        return candidate.projection.kind.class_family_call_policy_applies and (
-            (
-                context.dataclass_descent.projection_constructs_any_dataclass_authority(
-                    candidate.projection,
-                )
-                and not has_matched_class_reference
-            )
-            or (
-                candidate.match.coverage_ratio < 1.0
-                and matched_token_roles
-                == frozenset((PresentationTokenRole.CALL_TARGET,))
-                and has_matched_class_reference
-            )
-        )
-
-    def edge_is_admissible(
-        self,
-        context: SemanticAuthorityProjectionResolutionContext,
-        candidate: SemanticMirrorEdgeCandidate,
-    ) -> bool:
-        if candidate.projection.kind.is_mapping_read:
-            return False
-        if candidate.projection.is_public_export_contract:
-            return False
-        if len(candidate.match.tokens) < 2:
-            return False
-        if self.call_projection_is_inadmissible(context, candidate):
-            return False
-        matched_tokens = frozenset(candidate.match.tokens)
-        matched_proj_tokens = tuple(
-            token
-            for token in candidate.projection.tokens
-            if token.value in matched_tokens
-        )
-        all_matched_dict_keys = bool(matched_proj_tokens) and all(
-            token.role.is_dict_key for token in matched_proj_tokens
-        )
-        has_class_ref = context.projection_semantics.has_matched_class_reference(
-            candidate.projection,
-            candidate.matched_facts,
-        )
-        has_affinity = context.projection_semantics.has_authority_affinity(
-            candidate.projection,
-            candidate.authority,
-        )
-        has_qualified = (
-            context.projection_semantics.has_qualified_authority_reference(
-                candidate.projection,
-                candidate.authority,
-            )
-        )
-        if len(candidate.match.tokens) < candidate.match.fact_count and not (
-            has_class_ref or has_qualified
-        ):
-            return False
-        cross_file = (
-            candidate.projection.location.file_path
-            != candidate.authority.location.file_path
-        )
-        non_call_target_tokens = frozenset(
-            token.value
-            for token in candidate.projection.tokens
-            if token.role is not PresentationTokenRole.CALL_TARGET
-        )
-        exact_full_call_mirror = (
-            candidate.projection.kind.is_call_literal
-            and candidate.match.coverage_ratio == 1.0
-            and matched_tokens == non_call_target_tokens
-        )
-        if (
-            candidate.projection.kind.cross_file_pair_affinity_required
-            and cross_file
-            and candidate.match.fact_count <= 2
-            and not (
-                has_class_ref
-                or has_qualified
-                or has_affinity
-                or exact_full_call_mirror
-            )
-        ):
-            return False
-        if (
-            candidate.projection.kind.low_precision_cross_file_filter_applies
-            and cross_file
-            and not (has_class_ref or has_qualified or has_affinity)
-        ):
-            unique_proj_tokens = frozenset(
-                token.value for token in candidate.projection.tokens
-            )
-            if (
-                len(unique_proj_tokens) >= 20
-                and len(matched_tokens) * 4 < len(unique_proj_tokens)
-            ):
-                return False
-        if (
-            candidate.projection.kind.has_structured_key_source(
-                has_key_value_pairs=True
-            )
-            or all_matched_dict_keys
-        ):
-            if not (has_class_ref or has_qualified):
-                if (
-                    not has_affinity
-                    and candidate.match.coverage_ratio < 1.0
-                    and candidate.match.fact_count <= 2
-                ):
-                    return False
-                if context.dataclass_descent.matched_tokens_belong_to_co_located_dataclass_schema(
-                    candidate.authority,
-                    matched_tokens,
-                ):
-                    return False
-        has_uniform_attr_roster = (
-            has_class_ref
-            and candidate.projection.is_uniform_class_attribute_roster(
-                frozenset(fact.name for fact in candidate.matched_facts)
-            )
-        )
-        if self._is_call_value_only_collection(
-            candidate, has_class_ref, matched_proj_tokens
-        ):
-            return False
-        if self._is_low_coverage_cross_file_collection(
-            candidate,
-            cross_file=cross_file,
-            has_qualified=has_qualified,
-            has_uniform_attr_roster=has_uniform_attr_roster,
-            has_affinity=has_affinity,
-        ):
-            return False
-        has_nominal_evidence = has_uniform_attr_roster or has_affinity or has_qualified
-        if (
-            context.fact_specificity.matched_facts_are_reused_roles(
-                candidate.matched_facts
-            )
-            and not has_nominal_evidence
-        ):
-            return False
-        return not (
-            candidate.projection.kind.low_coverage_authority_affinity_required
-            and candidate.match.fact_count <= 2
-            and not has_affinity
-        )
-
-    @staticmethod
-    def _is_call_value_only_collection(
-        candidate: SemanticMirrorEdgeCandidate,
-        has_class_ref: bool,
-        matched_proj_tokens: tuple[PresentationToken, ...],
-    ) -> bool:
-        if candidate.projection.kind is not PresentationProjectionKind.COLLECTION_LITERAL:
-            return False
-        if has_class_ref or not matched_proj_tokens:
-            return False
-        return all(token.role.is_call_value for token in matched_proj_tokens)
-
-    @staticmethod
-    def _is_low_coverage_cross_file_collection(
-        candidate: SemanticMirrorEdgeCandidate,
-        *,
-        cross_file: bool,
-        has_qualified: bool,
-        has_uniform_attr_roster: bool,
-        has_affinity: bool,
-    ) -> bool:
-        if candidate.projection.kind is not PresentationProjectionKind.COLLECTION_LITERAL:
-            return False
-        if not cross_file or candidate.match.coverage_ratio >= 0.5:
-            return False
-        if has_qualified or has_uniform_attr_roster:
-            return False
-        if not has_affinity:
-            return True
-        label_has_affinity = SemanticAuthorityAffinityPolicy(
-            authority_name=candidate.authority.name,
-            projection_label=candidate.projection.label,
-            projection_owner_symbol="",
-            projection_location_symbol="",
-        ).has_authority_affinity()
-        return candidate.match.coverage_ratio < 0.35 and not label_has_affinity
-
-    def classify_admissible(
-        self,
-        context: SemanticAuthorityProjectionResolutionContext,
-        candidate: SemanticMirrorEdgeCandidate,
-    ) -> SemanticAuthorityProjectionResolution:
-        proof_edge = context.construction_resolver.family_member_proof_edge(
-            candidate.projection,
-            candidate.authority,
-            candidate.matched_facts,
-        )
-        if proof_edge is not None:
-            return SemanticAuthorityProjectionResolution.derived(
-                candidate,
-                (proof_edge,),
-            )
-        return super().classify_admissible(context, candidate)
-
-
-class ClassFamilyMirrorPolicy(ClassFamilyLikeMirrorPolicy):
-    """Mirror policy for conventional class-family authorities."""
-
-    authority_kind = SemanticAuthorityKind.CLASS_FAMILY
-
-
-class AutoRegisterFamilyMirrorPolicy(ClassFamilyLikeMirrorPolicy):
-    """Mirror policy for AutoRegisterMeta-backed class-family authorities."""
-
-    authority_kind = SemanticAuthorityKind.AUTOREGISTER_FAMILY
-
-
-class MappingSemanticAuthorityMirrorPolicy(SemanticAuthorityMirrorPolicy):
-    """Shared finding-metric projection for field-like authorities."""
-
-    def semantic_mirror_metrics(
-        self,
-        relation: SemanticMirrorMetricRelation,
-    ) -> FindingMetrics:
-        return MappingMetrics.from_field_names(
-            mapping_site_count=max(2, len(relation.fact_names)),
-            field_names=relation.fact_names,
-            mapping_name=relation.projection_name,
-            source_name=relation.authority_name,
-            identity_field_names=relation.identity_field_names,
-        )
-
-
-class DataclassSchemaMirrorPolicy(MappingSemanticAuthorityMirrorPolicy):
-    """Mirror policy for dataclass schema authorities."""
-
-    authority_kind = SemanticAuthorityKind.DATACLASS_SCHEMA
-
-    def record_dataclass_authority(
-        self,
-        authority: SemanticAuthority,
-        out: list[SemanticAuthority],
-    ) -> None:
-        out.append(authority)
-
-    @staticmethod
-    def _is_unreferenced_two_key_cross_file_mapping(
-        context: SemanticAuthorityProjectionResolutionContext,
-        candidate: SemanticMirrorEdgeCandidate,
-    ) -> bool:
-        if candidate.match.fact_count > 2:
-            return False
-        if (
-            candidate.projection.location.file_path
-            == candidate.authority.location.file_path
-        ):
-            return False
-        if candidate.authority.authority_id in candidate.projection.class_symbols:
-            return False
-        if context.projection_semantics.names_authority(
-            candidate.projection,
-            candidate.authority,
-        ):
-            return False
-        return not context.projection_semantics.has_qualified_authority_reference(
-            candidate.projection,
-            candidate.authority,
-        )
-
-    def edge_is_admissible(
-        self,
-        context: SemanticAuthorityProjectionResolutionContext,
-        candidate: SemanticMirrorEdgeCandidate,
-    ) -> bool:
-        if candidate.projection.kind.is_mapping_read:
-            if (
-                candidate.projection.class_symbols
-                and candidate.authority.authority_id
-                not in candidate.projection.class_symbols
-            ):
-                return False
-            if not (
-                set(candidate.projection.normalized_tokens)
-                <= {fact.name for fact in candidate.facts}
-            ):
-                return False
-            if self._is_unreferenced_two_key_cross_file_mapping(context, candidate):
-                return False
-            return True
-        names_authority = context.projection_semantics.names_authority(
-            candidate.projection,
-            candidate.authority,
-        )
-        has_declared_relation = (
-            context.projection_semantics.has_qualified_authority_reference(
-                candidate.projection,
-                candidate.authority,
-            )
-            or context.dataclass_descent.projection_has_nominal_authority_relation(
-                candidate.projection,
-                candidate.authority,
-                candidate.matched_facts,
-            )
-        )
-        if not (names_authority or has_declared_relation):
-            return False
-        if (
-            not has_declared_relation
-            and context.dataclass_descent.matched_facts_are_reused_roles(
-                candidate.matched_facts
-            )
-        ):
-            return False
-        if (
-            candidate.match.coverage_ratio < 1.0
-            and candidate.match.fact_count <= 2
-            and not names_authority
-        ):
-            return False
-        if (
-            candidate.branch_like_projection
-            and not context.projection_semantics.dataclass_branch_has_field_syntax(
-                candidate.projection,
-                frozenset(candidate.match.tokens),
-            )
-            and not context.projection_semantics.has_qualified_authority_reference(
-                candidate.projection,
-                candidate.authority,
-            )
-        ):
-            return False
-        if context.dataclass_descent.projection_constructs_distinct_dataclass_authority(
-            candidate.projection,
-            candidate.authority,
-        ):
-            return False
-        if (
-            context.dataclass_descent.projection_materializes_any_dataclass_authority(
-                candidate.projection,
-            )
-            and not names_authority
-            and not context.projection_semantics.has_qualified_authority_reference(
-                candidate.projection,
-                candidate.authority,
-            )
-        ):
-            return False
-        return not (
-            candidate.match.coverage_ratio < 1.0
-            and (
-                context.dataclass_descent.projection_descends_to_any_dataclass_authority(
-                    candidate.projection,
-                )
-                or context.dataclass_descent.projection_materializes_any_dataclass_authority(
-                    candidate.projection,
-                )
-            )
-        )
-
-    def classify_admissible(
-        self,
-        context: SemanticAuthorityProjectionResolutionContext,
-        candidate: SemanticMirrorEdgeCandidate,
-    ) -> SemanticAuthorityProjectionResolution:
-        if candidate.projection.kind.is_mapping_read:
-            if candidate.authority.authority_id in candidate.projection.class_symbols:
-                return SemanticAuthorityProjectionResolution.derived(
-                    candidate,
-                    (
-                        AuthorityProofEdge.from_location(
-                            candidate.authority,
-                            candidate.projection.location,
-                            AuthorityProofEdgeKind.OWNS_FIELD_SET,
-                            detail="mapping reads feed the resolved schema constructor's fields",
-                        ),
-                    ),
-                )
-            return SemanticAuthorityProjectionResolution.mirrored(candidate)
-        proof_edges = context.dataclass_descent.derivation_proof_edges(
-            candidate.projection,
-            candidate.authority,
-            candidate.matched_facts,
-        )
-        if proof_edges:
-            return SemanticAuthorityProjectionResolution.derived(
-                candidate,
-                proof_edges,
-            )
-        if context.dataclass_descent.projection_owner_constructs_dataclass_authority(
-            candidate.projection,
-            candidate.authority,
-            candidate.matched_facts,
-        ):
-            return SemanticAuthorityProjectionResolution.suppressed()
-        return SemanticAuthorityProjectionResolution.mirrored(candidate)
-
-
-class EnumMirrorPolicy(MappingSemanticAuthorityMirrorPolicy):
-    """Mirror policy for enum authorities."""
-
-    authority_kind = SemanticAuthorityKind.ENUM
-
-    def record_qualified_token_authority_id(
-        self,
-        authority_id: str,
-        out: set[str],
-    ) -> None:
-        del authority_id, out
-
-    def edge_is_admissible(
-        self,
-        context: SemanticAuthorityProjectionResolutionContext,
-        candidate: SemanticMirrorEdgeCandidate,
-    ) -> bool:
-        if not context.projection_semantics.has_typed_authority_axis(
-            candidate.projection,
-            candidate.authority,
-        ):
-            return False
-        if candidate.branch_like_projection:
-            return context.projection_semantics.enum_branch_has_case_syntax(
-                candidate.projection,
-                frozenset(candidate.match.tokens),
-            )
-        return context.projection_semantics.enum_projection_has_literal_syntax(
-            candidate.projection,
-            frozenset(candidate.match.tokens),
-        )
-
-
-class FindingDeclaredAuthorityMirrorPolicy(MappingSemanticAuthorityMirrorPolicy):
-    """Mirror policy for detector findings projected into the descent graph."""
-
-    authority_kind = SemanticAuthorityKind.FINDING_DECLARED_AUTHORITY
 
 
 FactsByAuthorityId: TypeAlias = dict[str, tuple[SemanticFact, ...]]
@@ -7159,13 +7120,13 @@ class SemanticMirrorPolicyCatalog:
     def policy_for_authority(
         self,
         authority: SemanticAuthority,
-    ) -> SemanticAuthorityMirrorPolicy:
-        return SemanticAuthorityMirrorPolicy.for_authority(authority)
+    ) -> SemanticAuthorityKind:
+        return authority.kind
 
     def policy_for_authority_id(
         self,
         authority_id: str,
-    ) -> SemanticAuthorityMirrorPolicy:
+    ) -> SemanticAuthorityKind:
         return self.policy_for_authority(self.authority_catalog.authority(authority_id))
 
 

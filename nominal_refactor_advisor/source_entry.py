@@ -486,56 +486,9 @@ class SourceModuleEntryPremise(
         return self.initial_entries.get(key)
 
 
-class NoninterferingSourceModuleEntryPremise(SourceModuleEntryPremise):
-    """Explicitly supplied exclusion of external interference during activation.
-
-    External tracing, debugging, other threads and asynchronous instrumentation
-    do not change source storage or retained objects during this execution.
-    Invoked source/native callbacks still need their ordinary effect proofs.
-    Default loaders do not infer this premise or transfer it to another entry.
-    """
-
-    def require_external_noninterference(
-        self, prefix: AdmittedExecutionPrefixABC
-    ) -> None:
-        prefix.require_admitted(self.initial)
-        for interval in prefix.intervals:
-            if interval.frame.globals is not self:
-                raise ValueError(
-                    "External scope belongs to a different source activation"
-                )
-            if (
-                self.source.context_for_owner(interval.context.flow.owner)
-                is not interval.context
-            ):
-                raise ValueError("External scope requires its original source contexts")
 
 
-class RegisteredSourceModuleEntryPremise(SourceModuleEntryPremise):
-    """A fresh entry registered under its convention's actual runtime name.
-
-    Registration is distinct from the source index's nominal module identity.
-    Its collision obligation applies only after source/frame evidence validates.
-    """
-
-    @property
-    @abstractmethod
-    def registration_name(self) -> str:
-        raise NotImplementedError
-
-    def __post_init__(
-        self,
-        bindings: dict[NativeDictionaryKey, CapturedReferenceResolution],
-        declared_operation_conditions: Iterable[DeclaredOperationCondition],
-    ) -> None:
-        super().__post_init__(bindings, declared_operation_conditions)
-        if self.registration_name in self.initial.modules_by_name:
-            raise ValueError(
-                "Fresh source entry would replace an admitted native module association"
-            )
-
-
-class ImportedSourceModuleEntryPremise(RegisteredSourceModuleEntryPremise):
+class ImportedSourceModuleEntryPremise(SourceModuleEntryPremise):
     """Standard source import registers the source module's qualified name."""
 
     registration_name = AliasProperty[str]("source.module.module_name")
@@ -597,16 +550,13 @@ class ImportedSourceModuleEntryPremise(RegisteredSourceModuleEntryPremise):
         bindings[cls.bootstrap_binding_name()] = CapturedNativeObject(builtins.storage)
         return cls(source, initial, bindings, builtins)
 
-
-class DirectScriptEntryPremise(RegisteredSourceModuleEntryPremise):
-    """Explicit direct-file execution registered as the interpreter's main module.
-
-    The caller supplies complete initial binding facts for this interpreter and
-    entry convention, plus its independent builtin association. No runpy or
-    source-loader metadata substitutes for direct-file startup. The source's
-    nominal module name does not replace that module's admitted import handle.
-    Cached module associations restrict supported entries; they do not prove
-    arbitrary cold imports, startup hooks or later callable behavior.
-    """
-
-    registration_name = "__main__"
+    def __post_init__(
+        self,
+        bindings: dict[NativeDictionaryKey, CapturedReferenceResolution],
+        declared_operation_conditions: Iterable[DeclaredOperationCondition],
+    ) -> None:
+        super().__post_init__(bindings, declared_operation_conditions)
+        if self.registration_name in self.initial.modules_by_name:
+            raise ValueError(
+                "Fresh source entry would replace an admitted native module association"
+            )
