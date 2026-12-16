@@ -50,6 +50,7 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceTextSpan,
     SourceTextSpanReplacement,
 )
+from nominal_refactor_advisor.cache_checkout import lexical_absolute_path
 from nominal_refactor_advisor.class_index import (
     BoundNominalReference,
     CompactClassFamilyIndex,
@@ -1039,13 +1040,33 @@ class SiblingTestModules(ParsedModuleSetFact):
         return pyproject.parent, pyproject
 
     @staticmethod
-    def holds(parsed_module: ParsedModule) -> bool:
+    def _relative_under_root(
+        lexical_path: Path,
+        resolved_path: Path,
+        root: Path,
+    ) -> Path:
+        resolved_root = root.resolve()
+        if resolved_path.is_relative_to(resolved_root):
+            return resolved_path.relative_to(resolved_root)
+        lexical_root = lexical_absolute_path(root)
+        lexical_abs = lexical_absolute_path(lexical_path)
+        if lexical_abs.is_relative_to(lexical_root):
+            return lexical_abs.relative_to(lexical_root)
+        parent_resolved = lexical_abs.parent.resolve() / lexical_abs.name
+        if parent_resolved.is_relative_to(resolved_root):
+            return parent_resolved.relative_to(resolved_root)
+        return lexical_abs
+
+    @classmethod
+    def holds(cls, parsed_module: ParsedModule) -> bool:
         """Whether a module is itself a test: evidence only, never a finding's site."""
 
         identity = parsed_module.module_path_identity
         return PythonSourcePathPolicy.is_test_path(
-            Path(parsed_module.resolved_file_path).relative_to(
-                identity.declared_import_root.resolve()
+            cls._relative_under_root(
+                parsed_module.path,
+                Path(parsed_module.resolved_file_path),
+                identity.declared_import_root,
             )
         )
 
@@ -1058,9 +1079,12 @@ class SiblingTestModules(ParsedModuleSetFact):
 
         resolved = Path(parsed_module.resolved_file_path)
         root, _pyproject = cls.repository(
-            Path(parsed_module.module_path_identity.declared_import_root), resolved
+            Path(parsed_module.module_path_identity.declared_import_root),
+            parsed_module.path,
         )
-        return PythonSourcePathPolicy.is_test_path(resolved.relative_to(root))
+        return PythonSourcePathPolicy.is_test_path(
+            cls._relative_under_root(parsed_module.path, resolved, root)
+        )
 
     @classmethod
     def beside(
