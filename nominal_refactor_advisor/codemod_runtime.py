@@ -105,6 +105,8 @@ from nominal_refactor_advisor.codemod_authority_claims import (
 from nominal_refactor_advisor.codemod_import_graph import (
     SourceModuleImportGraph,
     TopLevelRuntimeImportSpecsFamily,
+    _LazyParsedModuleAstMap,
+    _TopLevelRuntimeImportSpec,
 )
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_payload import (
@@ -398,18 +400,72 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
             object.__setattr__(self, "_parent_snapshot", None)
             object.__setattr__(self, "_changed_from_parent", frozenset())
 
-    def release_transient_caches(self, *, release_module_caches: bool = False) -> None:
+    def has_heavy_product_flow(self) -> bool:
+        """True when this snapshot holds a materialized product-flow repository."""
+        return (
+            "product_flow_repository" in self.__dict__
+            or self._retained_product_flow_repository is not None
+        )
+
+    def release_product_flow_repository(self) -> None:
+        """Drop any retained product-flow repository on this snapshot."""
+        self.__dict__.pop("product_flow_repository", None)
+        object.__setattr__(self, "_retained_product_flow_repository", None)
+
+    def release_transient_caches(
+        self,
+        *,
+        release_module_caches: bool = False,
+        release_derived_indexes: bool = False,
+        keep_signatures: bool = False,
+    ) -> None:
         """Clear per-snapshot operation/derivation caches to bound multi-wave RSS."""
         self._operation_derivations.clear()
         self._derived.clear()
         self._direct_class_declaration_indexes_by_file_path.clear()
         self._class_reference_resolvers_by_parse.clear()
-        self._parsed_modules_by_file_path.clear()
         self._module_lexical_dependency_projections_by_file_path.clear()
         self._projected_states.clear()
+        self.__dict__.pop("ast_target_nodes_by_id", None)
+        self.__dict__.pop("product_flow_repository", None)
+        object.__setattr__(self, "_retained_product_flow_repository", None)
+        if release_derived_indexes:
+            self._parsed_modules_by_file_path.clear()
+            object.__setattr__(self, "module_node_cache", None)
+            object.__setattr__(self, "ast_target_node_cache", None)
+            object.__setattr__(self, "class_family_index", None)
+            for cached_attr in (
+                "overlap_class_index",
+                "overlap_class_projections",
+                "compact_class_index",
+                "compact_class_projections",
+                "module_import_graph",
+                "reference_index",
+                "module_set",
+                "_import_from_names_by_target_module",
+                "_source_index_build_artifacts",
+                "_derived_class_family_index",
+                "declared_receiver_typing",
+                "class_overlap_verdicts",
+                "module_nodes_by_file_path",
+            ):
+                self.__dict__.pop(cached_attr, None)
+            if not keep_signatures:
+                self.__dict__.pop("source_signatures_by_file_path", None)
         if release_module_caches:
+            object.__setattr__(self, "module_node_cache", {})
+            object.__setattr__(self, "ast_target_node_cache", {})
+            object.__setattr__(self, "ast_target_node_cache_is_partial", True)
+            self.__dict__.pop("module_nodes_by_file_path", None)
+            self.__dict__.pop("ast_target_nodes_by_id", None)
+            self.__dict__.pop("_source_index_build_artifacts", None)
             for mod in self.parsed_modules:
                 mod.release_transient_ast_caches()
+
+    @cached_property
+    def module_nodes_by_file_path(self) -> Mapping[str, ast.Module]:
+        """Single-owner lazy AST mapping backed directly by `self.parsed_modules`."""
+        return _LazyParsedModuleAstMap(self.parsed_modules)
 
     module_binding_proof = AliasProperty[RepositoryModuleBindingProof]("product_flow_repository")
 
@@ -440,7 +496,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
     ) -> tuple[CompactModuleClassProjection, ...] | None:
         """Overlay changed modules onto a cached parent projection tuple when available."""
         parent = self._parent_snapshot
-        if parent is None or not self._changed_from_parent:
+        if parent is None:
             return None
         parent_projs: tuple[CompactModuleClassProjection, ...] | None = None
         for key in parent_cache_keys:
@@ -509,11 +565,50 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
     ) -> frozenset[str]:
         """Every name another module imports from `source_module_name` via `from ... import`."""
 
+        if "_import_from_names_by_target_module" in self.__dict__:
+            return frozenset(
+                name
+                for importer_file_path, names in self._import_from_names_by_target_module.get(
+                    source_module_name, ()
+                )
+                if importer_file_path != source_file_path
+                for name in names
+            )
+        cache_key = ("names_imported_from_module", source_module_name)
+        entries = cast(
+            tuple[tuple[str, tuple[str, ...]], ...] | None,
+            self._derived.get(cache_key),
+        )
+        if entries is None:
+            if "_preloaded_module_reference_family" not in self._derived:
+                CollectedFamilyCacheContext.preload_family_batches(
+                    self.parsed_modules, ModuleReferenceFamily
+                )
+                self._derived["_preloaded_module_reference_family"] = True
+            stem = source_module_name.rsplit(".", 1)[-1]
+            pkg_prefix = f"{source_module_name}."
+            found: list[tuple[str, tuple[str, ...]]] = []
+            for other in self.parsed_modules:
+                if other.existing_fact(ModuleImportFromTargets) is None:
+                    ref_batch = other.cached_family_batch(ModuleReferenceFamily)
+                    if ref_batch is not None and ref_batch.items:
+                        if source_module_name not in ref_batch.items[0].imported:
+                            continue
+                    elif (
+                        stem not in other.source
+                        and not other.module_name.startswith(pkg_prefix)
+                    ):
+                        continue
+                for statement, resolved in other.fact(ModuleImportFromTargets).entries:
+                    if resolved == source_module_name:
+                        found.append(
+                            (other.file_path, tuple(alias.name for alias in statement.names))
+                        )
+            entries = tuple(found)
+            self._derived[cache_key] = entries
         return frozenset(
             name
-            for importer_file_path, names in self._import_from_names_by_target_module.get(
-                source_module_name, ()
-            )
+            for importer_file_path, names in entries
             if importer_file_path != source_file_path
             for name in names
         )
@@ -524,24 +619,52 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
             return self.module_import_graph_cache
         parent = self._parent_snapshot
         parsed = self.__dict__.get("parsed_modules")
-        specs_by_path = None
-        if parent is None and parsed is not None:
-            CollectedFamilyCacheContext.preload_family_batches(
-                parsed, TopLevelRuntimeImportSpecsFamily
+        specs_by_path: dict[str, tuple[_TopLevelRuntimeImportSpec, ...]] | None = None
+        parent_graph = (
+            parent.module_import_graph
+            if parent is not None and "module_import_graph" in parent.__dict__
+            else (
+                parent.module_import_graph
+                if parent is not None and self._changed_from_parent
+                else None
             )
-            specs_by_path = {
-                module.file_path: module.family_batch(
-                    TopLevelRuntimeImportSpecsFamily
-                ).items
-                for module in parsed
-            }
+        )
+        if parsed is not None:
+            parent_specs = (
+                None
+                if parent_graph is None
+                else parent_graph.runtime_import_specs_by_file_path
+            )
+            if parent_specs is not None:
+                changed = self._changed_from_parent
+                specs_by_path = {}
+                for module in parsed:
+                    if module.file_path not in changed and module.file_path in parent_specs:
+                        specs_by_path[module.file_path] = parent_specs[module.file_path]
+                    else:
+                        specs_by_path[module.file_path] = module.family_batch(
+                            TopLevelRuntimeImportSpecsFamily
+                        ).items
+            else:
+                CollectedFamilyCacheContext.preload_family_batches(
+                    parsed, TopLevelRuntimeImportSpecsFamily
+                )
+                specs_by_path = {
+                    module.file_path: module.family_batch(
+                        TopLevelRuntimeImportSpecsFamily
+                    ).items
+                    for module in parsed
+                }
         graph = SourceModuleImportGraph(
             source_index=self.source_index,
-            module_nodes_by_file_path=self.module_nodes_by_file_path,
+            module_nodes_by_file_path=(
+                _LazyParsedModuleAstMap(parsed)
+                if parsed is not None
+                else self.module_nodes_by_file_path
+            ),
             runtime_import_specs_by_file_path=specs_by_path,
         )
-        if parent is not None and self._changed_from_parent:
-            parent_graph = parent.module_import_graph
+        if parent_graph is not None and self._changed_from_parent:
             if (
                 len(parent_graph.source_index.files) == len(self.source_index.files)
                 and parent_graph.known_module_names == graph.known_module_names
@@ -561,6 +684,38 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
                 if not edges_changed and "_reachable_by_module" in parent_graph.__dict__:
                     graph.__dict__["_reachable_by_module"] = dict(
                         parent_graph._reachable_by_module
+                    )
+                if (
+                    "_cached_runtime_edges_and_lines" in parent_graph.__dict__
+                    and specs_by_path is not None
+                ):
+                    parent_rt_edges, parent_rt_lines = (
+                        parent_graph._cached_runtime_edges_and_lines
+                    )
+                    rt_edges = dict(parent_rt_edges)
+                    rt_lines = {
+                        edge: line
+                        for edge, line in parent_rt_lines.items()
+                        if edge[0] not in {
+                            sf_by_path[p].module_name
+                            for p in self._changed_from_parent
+                            if p in sf_by_path
+                        }
+                    }
+                    for changed_path in self._changed_from_parent:
+                        sf = sf_by_path.get(changed_path)
+                        if sf is None:
+                            continue
+                        changed_specs = specs_by_path.get(changed_path)
+                        if changed_specs is None:
+                            rt_edges[sf.module_name] = frozenset()
+                        else:
+                            rt_edges[sf.module_name] = graph._edges_from_specs(
+                                sf, changed_specs, rt_lines
+                            )
+                    graph.__dict__["_cached_runtime_edges_and_lines"] = (
+                        rt_edges,
+                        rt_lines,
                     )
         return graph
 
@@ -767,11 +922,6 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
     ) -> CodemodSourceSnapshot:
         """Build from source and semantic indexes proved for that exact source."""
 
-        module_node_cache = {
-            module.file_path: module.__dict__["module"]
-            for module in modules
-            if "module" in module.__dict__
-        }
         nodes_by_id = source_index_artifacts.node_index.nodes_by_target_id
         snapshot = cls(
             source_index=source_index_artifacts.source_index,
@@ -779,7 +929,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
                 module.file_path: module.source for module in modules
             },
             class_family_index=class_family_index,
-            module_node_cache=module_node_cache,
+            module_node_cache={},
             ast_target_node_cache=nodes_by_id,
             ast_target_node_cache_is_partial=(
                 len(nodes_by_id) < len(source_index_artifacts.source_index.ast_targets)
@@ -921,6 +1071,18 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
             module for module in self.parsed_modules if module.file_path not in removed
         )
         existing_class_index = self._existing_class_family_index()
+        parent_snapshot = (
+            self
+            if (
+                "compact_class_projections" in self.__dict__
+                or "overlap_class_projections" in self.__dict__
+                or self._parent_snapshot is None
+            )
+            else self._parent_snapshot
+        )
+        changed_from_parent = (
+            frozenset() if parent_snapshot is self else self._changed_from_parent
+        )
         return type(self)._from_modules_with_indexes(
             remaining,
             (
@@ -933,6 +1095,8 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
             ),
             text_files=self.text_files,
             previous_compact_class_state=self._compact_class_predecessor(),
+            parent_snapshot=parent_snapshot,
+            changed_from_parent=changed_from_parent,
         )
 
     def modules_with_source_overlay(
@@ -1391,6 +1555,18 @@ class NominalEditBatch:
     def planned_rewrites(self) -> tuple[PlannedSourceRewrite, ...]:
         return self.compiler._planned_rewrites_from_physical_edits(self.physical_edits)
 
+    def released(
+        self,
+        *,
+        anchor_snapshot: CodemodSourceSnapshot,
+    ) -> NominalEditBatch:
+        """Drop retained intermediate snapshot references while preserving lowered edits."""
+        detached = NominalEditBatch(compiler=anchor_snapshot, edits=self.edits)
+        for cached_attr in ("windows", "physical_edits", "planned_rewrites"):
+            if cached_attr in self.__dict__:
+                detached.__dict__[cached_attr] = self.__dict__[cached_attr]
+        return detached
+
 
 @dataclass(frozen=True)
 class SourceRewriteBatchContainer(SourceRewriteReferences):
@@ -1764,6 +1940,26 @@ class CodemodPlanDocument(SourceRewriteBatchContainer, CodemodPlanRoot):
     def has_recipes(self) -> bool:
         return bool(self.recipes)
 
+    def declared_target_file_paths(
+        self,
+        snapshot: CodemodSourceSnapshot,
+    ) -> frozenset[str]:
+        """File paths statically declared on this document's recipe operations."""
+        known = snapshot.sources_by_file_path
+        resolved: set[str] = set()
+        for recipe in self.recipes:
+            for operation in recipe.operations:
+                raw = operation.target.file_path
+                if not raw:
+                    continue
+                if raw in known:
+                    resolved.add(raw)
+                    continue
+                candidate = str(Path(raw).resolve())
+                if candidate in known:
+                    resolved.add(candidate)
+        return frozenset(resolved)
+
     @property
     def has_architecture_guards(self) -> bool:
         return not self.combined_guard_suite.is_empty
@@ -1924,16 +2120,16 @@ class CodemodPlanDocumentPreflight:
     ) -> None:
         """Validate rewritten syntax, lexical scopes, and import cycles without building `after_snapshot`."""
         edit_batch = self.required_edit_batch
-        simulation = edit_batch.compiler.simulate_rewrites(
+        rewritten_sources = edit_batch.compiler.validate_rewrites(
             edit_batch.planned_rewrites,
             backend=backend,
         )
         self.base_snapshot.module_import_graph.require_no_newly_introduced_cycles_for_sources(
-            simulation.rewritten_sources
+            rewritten_sources
         )
         require_no_uncovered_cross_repo_consumers(
             tuple(self.rewrite_snapshot.parsed_modules),
-            simulation.rewritten_sources,
+            rewritten_sources,
             frozenset(
                 deletion.file_path
                 for deletion in self.document.source_file_deletions(self.rewrite_snapshot)
@@ -2975,6 +3171,7 @@ class CodemodPlanDocumentSimulation(SourceRewriteSimulationResult):
         """Return a copy that drops the retained intermediate before/after snapshot references."""
         return replace(
             self,
+            edit_batch=self.edit_batch.released(anchor_snapshot=anchor_snapshot),
             after_snapshot_projection=self.after_snapshot_projection.released(
                 anchor_snapshot=anchor_snapshot
             ),
