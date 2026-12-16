@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import ast
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 
 from nominal_refactor_advisor.ast_field_decoders import ParameterAnnotations
@@ -214,69 +214,72 @@ class RepositoryModuleBindingProof(
     """Resolve names past star imports only when source export contracts close them."""
 
     modules: tuple[ParsedModule, ...]
+    _public_export_contracts: dict[str, CompactModulePublicExportContract] = field(
+        default_factory=dict,
+        init=False,
+        repr=False,
+        compare=False,
+    )
+    _star_import_origins: dict[str, tuple[CompactModuleStarImportOrigin, ...]] = field(
+        default_factory=dict,
+        init=False,
+        repr=False,
+        compare=False,
+    )
 
     @cached_property
-    def public_export_contract_by_module_name(
-        self,
-    ) -> dict[str, CompactModulePublicExportContract]:
-        return {
-            module.module_name: module_public_export_contract(module)
-            for module in self.modules
-        }
-
-    @cached_property
-    def module_name_counts(self) -> dict[str, int]:
+    def _modules_by_unique_name(self) -> dict[str, ParsedModule]:
         counts: dict[str, int] = defaultdict(int)
         for module in self.modules:
             counts[module.module_name] += 1
-        return counts
+        return {
+            module.module_name: module
+            for module in self.modules
+            if counts[module.module_name] == 1
+        }
 
     def contains_module(self, module_name: str) -> bool:
-        return self.module_name_counts.get(module_name) == 1
-
-    @cached_property
-    def star_import_origins_by_module_name(
-        self,
-    ) -> dict[str, tuple[CompactModuleStarImportOrigin, ...]]:
-        return {
-            module.module_name: module_star_import_origins(module)
-            for module in self.modules
-        }
+        return module_name in self._modules_by_unique_name
 
     def exposure_for(
         self,
         module_name: str,
         binding_name: str,
     ) -> CompactPublicNameExposure:
-        contract = (
-            self.public_export_contract_by_module_name.get(module_name)
-            if self.contains_module(module_name)
-            else None
-        )
-        return (
-            CompactPublicNameExposure.UNRESOLVED
-            if contract is None
-            else contract.exposure_for(binding_name)
-        )
+        module = self._modules_by_unique_name.get(module_name)
+        if module is None:
+            return CompactPublicNameExposure.UNRESOLVED
+        contract = self._public_export_contracts.get(module_name)
+        if contract is None:
+            contract = module_public_export_contract(module)
+            self._public_export_contracts[module_name] = contract
+        return contract.exposure_for(binding_name)
 
     def star_import_origins_for(
         self,
         module_name: str,
     ) -> tuple[CompactModuleStarImportOrigin, ...]:
-        return (
-            self.star_import_origins_by_module_name[module_name]
-            if self.contains_module(module_name)
-            else ()
-        )
+        cached = self._star_import_origins.get(module_name)
+        if cached is not None:
+            return cached
+        module = self._modules_by_unique_name.get(module_name)
+        if module is None or not module.has_star_import:
+            origins: tuple[CompactModuleStarImportOrigin, ...] = ()
+        else:
+            origins = module_star_import_origins(module)
+        self._star_import_origins[module_name] = origins
+        return origins
 
     def parse_excludes_star_imports(self, module: ParsedModule, name: str) -> bool:
         """Whether no star import in `module` may bind `name`. A parse the
         repository does not list, a script a string literal holds, has only its
         own imports: it excludes a name exactly when it star-imports nothing."""
 
+        if not module.has_star_import:
+            return True
         if self.contains_module(module.module_name):
             return self.star_imports_exclude(module.module_name, name)
-        return not module.has_star_import
+        return False
 
     def unshadowed_builtin_witness(
         self,

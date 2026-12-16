@@ -43,7 +43,11 @@ from nominal_refactor_advisor.lexical_bindings import (
     LEXICAL_SCOPE_BINDING_AUTHORITY,
     ScopeBindingCollector,
 )
-from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
+from nominal_refactor_advisor.module_node_index import (
+    ModuleImportFromTargets,
+    ModuleImportStatements,
+    ModuleNodeIndex,
+)
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.probe_owner import (
     InferredReceiverType,
@@ -115,7 +119,7 @@ class AnsweredMethod:
 
     @cached_property
     def descendants(self) -> frozenset[str]:
-        return frozenset(self.snapshot.required_class_family_index.descendant_symbols(self.symbol))
+        return frozenset(self.snapshot.compact_class_index.descendant_symbols(self.symbol))
 
     @cached_property
     def family(self) -> frozenset[str]:
@@ -128,7 +132,7 @@ class AnsweredMethod:
         """Every family class and every scanned ancestor of one: the classes whose
         bindings a family receiver's lookup can reach."""
 
-        index = self.snapshot.required_class_family_index
+        index = self.snapshot.compact_class_index
         return self.family | frozenset(
             ancestor for symbol in self.family for ancestor in index.ancestor_symbols(symbol)
         )
@@ -139,7 +143,6 @@ class AnsweredMethod:
         and whether any class in `self.lineage` has an unresolved foreign base."""
 
         compact_classes = self.snapshot.compact_class_index.classes_by_symbol
-        scanned = self.snapshot.required_class_family_index.classes_by_symbol
         foreign: set[str] = set()
         opaque = False
         for symbol in self.lineage:
@@ -152,7 +155,7 @@ class AnsweredMethod:
                 qualified = reference.qualified_name
                 if qualified is None:
                     opaque = True
-                elif qualified not in scanned:
+                elif qualified not in compact_classes:
                     foreign.add(qualified)
         return frozenset(foreign), opaque
 
@@ -176,7 +179,7 @@ class AnsweredMethod:
 
         if symbol in self.family or symbol in _UNIVERSAL_SUPERTYPES:
             return True
-        index = self.snapshot.required_class_family_index
+        index = self.snapshot.compact_class_index
         if symbol in index.classes_by_symbol:
             if not self.family.isdisjoint(index.descendant_symbols(symbol)):
                 return True
@@ -190,7 +193,7 @@ class AnsweredMethod:
     def family_declarations(self) -> dict[tuple[str, str], str]:
         """Each family class by the file and qualname that declare it."""
 
-        classes = self.snapshot.required_class_family_index.classes_by_symbol
+        classes = self.snapshot.compact_class_index.classes_by_symbol
         return {
             (classes[symbol].file_path, classes[symbol].qualname): symbol
             for symbol in self.family if symbol in classes
@@ -200,7 +203,7 @@ class AnsweredMethod:
     def overriding(self) -> tuple[str, ...]:
         """The qualnames of descendants that declare the method again."""
 
-        classes = self.snapshot.required_class_family_index.classes_by_symbol
+        classes = self.snapshot.compact_class_index.classes_by_symbol
         return tuple(
             classes[symbol].qualname
             for symbol in self.descendants
@@ -308,7 +311,7 @@ class AnsweredMethod:
 
     @cached_property
     def class_declarations(self) -> dict[tuple[str, str], str]:
-        classes = self.snapshot.required_class_family_index.classes_by_symbol
+        classes = self.snapshot.compact_class_index.classes_by_symbol
         return {(declaration.file_path, declaration.qualname): symbol for symbol, declaration in classes.items()}
 
     def answers(
@@ -362,11 +365,17 @@ class AnsweredMethod:
 
         return site.answer(self, binding)
 
-    def answering_calls(self) -> tuple[AnsweredUse, ...]:
+    def answering_calls(
+        self,
+        *,
+        prevalidate_use: Callable[[AnsweredUse], object] | None = None,
+    ) -> tuple[AnsweredUse, ...]:
         """The uses the member answers, each receiver typed by the class binding, the
         declarations or the checker."""
 
-        return self.answered_uses(self.reaching(self.references()))
+        return self.answered_uses(
+            self.reaching(self.references(), prevalidate_use=prevalidate_use)
+        )
 
     def answering_calls_by_keyword(self, keyword: str) -> tuple[AnsweredUse, ...]:
         """The uses the member answers that can pass `keyword` by name. A call passing
@@ -565,11 +574,15 @@ class AnsweredMethod:
 
         snapshot = self.snapshot
         reachable_paths = self._family_reachable_file_paths
+        attr_pattern = re.compile(
+            rf"(?:\.\s*{re.escape(self.name)}\b|['\"]{re.escape(self.name)}['\"])"
+        )
         receivers: list[TypedReceiver] = []
         for parsed in snapshot.parsed_modules:
             if reachable_paths is not None and parsed.file_path not in reachable_paths:
                 continue
-            if self.name not in parsed.source:
+            source = parsed.source
+            if self.name not in source or attr_pattern.search(source) is None:
                 continue
             index = parsed.fact(ModuleNodeIndex)
             parents = index.parents
@@ -614,14 +627,26 @@ class AnsweredMethod:
 
         raise ValueError(f"{receiver.where} reaches {self.name!r} through super()")
 
-    @cached_property
-    def _mutated_attribute_names(self) -> frozenset[str]:
-        return frozenset().union(
-            *(
-                parsed.fact(_ModuleMutatedAttributesFact).names
-                for parsed in self.snapshot.parsed_modules
-            )
+    def _attribute_name_is_mutated(self, name: str) -> bool:
+        """Whether `name` is assigned or deleted as an attribute anywhere in the snapshot."""
+
+        cache: dict[str, bool] = self.snapshot.retained_operation_derivation(
+            ("answered_method_mutated_attr_cache",), dict
         )
+        cached = cache.get(name)
+        if cached is not None:
+            return cached
+        attr_pattern = re.compile(rf"\.\s*{re.escape(name)}\b")
+        mutated = False
+        for parsed in self.snapshot.parsed_modules:
+            source = parsed.source
+            if name not in source or attr_pattern.search(source) is None:
+                continue
+            if name in parsed.fact(_ModuleMutatedAttributesFact).names:
+                mutated = True
+                break
+        cache[name] = mutated
+        return mutated
 
     def _receiver_is_bound_once(self, parsed: ParsedModule, read: ast.Name) -> bool:
         index = parsed.fact(ModuleNodeIndex)
@@ -630,7 +655,7 @@ class AnsweredMethod:
         name = read.id
         if (
             name not in parsed.fact(_ModuleSingleBoundNamesFact).names
-            or name in self._mutated_attribute_names
+            or self._attribute_name_is_mutated(name)
         ):
             return False
         node: ast.AST | None = index.parents.get(read)
@@ -664,7 +689,7 @@ class AnsweredMethod:
         """Whether `read` refers to an unbound Python module dunder (never a scanned class instance)."""
 
         name = read.id
-        if name not in _MODULE_BUILTIN_DUNDERS or name in self._mutated_attribute_names:
+        if name not in _MODULE_BUILTIN_DUNDERS or self._attribute_name_is_mutated(name):
             return False
         index = parsed.fact(ModuleNodeIndex)
         node: ast.AST | None = index.parents.get(read)
@@ -806,6 +831,8 @@ class AnsweredMethod:
     def reaching(
         self,
         receivers: Sequence[TypedReceiver],
+        *,
+        prevalidate_use: Callable[[AnsweredUse], object] | None = None,
     ) -> list[tuple[TypedReceiver, ReceiverBinding]]:
         """The receivers that are the family, each with what binds it: by the class
         binding, the declarations, then the snapshot's type checker for the rest. A
@@ -819,6 +846,15 @@ class AnsweredMethod:
         untyped: list[ValueError] = []
         snapshot = self.snapshot
         if undeclared or multi_undeclared:
+            if blocking_needs:
+                NeedsInput.refuse_all(
+                    [NeedsInput(need, NeededInput.SOURCE_CHANGE) for need in blocking_needs]
+                )
+            if reached:
+                declared_uses = self.answered_uses(reached)
+                if prevalidate_use is not None:
+                    for use in declared_uses:
+                        prevalidate_use(use)
             all_spans: list[ReceiverSpan] = list(undeclared)
             for _receiver, extra_spans in multi_undeclared:
                 all_spans.extend(extra_spans)
@@ -1821,6 +1857,12 @@ class _DynamicAttributeLookupFact(ParsedModuleFact):
 
     @classmethod
     def derive(cls, module: ParsedModule) -> _DynamicAttributeLookupFact:
+        source = module.source
+        if not any(
+            token in source
+            for token in (*AttributeLookup.LOOKUPS, "__dict__", "vars")
+        ):
+            return cls((), (), (), ())
         syntax_index = module.syntax_index
         namespaces: list[_DynamicLookupSite] = []
         receivers: list[_DynamicLookupSite] = []
@@ -1927,7 +1969,7 @@ def bound_constant_string(
         module_name, _, constant = witness.qualified_name.rpartition(".")
         owner = next((module for module in snapshot.parsed_modules if module.module_name == module_name), None)
         return None if owner is None else _bound_string(owner.module.body, constant)
-    declaration = snapshot.required_class_family_index.classes_by_symbol.get(witness.qualified_name)
+    declaration = snapshot.compact_class_index.classes_by_symbol.get(witness.qualified_name)
     if declaration is None:
         return None
     owner_class = ResolvedClassTarget.from_rewrite_target(
@@ -1985,7 +2027,7 @@ class _FieldLiteralNames:
         own_fields = indexed.own_dataclass_field_names
         if own_fields is None or self.source.field not in own_fields:
             return None
-        family_index = self.snapshot.required_class_family_index
+        family_index = self.snapshot.compact_class_index
         for ancestor in family_index.ancestor_symbols(self.source.class_symbol):
             ancestor_class = compact.get(ancestor)
             if ancestor_class is not None and ancestor_class.own_dataclass_field_names:
@@ -2058,7 +2100,7 @@ class _FieldLiteralNames:
         func = ExpressionReference.decoded(call.func)
         if func.attribute_chain in self.REPLACE_FUNCTIONS:
             return not call.args or self._may_be_family(parsed, call.args[0], family)
-        classes = self.snapshot.required_class_family_index.classes_by_symbol
+        classes = self.snapshot.compact_class_index.classes_by_symbol
         return func.terminal_name == "replace" and any(
             "replace" in classes[symbol].member_binding_names for symbol in family if symbol in classes
         )
@@ -2069,7 +2111,7 @@ class _FieldLiteralNames:
 
         span = ReceiverSpan.of(parsed.file_path, value)
         classes = self.snapshot.type_checker.receiver_types((span,))[span].inferred_instance_classes()
-        index = self.snapshot.required_class_family_index
+        index = self.snapshot.compact_class_index
         lineage = family | {ancestor for symbol in family for ancestor in index.ancestor_symbols(symbol)}
         return not classes or any(symbol in lineage or symbol == "builtins.object" for symbol in classes)
 
@@ -2211,7 +2253,7 @@ class _ClassBody:
 
 
 def _class_node(snapshot: CodemodSourceSnapshot, symbol: str) -> _ClassBody:
-    declaration = snapshot.required_class_family_index.classes_by_symbol[symbol]
+    declaration = snapshot.compact_class_index.classes_by_symbol[symbol]
     scope: ast.AST = snapshot.module_nodes_by_file_path[declaration.file_path]
     for part in declaration.qualname.split("."):
         scope = next(
@@ -2769,7 +2811,7 @@ def _enclosing_class(
         current = parents.get(current)
     if not names:
         return None
-    return snapshot.required_class_family_index.symbol_for(
+    return snapshot.compact_class_index.symbol_for(
         file_path=file_path, qualname=".".join(reversed(names))
     )
 
@@ -3184,30 +3226,26 @@ class _ModuleMethodCallIndexFact(ParsedModuleFact):
         )
 
 
-def _snapshot_closed_method_calls(
+def _closed_method_calls_for_name(
     snapshot: CodemodSourceSnapshot,
-) -> dict[str, tuple[tuple[str, ast.Call], ...] | None]:
-    """Build once per snapshot: method name -> all `(file_path, ast.Call)` or `None` if non-call use exists."""
+    method_name: str,
+) -> tuple[tuple[str, ast.Call], ...] | None:
+    """Resolve closed method calls for one method name, scanning only modules mentioning it."""
 
-    def _build() -> dict[str, tuple[tuple[str, ast.Call], ...] | None]:
-        non_call: set[str] = set()
-        calls: dict[str, list[tuple[str, ast.Call]]] = {}
+    def _build() -> tuple[tuple[str, ast.Call], ...] | None:
+        entries: list[tuple[str, ast.Call]] = []
         for mod in snapshot.parsed_modules:
+            if method_name not in mod.source:
+                continue
             fact = mod.fact(_ModuleMethodCallIndexFact)
-            non_call.update(fact.non_call_attrs)
-            for attr_name, mod_calls in fact.calls_by_attr.items():
-                if attr_name in non_call:
-                    continue
-                bucket = calls.setdefault(attr_name, [])
-                for call in mod_calls:
-                    bucket.append((mod.file_path, call))
-        result: dict[str, tuple[tuple[str, ast.Call], ...] | None] = {}
-        for attr_name, entries in calls.items():
-            result[attr_name] = None if attr_name in non_call else tuple(entries)
-        return result
+            if method_name in fact.non_call_attrs:
+                return None
+            for call in fact.calls_by_attr.get(method_name, ()):
+                entries.append((mod.file_path, call))
+        return tuple(entries)
 
     return snapshot.retained_operation_derivation(
-        (_ModuleMethodCallIndexFact, "closed_method_calls"),
+        (_ModuleMethodCallIndexFact, "closed_method_calls_for_name", method_name),
         _build,
     )
 
@@ -3326,8 +3364,8 @@ def closed_parameter_call_argument_spans(
                 local_spans.append(ReceiverSpan.of(parsed.file_path, arg_expr))
             if local_spans:
                 return tuple(dict.fromkeys(local_spans))
-    # Subcase 2b: O(1) lookup of globally closed method calls across the snapshot.
-    closed_entries = _snapshot_closed_method_calls(snapshot).get(fn.name)
+    # Subcase 2b: lazy per-name lookup of globally closed method calls across the snapshot.
+    closed_entries = _closed_method_calls_for_name(snapshot, fn.name)
     if not closed_entries:
         return None
     global_spans: list[ReceiverSpan] = []
@@ -3370,28 +3408,23 @@ def _snapshot_import_adjacency(snapshot: CodemodSourceSnapshot) -> _ModuleImport
         parsed_by_module = {m.module_name: m for m in snapshot.parsed_modules}
         parsed_by_file = {m.file_path: m for m in snapshot.parsed_modules}
         module_by_file = {m.file_path: m.module_name for m in snapshot.parsed_modules}
+        top_level_edges = graph.import_edges_by_module
         imports_sets: dict[str, set[str]] = {name: set() for name in parsed_by_module}
         importers_sets: dict[str, set[str]] = {name: set() for name in parsed_by_module}
         for parsed in snapshot.parsed_modules:
-            source_file = graph.source_file_for_path(parsed.file_path)
-            if source_file is None:
-                continue
-            edges = set(graph.import_edges_for_source_file(source_file))
+            edges = set(top_level_edges.get(parsed.module_name, ()))
             if _INDENTED_IMPORT_RE.search(parsed.source) is not None:
-                fact = parsed.fact(_ModuleSymbolAccessFact)
-                for imported in fact.import_targets:
-                    edges.update(graph.known_import_targets(imported))
-                for level, raw_mod, pairs in fact.from_imports:
-                    resolved = parsed.module_path_identity.resolve_import_from_module(
-                        imported_module=raw_mod,
-                        level=level,
-                    )
-                    if resolved is None:
-                        continue
+                stmts = parsed.fact(ModuleImportStatements)
+                from_stmts = frozenset(stmts.import_froms)
+                for stmt in stmts.inner_imports:
+                    if stmt not in from_stmts:
+                        for alias in stmt.names:
+                            edges.update(graph.known_import_targets(alias.name))
+                for stmt, resolved in parsed.fact(ModuleImportFromTargets).entries:
                     edges.update(graph.known_import_targets(resolved))
-                    for orig, _bound in pairs:
-                        if orig != "*":
-                            candidate = f"{resolved}.{orig}"
+                    for alias in stmt.names:
+                        if alias.name != "*":
+                            candidate = f"{resolved}.{alias.name}"
                             if candidate in parsed_by_module:
                                 edges.add(candidate)
             edges.discard(parsed.module_name)

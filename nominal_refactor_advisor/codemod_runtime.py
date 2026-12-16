@@ -64,6 +64,7 @@ from nominal_refactor_advisor.module_node_index import (
     ModuleImportStatements,
 )
 from nominal_refactor_advisor.ast_tools import (
+    CollectedFamilyCacheContext,
     ParsedModule,
     ParsedModuleSourceProjection,
     PythonModulePathAuthority,
@@ -100,7 +101,10 @@ from nominal_refactor_advisor.codemod_authority_claims import (
     AuthorityClaimSourceIndexResolver,
     SourceCreationConflictPreflightDetail,
 )
-from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
+from nominal_refactor_advisor.codemod_import_graph import (
+    SourceModuleImportGraph,
+    TopLevelRuntimeImportSpecsFamily,
+)
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
@@ -375,6 +379,37 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
             return (self.overlap_class_projections, self.overlap_class_index)
         return self._previous_compact_class_state
 
+    def release_predecessor_links(self) -> None:
+        """Materialize incremental indexes from parent state, then detach predecessor links."""
+        parent = self._parent_snapshot
+        parent_had_compact = (
+            parent is not None and "compact_class_index" in parent.__dict__
+        )
+        if parent is not None:
+            _ = self.module_import_graph
+        if self._previous_compact_class_state is not None:
+            if parent_had_compact or "compact_class_index" in self.__dict__:
+                _ = self.compact_class_index
+            else:
+                _ = self.overlap_class_index
+            object.__setattr__(self, "_previous_compact_class_state", None)
+        if parent is not None:
+            object.__setattr__(self, "_parent_snapshot", None)
+            object.__setattr__(self, "_changed_from_parent", frozenset())
+
+    def release_transient_caches(self, *, release_module_caches: bool = False) -> None:
+        """Clear per-snapshot operation/derivation caches to bound multi-wave RSS."""
+        self._operation_derivations.clear()
+        self._derived.clear()
+        self._direct_class_declaration_indexes_by_file_path.clear()
+        self._class_reference_resolvers_by_parse.clear()
+        self._parsed_modules_by_file_path.clear()
+        self._module_lexical_dependency_projections_by_file_path.clear()
+        self._projected_states.clear()
+        if release_module_caches:
+            for mod in self.parsed_modules:
+                mod.release_transient_ast_caches()
+
     module_binding_proof = AliasProperty[RepositoryModuleBindingProof]("product_flow_repository")
 
     @cached_property
@@ -396,10 +431,52 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
             class_index=self.required_class_family_index,
         )
 
+    def _incremental_class_projections(
+        self,
+        *,
+        parent_cache_keys: tuple[str, ...],
+        collect: Callable[[tuple[ParsedModule, ...]], Iterable[CompactModuleClassProjection]],
+    ) -> tuple[CompactModuleClassProjection, ...] | None:
+        """Overlay changed modules onto a cached parent projection tuple when available."""
+        parent = self._parent_snapshot
+        if parent is None or not self._changed_from_parent:
+            return None
+        parent_projs: tuple[CompactModuleClassProjection, ...] | None = None
+        for key in parent_cache_keys:
+            cached = parent.__dict__.get(key)
+            if cached is not None:
+                parent_projs = cached
+                break
+        if parent_projs is None:
+            return None
+        changed = self._changed_from_parent
+        parent_by_path = {proj.file_path: proj for proj in parent_projs}
+        changed_modules = tuple(
+            mod for mod in self.parsed_modules if mod.file_path in changed
+        )
+        updated_by_path = {
+            proj.file_path: proj for proj in collect(changed_modules)
+        }
+        if not all(
+            mod.file_path in updated_by_path or mod.file_path in parent_by_path
+            for mod in self.parsed_modules
+        ):
+            return None
+        return tuple(
+            updated_by_path.get(mod.file_path) or parent_by_path[mod.file_path]
+            for mod in self.parsed_modules
+        )
+
     @cached_property
     def compact_class_projections(self) -> tuple[CompactModuleClassProjection, ...]:
         """This source state's compact class declarations, one per module."""
 
+        reused = self._incremental_class_projections(
+            parent_cache_keys=("compact_class_projections",),
+            collect=CompactModuleClassProjectionFamily.collect_modules,
+        )
+        if reused is not None:
+            return reused
         return tuple(CompactModuleClassProjectionFamily.collect_modules(self.parsed_modules))
 
     @cached_property
@@ -444,11 +521,24 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
     def module_import_graph(self) -> SourceModuleImportGraph:
         if self.module_import_graph_cache is not None:
             return self.module_import_graph_cache
+        parent = self._parent_snapshot
+        parsed = self.__dict__.get("parsed_modules")
+        specs_by_path = None
+        if parent is None and parsed is not None:
+            CollectedFamilyCacheContext.preload_family_batches(
+                parsed, TopLevelRuntimeImportSpecsFamily
+            )
+            specs_by_path = {
+                module.file_path: module.family_batch(
+                    TopLevelRuntimeImportSpecsFamily
+                ).items
+                for module in parsed
+            }
         graph = SourceModuleImportGraph(
             source_index=self.source_index,
             module_nodes_by_file_path=self.module_nodes_by_file_path,
+            runtime_import_specs_by_file_path=specs_by_path,
         )
-        parent = self._parent_snapshot
         if parent is not None and self._changed_from_parent:
             parent_graph = parent.module_import_graph
             if (
@@ -492,6 +582,12 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
 
         if "compact_class_projections" in self.__dict__:
             return self.compact_class_projections
+        reused = self._incremental_class_projections(
+            parent_cache_keys=("compact_class_projections", "overlap_class_projections"),
+            collect=CompactModuleClassProjectionFamily.collect_overlap_modules,
+        )
+        if reused is not None:
+            return reused
         return tuple(
             CompactModuleClassProjectionFamily.collect_overlap_modules(self.parsed_modules)
         )
@@ -675,6 +771,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
             for module in modules
             if "module" in module.__dict__
         }
+        nodes_by_id = source_index_artifacts.node_index.nodes_by_target_id
         snapshot = cls(
             source_index=source_index_artifacts.source_index,
             sources_by_file_path={
@@ -682,7 +779,10 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
             },
             class_family_index=class_family_index,
             module_node_cache=module_node_cache,
-            ast_target_node_cache=source_index_artifacts.node_index.nodes_by_target_id,
+            ast_target_node_cache=nodes_by_id,
+            ast_target_node_cache_is_partial=(
+                len(nodes_by_id) < len(source_index_artifacts.source_index.ast_targets)
+            ),
             module_import_graph_cache=None,
             _retained_product_flow_repository=retained_product_flow_repository,
             _previous_compact_class_state=previous_compact_class_state,
@@ -693,6 +793,14 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
         snapshot._parsed_modules_by_file_path.update(
             (module.file_path, module) for module in modules
         )
+        by_path = snapshot._parsed_modules_by_file_path
+        index_files = source_index_artifacts.source_index.files
+        if len(by_path) == len(index_files) and all(
+            sf.file_path in by_path for sf in index_files
+        ):
+            snapshot.__dict__["parsed_modules"] = tuple(
+                by_path[sf.file_path] for sf in index_files
+            )
         return snapshot
 
     def with_virtual_sources(
@@ -750,9 +858,15 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
     def _source_index_build_artifacts(self) -> SourceIndexBuildArtifacts:
         """Recover the exact source-index artifacts already held by this snapshot."""
 
+        cached = self.ast_target_node_cache
+        nodes = (
+            dict(cached)
+            if cached is not None
+            else dict(self.ast_target_nodes_by_id)
+        )
         return SourceIndexBuildArtifacts(
             source_index=self.source_index,
-            node_index=AstTargetNodeIndex(dict(self.ast_target_nodes_by_id)),
+            node_index=AstTargetNodeIndex(nodes),
         )
 
     def with_source_file_creations(
@@ -2711,6 +2825,22 @@ class CodemodAfterSnapshotProjection:
     deleted_file_paths: tuple[str, ...] = ()
     text_file_rewrites: tuple[TextFileRewrite, ...] = ()
 
+    def released(
+        self,
+        *,
+        anchor_snapshot: CodemodSourceSnapshot,
+    ) -> CodemodAfterSnapshotProjection:
+        """Drop retained intermediate snapshot references in favor of the long-lived anchor snapshot."""
+        detached = CodemodAfterSnapshotProjection(
+            base_snapshot=anchor_snapshot,
+            source_overlay_by_file_path={},
+            deleted_file_paths=self.deleted_file_paths,
+            text_file_rewrites=self.text_file_rewrites,
+        )
+        if "source_state_id" in self.__dict__:
+            detached.__dict__["source_state_id"] = self.__dict__["source_state_id"]
+        return detached
+
     @cached_property
     def source_state_id(self) -> str:
         if (
@@ -2836,6 +2966,19 @@ class CodemodPlanDocumentSimulation(SourceRewriteSimulationResult):
     def required_after_snapshot(self) -> CodemodSourceSnapshot:
         return self.after_snapshot_projection.snapshot
 
+    def without_retained_snapshot(
+        self,
+        *,
+        anchor_snapshot: CodemodSourceSnapshot,
+    ) -> CodemodPlanDocumentSimulation:
+        """Return a copy that drops the retained intermediate before/after snapshot references."""
+        return replace(
+            self,
+            after_snapshot_projection=self.after_snapshot_projection.released(
+                anchor_snapshot=anchor_snapshot
+            ),
+        )
+
     def with_additional_clean_guard_report(
         self,
         additional_report: ArchitectureGuardReport,
@@ -2878,6 +3021,19 @@ class CodemodPlanSequenceStageReport(
     )
     before_source_index: SourceIndex
     after_source_index: SourceIndex
+
+    def without_retained_snapshot(
+        self,
+        *,
+        anchor_snapshot: CodemodSourceSnapshot,
+    ) -> CodemodPlanSequenceStageReport:
+        """Drop retained intermediate snapshot references from this committed stage report."""
+        return replace(
+            self,
+            document_simulation=self.document_simulation.without_retained_snapshot(
+                anchor_snapshot=anchor_snapshot
+            ),
+        )
 
 
 @dataclass(frozen=True)

@@ -16,7 +16,7 @@ from functools import cached_property
 
 from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
+    AstFreeCollectedFamily,
     CollectedFamilyCacheContext,
     ParsedModule,
 )
@@ -116,7 +116,7 @@ class _RuntimeImportSpecsVisitor(ShallowAstNodeProbe):
             )
 
 
-class TopLevelRuntimeImportSpecsFamily(CollectedFamily[_TopLevelRuntimeImportSpec]):
+class TopLevelRuntimeImportSpecsFamily(AstFreeCollectedFamily[_TopLevelRuntimeImportSpec]):
     """Disk-cached top-level runtime import specs per module."""
 
     item_type = _TopLevelRuntimeImportSpec
@@ -357,10 +357,10 @@ class SourceModuleImportGraph:
         module_node = self.module_nodes_by_file_path.get(source_file.file_path)
         if module_node is None:
             return frozenset()
-        edges: set[str] = set()
+        visitor = _RuntimeStatementEdgesVisitor(self, source_file)
         for statement in module_node.body:
-            edges.update(self.statement_edges(source_file, statement))
-        return frozenset(edges)
+            visitor.visit(statement)
+        return frozenset(visitor.edges)
 
     def statement_edges(
         self,

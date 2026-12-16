@@ -184,13 +184,13 @@ def _release_superseded_snapshot_caches(
     previous: CodemodSourceSnapshot,
     current: CodemodSourceSnapshot,
 ) -> None:
-    """Drop transient AST caches on superseded parses and return freed arenas to the OS."""
+    """Detach predecessor snapshot chains and drop superseded transient AST caches."""
+    current.release_predecessor_links()
     live_ids = {id(mod) for mod in current.parsed_modules}
     for mod in previous.parsed_modules:
         if id(mod) not in live_ids:
             mod.release_transient_ast_caches()
-    gc.collect()
-    release_process_heap_pages()
+    previous.release_transient_caches()
 
 
 @dataclass(frozen=True)
@@ -523,6 +523,7 @@ def _execute_disjoint_waves(
     items: Sequence[_WaveStepSpec],
     snapshot: CodemodSourceSnapshot,
     *,
+    anchor_snapshot: CodemodSourceSnapshot | None = None,
     round_index: int = 1,
     skipped_steps: list[SkippedCodemodStep],
     budget: _ChainTimeBudget = _ChainTimeBudget(),
@@ -538,6 +539,7 @@ def _execute_disjoint_waves(
     wave hits a cross-file interaction.
     """
     active_snapshot = snapshot
+    retained_anchor = snapshot if anchor_snapshot is None else anchor_snapshot
     proved_documents: list[CodemodPlanDocument] = []
     proved_operations: list[RefactorRecipeOperation] = []
     stage_reports: list[CodemodPlanSequenceStageReport] = []
@@ -643,7 +645,10 @@ def _execute_disjoint_waves(
                     for recipe in doc.recipes
                     for op in recipe.operations
                 )
-                stage_reports.extend(multi_sim.stage_reports)
+                stage_reports.extend(
+                    report.without_retained_snapshot(anchor_snapshot=retained_anchor)
+                    for report in multi_sim.stage_reports
+                )
                 changed_files.update(multi_sim.simulation.rewritten_sources)
                 deleted_files.update(multi_sim.simulation.deleted_file_paths)
                 waves_executed += 1
@@ -744,7 +749,9 @@ def _execute_disjoint_waves(
                 for recipe in pf.document.recipes
                 for op in recipe.operations
             )
-            stage_reports.append(stage_report)
+            stage_reports.append(
+                stage_report.without_retained_snapshot(anchor_snapshot=retained_anchor)
+            )
             changed_files.update(
                 stage_report.document_simulation.simulation.rewritten_sources
             )
@@ -3514,32 +3521,23 @@ class ChainCodemodVerb(CodemodCliVerb):
         next_step_index = 1
         budget_exhausted = False
         remaining_step_count = 0
-        query_index: RepositoryQueryIndex | None = None
+        cumulative_changed_paths: set[str] = set()
+        cumulative_deleted_paths: set[str] = set()
 
-        def _ensure_query_index() -> RepositoryQueryIndex:
-            nonlocal query_index
-            if query_index is None:
-                query_index = RepositoryQueryIndex.load(primary_root, include_tests=False)
-            return query_index
-
-        def _overlay_query_index(
-            index: RepositoryQueryIndex,
-            current_snapshot: CodemodSourceSnapshot,
-            changed_paths: frozenset[str],
-            deleted_paths: frozenset[str],
-        ) -> RepositoryQueryIndex:
-            if not changed_paths and not deleted_paths:
+        def _load_current_query_index() -> RepositoryQueryIndex:
+            index = RepositoryQueryIndex.load(primary_root, include_tests=False)
+            if not cumulative_changed_paths and not cumulative_deleted_paths:
                 return index
             changed_mods = tuple(
                 mod
-                for mod in current_snapshot.parsed_modules
-                if mod.file_path in changed_paths
+                for mod in active_snapshot.parsed_modules
+                if mod.file_path in cumulative_changed_paths
                 and Path(mod.file_path).is_relative_to(primary_root)
                 and prod_policy.allows_file_path(Path(mod.file_path))
             )
             scoped_deleted = frozenset(
                 path
-                for path in deleted_paths
+                for path in cumulative_deleted_paths
                 if Path(path).is_relative_to(primary_root)
             )
             if not changed_mods and not scoped_deleted:
@@ -3561,12 +3559,14 @@ class ChainCodemodVerb(CodemodCliVerb):
                     f"fixpoint round 1/{max_rounds}: discovering net-negative targets"
                 )
                 plan = LeverageQueryVerb.collect_chain_plan(
-                    _ensure_query_index(),
+                    _load_current_query_index(),
                     subtrees=subtrees,
                     min_net_loc=min_net_loc,
                     limit=round_limit,
                 )
                 initial_tokens = [list(step) for step in plan.steps]
+                del plan
+                release_process_heap_pages()
                 if not initial_tokens:
                     raise ValueError(
                         f"chain --fixpoint discovered 0 net-negative steps under {primary_root}"
@@ -3591,18 +3591,21 @@ class ChainCodemodVerb(CodemodCliVerb):
                         f"fixpoint round {round_idx}/{max_rounds}: re-discovering cascading targets"
                     )
                     plan = LeverageQueryVerb.collect_chain_plan(
-                        _ensure_query_index(),
+                        _load_current_query_index(),
                         subtrees=subtrees,
                         min_net_loc=min_net_loc,
                         limit=round_limit,
                         exclude_step_keys=frozenset(attempted_step_keys),
                     )
-                    if not plan.steps:
+                    discovered_steps = plan.steps
+                    del plan
+                    release_process_heap_pages()
+                    if not discovered_steps:
                         CodemodProgress.phase(
                             f"fixpoint reached after round {rounds_executed}: 0 new targets"
                         )
                         break
-                    round_tokens = plan.steps
+                    round_tokens = discovered_steps
 
                 attempted_step_keys.update(tuple(tokens) for tokens in round_tokens)
                 items = _parse_chain_step_items(
@@ -3616,6 +3619,7 @@ class ChainCodemodVerb(CodemodCliVerb):
                 outcome = _execute_disjoint_waves(
                     items,
                     active_snapshot,
+                    anchor_snapshot=snapshot,
                     round_index=round_idx,
                     skipped_steps=skipped_steps,
                     budget=budget,
@@ -3662,12 +3666,10 @@ class ChainCodemodVerb(CodemodCliVerb):
                     break
 
                 if round_idx < max_rounds:
-                    query_index = _overlay_query_index(
-                        _ensure_query_index(),
-                        active_snapshot,
-                        outcome.changed_file_paths,
-                        outcome.deleted_file_paths,
-                    )
+                    cumulative_changed_paths.update(outcome.changed_file_paths)
+                    cumulative_deleted_paths.update(outcome.deleted_file_paths)
+                    cumulative_changed_paths.difference_update(outcome.deleted_file_paths)
+                    active_snapshot.release_transient_caches(release_module_caches=True)
                     gc.collect()
                     release_process_heap_pages()
 

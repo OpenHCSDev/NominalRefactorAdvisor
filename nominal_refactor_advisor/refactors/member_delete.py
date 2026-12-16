@@ -106,7 +106,7 @@ class DeletedMember(FamilyMember):
         """The class the family starts at: the one ancestor of `named` that declares the member
         with no declaring class above it, or `named` when no ancestor declares it."""
 
-        index = snapshot.required_class_family_index
+        index = snapshot.compact_class_index
         classes = index.classes_by_symbol
         declaring = {
             symbol: ancestor

@@ -46,7 +46,7 @@ from nominal_refactor_advisor.ast_projection import (
     ShallowAstNodeProbe,
 )
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_payload import (
@@ -141,8 +141,8 @@ class FamilyMember(NamedFamilyMember, ABC):
             )
 
     @cached_property
-    def index(self) -> ClassFamilyIndex:
-        return self.snapshot.required_class_family_index
+    def index(self) -> CompactClassFamilyIndex:
+        return self.snapshot.compact_class_index
 
     @cached_property
     def foreign_bases(self) -> tuple[tuple[str, str, str], ...]:
