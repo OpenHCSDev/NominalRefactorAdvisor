@@ -298,6 +298,23 @@ class ForgottenCapabilityCandidate:
                 forgetters.append(member)
             else:
                 refusals.append(refusal)
+        if len(holders) < _MIN_HOLDERS:
+            return None
+        holders_set = frozenset(holders)
+        members_set = frozenset(members)
+        if any(
+            sub_symbol in classes
+            and _is_family_base(classes[sub_symbol])
+            and holders_set
+            <= (
+                sub_members := frozenset(
+                    _family_members(class_index, sub_symbol, members_cache)
+                )
+            )
+            and sub_members < members_set
+            for sub_symbol in class_index.descendant_symbols(base_symbol)
+        ):
+            return None
         candidate = cls(
             base=base,
             mixin=mixin,
