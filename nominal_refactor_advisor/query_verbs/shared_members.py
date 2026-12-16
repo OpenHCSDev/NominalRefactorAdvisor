@@ -245,6 +245,9 @@ class BaseKind(SharedKind):
     """Direct bases: equal when they resolve to the same class."""
 
     label = "base"
+    _UNCOMPOSABLE_BASES: ClassVar[frozenset[str]] = frozenset(
+        {"typing.Generic", "typing_extensions.Generic"}
+    )
 
     @classmethod
     def next_command(cls, declarations: tuple[Declaration, ...], sources: tuple[str, ...], root: str) -> str:
@@ -258,6 +261,8 @@ class BaseKind(SharedKind):
     ) -> Iterator[Declaration]:
         del index
         for base in record.resolved_bases:
+            if base in cls._UNCOMPOSABLE_BASES:
+                continue
             yield Declaration(base.rsplit(".", 1)[-1], base)
 
 
