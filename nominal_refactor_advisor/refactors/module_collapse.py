@@ -1064,9 +1064,7 @@ def _require_not_public_or_dynamic_entry(
             f"cannot {verb_label} {source_module!r}: module has an `if __name__ == '__main__':` guard"
         )
     entry_points = ProjectEntryPoints.declared_for(Path(fact.file_path) for fact in all_facts)
-    if source_module in entry_points.module_names or any(
-        source_module.startswith(f"{entry}.") for entry in entry_points.module_names
-    ):
+    if entry_points.protects(source_module):
         raise ValueError(
             f"cannot {verb_label} {source_module!r}: declared as a pyproject entry point or public-module"
         )

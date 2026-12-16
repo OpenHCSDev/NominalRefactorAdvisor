@@ -2255,14 +2255,15 @@ def _nearest_pyproject_for_dir(directory: Path) -> Path | None:
     return DeclaredRoot.nearest_pyproject(directory)
 
 
+def _entry_point_module_name(target: str) -> str:
+    """Return the dotted module name portion of a pyproject entry-point target."""
+
+    return target.partition("[")[0].partition(":")[0].strip()
+
+
 @ScanCache.cached
-def _pyproject_entry_point_modules(pyproject: Path) -> frozenset[str]:
-    declared = {
-        target.partition(":")[0].strip()
-        for _name, target in ProjectEntryPoints.declared_targets(pyproject)
-    }
-    declared.update(DeclaredRoot.public_modules_for(pyproject))
-    return frozenset(declared)
+def _pyproject_entry_points(pyproject: Path) -> ProjectEntryPoints:
+    return ProjectEntryPoints.from_pyproject(pyproject)
 
 
 @ScanCache.cached
@@ -2334,11 +2335,37 @@ def _manifest_entry_point_targets(
 
 @dataclass(frozen=True)
 class ProjectEntryPoints:
-    """Module names a project declares as entry points in its pyproject.toml."""
+    """Exact entry-point modules and public package prefixes declared in pyproject.toml.
+
+    Entry points (`[project.scripts]`, `[project.gui-scripts]`, `[project.entry-points.*]`,
+    and expanded YAML plugin manifests) protect only their exact declared module (`module_names`);
+    only `[tool.nominal-refactor-advisor] public-modules` (`public_prefixes`) protects an entire
+    package subtree.
+    """
 
     module_names: frozenset[str]
+    public_prefixes: frozenset[str] = frozenset()
 
     SCRIPT_TABLES = ("scripts", "gui-scripts")
+
+    def protects(self, module_name: str) -> bool:
+        """True when `module_name` is an exact declared entry point or under a declared `public-modules` prefix."""
+
+        if module_name in self.module_names or module_name in self.public_prefixes:
+            return True
+        return any(module_name.startswith(f"{prefix}.") for prefix in self.public_prefixes)
+
+    @classmethod
+    def from_pyproject(cls, pyproject: Path) -> ProjectEntryPoints:
+        modules = frozenset(
+            module_name
+            for _name, target in cls.declared_targets(pyproject)
+            if (module_name := _entry_point_module_name(target))
+        )
+        return cls(
+            module_names=modules,
+            public_prefixes=DeclaredRoot.public_modules_for(pyproject),
+        )
 
     @classmethod
     def declared_for(cls, source_paths: Iterable[Path]) -> ProjectEntryPoints:
@@ -2349,23 +2376,24 @@ class ProjectEntryPoints:
                 for directory in parent_dirs
                 if (pyproject := _nearest_pyproject_for_dir(directory)) is not None
             }
-            names: set[str] = set()
-            for pyproject in sorted(pyprojects):
-                names.update(_pyproject_entry_point_modules(pyproject))
-            return cls(frozenset(names))
-        pyprojects = {
-            pyproject
-            for source_path in source_paths
-            if (pyproject := DeclaredRoot.nearest_pyproject(source_path)) is not None
-        }
-        names = set()
-        for pyproject in sorted(pyprojects):
-            names.update(
-                target.partition(":")[0].strip()
-                for _name, target in cls.declared_targets(pyproject)
-            )
-            names.update(DeclaredRoot.public_modules_for(pyproject))
-        return cls(frozenset(names))
+            per_file = tuple(_pyproject_entry_points(pyproject) for pyproject in sorted(pyprojects))
+        else:
+            pyprojects = {
+                pyproject
+                for source_path in source_paths
+                if (pyproject := DeclaredRoot.nearest_pyproject(source_path)) is not None
+            }
+            per_file = tuple(cls.from_pyproject(pyproject) for pyproject in sorted(pyprojects))
+        if not per_file:
+            return cls(frozenset(), frozenset())
+        if len(per_file) == 1:
+            return per_file[0]
+        names: set[str] = set()
+        prefixes: set[str] = set()
+        for entry in per_file:
+            names.update(entry.module_names)
+            prefixes.update(entry.public_prefixes)
+        return cls(frozenset(names), frozenset(prefixes))
 
     @classmethod
     def declared_targets(cls, pyproject: Path) -> tuple[tuple[str, str], ...]:
@@ -2516,11 +2544,7 @@ class UnreachedModules:
             for module in facts
             if not module.is_package_entry_file
             and not module.runs_as_script
-            and module.module_name not in entry_points.module_names
-            and not any(
-                module.module_name.startswith(f"{entry}.")
-                for entry in entry_points.module_names
-            )
+            and not entry_points.protects(module.module_name)
             and not reached_by[module.module_name] - {module.module_name}
             and not any(
                 walk.walks(module.module_name) or walk.walks_file_path(module.file_path)
