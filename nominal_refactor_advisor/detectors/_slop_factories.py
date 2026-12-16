@@ -601,6 +601,45 @@ class SingleConsumerMixinDetector(_SlopFactoryDetector):
         projections: Sequence[SlopFactoryModuleProjection],
         in_scope_paths: frozenset[str],
     ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
+        classes_by_symbol = class_index.classes_by_symbol
+        if in_scope_paths:
+            in_scope_syms = {
+                sym
+                for sym, cls_decl in classes_by_symbol.items()
+                if cls_decl.file_path in in_scope_paths
+                and not is_test_module_path(cls_decl.file_path)
+            }
+            candidate_set = set(in_scope_syms)
+            for sym in in_scope_syms:
+                for anc in class_index.ancestor_symbols(sym):
+                    if anc in classes_by_symbol:
+                        candidate_set.add(anc)
+            candidate_syms = sorted(candidate_set)
+        else:
+            candidate_syms = sorted(classes_by_symbol)
+
+        raw_pairs: list[tuple[CompactIndexedClass, CompactIndexedClass]] = []
+        for sym in candidate_syms:
+            cls = classes_by_symbol[sym]
+            if is_test_module_path(cls.file_path):
+                continue
+            concrete_descendants = [
+                desc_cls
+                for desc_sym in class_index.descendant_symbols(sym)
+                if (desc_cls := classes_by_symbol.get(desc_sym)) is not None
+                and not desc_cls.is_abstract
+                and not is_test_module_path(desc_cls.file_path)
+            ]
+            if len(concrete_descendants) != 1:
+                continue
+            sole_child = concrete_descendants[0]
+            if _path_outside_scope((cls.file_path, sole_child.file_path), in_scope_paths):
+                continue
+            raw_pairs.append((cls, sole_child))
+
+        if not raw_pairs:
+            return []
+
         open_ext = frozenset(
             sym for proj in projections for sym in proj.open_extension_symbols
         )
@@ -617,22 +656,7 @@ class SingleConsumerMixinDetector(_SlopFactoryDetector):
             name: frozenset(owners) for name, owners in ref_owners_mut.items()
         }
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
-        for sym in sorted(class_index.classes_by_symbol):
-            cls = class_index.classes_by_symbol[sym]
-            if is_test_module_path(cls.file_path):
-                continue
-            concrete_descendants = [
-                desc_cls
-                for desc_sym in class_index.descendant_symbols(sym)
-                if (desc_cls := class_index.classes_by_symbol.get(desc_sym)) is not None
-                and not desc_cls.is_abstract
-                and not is_test_module_path(desc_cls.file_path)
-            ]
-            if len(concrete_descendants) != 1:
-                continue
-            sole_child = concrete_descendants[0]
-            if _path_outside_scope((cls.file_path, sole_child.file_path), in_scope_paths):
-                continue
+        for cls, sole_child in raw_pairs:
             if not _is_single_consumer_mixin_candidate(
                 cls,
                 sole_child,

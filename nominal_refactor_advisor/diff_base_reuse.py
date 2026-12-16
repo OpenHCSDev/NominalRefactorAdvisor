@@ -28,6 +28,7 @@ from nominal_refactor_advisor.ast_tools import (
 )
 from nominal_refactor_advisor.cache_checkout import (
     checkout_relative_path,
+    checkout_relative_paths,
     semantic_root_labels,
 )
 from nominal_refactor_advisor.detectors._base import IssueDetector
@@ -45,13 +46,17 @@ def relative_module_sources_digest(
     """Checkout-relative digest of parsed module sources so worktrees share merge-base keys."""
 
     digest = hashlib.blake2s(digest_size=16)
+    rel_paths = checkout_relative_paths(
+        tuple(module.path for module in modules),
+        roots,
+    )
     entries = sorted(
         (
-            checkout_relative_path(module.path, roots),
+            rel_path,
             module.module_name,
             module.source_signature,
         )
-        for module in modules
+        for rel_path, module in zip(rel_paths, modules, strict=True)
     )
     for entry in entries:
         digest.update(("\0".join(entry) + "\n").encode("utf-8"))

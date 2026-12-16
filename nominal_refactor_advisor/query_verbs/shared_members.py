@@ -26,7 +26,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import ClassVar, cast
-from weakref import finalize
+from weakref import ReferenceType, finalize, ref
 
 from metaclass_registry import AutoRegisterMeta
 
@@ -78,7 +78,23 @@ class _PlainClassLayout(_ClassLayout):
     """Ordinary non-dataclass, non-special classes."""
 
 
+_ANCESTOR_BASE_SHORT_NAMES_CACHE: dict[
+    int, tuple[ReferenceType[RepositoryQueryIndex], dict[str, frozenset[str]]]
+] = {}
+
+
 def _ancestor_base_short_names(index: RepositoryQueryIndex, record: QueryClassRecord) -> frozenset[str]:
+    key = id(index)
+    entry = _ANCESTOR_BASE_SHORT_NAMES_CACHE.get(key)
+    if entry is not None and entry[0]() is index:
+        per_index = entry[1]
+    else:
+        per_index = {}
+        _ANCESTOR_BASE_SHORT_NAMES_CACHE[key] = (ref(index), per_index)
+        finalize(index, _ANCESTOR_BASE_SHORT_NAMES_CACHE.pop, key, None)
+    cached = per_index.get(record.fqn)
+    if cached is not None:
+        return cached
     names: set[str] = set()
     for ancestor in index.c3_mro(record.fqn):
         names.add(ancestor.rsplit(".", 1)[-1])
@@ -87,7 +103,9 @@ def _ancestor_base_short_names(index: RepositoryQueryIndex, record: QueryClassRe
             continue
         for base in (*anc_record.resolved_bases, *anc_record.raw_bases):
             names.add(base.rsplit(".", 1)[-1])
-    return frozenset(names)
+    result = frozenset(names)
+    per_index[record.fqn] = result
+    return result
 
 
 def _is_enum_class(index: RepositoryQueryIndex, record: QueryClassRecord) -> bool:
@@ -612,7 +630,11 @@ class SharedDeclarations:
         for bucket_columns in self._bucket_columns.values():
             closed: set[frozenset[str]] = set()
             for column in set(bucket_columns):
-                new = {column, *(column & extent for extent in closed if len(column & extent) >= 2)}
+                new = {column}
+                for extent in closed:
+                    overlap = column & extent
+                    if len(overlap) >= 2:
+                        new.add(overlap)
                 closed |= new
                 if len(all_closed) + len(closed) > self.max_extents:
                     self.truncated = True

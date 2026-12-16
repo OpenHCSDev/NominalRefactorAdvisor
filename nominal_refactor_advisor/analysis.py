@@ -5865,6 +5865,8 @@ class IncrementalAnalysisCacheResolver:
             [
                 family
                 for detector_type in detector_types
+                if (det_id := detector_type.effective_detector_id()) is None
+                or det_id not in self._carried_detector_findings
                 for family in detector_type.compact_projection_families()
             ]
         )
@@ -5975,6 +5977,16 @@ class IncrementalAnalysisCacheResolver:
                 tuple(missing_detector_types)
             )
             self._family_projection_signatures.clear_misses()
+            self._family_projection_signatures.preload_families(
+                [
+                    family
+                    for detector_type, (_id, _unfocused, proj_id) in zip(
+                        missing_detector_types, missing_identities, strict=True
+                    )
+                    if proj_id is None and detector_type not in skipped_detectors
+                    for family in detector_type.compact_projection_families()
+                ]
+            )
             for (
                 detector_type,
                 (identity, unfocused_identity, projection_identity),
@@ -6140,6 +6152,14 @@ class IncrementalAnalysisCacheResolver:
                 _run_serial_focused()
                 focused_results.extend(serial_results)
             self._family_projection_signatures.clear_misses()
+            self._family_projection_signatures.preload_families(
+                [
+                    family
+                    for detector_type, _id, proj_id, _f in focused_results
+                    if proj_id is None
+                    for family in detector_type.compact_projection_families()
+                ]
+            )
             for (
                 detector_type,
                 identity,
@@ -6361,6 +6381,8 @@ class IncrementalAnalysisCacheResolver:
             [
                 family
                 for detector_type in detector_types
+                if (det_id := detector_type.effective_detector_id()) is None
+                or det_id not in self._carried_detector_findings
                 for family in detector_type.compact_projection_families()
             ]
         )
@@ -6594,6 +6616,20 @@ class IncrementalAnalysisCacheResolver:
             evaluated.append(self._run_serial_contextual_global_entry(entry))
 
         self._family_projection_signatures.clear_misses()
+        self._family_projection_signatures.preload_families(
+            [
+                family
+                for entry, (_id, _det_id, _f, was_hit) in zip(
+                    (*ordered_parallel, *serial_entries)
+                    if can_fork
+                    else (*parallel_entries, *serial_entries),
+                    evaluated,
+                    strict=True,
+                )
+                if not was_hit
+                for family in entry.detector_type.compact_projection_families()
+            ]
+        )
         for entry, (identity, detector_identity, detector_findings, was_hit) in zip(
             (*ordered_parallel, *serial_entries) if can_fork else (*parallel_entries, *serial_entries),
             evaluated,

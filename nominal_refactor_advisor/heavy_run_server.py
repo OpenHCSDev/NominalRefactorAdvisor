@@ -47,6 +47,7 @@ from zmqruntime.messages import (
     ExecuteResponse,
     ExecutionRecord,
     ExecutionStatus,
+    ProcessIdentity,
     ResponseType,
     TaskProgress,
 )
@@ -261,6 +262,8 @@ class _ResidentSlot:
     _active_job_id: str = ""
     started_at: float = 0.0
     last_repository: str = ""
+    caller: ProcessIdentity | None = None
+    interrupted_at: float = 0.0
 
     @property
     def is_busy(self) -> bool:
@@ -273,13 +276,35 @@ class _ResidentSlot:
     def owns(self, execution_id: str) -> bool:
         return self._active_job_id == execution_id
 
-    def assign(self, execution_id: str, repository: str) -> None:
+    def assign(
+        self,
+        execution_id: str,
+        repository: str,
+        caller: ProcessIdentity | None = None,
+    ) -> None:
         self._active_job_id = execution_id
         self.started_at = time.monotonic()
         self.last_repository = repository
+        self.caller = caller
+        self.interrupted_at = 0.0
+
+    def active_job_id(self) -> str:
+        return self._active_job_id
+
+    def caller_is_dead(self) -> bool:
+        return self.caller is not None and not self.caller.is_alive()
+
+    def wedged_past(self, now: float, timeout_seconds: float) -> bool:
+        return self.interrupted_at > 0.0 and (now - self.interrupted_at) >= timeout_seconds
+
+    def mark_interrupted(self) -> None:
+        if self.interrupted_at == 0.0:
+            self.interrupted_at = time.monotonic()
 
     def release(self) -> None:
         self._active_job_id = ""
+        self.caller = None
+        self.interrupted_at = 0.0
 
 
 class _ResidentPool(_WorkerTarget):
@@ -329,7 +354,7 @@ class _ResidentPool(_WorkerTarget):
     def _start_on_slot(
         self, slot: _ResidentSlot, job: RunJob[HeavyRequest, HeavyAnswer]
     ) -> None:
-        slot.assign(job.job_id, job.directory)
+        slot.assign(job.job_id, job.directory, job.request.caller)
         self._last_reported_ahead.pop(job.job_id, None)
         if not self._server._send_job_to_backend(slot.backend, self, job):
             slot.release()
@@ -359,10 +384,25 @@ class _ResidentPool(_WorkerTarget):
         self._pending.append(job)
         self._publish_queue_positions()
 
+    def _drop_abandoned_pending(self) -> bool:
+        removed = False
+        for idx in range(len(self._pending) - 1, -1, -1):
+            pending_job = self._pending[idx]
+            caller = pending_job.request.caller
+            if caller is not None and not caller.is_alive():
+                del self._pending[idx]
+                self._last_reported_ahead.pop(pending_job.job_id, None)
+                self._server._resolve_cancelled(pending_job.job_id)
+                removed = True
+        return removed
+
     def drain(self) -> None:
         while self._pending:
             head = self._pending[0]
-            if self._server._is_cancelled_or_done(head.job_id):
+            caller = head.request.caller
+            if self._server._is_cancelled_or_done(head.job_id) or (
+                caller is not None and not caller.is_alive()
+            ):
                 self._pending.popleft()
                 self._last_reported_ahead.pop(head.job_id, None)
                 self._server._resolve_cancelled(head.job_id)
@@ -404,6 +444,7 @@ class _ResidentPool(_WorkerTarget):
                     self._fail_exited_backend(slot.backend, execution_id)
                     self.drain()
                     return
+                slot.mark_interrupted()
                 try:
                     os.kill(slot.backend.pid, signal.SIGUSR1)
                 except ProcessLookupError:
@@ -412,6 +453,25 @@ class _ResidentPool(_WorkerTarget):
                     self.drain()
                 return
         self._server._resolve_cancelled(execution_id)
+
+    def reap_wedged_and_abandoned(self, interrupt_timeout_seconds: float) -> None:
+        """Interrupt busy slots whose submitting client exited and kill wedged interrupts."""
+        if self._drop_abandoned_pending():
+            self._publish_queue_positions()
+        now = time.monotonic()
+        for slot in self._slots:
+            if not slot.is_busy or slot.backend.dead:
+                continue
+            job_id = slot.active_job_id()
+            if slot.wedged_past(now, interrupt_timeout_seconds):
+                slot.backend.terminate_wedged(job_id, interrupt_timeout_seconds)
+                continue
+            if slot.interrupted_at == 0.0 and slot.caller_is_dead():
+                slot.mark_interrupted()
+                try:
+                    os.kill(slot.backend.pid, signal.SIGUSR1)
+                except ProcessLookupError:
+                    pass
 
     def terminate_wedged(self, execution_id: str, timeout_seconds: float) -> None:
         for slot in self._slots:
@@ -436,6 +496,7 @@ class _ResidentPool(_WorkerTarget):
         if not busy:
             return
         newest = max(busy, key=lambda slot: slot.started_at)
+        newest.mark_interrupted()
         try:
             os.kill(newest.backend.pid, signal.SIGUSR1)
         except ProcessLookupError:
@@ -567,6 +628,7 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
     def _resident_watchdog_loop(self) -> None:
         """Monitor host memory outside single-threaded resident workers; shed or cancel on pressure."""
         while not self._stop_watchdog.wait(self.resident_watchdog_seconds):
+            self._resident_pool.reap_wedged_and_abandoned(self.interrupt_timeout_seconds)
             try:
                 memory = HostMemory.read()
             except OSError:

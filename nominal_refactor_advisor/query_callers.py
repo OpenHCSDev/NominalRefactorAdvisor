@@ -78,6 +78,17 @@ class CallerEdgeKind(ReportedKind, metaclass=AutoRegisterMeta):
     def edge_sites(cls, index: RepositoryQueryIndex) -> Iterator[EdgeSite]:
         """Every edge of this kind the index's facts record."""
 
+    @classmethod
+    def edge_sites_for_scopes(
+        cls,
+        index: RepositoryQueryIndex,
+        target_scopes: frozenset[str],
+    ) -> Iterator[EdgeSite]:
+        """Edge sites whose callee is in `target_scopes`."""
+        for site in cls.edge_sites(index):
+            if site[0] in target_scopes:
+                yield site
+
 
 class DirectCallEdge(CallerEdgeKind):
     label = "call"
@@ -88,6 +99,19 @@ class DirectCallEdge(CallerEdgeKind):
         for src_path, refs in index.references_by_path.items():
             for target_sym, line, caller_scope, role, expr in refs:
                 if role == "call" and caller_scope != target_sym:
+                    yield target_sym, caller_scope, src_path, line, expr
+
+    @classmethod
+    def edge_sites_for_scopes(
+        cls,
+        index: RepositoryQueryIndex,
+        target_scopes: frozenset[str],
+    ) -> Iterator[EdgeSite]:
+        for src_path, refs in index.references_by_path.items():
+            for target_sym, line, caller_scope, role, expr in refs:
+                if role != "call":
+                    continue
+                if target_sym in target_scopes and caller_scope != target_sym:
                     yield target_sym, caller_scope, src_path, line, expr
 
 
@@ -115,6 +139,31 @@ class TypedReceiverEdge(CallerEdgeKind):
                     )
                 target_scope = declaring[key]
                 if target_scope and target_scope != caller_scope:
+                    yield target_scope, caller_scope, src_path, line, f"{owner_hint}.{m_name}"
+
+    @classmethod
+    def edge_sites_for_scopes(
+        cls,
+        index: RepositoryQueryIndex,
+        target_scopes: frozenset[str],
+    ) -> Iterator[EdgeSite]:
+        target_names = frozenset(scope.rsplit(".", 1)[-1] for scope in target_scopes)
+        if not target_names:
+            return
+        declaring: dict[tuple[str, str], str] = {}
+        super_sites = SuperCallEdge.super_sites(index)
+        for m_name, sites in index.accesses_for_names(target_names, UseAccess).items():
+            for src_path, line, caller_scope, _mode, owner_hint, _loop, recv_type in sites:
+                if not recv_type or (src_path, line, m_name) in super_sites:
+                    continue
+                key = (recv_type, m_name)
+                if key not in declaring:
+                    resolved_cls = index._resolve_class_fqn(recv_type) or ""
+                    declaring[key] = (
+                        index._declaring_method(resolved_cls, m_name) if resolved_cls else ""
+                    )
+                target_scope = declaring[key]
+                if target_scope in target_scopes and target_scope != caller_scope:
                     yield target_scope, caller_scope, src_path, line, f"{owner_hint}.{m_name}"
 
 
@@ -186,6 +235,24 @@ class SuperCallEdge(CallerEdgeKind):
             for scope, line, owner, member in mod.super_calls:
                 for declaring in cls.next_declarations(index, owner, member)[:1]:
                     yield f"{declaring}.{member}", scope, mod.source_path, line, f"super().{member}"
+
+    @classmethod
+    def edge_sites_for_scopes(
+        cls,
+        index: RepositoryQueryIndex,
+        target_scopes: frozenset[str],
+    ) -> Iterator[EdgeSite]:
+        target_names = frozenset(scope.rsplit(".", 1)[-1] for scope in target_scopes)
+        if not target_names:
+            return
+        for mod in index.modules:
+            for scope, line, owner, member in mod.super_calls:
+                if member not in target_names:
+                    continue
+                for declaring in cls.next_declarations(index, owner, member)[:1]:
+                    callee = f"{declaring}.{member}"
+                    if callee in target_scopes:
+                        yield callee, scope, mod.source_path, line, f"super().{member}"
 
     @staticmethod
     def next_declarations(index: RepositoryQueryIndex, owner: str, member: str) -> tuple[str, ...]:
@@ -367,6 +434,26 @@ class StaticCallers:
             for scope in scopes
             if scope in self.edges_by_callee
         }
+
+    @classmethod
+    def callers_for_scopes(
+        cls,
+        index: RepositoryQueryIndex,
+        scopes: frozenset[str],
+        kinds: Sequence[type[CallerEdgeKind]] = (),
+    ) -> dict[str, set[str]]:
+        """`scopes` -> callers without resolving edges for unrelated callees."""
+
+        if not scopes:
+            return {}
+        chosen = tuple(kinds) or CallerEdgeKind.members()
+        grouped: dict[str, set[str]] = defaultdict(set)
+        for kind in chosen:
+            for callee, caller, _src_path, _line, _expr in kind.edge_sites_for_scopes(
+                index, scopes
+            ):
+                grouped[callee].add(caller)
+        return dict(grouped)
 
     @cached_property
     def edges_by_caller(self) -> Mapping[str, tuple[CallerEdge, ...]]:

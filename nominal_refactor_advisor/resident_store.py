@@ -266,7 +266,7 @@ class ResidentRepoStore:
     _query_records: ClassVar[_BoundedLRU[tuple[str, str, object, str], object]] = _BoundedLRU(8192)
     _unification: ClassVar[_BoundedLRU[tuple[str, str, str, int], object]] = _BoundedLRU(32)
     _external_members: ClassVar[_BoundedLRU[tuple[str, int, int], frozenset[str]]] = _BoundedLRU(512)
-    _family_batches: ClassVar[_BoundedLRU[tuple[str, str], object]] = _BoundedLRU(65_000)
+    _family_batches: ClassVar[_BoundedLRU[tuple[str, str], object]] = _BoundedLRU(200_000)
     _family_signatures: ClassVar[_BoundedLRU[str, str]] = _BoundedLRU(200_000)
     _family_tokens: ClassVar[_BoundedLRU[tuple[str, str, str, object, str], str]] = _BoundedLRU(200_000)
     _type_comparisons: ClassVar[_BoundedLRU[tuple[object, str, str, object], tuple[object, object]]] = _BoundedLRU(32)
@@ -278,7 +278,7 @@ class ResidentRepoStore:
         semantic_hash_capacity: int = 8192,
         query_record_capacity: int = 8192,
         unification_capacity: int = 32,
-        family_batch_capacity: int = 65_000,
+        family_batch_capacity: int = 200_000,
         family_signature_capacity: int = 200_000,
     ) -> None:
         cls._semantic_hashes = _BoundedLRU(semantic_hash_capacity)

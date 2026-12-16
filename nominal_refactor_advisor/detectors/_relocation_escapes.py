@@ -9,11 +9,12 @@ factorings; each finding carries the prescription.
 
 from __future__ import annotations
 
+import os
 from abc import ABC, abstractmethod
 from collections import defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from functools import cached_property
+from functools import cached_property, lru_cache
 from pathlib import Path, PurePath
 from typing import ClassVar, Generic
 
@@ -123,13 +124,20 @@ class GroupMembershipEscapeDetector(
         return site.group in context
 
 
-def is_test_module_path(file_path: str) -> bool:
+@lru_cache(maxsize=16384)
+def is_test_module_path(file_path: str | PurePath) -> bool:
     """True when `file_path` belongs to a test module or `tests/` subtree."""
 
-    pure = PurePath(file_path)
-    return pure.name.startswith("test_") or any(
-        part in {"tests", "test"} for part in pure.parts
-    )
+    text = os.fspath(file_path)
+    normalized = text.replace("\\", "/") if "\\" in text else text
+    trimmed = normalized.rstrip("/") if normalized.endswith("/") else normalized
+    slash = trimmed.rfind("/")
+    leaf = trimmed[slash + 1 :] if slash != -1 else trimmed
+    if leaf.startswith("test_"):
+        return True
+    if "test" not in trimmed:
+        return False
+    return any(part in ("tests", "test") for part in trimmed.split("/"))
 
 
 class NumberedSiblingDetector(

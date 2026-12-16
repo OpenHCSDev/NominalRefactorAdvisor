@@ -1738,18 +1738,11 @@ def _build_partial_family_sweep_callouts(
     relocated_classes = relocated.relocated_classes if relocated is not None else frozenset()
     verbatim_methods = relocated.verbatim_methods if relocated is not None else frozenset()
 
-    declared_by_sym: dict[str, frozenset[str]] = {
-        sym: frozenset(m.name for m in decl.callable_member_declarations)
-        for sym, decl in class_index.classes_by_symbol.items()
-    }
-    concrete_declared_by_sym: dict[str, frozenset[str]] = {
-        sym: declared_by_sym[sym].difference(decl.abstract_method_names)
-        for sym, decl in class_index.classes_by_symbol.items()
-    }
-
     candidate_bases: dict[str, CompactIndexedClass] = {}
     touched_methods_by_class: dict[str, tuple[str, ...]] = {}
     for sym, decl in class_index.classes_by_symbol.items():
+        if decl.file_path not in rel_by_file_path:
+            continue
         if PythonSourcePathPolicy.is_test_path(Path(decl.file_path)):
             continue
         if sym in verbatim_classes:
@@ -1788,6 +1781,24 @@ def _build_partial_family_sweep_callouts(
         if _concrete_descendant_count(sym, class_index) >= 3:
             candidate_bases[sym] = decl
 
+    if not candidate_bases:
+        return template_callouts
+
+    declared_by_sym: dict[str, frozenset[str]] = {}
+    concrete_declared_by_sym: dict[str, frozenset[str]] = {}
+
+    def _ensure_declared_for(syms: Iterable[str]) -> None:
+        classes = class_index.classes_by_symbol
+        for s in syms:
+            if s in declared_by_sym:
+                continue
+            cls_decl = classes.get(s)
+            if cls_decl is None:
+                continue
+            names = frozenset(m.name for m in cls_decl.callable_member_declarations)
+            declared_by_sym[s] = names
+            concrete_declared_by_sym[s] = names.difference(cls_decl.abstract_method_names)
+
     callouts: list[SiblingSweepCallout] = []
     for base_sym, base_cls in sorted(
         candidate_bases.items(), key=lambda item: (item[1].file_path, item[1].line, item[0])
@@ -1795,6 +1806,13 @@ def _build_partial_family_sweep_callouts(
         concrete_siblings = _concrete_non_test_descendants(base_sym, class_index)
         if len(concrete_siblings) < 3:
             continue
+        _ensure_declared_for((base_sym,))
+        _ensure_declared_for(sib.symbol for sib in concrete_siblings)
+        _ensure_declared_for(
+            anc
+            for sib in concrete_siblings
+            for anc in class_index.ancestor_symbols(sib.symbol)
+        )
         touched_siblings: list[CompactIndexedClass] = []
         untouched_siblings: list[CompactIndexedClass] = []
         for sib in concrete_siblings:
@@ -3930,10 +3948,18 @@ def _newly_written_index_findings(
                     parts.append(contrib_src)
             if parts:
                 base_sources[head_abs] = "\n".join(parts)
+    head_module_paths = {module.file_path for module in head_modules}
+    head_changed_paths = {
+        module.file_path
+        for module in head_modules
+        if module.resolved_file_path in changed
+    }
     within = {
         path
         for path in index.field_accesses_by_path
-        if path in changed or str(Path(path).resolve()) in changed
+        if path in changed
+        or path in head_changed_paths
+        or (path not in head_module_paths and str(Path(path).resolve()) in changed)
     }
     base_keywords: dict[str, frozenset[str]] = {}
     for module in base_modules:

@@ -169,8 +169,24 @@ class RestatedIdentityDetector(
         matching: set[str] = set(scope_context.target_module_names)
         if local_decl_strings:
             quoted_literal_re = re.compile(r"""(?:'([^'\n\\]+)'|"([^"\n\\]+)")""")
+            small_needles = tuple(local_decl_strings) if len(local_decl_strings) <= 24 else None
+            needle_re = (
+                None
+                if small_needles is not None
+                else re.compile(
+                    "|".join(
+                        re.escape(tok)
+                        for tok in sorted(local_decl_strings, key=len, reverse=True)
+                    )
+                )
+            )
             for mod_name, src in scope_context.sources_by_mod.items():
                 if mod_name in matching:
+                    continue
+                if small_needles is not None:
+                    if not any(tok in src for tok in small_needles):
+                        continue
+                elif needle_re is not None and needle_re.search(src) is None:
                     continue
                 if any(
                     (match.group(1) or match.group(2)) in local_decl_strings

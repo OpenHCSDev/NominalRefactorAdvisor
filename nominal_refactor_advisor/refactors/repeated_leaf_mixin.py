@@ -19,6 +19,7 @@ from nominal_refactor_advisor.ast_tools import (
     PythonSourcePathPolicy,
     collect_family_items,
 )
+from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactIndexedClass,
@@ -340,38 +341,39 @@ def _identity_discriminated_names(
     return frozenset(names)
 
 
+@ScanCache.cached
+def _identity_discriminated_names_for_modules(
+    modules: tuple[ParsedModule, ...],
+) -> frozenset[str]:
+    names: set[str] = set()
+    for module in modules:
+        for proj in collect_family_items(
+            module, CompactModuleClassProjectionFamily
+        ):
+            for ref in proj.class_references:
+                if ref.role.distinguishes_identity and ref.reference_parts:
+                    names.add(ref.reference_parts[-1])
+            for guard in proj.exact_type_guards:
+                if guard.type_reference_parts:
+                    names.add(guard.type_reference_parts[-1])
+    return frozenset(names)
+
+
 def identity_discriminated_predicate(
     modules: Iterable[ParsedModule],
 ) -> Callable[[str], bool]:
-    """Lazily check whether a class simple name appears in isinstance/issubclass/match/type guards."""
+    """Check whether a class simple name appears in isinstance/issubclass/match/type guards."""
 
     module_tuple = tuple(modules)
-    cache: dict[str, bool] = {}
+    discriminated_names: frozenset[str] | None = None
 
     def _is_discriminated(name: str) -> bool:
-        cached = cache.get(name)
-        if cached is not None:
-            return cached
-        for module in module_tuple:
-            if name not in module.source:
-                continue
-            for proj in collect_family_items(
-                module, CompactModuleClassProjectionFamily
-            ):
-                if any(
-                    ref.role.distinguishes_identity
-                    and ref.reference_parts
-                    and ref.reference_parts[-1] == name
-                    for ref in proj.class_references
-                ) or any(
-                    guard.type_reference_parts
-                    and guard.type_reference_parts[-1] == name
-                    for guard in proj.exact_type_guards
-                ):
-                    cache[name] = True
-                    return True
-        cache[name] = False
-        return False
+        nonlocal discriminated_names
+        if discriminated_names is None:
+            discriminated_names = _identity_discriminated_names_for_modules(
+                module_tuple
+            )
+        return name in discriminated_names
 
     return _is_discriminated
 

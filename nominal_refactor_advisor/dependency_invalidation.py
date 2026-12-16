@@ -52,6 +52,7 @@ from nominal_refactor_advisor.ast_tools import (
 )
 from nominal_refactor_advisor.cache_checkout import (
     checkout_relative_path,
+    checkout_relative_paths,
     inferred_checkout_roots,
 )
 from nominal_refactor_advisor.case_root import Case
@@ -1250,9 +1251,13 @@ class FamilyProjectionSignatureCache:
             if presentation_roots
             else inferred_checkout_roots(tuple(module.path for module in modules))
         )
+        rel_paths = checkout_relative_paths(
+            tuple(module.path for module in modules),
+            self._effective_roots,
+        )
         self._module_prefixes: tuple[str, ...] = tuple(
-            f"{checkout_relative_path(module.path, self._effective_roots)}\0{module.module_name}\0"
-            for module in modules
+            f"{rel_path}\0{module.module_name}\0"
+            for rel_path, module in zip(rel_paths, modules, strict=True)
         )
         self._compute_missing_max = compute_missing_max
         self._by_family: dict[type[CollectedFamily[object]], str | None] = {}

@@ -1359,6 +1359,7 @@ class BaseClassVarDiscriminantOrNoopOptOutDetector(_AntiCheatSealDetector):
         del slop_mods
         tags_by_class: dict[str, dict[str, ClassVarTagRecord]] = defaultdict(dict)
         methods_by_class: dict[str, dict[str, ClassMethodBodyRecord]] = defaultdict(dict)
+        noop_methods_by_class: dict[str, dict[str, ClassMethodBodyRecord]] = defaultdict(dict)
         branches_by_attr: dict[str, list[AttrBranchSiteRecord]] = defaultdict(list)
 
         for mod in seal_mods:
@@ -1366,15 +1367,28 @@ class BaseClassVarDiscriminantOrNoopOptOutDetector(_AntiCheatSealDetector):
                 tags_by_class[tag.class_symbol][tag.attr_name] = tag
             for meth in mod.class_methods:
                 methods_by_class[meth.class_symbol][meth.method_name] = meth
+                if meth.is_noop and not meth.is_abstract_or_protocol:
+                    noop_methods_by_class[meth.class_symbol][meth.method_name] = meth
             for br in mod.attr_branch_sites:
                 branches_by_attr[br.attr_name].append(br)
+
+        excluded_cache: dict[str, bool] = {}
+
+        def _is_excluded(sym: str) -> bool:
+            cached = excluded_cache.get(sym)
+            if cached is not None:
+                return cached
+            cls_decl = class_index.classes_by_symbol.get(sym)
+            val = cls_decl is None or _is_excluded_hierarchy_class(cls_decl, class_index)
+            excluded_cache[sym] = val
+            return val
 
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
 
         for base_sym, base_tags in sorted(tags_by_class.items()):
-            base_cls = class_index.classes_by_symbol.get(base_sym)
-            if base_cls is None or _is_excluded_hierarchy_class(base_cls, class_index):
+            if _is_excluded(base_sym):
                 continue
+            base_cls = class_index.classes_by_symbol[base_sym]
             descendants = class_index.descendant_symbols(base_sym)
             if not descendants:
                 continue
@@ -1412,13 +1426,35 @@ class BaseClassVarDiscriminantOrNoopOptOutDetector(_AntiCheatSealDetector):
                 )
                 matches.append((summary, (base_tag.location, flipped[0].location, branch_locs[0])))
 
+        leaf_noop_classes = {
+            desc_sym: noop_map
+            for desc_sym, noop_map in noop_methods_by_class.items()
+            if not _is_excluded(desc_sym) and not class_index.descendant_symbols(desc_sym)
+        }
+        if not leaf_noop_classes:
+            return matches
+
         for base_sym, base_methods in sorted(methods_by_class.items()):
-            base_cls = class_index.classes_by_symbol.get(base_sym)
-            if base_cls is None or _is_excluded_hierarchy_class(base_cls, class_index):
+            if _is_excluded(base_sym):
                 continue
+            base_cls = class_index.classes_by_symbol[base_sym]
             descendants = class_index.descendant_symbols(base_sym)
             if not descendants:
                 continue
+            noop_descendants = sorted(
+                desc_sym for desc_sym in descendants if desc_sym in leaf_noop_classes
+            )
+            if not noop_descendants:
+                continue
+            base_in_scope = not in_scope_paths or base_cls.file_path in in_scope_paths
+            if not base_in_scope:
+                noop_descendants = [
+                    desc_sym
+                    for desc_sym in noop_descendants
+                    if class_index.classes_by_symbol[desc_sym].file_path in in_scope_paths
+                ]
+                if not noop_descendants:
+                    continue
             for mname, base_m in sorted(base_methods.items()):
                 if base_m.is_noop or base_m.is_abstract_or_protocol:
                     continue
@@ -1426,18 +1462,14 @@ class BaseClassVarDiscriminantOrNoopOptOutDetector(_AntiCheatSealDetector):
                     continue
                 if mname.startswith("visit_") and _is_ast_visitor_class(base_cls, class_index):
                     continue
-                for desc_sym in sorted(descendants):
-                    desc_cls = class_index.classes_by_symbol.get(desc_sym)
-                    if desc_cls is None or _is_excluded_hierarchy_class(desc_cls, class_index):
-                        continue
-                    if class_index.descendant_symbols(desc_sym):
-                        continue
-                    desc_m = methods_by_class.get(desc_sym, {}).get(mname)
-                    if desc_m is None or not desc_m.is_noop or desc_m.is_abstract_or_protocol:
+                for desc_sym in noop_descendants:
+                    desc_m = leaf_noop_classes[desc_sym].get(mname)
+                    if desc_m is None:
                         continue
                     involved = (base_m.location.file_path, desc_m.location.file_path)
                     if _path_outside_scope(involved, in_scope_paths):
                         continue
+                    desc_cls = class_index.classes_by_symbol[desc_sym]
                     summary = (
                         f"Concrete subclass `{desc_cls.simple_name}.{mname}` overrides non-empty "
                         f"base method `{base_cls.simple_name}.{mname}` with a silent no-op: "
