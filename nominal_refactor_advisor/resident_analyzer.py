@@ -103,6 +103,7 @@ class ResidentAnalyzer[Request, Answer](JobCommandTarget[Request, Answer]):
             self._maybe_shed()
             self._send_reply(ProgressedJob[Answer](job_id, progress))
 
+        was_cancelled = False
         try:
             self._send_reply(ProgressedJob[Answer](job_id, RunningProgress()))
             with (
@@ -114,11 +115,16 @@ class ResidentAnalyzer[Request, Answer](JobCommandTarget[Request, Answer]):
                 answer = self._run(command.request)
             self._send_reply(FinishedJob(job_id, answer))
         except ExecutionCancelled:
+            was_cancelled = True
             self._send_reply(FinishedJob(job_id, self._failed("cancelled")))
         except BaseException:  # noqa: BLE001
             self._send_reply(FinishedJob(job_id, self._failed(traceback.format_exc())))
         finally:
-            self._maybe_shed()
+            if was_cancelled:
+                self._shed_requested = False
+                self._shed_caches()
+            else:
+                self._maybe_shed()
             flush_family_sqlite_stores()
             gc.collect()
             release_process_heap_pages()
