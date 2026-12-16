@@ -83,8 +83,10 @@ from nominal_refactor_advisor.ast_tools import (
     collected_family_demand_cache_signature,
     collected_family_items_content_signature,
     collect_family_items,
+    flush_family_sqlite_stores,
     parse_python_module_roots,
     parse_python_modules,
+    release_process_heap_pages,
     retains_python_ast,
     semantic_python_source_hash,
     suspend_cyclic_gc,
@@ -185,19 +187,21 @@ def _initialize_module_family_prewarm_worker(
 
 def _collect_missing_module_families(
     task: tuple[int, tuple[type[CollectedFamily], ...]],
-) -> tuple[int, dict[type[CollectedFamily], tuple[tuple[object, ...], str]]]:
+) -> tuple[int, dict[type[CollectedFamily], tuple[tuple[object, ...], str | None]]]:
     module_index, families = task
     module = _module_family_prewarm_modules[module_index]
-    return (
-        module_index,
-        {
-            family: (
-                (b := module.family_batch(family, skip_disk_cache_read=True)).items,
-                b.content_signature,
-            )
-            for family in families
-        },
-    )
+    collected = {
+        family: (
+            (b := module.family_batch(family, skip_disk_cache_read=True)).items,
+            b.content_signature,
+        )
+        for family in families
+    }
+    module.release_transient_ast_caches()
+    return (module_index, collected)
+
+
+_PREWARM_TRIM_INTERVAL = 128
 
 
 def _prewarm_compact_families(
@@ -224,8 +228,8 @@ def _prewarm_compact_families(
         work_item_count=len(tasks),
         minimum_auto_work_items=6,
     )
-    with suspend_cyclic_gc():
-        if worker_plan.uses_process_pool and len(tasks) >= 6:
+    if worker_plan.uses_process_pool and len(tasks) >= 6:
+        with suspend_cyclic_gc():
             tasks.sort(key=lambda item: -len(modules[item[0]].source))
             module_tuple = tuple(modules)
             if _analysis_process_pool_mp_context() is not None:
@@ -237,26 +241,39 @@ def _prewarm_compact_families(
                 )
                 family_count_label = "1 family" if len(families) == 1 else f"{len(families)} families"
                 progress_prefix = f"Prewarming compact projections ({family_count_label})"
+
+                def _collect_fork_batch(
+                    batch: Sequence[tuple[int, tuple[type[CollectedFamily], ...]]],
+                ) -> list[tuple[int, dict[type[CollectedFamily], tuple[tuple[object, ...], str | None]]]]:
+                    results: list[
+                        tuple[int, dict[type[CollectedFamily], tuple[tuple[object, ...], str | None]]]
+                    ] = []
+                    for module_index, missing in batch:
+                        mod = module_tuple[module_index]
+                        results.append(
+                            (
+                                module_index,
+                                {
+                                    family: (
+                                        (
+                                            b := mod.family_batch(
+                                                family, skip_disk_cache_read=True
+                                            )
+                                        ).items,
+                                        b.content_signature,
+                                    )
+                                    for family in missing
+                                },
+                            )
+                        )
+                        mod.release_transient_ast_caches()
+                    flush_family_sqlite_stores()
+                    return results
+
                 collected = _fork_map_batches(
                     tasks,
                     fork_workers,
-                    lambda batch: [
-                        (
-                            module_index,
-                            {
-                                family: (
-                                    (
-                                        b := module_tuple[module_index].family_batch(
-                                            family, skip_disk_cache_read=True
-                                        )
-                                    ).items,
-                                    b.content_signature,
-                                )
-                                for family in missing
-                            },
-                        )
-                        for module_index, missing in batch
-                    ],
+                    _collect_fork_batch,
                     progress_label=progress_prefix,
                     item_label=lambda task: Path(module_tuple[task[0]].file_path).name,
                 )
@@ -271,21 +288,34 @@ def _prewarm_compact_families(
                 module = modules[module_index]
                 for family, (items, sig) in items_by_family.items():
                     module.install_family_batch(family, items, sig)
-            return
-        family_count_label = "1 family" if len(families) == 1 else f"{len(families)} families"
-        progress_prefix = f"Prewarming compact projections ({family_count_label})"
-        total_tasks = len(tasks)
-        last_progress = time.monotonic()
-        for completed, (module_index, missing) in enumerate(tasks, start=1):
-            module = modules[module_index]
-            for family in missing:
-                module.family_batch(family, skip_disk_cache_read=True)
-            now = time.monotonic()
-            if completed == total_tasks or now - last_progress >= 0.5:
-                last_progress = now
-                StructuralProgress(
-                    f"{progress_prefix}: {completed}/{total_tasks} ({Path(module.file_path).name})"
-                ).publish()
+        flush_family_sqlite_stores()
+        if len(tasks) >= 32:
+            release_process_heap_pages()
+        return
+
+    family_count_label = "1 family" if len(families) == 1 else f"{len(families)} families"
+    progress_prefix = f"Prewarming compact projections ({family_count_label})"
+    total_tasks = len(tasks)
+    last_progress = time.monotonic()
+    for chunk_start in range(0, total_tasks, _PREWARM_TRIM_INTERVAL):
+        chunk = tasks[chunk_start : chunk_start + _PREWARM_TRIM_INTERVAL]
+        with suspend_cyclic_gc():
+            for offset, (module_index, missing) in enumerate(chunk, start=1):
+                completed = chunk_start + offset
+                module = modules[module_index]
+                for family in missing:
+                    module.family_batch(family, skip_disk_cache_read=True)
+                module.release_transient_ast_caches()
+                now = time.monotonic()
+                if completed == total_tasks or now - last_progress >= 0.5:
+                    last_progress = now
+                    StructuralProgress(
+                        f"{progress_prefix}: {completed}/{total_tasks} ({Path(module.file_path).name})"
+                    ).publish()
+        if total_tasks >= 32:
+            flush_family_sqlite_stores()
+            gc.collect()
+            release_process_heap_pages()
 
 
 def prewarm_compact_families_and_analyze_per_module(

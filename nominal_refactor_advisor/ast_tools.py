@@ -15,6 +15,7 @@ from array import array
 import copy
 from contextlib import contextmanager
 from contextvars import ContextVar
+import ctypes
 import hashlib
 import io
 import gc
@@ -737,7 +738,30 @@ def _parse_source_module(
     if semantic_hash is None and semantic_hash_required:
         semantic_hash = semantic_python_source_hash(source)
         store.store_many(((source_signature, semantic_hash),))
+    if semantic_hash is not None:
+        return source_module.lazy_parsed_module(semantic_hash=semantic_hash)
     return source_module.parsed_module(module, semantic_hash=semantic_hash)
+
+
+@cache
+def _libc_malloc_trim() -> Callable[[int], int] | None:
+    if sys.platform != "linux":
+        return None
+    try:
+        libc = ctypes.CDLL("libc.so.6")
+        trim = libc.malloc_trim
+        trim.argtypes = (ctypes.c_size_t,)
+        trim.restype = ctypes.c_int
+        return cast(Callable[[int], int], trim)
+    except (OSError, AttributeError):
+        return None
+
+
+def release_process_heap_pages() -> None:
+    """Return unused glibc heap arenas to the OS so freed AST pools drop out of RSS/PSS."""
+    trim = _libc_malloc_trim()
+    if trim is not None:
+        trim(0)
 
 
 @dataclass(frozen=True)
@@ -891,6 +915,26 @@ class ParsedModule(ModulePathRecord):
 
         existing = self._facts.get(kind)
         return None if existing is None else cast(ParsedModuleFactT, existing)
+
+    _TRANSIENT_AST_CACHE_ATTRS: ClassVar[tuple[str, ...]] = (
+        "module",
+        "syntax_index",
+        "scoped_observations",
+        "source_segments",
+        "_source_lines_no_ff_utf8",
+        "native_compilation",
+        "_facts",
+    )
+
+    def release_transient_ast_caches(self) -> None:
+        """Drop lazily-recomputable AST, syntax-index, and bytecode caches held on this parse.
+
+        Compact projection batches (`_family_batches`) and source identity stay intact;
+        any later access to `module` or derived properties reparses on demand.
+        """
+        data = self.__dict__
+        for attr in self._TRANSIENT_AST_CACHE_ATTRS:
+            data.pop(attr, None)
 
     @cached_property
     def _family_batches(
@@ -2552,8 +2596,8 @@ class _FamilySqliteStore[ValueT]:
                 _ensure_cache_dir(cache_dir)
             conn = sqlite3.connect(str(db_path), timeout=15.0, isolation_level=None)
             conn.execute("PRAGMA busy_timeout=15000")
-            conn.execute("PRAGMA mmap_size=536870912")
-            conn.execute("PRAGMA cache_size=-65536")
+            conn.execute("PRAGMA mmap_size=33554432")
+            conn.execute("PRAGMA cache_size=-16384")
             conn.execute("PRAGMA temp_store=MEMORY")
             if create:
                 cls._ensure_schema(conn, key)
@@ -4593,9 +4637,13 @@ def _parse_module_roots(
                     semantic_hash = semantic_python_source_hash(source_module.source)
                     cached_hashes[source_signature] = semantic_hash
                     missing_hashes.append((source_signature, semantic_hash))
-                parsed = source_module.parsed_module(
-                    module, semantic_hash=semantic_hash
-                )
+                    parsed = source_module.lazy_parsed_module(
+                        semantic_hash=semantic_hash
+                    )
+                else:
+                    parsed = source_module.parsed_module(
+                        module, semantic_hash=semantic_hash
+                    )
             parsed.__dict__["source_signature"] = source_signature
             modules.append(parsed)
         store.store_many(missing_hashes)
