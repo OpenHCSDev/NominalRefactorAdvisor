@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
 
+from nominal_refactor_advisor.ast_projection import (
+    ExpressionReference,
+    LoadContextProbe,
+)
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamilyCacheContext,
     ParsedModule,
@@ -46,6 +50,7 @@ from nominal_refactor_advisor.codemod_source_edits import (
 from nominal_refactor_advisor.codemod_spacing import SourceInsertionLayer
 from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection
 from nominal_refactor_advisor.module_node_index import ModuleImportStatements
+from nominal_refactor_advisor.needed_input import NeedsInput
 from nominal_refactor_advisor.refactors.module_move import (
     DissolvedModuleReport,
     DissolveModuleOperation,
@@ -66,6 +71,232 @@ from nominal_refactor_advisor.restated_fact_observations import (
 
 _PACKAGE_ENTRY_FILENAMES: frozenset[str] = frozenset({"__init__.py", "__main__.py"})
 _IDENT_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
+MODULE_IDENTITY_BOUND_BASES: frozenset[str] = frozenset({"ModuleMembers", "Sealed"})
+CLASS_MODULE_IDENTITY_HOOKS: frozenset[str] = frozenset(
+    {"__init_subclass__", "validate_module_name"}
+)
+_METACLASS_MODULE_IDENTITY_HOOKS: frozenset[str] = frozenset({"__new__", "__init__"})
+_MODULE_IDENTITY_ATTRS: frozenset[str] = frozenset({"__module__"})
+_METACLASS_ROOT_BASES: frozenset[str] = frozenset({"type", "ABCMeta"})
+
+
+class _ModuleIdentityDependencyProbe(ast.NodeVisitor):
+    """Inspect class-creation hooks for `.__module__` reads and declarations for module globals."""
+
+    def __init__(
+        self,
+        *,
+        hook_names: frozenset[str] = frozenset(),
+        sensitive_globals: frozenset[str] = frozenset(),
+    ) -> None:
+        self._hook_names = hook_names
+        self._sensitive_globals = sensitive_globals
+        self._active_hook = ""
+        self.matched = ""
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._visit_hook_or_body(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._visit_hook_or_body(node)
+
+    def _visit_hook_or_body(
+        self, node: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> None:
+        if self.matched:
+            return
+        if self._hook_names:
+            if not self._active_hook and node.name in self._hook_names:
+                self._active_hook = node.name
+                self.generic_visit(node)
+                self._active_hook = ""
+            return
+        self.generic_visit(node)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        if self.matched or self._hook_names:
+            return
+        self.generic_visit(node)
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if self.matched:
+            return
+        if self._active_hook and node.attr in _MODULE_IDENTITY_ATTRS:
+            self.matched = self._active_hook
+            return
+        self.generic_visit(node)
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if self.matched or node.id not in self._sensitive_globals:
+            return
+        if LoadContextProbe.is_load_context(node.ctx):
+            self.matched = node.id
+
+
+def class_def_module_identity_hook(
+    cls_node: ast.ClassDef,
+    *,
+    include_metaclass_hooks: bool = False,
+) -> str | None:
+    """Return hook method name if `cls_node` inspects `.__module__` at class-creation time."""
+
+    hook_names = (
+        CLASS_MODULE_IDENTITY_HOOKS | _METACLASS_MODULE_IDENTITY_HOOKS
+        if include_metaclass_hooks
+        else CLASS_MODULE_IDENTITY_HOOKS
+    )
+    probe = _ModuleIdentityDependencyProbe(hook_names=hook_names)
+    for item in cls_node.body:
+        probe.visit(item)
+        if probe.matched:
+            return probe.matched
+    return None
+
+
+def declarations_module_global_dependency(
+    declarations: Sequence[ast.stmt],
+    *,
+    same_package: bool,
+) -> str | None:
+    """Return the first module-identity global (`__file__`, `__name__`, or cross-package `__package__`) read."""
+
+    sensitive = frozenset({"__file__", "__name__"}) if same_package else frozenset(
+        {"__file__", "__name__", "__package__"}
+    )
+    probe = _ModuleIdentityDependencyProbe(sensitive_globals=sensitive)
+    for stmt in declarations:
+        probe.visit(stmt)
+        if probe.matched:
+            return probe.matched
+    return None
+
+
+def _class_def_metaclass_name(cls_node: ast.ClassDef) -> str | None:
+    for kw in cls_node.keywords:
+        if kw.arg == "metaclass":
+            return ExpressionReference.decoded(kw.value).terminal_name
+    return None
+
+
+def _top_level_class_defs(statements: Sequence[ast.stmt]) -> tuple[ast.ClassDef, ...]:
+    classifier = _TopLevelStatementClassifier(allow_docstring=True)
+    for idx, stmt in enumerate(statements):
+        classifier.classify(stmt, is_first=(idx == 0))
+    return tuple(classifier.class_defs)
+
+
+def _snapshot_module_identity_classes(
+    snapshot: CodemodSourceSnapshot,
+) -> tuple[Mapping[str, str], Mapping[str, str]]:
+    """Map scanned class symbols/names with module-identity hooks once per snapshot."""
+
+    def _build() -> tuple[dict[str, str], dict[str, str]]:
+        class_hooks: dict[str, str] = {}
+        meta_hooks: dict[str, str] = {}
+        for parsed in snapshot.parsed_modules:
+            mod_name = parsed.module_name
+            for cls_node in _top_level_class_defs(parsed.module.body):
+                symbol = f"{mod_name}.{cls_node.name}"
+                hook = class_def_module_identity_hook(cls_node)
+                if hook:
+                    class_hooks[symbol] = hook
+                meta_hook = class_def_module_identity_hook(
+                    cls_node, include_metaclass_hooks=True
+                )
+                if meta_hook and any(
+                    ExpressionReference.decoded(base).terminal_name in _METACLASS_ROOT_BASES
+                    for base in cls_node.bases
+                ):
+                    meta_hooks[symbol] = meta_hook
+                    meta_hooks.setdefault(cls_node.name, meta_hook)
+        return class_hooks, meta_hooks
+
+    return snapshot.retained_operation_derivation(("module_identity_bound_classes",), _build)
+
+
+def _require_no_module_identity_bound_declarations(
+    snapshot: CodemodSourceSnapshot,
+    source_parsed: ParsedModule,
+    dest_parsed: ParsedModule,
+    declarations: Sequence[ast.stmt],
+    moved_classes: Sequence[ast.ClassDef],
+) -> None:
+    """Refuse moving classes or declarations whose runtime identity depends on defining module/stem."""
+
+    source_module = source_parsed.module_name
+    dest_module = dest_parsed.module_name
+    same_package = source_module.rpartition(".")[0] == dest_module.rpartition(".")[0]
+    global_dep = declarations_module_global_dependency(
+        declarations, same_package=same_package
+    )
+    if global_dep:
+        raise ValueError(
+            f"cannot inline {source_module!r} into {dest_module!r}: "
+            f"declaration reads module-bound global `{global_dep}`"
+        )
+
+    if not moved_classes:
+        return
+
+    verdicts = snapshot.class_overlap_verdicts
+    class_hooks, meta_hooks = _snapshot_module_identity_classes(snapshot)
+    for cls_node in moved_classes:
+        cls_symbol = f"{source_module}.{cls_node.name}"
+        ancestor_symbols: list[str] = []
+        try:
+            ancestor_symbols.extend(verdicts.linearized(cls_symbol))
+        except (ValueError, NeedsInput):
+            seen: set[str] = set()
+            queue: list[str] = [cls_symbol]
+            while queue:
+                cur = queue.pop(0)
+                if cur in seen:
+                    continue
+                seen.add(cur)
+                ancestor_symbols.append(cur)
+                anc_cls = verdicts.ancestor(cur)
+                if anc_cls is not None:
+                    queue.extend(anc_cls.resolved_base_symbols)
+
+        candidate_base_names: list[str] = list(ancestor_symbols)
+        for base_expr in cls_node.bases:
+            leaf = ExpressionReference.decoded(base_expr).terminal_name
+            if leaf:
+                candidate_base_names.append(leaf)
+        metaclass_names: list[str] = []
+        own_meta = _class_def_metaclass_name(cls_node)
+        if own_meta:
+            metaclass_names.append(own_meta)
+
+        for anc_sym in ancestor_symbols:
+            hook = class_hooks.get(anc_sym)
+            if hook:
+                anc_name = anc_sym.rsplit(".", 1)[-1]
+                raise ValueError(
+                    f"cannot inline {source_module!r} into {dest_module!r}: "
+                    f"`{cls_node.name}` inherits `{anc_name}` whose `{hook}` depends on `.__module__`"
+                )
+            anc_cls = verdicts.ancestor(anc_sym)
+            if anc_cls is not None:
+                candidate_base_names.extend(anc_cls.declared_base_names)
+                if anc_cls.metaclass_names:
+                    metaclass_names.extend(anc_cls.metaclass_names)
+
+        for name in candidate_base_names:
+            leaf = name.split("[", 1)[0].rsplit(".", 1)[-1]
+            if leaf in MODULE_IDENTITY_BOUND_BASES:
+                raise ValueError(
+                    f"cannot inline {source_module!r} into {dest_module!r}: "
+                    f"`{cls_node.name}` inherits module-identity base `{leaf}`"
+                )
+        for meta_name in metaclass_names:
+            meta_leaf = meta_name.rsplit(".", 1)[-1]
+            meta_hook = meta_hooks.get(meta_name) or meta_hooks.get(meta_leaf)
+            if meta_hook:
+                raise ValueError(
+                    f"cannot inline {source_module!r} into {dest_module!r}: "
+                    f"`{cls_node.name}` uses metaclass `{meta_leaf}` whose `{meta_hook}` depends on `.__module__`"
+                )
 
 
 def is_package_entry_path(file_path: str | Path) -> bool:
@@ -248,6 +479,7 @@ class _TopLevelStatementClassifier(ast.NodeVisitor):
         self.runtime_imports: list[ast.Import | ast.ImportFrom] = []
         self.type_checking_imports: list[ast.Import | ast.ImportFrom] = []
         self.declarations: list[ast.stmt] = []
+        self.class_defs: list[ast.ClassDef] = []
         self.declared_names: list[str] = []
         self.side_effect_lines: list[int] = []
         self._current_lineno = 1
@@ -283,6 +515,7 @@ class _TopLevelStatementClassifier(ast.NodeVisitor):
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self.declarations.append(node)
+        self.class_defs.append(node)
         self.declared_names.append(node.name)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
@@ -847,6 +1080,14 @@ class InlineThinModuleOperation(_ModuleDeletionOperation):
                 successor_path=dest_path,
                 rationale=self.rationale,
             ).source_edits_from_snapshot(snapshot)
+
+        _require_no_module_identity_bound_declarations(
+            snapshot,
+            source_parsed,
+            dest_parsed,
+            source_classifier.declarations,
+            source_classifier.class_defs,
+        )
 
         # Case B: atomic single-stage inline of declarations + imports into dest.
         dest_classifier = _TopLevelStatementClassifier(allow_docstring=True)
