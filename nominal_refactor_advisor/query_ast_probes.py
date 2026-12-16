@@ -521,6 +521,25 @@ class _CallNodeProbe(ShallowAstNodeProbe):
         return probe.call
 
 
+class _StatementCallProbe(ShallowAstNodeProbe):
+    """Extract a bare statement's call (`obj.setup(...)` or `await obj.setup(...)`)."""
+
+    def __init__(self) -> None:
+        self.call: ast.Call | None = None
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self.call = node
+
+    def visit_Await(self, node: ast.Await) -> None:
+        self.call = _CallNodeProbe.of(node.value)
+
+    @classmethod
+    def of(cls, node: ast.AST) -> ast.Call | None:
+        probe = cls()
+        probe.visit(node)
+        return probe.call
+
+
 class _ModuleSyntaxProbe(AstNodeVisitor):
     """Cooperative syntax visitors share one complete, demand-driven module walk."""
 
@@ -615,10 +634,15 @@ class _FirstUseIndex(_ModuleSyntaxProbe):
         if rank > uses.get(position, (-1, "", False))[0]:
             uses[position] = (rank, member, call is not None and _passes_literal(call))
 
+    def visit_Expr(self, node: ast.Expr) -> None:
+        call = _StatementCallProbe.of(node.value)
+        if call is not None:
+            method = _method_call(call)
+            if method is not None:
+                self._note(method[1], 2, method[2], call)
+        self.generic_visit(node)
+
     def visit_Call(self, node: ast.Call) -> None:
-        method = _method_call(node)
-        if method is not None:
-            self._note(method[1], 2, method[2], node)
         super().visit_Call(node)
 
     def visit_Attribute(self, node: ast.Attribute) -> None:

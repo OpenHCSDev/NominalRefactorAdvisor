@@ -323,9 +323,15 @@ def _extract_mixin_member_lines(
     owner_indent: str,
     *,
     inherited_concrete_methods: frozenset[str] = frozenset(),
+    self_ref_replacements: Sequence[tuple[int, int, int, str]] = (),
+    mixin_name: str = "",
 ) -> tuple[list[str], list[str]]:
     """Return `(field_lines, other_lines)` to fold from `mixin_node`, skipping `__slots__ = ()`."""
     src_lines = mixin_source.splitlines(keepends=True)
+    if self_ref_replacements and mixin_name:
+        rewritten = _apply_span_replacements_to_lines(src_lines, self_ref_replacements, mixin_name)
+        for lineno, updated in rewritten.items():
+            src_lines[lineno - 1] = updated
     field_blocks: list[list[str]] = []
     other_blocks: list[list[str]] = []
     for idx, stmt in enumerate(mixin_node.body):
@@ -359,6 +365,25 @@ def _extract_mixin_member_lines(
         _join_blocks(field_blocks, blank_between=False),
         _join_blocks(other_blocks, blank_between=True),
     )
+
+
+def _kept_mixin_body_statements(
+    mixin_node: ast.ClassDef,
+    owner_member_names: frozenset[str],
+    inherited_concrete_methods: frozenset[str],
+) -> tuple[ast.stmt, ...]:
+    kept: list[ast.stmt] = []
+    for idx, stmt in enumerate(mixin_node.body):
+        if _is_docstring_or_pass(stmt, idx) or _is_empty_slots_stmt(stmt):
+            continue
+        name = _statement_name(stmt)
+        if name:
+            if name in owner_member_names:
+                continue
+            if name in inherited_concrete_methods and _is_abstractmethod_stmt(stmt):
+                continue
+        kept.append(stmt)
+    return tuple(kept)
 
 
 class _SuperCallFinder(ast.NodeVisitor):
@@ -1047,6 +1072,32 @@ def _append_import_lines_edit(
     )
 
 
+def _apply_span_replacements_to_lines(
+    src_lines: Sequence[str],
+    replacements: Sequence[tuple[int, int, int, str]],
+    old_name: str,
+) -> dict[int, str]:
+    """Return `{lineno: updated_line}` for exact `(lineno, col_offset, end_col_offset, repl)` spans."""
+    if not replacements:
+        return {}
+    by_line: dict[int, list[tuple[int, int, str]]] = {}
+    for lineno, col, end_col, replacement in replacements:
+        by_line.setdefault(lineno, []).append((col, end_col, replacement))
+    updated_by_line: dict[int, str] = {}
+    for lineno in sorted(by_line):
+        line_text = src_lines[lineno - 1]
+        updated = line_text
+        for col, end_col, replacement in sorted(by_line[lineno], reverse=True):
+            span_text = updated[col:end_col]
+            if span_text == old_name or (
+                span_text.startswith(f"{old_name}[") and span_text.endswith("]")
+            ):
+                updated = f"{updated[:col]}{replacement}{updated[end_col:]}"
+        if updated != line_text:
+            updated_by_line[lineno] = updated
+    return updated_by_line
+
+
 def _rewrite_name_spans_edits(
     file_path: str,
     source: str,
@@ -1058,30 +1109,89 @@ def _rewrite_name_spans_edits(
     if not replacements:
         return ()
     src_lines = source.splitlines(keepends=True)
-    by_line: dict[int, list[tuple[int, int, str]]] = {}
-    for lineno, col, end_col, replacement in replacements:
-        by_line.setdefault(lineno, []).append((col, end_col, replacement))
-    edits: list[SourceSpanEdit] = []
-    for lineno in sorted(by_line):
-        line_text = src_lines[lineno - 1]
-        updated = line_text
-        for col, end_col, replacement in sorted(by_line[lineno], reverse=True):
-            span_text = updated[col:end_col]
-            if span_text == old_name or (
-                span_text.startswith(f"{old_name}[") and span_text.endswith("]")
-            ):
-                updated = f"{updated[:col]}{replacement}{updated[end_col:]}"
-        if updated != line_text:
-            edits.append(
-                SourceSpanEdit.from_replacement_lines(
-                    file_path=file_path,
-                    start_line=lineno,
-                    end_line=lineno,
-                    replacement_lines=(updated,),
-                    rationale=rationale,
-                )
-            )
-    return tuple(edits)
+    updated_by_line = _apply_span_replacements_to_lines(src_lines, replacements, old_name)
+    return tuple(
+        SourceSpanEdit.from_replacement_lines(
+            file_path=file_path,
+            start_line=lineno,
+            end_line=lineno,
+            replacement_lines=(updated,),
+            rationale=rationale,
+        )
+        for lineno, updated in updated_by_line.items()
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _MixinRefRewriteSpec:
+    """Shared mixin-to-owner rewrite facts for `_MixinNameRefCollector`."""
+
+    target_name: str
+    owner_name: str
+    owner_members: frozenset[str]
+    mixin_members: frozenset[str]
+    promoted_base: str
+    owner_is_generic: bool = True
+    owner_fixed_type_args: tuple[str, ...] = ()
+
+    def collector(
+        self,
+        *,
+        excluded_ids: frozenset[int],
+        can_use_promoted_base: bool,
+        in_owner_file: bool,
+        owner_lineno: int,
+        has_future_annotations: bool,
+    ) -> _MixinNameRefCollector:
+        return _MixinNameRefCollector(
+            self.target_name,
+            self.owner_name,
+            excluded_ids,
+            owner_members=self.owner_members,
+            mixin_members=self.mixin_members,
+            promoted_base=self.promoted_base,
+            can_use_promoted_base=can_use_promoted_base,
+            in_owner_file=in_owner_file,
+            owner_lineno=owner_lineno,
+            has_future_annotations=has_future_annotations,
+            owner_is_generic=self.owner_is_generic,
+            owner_fixed_type_args=self.owner_fixed_type_args,
+        )
+
+
+def _collect_folded_mixin_self_ref_replacements(
+    *,
+    mixin_node: ast.ClassDef,
+    mixin_source: str,
+    owner_member_names: frozenset[str],
+    inherited_concrete_methods: frozenset[str],
+    owner_has_future_annotations: bool,
+    rewrite_spec: _MixinRefRewriteSpec,
+) -> tuple[tuple[int, int, int, str], ...]:
+    """Rewrite safe self-references to `mixin_name` inside folded body statements."""
+    if rewrite_spec.target_name not in mixin_source:
+        return ()
+    kept_stmts = _kept_mixin_body_statements(
+        mixin_node, owner_member_names, inherited_concrete_methods
+    )
+    if not kept_stmts:
+        return ()
+    collector = rewrite_spec.collector(
+        excluded_ids=frozenset(),
+        can_use_promoted_base=bool(rewrite_spec.promoted_base),
+        in_owner_file=True,
+        owner_lineno=(mixin_node.end_lineno or mixin_node.lineno) + 1,
+        has_future_annotations=owner_has_future_annotations,
+    )
+    for stmt in kept_stmts:
+        collector.visit(stmt)
+    if collector.unsafe_ref:
+        detail = (
+            collector.unsafe_reason
+            or f"`{rewrite_spec.target_name}` has non-rewritable self-reference inside its folded body."
+        )
+        raise NeedsInput(detail, NeededInput.PROOF)
+    return tuple(collector.span_replacements)
 
 
 def _resolve_mixin_import_module(
@@ -1227,21 +1337,18 @@ def _rewrite_external_mixin_references(
     snapshot: CodemodSourceSnapshot,
     mixin_file_path: str,
     mixin_module_name: str,
-    mixin_name: str,
     mixin_node: ast.ClassDef,
     owner_file_path: str,
     owner_module_name: str,
-    owner_name: str,
     owner_node: ast.ClassDef,
     rationale: str,
     *,
-    owner_is_generic: bool = True,
-    owner_fixed_type_args: tuple[str, ...] = (),
+    rewrite_spec: _MixinRefRewriteSpec,
 ) -> tuple[SourceSpanEdit, ...]:
     """Rewrite safe external references from `mixin_name` to `owner_name` across the repo."""
-    owner_members = _declared_member_names(owner_node)
-    mixin_members = _declared_member_names(mixin_node)
-    promoted_base = _sole_unsubscripted_mixin_base(mixin_node)
+    mixin_name = rewrite_spec.target_name
+    owner_name = rewrite_spec.owner_name
+    promoted_base = rewrite_spec.promoted_base
     promoted_base_root = promoted_base.split(".", 1)[0]
     edits: list[SourceSpanEdit] = []
     for parsed in snapshot.parsed_modules:
@@ -1264,19 +1371,12 @@ def _rewrite_external_mixin_references(
         can_use_promoted_base = bool(promoted_base) and (
             in_defining_files or promoted_base_root in bindings.all_bound
         )
-        collector = _MixinNameRefCollector(
-            mixin_name,
-            owner_name,
-            frozenset(excluded),
-            owner_members=owner_members,
-            mixin_members=mixin_members,
-            promoted_base=promoted_base,
+        collector = rewrite_spec.collector(
+            excluded_ids=frozenset(excluded),
             can_use_promoted_base=can_use_promoted_base,
             in_owner_file=(file_path == owner_file_path),
             owner_lineno=owner_node.lineno,
             has_future_annotations=_module_has_future_annotations(tree_mod),
-            owner_is_generic=owner_is_generic,
-            owner_fixed_type_args=owner_fixed_type_args,
         )
         collector.visit(tree_mod)
         if collector.unsafe_ref:
@@ -2149,14 +2249,46 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
             owner_member_names,
         )
 
+        owner_parsed = parsed_by_path[owner.file_path]
+        owner_mod = _CollapseAstProbe().as_module(owner_parsed.module)
+        owner_has_future_annotations = (
+            owner_mod is not None and _module_has_future_annotations(owner_mod)
+        )
+        owner_is_generic = _class_is_generic_after_collapse(
+            owner.node, remaining_ancestors, promoted_entries
+        )
+        owner_fixed_type_args = tuple(
+            ast.unparse(arg) for arg in _SubscriptArgsProbe.of(dropped_bases[0])
+        )
+
+        rewrite_spec = _MixinRefRewriteSpec(
+            target_name=mixin_simple,
+            owner_name=owner.facts.simple_name,
+            owner_members=_declared_member_names(owner.node),
+            mixin_members=_declared_member_names(mixin.node),
+            promoted_base=_sole_unsubscripted_mixin_base(mixin.node),
+            owner_is_generic=owner_is_generic,
+            owner_fixed_type_args=owner_fixed_type_args,
+        )
+
         owner_body_indent = " " * (owner.node.col_offset + 4)
         inherited_concrete_methods = _inherited_concrete_method_names(snapshot, remaining_ancestors)
+        self_ref_replacements = _collect_folded_mixin_self_ref_replacements(
+            mixin_node=mixin.node,
+            mixin_source=mixin_source,
+            owner_member_names=owner_member_names,
+            inherited_concrete_methods=inherited_concrete_methods,
+            owner_has_future_annotations=owner_has_future_annotations,
+            rewrite_spec=rewrite_spec,
+        )
         raw_field_lines, raw_other_lines = _extract_mixin_member_lines(
             mixin.node,
             mixin_source,
             owner_member_names,
             owner_body_indent,
             inherited_concrete_methods=inherited_concrete_methods,
+            self_ref_replacements=self_ref_replacements,
+            mixin_name=mixin_simple,
         )
         field_lines = _apply_type_param_substitutions(raw_field_lines, type_param_subs)
         other_lines = _apply_type_param_substitutions(raw_other_lines, type_param_subs)
@@ -2247,11 +2379,8 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
             )
         )
 
-        owner_parsed = parsed_by_path[owner.file_path]
-
         if owner.file_path != mixin.file_path:
             mixin_mod = _CollapseAstProbe().as_module(mixin_parsed.module)
-            owner_mod = _CollapseAstProbe().as_module(owner_parsed.module)
             if mixin_mod is not None and owner_mod is not None:
                 mixin_bindings = _TopLevelBindingsCollector(mixin_parsed.module_name)
                 mixin_bindings.collect_module(mixin_parsed.module)
@@ -2283,26 +2412,17 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
                     obsolete_import_edits(snapshot, owner.file_path, dropped_bases, rationale)
                 )
 
-        owner_is_generic = _class_is_generic_after_collapse(
-            owner.node, remaining_ancestors, promoted_entries
-        )
-        owner_fixed_type_args = tuple(
-            ast.unparse(arg) for arg in _SubscriptArgsProbe.of(dropped_bases[0])
-        )
         edits.extend(
             _rewrite_external_mixin_references(
                 snapshot=snapshot,
                 mixin_file_path=mixin.file_path,
                 mixin_module_name=mixin_parsed.module_name,
-                mixin_name=mixin_simple,
                 mixin_node=mixin.node,
                 owner_file_path=owner.file_path,
                 owner_module_name=owner_parsed.module_name,
-                owner_name=owner.facts.simple_name,
                 owner_node=owner.node,
                 rationale=rationale,
-                owner_is_generic=owner_is_generic,
-                owner_fixed_type_args=owner_fixed_type_args,
+                rewrite_spec=rewrite_spec,
             )
         )
         return tuple(edits)
