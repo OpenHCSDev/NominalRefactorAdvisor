@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import argparse
+import ast
+import builtins
 from abc import abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -9,6 +11,9 @@ from pathlib import Path
 from typing import ClassVar
 
 from nominal_refactor_advisor.declared_family import DeclaredFamily
+from nominal_refactor_advisor.refactors.horizontal_collapse import (
+    is_hollow_subclass_ast_compatible,
+)
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import FirstRows, ResultLimit
 from nominal_refactor_advisor.query_records import (
@@ -66,6 +71,11 @@ _WRAPPER_COLLAPSE_MARKERS: tuple[str, ...] = (
     "Shim",
     "Facade",
 )
+_BUILTIN_EXCEPTION_NAMES: frozenset[str] = frozenset(
+    name
+    for name, obj in vars(builtins).items()
+    if isinstance(obj, type) and issubclass(obj, BaseException)
+)
 _NON_COLLAPSIBLE_BASE_NAMES: frozenset[str] = frozenset(
     {
         "Protocol",
@@ -77,11 +87,13 @@ _NON_COLLAPSIBLE_BASE_NAMES: frozenset[str] = frozenset(
         "ReprEnum",
         "TypedDict",
         "NamedTuple",
+        "ValidatedScalar",
+        "WireValue",
         DeclaredFamily.__name__,
         "DeclaredChoice",
         "LifecycleState",
     }
-)
+) | _BUILTIN_EXCEPTION_NAMES
 
 
 @dataclass(frozen=True)
@@ -215,12 +227,61 @@ class NetNegativeCollapseItem(CollapseImpactRow):
         return (-impact, self.estimated_net_loc, self.net_classes, self.title)
 
 
+def _module_reaches(
+    imports_by_module: dict[str, frozenset[str]],
+    start: str,
+    target: str,
+    cache: dict[str, frozenset[str]],
+) -> bool:
+    """True when `start` transitively imports `target` in `imports_by_module`."""
+    if start == target:
+        return True
+    reachable = cache.get(start)
+    if reachable is None:
+        visited: set[str] = set()
+        stack: list[str] = list(imports_by_module.get(start, ()))
+        while stack:
+            cur = stack.pop()
+            if cur in visited:
+                continue
+            visited.add(cur)
+            stack.extend(imports_by_module.get(cur, ()))
+        reachable = frozenset(visited)
+        cache[start] = reachable
+    return target in reachable
+
+
+def _earlier_dataclass_base_blocks_inline(
+    index: RepositoryQueryIndex,
+    cls_rec: QueryClassRecord,
+    sole_child: QueryClassRecord,
+) -> bool:
+    """True when `sole_child` inherits a dataclass with fields ahead of `cls_rec` (reordering fields)."""
+    if not any(member[1] in ("field", "attr") for member in cls_rec.members) and not cls_rec.dataclass_fields:
+        return False
+    child_is_dc = bool(sole_child.dataclass_flags and sole_child.dataclass_flags[0])
+    mixin_is_dc = bool(cls_rec.dataclass_flags and cls_rec.dataclass_flags[0])
+    if not (child_is_dc or mixin_is_dc):
+        return False
+    for base_fqn in sole_child.resolved_bases:
+        if base_fqn == cls_rec.fqn:
+            break
+        for anc_fqn in index.c3_mro(base_fqn):
+            anc = index.classes_by_fqn.get(anc_fqn)
+            if anc is not None and anc.dataclass_flags and anc.dataclass_flags[0] and anc.dataclass_fields:
+                return True
+    return False
+
+
 def _single_consumer_preflight_incompatible(
+    index: RepositoryQueryIndex,
     cls_rec: QueryClassRecord,
     sole_child: QueryClassRecord,
     *,
     super_methods_by_class: dict[str, set[str]],
     imports_by_module: dict[str, frozenset[str]],
+    importers_by_fqn: dict[str, set[str]],
+    reach_cache: dict[str, frozenset[str]],
 ) -> bool:
     """Fast indexed mirror of `CollapseSingleConsumerMixinOperation` preflight blockers."""
     mixin_members = cls_rec.members
@@ -231,9 +292,19 @@ def _single_consumer_preflight_incompatible(
         return True
     mixin_method_names = {member[0] for member in mixin_members if member[5]}
     child_method_names = {member[0] for member in child_members if member[5]}
+    # Cooperative super() in child, in mixin itself, or in sibling bases of child targeting mixin methods
+    if cls_rec.fqn in super_methods_by_class:
+        return True
     child_super_attrs = super_methods_by_class.get(sole_child.fqn, ())
     if child_super_attrs and (mixin_method_names & set(child_super_attrs)):
         return True
+    for base_fqn in sole_child.resolved_bases:
+        if base_fqn == cls_rec.fqn:
+            continue
+        for anc_fqn in index.c3_mro(base_fqn):
+            sib_super = super_methods_by_class.get(anc_fqn, ())
+            if sib_super and (mixin_method_names & set(sib_super)):
+                return True
     if any(
         member[0] in child_method_names and member[1] not in ("method", "classmethod", "staticmethod", "property")
         for member in mixin_members
@@ -253,6 +324,8 @@ def _single_consumer_preflight_incompatible(
             return True
         if any(member[0] in _DATACLASS_GENERATED_DUNDERS for member in child_members):
             return True
+    if _earlier_dataclass_base_blocks_inline(index, cls_rec, sole_child):
+        return True
 
     child_decs = frozenset(sole_child.decorator_names)
     for dec in cls_rec.decorator_names:
@@ -263,9 +336,13 @@ def _single_consumer_preflight_incompatible(
             return True
 
     if cls_rec.owner_module != sole_child.owner_module:
-        mixin_imports = imports_by_module.get(cls_rec.owner_module, frozenset())
-        if sole_child.owner_module in mixin_imports:
+        if _module_reaches(imports_by_module, cls_rec.owner_module, sole_child.owner_module, reach_cache):
             return True
+        for importer_mod in importers_by_fqn.get(cls_rec.fqn, ()):
+            if importer_mod == sole_child.owner_module:
+                continue
+            if _module_reaches(imports_by_module, sole_child.owner_module, importer_mod, reach_cache):
+                return True
     return False
 
 
@@ -280,9 +357,11 @@ def _find_single_consumer_collapses(
     called_class_names: set[str] = set()
     sibling_used_fqns: set[str] = set()
     sibling_used_names: set[str] = set()
-    external_ref_scopes: dict[str, set[str]] = {}
+    non_base_ref_scopes: dict[str, set[str]] = {}
+    importers_by_fqn: dict[str, set[str]] = {}
     super_methods_by_class: dict[str, set[str]] = {}
     imports_by_module: dict[str, frozenset[str]] = {}
+    reach_cache: dict[str, frozenset[str]] = {}
 
     for idx in all_indexes:
         for mod in idx.modules:
@@ -295,21 +374,28 @@ def _find_single_consumer_collapses(
                 imports_by_module[mod.import_name] = frozenset(mod.all_internal_imports)
                 for _method_scope, _line, cls_fqn, attr_name in mod.super_calls:
                     super_methods_by_class.setdefault(cls_fqn, set()).add(attr_name)
+                for _local_name, target_fqn in mod.top_import_bindings:
+                    importers_by_fqn.setdefault(target_fqn, set()).add(mod.import_name)
             else:
                 for local_name, target_fqn in mod.top_import_bindings:
                     sibling_used_names.add(local_name)
                     sibling_used_fqns.add(target_fqn)
                     sibling_used_names.add(target_fqn.rsplit(".", 1)[-1])
         for calls in idx.call_sites_by_path.values():
-            for callee_leaf, _dotted, _line, _scope, _depth, _expr in calls:
+            for callee_leaf, dotted, _line, _scope, _depth, _expr in calls:
                 if callee_leaf and callee_leaf[0].isupper():
                     called_class_names.add(callee_leaf)
+                if dotted and "." in dotted:
+                    dotted_head = dotted.split(".", 1)[0]
+                    if dotted_head and dotted_head[0].isupper():
+                        called_class_names.add(dotted_head)
         for _path, refs in idx.references_by_path.items():
-            for sym_name, _line, scope, _kind, _ctx in refs:
-                external_ref_scopes.setdefault(sym_name, set()).add(scope)
+            for sym_fqn, _line, scope, kind, _ctx in refs:
+                if kind != "base":
+                    non_base_ref_scopes.setdefault(sym_fqn, set()).add(scope)
                 if idx is not index:
-                    sibling_used_names.add(sym_name)
-                    sibling_used_names.add(sym_name.rsplit(".", 1)[-1])
+                    sibling_used_fqns.add(sym_fqn)
+                    sibling_used_names.add(sym_fqn.rsplit(".", 1)[-1])
         if idx is not index:
             for sib_cls in idx.classes_by_fqn.values():
                 for base in sib_cls.resolved_bases:
@@ -320,18 +406,13 @@ def _find_single_consumer_collapses(
 
     rows: list[SingleConsumerCollapseRow] = []
     for cls_rec in index.classes_by_fqn.values():
-        if cls_rec.is_nominal_family:
+        if _class_has_non_collapsible_ancestor(index, cls_rec):
             continue
         if any(member[0] == "__init_subclass__" for member in cls_rec.members):
             continue
         if cls_rec.fqn in constructed_fqns or cls_rec.short_name in called_class_names:
             continue
         if any(marker in cls_rec.short_name for marker in _OPEN_COLLAPSE_EXCLUSION_MARKERS):
-            continue
-        if any(
-            base.rsplit(".", 1)[-1] in _NON_COLLAPSIBLE_BASE_NAMES
-            for base in (*cls_rec.resolved_bases, *cls_rec.raw_bases, *index.c3_mro(cls_rec.fqn)[1:])
-        ):
             continue
         if cls_rec.fqn in sibling_used_fqns or cls_rec.short_name in sibling_used_names:
             continue
@@ -347,19 +428,22 @@ def _find_single_consumer_collapses(
             continue
         sole_child = direct_subclasses[0]
         if _single_consumer_preflight_incompatible(
+            index,
             cls_rec,
             sole_child,
             super_methods_by_class=super_methods_by_class,
             imports_by_module=imports_by_module,
+            importers_by_fqn=importers_by_fqn,
+            reach_cache=reach_cache,
         ):
             continue
-        own_prefixes = (cls_rec.fqn, sole_child.fqn, cls_rec.owner_module)
-        external_refs = sum(
+        own_class_prefixes = (cls_rec.fqn, sole_child.fqn)
+        non_base_refs = sum(
             1
-            for scope in external_ref_scopes.get(cls_rec.short_name, ())
-            if not any(scope == prefix or scope.startswith(f"{prefix}.") for prefix in own_prefixes)
+            for scope in non_base_ref_scopes.get(cls_rec.fqn, ())
+            if not any(scope == prefix or scope.startswith(f"{prefix}.") for prefix in own_class_prefixes)
         )
-        if external_refs >= 2:
+        if non_base_refs > 0:
             continue
         is_collapsible_shape = (
             len(sole_child.raw_bases) >= 2
@@ -384,7 +468,7 @@ def _find_single_consumer_collapses(
                 sole_child_fqn=sole_child.fqn,
                 class_loc=class_loc,
                 same_file=same_file,
-                external_ref_count=external_refs,
+                external_ref_count=non_base_refs,
             )
         )
     rows.sort(
@@ -405,9 +489,19 @@ def _class_has_non_collapsible_ancestor(
 ) -> bool:
     if cls_rec.is_nominal_family:
         return True
-    for base in (*cls_rec.resolved_bases, *cls_rec.raw_bases, *index.c3_mro(cls_rec.fqn)[1:]):
+    mro_ancestors = index.c3_mro(cls_rec.fqn)[1:]
+    base_names: list[str] = [*cls_rec.resolved_bases, *cls_rec.raw_bases, *mro_ancestors]
+    for anc_fqn in mro_ancestors:
+        anc_rec = index.classes_by_fqn.get(anc_fqn)
+        if anc_rec is None:
+            continue
+        if anc_rec.is_nominal_family:
+            return True
+        base_names.extend(anc_rec.raw_bases)
+        base_names.extend(anc_rec.resolved_bases)
+    for base in base_names:
         tail = base.rsplit(".", 1)[-1]
-        if tail in _NON_COLLAPSIBLE_BASE_NAMES or tail in ("Exception", "BaseException"):
+        if tail in _NON_COLLAPSIBLE_BASE_NAMES:
             return True
     return False
 
@@ -467,6 +561,31 @@ def _hollow_subclass_config_signature(
     return tuple(sorted(keys))
 
 
+def _load_class_nodes_by_line(
+    file_path: Path | str,
+    cache: dict[str, tuple[str, dict[int, ast.ClassDef]]],
+) -> tuple[str, dict[int, ast.ClassDef]]:
+    key = str(file_path)
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
+    try:
+        source = Path(file_path).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+    except (OSError, SyntaxError):
+        result: tuple[str, dict[int, ast.ClassDef]] = ("", {})
+        cache[key] = result
+        return result
+    by_line: dict[int, ast.ClassDef] = {}
+    for node in ast.walk(tree):
+        match node:
+            case ast.ClassDef() as cls_node:
+                by_line[cls_node.lineno] = cls_node
+    result = (source, by_line)
+    cache[key] = result
+    return result
+
+
 def _find_hollow_subclass_collapses(
     index: RepositoryQueryIndex,
     subtrees: Sequence[str],
@@ -480,16 +599,18 @@ def _find_hollow_subclass_collapses(
             sibling_used_fqns.update(sib_cls.resolved_bases)
             sibling_used_names.update(b.rsplit(".", 1)[-1] for b in (*sib_cls.resolved_bases, *sib_cls.raw_bases))
         for _path, refs in sib.references_by_path.items():
-            for sym_name, _line, _scope, _kind, _ctx in refs:
-                sibling_used_names.add(sym_name)
+            for sym_fqn, _line, _scope, _kind, _ctx in refs:
+                sibling_used_fqns.add(sym_fqn)
+                sibling_used_names.add(sym_fqn.rsplit(".", 1)[-1])
 
-    # Track short names appearing in non-call contexts (type annotations / bare refs)
-    non_call_ref_names: set[str] = set()
+    # Track FQNs appearing in non-call contexts (type annotations / bare runtime refs / bases)
+    non_call_ref_fqns: set[str] = set()
     for _path, refs in index.references_by_path.items():
-        for sym_name, _line, _scope, kind, _ctx in refs:
+        for sym_fqn, _line, _scope, kind, _ctx in refs:
             if kind != "call":
-                non_call_ref_names.add(sym_name)
+                non_call_ref_fqns.add(sym_fqn)
 
+    ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
     rows: list[HollowSubclassCollapseRow] = []
     for base_rec in index.classes_by_fqn.values():
         if base_rec.is_dataclass_class or _class_has_non_collapsible_ancestor(index, base_rec):
@@ -515,10 +636,15 @@ def _find_hollow_subclass_collapses(
                 continue
             if _class_has_non_collapsible_ancestor(index, sub_rec):
                 continue
-            if sub_rec.short_name in non_call_ref_names:
+            if sub_rec.fqn in non_call_ref_fqns:
                 continue
             sig = _hollow_subclass_config_signature(sub_rec)
             if sig is None:
+                continue
+            sub_path = index.module_source_path(sub_rec.owner_module)
+            src_text, by_line = _load_class_nodes_by_line(sub_path, ast_cache)
+            cls_node = by_line.get(sub_rec.start_line)
+            if cls_node is None or not is_hollow_subclass_ast_compatible(cls_node, src_text):
                 continue
             by_signature.setdefault(sig, []).append(sub_rec)
         for _sig, hollow_subs in by_signature.items():

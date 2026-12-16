@@ -438,20 +438,32 @@ def _decorator_leaf_name(decorator: ast.expr) -> str:
     return ""
 
 
+_SEMANTIC_BOUNDARY_MEMBER_DECORATORS: frozenset[str] = frozenset(
+    {
+        "ClassFact",
+        "class_fact",
+    }
+)
+
+
 def _overlapping_nonstandard_decorator_refusal(
     mixin: OverlapClass,
     owner: OverlapClass,
 ) -> str:
-    """Refuse when `mixin` and `owner` share a member name decorated with a cumulative/custom descriptor."""
+    """Refuse when `mixin` carries a semantic-boundary decorator (`@ClassFact`) or overlaps with a custom descriptor."""
     owner_names = _declared_member_names(owner.node)
-    if not owner_names:
-        return ""
     for stmt in FunctionDefinition.within(mixin.node.body):
-        if stmt.name not in owner_names:
-            continue
         for dec in stmt.decorator_list:
             leaf = _decorator_leaf_name(dec)
-            if leaf and leaf not in _STANDARD_OVERRIDABLE_MEMBER_DECORATORS:
+            if not leaf:
+                continue
+            if leaf in _SEMANTIC_BOUNDARY_MEMBER_DECORATORS:
+                return (
+                    f"`{mixin.qualname}.{stmt.name}` declares `@{leaf}`; `{mixin.qualname}` is a "
+                    f"distinct `{leaf}` owner/producer boundary and cannot be collapsed into "
+                    f"`{owner.qualname}`."
+                )
+            if stmt.name in owner_names and leaf not in _STANDARD_OVERRIDABLE_MEMBER_DECORATORS:
                 return (
                     f"`{mixin.qualname}.{stmt.name}` carries non-standard decorator `@{leaf}` "
                     f"while `{owner.qualname}` also defines `{stmt.name}`; collapsing "
