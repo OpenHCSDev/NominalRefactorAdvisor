@@ -17,6 +17,16 @@ from nominal_refactor_advisor.refactors.horizontal_collapse import (
     is_hollow_subclass_ast_compatible,
     normalize_type_annotation_text,
 )
+from nominal_refactor_advisor.refactors.module_collapse import (
+    _TopLevelStatementClassifier,
+    _is_type_checking_guard,
+    is_package_entry_path,
+)
+from nominal_refactor_advisor.restated_fact_observations import (
+    ModuleReferenceFamily,
+    ProjectEntryPoints,
+    TestCollection,
+)
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import FirstRows, ResultLimit
 from nominal_refactor_advisor.query_records import (
@@ -112,17 +122,23 @@ class CollapseImpactRow(QueryPayload):
 
 
 @dataclass(frozen=True)
-class ClassCollapseRow(CollapseImpactRow):
-    """Executable class-scoped collapse row that emits one `nra codemod chain` step."""
+class ExecutableCollapseRow(CollapseImpactRow):
+    """Executable collapse row emitting one `nra codemod chain` step."""
 
-    cls_fqn: str
-    local_qualname: str
     file_path: str
     command: str
 
     @abstractmethod
     def chain_step(self) -> tuple[str, ...]:
         """Codemod chain argv tuple for this collapse target."""
+
+
+@dataclass(frozen=True)
+class ClassCollapseRow(ExecutableCollapseRow):
+    """Executable class-scoped collapse row that emits one `nra codemod chain` step."""
+
+    cls_fqn: str
+    local_qualname: str
 
 
 _DATACLASS_GENERATED_DUNDERS: frozenset[str] = frozenset(
@@ -195,6 +211,35 @@ class ParallelClassMergeRow(ClassCollapseRow):
             "--drop",
             *self.drop_specs,
         )
+
+
+@dataclass(frozen=True)
+class ModuleCollapseRow(ExecutableCollapseRow):
+    """Executable whole-module collapse row emitting one `nra codemod chain` step."""
+
+    module_name: str
+
+
+@dataclass(frozen=True)
+class DeadModuleCollapseRow(ModuleCollapseRow):
+    """Unreached dead module or pure re-export stub removable in one step."""
+
+    verb: str
+
+    def chain_step(self) -> tuple[str, ...]:
+        return (self.verb, self.file_path)
+
+
+@dataclass(frozen=True)
+class ThinModuleInlineRow(ModuleCollapseRow):
+    """Single-importer thin module atomically inlined into its sole owner."""
+
+    dest_module: str
+    dest_path: str
+    symbol_count: int
+
+    def chain_step(self) -> tuple[str, ...]:
+        return ("inline-thin-module", self.file_path, "--into", self.dest_path)
 
 
 @dataclass(frozen=True)
@@ -1275,8 +1320,348 @@ def _find_top_monoliths(
     return ranked
 
 
+_THIN_MODULE_MAX_LINES = 120
+_THIN_MODULE_MAX_SYMBOLS = 6
+
+
+def _parse_module_source_safe(path: str | Path) -> tuple[str, ast.Module] | None:
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+        tree = ast.parse(text, filename=str(path))
+    except (OSError, SyntaxError, UnicodeDecodeError):
+        return None
+    return text, tree
+
+
+def _classify_module_tree(tree: ast.Module) -> _TopLevelStatementClassifier:
+    classifier = _TopLevelStatementClassifier(allow_docstring=True)
+    for idx, stmt in enumerate(tree.body):
+        classifier.classify(stmt, is_first=(idx == 0))
+    return classifier
+
+
+class _TopLevelImportIdCollector(ast.NodeVisitor):
+    """Collect AST node ids of top-level and `TYPE_CHECKING` import statements."""
+
+    def __init__(self) -> None:
+        self.ids: set[int] = set()
+
+    def visit_Import(self, node: ast.Import) -> None:
+        self.ids.add(id(node))
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        self.ids.add(id(node))
+
+    def visit_If(self, node: ast.If) -> None:
+        if _is_type_checking_guard(node):
+            for child in node.body:
+                self.visit(child)
+
+
+class _DestSourceImportValidator(ast.NodeVisitor):
+    """Verify `dest_tree` only top-level-imports moved names from `source_module` cleanly."""
+
+    def __init__(
+        self,
+        *,
+        top_level_ids: frozenset[int],
+        dest_pkg_parts: tuple[str, ...],
+        source_module: str,
+        moved_names: frozenset[str],
+    ) -> None:
+        self.top_level_ids = top_level_ids
+        self.dest_pkg_parts = dest_pkg_parts
+        self.source_module = source_module
+        self.source_pkg, _, self.source_leaf = source_module.rpartition(".")
+        self.moved_names = moved_names
+        self.saw_import = False
+        self.ok = True
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            if alias.name == self.source_module or alias.name.startswith(f"{self.source_module}."):
+                self.ok = False
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        if node.level == 0:
+            resolved = node.module or ""
+        else:
+            up = node.level - 1
+            if up > len(self.dest_pkg_parts):
+                return
+            base = self.dest_pkg_parts[: len(self.dest_pkg_parts) - up] if up else self.dest_pkg_parts
+            resolved = ".".join((*base, node.module)) if node.module else ".".join(base)
+        if resolved == self.source_pkg and any(a.name == self.source_leaf for a in node.names):
+            self.ok = False
+            return
+        if resolved != self.source_module:
+            return
+        if id(node) not in self.top_level_ids:
+            self.ok = False
+            return
+        self.saw_import = True
+        for alias in node.names:
+            if alias.name == "*" or alias.name not in self.moved_names:
+                self.ok = False
+                return
+            if bool(alias.asname) and alias.asname != alias.name:
+                self.ok = False
+                return
+
+
+def _dest_imports_source_cleanly(
+    dest_tree: ast.Module,
+    *,
+    dest_module: str,
+    dest_is_package_init: bool,
+    source_module: str,
+    moved_names: frozenset[str],
+) -> bool:
+    top_collector = _TopLevelImportIdCollector()
+    for stmt in dest_tree.body:
+        top_collector.visit(stmt)
+    parts = tuple(dest_module.split("."))
+    dest_pkg_parts = parts if dest_is_package_init else parts[:-1]
+    validator = _DestSourceImportValidator(
+        top_level_ids=frozenset(top_collector.ids),
+        dest_pkg_parts=dest_pkg_parts,
+        source_module=source_module,
+        moved_names=moved_names,
+    )
+    validator.visit(dest_tree)
+    return validator.ok and validator.saw_import
+
+
+def _module_reaches_without_deleted(
+    imports_by_module: dict[str, frozenset[str]],
+    start: str,
+    target: str,
+    *,
+    deleted: str,
+) -> bool:
+    if start == target:
+        return True
+    visited: set[str] = {start, deleted}
+    stack: list[str] = [start]
+    while stack:
+        cur = stack.pop()
+        for nxt in imports_by_module.get(cur, ()):
+            if nxt == deleted:
+                continue
+            if nxt == target:
+                return True
+            if nxt not in visited:
+                visited.add(nxt)
+                stack.append(nxt)
+    return False
+
+
+def _module_is_entry_or_test(
+    mod: QueryModuleRecord,
+    *,
+    entry_modules: frozenset[str],
+    test_collection: TestCollection,
+) -> bool:
+    if is_package_entry_path(mod.source_path):
+        return True
+    if mod.import_name in entry_modules:
+        return True
+    if any(mod.import_name.startswith(f"{entry}.") for entry in entry_modules):
+        return True
+    return test_collection.collects(mod.source_path)
+
+
+def _find_dead_and_thin_modules(
+    index: RepositoryQueryIndex,
+    subtrees: Sequence[str],
+    siblings: Sequence[RepositoryQueryIndex],
+    *,
+    want_dead: bool,
+    want_thin: bool,
+) -> tuple[list[DeadModuleCollapseRow], list[ThinModuleInlineRow]]:
+    """Fast O(M) indexed discovery of unreached dead modules and single-importer thin modules."""
+    if not want_dead and not want_thin:
+        return [], []
+    modules_by_name = {mod.import_name: mod for mod in index.modules}
+    imports_by_module: dict[str, frozenset[str]] = {
+        mod.import_name: frozenset(imp for imp in mod.internal_imports if imp != mod.import_name)
+        for mod in index.modules
+    }
+    importers_by_module: dict[str, set[str]] = {mod.import_name: set() for mod in index.modules}
+    for mod in index.modules:
+        for imp in mod.all_internal_imports:
+            if imp != mod.import_name and imp in importers_by_module:
+                importers_by_module[imp].add(mod.import_name)
+        for edge_mod, edge_names, _line, _tc in mod.import_edges:
+            if edge_mod != mod.import_name and edge_mod in importers_by_module:
+                importers_by_module[edge_mod].add(mod.import_name)
+            for name in edge_names:
+                candidate = f"{edge_mod}.{name}" if edge_mod else name
+                if candidate != mod.import_name and candidate in importers_by_module:
+                    importers_by_module[candidate].add(mod.import_name)
+    sibling_imported: set[str] = set()
+    for sib in siblings:
+        for sib_mod in sib.modules:
+            for edge_mod, edge_names, _line, _tc in sib_mod.import_edges:
+                sibling_imported.add(edge_mod)
+                for name in edge_names:
+                    if edge_mod:
+                        sibling_imported.add(f"{edge_mod}.{name}")
+
+    entry_points = ProjectEntryPoints.declared_for(Path(mod.source_path) for mod in index.modules)
+    entry_modules = frozenset(entry_points.module_names)
+    test_collection = TestCollection.declared_for(index.root)
+
+    dead_pre_candidates: list[QueryModuleRecord] = []
+    thin_pre_candidates: list[tuple[QueryModuleRecord, QueryModuleRecord]] = []
+    for mod in index.modules:
+        if mod.import_name in sibling_imported:
+            continue
+        rel = index.relpath(mod.source_path)
+        if subtrees and not matches_subtrees(rel, subtrees):
+            continue
+        if _module_is_entry_or_test(
+            mod, entry_modules=entry_modules, test_collection=test_collection
+        ):
+            continue
+        importers = importers_by_module.get(mod.import_name, set())
+        if want_dead and not importers:
+            dead_pre_candidates.append(mod)
+        elif want_thin and len(importers) == 1:
+            dest_name = next(iter(importers))
+            dest_mod = modules_by_name.get(dest_name)
+            if dest_mod is None or is_package_entry_path(dest_mod.source_path):
+                continue
+            top_syms = [s for s in mod.symbols if "." not in s.local_qualname]
+            if 1 <= len(top_syms) <= _THIN_MODULE_MAX_SYMBOLS:
+                thin_pre_candidates.append((mod, dest_mod))
+
+    dead_rows: list[DeadModuleCollapseRow] = []
+    if dead_pre_candidates:
+        dead_names = {mod.import_name for mod in dead_pre_candidates}
+        mentioned_or_walked: set[str] = set()
+        for other in index.modules:
+            try:
+                other_text = Path(other.source_path).read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            for cand_name in tuple(dead_names - mentioned_or_walked):
+                if other.import_name != cand_name and cand_name in other_text:
+                    mentioned_or_walked.add(cand_name)
+            has_walk_marker = (
+                "discovery_package" in other_text
+                or "walk_packages" in other_text
+                or "iter_modules" in other_text
+            )
+            if has_walk_marker:
+                for cand_name in tuple(dead_names - mentioned_or_walked):
+                    pkg_root = cand_name.partition(".")[0]
+                    if f'"{pkg_root}' in other_text or f"'{pkg_root}" in other_text:
+                        mentioned_or_walked.add(cand_name)
+        for mod in dead_pre_candidates:
+            if mod.import_name in mentioned_or_walked:
+                continue
+            parsed_pair = _parse_module_source_safe(mod.source_path)
+            if parsed_pair is None:
+                continue
+            src_text, tree = parsed_pair
+            if any(ModuleReferenceFamily.is_main_guard(stmt) for stmt in tree.body):
+                continue
+            classifier = _classify_module_tree(tree)
+            if classifier.side_effect_lines:
+                continue
+            line_count = max(len(src_text.splitlines()), 2)
+            rel = index.relpath(mod.source_path)
+            verb = "dissolve" if not classifier.declarations else "delete-dead-module"
+            dead_rows.append(
+                DeadModuleCollapseRow(
+                    location=f"{rel}:1",
+                    estimated_net_loc=-line_count,
+                    net_classes=-len(mod.classes),
+                    module_name=mod.import_name,
+                    file_path=mod.source_path,
+                    command=f"nra codemod {verb} --root {index.root} {rel}",
+                    verb=verb,
+                )
+            )
+    dead_rows.sort(key=lambda row: (row.estimated_net_loc, row.net_classes, row.module_name))
+
+    thin_rows: list[ThinModuleInlineRow] = []
+    dest_ast_cache: dict[str, tuple[str, ast.Module, _TopLevelStatementClassifier] | None] = {}
+    for mod, dest_mod in thin_pre_candidates:
+        parsed_src = _parse_module_source_safe(mod.source_path)
+        if parsed_src is None:
+            continue
+        src_text, src_tree = parsed_src
+        if len(src_text.splitlines()) > _THIN_MODULE_MAX_LINES:
+            continue
+        if any(ModuleReferenceFamily.is_main_guard(stmt) for stmt in src_tree.body):
+            continue
+        src_cls = _classify_module_tree(src_tree)
+        if src_cls.side_effect_lines or not src_cls.declarations:
+            continue
+        if dest_mod.import_name in mod.internal_imports:
+            continue
+        if dest_mod.source_path not in dest_ast_cache:
+            parsed_dest = _parse_module_source_safe(dest_mod.source_path)
+            dest_ast_cache[dest_mod.source_path] = (
+                None
+                if parsed_dest is None
+                else (parsed_dest[0], parsed_dest[1], _classify_module_tree(parsed_dest[1]))
+            )
+        dest_entry = dest_ast_cache[dest_mod.source_path]
+        if dest_entry is None:
+            continue
+        _dest_text, dest_tree, dest_cls = dest_entry
+        if "annotations" in src_cls.future_names and "annotations" not in dest_cls.future_names:
+            continue
+        moved_names = frozenset(src_cls.declared_names)
+        if moved_names & frozenset(dest_cls.declared_names):
+            continue
+        if not _dest_imports_source_cleanly(
+            dest_tree,
+            dest_module=dest_mod.import_name,
+            dest_is_package_init=is_package_entry_path(dest_mod.source_path),
+            source_module=mod.import_name,
+            moved_names=moved_names,
+        ):
+            continue
+        if any(
+            _module_reaches_without_deleted(
+                imports_by_module, imp, dest_mod.import_name, deleted=mod.import_name
+            )
+            for imp in imports_by_module.get(mod.import_name, ())
+            if imp != dest_mod.import_name
+        ):
+            continue
+        rel_src = index.relpath(mod.source_path)
+        rel_dest = index.relpath(dest_mod.source_path)
+        est_saved = max(len(src_cls.runtime_imports) + 3, 4)
+        thin_rows.append(
+            ThinModuleInlineRow(
+                location=f"{rel_src}:1",
+                estimated_net_loc=-est_saved,
+                net_classes=0,
+                module_name=mod.import_name,
+                file_path=mod.source_path,
+                command=(
+                    f"nra codemod inline-thin-module --root {index.root} "
+                    f"{rel_src} --into {rel_dest}"
+                ),
+                dest_module=dest_mod.import_name,
+                dest_path=dest_mod.source_path,
+                symbol_count=len(moved_names),
+            )
+        )
+    thin_rows.sort(key=lambda row: (row.estimated_net_loc, row.symbol_count, row.module_name))
+    return dead_rows, thin_rows
+
+
 _FAST_CHAIN_VERBS: frozenset[str] = frozenset(
     {
+        "delete-dead-module",
+        "dissolve",
+        "inline-thin-module",
         "collapse-mixin",
         "collapse-hollow-subclasses",
         "merge-parallel-classes",
@@ -1372,7 +1757,8 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             default="",
             help=(
                 "Comma-separated subset of chain verbs for --emit-chain "
-                "(collapse-mixin,collapse-hollow-subclasses,merge-parallel-classes,"
+                "(delete-dead-module,dissolve,inline-thin-module,collapse-mixin,"
+                "collapse-hollow-subclasses,merge-parallel-classes,"
                 "extract-mixin,delete-member,inline-forwarder)"
             ),
         )
@@ -1390,8 +1776,9 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             "--fast-only",
             action="store_true",
             help=(
-                "Restrict --emit-chain to fast zero-mypy class-collapse verbs "
-                "(collapse-mixin, collapse-hollow-subclasses, merge-parallel-classes)"
+                "Restrict --emit-chain to fast zero-mypy module/class collapse verbs "
+                "(delete-dead-module, dissolve, inline-thin-module, collapse-mixin, "
+                "collapse-hollow-subclasses, merge-parallel-classes)"
             ),
         )
         parser.add_argument(
@@ -1419,6 +1806,13 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         min_loc = max(int(min_net_loc), 0)
         allowed_verbs = verbs if verbs is not None else _ALL_CHAIN_VERBS
 
+        dead_modules, thin_module_inlines = _find_dead_and_thin_modules(
+            index,
+            normalized_subtrees,
+            siblings,
+            want_dead=bool({"delete-dead-module", "dissolve"} & allowed_verbs),
+            want_thin="inline-thin-module" in allowed_verbs,
+        )
         zero_caller_list: tuple[ZeroCallerCapabilityMethod, ...] = ()
         if "delete-member" in allowed_verbs:
             adopt_ns = argparse.Namespace(
@@ -1509,10 +1903,30 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             impact = max(-net_loc, 0) + 12 * max(-net_classes, 0) + confidence_bonus
             candidates.append((phase_order, impact, net_loc, net_classes, verb, step))
 
-        # Phase 1: Fast zero-mypy structural class collapses (`collapse-mixin`,
-        # `collapse-hollow-subclasses`, `merge-parallel-classes`) — banked first so
-        # chains realize all fast wins before any mypy-heavy wave runs.
+        # Phase 0: Whole dead-module deletions and empty/re-export dissolutions.
+        for dead in dead_modules:
+            _add_candidate(
+                0,
+                dead.chain_step(),
+                verb=dead.verb,
+                net_loc=dead.estimated_net_loc,
+                net_classes=dead.net_classes,
+                confidence_bonus=18,
+            )
+
+        # Phase 1: Fast zero-mypy structural module & class collapses (`inline-thin-module`,
+        # `collapse-mixin`, `collapse-hollow-subclasses`, `merge-parallel-classes`) —
+        # banked first so chains realize all fast wins before any mypy-heavy wave runs.
         phase1_dropped_specs: set[str] = set()
+        for thin in thin_module_inlines:
+            _add_candidate(
+                1,
+                thin.chain_step(),
+                verb="inline-thin-module",
+                net_loc=thin.estimated_net_loc,
+                net_classes=0,
+                confidence_bonus=14,
+            )
         for sc in single_consumer_collapses:
             conf_bonus = (10 if sc.same_file else 0) + (6 if sc.external_ref_count == 0 else 0)
             _add_candidate(
@@ -1605,6 +2019,9 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             key=lambda item: (item[0], -item[1], item[5]),
         )
         breakdown: dict[str, int] = {
+            "delete-dead-module": 0,
+            "dissolve": 0,
+            "inline-thin-module": 0,
             "collapse-mixin": 0,
             "collapse-hollow-subclasses": 0,
             "merge-parallel-classes": 0,
@@ -1732,6 +2149,9 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             key=lambda mrow: (-mrow.estimated_removable_loc, -mrow.score, mrow.location),
         )
         suppressed_motif_count = len(all_motif_clusters) - len(motif_clusters)
+        dead_modules, thin_module_inlines = _find_dead_and_thin_modules(
+            index, subtrees, siblings, want_dead=True, want_thin=True
+        )
         pure_forwarders = _find_pure_forwarders(index, subtrees, siblings)
         single_consumer_collapses = _find_single_consumer_collapses(index, subtrees, siblings)
         scoped_classes = [
@@ -1782,6 +2202,26 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 )
             )
 
+        for dead in dead_modules:
+            _add_collapse(
+                dead.verb.replace("-", "_"),
+                dead.module_name,
+                dead.location,
+                dead.estimated_net_loc,
+                dead.net_classes,
+                f"unreached dead module ({dead.verb})",
+                dead.command,
+            )
+        for thin in thin_module_inlines:
+            _add_collapse(
+                "inline_thin_module",
+                f"{thin.module_name} -> {thin.dest_module}",
+                thin.location,
+                thin.estimated_net_loc,
+                0,
+                f"single-importer thin module ({thin.symbol_count} decl(s) -> sole owner)",
+                thin.command,
+            )
         for mrow in motif_clusters:
             members_preview = ", ".join(m[0].rsplit(".", 1)[-1] for m in mrow.members[:4])
             tag = "HIGH-LOC " if mrow.estimated_removable_loc >= 100 else ""
@@ -1912,6 +2352,8 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             f"LEVERAGE REPORT root={index.root}{scope_note} ({len(index.modules)} modules){siblings_note}",
             (
                 f"  summary: net_negative_targets={len(collapse_items)} | "
+                f"dead_modules={len(dead_modules)} | "
+                f"thin_module_inlines={len(thin_module_inlines)} | "
                 f"single_consumer_collapses={len(single_consumer_collapses)} | "
                 f"pure_forwarders={len(pure_forwarders)} | "
                 f"shared_member_hoists={len(shared_member_hoists)} | "
@@ -2049,6 +2491,8 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 "subtree_depleted": subtree_depleted,
                 "suggested_parent_root": str(zoom_out_root) if zoom_out_root is not None else "",
                 "collapse_targets": [item.to_payload() for item in shown.take(collapse_items)],
+                "dead_modules": [row.to_payload() for row in shown.take(dead_modules)],
+                "thin_module_inlines": [row.to_payload() for row in shown.take(thin_module_inlines)],
                 "single_consumer_collapses": [
                     row.to_payload() for row in shown.take(single_consumer_collapses)
                 ],

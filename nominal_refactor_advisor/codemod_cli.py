@@ -135,6 +135,14 @@ from nominal_refactor_advisor.refactors.member_delete import DeleteClassMemberOp
 from nominal_refactor_advisor.refactors.member_rename import (
     RenameClassMemberOperation,
 )
+from nominal_refactor_advisor.refactors.module_collapse import (
+    DeleteDeadModuleOperation,
+    InlineThinModuleOperation,
+    PruneUnusedImportsOperation,
+    is_package_entry_path,
+    module_is_declaration_empty,
+    newly_unused_import_names,
+)
 from nominal_refactor_advisor.refactors.module_move import (
     CutoverModuleToExistingModuleOperation,
     DependencyClosureModuleSymbolSelectionOperationABC,
@@ -1257,6 +1265,51 @@ def dissolve_module_operation(
             _resolved_posix(successor_path) if successor_path is not None else None
         ),
         peer_paths=tuple(_resolved_posix(path) for path in peer_paths),
+        rationale=rationale,
+    )
+
+
+def delete_dead_module_operation(
+    source_path: str | Path,
+    *,
+    rationale: str = "",
+) -> DeleteDeadModuleOperation:
+    """Build a dead-module deletion operation."""
+
+    return DeleteDeadModuleOperation(
+        target=SourceRewriteTarget(file_path=_resolved_posix(source_path)),
+        rationale=rationale,
+    )
+
+
+def inline_thin_module_operation(
+    source_path: str | Path,
+    *,
+    destination_path: str | Path | None = None,
+    rationale: str = "",
+) -> InlineThinModuleOperation:
+    """Build an atomic thin-module inline operation."""
+
+    return InlineThinModuleOperation(
+        target=SourceRewriteTarget(file_path=_resolved_posix(source_path)),
+        destination_path=(
+            None if destination_path is None else _resolved_posix(destination_path)
+        ),
+        rationale=rationale,
+    )
+
+
+def prune_unused_imports_operation(
+    source_path: str | Path,
+    *,
+    candidate_names: Iterable[str] = (),
+    rationale: str = "",
+) -> PruneUnusedImportsOperation:
+    """Build an unused top-level import pruning operation."""
+
+    return PruneUnusedImportsOperation(
+        target=SourceRewriteTarget(file_path=_resolved_posix(source_path)),
+        candidate_names=tuple(dict.fromkeys(candidate_names)),
         rationale=rationale,
     )
 
@@ -2386,6 +2439,68 @@ class DissolveCodemodVerb(SingleOperationCodemodVerb):
         )
 
 
+class DeleteDeadModuleCodemodVerb(SingleOperationCodemodVerb):
+    verb_name = "delete-dead-module"
+    help_text = (
+        "Delete an unreached dead module (with or without dead declarations), "
+        "refusing entry points, scripts, tests, package walks, and cross-repo consumers"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("source", help="Dead Python module file path to delete")
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return delete_dead_module_operation(args.source)
+
+
+class InlineThinModuleCodemodVerb(SingleOperationCodemodVerb):
+    verb_name = "inline-thin-module"
+    help_text = (
+        "Atomically inline a thin module into its sole importer (or --into DEST), "
+        "carry needed imports, redirect any other consumers, and delete the source file"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("source", help="Thin Python module file path to inline and delete")
+        parser.add_argument(
+            "--into",
+            default=None,
+            help="Optional destination module path (defaults to the sole scanned importer)",
+        )
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return inline_thin_module_operation(args.source, destination_path=args.into)
+
+
+class PruneUnusedImportsCodemodVerb(SingleOperationCodemodVerb):
+    verb_name = "prune-unused-imports"
+    help_text = (
+        "Remove provably unused top-level imports in a module while preserving "
+        "__all__, explicit X as X re-exports, # noqa lines, and cross-module imports"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("source", help="Python module file path to prune")
+        parser.add_argument(
+            "--names",
+            action="append",
+            default=[],
+            help="Optional comma-separated or repeatable bound names to consider pruning",
+        )
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return prune_unused_imports_operation(
+            args.source,
+            candidate_names=_split_symbol_list(args.names),
+        )
+
+
 class HoistBaseCodemodVerb(HoistBaseArguments, SingleOperationCodemodVerb):
 
     @classmethod
@@ -3326,6 +3441,119 @@ def _parse_chain_step_items(
     return items
 
 
+def _run_chain_cleanup_passes(
+    *,
+    base_snapshot: CodemodSourceSnapshot,
+    active_snapshot: CodemodSourceSnapshot,
+    changed_paths: set[str],
+    deleted_paths: set[str],
+    proved_operations: list[RefactorRecipeOperation],
+    stage_reports: list[CodemodPlanSequenceStageReport],
+    round_index: int,
+    budget: _ChainTimeBudget,
+) -> tuple[CodemodSourceSnapshot, int]:
+    """Prune newly-unused F401 imports and remove emptied non-entry modules after a chain."""
+
+    cleanup_waves = 0
+    surviving_changed = tuple(
+        path
+        for path in sorted(changed_paths - deleted_paths)
+        if path in active_snapshot.sources_by_file_path
+    )
+    if not surviving_changed or budget.is_exhausted():
+        return active_snapshot, cleanup_waves
+
+    prune_items: list[_WaveStepSpec] = []
+    for idx, file_path in enumerate(surviving_changed, start=1):
+        if file_path not in base_snapshot.sources_by_file_path:
+            continue
+        unused = newly_unused_import_names(
+            before_mod=base_snapshot.parsed_module_for_source_path(file_path),
+            after_mod=active_snapshot.parsed_module_for_source_path(file_path),
+            snapshot=active_snapshot,
+        )
+        if not unused:
+            continue
+        prune_op = PruneUnusedImportsOperation(
+            target=SourceRewriteTarget(file_path=file_path),
+            candidate_names=unused,
+            rationale="Prune newly-unused F401 imports after codemod chain.",
+        )
+        prune_items.append(
+            (idx, "prune-unused-imports", _static_step_builder(_as_sequence(prune_op).documents[0]))
+        )
+
+    if prune_items:
+        cleanup_skips: list[SkippedCodemodStep] = []
+        prune_outcome = _execute_disjoint_waves(
+            prune_items,
+            active_snapshot,
+            anchor_snapshot=base_snapshot,
+            round_index=round_index,
+            skipped_steps=cleanup_skips,
+            budget=budget,
+        )
+        if prune_outcome.proved_operations:
+            proved_operations.extend(prune_outcome.proved_operations)
+            stage_reports.extend(prune_outcome.stage_reports)
+            cleanup_waves += prune_outcome.waves_executed
+            active_snapshot = prune_outcome.active_snapshot
+            CodemodProgress.phase(
+                f"cleanup: pruned newly-unused imports in {len(prune_outcome.proved_operations)} file(s)"
+            )
+
+    if budget.is_exhausted():
+        return active_snapshot, cleanup_waves
+
+    emptied_removed = 0
+    for file_path in surviving_changed:
+        if file_path not in active_snapshot.sources_by_file_path:
+            continue
+        if is_package_entry_path(file_path):
+            continue
+        if not module_is_declaration_empty(
+            active_snapshot.parsed_module_for_source_path(file_path).module
+        ):
+            continue
+        candidates: tuple[tuple[str, RefactorRecipeOperation], ...] = (
+            (
+                DissolveCodemodVerb.verb_name,
+                dissolve_module_operation(
+                    file_path,
+                    rationale="Dissolve module emptied by codemod chain.",
+                ),
+            ),
+            (
+                DeleteDeadModuleCodemodVerb.verb_name,
+                delete_dead_module_operation(
+                    file_path,
+                    rationale="Delete dead module emptied by codemod chain.",
+                ),
+            ),
+        )
+        for verb_name, candidate_op in candidates:
+            empty_skips: list[SkippedCodemodStep] = []
+            empty_outcome = _execute_disjoint_waves(
+                ((1, verb_name, _static_step_builder(_as_sequence(candidate_op).documents[0])),),
+                active_snapshot,
+                anchor_snapshot=base_snapshot,
+                round_index=round_index,
+                skipped_steps=empty_skips,
+                budget=budget,
+            )
+            if empty_outcome.proved_operations:
+                proved_operations.extend(empty_outcome.proved_operations)
+                stage_reports.extend(empty_outcome.stage_reports)
+                cleanup_waves += empty_outcome.waves_executed
+                active_snapshot = empty_outcome.active_snapshot
+                deleted_paths.update(empty_outcome.deleted_file_paths)
+                emptied_removed += len(empty_outcome.deleted_file_paths)
+                break
+    if emptied_removed:
+        CodemodProgress.phase(f"cleanup: removed {emptied_removed} emptied module(s)")
+    return active_snapshot, cleanup_waves
+
+
 class ChainCodemodVerb(CodemodCliVerb):
     """Execute multiple codemod verbs in simultaneous disjoint waves and optional fixpoint rounds."""
 
@@ -3405,6 +3633,14 @@ class ChainCodemodVerb(CodemodCliVerb):
             help=(
                 "Stop starting new waves or fixpoint rounds after this wall-clock budget "
                 "(seconds) and commit all already-proved waves cleanly"
+            ),
+        )
+        parser.add_argument(
+            "--no-prune-imports",
+            action="store_true",
+            help=(
+                "Skip automatic end-of-chain F401 newly-unused import pruning "
+                "and emptied-module cleanup on modified files"
             ),
         )
 
@@ -3654,6 +3890,9 @@ class ChainCodemodVerb(CodemodCliVerb):
                 waves_executed += outcome.waves_executed
                 rounds_executed += 1
                 active_snapshot = outcome.active_snapshot
+                cumulative_changed_paths.update(outcome.changed_file_paths)
+                cumulative_deleted_paths.update(outcome.deleted_file_paths)
+                cumulative_changed_paths.difference_update(outcome.deleted_file_paths)
                 CodemodProgress.phase(
                     f"round {round_idx}/{max_rounds} done: "
                     f"+{len(outcome.proved_operations)} proved (total {len(proved_operations)}), "
@@ -3666,12 +3905,22 @@ class ChainCodemodVerb(CodemodCliVerb):
                     break
 
                 if round_idx < max_rounds:
-                    cumulative_changed_paths.update(outcome.changed_file_paths)
-                    cumulative_deleted_paths.update(outcome.deleted_file_paths)
-                    cumulative_changed_paths.difference_update(outcome.deleted_file_paths)
                     active_snapshot.release_transient_caches(release_module_caches=True)
                     gc.collect()
                     release_process_heap_pages()
+
+            if not budget_exhausted and not args.no_prune_imports:
+                active_snapshot, cleanup_waves = _run_chain_cleanup_passes(
+                    base_snapshot=snapshot,
+                    active_snapshot=active_snapshot,
+                    changed_paths=cumulative_changed_paths,
+                    deleted_paths=cumulative_deleted_paths,
+                    proved_operations=proved_operations,
+                    stage_reports=stage_reports,
+                    round_index=rounds_executed,
+                    budget=budget,
+                )
+                waves_executed += cleanup_waves
 
             combined_sequence = _as_sequence(proved_operations)
             combined_sim = combined_sequence.materialize_proved_stages(
