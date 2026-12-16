@@ -58,6 +58,9 @@ from nominal_refactor_advisor.refactors.forgotten_capability import (
     ForgottenCapabilityFindingRecipeSynthesizer,
     forgotten_capability_candidates,
 )
+from nominal_refactor_advisor.refactors.repeated_leaf_mixin import (
+    identity_discriminated_predicate,
+)
 from nominal_refactor_advisor.restated_fact_observations import (
     RestatingSiteFamily,
     RestatingSiteModule,
@@ -567,7 +570,9 @@ class ForgottenCapabilityMixinDetector(
         candidates = tuple(
             candidate
             for candidate in forgotten_capability_candidates(
-                class_index, includes_path=includes_path
+                class_index,
+                includes_path=includes_path,
+                is_discriminated=identity_discriminated_predicate(modules),
             )
             if any(includes_path(Path(loc.file_path)) for loc in candidate.evidence)
         )
@@ -581,6 +586,7 @@ class ForgottenCapabilityMixinDetector(
         del config
         return forgotten_capability_candidates(
             context.class_index,
+            projections=context.projections,
             focused_symbols=context.focused_class_symbols,
         )
 

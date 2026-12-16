@@ -14,11 +14,16 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import ClassVar
 
-from nominal_refactor_advisor.ast_tools import PythonSourcePathPolicy
+from nominal_refactor_advisor.ast_tools import (
+    ParsedModule,
+    PythonSourcePathPolicy,
+    collect_family_items,
+)
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactIndexedClass,
     CompactModuleClassProjection,
+    CompactModuleClassProjectionFamily,
 )
 from nominal_refactor_advisor.class_mro import DeclarationMroType, NativeMroBase
 from nominal_refactor_advisor.class_symbols import referenced_bases
@@ -333,6 +338,42 @@ def _identity_discriminated_names(
             if guard.type_reference_parts:
                 names.add(guard.type_reference_parts[-1])
     return frozenset(names)
+
+
+def identity_discriminated_predicate(
+    modules: Iterable[ParsedModule],
+) -> Callable[[str], bool]:
+    """Lazily check whether a class simple name appears in isinstance/issubclass/match/type guards."""
+
+    module_tuple = tuple(modules)
+    cache: dict[str, bool] = {}
+
+    def _is_discriminated(name: str) -> bool:
+        cached = cache.get(name)
+        if cached is not None:
+            return cached
+        for module in module_tuple:
+            if name not in module.source:
+                continue
+            for proj in collect_family_items(
+                module, CompactModuleClassProjectionFamily
+            ):
+                if any(
+                    ref.role.distinguishes_identity
+                    and ref.reference_parts
+                    and ref.reference_parts[-1] == name
+                    for ref in proj.class_references
+                ) or any(
+                    guard.type_reference_parts
+                    and guard.type_reference_parts[-1] == name
+                    for guard in proj.exact_type_guards
+                ):
+                    cache[name] = True
+                    return True
+        cache[name] = False
+        return False
+
+    return _is_discriminated
 
 
 def _is_hoistable_mixin(indexed: CompactIndexedClass) -> bool:
@@ -1460,5 +1501,6 @@ __all__ = (
     "RepeatedLeafMixinCandidate",
     "RepeatedLeafMixinFindingRecipeSynthesizer",
     "RepeatedLeafMixinHoistProof",
+    "identity_discriminated_predicate",
     "repeated_leaf_mixin_candidates",
 )
