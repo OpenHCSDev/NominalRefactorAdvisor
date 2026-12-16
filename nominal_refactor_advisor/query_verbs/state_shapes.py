@@ -1097,6 +1097,8 @@ def _load_file_ast_facts_batch(
             else:
                 facts = _extract_file_ast_facts(src_path, import_name)
                 to_store.append((src_path, import_name, mtime_ns, size, pickle.dumps(facts, protocol=pickle.HIGHEST_PROTOCOL)))
+            if len(_FILE_AST_FACTS_MEMO) >= 1024:
+                _FILE_AST_FACTS_MEMO.clear()
             _FILE_AST_FACTS_MEMO[key] = facts
             result[src_path] = facts
 

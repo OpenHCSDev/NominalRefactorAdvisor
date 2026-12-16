@@ -881,6 +881,10 @@ class SourceBuildCachePolicy:
     def scope(self) -> str:
         return uuid4().hex
 
+    def virtual_namespace_root(self) -> Path | None:
+        """Deterministic virtual root for repo modules, or None to use original paths when unique."""
+        return None
+
     def seed_filesystem(
         self,
         filesystem: FileSystemCache,
@@ -913,6 +917,9 @@ class IncrementalCacheBuildPolicy(SourceBuildCachePolicy):
 
     def scope(self) -> str:
         return self.namespace_scope
+
+    def virtual_namespace_root(self) -> Path | None:
+        return advisor_cache_layout.type_baseline_cache_dir() / "ns" / self.namespace_scope
 
     def seed_filesystem(
         self,
@@ -1031,7 +1038,8 @@ class CompilerNamespaceSources:
                     f"Canonical namespace resolves to another provider: {source.module}"
                 )
             originals[source.module] = path
-        project = len(set(originals.values())) != len(originals)
+        fixed_ns_root = cache_policy.virtual_namespace_root()
+        project = fixed_ns_root is not None or len(set(originals.values())) != len(originals)
         policy_roots = frozenset(
             Path(path) for path in (*search.package_path, *search.typeshed_path)
         )
@@ -1048,11 +1056,18 @@ class CompilerNamespaceSources:
             if project:
                 policy_root = next(
                     (parent for parent in provider.parents if parent in policy_roots),
-                    common,
+                    None,
                 )
-                root = view_roots.setdefault(
-                    policy_root, policy_root / ".nra-compiler-namespaces" / scope,
-                )
+                if policy_root is not None:
+                    root = view_roots.setdefault(
+                        policy_root, policy_root / ".nra-compiler-namespaces" / scope,
+                    )
+                elif fixed_ns_root is not None:
+                    root = view_roots.setdefault(fixed_ns_root, fixed_ns_root)
+                else:
+                    root = view_roots.setdefault(
+                        common, common / ".nra-compiler-namespaces" / scope,
+                    )
                 parts = tuple(name.split("."))
                 address = (
                     root.joinpath(*parts, provider.name)
@@ -4265,6 +4280,169 @@ def _head_mtimes(head: SourceState, base_by_path: Mapping[str, str]) -> dict[str
     return mtimes
 
 
+def _content_hash_hex(text: str) -> str:
+    return hashlib.blake2s(text.encode("utf-8"), digest_size=16).hexdigest()
+
+
+def _repo_relative_path(path: str, repo_root: Path) -> str:
+    try:
+        return Path(path).resolve().relative_to(repo_root).as_posix()
+    except ValueError:
+        return path
+
+
+@dataclass(frozen=True)
+class AnchorBaselineMeta:
+    """Worktree-invariant content manifest for one immutable fine-grained anchor SQLite DB.
+
+    Allows advancing `origin/main` by up to N files (or comparing a `head` branch across
+    any worktree of the same repo) via zero-copy `FineGrainedBuildManager` in ~0.9s
+    instead of rebuilding a 25-120s coarse baseline SQLite DB on every merge.
+    """
+
+    db_path: str
+    namespace_scope: str
+    module_fingerprints: dict[str, tuple[str, str, int]]
+    errors_by_rel_path: dict[str, tuple[str, ...]]
+
+    @classmethod
+    def from_build(
+        cls,
+        *,
+        db_path: Path,
+        namespace_scope: str,
+        repo_root: Path,
+        base: SourceState,
+        errors: TypeErrors,
+    ) -> AnchorBaselineMeta:
+        resolved_root = repo_root.resolve()
+        fingerprints: dict[str, tuple[str, str, int]] = {}
+        for path, module_name, text in base.state:
+            rel = _repo_relative_path(path, resolved_root)
+            fingerprints[rel] = (module_name, _content_hash_hex(text), _content_mtime(text))
+        rel_errors: dict[str, tuple[str, ...]] = {}
+        for path, messages in errors.by_file.items():
+            rel_errors[_repo_relative_path(path, resolved_root)] = tuple(messages)
+        return cls(
+            db_path=str(db_path),
+            namespace_scope=namespace_scope,
+            module_fingerprints=fingerprints,
+            errors_by_rel_path=rel_errors,
+        )
+
+    def has_existing_db(self) -> bool:
+        return Path(self.db_path).is_file()
+
+    @classmethod
+    def load_for_scope(cls, path: Path, *, expected_scope: str) -> AnchorBaselineMeta | None:
+        if not path.is_file():
+            return None
+        try:
+            loaded: AnchorBaselineMeta = pickle.loads(path.read_bytes())
+        except (OSError, EOFError, ValueError, AttributeError, pickle.UnpicklingError):
+            path.unlink(missing_ok=True)
+            return None
+        if loaded.namespace_scope != expected_scope:
+            return None
+        if not loaded.has_existing_db():
+            return None
+        return loaded
+
+    def remap_errors_by_file(
+        self,
+        repo_root: Path,
+        target_paths_by_rel: Mapping[str, str],
+    ) -> dict[str, tuple[str, ...]]:
+        """Project worktree-relative anchor errors onto `repo_root`'s exact file paths."""
+        resolved_root = repo_root.resolve()
+        by_file: dict[str, tuple[str, ...]] = {}
+        for rel, messages in self.errors_by_rel_path.items():
+            mapped = target_paths_by_rel.get(rel)
+            if mapped is None:
+                mapped = rel if os.path.isabs(rel) else str(resolved_root / rel)
+            by_file[mapped] = messages
+        return by_file
+
+    def diff_target(
+        self,
+        repo_root: Path,
+        target: SourceState,
+    ) -> tuple[list[str], list[tuple[str, str]], dict[str, int], dict[str, str]]:
+        """Compare `target` against the anchor fingerprints in O(|target|).
+
+        Returns `(changed_paths, removed_mod_and_path, mtimes, target_paths_by_rel)`.
+        """
+        resolved_root = repo_root.resolve()
+        changed_paths: list[str] = []
+        mtimes: dict[str, int] = {}
+        target_paths_by_rel: dict[str, str] = {}
+        seen_rels: set[str] = set()
+        for path, _module_name, text in target.state:
+            rel = _repo_relative_path(path, resolved_root)
+            seen_rels.add(rel)
+            target_paths_by_rel[rel] = path
+            mt = _content_mtime(text)
+            prev = self.module_fingerprints.get(rel)
+            if prev is None:
+                changed_paths.append(path)
+                mtimes[path] = mt
+            else:
+                _prev_mod, prev_hash, prev_mtime = prev
+                if _content_hash_hex(text) != prev_hash:
+                    changed_paths.append(path)
+                    if mt == prev_mtime:
+                        mt = 2 if mt != 2 else 3
+                    mtimes[path] = mt
+                else:
+                    mtimes[path] = prev_mtime
+        removed_mod_and_path: list[tuple[str, str]] = []
+        for rel, (mod_name, _prev_hash, _prev_mtime) in self.module_fingerprints.items():
+            if rel not in seen_rels:
+                abs_path = rel if os.path.isabs(rel) else str(resolved_root / rel)
+                removed_mod_and_path.append((mod_name, abs_path))
+        return changed_paths, removed_mod_and_path, mtimes, target_paths_by_rel
+
+
+def child_type_errors_from_anchor(
+    target_state: tuple[tuple[str, str, str], ...],
+    repo_root: str,
+    anchor: AnchorBaselineMeta,
+    max_changed: int,
+    base_state: tuple[tuple[str, str, str], ...],
+    base_errors_by_file: dict[str, tuple[str, ...]],
+    inputs: PythonModuleInputs,
+) -> dict[str, tuple[str, ...]]:
+    """Compute head `target_state` errors incrementally from `anchor` in an isolated child."""
+    with inputs.activated(), ScanCache.isolated_scope():
+        errors = TypeErrors.incremental_from_anchor(
+            TextState(target_state),
+            TextState(base_state),
+            Path(repo_root),
+            anchor,
+            base_errors=TypeErrors(base_errors_by_file),
+            max_changed=max_changed,
+        )
+        return dict(errors.by_file)
+
+
+def child_advance_baseline_from_anchor(
+    target_state: tuple[tuple[str, str, str], ...],
+    repo_root: str,
+    anchor: AnchorBaselineMeta,
+    max_changed: int,
+    inputs: PythonModuleInputs,
+) -> dict[str, tuple[str, ...]] | None:
+    """Advance baseline errors from `anchor` in an isolated child, or return None on rebuild."""
+    with inputs.activated(), ScanCache.isolated_scope():
+        advanced = TypeErrors.advance_baseline_from_anchor(
+            TextState(target_state),
+            Path(repo_root),
+            anchor,
+            max_changed=max_changed,
+        )
+        return None if advanced is None else dict(advanced.by_file)
+
+
 def child_type_errors_baseline(
     base_state: tuple[tuple[str, str, str], ...],
     destination_db: str,
@@ -4303,6 +4481,18 @@ _TYPE_ERRORS_INCREMENTAL_CHILD = (
 _TYPE_ERRORS_BASELINE_CHILD = (
     f"import os, pickle, sys; from {__name__} import {child_type_errors_baseline.__name__}; "
     f"sys.stdout.buffer.write(pickle.dumps({child_type_errors_baseline.__name__}("
+    "*pickle.load(sys.stdin.buffer)))); sys.stdout.buffer.flush(); os._exit(0)"
+)
+
+_TYPE_ERRORS_ANCHOR_CHILD = (
+    f"import os, pickle, sys; from {__name__} import {child_type_errors_from_anchor.__name__}; "
+    f"sys.stdout.buffer.write(pickle.dumps({child_type_errors_from_anchor.__name__}("
+    "*pickle.load(sys.stdin.buffer)))); sys.stdout.buffer.flush(); os._exit(0)"
+)
+
+_TYPE_ERRORS_ANCHOR_ADVANCE_CHILD = (
+    f"import os, pickle, sys; from {__name__} import {child_advance_baseline_from_anchor.__name__}; "
+    f"sys.stdout.buffer.write(pickle.dumps({child_advance_baseline_from_anchor.__name__}("
     "*pickle.load(sys.stdin.buffer)))); sys.stdout.buffer.flush(); os._exit(0)"
 )
 
@@ -4719,41 +4909,27 @@ class TypeErrors:
         return messages
 
     @classmethod
-    def _fine_grained_from_baseline(
+    def _run_fine_grained_from_db(
         cls,
-        head: SourceState,
-        base: SourceState,
-        baseline_db: Path,
         *,
+        target: SourceState,
+        baseline_db: Path,
         namespace_scope: str,
-        base_errors: TypeErrors,
+        anchor_errors: TypeErrors,
+        changed_paths: list[str],
+        removed_mod_and_path: list[tuple[str, str]],
+        added_mod_ids: frozenset[str],
+        mtimes: Mapping[str, int],
+        max_changed: int,
     ) -> TypeErrors | None:
-        """Zero-copy fine-grained incremental update against an immutable baseline SQLite DB.
-
-        Returns `None` if the diff exceeds the fine-grained module budget, mypy declines
-        the cache, a syntax error blocks update, or `fg.update` exceeds the time budget
-        so the caller falls back to `_coarse_incremental_from_baseline`.
-        """
-
-        base_by_path = {path: text for path, _module, text in base.state}
-        head_by_path = {path: text for path, _module, text in head.state}
-        head_mod_by_path = {path: module for path, module, _text in head.state}
-        base_mod_by_path = {path: module for path, module, _text in base.state}
-
-        changed_paths = [
-            path for path, text in head_by_path.items() if text != base_by_path.get(path)
-        ]
-        removed_paths = [path for path in base_by_path if path not in head_by_path]
-        if not changed_paths and not removed_paths:
-            return base_errors
-
-        added_mod_ids = frozenset(
-            head_mod_by_path[path] for path in changed_paths if path not in base_by_path
-        )
-        if len(changed_paths) + len(removed_paths) > cls._FINE_GRAINED_MAX_CHANGED_MODULES:
+        """Zero-copy fine-grained incremental update against an immutable baseline SQLite DB."""
+        if not changed_paths and not removed_mod_and_path:
+            return anchor_errors
+        if len(changed_paths) + len(removed_mod_and_path) > max_changed:
             return None
-        mtimes = _head_mtimes(head, base_by_path)
-        absent_paths = frozenset(removed_paths)
+        target_by_path = {path: text for path, _module, text in target.state}
+        target_mod_by_path = {path: module for path, module, _text in target.state}
+        absent_paths = frozenset(path for _mod, path in removed_mod_and_path)
 
         build = importlib.import_module("mypy.build")
         update_mod = importlib.import_module("mypy.server.update")
@@ -4783,7 +4959,7 @@ class TypeErrors:
                 default_mtime=1,
                 absent_paths=absent_paths,
             )
-            unique, _shared = TypeCheckerSession.unique_sources(head, options)
+            unique, _shared = TypeCheckerSession.unique_sources(target, options)
             compiler_sources = CompilerNamespaceSources.prepared(
                 unique, [source for _path, source in unique],
                 TypeCheckerSession.compiler_filesystem(), options,
@@ -4831,28 +5007,30 @@ class TypeErrors:
                     changed_args.append((state.id, state.path))
                     changed_mod_ids.add(state.id)
                 else:
-                    mod = head_mod_by_path[orig]
+                    mod = target_mod_by_path[orig]
                     changed_args.append((mod, entry_path_by_module.get(mod, orig)))
                     changed_mod_ids.add(mod)
 
             removed_args: list[tuple[str, str]] = []
-            for orig in removed_paths:
-                state = orig_to_state.get(orig)
-                if state is not None and state.path is not None:
-                    removed_args.append((state.id, state.path))
+            for mod_id, orig in removed_mod_and_path:
+                state = orig_to_state.get(orig) or fg.graph.get(mod_id)
+                state_path = "" if state is None else (state.path or "")
+                if state is not None and state_path:
+                    removed_args.append((state.id, state_path))
                 else:
-                    removed_args.append((base_mod_by_path[orig], orig))
+                    removed_args.append((mod_id, orig))
 
             for state in fg.graph.values():
-                if state.path is None or state.id in changed_mod_ids:
+                state_path = state.path
+                if not state_path or state.id in changed_mod_ids:
                     continue
                 if not state.is_fresh() or (
                     added_mod_ids and any(dep in added_mod_ids for dep in state.suppressed)
                 ):
-                    changed_args.append((state.id, state.path))
+                    changed_args.append((state.id, state_path))
                     changed_mod_ids.add(state.id)
 
-            if len(changed_args) > cls._FINE_GRAINED_MAX_CHANGED_MODULES:
+            if len(changed_args) > max_changed:
                 return None
 
             class _FineGrainedUpdateTimeout(Exception):
@@ -4885,10 +5063,10 @@ class TypeErrors:
             except (_FineGrainedUpdateTimeout, *_MYPY_INCREMENTAL_ICE_ERRORS) as exc:
                 _MYPY_INCREMENTAL_ICE_LOGGER.debug('mypy fine-grained update ICE: %s', exc)
                 return None
-            if fg.blocking_error is not None:
+            if fg.blocking_error:
                 return None
 
-            explicit_origs = frozenset(head_by_path)
+            explicit_origs = frozenset(target_by_path)
             silent_imports = options.follow_imports == "silent"
 
             def _filter_silent(
@@ -4911,26 +5089,26 @@ class TypeErrors:
             whole_checked_mods = set(fg.updated_modules)
             target_touched_mods = {
                 target_mod
-                for target in fg.processed_targets
-                if (target_mod := cls._target_module_id(target, fg.graph)) is not None
+                for target_sym in fg.processed_targets
+                if (target_mod := cls._target_module_id(target_sym, fg.graph)) is not None
             }
             partial_dep_mods = [
                 mod
                 for mod in target_touched_mods
                 if mod not in whole_checked_mods
                 and mod in fg.graph
-                and fg.graph[mod].path is not None
+                and bool(fg.graph[mod].path)
                 and (not silent_imports or orig_by_mod.get(mod, "") in explicit_origs)
                 and (
-                    orig_by_mod.get(mod, "") in base_errors.by_file
+                    orig_by_mod.get(mod, "") in anchor_errors.by_file
                     or orig_by_mod.get(mod, "") in parsed
                 )
             ]
             if partial_dep_mods:
                 recheck_args = [
-                    (mod, fg.graph[mod].path)
+                    (mod, dep_path)
                     for mod in partial_dep_mods
-                    if fg.graph[mod].path is not None
+                    if (dep_path := fg.graph[mod].path)
                 ]
                 try:
                     with suspend_cyclic_gc(), _quiet_mypy(), _bounded_fg_update():
@@ -4938,7 +5116,7 @@ class TypeErrors:
                 except (_FineGrainedUpdateTimeout, *_MYPY_INCREMENTAL_ICE_ERRORS) as exc:
                     _MYPY_INCREMENTAL_ICE_LOGGER.debug('mypy fine-grained recheck ICE: %s', exc)
                     return None
-                if fg.blocking_error is not None:
+                if fg.blocking_error:
                     return None
                 parsed = _filter_silent(
                     compiler_sources.paths.original_files(cls._parse_error_lines(messages))
@@ -4947,7 +5125,7 @@ class TypeErrors:
 
             merged = {
                 path: errs
-                for path, errs in base_errors.by_file.items()
+                for path, errs in anchor_errors.by_file.items()
                 if path not in absent_paths
                 and (not silent_imports or path in explicit_origs)
             }
@@ -4967,6 +5145,224 @@ class TypeErrors:
                 if orig not in fully_checked_origs and new_errs:
                     merged[orig] = new_errs
             return cls(merged)
+
+    @classmethod
+    def _fine_grained_from_baseline(
+        cls,
+        head: SourceState,
+        base: SourceState,
+        baseline_db: Path,
+        *,
+        namespace_scope: str,
+        base_errors: TypeErrors,
+    ) -> TypeErrors | None:
+        """Zero-copy fine-grained incremental update against an immutable baseline SQLite DB."""
+        base_by_path = {path: text for path, _module, text in base.state}
+        head_by_path = {path: text for path, _module, text in head.state}
+        head_mod_by_path = {path: module for path, module, _text in head.state}
+        base_mod_by_path = {path: module for path, module, _text in base.state}
+        changed_paths = [
+            path for path, text in head_by_path.items() if text != base_by_path.get(path)
+        ]
+        removed_mod_and_path = [
+            (base_mod_by_path[path], path) for path in base_by_path if path not in head_by_path
+        ]
+        added_mod_ids = frozenset(
+            head_mod_by_path[path] for path in changed_paths if path not in base_by_path
+        )
+        mtimes = _head_mtimes(head, base_by_path)
+        return cls._run_fine_grained_from_db(
+            target=head,
+            baseline_db=baseline_db,
+            namespace_scope=namespace_scope,
+            anchor_errors=base_errors,
+            changed_paths=changed_paths,
+            removed_mod_and_path=removed_mod_and_path,
+            added_mod_ids=added_mod_ids,
+            mtimes=mtimes,
+            max_changed=cls._FINE_GRAINED_MAX_CHANGED_MODULES,
+        )
+
+    @classmethod
+    def fine_grained_from_anchor(
+        cls,
+        target: SourceState,
+        repo_root: Path,
+        anchor: AnchorBaselineMeta,
+        *,
+        max_changed: int = 64,
+    ) -> tuple[TypeErrors | None, frozenset[str], TypeErrors]:
+        """Run fine-grained incremental update for `target` directly against `anchor.db_path`."""
+        changed_paths, removed_mod_and_path, mtimes, target_paths_by_rel = anchor.diff_target(
+            repo_root, target
+        )
+        anchor_errors = cls(anchor.remap_errors_by_file(repo_root, target_paths_by_rel))
+        target_mod_by_path = {path: mod for path, mod, _text in target.state}
+        anchor_mods = frozenset(mod for mod, _h, _mt in anchor.module_fingerprints.values())
+        added_mod_ids = frozenset(
+            target_mod_by_path[path]
+            for path in changed_paths
+            if target_mod_by_path[path] not in anchor_mods
+        )
+        result = cls._run_fine_grained_from_db(
+            target=target,
+            baseline_db=Path(anchor.db_path),
+            namespace_scope=anchor.namespace_scope,
+            anchor_errors=anchor_errors,
+            changed_paths=changed_paths,
+            removed_mod_and_path=removed_mod_and_path,
+            added_mod_ids=added_mod_ids,
+            mtimes=mtimes,
+            max_changed=max_changed,
+        )
+        return result, frozenset(changed_paths), anchor_errors
+
+    @classmethod
+    def advance_baseline_from_anchor(
+        cls,
+        base: SourceState,
+        repo_root: Path,
+        anchor: AnchorBaselineMeta,
+        *,
+        max_changed: int = 48,
+    ) -> TypeErrors | None:
+        """Advance `base_errors` from an immutable lineage anchor DB without a 25-120s rebuild."""
+        cls.require_available()
+        result, changed_paths, anchor_errors = cls.fine_grained_from_anchor(
+            base, repo_root, anchor, max_changed=max_changed
+        )
+        if result is None:
+            return None
+        introduced = result.introduced_since(anchor_errors)
+        if not introduced or all(site.path in changed_paths for site in introduced):
+            return result
+        return None
+
+    @staticmethod
+    def _state_unchanged(head: SourceState, base: SourceState) -> bool:
+        return head.state == base.state
+
+    @classmethod
+    def incremental_from_anchor(
+        cls,
+        head: SourceState,
+        base: SourceState,
+        repo_root: Path,
+        anchor: AnchorBaselineMeta,
+        *,
+        base_errors: TypeErrors | None = None,
+        max_changed: int = 64,
+    ) -> TypeErrors:
+        """Build `head` incrementally against an anchor DB, confirming untouched errors via coarse."""
+        cls.require_available()
+        if base_errors is not None and cls._state_unchanged(head, base):
+            return base_errors
+        fine_grained, changed_from_anchor, anchor_errors = cls.fine_grained_from_anchor(
+            head, repo_root, anchor, max_changed=max_changed
+        )
+        if fine_grained is not None:
+            compare_against = base_errors if base_errors is not None else anchor_errors
+            introduced = fine_grained.introduced_since(compare_against)
+            if not introduced:
+                return fine_grained
+            base_by_path = {path: text for path, _m, text in base.state}
+            changed_from_base = {
+                path for path, _m, text in head.state if text != base_by_path.get(path)
+            }
+            if all(
+                site.path in changed_from_base and site.path in changed_from_anchor
+                for site in introduced
+            ):
+                return fine_grained
+        try:
+            return cls._coarse_incremental_from_baseline(
+                head, base, Path(anchor.db_path), namespace_scope=anchor.namespace_scope,
+            )
+        except _MYPY_INCREMENTAL_ICE_ERRORS as exc:
+            _MYPY_INCREMENTAL_ICE_LOGGER.debug('mypy coarse incremental ICE: %s', exc)
+            return cls._built(head)
+
+    @classmethod
+    def start_child_from_anchor(
+        cls,
+        head: SourceState,
+        base: SourceState,
+        repo_root: Path,
+        anchor: AnchorBaselineMeta,
+        *,
+        base_errors: TypeErrors,
+        max_changed: int = 64,
+    ) -> PendingTypeErrorsChild | TypeErrors:
+        """Launch an anchor-backed incremental head build in an isolated child."""
+        cls.require_available()
+        if cls._state_unchanged(head, base):
+            return base_errors
+        request = pickle.dumps((
+            head.state,
+            str(repo_root),
+            anchor,
+            max_changed,
+            base.state,
+            dict(base_errors.by_file),
+            PythonModuleInputs.current(),
+        ))
+        return PendingTypeErrorsChild(
+            _TYPE_ERRORS_ANCHOR_CHILD, request, "anchor incremental type-error build's",
+        )
+
+    @classmethod
+    def in_child_advance_from_anchor(
+        cls,
+        base: SourceState,
+        repo_root: Path,
+        anchor: AnchorBaselineMeta,
+        *,
+        max_changed: int = 48,
+    ) -> TypeErrors | None:
+        """Try advancing baseline errors from `anchor` in an isolated child process."""
+        cls.require_available()
+        request = pickle.dumps((
+            base.state,
+            str(repo_root),
+            anchor,
+            max_changed,
+            PythonModuleInputs.current(),
+        ))
+        stdout = _run_type_errors_child(
+            _TYPE_ERRORS_ANCHOR_ADVANCE_CHILD, request, "anchor baseline advance's",
+        )
+        found: dict[str, tuple[str, ...]] | None = pickle.loads(stdout)
+        return None if found is None else cls(found)
+
+    @classmethod
+    def in_child_from_anchor(
+        cls,
+        head: SourceState,
+        base: SourceState,
+        repo_root: Path,
+        anchor: AnchorBaselineMeta,
+        *,
+        base_errors: TypeErrors,
+        max_changed: int = 64,
+    ) -> TypeErrors:
+        """Run an anchor-backed incremental head build in an isolated child."""
+        cls.require_available()
+        if cls._state_unchanged(head, base):
+            return base_errors
+        request = pickle.dumps((
+            head.state,
+            str(repo_root),
+            anchor,
+            max_changed,
+            base.state,
+            dict(base_errors.by_file),
+            PythonModuleInputs.current(),
+        ))
+        stdout = _run_type_errors_child(
+            _TYPE_ERRORS_ANCHOR_CHILD, request, "anchor incremental type-error build's",
+        )
+        found: dict[str, tuple[str, ...]] = pickle.loads(stdout)
+        return cls(found)
 
     @classmethod
     def incremental_from_baseline(

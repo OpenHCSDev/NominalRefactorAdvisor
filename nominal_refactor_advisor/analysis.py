@@ -6440,7 +6440,19 @@ class IncrementalAnalysisCacheResolver:
             ):
                 # This proves only the selected report empty, not the full cache shard.
                 continue
-            if not focused_scope_detector:
+            if focused_scope_detector:
+                focused_projection_identity = self._focused_projection_cache_identity(
+                    detector_type
+                )
+                if focused_projection_identity is not None:
+                    focused_projection_lookup = self._analysis_cache.load(
+                        focused_projection_identity
+                    )
+                    if focused_projection_lookup.status.is_hit:
+                        hit_count += 1
+                        findings.extend(focused_projection_lookup.findings)
+                        continue
+            else:
                 projection_identity = self._projection_cache_identity(
                     detector_type,
                     has_report_filter=has_report_filter,
@@ -6564,10 +6576,14 @@ class IncrementalAnalysisCacheResolver:
             self._analysis_cache.store(identity, detector_findings)
             if detector_identity != identity and not was_hit:
                 self._analysis_cache.store(detector_identity, detector_findings)
-            if not was_hit and not entry.focused_scope_detector:
-                resolved_projection_identity = self._projection_cache_identity(
-                    entry.detector_type,
-                    has_report_filter=has_report_filter,
+            if not was_hit:
+                resolved_projection_identity = (
+                    self._focused_projection_cache_identity(entry.detector_type)
+                    if entry.focused_scope_detector
+                    else self._projection_cache_identity(
+                        entry.detector_type,
+                        has_report_filter=has_report_filter,
+                    )
                 )
                 if resolved_projection_identity is not None:
                     self._analysis_cache.store(

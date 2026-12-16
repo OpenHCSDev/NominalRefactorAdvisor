@@ -53,6 +53,13 @@ class ResultMemo(ABC):
         """The result for `key`: computed by `compute`, or one this memo already has."""
 
     @abstractmethod
+    def peek_many[Value](
+        self,
+        keys: Sequence[ReuseKey[Value]],
+    ) -> dict[ReuseKey[Value], Value]:
+        """Return already-completed cached values for `keys`, without computing or waiting."""
+
+    @abstractmethod
     def recall_many[Value](
         self,
         keys: Sequence[ReuseKey[Value]],
@@ -84,6 +91,13 @@ class ForgottenResults(ResultMemo):
 
     def recall[Value](self, key: ReuseKey[Value], compute: Callable[[], Value]) -> Value:
         return compute()
+
+    def peek_many[Value](
+        self,
+        keys: Sequence[ReuseKey[Value]],
+    ) -> dict[ReuseKey[Value], Value]:
+        del keys
+        return {}
 
     def recall_many[Value](
         self,
@@ -150,6 +164,27 @@ class KeptResults(ResultMemo):
             self._produced.append((key, value))
             self._trim_locked()
         return value
+
+    def peek_many[Value](
+        self,
+        keys: Sequence[ReuseKey[Value]],
+    ) -> dict[ReuseKey[Value], Value]:
+        found: dict[ReuseKey[Value], Value] = {}
+        with self._lock:
+            for key in dict.fromkeys(keys):
+                stored = cast(ReuseKey[object], key)
+                kept = self._results.get(stored)
+                if kept is None:
+                    continue
+                if not kept.done():
+                    continue
+                if kept.cancelled():
+                    continue
+                if kept.exception() is not None:
+                    continue
+                self._results.move_to_end(stored)
+                found[key] = key.reused(cast(Value, kept.result()))
+        return found
 
     def recall_many[Value](
         self,

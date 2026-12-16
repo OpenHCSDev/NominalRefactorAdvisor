@@ -68,7 +68,11 @@ from nominal_refactor_advisor.cache_checkout import checkout_relative_path
 from nominal_refactor_advisor.diff_base_reuse import (
     DiffBaselineStore,
     DiffCommitBaselineKey,
-    unchanged_pure_compact_detector_findings,
+    carry_forward_pure_compact_detector_findings,
+)
+from nominal_refactor_advisor.resident_store import (
+    ExecutionWorkingDirectory,
+    ResidentRepoStore,
 )
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.diff_report_inputs import (
@@ -2027,7 +2031,11 @@ def run_class_zero_audit(
     detector_ids = resolve_detector_ids_for_class_tokens(
         target_class_tokens, config=config
     )
-    anchor = (requested_paths[0] if requested_paths else Path.cwd()).resolve()
+    anchor = (
+        ExecutionWorkingDirectory.resolve(requested_paths[0])
+        if requested_paths
+        else ExecutionWorkingDirectory.current()
+    ).resolve()
     anchor_dir = anchor if anchor.is_dir() else anchor.parent
     try:
         repo_root = Path(_run_git(anchor_dir, _GIT_TOPLEVEL_ARGS).strip()).resolve()
@@ -2669,8 +2677,15 @@ def _fix_line(finding: RefactorFinding) -> str:
 def _build_diff_refactor_frontier(
     actionable_findings: tuple[RefactorFinding, ...],
     repo_root: Path,
+    *,
+    query_index: RepositoryQueryIndex | None = None,
+    analysis_cache_dir: Path | None = None,
 ) -> RefactorPlanFrontier:
-    unification = collect_horizontal_unification_candidates_for_root(repo_root)
+    unification = collect_horizontal_unification_candidates_for_root(
+        repo_root,
+        query_index=query_index,
+        analysis_cache_dir=analysis_cache_dir,
+    )
     unique_findings = list(
         {finding.stable_id: finding for finding in actionable_findings}.values()
     )
@@ -3888,7 +3903,7 @@ def _newly_orphaned_attribute_read_findings(
     if not deleted_by_class:
         return ()
     deleted_names = frozenset(name for names in deleted_by_class.values() for name in names)
-    writes_by_name = index.accesses_by_name(WriteAccess)
+    writes_by_name = index.accesses_for_names(deleted_names, WriteAccess)
     instance_writes: dict[str, set[str]] = defaultdict(set)
     written_anywhere = frozenset(name for name in deleted_names if name in writes_by_name)
     for name in written_anywhere:
@@ -4056,45 +4071,46 @@ def _newly_orphaned_attribute_read_findings(
             if source_file is None or not source_file.is_file():
                 continue
             try:
-                text = source_file.read_text(encoding="utf-8", errors="ignore")
+                st = source_file.stat()
             except OSError:
                 continue
-            if name not in text:
-                continue
-            parsed = InstalledModule.parsed(ext_mod)
-            if parsed is None:
-                continue
-            if any(
-                (
-                    isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
-                    and stmt.name == name
+            cached_members = ResidentRepoStore.get_external_members(
+                ext_mod, st.st_mtime_ns, st.st_size
+            )
+            if cached_members is None:
+                parsed = InstalledModule.parsed(ext_mod)
+                if parsed is None:
+                    cached_members = frozenset()
+                else:
+                    member_names: set[str] = set()
+                    for node in ast.walk(parsed.module):
+                        if not isinstance(node, ast.ClassDef):
+                            continue
+                        for stmt in node.body:
+                            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                                member_names.add(stmt.name)
+                            elif isinstance(stmt, ast.AnnAssign) and isinstance(
+                                stmt.target, ast.Name
+                            ):
+                                member_names.add(stmt.target.id)
+                            elif isinstance(stmt, ast.Assign):
+                                for assign_target in stmt.targets:
+                                    if isinstance(assign_target, ast.Name):
+                                        member_names.add(assign_target.id)
+                    cached_members = frozenset(member_names)
+                ResidentRepoStore.put_external_members(
+                    ext_mod, st.st_mtime_ns, st.st_size, cached_members
                 )
-                or (
-                    isinstance(stmt, ast.AnnAssign)
-                    and isinstance(stmt.target, ast.Name)
-                    and stmt.target.id == name
-                )
-                or (
-                    isinstance(stmt, ast.Assign)
-                    and any(
-                        isinstance(target, ast.Name) and target.id == name
-                        for target in stmt.targets
-                    )
-                )
-                for node in ast.walk(parsed.module)
-                if isinstance(node, ast.ClassDef)
-                for stmt in node.body
-            ):
+            if name in cached_members:
                 found = True
                 break
         external_owner_cache[name] = found
         return found
 
     findings: list[RefactorFinding] = []
+    reads_by_name = index.accesses_for_names(deleted_names, ReadAccess)
     for name in sorted(deleted_names):
-        for path, line, scope, _mode, hint, _loop, receiver in index.accesses_by_name(
-            ReadAccess
-        ).get(name, ()):
+        for path, line, scope, _mode, hint, _loop, receiver in reads_by_name.get(name, ()):
             source_path = Path(path).resolve()
             if not source_path.is_relative_to(resolved_root):
                 continue
@@ -4231,7 +4247,7 @@ def run_diff_base_analysis(
     t_start = time.perf_counter()
     invocation = DiffInvocation(
         requested_paths=tuple(str(path) for path in requested_paths),
-        working_directory=str(Path.cwd()),
+        working_directory=str(ExecutionWorkingDirectory.current()),
         context_roots=tuple(str(path) for path in context_roots),
         auto_context_root=auto_context_root,
         class_complete=class_complete,
@@ -4442,10 +4458,53 @@ def run_diff_base_analysis(
                         use_parse_cache=use_parse_cache,
                     ).analysis_cache_dir
 
+                    base_cache_dir = head_analysis_cache_dir
+                    base_store = DiffBaselineStore(base_cache_dir)
+                    commit_baseline_key: DiffCommitBaselineKey | None = None
+                    root_by_label: dict[str | None, Path] = {}
+                    requested_labels: tuple[str | None, ...] = ()
+                    preloaded_normalized_base: tuple[RefactorFinding, ...] | None = None
+                    if base_scope is not None:
+                        commit_baseline_key = DiffCommitBaselineKey.from_base_snapshot(
+                            fork_point=base_commit,
+                            repo_root=repo_root,
+                            base_scope=base_scope,
+                            base_modules=base_modules,
+                            declaration_names=_DECLARATION_FILE_NAMES,
+                            config=config,
+                            source_policy=source_policy,
+                            code=code_identity(),
+                        )
+                        root_by_label = {
+                            checkout_relative_path(root, base_scope.analysis_roots): root
+                            for root in base_scope.report_roots
+                        }
+                        requested_labels = (
+                            tuple(root_by_label) if root_by_label else (None,)
+                        )
+                        preloaded_normalized_base = base_store.peek_cached_roots(
+                            commit_baseline_key,
+                            requested_labels,
+                        )
+
                     head_findings_raw: tuple[RefactorFinding, ...] = ()
                     if head_scope is None:
                         head_findings: tuple[RefactorFinding, ...] = ()
                     else:
+                        head_carried = (
+                            carry_forward_pure_compact_detector_findings(
+                                source_modules=base_modules,
+                                target_modules=head_modules,
+                                source_findings_raw=preloaded_normalized_base,
+                                source_scope=base_scope,
+                                target_scope=head_scope,
+                                config=config,
+                                source_findings_repo_root=repo_root,
+                            )
+                            if preloaded_normalized_base is not None
+                            and base_scope is not None
+                            else {}
+                        )
                         StructuralProgress('Analyzing head detectors').publish()
                         head_result = analyze_modules_with_cache(
                             head_scope.analysis_roots,
@@ -4455,6 +4514,7 @@ def run_diff_base_analysis(
                             analysis_workers=analysis_workers,
                             source_policy=source_policy,
                             report_scope=head_scope,
+                            carried_detector_findings=head_carried,
                         )
                         head_findings_raw = tuple(head_result.findings)
                         head_findings = tuple(
@@ -4469,100 +4529,83 @@ def run_diff_base_analysis(
                     if base_scope is None:
                         base_findings: tuple[RefactorFinding, ...] = ()
                     else:
-                        StructuralProgress('Analyzing baseline detectors').publish()
-                        base_cache_dir = ParseCacheDirectory(
-                            parse_cache_dir=cache_dir,
-                            use_parse_cache=use_parse_cache,
-                        ).analysis_cache_dir
-                        commit_baseline_key = DiffCommitBaselineKey.from_base_snapshot(
-                            fork_point=base_commit,
-                            repo_root=repo_root,
-                            base_scope=base_scope,
-                            base_modules=base_modules,
-                            declaration_names=_DECLARATION_FILE_NAMES,
-                            config=config,
-                            source_policy=source_policy,
-                            code=code_identity(),
-                        )
-                        root_by_label: dict[str | None, Path] = {
-                            checkout_relative_path(root, base_scope.analysis_roots): root
-                            for root in base_scope.report_roots
-                        }
-                        requested_labels: tuple[str | None, ...] = (
-                            tuple(root_by_label) if root_by_label else (None,)
-                        )
+                        assert commit_baseline_key is not None
+                        if preloaded_normalized_base is not None:
+                            normalized_base = preloaded_normalized_base
+                        else:
+                            StructuralProgress('Analyzing baseline detectors').publish()
 
-                        def _compute_missing_base_findings(
-                            missing_labels: tuple[str | None, ...],
-                        ) -> dict[str | None, tuple[RefactorFinding, ...]]:
-                            missing_scope = (
-                                base_scope
-                                if missing_labels == (None,)
-                                else AnalysisPathScope(
-                                    analysis_roots=base_scope.analysis_roots,
-                                    report_roots=tuple(
-                                        root_by_label[label] for label in missing_labels
-                                    ),
-                                )
-                            )
-                            carried = (
-                                {}
-                                if head_scope is None
-                                else unchanged_pure_compact_detector_findings(
-                                    head_modules=head_modules,
-                                    base_modules=base_modules,
-                                    head_findings_raw=head_findings_raw,
-                                    head_scope=head_scope,
-                                    base_scope=missing_scope,
-                                    config=config,
-                                )
-                            )
-                            StructuralProgress('Running baseline detector analysis').publish()
-                            base_result = analyze_modules_with_cache(
-                                missing_scope.analysis_roots,
-                                base_modules,
-                                config,
-                                analysis_cache_dir=base_cache_dir,
-                                analysis_workers=analysis_workers,
-                                source_policy=source_policy,
-                                report_scope=missing_scope,
-                                cache_identity_policy=ModuleSnapshotAnalysisCacheIdentity,
-                                carried_detector_findings=carried,
-                            )
-                            if len(missing_labels) == 1:
-                                return {
-                                    missing_labels[0]: tuple(
-                                        _normalize_finding_paths(finding, repo_root)
-                                        for finding in base_result.findings
-                                    )
-                                }
-                            per_root_scopes = tuple(
-                                (
-                                    label,
-                                    AnalysisPathScope(
+                            def _compute_missing_base_findings(
+                                missing_labels: tuple[str | None, ...],
+                            ) -> dict[str | None, tuple[RefactorFinding, ...]]:
+                                missing_scope = (
+                                    base_scope
+                                    if missing_labels == (None,)
+                                    else AnalysisPathScope(
                                         analysis_roots=base_scope.analysis_roots,
-                                        report_roots=(root_by_label[label],),
-                                    ),
+                                        report_roots=tuple(
+                                            root_by_label[label] for label in missing_labels
+                                        ),
+                                    )
                                 )
-                                for label in missing_labels
-                            )
-                            return {
-                                label: tuple(
-                                    SortedFindingsAuthority.sort(
-                                        _normalize_finding_paths(finding, repo_root)
-                                        for finding in root_scope.filter_findings(
-                                            base_result.findings
+                                carried = (
+                                    {}
+                                    if head_scope is None
+                                    else carry_forward_pure_compact_detector_findings(
+                                        source_modules=head_modules,
+                                        target_modules=base_modules,
+                                        source_findings_raw=head_findings_raw,
+                                        source_scope=head_scope,
+                                        target_scope=missing_scope,
+                                        config=config,
+                                    )
+                                )
+                                StructuralProgress('Running baseline detector analysis').publish()
+                                base_result = analyze_modules_with_cache(
+                                    missing_scope.analysis_roots,
+                                    base_modules,
+                                    config,
+                                    analysis_cache_dir=base_cache_dir,
+                                    analysis_workers=analysis_workers,
+                                    source_policy=source_policy,
+                                    report_scope=missing_scope,
+                                    cache_identity_policy=ModuleSnapshotAnalysisCacheIdentity,
+                                    carried_detector_findings=carried,
+                                )
+                                if len(missing_labels) == 1:
+                                    return {
+                                        missing_labels[0]: tuple(
+                                            _normalize_finding_paths(finding, repo_root)
+                                            for finding in base_result.findings
+                                        )
+                                    }
+                                per_root_scopes = tuple(
+                                    (
+                                        label,
+                                        AnalysisPathScope(
+                                            analysis_roots=base_scope.analysis_roots,
+                                            report_roots=(root_by_label[label],),
+                                        ),
+                                    )
+                                    for label in missing_labels
+                                )
+                                return {
+                                    label: tuple(
+                                        SortedFindingsAuthority.sort(
+                                            _normalize_finding_paths(finding, repo_root)
+                                            for finding in root_scope.filter_findings(
+                                                base_result.findings
+                                            )
                                         )
                                     )
-                                )
-                                for label, root_scope in per_root_scopes
-                            }
+                                    for label, root_scope in per_root_scopes
+                                }
 
-                        normalized_base = DiffBaselineStore(base_cache_dir).recall_roots(
-                            commit_baseline_key,
-                            requested_labels,
-                            _compute_missing_base_findings,
-                        )
+                            normalized_base = base_store.recall_roots(
+                                commit_baseline_key,
+                                requested_labels,
+                                _compute_missing_base_findings,
+                            )
                         base_findings = (
                             tuple(
                                 finding.with_normalized_paths(git_changes.head_path)
@@ -4879,6 +4922,8 @@ def run_diff_base_analysis(
                         diff_frontier := _build_diff_refactor_frontier(
                             (*new_findings, *partial_class_survivors, *touched_symbol_existing),
                             repo_root,
+                            query_index=head_query_index,
+                            analysis_cache_dir=head_analysis_cache_dir,
                         )
                     ),
                     autofix_coverage=_compute_autofix_plan_coverage(

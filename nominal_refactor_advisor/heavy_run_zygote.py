@@ -568,17 +568,30 @@ class ProgressedJob[Answer](ZygoteReply[Answer]):
         target.job_progressed(self.job_id, self.progress)
 
 
-class ZygoteCommand[Request, Answer](ABC):
-    """A command the heavy-run server sends its zygote over their pipe."""
+class JobCommandTarget[Request, Answer](ABC):
+    """Worker-process command target implemented by both `Zygote` and `ResidentAnalyzer`."""
 
     @abstractmethod
-    def apply(self, zygote: Zygote[Request, Answer]) -> bool:
-        """Carry out this command on `zygote`; return False to stop serving."""
+    def enqueue_job(self, command: RunJob[Request, Answer]) -> None: ...
+
+    @abstractmethod
+    def interrupt(self, job_id: str) -> None: ...
+
+    @abstractmethod
+    def stop_all(self) -> None: ...
+
+
+class ZygoteCommand[Request, Answer](ABC):
+    """A command the heavy-run server sends its worker backend over their pipe."""
+
+    @abstractmethod
+    def apply(self, target: JobCommandTarget[Request, Answer]) -> bool:
+        """Carry out this command on `target`; return False to stop serving."""
 
 
 @dataclass(frozen=True)
 class RunJob[Request, Answer](ZygoteCommand[Request, Answer]):
-    """Queue one heavy job for admission and execution in a forked worker."""
+    """Queue one heavy job for admission and execution."""
 
     job_id: str
     directory: str
@@ -586,25 +599,8 @@ class RunJob[Request, Answer](ZygoteCommand[Request, Answer]):
     memory_workload_identity: str | None = None
     admission_lane: AdmissionLane = HeavyAuditLane()
 
-    def apply(self, zygote: Zygote[Request, Answer]) -> bool:
-        job = QueuedJob(
-            self.job_id,
-            self.directory,
-            self.request,
-            self.memory_workload_identity,
-            self.admission_lane,
-        )
-        zygote.admission.waiting.append(job)
-        forecast_kib = zygote._forecast(job)
-        lane = job.effective_lane(forecast_kib)
-        reservations = zygote.reservations.snapshot()
-        progress = QueuedMemoryProgress(
-            forecast_kib=forecast_kib,
-            host_budget_kib=lane.budget_kib(HostMemory.read()),
-            reserved_growth_kib=lane.reserved_growth_kib(reservations),
-            lane=lane,
-        )
-        zygote.server.send(ProgressedJob[Answer](self.job_id, progress))
+    def apply(self, target: JobCommandTarget[Request, Answer]) -> bool:
+        target.enqueue_job(self)
         return True
 
 
@@ -614,8 +610,8 @@ class InterruptJob[Request, Answer](ZygoteCommand[Request, Answer]):
 
     job_id: str
 
-    def apply(self, zygote: Zygote[Request, Answer]) -> bool:
-        zygote.interrupt(self.job_id)
+    def apply(self, target: JobCommandTarget[Request, Answer]) -> bool:
+        target.interrupt(self.job_id)
         return True
 
 
@@ -623,8 +619,8 @@ class InterruptJob[Request, Answer](ZygoteCommand[Request, Answer]):
 class StopZygote[Request, Answer](ZygoteCommand[Request, Answer]):
     """Stop serving, killing and reaping every running worker so nothing is orphaned."""
 
-    def apply(self, zygote: Zygote[Request, Answer]) -> bool:
-        zygote.stop_all()
+    def apply(self, target: JobCommandTarget[Request, Answer]) -> bool:
+        target.stop_all()
         return False
 
 
@@ -783,7 +779,7 @@ class BrokeredWarmBuild[Answer](ForkPointBuild):
 
 
 @dataclass
-class Zygote[Request, Answer]:
+class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
     """The single-threaded parent of every job's worker."""
 
     server: NonBlockingConnection
@@ -802,6 +798,26 @@ class Zygote[Request, Answer]:
     """Minimum interval between /proc memory observations while draining bursty pipe traffic."""
     low_memory_kill_ticks: ClassVar[int] = 10
     """Consecutive 1 s polls below `HostMemory.critical_floor_kib()` before terminating largest worker."""
+
+    def enqueue_job(self, command: RunJob[Request, Answer]) -> None:
+        job = QueuedJob(
+            command.job_id,
+            command.directory,
+            command.request,
+            command.memory_workload_identity,
+            command.admission_lane,
+        )
+        self.admission.waiting.append(job)
+        forecast_kib = self._forecast(job)
+        lane = job.effective_lane(forecast_kib)
+        reservations = self.reservations.snapshot()
+        progress = QueuedMemoryProgress(
+            forecast_kib=forecast_kib,
+            host_budget_kib=lane.budget_kib(HostMemory.read()),
+            reserved_growth_kib=lane.reserved_growth_kib(reservations),
+            lane=lane,
+        )
+        self.server.send(ProgressedJob[Answer](command.job_id, progress))
 
     def _handle_server_poll(self, mask: int) -> tuple[bool, bool]:
         if mask & select.POLLOUT:

@@ -24,6 +24,7 @@ import pickle
 import re
 import sqlite3
 import sys
+import threading
 import tokenize
 import zlib
 from abc import ABC, abstractmethod
@@ -64,6 +65,7 @@ from nominal_refactor_advisor.cache_paths import (
     ParseCacheDirectory,
     default_parse_cache_dir,
 )
+from nominal_refactor_advisor.resident_store import ResidentRepoStore
 from nominal_refactor_advisor.case_root import Case
 from nominal_refactor_advisor.collection_algebra import (
     UniqueIdentityIndexAuthority,
@@ -2511,9 +2513,9 @@ class _FamilySqliteStore[ValueT]:
     _SCHEMA_SQL: ClassVar[str]
     _CHUNK_SIZE: ClassVar[int] = 900
     _FLUSH_THRESHOLD: ClassVar[int] = 4096
-    _conns: ClassVar[dict[tuple[int, Path, str], sqlite3.Connection]] = {}
-    _initialized: ClassVar[set[tuple[int, Path, str]]] = set()
-    _pending: ClassVar[dict[tuple[int, Path, str], dict[str, object]]] = {}
+    _conns: ClassVar[dict[tuple[int, int, Path, str], sqlite3.Connection]] = {}
+    _initialized: ClassVar[set[tuple[int, int, Path, str]]] = set()
+    _pending: ClassVar[dict[tuple[int, int, Path, str], dict[str, object]]] = {}
     _stores_by_filename: ClassVar[dict[str, type[_FamilySqliteStore[object]]]] = {}
 
     def __init_subclass__(cls, **kwargs: object) -> None:
@@ -2525,10 +2527,14 @@ class _FamilySqliteStore[ValueT]:
             )
 
     @classmethod
+    def _store_key(cls, cache_dir: Path) -> tuple[int, int, Path, str]:
+        return (os.getpid(), threading.get_ident(), cache_dir, cls.DB_FILENAME)
+
+    @classmethod
     def _ensure_schema(
         cls,
         conn: sqlite3.Connection,
-        key: tuple[int, Path, str],
+        key: tuple[int, int, Path, str],
     ) -> None:
         mode_row = conn.execute("PRAGMA journal_mode").fetchone()
         if mode_row is None or str(mode_row[0]).lower() != "wal":
@@ -2551,7 +2557,7 @@ class _FamilySqliteStore[ValueT]:
 
     @classmethod
     def _quarantine_corrupted_db(cls, cache_dir: Path) -> None:
-        key = (os.getpid(), cache_dir, cls.DB_FILENAME)
+        key = cls._store_key(cache_dir)
         conn = cls._conns.pop(key, None)
         cls._initialized.discard(key)
         if conn is not None:
@@ -2571,7 +2577,7 @@ class _FamilySqliteStore[ValueT]:
     def _connect(
         cls, cache_dir: Path, *, create: bool, _retry_on_corruption: bool = True
     ) -> sqlite3.Connection | None:
-        key = (os.getpid(), cache_dir, cls.DB_FILENAME)
+        key = cls._store_key(cache_dir)
         conn = cls._conns.get(key)
         if conn is not None:
             if create and key not in cls._initialized:
@@ -2619,7 +2625,7 @@ class _FamilySqliteStore[ValueT]:
         if not tokens:
             return {}
         found: dict[str, ValueT] = {}
-        pending = cls._pending.get((os.getpid(), cache_dir, cls.DB_FILENAME))
+        pending = cls._pending.get(cls._store_key(cache_dir))
         if pending:
             remaining: list[str] = []
             for token in tokens:
@@ -2659,7 +2665,7 @@ class _FamilySqliteStore[ValueT]:
         if not tokens:
             return set()
         found: set[str] = set()
-        pending = cls._pending.get((os.getpid(), cache_dir, cls.DB_FILENAME))
+        pending = cls._pending.get(cls._store_key(cache_dir))
         if pending:
             remaining: list[str] = []
             for token in tokens:
@@ -2694,7 +2700,7 @@ class _FamilySqliteStore[ValueT]:
 
     @classmethod
     def exists(cls, cache_dir: Path, token: str) -> bool:
-        pending = cls._pending.get((os.getpid(), cache_dir, cls.DB_FILENAME))
+        pending = cls._pending.get(cls._store_key(cache_dir))
         if pending is not None and token in pending:
             return True
         conn = cls._connect(cache_dir, create=False)
@@ -2744,7 +2750,7 @@ class _FamilySqliteStore[ValueT]:
 
     @classmethod
     def record_one(cls, cache_dir: Path, token: str, value: ValueT) -> None:
-        key = (os.getpid(), cache_dir, cls.DB_FILENAME)
+        key = cls._store_key(cache_dir)
         buf = cls._pending.get(key)
         if buf is None:
             buf = {}
@@ -2755,7 +2761,7 @@ class _FamilySqliteStore[ValueT]:
 
     @classmethod
     def flush_dir(cls, cache_dir: Path) -> None:
-        key = (os.getpid(), cache_dir, cls.DB_FILENAME)
+        key = cls._store_key(cache_dir)
         buf = cls._pending.pop(key, None)
         if not buf:
             return
@@ -2768,7 +2774,7 @@ class _FamilySqliteStore[ValueT]:
     def record_many(
         cls, cache_dir: Path, pairs: Sequence[tuple[str, ValueT]]
     ) -> None:
-        key = (os.getpid(), cache_dir, cls.DB_FILENAME)
+        key = cls._store_key(cache_dir)
         pending = cls._pending.pop(key, None)
         if pending:
             merged: dict[str, ValueT] = cast(dict[str, ValueT], pending)
@@ -2780,11 +2786,14 @@ class _FamilySqliteStore[ValueT]:
 
 
 def flush_family_sqlite_stores() -> None:
-    """Commit all buffered `_FamilySqliteStore` writes for the current process."""
+    """Commit all buffered `_FamilySqliteStore` writes for the current thread."""
 
     pid = os.getpid()
-    pending_keys = [key for key in _FamilySqliteStore._pending if key[0] == pid]
-    for _pid, cache_dir, db_filename in pending_keys:
+    tid = threading.get_ident()
+    pending_keys = [
+        key for key in tuple(_FamilySqliteStore._pending) if key[0] == pid and key[1] == tid
+    ]
+    for _pid, _tid, cache_dir, db_filename in pending_keys:
         store_cls = _FamilySqliteStore._stores_by_filename.get(db_filename)
         if store_cls is not None:
             store_cls.flush_dir(cache_dir)
@@ -4620,13 +4629,30 @@ def _parse_module_roots(
             source_entries.append(
                 (source_module, python_source_cache_signature(source_module.source))
             )
-        cached_hashes = store.load_many(
-            [source_signature for _, source_signature in source_entries]
+        resident_enabled = ResidentRepoStore.is_enabled() and root_parser.use_parse_cache
+        resident_hashes: dict[int, str] = {}
+        missing_sig_indices: list[int] = []
+        for idx, (source_module, source_signature) in enumerate(source_entries):
+            if resident_enabled:
+                cached_hash = ResidentRepoStore.get_semantic_hash(
+                    source_module.module_name,
+                    source_signature,
+                )
+                if cached_hash is not None:
+                    resident_hashes[idx] = cached_hash
+                    continue
+            missing_sig_indices.append(idx)
+        cached_hashes = (
+            store.load_many(
+                [source_entries[idx][1] for idx in missing_sig_indices]
+            )
+            if missing_sig_indices
+            else {}
         )
         missing_hashes: list[tuple[str, str]] = []
-        for source_module, source_signature in source_entries:
+        for idx, (source_module, source_signature) in enumerate(source_entries):
             scan_deadline_checkpoint("parse_python_module")
-            semantic_hash = cached_hashes.get(source_signature)
+            semantic_hash = resident_hashes.get(idx) or cached_hashes.get(source_signature)
             if semantic_hash is not None:
                 parsed = source_module.lazy_parsed_module(semantic_hash=semantic_hash)
             else:
@@ -4645,6 +4671,12 @@ def _parse_module_roots(
                         module, semantic_hash=semantic_hash
                     )
             parsed.__dict__["source_signature"] = source_signature
+            if resident_enabled and semantic_hash is not None:
+                ResidentRepoStore.put_semantic_hash(
+                    source_module.module_name,
+                    source_signature,
+                    semantic_hash,
+                )
             modules.append(parsed)
         store.store_many(missing_hashes)
     return modules
@@ -4658,6 +4690,9 @@ def suspend_cyclic_gc() -> Iterator[None]:
     the caller's automatic-collection policy even when a batch raises.
     """
 
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
     was_enabled = gc.isenabled()
     if was_enabled:
         gc.disable()

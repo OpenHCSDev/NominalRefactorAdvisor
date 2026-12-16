@@ -5,15 +5,23 @@ from __future__ import annotations
 import os
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from typing import ClassVar
 
 from nominal_refactor_advisor.heavy_run_reservations import AdmissionLane, HeavyAuditLane
+from nominal_refactor_advisor.resident_store import ExecutionCancelToken
 
 
 def _write_progress(progress: HeavyRunProgress) -> None:
     print(f'nra: {progress.label}: {progress.description}', file=sys.stderr, flush=True)
+
+
+_CONTEXT_PUBLISHER: ContextVar[Callable[[HeavyRunProgress], None] | None] = ContextVar(
+    "nra_progress_publisher", default=None
+)
 
 
 @dataclass(frozen=True)
@@ -32,11 +40,28 @@ class HeavyRunProgress:
 
     @classmethod
     def has_bound_publisher(cls) -> bool:
-        """Whether this process is streaming progress through a bound host server channel."""
-        return cls._publisher_pid == os.getpid()
+        """Whether this execution is streaming progress through a bound host server channel."""
+        return _CONTEXT_PUBLISHER.get() is not None or cls._publisher_pid == os.getpid()
+
+    @classmethod
+    @contextmanager
+    def scoped_publisher(
+        cls, publisher: Callable[[HeavyRunProgress], None]
+    ) -> Iterator[None]:
+        """Bind a per-thread/per-request progress publisher inside a shared resident worker."""
+        token = _CONTEXT_PUBLISHER.set(publisher)
+        try:
+            yield
+        finally:
+            _CONTEXT_PUBLISHER.reset(token)
 
     def publish(self) -> None:
         """Publish partial progress, without completing or reaping the operation."""
+        ExecutionCancelToken.check(self.label)
+        scoped = _CONTEXT_PUBLISHER.get()
+        if scoped is not None:
+            scoped(self)
+            return
         owner_pid = HeavyRunProgress._publisher_pid
         if owner_pid is not None and os.getpid() != owner_pid:
             return

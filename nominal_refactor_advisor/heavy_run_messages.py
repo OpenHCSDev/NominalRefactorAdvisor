@@ -24,7 +24,11 @@ from zmqruntime.messages import ExecutionRecord
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, SubmittedAnalysisPathScope
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.exit_status import ExitStatus
-from nominal_refactor_advisor.heavy_run_reservations import AdmissionLane, HeavyAuditLane
+from nominal_refactor_advisor.heavy_run_reservations import (
+    AdmissionLane,
+    HeavyAuditLane,
+    ResidentDiffLane,
+)
 from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.submission_inputs import (
@@ -33,6 +37,10 @@ from nominal_refactor_advisor.submission_inputs import (
     SubmittedSourceCorpus,
 )
 from nominal_refactor_advisor.installed_source import InstalledModule
+from nominal_refactor_advisor.resident_store import (
+    ContextStreamCapture,
+    ExecutionCancelled,
+)
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
 from nominal_refactor_advisor.sdk_environment import SdkEnvironment
 
@@ -202,6 +210,10 @@ class DiffAnalysisRequest(AnalysisRequest):
 
     diff_inputs: SubmittedDiffInputs
 
+    @property
+    def admission_lane(self) -> AdmissionLane:
+        return ResidentDiffLane()
+
     def invoke(self) -> int:
         with self.diff_inputs.activated():
             return super().invoke()
@@ -277,11 +289,25 @@ class HeavyAnswer:
 
     @classmethod
     def capture(cls, run: Callable[[], int]) -> HeavyAnswer:
-        """Capture the real CLI outcome once, in either an admitted or local worker."""
+        """Capture the real CLI outcome once, in either a resident thread or forked worker."""
+        if ContextStreamCapture.is_installed():
+            with ContextStreamCapture.capture() as (out, err):
+                try:
+                    code = run()
+                except ExecutionCancelled:
+                    return cls.failed("cancelled")
+                except SystemExit as exit:
+                    code = ExitStatus.of(exit)
+                except Exception:
+                    traceback.print_exc()
+                    code = 1
+            return cls(code, out.getvalue(), err.getvalue())
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
             try:
                 code = run()
+            except ExecutionCancelled:
+                return cls.failed("cancelled")
             except SystemExit as exit:
                 code = ExitStatus.of(exit)
             except Exception:

@@ -6,6 +6,7 @@ import os
 import pickle
 import sqlite3
 import tempfile
+import threading
 import time
 import zlib
 from abc import ABC, abstractmethod
@@ -51,6 +52,7 @@ from nominal_refactor_advisor.query_syntax import (
     _SourceSyntaxStamp,
     decode_pickle_record,
 )
+from nominal_refactor_advisor.resident_store import ResidentRepoStore
 from nominal_refactor_advisor.worker_plan import ReceivingAnalysisWorkerPlan
 
 _ENSURED_SHARD_DIRS: set[Path] = set()
@@ -103,8 +105,8 @@ class _QuerySummarySqliteStore:
         "PRIMARY KEY (bucket, cache_key)"
         ") WITHOUT ROWID"
     )
-    _conns: ClassVar[dict[tuple[int, Path], sqlite3.Connection]] = {}
-    _initialized_dbs: ClassVar[set[tuple[int, Path]]] = set()
+    _conns: ClassVar[dict[tuple[int, int, Path], sqlite3.Connection]] = {}
+    _initialized_dbs: ClassVar[set[tuple[int, int, Path]]] = set()
     _pruned_dirs: ClassVar[set[tuple[int, Path]]] = set()
 
     @classmethod
@@ -170,7 +172,7 @@ class _QuerySummarySqliteStore:
 
     @classmethod
     def _connect(cls, directory: Path, *, create: bool) -> sqlite3.Connection | None:
-        key = (os.getpid(), directory)
+        key = (os.getpid(), threading.get_ident(), directory)
         conn = cls._conns.get(key)
         if conn is not None:
             if create and key not in cls._initialized_dbs:
@@ -276,7 +278,7 @@ class _QuerySummarySqliteStore:
                     pass
                 if attempt == 0:
                     # Reopen connection cleanly on transient WAL/lock failure before retrying once.
-                    key = (os.getpid(), directory)
+                    key = (os.getpid(), threading.get_ident(), directory)
                     stale = cls._conns.pop(key, None)
                     cls._initialized_dbs.discard(key)
                     if stale is not None:
@@ -498,6 +500,15 @@ class _CachedModuleSummaries(_ModuleSummaries):
             self.read_stats.observe(path, started)
 
     def get(self, inputs: SummaryInput) -> ModuleSummary | None:
+        if ResidentRepoStore.is_enabled():
+            resident: ModuleSummary | None = ResidentRepoStore.get_query_record(
+                inputs.cache_bucket_name,
+                inputs.cache_key,
+                inputs,
+                inputs.source_digest,
+            )
+            if resident is not None:
+                return resident
         raw = self._read_record(inputs.cache_bucket_name, inputs.cache_key, ModuleSummary)
         if raw is None:
             return None
@@ -505,6 +516,14 @@ class _CachedModuleSummaries(_ModuleSummaries):
             raise ValueError(f"Module summary input mismatch for {inputs.cache_key}")
         if raw.source_text.digest != inputs.source_digest:
             raise ValueError(f"Module summary source mismatch for {inputs.cache_key}")
+        if ResidentRepoStore.is_enabled():
+            ResidentRepoStore.put_query_record(
+                inputs.cache_bucket_name,
+                inputs.cache_key,
+                inputs,
+                inputs.source_digest,
+                raw,
+            )
         return raw
 
     def prepare_all(
@@ -512,15 +531,28 @@ class _CachedModuleSummaries(_ModuleSummaries):
     ) -> tuple[ModuleSummaryPreparation, ...]:
         prefetch_keys: list[tuple[str, str]] = []
         seen_keys: set[tuple[str, str]] = set()
+        resident_enabled = ResidentRepoStore.is_enabled()
         for source in sources:
             prefetched_input = source.prefetched_inputs(self, roots)
             if prefetched_input is None:
                 continue
             key = (prefetched_input.cache_bucket_name, prefetched_input.cache_key)
+            if (
+                resident_enabled
+                and ResidentRepoStore.get_query_record(
+                    key[0], key[1], prefetched_input, prefetched_input.source_digest
+                )
+                is not None
+            ):
+                continue
             if key not in seen_keys:
                 seen_keys.add(key)
                 prefetch_keys.append(key)
-        self._prefetched_blobs = _QuerySummarySqliteStore.load_many(self.directory, prefetch_keys)
+        self._prefetched_blobs = (
+            _QuerySummarySqliteStore.load_many(self.directory, prefetch_keys)
+            if prefetch_keys
+            else {}
+        )
         self._prefetched_keys = frozenset(seen_keys)
         self._backfill_rows = []
         try:
@@ -533,6 +565,14 @@ class _CachedModuleSummaries(_ModuleSummaries):
                 self._backfill_rows = []
 
     def publish_compiled(self, summary: ModuleSummary, syntax: bytes) -> None:
+        if ResidentRepoStore.is_enabled():
+            ResidentRepoStore.put_query_record(
+                summary.inputs.cache_bucket_name,
+                summary.inputs.cache_key,
+                summary.inputs,
+                summary.source_text.digest,
+                summary,
+            )
         for bucket, cache_key, payload in summary.inputs.cache_records(summary, syntax):
             self._pending_store_rows.append(
                 (bucket, cache_key, pickle.dumps(payload, protocol=pickle.HIGHEST_PROTOCOL))

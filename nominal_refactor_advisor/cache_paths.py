@@ -10,6 +10,7 @@ from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
+import threading
 from time import time
 from typing import ClassVar
 
@@ -107,18 +108,21 @@ class SqliteSemanticHashStore(SemanticHashStore):
     _DB_NAME: ClassVar[str] = "semantic-hashes.sqlite3"
     _LOOKUP_CHUNK_SIZE: ClassVar[int] = 500
     _CONNECT_TIMEOUT_SECONDS: ClassVar[float] = 30.0
-    _conns: ClassVar[dict[tuple[int, Path], sqlite3.Connection]] = {}
-    _initialized_dbs: ClassVar[set[tuple[int, Path]]] = set()
+    _conns: ClassVar[dict[tuple[int, int, Path], sqlite3.Connection]] = {}
+    _initialized_dbs: ClassVar[set[tuple[int, int, Path]]] = set()
 
     @property
     def db_path(self) -> Path:
         return self.cache_dir / self._DB_NAME
 
+    def _conn_key(self) -> tuple[int, int, Path]:
+        return (os.getpid(), threading.get_ident(), self.db_path)
+
     def _connect(self, *, create: bool) -> sqlite3.Connection | None:
         db_path = self.db_path
         if not create and not db_path.is_file():
             return None
-        key = (os.getpid(), db_path)
+        key = self._conn_key()
         connection = self._conns.get(key)
         try:
             if connection is None:
@@ -152,7 +156,7 @@ class SqliteSemanticHashStore(SemanticHashStore):
         return connection
 
     @classmethod
-    def _drop_connection(cls, key: tuple[int, Path]) -> None:
+    def _drop_connection(cls, key: tuple[int, int, Path]) -> None:
         conn = cls._conns.pop(key, None)
         cls._initialized_dbs.discard(key)
         if conn is not None:
@@ -190,7 +194,7 @@ class SqliteSemanticHashStore(SemanticHashStore):
                 for signature, semantic_hash in rows:
                     found[signature] = semantic_hash
         except sqlite3.Error:
-            self._drop_connection((os.getpid(), self.db_path))
+            self._drop_connection(self._conn_key())
             return found
         return found
 
@@ -222,7 +226,7 @@ class SqliteSemanticHashStore(SemanticHashStore):
                 connection.execute("ROLLBACK")
             except sqlite3.Error:
                 pass
-            self._drop_connection((os.getpid(), self.db_path))
+            self._drop_connection(self._conn_key())
 
 
 def _discard_inherited_semantic_hash_connections() -> None:

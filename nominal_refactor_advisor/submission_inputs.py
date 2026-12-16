@@ -26,6 +26,7 @@ from typing import ClassVar
 from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, SubmittedAnalysisPathScope
+from nominal_refactor_advisor.resident_store import ExecutionWorkingDirectory
 from nominal_refactor_advisor.ast_tools import (
     FileStat,
     ParsedModule,
@@ -109,7 +110,11 @@ def _run_git(repo_root: Path, args: Sequence[str]) -> str:
 
 def capture_diff_ref(requested_paths: Sequence[Path], base_ref: str) -> SubmittedGitRef:
     """Resolve distinct requested-tip, HEAD and fork-point identities."""
-    anchor = (requested_paths[0] if requested_paths else Path.cwd()).resolve()
+    anchor = (
+        ExecutionWorkingDirectory.resolve(requested_paths[0])
+        if requested_paths
+        else ExecutionWorkingDirectory.current()
+    ).resolve()
     anchor_dir = anchor if anchor.is_dir() else anchor.parent
     repo_root = Path(_run_git(anchor_dir, _GIT_TOPLEVEL_ARGS).strip()).resolve()
     requested_tip = _run_git(
