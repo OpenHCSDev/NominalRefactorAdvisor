@@ -803,6 +803,15 @@ def _format_callout_preview(items: Sequence[str], *, limit: int = 8) -> str:
 class SiblingSweepCallout(DataclassJsonReport, ABC):
     """Concrete untouched-sibling sweep callout emitted by `--diff-base`."""
 
+    @property
+    @abstractmethod
+    def blocks_fail_on_new(self) -> bool:
+        """Whether this partial-sweep callout blocks `--diff-base --fail-on-new` by default."""
+
+    @property
+    def severity_prefix(self) -> str:
+        return "[BLOCKING] " if self.blocks_fail_on_new else "[advisory] "
+
     @abstractmethod
     def render_callout_lines(self) -> tuple[str, ...]: ...
 
@@ -818,11 +827,18 @@ class PartialFamilySweepCallout(SiblingSweepCallout):
     touched_methods: tuple[str, ...]
     untouched_defining: tuple[str, ...] = ()
     untouched_missing: tuple[str, ...] = ()
+    base_touched: bool = False
+
+    @property
+    def blocks_fail_on_new(self) -> bool:
+        return self.base_touched or (
+            self.touched_sibling_count >= 2 and bool(self.untouched_defining)
+        )
 
     def render_callout_lines(self) -> tuple[str, ...]:
         methods_text = ", ".join(f"`{name}`" for name in self.touched_methods[:6])
         lines = [
-            f"- `{self.base_name}` (`{self.base_location}`): touched "
+            f"- {self.severity_prefix}`{self.base_name}` (`{self.base_location}`): touched "
             f"{self.touched_sibling_count}/{self.total_sibling_count} concrete sibling(s) "
             f"on [{methods_text}]"
         ]
@@ -847,12 +863,17 @@ class PartialBaseClusterCallout(SiblingSweepCallout):
     touched_count: int
     total_count: int
     untouched_peers: tuple[str, ...]
+    header_touched: bool = False
+
+    @property
+    def blocks_fail_on_new(self) -> bool:
+        return self.touched_count >= 2 or self.header_touched
 
     def render_callout_lines(self) -> tuple[str, ...]:
         bases_text = ", ".join(self.shared_bases)
         return (
-            f"- Base cluster `[{bases_text}]`: touched {self.touched_count}/{self.total_count} "
-            "concrete class(es)",
+            f"- {self.severity_prefix}Base cluster `[{bases_text}]`: touched "
+            f"{self.touched_count}/{self.total_count} concrete class(es)",
             f"  - untouched cluster peers: {_format_callout_preview(self.untouched_peers)}",
         )
 
@@ -865,11 +886,16 @@ class PartialTemplateHelperSweepCallout(SiblingSweepCallout):
     added_helpers: tuple[str, ...]
     untouched_template_sites: tuple[str, ...]
 
+    @property
+    def blocks_fail_on_new(self) -> bool:
+        return True
+
     def render_callout_lines(self) -> tuple[str, ...]:
         helpers_text = ", ".join(f"`{h}`" for h in self.added_helpers[:4])
         return (
-            f"- Package `{self.package_name}` added template helper(s) [{helpers_text}] "
-            f"while {len(self.untouched_template_sites)} untouched sibling site(s) still hold inline templates",
+            f"- {self.severity_prefix}Package `{self.package_name}` added template helper(s) "
+            f"[{helpers_text}] while {len(self.untouched_template_sites)} untouched sibling "
+            "site(s) still hold inline templates",
             "  - untouched inline template sites: "
             + _format_callout_preview(self.untouched_template_sites),
         )
@@ -1132,13 +1158,16 @@ def _build_partial_base_cluster_callouts(
             continue
         cluster.sort(key=lambda item: (item.file_path, item.line, item.symbol))
         touched_count = 0
+        header_touched = False
         untouched: list[str] = []
         for decl in cluster:
-            overlaps, _, _ = _class_overlaps_diff(
+            overlaps, changed_lines, is_whole = _class_overlaps_diff(
                 decl, rel_by_file_path, changed_lines_by_file, whole_files
             )
             if overlaps:
                 touched_count += 1
+                if is_whole or decl.line in changed_lines:
+                    header_touched = True
             else:
                 rel = _relative_posix(decl.file_path, repo_root)
                 untouched.append(f"`{rel}:{decl.line}` `{decl.simple_name}`")
@@ -1156,6 +1185,7 @@ def _build_partial_base_cluster_callouts(
                 touched_count=touched_count,
                 total_count=len(cluster),
                 untouched_peers=tuple(untouched),
+                header_touched=header_touched,
             )
         )
     return tuple(callouts)
@@ -1359,6 +1389,7 @@ def _build_partial_family_sweep_callouts(
                 touched_methods=family_methods,
                 untouched_defining=tuple(untouched_defining),
                 untouched_missing=tuple(untouched_missing),
+                base_touched=bool(base_touched_methods),
             )
         )
     callouts.extend(
@@ -1648,6 +1679,16 @@ class DiffBaseReport(DataclassJsonReport):
     seam_growth_comparisons: tuple[SeamGrowthComparison, ...] = ()
     unrelated_class_survivor_count: int = 0
 
+    @property
+    def blocking_partial_family_callouts(self) -> tuple[SiblingSweepCallout, ...]:
+        """Partial-sweep callouts that block `--diff-base --fail-on-new` by default."""
+
+        return tuple(
+            callout
+            for callout in self.partial_family_callouts
+            if callout.blocks_fail_on_new
+        )
+
     def is_clean_pass(self) -> bool:
         """Return whether this diff report has zero new findings, zero class-complete survivors, and passes compression gate."""
 
@@ -1816,15 +1857,29 @@ class DiffBaseReport(DataclassJsonReport):
                     f"`nra --codemod-synthesize-class-plan {sample_files} --plan-out plan.json`"
                 )
         if self.partial_family_callouts:
+            blocking_count = len(self.blocking_partial_family_callouts)
             lines.append("")
             lines.append(
-                f"## SIBLING COVERAGE ({len(self.partial_family_callouts)} partial family slice(s))"
+                f"## SIBLING COVERAGE ({len(self.partial_family_callouts)} partial slice(s); "
+                f"{blocking_count} blocking)"
             )
-            for callout in self.partial_family_callouts[:6]:
+            ordered_callouts = sorted(
+                self.partial_family_callouts,
+                key=lambda item: (0 if item.blocks_fail_on_new else 1),
+            )
+            for callout in ordered_callouts[:6]:
                 lines.extend(callout.render_callout_lines())
-            lines.append(
-                "  -> Sweep the whole family in one overhaul instead of per-sibling PRs."
-            )
+            if blocking_count > 0:
+                lines.append(
+                    "  -> Blocking `--fail-on-new`: sweep the whole family/cluster/package "
+                    "in one overhaul instead of per-sibling PRs (or pass "
+                    "`--allow-partial-sweep` when a single slice is justified)."
+                )
+            else:
+                lines.append(
+                    "  -> Advisory: consider sweeping remaining siblings in one overhaul "
+                    "(pass `--fail-on-partial-sweep` to gate on 1-sibling slices too)."
+                )
         if self.omitted_changed_files:
             lines.append("")
             lines.append(
