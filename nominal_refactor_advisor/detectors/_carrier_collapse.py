@@ -51,6 +51,7 @@ from nominal_refactor_advisor.product_flow_authority import (
     ProductFlowRepository,
     SourceProductFlowRepository,
 )
+from nominal_refactor_advisor.resident_store import ResidentRepoStore
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.detectors._base import (
@@ -143,9 +144,23 @@ def _cached_focused_product_flow_modules(
 def _header_import_bindings_by_module(
     modules: ParsedModuleSet,
 ) -> dict[str, tuple[frozenset[str], dict[str, frozenset[str]]]]:
-    mod_names = frozenset(m.module_name for m in modules)
     headers = CompactModuleClassHeader.from_modules(modules.modules)
-    return CompactProductFlowRepository.import_bindings_from_headers(headers, mod_names)
+    resident = ResidentRepoStore.is_enabled()
+    digest: str | None = None
+    if resident:
+        cache_dir = ParsedModule.first_family_cache_dir(modules.modules)
+        digest = CompactModuleClassHeader.headers_content_digest(modules.modules, cache_dir)
+        if digest is not None:
+            cached: dict[str, tuple[frozenset[str], dict[str, frozenset[str]]]] | None = (
+                ResidentRepoStore.get_module_class_headers("import_bindings", digest)
+            )
+            if cached is not None:
+                return cached
+    mod_names = frozenset(m.module_name for m in modules)
+    bindings = CompactProductFlowRepository.import_bindings_from_headers(headers, mod_names)
+    if digest is not None:
+        ResidentRepoStore.put_module_class_headers("import_bindings", digest, bindings)
+    return bindings
 
 
 class CarrierCollapseCandidateDetector(

@@ -7,6 +7,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 import fnmatch
 from functools import cached_property, singledispatch
+import os
 from pathlib import Path
 import tomllib
 
@@ -37,6 +38,14 @@ class ReportRoot(ABC):
     @abstractmethod
     def contains_selected_root(self, selection: ReportRootSelection) -> bool: ...
 
+    @abstractmethod
+    def register_text_matcher(
+        self,
+        exact_files: set[str],
+        exact_dirs: set[str],
+        dir_prefixes: list[str],
+    ) -> None: ...
+
 
 class FileReportRoot(ReportRoot):
     def includes(self, candidate: Path) -> bool:
@@ -45,6 +54,15 @@ class FileReportRoot(ReportRoot):
     def contains_selected_root(self, selection: ReportRootSelection) -> bool:
         return self.path in selection._by_path
 
+    def register_text_matcher(
+        self,
+        exact_files: set[str],
+        exact_dirs: set[str],
+        dir_prefixes: list[str],
+    ) -> None:
+        del exact_dirs, dir_prefixes
+        exact_files.add(os.fspath(self.path))
+
 
 class DirectoryReportRoot(ReportRoot):
     def includes(self, candidate: Path) -> bool:
@@ -52,6 +70,17 @@ class DirectoryReportRoot(ReportRoot):
 
     def contains_selected_root(self, selection: ReportRootSelection) -> bool:
         return self.path in selection._by_path or self.path in selection._ancestor_paths
+
+    def register_text_matcher(
+        self,
+        exact_files: set[str],
+        exact_dirs: set[str],
+        dir_prefixes: list[str],
+    ) -> None:
+        del exact_files
+        text = os.fspath(self.path)
+        exact_dirs.add(text)
+        dir_prefixes.append(text if text.endswith("/") else f"{text}/")
 
 
 @dataclass(frozen=True)
@@ -68,12 +97,21 @@ class ReportRootSelection:
     def _ancestor_paths(self) -> frozenset[Path]:
         return frozenset(parent for root in self.roots for parent in root.path.parents)
 
+    @cached_property
+    def _text_matcher(self) -> tuple[frozenset[str], tuple[str, ...]]:
+        exact_files: set[str] = set()
+        exact_dirs: set[str] = set()
+        dir_prefixes: list[str] = []
+        for root in self.roots:
+            root.register_text_matcher(exact_files, exact_dirs, dir_prefixes)
+        return frozenset(exact_files | exact_dirs), tuple(dir_prefixes)
+
     def includes(self, candidate: Path) -> bool:
-        return any(
-            self._by_path[path].includes(candidate)
-            for path in (candidate, *candidate.parents)
-            if path in self._by_path
-        )
+        exact_matches, dir_prefixes = self._text_matcher
+        text = os.fspath(candidate)
+        if text in exact_matches:
+            return True
+        return any(text.startswith(prefix) for prefix in dir_prefixes)
 
     def includes_parent(self, candidate: Path) -> bool:
         return any(
@@ -232,24 +270,25 @@ class AnalysisPathScope:
     def _report_path_inclusions_by_file_path(self) -> dict[str, bool]:
         return {}
 
-    @cached_property
-    def _report_path_inclusions_by_path(self) -> dict[Path, bool]:
-        return {}
-
     def includes_report_file_path(self, file_path: str) -> bool:
         cache = self._report_path_inclusions_by_file_path
-        if file_path not in cache:
-            cache[file_path] = self.includes_report_path(Path(file_path))
-        return cache[file_path]
+        cached = cache.get(file_path)
+        if cached is not None:
+            return cached
+        candidate = PythonModuleInputs.current().normalized_path(Path(file_path))
+        result = self.report_selection.includes(candidate)
+        cache[file_path] = result
+        return result
 
     def includes_report_path(self, file_path: Path) -> bool:
-        cache = self._report_path_inclusions_by_path
-        cached = cache.get(file_path)
+        cache = self._report_path_inclusions_by_file_path
+        key = os.fspath(file_path)
+        cached = cache.get(key)
         if cached is not None:
             return cached
         candidate = PythonModuleInputs.current().normalized_path(file_path)
         result = self.report_selection.includes(candidate)
-        cache[file_path] = result
+        cache[key] = result
         return result
 
     def focused_context_signature(self, context_signature: str) -> str:

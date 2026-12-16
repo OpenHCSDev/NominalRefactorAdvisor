@@ -375,7 +375,7 @@ class _SlotCollector:
         ledger = _SlotLedger()
         index = self.index
         classes_by_fqn = index.classes_by_fqn
-        registry = _SlotAccess.__registry__
+        registry = dict(_SlotAccess.__registry__)
         relpath = index.relpath
         subtrees = self.subtrees
         fields_by_path = index.field_accesses_by_path
@@ -1123,7 +1123,7 @@ def _load_file_ast_facts_batch(
             else:
                 facts = _extract_file_ast_facts(src_path, import_name)
                 to_store.append((src_path, import_name, mtime_ns, size, pickle.dumps(facts, protocol=pickle.HIGHEST_PROTOCOL)))
-            if len(_FILE_AST_FACTS_MEMO) >= 1024:
+            if len(_FILE_AST_FACTS_MEMO) >= 8192:
                 _FILE_AST_FACTS_MEMO.clear()
             _FILE_AST_FACTS_MEMO[key] = facts
             result[src_path] = facts

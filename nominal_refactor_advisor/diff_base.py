@@ -693,12 +693,16 @@ def _project_base_modules(
 
     resolved_root = repo_root.resolve()
     resolved_analysis_roots = tuple(root.resolve() for root in analysis_roots)
+    root_exacts = frozenset(os.fspath(root) for root in resolved_analysis_roots)
+    root_prefixes = tuple(
+        text if text.endswith("/") else f"{text}/"
+        for text in root_exacts
+    )
 
-    def within_analysis_roots(path: Path) -> bool:
-        return any(
-            path == root or path.is_relative_to(root)
-            for root in resolved_analysis_roots
-        )
+    def within_analysis_roots_text(resolved_text: str) -> bool:
+        if resolved_text in root_exacts:
+            return True
+        return any(resolved_text.startswith(prefix) for prefix in root_prefixes)
 
     added_or_untracked_resolved = {
         str((resolved_root / rel).resolve())
@@ -709,17 +713,18 @@ def _project_base_modules(
         module
         for module in head_modules
         if module.resolved_file_path not in added_or_untracked_resolved
-        and within_analysis_roots(Path(module.resolved_file_path))
+        and within_analysis_roots_text(module.resolved_file_path)
     )
 
     overlay: dict[str, str] = {}
     for rel in git_changes.restore_from_base:
         abs_path = (resolved_root / rel).resolve()
-        if not within_analysis_roots(abs_path):
+        abs_text = os.fspath(abs_path)
+        if not within_analysis_roots_text(abs_text):
             continue
         if not source_policy.allows_file_path(abs_path):
             continue
-        overlay[str(abs_path)] = base_sources[rel]
+        overlay[abs_text] = base_sources[rel]
 
     if not overlay:
         return ParsedModuleSet.of(retained_head)

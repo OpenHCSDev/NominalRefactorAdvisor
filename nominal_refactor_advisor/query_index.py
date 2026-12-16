@@ -40,6 +40,7 @@ from nominal_refactor_advisor.product_flow import (
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.query_external import ExternalModuleClasses, ExternalModuleSource
 from nominal_refactor_advisor.query_compilation import ModuleSummary
+from nominal_refactor_advisor.resident_store import ResidentRepoStore
 from nominal_refactor_advisor.query_records import (
     AccessMode,
     CallSiteTuple,
@@ -627,25 +628,52 @@ class RepositoryQueryIndex(_QueryIndexScope):
             hasher.update(b"\n")
         return hasher.hexdigest()
 
+    def _module_source_digest(self, source_path: str) -> str:
+        summary = self._summaries.get(source_path)
+        return summary.source_text.digest if summary is not None else ""
+
+    @staticmethod
+    def _cached_shard_digest(
+        tag: str,
+        path_key: str,
+        source_digest: str,
+        payload: object,
+    ) -> bytes:
+        if source_digest and ResidentRepoStore.is_enabled():
+            cached = ResidentRepoStore.get_query_shard_digest(tag, path_key, source_digest)
+            if cached is not None:
+                return cached
+        digest = hashlib.blake2s(
+            pickle.dumps(payload, protocol=pickle.HIGHEST_PROTOCOL),
+            digest_size=16,
+        ).digest()
+        if source_digest and ResidentRepoStore.is_enabled():
+            ResidentRepoStore.put_query_shard_digest(tag, path_key, source_digest, digest)
+        return digest
+
     def captured_identity(self) -> QueryIndexIdentity:
         """Digest recorded module records and all reader shards without pinning them in memory."""
         modules_hasher = hashlib.blake2s(digest_size=16)
         for mod_record in self.modules:
+            src_digest = self._module_source_digest(mod_record.source_path)
             modules_hasher.update(
-                pickle.dumps(mod_record, protocol=pickle.HIGHEST_PROTOCOL)
+                self._cached_shard_digest(
+                    "mod", mod_record.source_path, src_digest, mod_record
+                )
             )
         readers_hasher = hashlib.blake2s(digest_size=16)
         for tag, mapping in (
-            (b"refs", self.references_by_path),
-            (b"fields", self.field_accesses_by_path),
-            (b"calls", self.call_sites_by_path),
+            ("refs", self.references_by_path),
+            ("fields", self.field_accesses_by_path),
+            ("calls", self.call_sites_by_path),
         ):
-            readers_hasher.update(tag)
+            readers_hasher.update(tag.encode("ascii"))
             for path_key, entries in mapping.items():
                 readers_hasher.update(path_key.encode("utf-8"))
                 readers_hasher.update(b"\0")
+                src_digest = self._module_source_digest(path_key)
                 readers_hasher.update(
-                    pickle.dumps(entries, protocol=pickle.HIGHEST_PROTOCOL)
+                    self._cached_shard_digest(tag, path_key, src_digest, entries)
                 )
         return QueryIndexIdentity(
             root=self.root,
@@ -653,6 +681,138 @@ class RepositoryQueryIndex(_QueryIndexScope):
             modules_digest=modules_hasher.hexdigest(),
             readers_digest=readers_hasher.hexdigest(),
         )
+
+    @staticmethod
+    def _semantic_module_payload(mod_record: QueryModuleRecord) -> tuple[object, ...]:
+        """Semantic module summary payload excluding volatile filesystem `mtime_ns`/`byte_size`."""
+        return (
+            mod_record.import_name,
+            mod_record.source_path,
+            mod_record.classes,
+            mod_record.symbols,
+            mod_record.type_aliases,
+            mod_record.marker_classes,
+            mod_record.rosters,
+            mod_record.func_return_types,
+            mod_record.param_signatures,
+            mod_record.signatures,
+            mod_record.constructions,
+            mod_record.receiver_constructions,
+            mod_record.super_calls,
+        )
+
+    @staticmethod
+    def _dto_module_payload(mod_record: QueryModuleRecord) -> tuple[object, ...]:
+        return (
+            mod_record.import_name,
+            mod_record.source_path,
+            tuple(
+                (
+                    cls.fqn,
+                    cls.line_span,
+                    cls.raw_bases,
+                    cls.resolved_bases,
+                    cls.dataclass_flags,
+                    cls.dataclass_fields,
+                    cls.member_types,
+                    tuple((m[0], m[1]) for m in cls.members),
+                )
+                for cls in mod_record.classes
+            ),
+        )
+
+    @staticmethod
+    def _class_hierarchy_payload(mod_record: QueryModuleRecord) -> tuple[object, ...]:
+        return (
+            mod_record.import_name,
+            mod_record.source_path,
+            tuple(
+                (cls.fqn, cls.raw_bases, cls.resolved_bases)
+                for cls in mod_record.classes
+            ),
+        )
+
+    def dto_digest(self) -> str:
+        """Content digest over DTO class shapes (bases, dataclass fields, member types, lines)."""
+        hasher = hashlib.blake2s(digest_size=16)
+        for mod_record in self.modules:
+            src_digest = self._module_source_digest(mod_record.source_path)
+            hasher.update(
+                self._cached_shard_digest(
+                    "hdto",
+                    mod_record.source_path,
+                    src_digest,
+                    self._dto_module_payload(mod_record),
+                )
+            )
+        return hasher.hexdigest()
+
+    def class_hierarchy_digest(self) -> str:
+        """Content digest over every indexed class's FQN and declared/resolved bases."""
+        hasher = hashlib.blake2s(digest_size=16)
+        for mod_record in self.modules:
+            src_digest = self._module_source_digest(mod_record.source_path)
+            hasher.update(
+                self._cached_shard_digest(
+                    "hhier",
+                    mod_record.source_path,
+                    src_digest,
+                    self._class_hierarchy_payload(mod_record),
+                )
+            )
+        return hasher.hexdigest()
+
+    def classes_digest(self) -> str:
+        """Content digest over every indexed module's semantic class/symbol record."""
+        hasher = hashlib.blake2s(digest_size=16)
+        for mod_record in self.modules:
+            src_digest = self._module_source_digest(mod_record.source_path)
+            hasher.update(
+                self._cached_shard_digest(
+                    "hmod",
+                    mod_record.source_path,
+                    src_digest,
+                    self._semantic_module_payload(mod_record),
+                )
+            )
+        return hasher.hexdigest()
+
+    def structure_digest(self) -> str:
+        """Content digest over semantic module records plus refs/fields/call_sites shards."""
+        hasher = hashlib.blake2s(digest_size=16)
+        hasher.update(self.classes_digest().encode("ascii"))
+        hasher.update(b"|")
+        hasher.update(self.captured_identity().readers_digest.encode("ascii"))
+        return hasher.hexdigest()
+
+    def state_shape_digest(self) -> str:
+        """Content digest over class hierarchy, `self.` field accesses, and nonlocal-bearing sources."""
+        hasher = hashlib.blake2s(digest_size=16)
+        fields_by_path = self.field_accesses_by_path
+        summaries = self._summaries
+        for mod_record in self.modules:
+            path_key = mod_record.source_path
+            summary = summaries.get(path_key)
+            src_digest = summary.source_text.digest if summary is not None else ""
+            hasher.update(
+                self._cached_shard_digest(
+                    "hhier",
+                    path_key,
+                    src_digest,
+                    self._class_hierarchy_payload(mod_record),
+                )
+            )
+            field_entries = fields_by_path.get(path_key)
+            if field_entries is not None:
+                self_sites = tuple(site for site in field_entries if site[4] == "self")
+                if self_sites:
+                    hasher.update(
+                        self._cached_shard_digest("sfields", path_key, src_digest, self_sites)
+                    )
+            if summary is not None and "nonlocal " in summary.source_text.text:
+                hasher.update(b"nl:")
+                hasher.update(src_digest.encode("utf-8"))
+        return hasher.hexdigest()
 
     @staticmethod
     def vendored_import_bases(root: Path) -> tuple[Path, ...]:
@@ -1270,6 +1430,10 @@ class RepositoryQueryIndex(_QueryIndexScope):
         """Do not build parameter votes until the chain decoder requests a parameter."""
         return self.inferred_param_types.get(parameter, default)
 
+    @cached_property
+    def _container_hops(self) -> dict[str, type[_ContainerHop]]:
+        return dict(_ContainerHop.__registry__)
+
     def _resolve_chain(
         self, chain: str, parameter_type: Callable[[str, str], str],
     ) -> str:
@@ -1295,8 +1459,9 @@ class RepositoryQueryIndex(_QueryIndexScope):
         else:
             return ""
 
+        container_hops = self._container_hops
         for hop in parts[1:]:
-            container_hop = _ContainerHop.__registry__.get(hop)
+            container_hop = container_hops.get(hop)
             if container_hop is not None:
                 cur_val, cur_elem = container_hop.through(cur_elem)
                 continue
@@ -1450,31 +1615,59 @@ class RepositoryQueryIndex(_QueryIndexScope):
     def _relpath_memo(self) -> dict[str, str]:
         return {}
 
+    @cached_property
+    def _relpath_prefixes(
+        self,
+    ) -> tuple[bool, str, str, str, tuple[tuple[str, str], ...]]:
+        root_posix = self.root.as_posix()
+        root_is_file = root_posix in self._summaries
+        root_prefix = root_posix.rstrip("/") + "/"
+        parent_prefix = self.root.parent.as_posix().rstrip("/") + "/"
+        base_prefixes = tuple(
+            (base.as_posix().rstrip("/") + "/", f"{base.name}/")
+            for base in self._source_bases
+        )
+        return root_is_file, root_posix, root_prefix, parent_prefix, base_prefixes
+
     def relpath(self, source_path: str) -> str:
         memo = self._relpath_memo
         cached = memo.get(source_path)
         if cached is not None:
             return cached
-        path = Path(source_path)
-        if self.root.as_posix() in self._summaries:
-            if path == self.root:
-                result = path.name
+        root_is_file, root_posix, root_prefix, parent_prefix, base_prefixes = (
+            self._relpath_prefixes
+        )
+        if root_is_file:
+            if source_path == root_posix:
+                result = self.root.name
+            elif source_path.startswith(parent_prefix):
+                result = source_path[len(parent_prefix) :]
             else:
                 try:
-                    result = str(path.relative_to(self.root.parent))
+                    result = str(Path(source_path).relative_to(self.root.parent))
                 except ValueError:
                     result = source_path
+        elif source_path.startswith(root_prefix):
+            result = source_path[len(root_prefix) :]
         else:
-            try:
-                result = str(path.relative_to(self.root))
-            except ValueError:
-                result = source_path
-                for base in self._source_bases:
-                    try:
-                        result = f"{base.name}/{path.relative_to(base)}"
-                        break
-                    except ValueError:
-                        continue
+            result = source_path
+            matched = False
+            for base_prefix, label_prefix in base_prefixes:
+                if source_path.startswith(base_prefix):
+                    result = f"{label_prefix}{source_path[len(base_prefix):]}"
+                    matched = True
+                    break
+            if not matched:
+                path = Path(source_path)
+                try:
+                    result = str(path.relative_to(self.root))
+                except ValueError:
+                    for base in self._source_bases:
+                        try:
+                            result = f"{base.name}/{path.relative_to(base)}"
+                            break
+                        except ValueError:
+                            continue
         memo[source_path] = result
         return result
 

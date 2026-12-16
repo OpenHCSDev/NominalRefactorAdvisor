@@ -292,7 +292,7 @@ class _ResidentSlot:
         return self._active_job_id
 
     def caller_is_dead(self) -> bool:
-        return self.caller is not None and not self.caller.is_alive()
+        return self.caller is not None and self.caller.is_alive() is False
 
     def wedged_past(self, now: float, timeout_seconds: float) -> bool:
         return self.interrupted_at > 0.0 and (now - self.interrupted_at) >= timeout_seconds
@@ -389,7 +389,7 @@ class _ResidentPool(_WorkerTarget):
         for idx in range(len(self._pending) - 1, -1, -1):
             pending_job = self._pending[idx]
             caller = pending_job.request.caller
-            if caller is not None and not caller.is_alive():
+            if caller is not None and caller.is_alive() is False:
                 del self._pending[idx]
                 self._last_reported_ahead.pop(pending_job.job_id, None)
                 self._server._resolve_cancelled(pending_job.job_id)
@@ -401,7 +401,7 @@ class _ResidentPool(_WorkerTarget):
             head = self._pending[0]
             caller = head.request.caller
             if self._server._is_cancelled_or_done(head.job_id) or (
-                caller is not None and not caller.is_alive()
+                caller is not None and caller.is_alive() is False
             ):
                 self._pending.popleft()
                 self._last_reported_ahead.pop(head.job_id, None)
@@ -487,16 +487,24 @@ class _ResidentPool(_WorkerTarget):
                 except ProcessLookupError:
                     pass
 
-    def cancel_newest_for_emergency(self) -> None:
+    def cancel_newest_for_emergency(self, memory: HostMemory) -> None:
         busy = [
             slot
             for slot in self._slots
-            if slot.is_busy and not slot.backend.dead
+            if slot.is_busy and not slot.backend.dead and slot.interrupted_at == 0.0
         ]
         if not busy:
             return
         newest = max(busy, key=lambda slot: slot.started_at)
         newest.mark_interrupted()
+        logging.getLogger(__name__).warning(
+            "Emergency memory cancel on %s PID %d job %s: available=%d MiB < floor=%d MiB",
+            newest.backend.name,
+            newest.backend.pid,
+            newest.active_job_id(),
+            memory.available_kib // 1024,
+            memory.emergency_floor_kib() // 1024,
+        )
         try:
             os.kill(newest.backend.pid, signal.SIGUSR1)
         except ProcessLookupError:
@@ -527,6 +535,8 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
     _server_type = "nra-heavy-run"
     idle_seconds: ClassVar[float] = 180.0
     interrupt_timeout_seconds: ClassVar[float] = 5.0
+    wedged_interrupt_grace_seconds: ClassVar[float] = 15.0
+    emergency_shed_grace_seconds: ClassVar[float] = 3.0
     terminated_settle_seconds: ClassVar[float] = 2.0
     kept_reports: ClassVar[int] = 4
     kept_baselines: ClassVar[int] = 8
@@ -568,6 +578,7 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         self._resident_pool = _ResidentPool(self, self._resident_backends)
         self._stopping = False
         self._stop_watchdog = threading.Event()
+        self._emergency_shed_at = 0.0
         super().__init__(config=HeavyRunConfig())
         self._last_finished = time.monotonic()
         self._answers: dict[str, HeavyAnswer] = {}
@@ -628,20 +639,33 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
     def _resident_watchdog_loop(self) -> None:
         """Monitor host memory outside single-threaded resident workers; shed or cancel on pressure."""
         while not self._stop_watchdog.wait(self.resident_watchdog_seconds):
-            self._resident_pool.reap_wedged_and_abandoned(self.interrupt_timeout_seconds)
+            with self._sending:
+                self._resident_pool.reap_wedged_and_abandoned(
+                    self.wedged_interrupt_grace_seconds
+                )
             try:
                 memory = HostMemory.read()
             except OSError:
                 continue
             if memory.available_kib < memory.critical_floor_kib():
-                self._resident_pool.shed_pressure()
+                with self._sending:
+                    self._resident_pool.shed_pressure()
             if memory.available_kib < memory.emergency_floor_kib():
-                self._resident_pool.cancel_newest_for_emergency()
-            elif (
-                self._resident_pool.has_pending()
-                and memory.available_kib >= _ResidentPool.second_slot_min_available_kib
-            ):
-                self._commands.put(self._dispatch_drain_resident)
+                now = time.monotonic()
+                if self._emergency_shed_at == 0.0:
+                    self._emergency_shed_at = now
+                    with self._sending:
+                        self._resident_pool.shed_pressure()
+                elif now - self._emergency_shed_at >= self.emergency_shed_grace_seconds:
+                    with self._sending:
+                        self._resident_pool.cancel_newest_for_emergency(memory)
+            else:
+                self._emergency_shed_at = 0.0
+                if (
+                    self._resident_pool.has_pending()
+                    and memory.available_kib >= _ResidentPool.second_slot_min_available_kib
+                ):
+                    self._commands.put(self._dispatch_drain_resident)
 
     def _dispatch_commands(self) -> None:
         """Serialize writes to backends off the ZMQ control and queue-worker locks."""

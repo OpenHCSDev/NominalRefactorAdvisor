@@ -46,14 +46,20 @@ def _graph_maps(
     """Project SourceModuleImportGraph into (mod->rel_path, rel_path->mod, fwd, rev)."""
 
     resolved_root = repo_root.resolve()
+    root_prefix = resolved_root.as_posix().rstrip("/") + "/"
+    root_prefix_len = len(root_prefix)
     mod_to_path: dict[str, str] = {}
     path_to_mod: dict[str, str] = {}
     for sf in graph.source_index.files:
-        p = Path(sf.file_path)
-        try:
-            rel = p.resolve().relative_to(resolved_root).as_posix()
-        except ValueError:
-            rel = sf.file_path
+        raw = sf.file_path
+        if raw.startswith(root_prefix) and ".." not in raw:
+            rel = raw[root_prefix_len:]
+        else:
+            p = Path(raw)
+            try:
+                rel = p.resolve().relative_to(resolved_root).as_posix()
+            except ValueError:
+                rel = raw
         mod_to_path[sf.module_name] = rel
         path_to_mod[rel] = sf.module_name
 
@@ -536,10 +542,15 @@ def compute_seam_growth_comparisons(
     """Compare cut cross-package import edges against newly added indirection seams."""
 
     resolved_root = repo_root.resolve()
+    root_prefix = resolved_root.as_posix().rstrip("/") + "/"
+    root_prefix_len = len(root_prefix)
 
     def _mod_rel(mod: ParsedModule) -> str:
+        resolved_text = mod.resolved_file_path
+        if resolved_text.startswith(root_prefix):
+            return resolved_text[root_prefix_len:]
         try:
-            return mod.path.resolve().relative_to(resolved_root).as_posix()
+            return Path(resolved_text).relative_to(resolved_root).as_posix()
         except ValueError:
             return mod.file_path
 
