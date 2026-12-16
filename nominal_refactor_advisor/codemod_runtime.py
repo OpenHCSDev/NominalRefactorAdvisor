@@ -50,6 +50,10 @@ from typing import (
 
 from nominal_refactor_advisor.codemod_call_binding import ChangedCallBindingProof
 from nominal_refactor_advisor.codemod_composed_imports import composed_import_report
+from nominal_refactor_advisor.codemod_cross_repo_safety import (
+    cross_repo_consumer_report,
+    require_no_uncovered_cross_repo_consumers,
+)
 from nominal_refactor_advisor.worker_plan import DetectorAnalysisWorkerPlan
 from nominal_refactor_advisor.codemod_progress import CodemodProgress
 from nominal_refactor_advisor.heavy_run_progress import StructuralProgress
@@ -1812,6 +1816,15 @@ class CodemodPlanDocumentPreflight:
         self.base_snapshot.module_import_graph.require_no_newly_introduced_cycles_for_sources(
             simulation.rewritten_sources
         )
+        require_no_uncovered_cross_repo_consumers(
+            tuple(self.rewrite_snapshot.parsed_modules),
+            simulation.rewritten_sources,
+            frozenset(
+                deletion.file_path
+                for deletion in self.document.source_file_deletions(self.rewrite_snapshot)
+            ),
+            tuple(recipe.recipe_id for recipe in self.document.recipes),
+        )
 
     @classmethod
     def compose_disjoint(
@@ -1948,16 +1961,25 @@ class CodemodPlanDocumentPreflight:
                     reports.extend(operation.simulation_reports(candidate))
                 except CodemodOperationPreflightError as error:
                     reports.append(error.report)
+        before_parsed_modules = tuple(self.rewrite_snapshot.parsed_modules)
+        after_parsed_modules = tuple(after_snapshot_projection.snapshot.parsed_modules)
+        recipe_ids = tuple(recipe.recipe_id for recipe in self.document.recipes)
         composed = composed_import_report(
-            tuple(self.rewrite_snapshot.parsed_modules),
-            tuple(after_snapshot_projection.snapshot.parsed_modules),
+            before_parsed_modules,
+            after_parsed_modules,
             frozenset((*simulation.rewritten_sources, *simulation.deleted_file_paths)),
-            tuple(recipe.recipe_id for recipe in self.document.recipes),
+            recipe_ids,
         )
         if composed is not None:
             reports.append(composed)
-        before_parsed_modules = tuple(self.rewrite_snapshot.parsed_modules)
-        after_parsed_modules = tuple(after_snapshot_projection.snapshot.parsed_modules)
+        cross_repo = cross_repo_consumer_report(
+            before_parsed_modules,
+            simulation.rewritten_sources,
+            frozenset(simulation.deleted_file_paths),
+            recipe_ids,
+        )
+        if cross_repo is not None:
+            reports.append(cross_repo)
         if ChangedCallBindingProof.has_candidate_signature_changes(
             before_parsed_modules,
             after_parsed_modules,
