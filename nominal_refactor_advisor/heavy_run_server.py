@@ -1011,6 +1011,7 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
             memory_identity,
             heavy.admission_lane,
             heavy.caller if heavy.cancels_on_caller_exit else None,
+            admitted_receipt.inputs.module_count,
         )
         with self._cancel_lock:
             if (

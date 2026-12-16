@@ -90,8 +90,24 @@ class AdmissionLane(ABC):
     """Cold-workload memory forecast cap before a workload records its own measured peak."""
     shares_repo_peak_history: ClassVar[bool] = True
     """Whether cold forecasts read and completed runs update the shared repository peak."""
-    uses_exact_input_cohort: ClassVar[bool] = True
-    """Whether memory forecasts isolate each exact (argv, input-corpus) fingerprint."""
+
+    def cold_forecast_kib(self, module_count: int = 0) -> int:
+        """Cold-workload memory forecast before a workload records its own measured peak."""
+        return self.cold_fallback_cap_kib
+
+    def cohort_module_bucket(self, module_count: int) -> int:
+        """Coarse power-of-two module tier (min 256) isolating scoped vs full-repo cohorts."""
+        return 1 << max(8, (max(1, module_count) - 1).bit_length())
+
+    def workload_identity(
+        self,
+        domain: str,
+        module_count: int,
+        exact_identity: Callable[[], str],
+    ) -> str:
+        """Select the memory-forecast cohort key for a workload in this lane."""
+        del domain, module_count
+        return exact_identity()
 
     def select_backend(self, backends: Any) -> Any:
         """Select which worker backend serves jobs admitted in this lane."""
@@ -181,8 +197,24 @@ class IsolatedWorktreeLane(AdmissionLane):
 
     priority: ClassVar[int] = 0
     shares_repo_peak_history: ClassVar[bool] = False
-    uses_exact_input_cohort: ClassVar[bool] = False
     channel_prefix: ClassVar[str]
+
+    def workload_identity(
+        self,
+        domain: str,
+        module_count: int,
+        exact_identity: Callable[[], str],
+    ) -> str:
+        del exact_identity
+        module_bucket = self.cohort_module_bucket(module_count)
+        digest = hashlib.sha256(b"nra-memory-workload-v2\0")
+        digest.update(
+            pickle.dumps(
+                (domain, self.lane_name, module_bucket),
+                protocol=pickle.HIGHEST_PROTOCOL,
+            )
+        )
+        return digest.hexdigest()
 
     def channel_for(self, repository: str, directory: str) -> str:
         return f"{self.channel_prefix}:{Path(directory).resolve()}"
@@ -193,20 +225,28 @@ class IsolatedWorktreeLane(AdmissionLane):
 
 @dataclass(frozen=True)
 class CodemodFastLane(IsolatedWorktreeLane):
-    """Bounded fast lane for AST codemods: 1 per worktree, 5% (min 512 MiB) reserve.
+    """Bounded fast lane for AST codemods: 1 per worktree, 12% (min 1.75 GiB) reserve.
 
-    Codemods share one per-repo fast-lane memory cohort (never inheriting heavy `--diff-base`
-    peaks), forecast `cold_fallback_cap_kib` (512 MiB) when cold, and demote automatically to
-    `HeavyAuditLane` only when their forecast exceeds `max_forecast_kib` (1.25 GiB).
+    Codemods share one per-repo, per-corpus-tier fast-lane memory cohort (never inheriting heavy
+    `--diff-base` peaks), scale cold forecasts with submitted module count from
+    `cold_fallback_cap_kib` (512 MiB) up to `cold_max_kib` (2.5 GiB), and demote automatically to
+    `HeavyAuditLane` when their forecast exceeds `max_forecast_kib` (1.25 GiB).
     """
 
     lane_name: ClassVar[str] = "codemod-fast"
     channel_prefix: ClassVar[str] = "codemod"
     max_jobs: ClassVar[int] = 2
-    reserve_share: ClassVar[float] = 0.05
-    min_reserve_kib: ClassVar[int] = 524_288
+    reserve_share: ClassVar[float] = 0.12
+    min_reserve_kib: ClassVar[int] = HostMemory.emergency_floor_cap_kib
     max_forecast_kib: ClassVar[int] = 1_310_720
     cold_fallback_cap_kib: ClassVar[int] = 524_288
+    cold_base_kib: ClassVar[int] = 262_144
+    cold_per_module_kib: ClassVar[int] = 1_280
+    cold_max_kib: ClassVar[int] = 2_621_440
+
+    def cold_forecast_kib(self, module_count: int = 0) -> int:
+        scaled = self.cold_base_kib + max(0, module_count) * self.cold_per_module_kib
+        return min(self.cold_max_kib, max(self.cold_fallback_cap_kib, scaled))
 
     def effective_for(self, forecast_kib: int) -> AdmissionLane:
         if forecast_kib > self.max_forecast_kib:

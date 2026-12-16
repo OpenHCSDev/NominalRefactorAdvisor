@@ -98,6 +98,7 @@ class QueuedJob[Request]:
     memory_workload_identity: str | None = None
     admission_lane: AdmissionLane = HeavyAuditLane()
     cancel_on_caller_exit: ProcessIdentity | None = None
+    module_count: int = 0
 
     def caller_exited(self) -> bool:
         return (
@@ -124,6 +125,7 @@ class QueuedJob[Request]:
                 self.repository,
                 self.memory_workload_identity,
                 lane=self.admission_lane,
+                module_count=self.module_count,
             )
         return HeavyJobMemoryCost.at(self.repository)
 

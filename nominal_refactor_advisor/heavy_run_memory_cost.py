@@ -83,6 +83,7 @@ class WorkloadMemoryCost(HeavyJobMemoryCost):
         identity: str,
         *,
         lane: AdmissionLane = HeavyAuditLane(),
+        module_count: int = 0,
     ) -> WorkloadMemoryCost:
         repository_cost = HeavyJobMemoryCost.at(repository)
         record = HeavyJobMemoryCost.at(
@@ -91,7 +92,7 @@ class WorkloadMemoryCost(HeavyJobMemoryCost):
         return cls(
             record,
             repository_cost,
-            cold_cap_kib=lane.cold_fallback_cap_kib,
+            cold_cap_kib=lane.cold_forecast_kib(module_count),
             shares_repo_peak=lane.shares_repo_peak_history,
         )
 
