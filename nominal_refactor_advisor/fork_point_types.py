@@ -27,6 +27,7 @@ from typing import ClassVar
 from nominal_refactor_advisor.ast_tools import PythonModuleInputs
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.interpreter import PythonVersion
+from nominal_refactor_advisor.runtime_layout import RuntimeRef
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.heavy_run_progress import (
     BuildingSeedProgress,
@@ -91,7 +92,7 @@ class ForkPointKey(ForkPointIdentity):
             if str(path) not in overridden
         )
         sources = hashlib.blake2s(pickle.dumps((state, providers)), digest_size=16)
-        options = TypeErrors.options().snapshot()
+        options = cls._normalized_mypy_options_snapshot()
         digest = hashlib.blake2s(repr(sorted(options.items())).encode(), digest_size=16)
         return cls(
             repo_root=repo_root,
@@ -101,6 +102,27 @@ class ForkPointKey(ForkPointIdentity):
             base_sources=sources.hexdigest(),
             mypy_options=digest.hexdigest(),
         )
+
+    @staticmethod
+    def _normalized_mypy_options_snapshot() -> dict[str, object]:
+        """Snapshot `TypeErrors.options()` without ephemeral managed-runtime paths.
+
+        Every managed `nra install` creates a fresh `/runtimes/<hash>/bin/python` path
+        even when `requirements.txt` (`environment_sha256`) and mypy are unchanged.
+        Replacing that path with the runtime's `environment_sha256` preserves exact
+        dependency sensitivity while stopping NRA code installs from busting every
+        repository's persisted mypy baseline cache and seed lineage.
+        """
+        options = dict(TypeErrors.options().snapshot())
+        runtime = RuntimeRef.running()
+        if runtime.manifest_path.is_file() and options.get("python_executable") in {
+            str(runtime.python),
+            sys.executable,
+        }:
+            options["python_executable"] = (
+                f"nra-runtime-env:{runtime.manifest.environment_sha256}"
+            )
+        return options
 
     @property
     def lineage_scope(self) -> str:

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import hashlib
 import os
+import pickle
 import subprocess
 import tempfile
 import time
@@ -564,22 +566,21 @@ class _QueryIndexScope:
 
     root: Path
     include_tests: bool
-    modules: tuple[QueryModuleRecord, ...]
 
 
 @dataclass(frozen=True)
 class QueryIndexIdentity(_QueryIndexScope):
-    """The complete recorded reader inputs of one captured query index."""
+    """Compact digest of every recorded module and reader shard of one query index."""
 
-    references: tuple[tuple[str, tuple[ReferenceSiteTuple, ...]], ...]
-    fields: tuple[tuple[str, tuple[FieldAccessTuple, ...]], ...]
-    calls: tuple[tuple[str, tuple[CallSiteTuple, ...]], ...]
+    modules_digest: str
+    readers_digest: str
 
 
 @dataclass(frozen=True)
 class RepositoryQueryIndex(_QueryIndexScope):
     """Incrementally cached static repository index backing all `nra query` verbs."""
 
+    modules: tuple[QueryModuleRecord, ...]
     cache_hit_count: int
     parsed_count: int
     load_seconds: float
@@ -588,14 +589,30 @@ class RepositoryQueryIndex(_QueryIndexScope):
     _source_bases: tuple[Path, ...] = ()
 
     def captured_identity(self) -> QueryIndexIdentity:
-        """Freeze actual module records and all reader shards without rereading sources."""
+        """Digest recorded module records and all reader shards without pinning them in memory."""
+        modules_hasher = hashlib.blake2s(digest_size=16)
+        for mod_record in self.modules:
+            modules_hasher.update(
+                pickle.dumps(mod_record, protocol=pickle.HIGHEST_PROTOCOL)
+            )
+        readers_hasher = hashlib.blake2s(digest_size=16)
+        for tag, mapping in (
+            (b"refs", self.references_by_path),
+            (b"fields", self.field_accesses_by_path),
+            (b"calls", self.call_sites_by_path),
+        ):
+            readers_hasher.update(tag)
+            for path_key, entries in mapping.items():
+                readers_hasher.update(path_key.encode("utf-8"))
+                readers_hasher.update(b"\0")
+                readers_hasher.update(
+                    pickle.dumps(entries, protocol=pickle.HIGHEST_PROTOCOL)
+                )
         return QueryIndexIdentity(
             root=self.root,
             include_tests=self.include_tests,
-            modules=self.modules,
-            references=tuple(self.references_by_path.items()),
-            fields=tuple(self.field_accesses_by_path.items()),
-            calls=tuple(self.call_sites_by_path.items()),
+            modules_digest=modules_hasher.hexdigest(),
+            readers_digest=readers_hasher.hexdigest(),
         )
 
     @staticmethod

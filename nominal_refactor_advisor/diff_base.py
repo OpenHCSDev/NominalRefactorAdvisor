@@ -55,6 +55,7 @@ from nominal_refactor_advisor.ast_tools import (
     ScanCache,
     _replace_atomically,
     collect_family_items,
+    release_process_heap_pages,
 )
 from nominal_refactor_advisor.detectors._near_duplicate_sibling_template import (
     NearDuplicateTemplateModuleFamily,
@@ -4100,6 +4101,15 @@ class DiffReportKey(
         )
         return value
 
+    def matches_diff_sources(
+        self, repo_root: str, fork_point: str, module_sources: str
+    ) -> bool:
+        return (
+            self.repo_root == repo_root
+            and self.fork_point == fork_point
+            and self.module_sources == module_sources
+        )
+
 
 def run_diff_base_analysis(
     requested_paths: Sequence[Path],
@@ -4212,39 +4222,56 @@ def run_diff_base_analysis(
                 source_policy=source_policy,
             )
             head_input = DiffSourceInput.captured(head_modules, _module_sources_digest(head_modules))
-            head_query_index = RepositoryQueryIndex.from_inputs(
-                repo_root,
-                include_tests=True,
-                parsed_modules=head_modules.modules,
-                parsed_source_type=CapturedSourceQuerySource,
-                complete_parsed_modules=(
-                    anchor_scope.analysis_roots == (repo_root,)
-                    and not RepositoryQueryIndex.vendored_import_bases(repo_root)
-                ),
-            )
-            report_key = DiffReportKey(
-                submitted_git_ref=submitted.submitted_ref,
-                repo_root=str(repo_root),
-                base_ref=base_ref,
-                fork_point=base_commit,
-                invocation=invocation,
-                environment=environment,
-                analysis_roots=tuple(str(path) for path in anchor_scope.analysis_roots),
-                git_changes=(
-                    git_changes.present_in_head,
-                    git_changes.restore_from_base,
-                    git_changes.added_since_base,
-                    tuple(f"{old}\0{new}" for old, new in sorted(git_changes.renamed.items())),
-                ),
-                untracked_paths=untracked_paths,
-                head_files=diff_scope.head_files,
-                base_files=diff_scope.base_files,
-                module_sources=head_input.identity,
-                query_readers=head_query_index.captured_identity(),
-                declarations=_declaration_files_digest(head_modules),
-                config=config,
-                source_policy=source_policy,
-                code=code_identity(),
+            analysis_root_strings = tuple(str(path) for path in anchor_scope.analysis_roots)
+            declarations_digest = _declaration_files_digest(head_modules)
+
+            def _load_head_query_index() -> RepositoryQueryIndex:
+                return RepositoryQueryIndex.from_inputs(
+                    repo_root,
+                    include_tests=True,
+                    parsed_modules=head_modules.modules,
+                    parsed_source_type=CapturedSourceQuerySource,
+                    complete_parsed_modules=(
+                        anchor_scope.analysis_roots == (repo_root,)
+                        and not RepositoryQueryIndex.vendored_import_bases(repo_root)
+                    ),
+                )
+
+            def _make_report_key(query_readers: QueryIndexIdentity) -> DiffReportKey:
+                return DiffReportKey(
+                    submitted_git_ref=submitted.submitted_ref,
+                    repo_root=str(repo_root),
+                    base_ref=base_ref,
+                    fork_point=base_commit,
+                    invocation=invocation,
+                    environment=environment,
+                    analysis_roots=analysis_root_strings,
+                    git_changes=(
+                        git_changes.present_in_head,
+                        git_changes.restore_from_base,
+                        git_changes.added_since_base,
+                        tuple(f"{old}\0{new}" for old, new in sorted(git_changes.renamed.items())),
+                    ),
+                    untracked_paths=untracked_paths,
+                    head_files=diff_scope.head_files,
+                    base_files=diff_scope.base_files,
+                    module_sources=head_input.identity,
+                    query_readers=query_readers,
+                    declarations=declarations_digest,
+                    config=config,
+                    source_policy=source_policy,
+                    code=code_identity(),
+                )
+
+            deferred_query_readers: list[QueryIndexIdentity] = []
+            eager_head_query_index: RepositoryQueryIndex | None = (
+                _load_head_query_index()
+                if ResultReuse.reports.has_matching(
+                    lambda key: key.matches_diff_sources(
+                        str(repo_root), base_commit, head_input.identity
+                    )
+                )
+                else None
             )
 
             def report() -> DiffBaseReport:
@@ -4570,6 +4597,17 @@ def run_diff_base_analysis(
                     changed_files=changed_files,
                 )
                 StructuralProgress('Checking orphaned attribute readers').publish()
+                if eager_head_query_index is None:
+                    for module in head_modules.modules:
+                        if _relative_posix(str(module.path), repo_root) not in changed_file_set:
+                            module.release_transient_ast_caches()
+                    for module in base_modules.modules:
+                        module.release_transient_ast_caches()
+                    release_process_heap_pages()
+                    head_query_index = _load_head_query_index()
+                    deferred_query_readers.append(head_query_index.captured_identity())
+                else:
+                    head_query_index = eager_head_query_index
                 orphaned_reader_findings = _newly_orphaned_attribute_read_findings(
                     head_modules,
                     base_modules,
@@ -4770,8 +4808,8 @@ def run_diff_base_analysis(
                     ),
                     inputs=DiffInputReceipt(
                         invocation=invocation, environment=environment,
-                        analysis_roots=report_key.analysis_roots, head=head_input,
-                        base=base_input, project_declarations_identity=report_key.declarations,
+                        analysis_roots=analysis_root_strings, head=head_input,
+                        base=base_input, project_declarations_identity=declarations_digest,
                         submitted_git_ref=submitted.submitted_ref,
                         source_policy=submitted.source_policy, untracked_paths=untracked_paths,
                         head_files=diff_scope.head_files, base_files=diff_scope.base_files,
@@ -4779,7 +4817,19 @@ def run_diff_base_analysis(
                     ),
                 )
 
-            result_report = ResultReuse.reports.recall(report_key, report)
+            if eager_head_query_index is not None:
+                report_key = _make_report_key(eager_head_query_index.captured_identity())
+                result_report = ResultReuse.reports.recall(report_key, report)
+            else:
+                built_report = report()
+                result_report = (
+                    ResultReuse.reports.recall(
+                        _make_report_key(deferred_query_readers[0]),
+                        lambda: built_report,
+                    )
+                    if deferred_query_readers
+                    else built_report
+                )
         if (min_gone is not None and min_gone > 0) or drain_plan:
             return replace(
                 result_report,

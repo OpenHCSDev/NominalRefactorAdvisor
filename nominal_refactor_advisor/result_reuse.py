@@ -33,9 +33,20 @@ class ReuseKey[Value](ABC):
     def reused(self, value: Value) -> Value:
         """`value`, served again under this key: say so where the requester reads, return it."""
 
+    def matches_diff_sources(
+        self, repo_root: str, fork_point: str, module_sources: str
+    ) -> bool:
+        """Whether this key represents a cached diff report for the exact same source state."""
+        del repo_root, fork_point, module_sources
+        return False
+
 
 class ResultMemo(ABC):
     """What one process does with a result it computed: forget it, or keep it for its key."""
+
+    @abstractmethod
+    def has_matching(self, predicate: Callable[[ReuseKey[object]], bool]) -> bool:
+        """Whether any retained key satisfies `predicate`, without computing anything."""
 
     @abstractmethod
     def recall[Value](self, key: ReuseKey[Value], compute: Callable[[], Value]) -> Value:
@@ -66,6 +77,10 @@ class ResultMemo(ABC):
 
 class ForgottenResults(ResultMemo):
     """A one-shot `nra` process: it answers once and exits, so it keeps nothing."""
+
+    def has_matching(self, predicate: Callable[[ReuseKey[object]], bool]) -> bool:
+        del predicate
+        return False
 
     def recall[Value](self, key: ReuseKey[Value], compute: Callable[[], Value]) -> Value:
         return compute()
@@ -103,6 +118,10 @@ class KeptResults(ResultMemo):
         self._lock = threading.Lock()
         self._results: OrderedDict[ReuseKey[object], Future[object]] = OrderedDict()
         self._produced: list[tuple[ReuseKey[object], object]] = []
+
+    def has_matching(self, predicate: Callable[[ReuseKey[object]], bool]) -> bool:
+        with self._lock:
+            return any(predicate(key) for key in self._results)
 
     def recall[Value](self, key: ReuseKey[Value], compute: Callable[[], Value]) -> Value:
         stored = cast(ReuseKey[object], key)
