@@ -228,24 +228,9 @@ class FunctionBodyCallLikeShape(
         return self.class_name or self.function_name or cast(Any, self).symbol
 
 
-class FunctionNameOwnerMixin(ABC):
-    function_name: str
-    owner_symbol = AliasProperty[str]("function_name")
-
-
 class ClassNameNominalWitnessMixin(ABC):
     class_name: str
     nominal_witness = AliasProperty[str]("class_name")
-
-
-class FunctionNameNominalWitnessMixin(ABC):
-    function_name: str
-    nominal_witness = AliasProperty[str]("function_name")
-
-
-class FunctionNameObservedNameMixin(ABC):
-    function_name: str
-    observed_name = AliasProperty[str]("function_name")
 
 
 @dataclass(frozen=True)

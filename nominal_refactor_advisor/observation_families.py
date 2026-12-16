@@ -230,17 +230,6 @@ class FunctionAcceptanceMixin(ABC):
         return True
 
 
-class SyncFunctionOnlyMixin(FunctionAcceptanceMixin):
-    def accepts_function(
-        self,
-        function: ast.FunctionDef | ast.AsyncFunctionDef,
-        observation: ScopedAstObservation,
-    ) -> bool:
-        return super().accepts_function(function, observation) and isinstance(
-            function, ast.FunctionDef
-        )
-
-
 class ShapeHelperBackedSpec(Generic[FamilyItemT], ABC):
     shape_helper: ClassVar[Callable[..., ShapeEmission[FamilyItemT] | None]]
 
