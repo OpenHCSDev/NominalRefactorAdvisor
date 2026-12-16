@@ -121,6 +121,19 @@ class DepsQueryVerb(UnscopedQueryVerb):
                                 is_import_from=bool(imported_names),
                             )
                         )
+                    for imported_name in imported_names:
+                        if "*" in imported_name:
+                            continue
+                        submod = f"{target}.{imported_name}"
+                        if submod in scc_set and submod != m_name:
+                            scc_edge_imports_mut[(m_name, submod)].append(
+                                TopLevelImportEdge(
+                                    target=submod,
+                                    lineno=lineno,
+                                    members=(imported_name,),
+                                    is_import_from=True,
+                                )
+                            )
             cut_edges = rank_scc_cut_edges(
                 scc_modules=cycle_scc,
                 adj=scc_adj,

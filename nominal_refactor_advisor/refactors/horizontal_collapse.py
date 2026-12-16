@@ -33,6 +33,7 @@ from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, Sou
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_overlap import OverlapClass
 from nominal_refactor_advisor.refactors.collapse_mixin import (
+    _REGISTERING_FAMILY_BASE_NAMES,
     _CollapseAstProbe,
     _TopLevelBindingsCollector,
     _append_import_lines_edit,
@@ -1116,11 +1117,30 @@ def _is_classmethod_only_namespace(cls_node: ast.ClassDef) -> bool:
     return True
 
 
+_REGISTRY_CLASS_KEYWORDS: frozenset[str] = frozenset(
+    {
+        "registry_key",
+        "registry_config",
+        "affix",
+        "declared_name",
+    }
+)
+_STANDARD_METACLASS_NAMES: frozenset[str] = frozenset({"ABCMeta", "type"})
+_REGISTRATION_MEMBER_NAMES: frozenset[str] = frozenset(
+    {
+        "__registry_config__",
+        "__registry_key__",
+        "__registry_family__",
+        "__registry__",
+    }
+)
+
+
 def _hollow_family_discovery_refusal_reason(
     snapshot: CodemodSourceSnapshot,
     base: OverlapClass,
 ) -> str:
-    """Refuse collapsing subclasses of a family that uses `__subclasses__()`, `__init_subclass__`, or class-only namespaces."""
+    """Refuse collapsing subclasses of a family that uses `__subclasses__()`, `__init_subclass__`, registry/metaclass registration, or class-only namespaces."""
     index = snapshot.overlap_class_index
     verdicts = snapshot.class_overlap_verdicts
     lineage: list[str] = [base.symbol]
@@ -1145,9 +1165,27 @@ def _hollow_family_discovery_refusal_reason(
     for sym in lineage:
         if sym in _STANDARD_INIT_SUBCLASS_PROVIDERS:
             continue
+        sym_leaf = sym.rsplit(".", 1)[-1]
+        if sym_leaf in _REGISTERING_FAMILY_BASE_NAMES:
+            return (
+                f"`{base.qualname}` inherits registering family `{sym_leaf}`; "
+                "collapsing subclasses would break automatic class registration."
+            )
         facts = index.classes_by_symbol.get(sym) or verdicts.ancestor(sym)
         if facts is not None:
             lineage_simple_names.add(facts.simple_name)
+            if facts.declares_autoregister_meta or facts.is_registration_authority:
+                return (
+                    f"`{facts.qualname}` is a registering family authority; collapsing "
+                    f"subclasses of `{base.qualname}` would break automatic registration."
+                )
+            for raw_base in facts.declared_base_names:
+                base_leaf = raw_base.rsplit(".", 1)[-1]
+                if base_leaf in _REGISTERING_FAMILY_BASE_NAMES:
+                    return (
+                        f"`{facts.qualname}` inherits registering family `{base_leaf}`; "
+                        f"collapsing subclasses of `{base.qualname}` would break registration."
+                    )
             if "__init_subclass__" in facts.method_names:
                 return (
                     f"`{facts.qualname}` defines `__init_subclass__`; collapsing subclasses of "
@@ -1155,11 +1193,32 @@ def _hollow_family_discovery_refusal_reason(
                 )
         if sym in index.classes_by_symbol:
             anc_obj = OverlapClass.for_symbol(snapshot, sym)
-            if "__init_subclass__" in _declared_member_names(anc_obj.node):
+            anc_members = _declared_member_names(anc_obj.node)
+            if "__init_subclass__" in anc_members:
                 return (
                     f"`{anc_obj.qualname}` defines `__init_subclass__`; collapsing subclasses of "
                     f"`{base.qualname}` would break subclass registration."
                 )
+            reg_members = sorted(anc_members & _REGISTRATION_MEMBER_NAMES)
+            if reg_members:
+                return (
+                    f"`{anc_obj.qualname}` declares `{reg_members[0]}`; collapsing subclasses of "
+                    f"`{base.qualname}` would break automatic registration."
+                )
+            for kw in anc_obj.node.keywords:
+                kw_arg = kw.arg
+                if kw_arg in _REGISTRY_CLASS_KEYWORDS:
+                    return (
+                        f"`{anc_obj.qualname}` passes class registration keyword `{kw_arg}=...`; "
+                        f"collapsing subclasses of `{base.qualname}` would break registration."
+                    )
+                if kw_arg == "metaclass":
+                    meta_name = _CollapseAstProbe().name_id(kw.value) or ""
+                    if meta_name not in _STANDARD_METACLASS_NAMES:
+                        return (
+                            f"`{anc_obj.qualname}` uses custom metaclass `{meta_name or ast.unparse(kw.value)}`; "
+                            f"collapsing subclasses of `{base.qualname}` would bypass metaclass registration."
+                        )
             if _node_accesses_subclasses_dunder(anc_obj.node):
                 return (
                     f"`{anc_obj.qualname}` discovers subclasses dynamically via `.__subclasses__()`; "
