@@ -22,7 +22,9 @@ from nominal_refactor_advisor.class_families.parsed_index import (
     ClassFamilyIndex,
     IndexedClass,
 )
-from nominal_refactor_advisor.codemod_authority_claims import AstTargetAuthorityClaim
+from nominal_refactor_advisor.codemod_authority_claims import (
+    ast_target_authority_claim_from_target,
+)
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
     PayloadRecordValueCodec,
@@ -1546,7 +1548,7 @@ class FamilyCollectionMirrorRecipeBuilder(
                     ),
                 )
                 .with_authority_claim(
-                    AstTargetAuthorityClaim.from_target(
+                    ast_target_authority_claim_from_target(
                         targets.authority,
                         authority_kind=authority_kind,
                     )

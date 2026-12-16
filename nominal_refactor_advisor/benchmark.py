@@ -48,40 +48,36 @@ class FocusedScanBenchmarkReport(DataclassJsonReport):
     cold: FocusedScanBenchmarkRun
     warm: FocusedScanBenchmarkRun
 
-class LinuxProcessTreeRssSampler:
-    """Sample aggregate resident memory for one Linux process tree."""
-
-    @classmethod
-    def rss_bytes(cls, root_pid: int) -> int | None:
-        if not Path("/proc").is_dir():
-            return None
-        pending = [root_pid]
-        seen: set[int] = set()
-        total_bytes = 0
-        sampled = False
-        while pending:
-            pid = pending.pop()
-            if pid in seen:
-                continue
-            seen.add(pid)
-            status_path = Path(f"/proc/{pid}/status")
-            try:
-                status_text = status_path.read_text(encoding="utf-8")
-            except OSError:
-                continue
-            for line in status_text.splitlines():
-                if line.startswith("VmRSS:"):
-                    total_bytes += int(line.split()[1]) * 1024
-                    sampled = True
-                    break
-            children_path = Path(f"/proc/{pid}/task/{pid}/children")
-            try:
-                pending.extend(
-                    int(child_pid) for child_pid in children_path.read_text().split()
-                )
-            except OSError:
-                continue
-        return total_bytes if sampled else None
+def rss_bytes(root_pid: int) -> int | None:
+    if not Path("/proc").is_dir():
+        return None
+    pending = [root_pid]
+    seen: set[int] = set()
+    total_bytes = 0
+    sampled = False
+    while pending:
+        pid = pending.pop()
+        if pid in seen:
+            continue
+        seen.add(pid)
+        status_path = Path(f"/proc/{pid}/status")
+        try:
+            status_text = status_path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        for line in status_text.splitlines():
+            if line.startswith("VmRSS:"):
+                total_bytes += int(line.split()[1]) * 1024
+                sampled = True
+                break
+        children_path = Path(f"/proc/{pid}/task/{pid}/children")
+        try:
+            pending.extend(
+                int(child_pid) for child_pid in children_path.read_text().split()
+            )
+        except OSError:
+            continue
+    return total_bytes if sampled else None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -139,7 +135,7 @@ class FocusedScanBenchmark:
                 peak_rss_bytes: int | None = None
                 timed_out = False
                 while process.poll() is None:
-                    sampled_rss = LinuxProcessTreeRssSampler.rss_bytes(process.pid)
+                    sampled_rss = rss_bytes(process.pid)
                     if sampled_rss is not None:
                         peak_rss_bytes = max(peak_rss_bytes or 0, sampled_rss)
                     if monotonic() - started >= self.timeout_seconds:

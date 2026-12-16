@@ -19,9 +19,11 @@ from pathlib import Path
 from typing import ClassVar
 
 from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_field, json_report_object
-from nominal_refactor_advisor.audit.census import Census, CensusRun, CountTable, DensityTable, Undeclared
+from nominal_refactor_advisor.audit.census import Census, CensusRun, DensityTable, Undeclared
 from nominal_refactor_advisor.audit.family import Family
 from nominal_refactor_advisor.audit.repository import Repository
+from nominal_refactor_advisor.audit.measures import NodeCount
+from nominal_refactor_advisor.audit.measures import Tally
 
 
 @dataclass(frozen=True)
@@ -68,7 +70,7 @@ class ChangeReport(Report):
     def render(self, top: int) -> str:
         label = f"{self.base}..{self.rev}"
         return "\n\n".join(part for part in (f"changed between {label} (touched files, after minus before)",
-                                             CountTable(label, self.census.tally).render(),
+                                             count_table_render(label, self.census.tally),
                                              DensityTable((("added", self.census.tally),)).render(),
                                              self.census.render_coverage(), self.census.render_top(top)) if part)
 
@@ -158,3 +160,9 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+def count_table_render(label: str, tally: Tally) -> str:
+    rows = [f"  {measure.family_name:<24}{tally[measure]:>+8}" for measure in NodeCount.members()]
+    return "\n".join([f"change in counts ({label}): read these first when code was deleted as well as added",
+                      *rows, f"  {'code lines':<24}{tally.code_lines:>+8}"])

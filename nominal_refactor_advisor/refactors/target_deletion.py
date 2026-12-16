@@ -23,11 +23,7 @@ from nominal_refactor_advisor.codemod_reproof import (
     RepositorySourceReprovedOperation,
     SourceReprovedOperation,
 )
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodSourceSnapshot,
-    FindingRecipeEvaluation,
-    RefactorRecipe,
-)
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import (
     SelectionCountExpectation,
@@ -41,20 +37,9 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceSpanDeletion,
 )
 from nominal_refactor_advisor.codemod_statement_source import AssignmentDeletionSource
-from nominal_refactor_advisor.codemod_target_selectors import (
-    CodemodTargetSelector,
-    SourceIndexTargetSelector,
-    TargetSetExpressionSelector,
-)
-from nominal_refactor_advisor.models import RefactorFinding
-from nominal_refactor_advisor.needed_input import NeededInput
-from nominal_refactor_advisor.refactor_concepts import DeadPrivateFunctionConcept
+from nominal_refactor_advisor.codemod_target_selectors import CodemodTargetSelector
 from nominal_refactor_advisor.refactors.import_pruning import (
     prune_imports_for_removed_statements,
-)
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    FindingRecipeSynthesizer,
-    PrimaryEvidenceActionKeysMixin,
 )
 from nominal_refactor_advisor.registry_identity import (
     INHERITABLE_AUTOREGISTER_CONFIGURATION_ATTRIBUTE_NAMES,
@@ -376,92 +361,3 @@ class _PrivateHelperReferenceProbe(ast.NodeVisitor):
             self.referenced.add(text)
 
 
-class DeadPrivateFunctionFindingRecipeSynthesizer(
-    PrimaryEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    DeadPrivateFunctionConcept,
-):
-    """Synthesize `DeleteTargetOperation` for every unreferenced top-level private
-    helper verified dead across the full snapshot (including `--context-root`)."""
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None:
-            return self.rejected_evaluation(
-                "deleting unreferenced private helpers requires full source context",
-                (NeededInput.PROOF,),
-            )
-        if not finding.evidence:
-            return self.rejected_evaluation(
-                "dead private function finding carries no target evidence",
-                (NeededInput.PROOF,),
-            )
-        snapshot = context.execution_snapshot()
-        candidates: list[tuple[str, str]] = []
-        seen_keys: set[tuple[str, str]] = set()
-        for evidence in finding.evidence:
-            name = evidence.symbol
-            if not name.startswith("_") or (
-                name.startswith("__") and name.endswith("__")
-            ):
-                return self.rejected_evaluation(
-                    f"target `{name}` is not a private top-level helper",
-                    (NeededInput.PROOF,),
-                )
-            key = (evidence.file_path, name)
-            if key in seen_keys:
-                continue
-            seen_keys.add(key)
-            candidates.append((evidence.file_path, name))
-
-        candidate_names = frozenset(name for _, name in candidates)
-        probe = _PrivateHelperReferenceProbe(candidate_names)
-        for module in snapshot.module_nodes_by_file_path.values():
-            probe.visit(module)
-        if probe.referenced:
-            live = ", ".join(sorted(probe.referenced))
-            return self.rejected_evaluation(
-                f"private helper(s) still referenced across full snapshot context: {live}",
-                (NeededInput.PROOF,),
-            )
-
-        names_by_file: dict[str, list[str]] = {}
-        for file_path, name in candidates:
-            names_by_file.setdefault(file_path, []).append(name)
-        selector = TargetSetExpressionSelector(
-            include=tuple(
-                SourceIndexTargetSelector(
-                    node_kinds=(AstTargetNodeKind.FUNCTION,),
-                    file_paths=(file_path,),
-                    qualnames=tuple(names),
-                )
-                for file_path, names in names_by_file.items()
-            )
-        )
-        selected = selector.target_ids(context)
-        if len(selected) != len(candidates) or any(
-            snapshot.source_index.target_by_id[target_id].decorators
-            for target_id in selected
-        ):
-            return self.rejected_evaluation(
-                "every target must be one undecorated top-level function: "
-                + ", ".join(f"`{name}`" for _, name in candidates),
-                (NeededInput.PROOF,),
-            )
-        recipe = RefactorRecipe(
-            recipe_id=f"delete-dead-private-function-{finding.stable_id}",
-            reason=f"Delete unreferenced private helper(s) in {finding.evidence[0].file_path}",
-            operations=(
-                DeleteSelectedTargetsOperation(
-                    selector=selector,
-                    selection_count=SelectionCountExpectation(exact=len(candidates)),
-                    rationale="Delete unreferenced private helper(s): "
-                    + ", ".join(f"`{name}`" for _, name in candidates)
-                    + ".",
-                ),
-            ),
-        )
-        return self.executable_evaluation(recipe)

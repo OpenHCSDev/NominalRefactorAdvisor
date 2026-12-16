@@ -155,45 +155,39 @@ class ExtendedFunction:
         return tuple(found)
 
 
-@dataclass(frozen=True)
-class CallerScope:
-    """The scope a call is evaluated in, asked which names it binds there."""
+def caller_scope_index(parsed: ParsedModule) -> ModuleNodeIndex:
+    return parsed.fact(ModuleNodeIndex)
 
-    parsed: ParsedModule
-    call: ast.Call
 
-    @property
-    def index(self) -> ModuleNodeIndex:
-        return self.parsed.fact(ModuleNodeIndex)
+def caller_scope_enclosing_function(parsed: ParsedModule, call: ast.Call) -> ast.AST | None:
+    """The innermost def the call runs in, past lambdas, comprehensions and classes."""
 
-    def enclosing_function(self) -> ast.AST | None:
-        """The innermost def the call runs in, past lambdas, comprehensions and classes."""
+    scope = caller_scope_index(parsed).scope_of(call)
+    while scope is not None and next(FunctionDefinition.within((scope,)), None) is None:
+        scope = caller_scope_index(parsed).scope_of(scope)
+    return scope
 
-        scope = self.index.scope_of(self.call)
-        while scope is not None and next(FunctionDefinition.within((scope,)), None) is None:
-            scope = self.index.scope_of(scope)
-        return scope
 
-    def binds(self, name: str) -> bool:
-        """Whether `name` read at the call finds a binding: in its own scope, an enclosing
+def caller_scope_binds(parsed: ParsedModule, call: ast.Call, name: str) -> bool:
+    """Whether `name` read at the call finds a binding: in its own scope, an enclosing
         function's (a class body is seen only from its own statements), the module's, or
         the builtins."""
 
-        index = self.index
-        scope = index.scope_of(self.call)
-        innermost = True
-        while scope is not None:
-            declarations = index.scope_declarations[scope]
-            if name in declarations.global_names:
-                break
-            visible = innermost or next(ClassDefinition.within((scope,)), None) is None
-            if visible and name in declarations.local_names | declarations.nonlocal_names:
-                return True
-            innermost = False
-            scope = index.scope_of(scope)
-        module = self.parsed.module
-        module_names = ScopeBindingProjection.from_nodes(module.body, node=module).local_names
-        return name in module_names or name in _BUILTIN_NAMES
+    index = caller_scope_index(parsed)
+    scope = index.scope_of(call)
+    innermost = True
+    while scope is not None:
+        declarations = index.scope_declarations[scope]
+        if name in declarations.global_names:
+            break
+        visible = innermost or next(ClassDefinition.within((scope,)), None) is None
+        if visible and name in declarations.local_names | declarations.nonlocal_names:
+            return True
+        innermost = False
+        scope = index.scope_of(scope)
+    module = parsed.module
+    module_names = ScopeBindingProjection.from_nodes(module.body, node=module).local_names
+    return name in module_names or name in _BUILTIN_NAMES
 
 
 def _expression(source: str, flag: str) -> tuple[str, frozenset[str]]:
@@ -292,11 +286,11 @@ class AddParameterOperation(AnnotatedRenamePayloadMixin, RepositorySourceReprove
             if keywords.splats and takes_kwargs:
                 refusals.append(f"{where} passes `**`, which may already hold {name!r}")
                 continue
-            caller = CallerScope(snapshot.parsed_module_for_source_path(file_path), call)
-            if caller.enclosing_function() in extended:
+            _caller_parsed = snapshot.parsed_module_for_source_path(file_path)
+            if caller_scope_enclosing_function(_caller_parsed, call) in extended:
                 source = name
             else:
-                unbound = sorted(read for read in passed_names if not caller.binds(read))
+                unbound = sorted(read for read in passed_names if not caller_scope_binds(_caller_parsed, call, read))
                 if unbound:
                     refusals.append(f"{where} does not bind {', '.join(map(repr, unbound))} for `{passed}`")
                     continue

@@ -15,7 +15,6 @@ from functools import cached_property
 from itertools import combinations
 from typing import (
     Callable,
-    ClassVar,
     Generic,
     TypeAlias,
     TypeVar,
@@ -91,7 +90,7 @@ from nominal_refactor_advisor.semantic_description_length import (
     CompressionCertificate,
 )
 from nominal_refactor_advisor.semantic_identity import (
-    InheritanceIdentityAttributeProjection,
+    inheritance_identity_attribute_projection_common_names,
 )
 import ast
 from collections import Counter
@@ -214,7 +213,7 @@ class HelperSupportProjectionAuthority:
     def common_semantic_key_attr_names(
         self, concrete_descendants: tuple[IndexedClass, ...]
     ) -> tuple[str, ...]:
-        return InheritanceIdentityAttributeProjection.common_names(
+        return inheritance_identity_attribute_projection_common_names(
             tuple(
                 tuple(
                     name
@@ -4028,107 +4027,99 @@ def _enum_metadata_table_candidates(
     return tuple(candidates)
 
 
-class TupleIndexSemanticOpacityCandidateCollector:
-    """Collect tuple-index opacity under one named detector grammar."""
+carrier_calls: frozenset[str] = frozenset(
+    {"Maybe.of", "project", "map", "filter", "with_projection", "bind_all"}
+)
 
-    carrier_calls: ClassVar[frozenset[str]] = frozenset(
-        {"Maybe.of", "project", "map", "filter", "with_projection", "bind_all"}
+excluded_root_names: frozenset[str] = frozenset(
+    {"args", "body", "items"}
+)
+
+pair_root_names: frozenset[str] = frozenset(
+    {"pair", "pairs", "call_pair"}
+)
+
+def tuple_index_semantic_opacity_candidate_collector_collect(
+    module: ParsedModule,
+) -> tuple[TupleIndexSemanticOpacityCandidate, ...]:
+    return CANDIDATE_COLLECTION_AUTHORITY.named_function_candidates(
+        module,
+        for_function,
+        sort_key=lambda candidate: (
+            candidate.file_path,
+            candidate.line,
+            candidate.function_name,
+        ),
     )
-    excluded_root_names: ClassVar[frozenset[str]] = frozenset(
-        {"args", "body", "items"}
+
+def collect_source(
+    module: SourceModule,
+    syntax_index: NativePythonSyntaxIndex,
+    config: DetectorConfig,
+) -> tuple[TupleIndexSemanticOpacityCandidate, ...] | None:
+    del syntax_index, config
+    may_contain_candidate = any(
+        token in module.source for token in carrier_calls
+    ) and re.search(r"\[[^\]]*\d[^\]]*\]", module.source) is not None
+    return None if may_contain_candidate else ()
+
+def for_function(
+    module: ParsedModule,
+    qualname: str,
+    function: NamedFunctionNode,
+) -> tuple[TupleIndexSemanticOpacityCandidate, ...]:
+    body_nodes = walk_function_body_nodes(function.body)
+    carrier_call_names = sorted_tuple(
+        {
+            call_name
+            for node in body_nodes
+            if isinstance(node, ast.Call)
+            for call_name in (ExpressionReference.decoded(node.func).terminal_name,)
+            if call_name in carrier_calls
+        }
     )
-    pair_root_names: ClassVar[frozenset[str]] = frozenset(
-        {"pair", "pairs", "call_pair"}
+    index_paths = sorted_tuple(
+        {
+            f"{root}[{']['.join(str(index) for index in indexes)}]"
+            for node in body_nodes
+            if isinstance(node, ast.Subscript)
+            for path in (numeric_subscript_path(node),)
+            if path is not None
+            for root, indexes in (path,)
+            if root not in excluded_root_names
+            if len(indexes) >= 2 or root in pair_root_names
+        }
     )
-
-    @classmethod
-    def collect(
-        cls,
-        module: ParsedModule,
-    ) -> tuple[TupleIndexSemanticOpacityCandidate, ...]:
-        return CANDIDATE_COLLECTION_AUTHORITY.named_function_candidates(
-            module,
-            cls.for_function,
-            sort_key=lambda candidate: (
-                candidate.file_path,
-                candidate.line,
-                candidate.function_name,
-            ),
-        )
-
-    @classmethod
-    def collect_source(
-        cls,
-        module: SourceModule,
-        syntax_index: NativePythonSyntaxIndex,
-        config: DetectorConfig,
-    ) -> tuple[TupleIndexSemanticOpacityCandidate, ...] | None:
-        del syntax_index, config
-        may_contain_candidate = any(
-            token in module.source for token in cls.carrier_calls
-        ) and re.search(r"\[[^\]]*\d[^\]]*\]", module.source) is not None
-        return None if may_contain_candidate else ()
-
-    @classmethod
-    def for_function(
-        cls,
-        module: ParsedModule,
-        qualname: str,
-        function: NamedFunctionNode,
-    ) -> tuple[TupleIndexSemanticOpacityCandidate, ...]:
-        body_nodes = walk_function_body_nodes(function.body)
-        carrier_call_names = sorted_tuple(
-            {
-                call_name
-                for node in body_nodes
-                if isinstance(node, ast.Call)
-                for call_name in (ExpressionReference.decoded(node.func).terminal_name,)
-                if call_name in cls.carrier_calls
-            }
-        )
-        index_paths = sorted_tuple(
-            {
-                f"{root}[{']['.join(str(index) for index in indexes)}]"
-                for node in body_nodes
-                if isinstance(node, ast.Subscript)
-                for path in (cls.numeric_subscript_path(node),)
-                if path is not None
-                for root, indexes in (path,)
-                if root not in cls.excluded_root_names
-                if len(indexes) >= 2 or root in cls.pair_root_names
-            }
-        )
-        candidates: list[TupleIndexSemanticOpacityCandidate] = []
-        if carrier_call_names and index_paths:
-            candidates.append(
-                TupleIndexSemanticOpacityCandidate(
-                    file_path=module.file_path,
-                    line=function.lineno,
-                    function_name=qualname,
-                    index_expressions=index_paths,
-                    nested_index_count=len(index_paths),
-                    carrier_call_names=carrier_call_names,
-                )
+    candidates: list[TupleIndexSemanticOpacityCandidate] = []
+    if carrier_call_names and index_paths:
+        candidates.append(
+            TupleIndexSemanticOpacityCandidate(
+                file_path=module.file_path,
+                line=function.lineno,
+                function_name=qualname,
+                index_expressions=index_paths,
+                nested_index_count=len(index_paths),
+                carrier_call_names=carrier_call_names,
             )
-        return tuple(candidates)
+        )
+    return tuple(candidates)
 
-    @staticmethod
-    def numeric_subscript_path(
-        node: ast.AST,
-    ) -> tuple[str, tuple[int, ...]] | None:
-        indexes: list[int] = []
-        current = node
-        while isinstance(current, ast.Subscript):
-            if not isinstance(current.slice, ast.Constant) or not isinstance(
-                current.slice.value, int
-            ):
-                return None
-            indexes.append(current.slice.value)
-            current = current.value
-        root_name = name_id(current)
-        if root_name is None:
+def numeric_subscript_path(
+    node: ast.AST,
+) -> tuple[str, tuple[int, ...]] | None:
+    indexes: list[int] = []
+    current = node
+    while isinstance(current, ast.Subscript):
+        if not isinstance(current.slice, ast.Constant) or not isinstance(
+            current.slice.value, int
+        ):
             return None
-        return root_name, tuple(reversed(indexes))
+        indexes.append(current.slice.value)
+        current = current.value
+    root_name = name_id(current)
+    if root_name is None:
+        return None
+    return root_name, tuple(reversed(indexes))
 
 
 def _dataclass_config_field_names(node: ast.ClassDef) -> tuple[str, ...]:

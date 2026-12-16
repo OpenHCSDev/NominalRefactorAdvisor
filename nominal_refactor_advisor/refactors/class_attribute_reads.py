@@ -404,53 +404,48 @@ class BaseListReads(ParsedModuleSetFact):
                     yield node
 
 
-class InstalledPackageBaseReads:
-    """Every read of a class's `__bases__` or `__orig_bases__` in one installed
-    package's source, read and never run: found once for a run."""
-
-    @staticmethod
-    @cache
-    def of(package: str) -> tuple[tuple[ParsedModule, ast.expr, ast.AST | None], ...]:
-        located = InstalledModule.source_path(package)
-        if located is None:
+@cache
+def of(package: str) -> tuple[tuple[ParsedModule, ast.expr, ast.AST | None], ...]:
+    located = InstalledModule.source_path(package)
+    if located is None:
+        raise NeedsInput(
+            f"`{package}` declares a class of the ancestry and has no source NRA can read: "
+            "NRA needs a proof that it reads no class's bases",
+            NeededInput.PROOF,
+        )
+    root = located.parent
+    files = (
+        sorted(root.rglob("*.py"))
+        if source_path_is_package_init(located)
+        else [located]
+    )
+    found: list[tuple[ParsedModule, ast.expr, ast.AST | None]] = []
+    for path in files:
+        if not any(attribute in path.read_text() for attribute in BASES_ATTRIBUTES):
+            continue
+        relative = path.relative_to(root).with_suffix("").parts
+        parts = relative[:-1] if relative[-1] == "__init__" else relative
+        module_name = (
+            ".".join((package, *parts))
+            if source_path_is_package_init(located)
+            else package
+        )
+        parsed = InstalledModule.parsed(module_name)
+        if parsed is None:
             raise NeedsInput(
-                f"`{package}` declares a class of the ancestry and has no source NRA can read: "
-                "NRA needs a proof that it reads no class's bases",
+                f"{path} names a class's bases and NRA cannot read it as `{module_name}`",
                 NeededInput.PROOF,
             )
-        root = located.parent
-        files = (
-            sorted(root.rglob("*.py"))
-            if source_path_is_package_init(located)
-            else [located]
-        )
-        found: list[tuple[ParsedModule, ast.expr, ast.AST | None]] = []
-        for path in files:
-            if not any(attribute in path.read_text() for attribute in BASES_ATTRIBUTES):
-                continue
-            relative = path.relative_to(root).with_suffix("").parts
-            parts = relative[:-1] if relative[-1] == "__init__" else relative
-            module_name = (
-                ".".join((package, *parts))
-                if source_path_is_package_init(located)
-                else package
-            )
-            parsed = InstalledModule.parsed(module_name)
-            if parsed is None:
-                raise NeedsInput(
-                    f"{path} names a class's bases and NRA cannot read it as `{module_name}`",
-                    NeededInput.PROOF,
-                )
-            reads = tuple(BaseListReads.found(parsed.module))
-            if not reads:
-                continue
-            parents = {
-                child: parent
-                for parent in ast.walk(parsed.module)
-                for child in ast.iter_child_nodes(parent)
-            }
-            found.extend((parsed, read, parents.get(read)) for read in reads)
-        return tuple(found)
+        reads = tuple(BaseListReads.found(parsed.module))
+        if not reads:
+            continue
+        parents = {
+            child: parent
+            for parent in ast.walk(parsed.module)
+            for child in ast.iter_child_nodes(parent)
+        }
+        found.extend((parsed, read, parents.get(read)) for read in reads)
+    return tuple(found)
 
 
 class _BoundScope:
@@ -2157,7 +2152,7 @@ class BasesReaders(ClassAttributeReaders):
             *(
                 read
                 for package in sorted(installed)
-                for read in InstalledPackageBaseReads.of(package)
+                for read in of(package)
             ),
         )
         for module, read, parent in reads:
@@ -2430,10 +2425,4 @@ class BasesReaders(ClassAttributeReaders):
         return False
 
 
-__all__ = (
-    "BASES_ATTRIBUTES",
-    "BaseListReads",
-    "BasesReaders",
-    "ClassAttributeReaders",
-    "InstalledPackageBaseReads",
-)
+__all__ = ['BASES_ATTRIBUTES', 'BaseListReads', 'BasesReaders', 'ClassAttributeReaders', 'of']

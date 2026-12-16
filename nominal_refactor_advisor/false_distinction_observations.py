@@ -745,29 +745,23 @@ class NameUseKind(StrEnum):
         return frozenset((cls.CONSTRUCT, cls.RAISE))
 
 
-class IdentityRead:
-    """A read of a bound object's class: `type(bound)`, `builtins.type(bound)` or
-    `bound.__class__`."""
+def identity_read_of(node: ast.AST, bound: str) -> bool:
+    match BuiltinCall.type_query_subject(node), node:
+        case ast.Name(id=read), _:
+            return read == bound
+        case None, ast.Attribute(value=ast.Name(id=read), attr="__class__"):
+            return read == bound
+    return False
 
-    @staticmethod
-    def of(node: ast.AST, bound: str) -> bool:
-        match BuiltinCall.type_query_subject(node), node:
-            case ast.Name(id=read), _:
-                return read == bound
-            case None, ast.Attribute(value=ast.Name(id=read), attr="__class__"):
-                return read == bound
-        return False
+def caught_names(caught: ast.expr) -> Iterator[str]:
+    """The class names an `except` clause catches."""
 
-    @staticmethod
-    def caught_names(caught: ast.expr) -> Iterator[str]:
-        """The class names an `except` clause catches."""
-
-        match caught:
-            case ast.Tuple(elts=elements):
-                for element in elements:
-                    yield from IdentityRead.caught_names(element)
-            case ast.Name(id=name) | ast.Attribute(attr=name):
-                yield name
+    match caught:
+        case ast.Tuple(elts=elements):
+            for element in elements:
+                yield from caught_names(element)
+        case ast.Name(id=name) | ast.Attribute(attr=name):
+            yield name
 
 
 @dataclass(frozen=True)
@@ -817,9 +811,9 @@ class NameUse:
             if (
                 isinstance(node.type, ast.expr)
                 and isinstance(node.name, str)
-                and any(IdentityRead.of(inner, node.name) for inner in ast.walk(node))
+                and any(identity_read_of(inner, node.name) for inner in ast.walk(node))
             ):
-                for name in IdentityRead.caught_names(node.type):
+                for name in caught_names(node.type):
                     yield name, NameUseKind.READ_IDENTITY, node.lineno
         source = parsed_module.source
         if "#" in source and any(

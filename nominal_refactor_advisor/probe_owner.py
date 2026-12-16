@@ -24,9 +24,10 @@ from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactIndexedClass,
     CompactRepositoryPublicExposureIndex,
-    InstalledClassDeclarations,
     PROPERTY_DECORATORS,
     module_import_aliases,
+    installed_class_declarations_declaration,
+    is_nominal_non_protocol_class,
 )
 from nominal_refactor_advisor.declared_receivers import (
     DeclaredReceiverTyping,
@@ -635,7 +636,7 @@ class MethodOwnerReceiverProof:
         seen: set[str] = set(pending)
         while pending:
             current = pending.pop()
-            decl = InstalledClassDeclarations.declaration(current, _EMPTY_EXPOSURE_INDEX)
+            decl = installed_class_declarations_declaration(current, _EMPTY_EXPOSURE_INDEX)
             if decl is None:
                 continue
             for ref in decl.base_references:
@@ -693,7 +694,7 @@ class MethodOwnerReceiverProof:
             if qualified_name.rpartition(".")[0] in self._scanned_modules:
                 result = False
             else:
-                result = InstalledClassDeclarations.is_nominal_non_protocol_class(
+                result = is_nominal_non_protocol_class(
                     qualified_name, _EMPTY_EXPOSURE_INDEX
                 )
         self._nominal_cache[qualified_name] = result

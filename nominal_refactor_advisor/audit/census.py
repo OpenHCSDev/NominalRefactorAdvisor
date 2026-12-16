@@ -104,12 +104,3 @@ class DensityTable:
         return "\n".join([header, *rows])
 
 
-@dataclass(frozen=True)
-class CountTable:
-    label: str
-    tally: Tally
-
-    def render(self) -> str:
-        rows = [f"  {measure.family_name:<24}{self.tally[measure]:>+8}" for measure in NodeCount.members()]
-        return "\n".join([f"change in counts ({self.label}): read these first when code was deleted as well as added",
-                          *rows, f"  {'code lines':<24}{self.tally.code_lines:>+8}"])

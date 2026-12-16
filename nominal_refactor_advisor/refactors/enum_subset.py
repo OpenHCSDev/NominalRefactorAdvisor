@@ -24,7 +24,9 @@ from nominal_refactor_advisor.refactors.carrier_fields import (
 from nominal_refactor_advisor.refactors.authority_extraction import (
     SourceDerivedAuthorityProjectionOperation,
 )
-from nominal_refactor_advisor.codemod_authority_claims import AstTargetAuthorityClaim
+from nominal_refactor_advisor.codemod_authority_claims import (
+    ast_target_authority_claim_from_target,
+)
 from nominal_refactor_advisor.codemod_declaration_source import ClassBodySourceAuthority
 from nominal_refactor_advisor.codemod_runtime import (
     CodemodSourceSnapshot,
@@ -409,7 +411,7 @@ class EnumSubsetSemanticMirrorRecipeBuilder(
                 reason="Move enum subset projection behind the enum authority.",
             )
             .with_authority_claim(
-                AstTargetAuthorityClaim.from_target(
+                ast_target_authority_claim_from_target(
                     self.targets.authority,
                     authority_kind=SemanticAuthorityKind.ENUM,
                 )

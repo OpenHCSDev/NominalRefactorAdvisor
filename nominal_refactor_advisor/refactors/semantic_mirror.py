@@ -8,7 +8,6 @@ from abc import (
 from dataclasses import dataclass
 from typing import (
     ClassVar,
-    Generic,
     Self,
     TypeVar,
     cast,
@@ -363,22 +362,6 @@ class FindingRecipeParts(ABC):
 RecipePartsT = TypeVar("RecipePartsT", bound=FindingRecipeParts)
 
 
-class PartsBackedMappingRecipeBuilder(
-    MappingSemanticMirrorRecipeBuilder,
-    Generic[RecipePartsT],
-    ABC,
-):
-    """Mapping recipe builder whose actionability is owned by a parts record."""
-
-    @property
-    @abstractmethod
-    def parts(self) -> RecipePartsT | None:
-        raise NotImplementedError
-
-    def recipe(self) -> RefactorRecipe | None:
-        if self.parts is None:
-            return None
-        return self.parts.recipe_for(self.finding)
 
 
 @dataclass(frozen=True)

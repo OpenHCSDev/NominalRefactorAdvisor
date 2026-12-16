@@ -35,7 +35,6 @@ from nominal_refactor_advisor.lexical_scopes import (
     LexicalScopeABC,
 )
 from nominal_refactor_advisor.native_compilation import NativeCreationBackend
-from nominal_refactor_advisor.native_declarations import NativeDeclaration
 from nominal_refactor_advisor.native_call import NativeDecoratorContract
 from nominal_refactor_advisor.product_flow import (
     CompactCallableReferenceUse,
@@ -128,10 +127,12 @@ class ClassNamespaceEffect(ABC):
         raise NotImplementedError
 
 
-class NativeClassNamespaceEffect(ClassNamespaceEffect, ABC):
+
+
+class DecoratorClassNamespaceEffect(ClassNamespaceEffect, ABC):
     node: ast.expr
-    native_declarations: ClassVar[tuple[NativeDeclaration, ...]]
     application_event_types = (CompactMutation,)
+    native_declarations = NativeDecoratorContract.admitted_native_declarations()
 
     @property
     def operand(self) -> ast.expr:
@@ -139,10 +140,6 @@ class NativeClassNamespaceEffect(ClassNamespaceEffect, ABC):
 
     def require_closed(self, environment: NativeReferenceEnvironment) -> None:
         environment.require_native(self.operand, self.native_declarations)
-
-
-class DecoratorClassNamespaceEffect(NativeClassNamespaceEffect):
-    native_declarations = NativeDecoratorContract.admitted_native_declarations()
 
 
 @dataclass(frozen=True)

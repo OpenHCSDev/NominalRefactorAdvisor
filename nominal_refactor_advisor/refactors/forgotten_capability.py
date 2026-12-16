@@ -41,23 +41,8 @@ from nominal_refactor_advisor.class_index import (
     CompactIndexedClass,
     CompactModuleClassProjection,
 )
-from nominal_refactor_advisor.codemod_runtime import (
-    FindingRecipeEvaluation,
-    RefactorRecipe,
-)
-from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.declared_family import DeclaredFamily
-from nominal_refactor_advisor.models import RefactorFinding
-from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactor_concepts import ForgottenCapabilityConcept
-from nominal_refactor_advisor.refactors.class_overlap import (
-    OverlapClass,
-    source_rewrite_target,
-)
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    FindingRecipeSynthesizer,
-    PrimaryEvidenceActionKeysMixin,
-)
+from nominal_refactor_advisor.refactors.class_overlap import OverlapClass
 from nominal_refactor_advisor.refactors.repeated_leaf_mixin import (
     HoistRepeatedLeafMixinOperation,
     RepeatedLeafMixinHoistProof,
@@ -66,7 +51,6 @@ from nominal_refactor_advisor.refactors.repeated_leaf_mixin import (
     _identity_discriminated_names,
     _is_hoistable_mixin,
     _shares_domain_ancestor,
-    identity_discriminated_predicate,
 )
 from nominal_refactor_advisor.restated_fact_observations import is_dunder
 from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
@@ -654,72 +638,6 @@ class HoistForgottenCapabilityOperation(HoistRepeatedLeafMixinOperation):
     proof_type = ForgottenCapabilityHoistProof
 
 
-class ForgottenCapabilityFindingRecipeSynthesizer(
-    PrimaryEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    ForgottenCapabilityConcept,
-):
-    """Re-establish the forgotten-capability relation on the current source, then hoist
-    the capability onto the family base."""
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None:
-            return self.rejected_evaluation(
-                "hoisting a forgotten capability onto its family base requires source context",
-                (NeededInput.PROOF,),
-            )
-        if len(finding.evidence) < 2:
-            return self.rejected_evaluation(
-                "a forgotten capability finding names its family base and capability",
-                (NeededInput.PROOF,),
-            )
-        snapshot = context.execution_snapshot()
-        index = snapshot.overlap_class_index
-        base_ev, mixin_ev = finding.evidence[0], finding.evidence[1]
-        base_symbol = index.symbol_for(file_path=base_ev.file_path, qualname=base_ev.symbol)
-        mixin_symbol = index.symbol_for(
-            file_path=mixin_ev.file_path, qualname=mixin_ev.symbol
-        )
-        candidate = (
-            None
-            if base_symbol is None or mixin_symbol is None
-            else ForgottenCapabilityCandidate.for_pair(
-                index,
-                base_symbol,
-                mixin_symbol,
-                is_discriminated=identity_discriminated_predicate(
-                    snapshot.parsed_modules
-                ),
-            )
-        )
-        if candidate is None:
-            return self.rejected_evaluation(
-                f"`{base_ev.symbol}` no longer has members that forgot `{mixin_ev.symbol}`",
-                (NeededInput.PROOF,),
-            )
-        operation = HoistForgottenCapabilityOperation(
-            target=source_rewrite_target(candidate.base),
-            mixin_target=source_rewrite_target(candidate.mixin),
-            covered_targets=tuple(
-                source_rewrite_target(listing) for listing in candidate.covered
-            ),
-        )
-        forgot = ", ".join(f"`{leaf.qualname}`" for leaf in candidate.forgetters)
-        try:
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=(
-                    f"`{candidate.base.qualname}` inherits `{candidate.mixin.qualname}` once, "
-                    f"so {forgot} get it and no future member can forget it."
-                ),
-            ).with_proved_operation(operation, context)
-        except (NeedsInput, ValueError) as error:
-            return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
 
 
 __all__ = (

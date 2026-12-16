@@ -30,15 +30,12 @@ from dataclasses import dataclass
 
 from nominal_refactor_advisor.ast_tools import ParsedModule, statements_without_docstring
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
-from nominal_refactor_advisor.class_overlap import ClassOverlapMetrics
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
 from nominal_refactor_advisor.codemod_payload import (
     RequiredStringPayloadValueCodec,
     codemod_payload_field,
 )
-from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
-from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanDeletion
 from nominal_refactor_advisor.declaration_authority_rename import (
@@ -57,7 +54,6 @@ from nominal_refactor_advisor.foreign_family import (
 )
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_overlap import (
-    ClassOverlapFindingRecipeSynthesizer,
     ClassReferenceSite,
     ClassReferenceSites,
 )
@@ -440,39 +436,6 @@ class MergeTwinClassesOperation(ClassRedirectOperationABC):
         )
 
 
-class TwinClassMergeFindingRecipeSynthesizer(ClassOverlapFindingRecipeSynthesizer):
-    """A duplicate class whose verdict ladder deletes and redirects merges the
-    twins when no use tells them apart beyond a subclass test; any other verdict,
-    or a merge that refuses, keeps the overlap's own recipe."""
-
-    @staticmethod
-    def preferred_operations(
-        metrics: ClassOverlapMetrics, context: CodemodSelectorContext
-    ) -> Iterator[RepositorySourceReprovedOperation]:
-        snapshot = context.execution_snapshot()
-        verdicts = snapshot.class_overlap_verdicts
-        pair = frozenset((metrics.owner_symbol, *metrics.restating_symbols))
-        merged = any(
-            candidate.move.merges_twins
-            and frozenset((candidate.owner.symbol, *candidate.restating_symbols)) == pair
-            for candidate in verdicts.candidates_touching(pair)
-        )
-        twins = tuple(
-            indexed
-            for symbol in sorted(pair)
-            if (indexed := verdicts.class_index.class_for(symbol)) is not None
-        )
-        for first, second in zip(twins[:1], twins[1:]):
-            if not merged or first.file_path != second.file_path:
-                continue
-            try:
-                operation = MergeTwinClassesOperation.between(
-                    snapshot, first.file_path, first.qualname, second.qualname
-                )
-                operation.source_edits(context)
-            except NeedsInput:
-                continue
-            yield operation
 
 
 __all__ = (

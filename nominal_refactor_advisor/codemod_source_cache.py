@@ -13,16 +13,8 @@ from pathlib import Path
 from nominal_refactor_advisor.analysis_cache import (
     AnalysisCacheIdentity,
     AnalysisCacheStatus,
-    AnalysisCacheStorage,
-    Disabled,
-    Hit,
-    Miss,
 )
-from nominal_refactor_advisor.ast_tools import (
-    SourceModule,
-    ParsedModule,
-    SourceModuleBatchParser,
-)
+from nominal_refactor_advisor.ast_tools import SourceModule, ParsedModule
 from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
@@ -33,6 +25,7 @@ from nominal_refactor_advisor.source_index import (
     IndexedSourceAuthority,
     build_lazy_source_index_artifacts,
 )
+from nominal_refactor_advisor.ast_tools import suspend_cyclic_gc
 
 
 @dataclass(frozen=True)
@@ -151,8 +144,7 @@ class CodemodSourceContext(IndexedSourceAuthority):
         *,
         collected_family_cache_dir: Path | None = None,
     ) -> tuple[ParsedModule, ...]:
-        return SourceModuleBatchParser(
-            source_modules=tuple(
+        return source_module_batch_parser_parsed_modules(tuple(
                 SourceModule.from_path_identity(
                     self.source_index.module_path_authority.identity_for_path(
                         Path(file_path)
@@ -161,8 +153,7 @@ class CodemodSourceContext(IndexedSourceAuthority):
                     family_cache_dir=collected_family_cache_dir,
                 )
                 for file_path in file_paths
-            ),
-        ).parsed_modules()
+            ))
 
     def source_paths_for_findings(
         self,
@@ -240,62 +231,8 @@ class CodemodSourceContextCacheLookup:
     context: CodemodSourceContext | None = None
 
 
-@dataclass(frozen=True)
-class CodemodSourceContextCache:
-    """Filesystem-backed cache for global codemod source context."""
 
-    storage_root: Path | None
 
-    def load(
-        self,
-        identity: AnalysisCacheIdentity | None,
-    ) -> CodemodSourceContextCacheLookup:
-        if identity is None:
-            return CodemodSourceContextCacheLookup(Disabled)
-        storage = self.storage()
-        if storage is None:
-            return CodemodSourceContextCacheLookup(Disabled)
-        entry = storage.load_typed_payload(
-            self.context_path(storage, identity),
-            CodemodSourceContextCacheEntry,
-        )
-        if entry is None:
-            return CodemodSourceContextCacheLookup(Miss)
-        context = entry.context_for(identity)
-        if context is None:
-            return CodemodSourceContextCacheLookup(Miss)
-        return CodemodSourceContextCacheLookup(Hit, context)
-
-    def store(
-        self,
-        identity: AnalysisCacheIdentity | None,
-        context: CodemodSourceContext,
-    ) -> None:
-        if identity is None:
-            return
-        if not context.covers_identity(identity):
-            raise ValueError(
-                "Refusing to cache an empty codemod source context for a non-empty scan identity"
-            )
-        storage = self.storage()
-        if storage is None:
-            return
-        try:
-            storage.store_typed_payload_atomic(
-                self.context_path(storage, identity),
-                CodemodSourceContextCacheEntry.current(identity, context),
-            )
-        except OSError:
-            return
-
-    def storage(self) -> AnalysisCacheStorage | None:
-        if self.storage_root is None:
-            return None
-        return AnalysisCacheStorage(self.storage_root)
-
-    @staticmethod
-    def context_path(
-        storage: AnalysisCacheStorage,
-        identity: AnalysisCacheIdentity,
-    ) -> Path:
-        return storage.cache_file_path(f"{identity.cache_token}.codemod-source.pickle")
+def source_module_batch_parser_parsed_modules(source_modules: tuple[SourceModule, ...]) -> tuple[ParsedModule, ...]:
+    with suspend_cyclic_gc():
+        return tuple(module.parse() for module in source_modules)

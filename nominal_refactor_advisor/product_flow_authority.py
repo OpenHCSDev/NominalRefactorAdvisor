@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import ast
 import builtins
+import hashlib
+import tomllib
 from abc import ABC, abstractmethod
 from collections import defaultdict
 from collections.abc import (
@@ -14,7 +16,7 @@ from collections.abc import (
 )
 from dataclasses import dataclass, replace
 from enum import StrEnum
-from functools import cached_property
+from functools import cache, cached_property
 from pathlib import Path
 import re
 from typing import (
@@ -29,6 +31,7 @@ from nominal_refactor_advisor.binding_proofs import (
 )
 from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.class_syntax_facets import CompactClassMemberDeclaration
+from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.public_exports import CompactPublicNameExposure
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.annotation_semantics import (
@@ -55,7 +58,6 @@ from nominal_refactor_advisor.captured_reference import (
     CapturedReferenceViolation,
     OpenCapturedReference,
 )
-from nominal_refactor_advisor.closed_world import ClosedWorldPremise
 from nominal_refactor_advisor.class_index import (
     ClassMemberAnswersABC,
     CompactAnnotatedFunctionReturn,
@@ -126,6 +128,38 @@ from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.value_expression import LexicalValueReference
 
 # Hooks through which a class or module answers any attribute name.
+@dataclass(frozen=True)
+class ClosedWorldPremise:
+    """The declaring ``pyproject.toml`` and the sha256 of its bytes when it was read."""
+
+    pyproject: str
+    digest: str
+
+    @classmethod
+    def declared_for(cls, source: Path) -> ClosedWorldPremise | None:
+        pyproject = DeclaredRoot.nearest_pyproject(source)
+        return None if pyproject is None else cls.declared_in(pyproject)
+
+    @classmethod
+    def declared_in(cls, pyproject: Path) -> ClosedWorldPremise | None:
+        status = pyproject.stat()
+        return cls.read(pyproject, status.st_mtime_ns, status.st_size)
+
+    @classmethod
+    @cache
+    def read(
+        cls, pyproject: Path, modified_ns: int, size: int
+    ) -> ClosedWorldPremise | None:
+        """The premise in one version of the file; a rewrite is read again."""
+
+        del modified_ns, size
+        content = pyproject.read_bytes()
+        match tomllib.loads(content.decode()):
+            case {"tool": {"nominal-refactor-advisor": {"closed-world": True}}}:
+                return cls(str(pyproject), hashlib.sha256(content).hexdigest())
+        return None
+
+
 DYNAMIC_ATTRIBUTE_HOOKS = frozenset(("__getattr__", "__getattribute__"))
 # Attributes whose access reaches something other than a function of that name.
 INDIRECT_ATTRIBUTES = DYNAMIC_ATTRIBUTE_HOOKS | frozenset(("__call__", "__get__"))

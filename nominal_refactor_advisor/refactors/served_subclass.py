@@ -147,7 +147,7 @@ class ResolvedServedClass:
         members = ClassMemberPromotionStatement.selected(source_class.node, request.member_names)
         resolved = cls(request, source_class, members)
         context = ClassMemberMoveProofContext.between(snapshot, source_class, source_class)
-        ServedMemberScope(source_class, frozenset(request.member_names), members).require_safe(
+        served_member_scope_require_safe(source_class, frozenset(request.member_names), members, 
             context
         )
         return resolved
@@ -268,74 +268,53 @@ class ServedHeaderBindings:
         return tuple(imports)
 
 
-@dataclass(frozen=True)
-class SubclassKeywords:
-    """A served class is created under its declaration's lineage, so every keyword-only
-    argument an __init_subclass__ there requires must be in the served header."""
-
-    snapshot: CodemodSourceSnapshot
-    served: tuple[ResolvedServedClass, ...]
-
-    def require_given(self) -> None:
-        index = self.snapshot.required_class_family_index
-        failures: list[str] = []
-        for served in self.served:
-            symbol = served.source_class.required_symbol(self.snapshot)
-            given = frozenset(keyword.arg for keyword in served.request.header.keywords)
-            for member in (symbol, *index.ancestor_symbols(symbol)):
-                declaration = index.classes_by_symbol.get(member)
-                if declaration is None:
-                    continue
-                node = _class_node(self.snapshot, declaration.file_path, declaration.qualname)
-                for statement in node.body:
-                    if isinstance(statement, ast.FunctionDef) and statement.name == "__init_subclass__":
-                        required = sorted(
-                            argument.arg
-                            for argument, default in zip(
-                                statement.args.kwonlyargs, statement.args.kw_defaults, strict=True,
-                            )
-                            if default is None and argument.arg not in given
+def subclass_keywords_require_given(snapshot: CodemodSourceSnapshot, _wrapper_served: tuple[ResolvedServedClass, ...]) -> None:
+    index = snapshot.required_class_family_index
+    failures: list[str] = []
+    for served in _wrapper_served:
+        symbol = served.source_class.required_symbol(snapshot)
+        given = frozenset(keyword.arg for keyword in served.request.header.keywords)
+        for member in (symbol, *index.ancestor_symbols(symbol)):
+            declaration = index.classes_by_symbol.get(member)
+            if declaration is None:
+                continue
+            node = _class_node(snapshot, declaration.file_path, declaration.qualname)
+            for statement in node.body:
+                if isinstance(statement, ast.FunctionDef) and statement.name == "__init_subclass__":
+                    required = sorted(
+                        argument.arg
+                        for argument, default in zip(
+                            statement.args.kwonlyargs, statement.args.kw_defaults, strict=True,
                         )
-                        failures.extend(
-                            f"{served.request.served_name!r} must pass {name!r}, which "
-                            f"{declaration.qualname}.__init_subclass__ requires"
-                            for name in required
-                        )
-        if failures:
-            raise ValueError("Served headers are missing class keywords: " + "; ".join(failures))
+                        if default is None and argument.arg not in given
+                    )
+                    failures.extend(
+                        f"{served.request.served_name!r} must pass {name!r}, which "
+                        f"{declaration.qualname}.__init_subclass__ requires"
+                        for name in required
+                    )
+    if failures:
+        raise ValueError("Served headers are missing class keywords: " + "; ".join(failures))
 
 
-@dataclass(frozen=True)
-class ServedMemberScope:
-    """What a member can lose by changing class within its module. Names bound at module level
-    resolve the same in the served class, so a module-bound decorator such as abstractmethod is
-    no hazard here. What can break: a decorator, default, annotation or class-level value that
-    reads a name bound in the source class and left behind; a private name, whose mangling follows
-    the owning class; and a dunder, which Python looks up on its own and the family read check
-    cannot see."""
-
-    source_class: ResolvedClassTarget
-    moved: frozenset[str]
-    members: tuple[ClassMemberPromotionStatement, ...]
-
-    def require_safe(self, context: ClassMemberMoveProofContext) -> None:
-        left_behind = self.source_class.bound_names - self.moved
-        failures: list[str] = []
-        for member in self.members:
-            context.require_no_attached_leading_comment(member)
-            name = member.name
-            if name is not None and name.startswith("__") and name.endswith("__"):
-                failures.append(f"{name!r} is looked up implicitly")
-            failures.extend(
-                f"{name!r} uses private name {private!r}, mangled by its owner"
-                for private in sorted(_private_names(member.statement))
-            )
-            failures.extend(
-                f"{name!r} reads class-scope {captured!r}, which stays behind"
-                for captured in sorted(_class_scope_reads(member.statement) & left_behind)
-            )
-        if failures:
-            raise ValueError("Members cannot change class: " + "; ".join(failures))
+def served_member_scope_require_safe(source_class: ResolvedClassTarget, moved: frozenset[str], members: tuple[ClassMemberPromotionStatement, ...], context: ClassMemberMoveProofContext) -> None:
+    left_behind = source_class.bound_names - moved
+    failures: list[str] = []
+    for member in members:
+        context.require_no_attached_leading_comment(member)
+        name = member.name
+        if name is not None and name.startswith("__") and name.endswith("__"):
+            failures.append(f"{name!r} is looked up implicitly")
+        failures.extend(
+            f"{name!r} uses private name {private!r}, mangled by its owner"
+            for private in sorted(_private_names(member.statement))
+        )
+        failures.extend(
+            f"{name!r} reads class-scope {captured!r}, which stays behind"
+            for captured in sorted(_class_scope_reads(member.statement) & left_behind)
+        )
+    if failures:
+        raise ValueError("Members cannot change class: " + "; ".join(failures))
 
 
 def _private_names(statement: ast.stmt) -> frozenset[str]:
@@ -525,7 +504,7 @@ class ServeClassMembersOperation(RepositorySourceReprovedOperation):
     ) -> tuple[NominalSourceEdit, ...]:
         served = tuple(ResolvedServedClass.require(snapshot, request) for request in self.classes)
         imports = ServedHeaderBindings(snapshot, served).required_imports()
-        SubclassKeywords(snapshot, served).require_given()
+        subclass_keywords_require_given(snapshot, served)
         FamilyMemberReads(snapshot, served).require_none()
         return (
             *imports,

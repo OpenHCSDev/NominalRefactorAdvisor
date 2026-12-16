@@ -78,11 +78,6 @@ class HeavyRunProgress:
         """Ordinary phase updates carry no independently completed result."""
 
 
-class CompletedPhaseProgress(HeavyRunProgress):
-    """A completed result remains readable after another phase takes over."""
-
-    def retain_result(self, write: Callable[[HeavyRunProgress], None]) -> None:
-        write(self)
 
 
 @dataclass(frozen=True)

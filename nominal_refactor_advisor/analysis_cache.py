@@ -317,51 +317,42 @@ def analysis_cache_lookup(
     return AnalysisCacheLookup(status, findings)
 
 
-class CachedFindingPayloadShape:
-    """Validate persisted finding payloads before cache reuse."""
+def _is_source_location(value: object) -> bool:
+    return isinstance(value, SourceLocation)
 
-    @staticmethod
-    def _is_source_location(value: object) -> bool:
-        return isinstance(value, SourceLocation)
-
-    @classmethod
-    def findings_from_sequence(
-        cls,
-        value: Sequence[object],
-    ) -> tuple[RefactorFinding, ...] | None:
-        findings: list[RefactorFinding] = []
-        for item in value:
-            if not isinstance(item, RefactorFinding):
-                return None
-            if not isinstance(item.evidence, tuple):
-                return None
-            if not all(cls._is_source_location(evidence) for evidence in item.evidence):
-                return None
-            findings.append(item)
-        return tuple(findings)
-
-    @staticmethod
-    def findings_from_value(
-        value: object,
-    ) -> tuple[RefactorFinding, ...] | None:
-        if not isinstance(value, list):
+def findings_from_sequence(
+    value: Sequence[object],
+) -> tuple[RefactorFinding, ...] | None:
+    findings: list[RefactorFinding] = []
+    for item in value:
+        if not isinstance(item, RefactorFinding):
             return None
-        return CachedFindingPayloadShape.findings_from_sequence(value)
+        if not isinstance(item.evidence, tuple):
+            return None
+        if not all(_is_source_location(evidence) for evidence in item.evidence):
+            return None
+        findings.append(item)
+    return tuple(findings)
 
-    @classmethod
-    def require_findings(
-        cls,
-        value: list[RefactorFinding],
-        *,
-        cache_surface: str,
-    ) -> tuple[RefactorFinding, ...]:
-        findings = cls.findings_from_value(value)
-        if findings is None:
-            raise TypeError(
-                f"{cache_surface} received RefactorFinding payloads with "
-                "non-SourceLocation evidence."
-            )
-        return findings
+def findings_from_value(
+    value: object,
+) -> tuple[RefactorFinding, ...] | None:
+    if not isinstance(value, list):
+        return None
+    return findings_from_sequence(value)
+
+def require_findings(
+    value: list[RefactorFinding],
+    *,
+    cache_surface: str,
+) -> tuple[RefactorFinding, ...]:
+    findings = findings_from_value(value)
+    if findings is None:
+        raise TypeError(
+            f"{cache_surface} received RefactorFinding payloads with "
+            "non-SourceLocation evidence."
+        )
+    return findings
 
 
 @dataclass(frozen=True)
@@ -1349,7 +1340,7 @@ class FindingCachePayloadValidationMixin:
     @property
     def has_valid_findings(self) -> bool:
         return (
-            CachedFindingPayloadShape.findings_from_sequence(self.findings) is not None
+            findings_from_sequence(self.findings) is not None
         )
 
 
@@ -1398,7 +1389,7 @@ class AnalysisFindingCacheEntryPayload(FindingCachePayloadValidationMixin):
     ) -> AnalysisFindingCacheEntryPayload:
         return cls(
             identity=identity,
-            findings=CachedFindingPayloadShape.require_findings(
+            findings=require_findings(
                 findings,
                 cache_surface=cls.__name__,
             ),
@@ -1495,7 +1486,7 @@ class AnalysisPartialFindingCachePayload(FindingCachePayloadValidationMixin):
         return cls(
             identity=identity,
             previous_identity=previous_identity,
-            findings=CachedFindingPayloadShape.require_findings(
+            findings=require_findings(
                 findings,
                 cache_surface=cls.__name__,
             ),
@@ -1529,7 +1520,7 @@ class AnalysisLatestFindingCachePayload(FindingCachePayloadValidationMixin):
         identity: AnalysisCacheIdentity,
         findings: list[RefactorFinding],
     ) -> AnalysisLatestFindingCachePayload:
-        finding_tuple = CachedFindingPayloadShape.require_findings(
+        finding_tuple = require_findings(
             findings,
             cache_surface=cls.__name__,
         )
@@ -1685,7 +1676,7 @@ class AnalysisCacheStorage:
         remaining = header.finding_count
         while remaining:
             chunk = pickle.load(handle)
-            validated_chunk = CachedFindingPayloadShape.findings_from_sequence(chunk)
+            validated_chunk = findings_from_sequence(chunk)
             if (
                 validated_chunk is None
                 or not validated_chunk
@@ -1998,57 +1989,45 @@ class SourceFileSignatureCache:
         self.entries_by_path.store_dirty()
 
 
-@dataclass(frozen=True)
-class AnalysisCacheRebuildLockAuthority:
-    """Singleflight rebuild lock authority backed by kernel-released ``flock``."""
-
-    storage: AnalysisCacheStorage
-
-    def lease(
-        self,
-        identity: AnalysisCacheIdentity,
-        load_cache: AnalysisCacheLookupLoader,
-        *,
-        poll_interval_seconds: float,
-    ) -> AnalysisCacheRebuildLease:
-        self.storage.ensure_directory()
-        lock_path = self.storage.rebuild_lock_path(identity)
-        descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
-        try:
-            while True:
-                cached_lookup = load_cache(identity)
-                if cached_lookup.status.is_hit:
-                    os.close(descriptor)
-                    return AnalysisCacheRebuildLease(
-                        lock_path=None,
-                        owns_rebuild=False,
-                        cached_lookup=cached_lookup,
-                    )
-                try:
-                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    sleep(poll_interval_seconds)
-                    continue
-                cached_lookup = load_cache(identity)
-                if cached_lookup.status.is_hit:
-                    fcntl.flock(descriptor, fcntl.LOCK_UN)
-                    os.close(descriptor)
-                    return AnalysisCacheRebuildLease(
-                        lock_path=None,
-                        owns_rebuild=False,
-                        cached_lookup=cached_lookup,
-                    )
-                return AnalysisCacheRebuildLease(
-                    lock_path=lock_path,
-                    owns_rebuild=True,
-                    lock_fd=descriptor,
-                )
-        except BaseException:
-            try:
+def analysis_cache_rebuild_lock_authority_lease(storage: AnalysisCacheStorage, identity: AnalysisCacheIdentity, load_cache: AnalysisCacheLookupLoader, *, poll_interval_seconds: float) -> AnalysisCacheRebuildLease:
+    storage.ensure_directory()
+    lock_path = storage.rebuild_lock_path(identity)
+    descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
+    try:
+        while True:
+            cached_lookup = load_cache(identity)
+            if cached_lookup.status.is_hit:
                 os.close(descriptor)
-            except OSError:
-                pass
-            raise
+                return AnalysisCacheRebuildLease(
+                    lock_path=None,
+                    owns_rebuild=False,
+                    cached_lookup=cached_lookup,
+                )
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                sleep(poll_interval_seconds)
+                continue
+            cached_lookup = load_cache(identity)
+            if cached_lookup.status.is_hit:
+                fcntl.flock(descriptor, fcntl.LOCK_UN)
+                os.close(descriptor)
+                return AnalysisCacheRebuildLease(
+                    lock_path=None,
+                    owns_rebuild=False,
+                    cached_lookup=cached_lookup,
+                )
+            return AnalysisCacheRebuildLease(
+                lock_path=lock_path,
+                owns_rebuild=True,
+                lock_fd=descriptor,
+            )
+    except BaseException:
+        try:
+            os.close(descriptor)
+        except OSError:
+            pass
+        raise
 
 
 @dataclass(frozen=True)
@@ -2114,7 +2093,7 @@ class AnalysisFindingCache:
                 PerModuleDetectorFindingBundle(
                     detector_registry=bundle.detector_registry,
                     findings=_rebase_findings(
-                        CachedFindingPayloadShape.require_findings(
+                        require_findings(
                             list(bundle.findings),
                             cache_surface=PerModuleDetectorFindingCachePayload.__name__,
                         ),
@@ -2170,7 +2149,7 @@ class AnalysisFindingCache:
         identity: AnalysisCacheEntryIdentity,
         findings: list[RefactorFinding],
     ) -> tuple[RefactorFinding, ...]:
-        validated_findings = CachedFindingPayloadShape.require_findings(
+        validated_findings = require_findings(
             findings,
             cache_surface=AnalysisFindingCacheEntryPayload.__name__,
         )
@@ -2193,7 +2172,7 @@ class AnalysisFindingCache:
         if storage is None:
             return
         try:
-            validated_findings = CachedFindingPayloadShape.require_findings(
+            validated_findings = require_findings(
                 findings,
                 cache_surface=AnalysisFindingCacheEntryPayload.__name__,
             )
@@ -2347,7 +2326,7 @@ class AnalysisFindingCache:
         storage = self.storage()
         if storage is None:
             return AnalysisCacheRebuildLease(lock_path=None, owns_rebuild=True)
-        return AnalysisCacheRebuildLockAuthority(storage).lease(
+        return analysis_cache_rebuild_lock_authority_lease(storage, 
             identity,
             self.load,
             poll_interval_seconds=poll_interval_seconds,

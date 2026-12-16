@@ -614,25 +614,20 @@ def _dominates(earlier: Event, later: Event) -> bool:
     )
 
 
-@dataclass
-class MeasurementHistory:
-    """Remember readings by argument, with root buckets for amortized invalidation."""
+def measurement_history_clear(entries: dict[str, tuple[Event, frozenset[str]]], roots: dict[str, set[str]]) -> None:
+    entries.clear()
+    roots.clear()
 
-    entries: dict[str, tuple[Event, frozenset[str]]] = field(default_factory=dict)
-    roots: dict[str, set[str]] = field(default_factory=dict)
 
-    def clear(self) -> None:
-        self.entries.clear()
-        self.roots.clear()
+def measurement_history_forget(entries: dict[str, tuple[Event, frozenset[str]]], roots: dict[str, set[str]], arguments: tuple[str, ...]) -> None:
+    for root in {_root(argument) for argument in arguments}:
+        for held in roots.pop(root, ()):
+            del entries[held]
 
-    def forget(self, arguments: tuple[str, ...]) -> None:
-        for root in {_root(argument) for argument in arguments}:
-            for held in self.roots.pop(root, ()):
-                del self.entries[held]
 
-    def remember(self, argument: str, event: Event, reached: frozenset[str]) -> None:
-        self.entries[argument] = (event, reached)
-        self.roots.setdefault(_root(argument), set()).add(argument)
+def measurement_history_remember(entries: dict[str, tuple[Event, frozenset[str]]], roots: dict[str, set[str]], argument: str, event: Event, reached: frozenset[str]) -> None:
+    entries[argument] = (event, reached)
+    roots.setdefault(_root(argument), set()).add(argument)
 
 
 def repeated_measurements(
@@ -645,18 +640,19 @@ def repeated_measurements(
     for facts in graph.functions:
         if only_files is not None and facts.file not in only_files:
             continue
-        history = MeasurementHistory()
+        _history_entries: dict[str, tuple[Event, frozenset[str]]] = {}
+        _history_roots: dict[str, set[str]] = {}
         for event in facts.events:
             if event.invalidates(graph, facts):
-                history.clear()
+                measurement_history_clear(_history_entries, _history_roots)
                 continue
             reached = graph.reached_by(event)
             handed = event.handed_over()
             if not reached:
-                history.forget(handed)
+                measurement_history_forget(_history_entries, _history_roots, handed)
                 continue
-            if _from_one_earlier_call(handed, history.entries):
-                first, first_reached = history.entries[handed[0]]
+            if _from_one_earlier_call(handed, _history_entries):
+                first, first_reached = _history_entries[handed[0]]
                 if first_reached & reached and _dominates(first, event):
                     repeats.append(
                         RepeatedMeasurement(
@@ -666,7 +662,7 @@ def repeated_measurements(
                         )
                     )
             for argument in handed:
-                history.remember(argument, event, reached)
+                measurement_history_remember(_history_entries, _history_roots, argument, event, reached)
     return repeats
 
 

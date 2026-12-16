@@ -44,7 +44,6 @@ from nominal_refactor_advisor.codemod_source_edits import (
 from nominal_refactor_advisor.models import RefactorFinding, RepeatedMethodMetrics
 from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactor_concepts import SemanticOverlapMethodConcept
 from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
 from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingEvidenceActionKeysMixin,
@@ -57,6 +56,7 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     _cross_module_imports_for_body,
     _render_indented_statements,
 )
+from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 
 _ConstantValue = str | int | float | bool | bytes | None
 _PRIMITIVE_CONSTANT_TYPES = (str, int, float, bool, bytes, type(None))
@@ -796,7 +796,7 @@ def _common_lowest_base_symbol(
 class SemanticOverlapMethodFindingRecipeSynthesizer(
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
-    SemanticOverlapMethodConcept,
+    ClassFamilyAuthorityConcept,
 ):
     """Turn a constant-residue `semantic_overlap_method` finding into a ClassVar-hoisting codemod."""
 

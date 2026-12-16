@@ -1225,40 +1225,37 @@ class NamedAttributeSiteFamily(RestatingSiteFamily[NamedAttributeSiteModule]):
         return None
 
 
-class _KeyViewSyntax:
-    """Recognise a mapping's key collection and a literal key collection."""
+WRAPPERS = BuiltinCallName.key_view_wrapper_names()
 
-    WRAPPERS = BuiltinCallName.key_view_wrapper_names()
-    SET_METHODS = frozenset(
-        ("issubset", "issuperset", "isdisjoint", "difference", "symmetric_difference")
-    )
-    KEYS = "keys"
+SET_METHODS = frozenset(
+    ("issubset", "issuperset", "isdisjoint", "difference", "symmetric_difference")
+)
 
-    @classmethod
-    def mapping_of(cls, node: ast.expr) -> tuple[ast.expr, bool] | None:
-        """The expression whose keys `node` collects, and whether `.keys()` says it is a mapping.
+KEYS = "keys"
 
-        A bare `set(x)` collects a mapping's keys only if `x` is a mapping, which the
-        caller must establish; `x.keys()` establishes it.
-        """
+def mapping_of(node: ast.expr) -> tuple[ast.expr, bool] | None:
+    """The expression whose keys `node` collects, and whether `.keys()` says it is a mapping.
 
-        match node:
-            case ast.Call(func=ast.Attribute(value=receiver, attr=cls.KEYS), args=[]):
-                return receiver, True
-            case ast.Call(func=ast.Name(id=name), args=[inner]) if name in cls.WRAPPERS:
-                keys_of = cls.mapping_of(inner)
-                if keys_of is not None:
-                    return keys_of
-                if isinstance(inner, (ast.Name, ast.Attribute, ast.Subscript)):
-                    return inner, False
+    A bare `set(x)` collects a mapping's keys only if `x` is a mapping, which the
+    caller must establish; `x.keys()` establishes it.
+    """
+
+    match node:
+        case ast.Call(func=ast.Attribute(value=receiver, attr=KEYS), args=[]):
+            return receiver, True
+        case ast.Call(func=ast.Name(id=name), args=[inner]) if name in WRAPPERS:
+            keys_of = mapping_of(inner)
+            if keys_of is not None:
+                return keys_of
+            if isinstance(inner, (ast.Name, ast.Attribute, ast.Subscript)):
+                return inner, False
+    return None
+
+def literal_keys(node: ast.expr) -> tuple[str, ...] | None:
+    keys = _literal_strings(node)
+    if keys is None or len(set(keys)) < EXACT_KEY_SET_MIN_KEYS:
         return None
-
-    @classmethod
-    def literal_keys(cls, node: ast.expr) -> tuple[str, ...] | None:
-        keys = _literal_strings(node)
-        if keys is None or len(set(keys)) < EXACT_KEY_SET_MIN_KEYS:
-            return None
-        return tuple(sorted(set(keys)))
+    return tuple(sorted(set(keys)))
 
 
 class ExactKeySetSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
@@ -1336,7 +1333,7 @@ class ExactKeySetSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
                 yield from cls.pair(left, right, keyed)
             case ast.Call(
                 func=ast.Attribute(value=viewed, attr=method), args=[literal]
-            ) if (method in _KeyViewSyntax.SET_METHODS):
+            ) if (method in SET_METHODS):
                 yield from cls.pair(viewed, literal, keyed)
             case ast.GeneratorExp(
                 elt=ast.Compare(
@@ -1350,7 +1347,7 @@ class ExactKeySetSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
             ) if (
                 key == target
             ):
-                keys = _KeyViewSyntax.literal_keys(literal)
+                keys = literal_keys(literal)
                 if keys is not None and ast.unparse(mapping) in keyed:
                     yield mapping, keys
 
@@ -1359,8 +1356,8 @@ class ExactKeySetSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
         first: ast.expr, second: ast.expr, keyed: set[str]
     ) -> Iterator[tuple[ast.expr, tuple[str, ...]]]:
         for viewed, literal in ((first, second), (second, first)):
-            found = _KeyViewSyntax.mapping_of(viewed)
-            keys = _KeyViewSyntax.literal_keys(literal)
+            found = mapping_of(viewed)
+            keys = literal_keys(literal)
             if found is None or keys is None:
                 continue
             mapping, by_keys_view = found

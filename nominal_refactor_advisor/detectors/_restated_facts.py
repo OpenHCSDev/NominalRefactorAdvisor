@@ -25,6 +25,8 @@ import re
 import sys
 from typing import ClassVar, Generic, TypeVar, cast
 
+from nominal_refactor_advisor.cache_checkout import CheckoutRelocation
+from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.refactors.target_deletion import (
     EraseDeadCompatibilityOperation,
 )
@@ -40,6 +42,8 @@ from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
     CollectedFamilyCacheContext,
     ParsedModuleSet,
+    PythonSourcePathDiscovery,
+    PythonSourcePathPolicy,
     collect_family_items,
     suspend_cyclic_gc,
 )
@@ -51,18 +55,9 @@ from nominal_refactor_advisor.probe_owner import (
     ReceiverSpan,
     ScannedClasses,
 )
-from nominal_refactor_advisor.refactors.absent_attribute_probe import (
-    AbsentAttributeProbeFindingRecipeSynthesizer,
-    FoldAbsentAttributeProbeOperation,
-)
-from nominal_refactor_advisor.refactors.direct_attribute_access import (
-    DirectAttributeAccessOperation,
-    NamedAttributeFindingRecipeSynthesizer,
-)
-from nominal_refactor_advisor.refactors.exact_key_set import (
-    DeriveExactKeySetOperation,
-    ExactKeySetFindingRecipeSynthesizer,
-)
+from nominal_refactor_advisor.refactors.absent_attribute_probe import FoldAbsentAttributeProbeOperation
+from nominal_refactor_advisor.refactors.direct_attribute_access import DirectAttributeAccessOperation
+from nominal_refactor_advisor.refactors.exact_key_set import DeriveExactKeySetOperation
 from nominal_refactor_advisor.refactors.dispatch_polymorphism import (
     DispatchToPolymorphismOperation,
     LiteralDispatchFindingRecipeSynthesizer,
@@ -74,23 +69,14 @@ from nominal_refactor_advisor.type_checker_session import (
     TypeCheckerSession,
     TypeCheckerSources,
 )
-from nominal_refactor_advisor.refactors.coincident_spelling import (
-    CoincidentSpellingFindingRecipeSynthesizer,
-    RealignCoincidentSpellingOperation,
-)
+from nominal_refactor_advisor.refactors.coincident_spelling import RealignCoincidentSpellingOperation
 from nominal_refactor_advisor.refactors.erased_decode_record import (
     ErasedDecodeRecordFindingRecipeSynthesizer,
     TypeErasedDecodeRecordOperation,
 )
 from nominal_refactor_advisor.refactors.function_operations import InlineForwarderOperation
 from nominal_refactor_advisor.refactors.module_move import DissolveModuleOperation
-from nominal_refactor_advisor.refactors.restated_fact_recipes import (
-    DeadModuleDissolutionFindingRecipeSynthesizer,
-    ForwarderInlineFindingRecipeSynthesizer,
-)
-from nominal_refactor_advisor.codemod_legacy_path_recipe import (
-    LegacyPathErasureFindingRecipeSynthesizer,
-)
+from nominal_refactor_advisor.refactors.restated_fact_recipes import ForwarderInlineFindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.foreign_absence_branch import (
     ForeignAbsenceProbeFindingRecipeSynthesizer,
     PushForeignAbsenceBranchOperation,
@@ -164,6 +150,125 @@ from nominal_refactor_advisor.detectors._base import (
     IssueDetector,
     high_confidence_certified_spec,
 )
+from nominal_refactor_advisor.source_index import AstTargetNodeKind
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
+from nominal_refactor_advisor.refactor_concepts import LegacyPathErasureConcept
+from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.needed_input import NeedsInput
+from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceActionKeysMixin
+from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
+from nominal_refactor_advisor.codemod_target_selectors import SourceIndexTargetSelector
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
+from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin
+from nominal_refactor_advisor.refactors.absent_attribute_probe import FoldAbsentAttributeProbeProof
+from nominal_refactor_advisor.refactors.finding_recipes import PrewarmTypeCheckerMixin
+from nominal_refactor_advisor.refactors.absent_attribute_probe import _ABSENT_SUMMARY_GROUP_RE
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
+from nominal_refactor_advisor.refactors.coincident_spelling import ModuleSpellings
+from nominal_refactor_advisor.refactors.finding_recipes import SingleEvidenceSiteFindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.coincident_spelling import SpellingOwner
+from nominal_refactor_advisor.refactors.coincident_spelling import class_target
+from nominal_refactor_advisor.refactors.coincident_spelling import declared_spelling
+from nominal_refactor_advisor.refactors.direct_attribute_access import DirectAttributeAccessProof
+from nominal_refactor_advisor.refactors.direct_attribute_access import _SUMMARY_GROUP_RE
+from nominal_refactor_advisor.refactors.exact_key_set import ExactKeySetDerivationProof
+from nominal_refactor_advisor.refactors.exact_key_set import _extract_set_literal_node
+from nominal_refactor_advisor.refactors.exact_key_set import matching_dataclass_authorities
+from nominal_refactor_advisor.refactors.exact_key_set import matching_declared_family_authorities
+from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
+from nominal_refactor_advisor.ast_tools import walk_function_body_nodes
+from nominal_refactor_advisor.refactors.module_collapse import DeleteDeadModuleOperation
+from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
+
+class EnclosingProjectConsumers:
+    """Consumers of a legacy declaration in sibling Python files outside the scanned
+    roots (such as `tools/` or `tests/` when only `src/` was scanned)."""
+
+    @classmethod
+    def outside_scan(
+        cls,
+        snapshot: CodemodSourceSnapshot,
+        target_file_path: str,
+        name: str,
+    ) -> tuple[tuple[str, int], ...]:
+        target_path = Path(target_file_path)
+        if not target_path.is_file():
+            return ()
+        root = cls._project_root(target_path)
+        if root is None:
+            return ()
+        scanned_paths = cls._scanned_resolved_paths(snapshot)
+        candidate_paths = snapshot.retained_operation_derivation(
+            (cls, str(root)),
+            lambda: PythonSourcePathDiscovery(
+                root,
+                PythonSourcePathPolicy(include_tests=True),
+            ).paths(),
+        )
+        found: list[tuple[str, int]] = []
+        for path in candidate_paths:
+            resolved = path.resolve()
+            if resolved in scanned_paths:
+                continue
+            try:
+                source = resolved.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            if name not in source:
+                continue
+            line = cls._first_reference_line(source, name)
+            if line is not None:
+                found.append((str(resolved), line))
+        return tuple(found)
+
+    @staticmethod
+    def _project_root(target_path: Path) -> Path | None:
+        pyproject = DeclaredRoot.nearest_pyproject(target_path)
+        if pyproject is not None:
+            return pyproject.parent.resolve()
+        checkout = CheckoutRelocation.containing(target_path)
+        if checkout is not None:
+            return checkout.root.resolve()
+        return None
+
+    @classmethod
+    def _scanned_resolved_paths(
+        cls, snapshot: CodemodSourceSnapshot
+    ) -> frozenset[Path]:
+        return snapshot.retained_operation_derivation(
+            (cls, "scanned_resolved_paths"),
+            lambda: frozenset(
+                Path(file_path).resolve()
+                for file_path in snapshot.sources_by_file_path
+            ),
+        )
+
+    @staticmethod
+    def _first_reference_line(source: str, name: str) -> int | None:
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            return None
+        earliest: int | None = None
+        for node in ast.walk(tree):
+            line: int | None = None
+            match node:
+                case ast.Name(id=found, lineno=lineno) if found == name:
+                    line = lineno
+                case ast.Attribute(attr=found, lineno=lineno) if found == name:
+                    line = lineno
+                case ast.ImportFrom(names=aliases, lineno=lineno) if any(
+                    alias.name == name for alias in aliases
+                ):
+                    line = lineno
+                case ast.keyword(arg=found, value=value) if found == name:
+                    line = value.lineno
+            if line is not None and (earliest is None or line < earliest):
+                earliest = line
+        return earliest
+
 
 ContextT = TypeVar("ContextT")
 SiteT = TypeVar("SiteT", bound=RestatingSite)
@@ -601,10 +706,14 @@ def _spelling_families(projections_by_family: CompactProjectionGroups) -> Spelli
 
 class CoincidentSpellingDetector(
     JoinedRestatedFactDetector[SpellingFamilies, TypeTestShape],
-    CoincidentSpellingFindingRecipeSynthesizer,
+    SingleEvidenceSiteFindingRecipeSynthesizer,
+    NominalBoundaryConcept,
 ):
     """One value compared with declared names of members of unrelated families."""
 
+    missing_context_reason: ClassVar[str] = (
+        "realigning spellings needs source context and the consumer's location"
+    )
     supports_focused_report_scope = True
     module_projection_families = (
         TypeTestModuleFamily,
@@ -681,6 +790,68 @@ class CoincidentSpellingDetector(
             f"members of {len(groups)} families with no shared abstract ancestor, at "
             f"{_listed(f'line {site.lineno}' for site in sites)}."
         )
+
+    def _recipe_for_evidence_site(
+        self,
+        finding: RefactorFinding,
+        site: SourceLocation,
+        snapshot: CodemodSourceSnapshot,
+    ) -> RefactorRecipe:
+        source_path = SourceRewriteTarget(file_path=site.file_path).required_file_path(
+            snapshot.source_index
+        )
+        spellings = ModuleSpellings(snapshot.parsed_module_for_source_path(source_path))
+        compared = frozenset(comparison.symbol for comparison in spellings.in_consumer(site.symbol))
+        family = self.owning_family(snapshot, compared)
+        operation = RealignCoincidentSpellingOperation(
+            target=SourceRewriteTarget(file_path=site.file_path),
+            family=class_target(snapshot, family.family_symbol),
+            coincident=tuple(
+                class_target(snapshot, symbol)
+                for symbol in sorted(compared - family.members)
+            ),
+        )
+        return RefactorRecipe(
+            recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+            reason=(
+                f"Name `{family.family_symbol}` members in `{site.symbol}`'s declared-name "
+                "comparisons, where the spelling coincides with another family's."
+            ),
+        ).with_proved_operation(operation, snapshot)
+
+    @staticmethod
+    def owning_family(snapshot: CodemodSourceSnapshot, compared: frozenset[str]) -> SpellingOwner:
+        """The one abstract family, among the compared classes' ancestors, with a
+        member for every spelling compared and no covering ancestor of its own."""
+
+        index = snapshot.compact_class_index
+        classes = index.classes_by_symbol
+        wanted = {declared_spelling(snapshot, symbol) for symbol in compared}
+        if not compared or None in wanted:
+            raise NeedsInput("a compared class declares no literal spelling", NeededInput.PROOF)
+        candidates = {
+            ancestor
+            for symbol in compared
+            for ancestor in index.ancestor_symbols(symbol)
+            if ancestor in classes and classes[ancestor].is_abstract
+        }
+        covering = {
+            family: SpellingOwner(snapshot, family)
+            for family in sorted(candidates)
+            if wanted <= SpellingOwner(snapshot, family).by_spelling.keys()
+        }
+        topmost = tuple(
+            owner
+            for family, owner in covering.items()
+            if not any(ancestor in covering for ancestor in index.ancestor_symbols(family))
+        )
+        if len(topmost) != 1:
+            raise NeedsInput(
+                f"{len(topmost)} families spell every compared name "
+                f"({', '.join(owner.family_symbol for owner in topmost) or 'none'})",
+                NeededInput.OWNER_PICK,
+            )
+        return topmost[0]
 
 
 class ErasedDecodeRecordDetector(
@@ -858,7 +1029,10 @@ def _attribute_reach(projections_by_family: CompactProjectionGroups) -> Attribut
 
 
 class NamedAttributeDetector(
-    NamedAttributeFindingRecipeSynthesizer,
+    FindingEvidenceActionKeysMixin,
+    PrewarmTypeCheckerMixin,
+    FindingRecipeSynthesizer,
+    NominalBoundaryConcept,
     JoinedRestatedFactDetector[AttributeReach, NamedAttributeSite],
 ):
     """getattr, hasattr, setattr or delattr by a literal name, and getattr with a default.
@@ -898,9 +1072,66 @@ class NamedAttributeDetector(
             f"{sites[0].symbol}: {_listed(spelled)}."
         )
 
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None or not finding.evidence:
+            return self.rejected_evaluation(
+                "direct attribute access needs source context and evidence locations",
+                (NeededInput.PROOF,),
+            )
+        match = _SUMMARY_GROUP_RE.match(finding.summary)
+        if match is None:
+            return self.rejected_evaluation(
+                "could not extract receiver expression from named_attribute finding summary",
+                (NeededInput.PROOF,),
+            )
+        receiver_source = match.group(1)
+        primary = finding.evidence[0]
+        file_path = primary.file_path
+        site_lines = tuple(
+            dict.fromkeys(
+                loc.line for loc in finding.evidence if loc.file_path == file_path
+            )
+        )
+        snapshot = context.execution_snapshot()
+        enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(
+            file_path,
+            min(site_lines),
+            max(site_lines),
+        )
+        if enclosing is not None:
+            target = SourceRewriteTarget(target_id=enclosing.target_id)
+        else:
+            target = SourceRewriteTarget(file_path=file_path)
+        try:
+            proof = DirectAttributeAccessProof.proved(
+                snapshot,
+                target,
+                receiver_source,
+                site_lines,
+            )
+            operation = DirectAttributeAccessOperation(
+                target=target,
+                receiver_source=receiver_source,
+                site_lines=site_lines,
+            )
+            recipe = RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+                reason=proof.rationale(),
+            ).with_proved_operation(operation, snapshot)
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)
+
 
 class AbsentAttributeProbeDetector(
-    AbsentAttributeProbeFindingRecipeSynthesizer,
+    FindingEvidenceActionKeysMixin,
+    PrewarmTypeCheckerMixin,
+    FindingRecipeSynthesizer,
+    NominalBoundaryConcept,
     JoinedRestatedFactDetector[AttributeReach, NamedAttributeSite],
 ):
     """getattr or hasattr by a literal name that no class the receiver can be binds or stores."""
@@ -935,6 +1166,61 @@ class AbsentAttributeProbeDetector(
             f"`{sites[0].group}` in {sites[0].symbol} is probed for {_listed(probes)}; "
             f"no class it can be binds or stores the name: {_listed(f'`{symbol}`' for symbol in classes)}."
         )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None or not finding.evidence:
+            return self.rejected_evaluation(
+                "absent attribute probe folding needs source context and evidence locations",
+                (NeededInput.PROOF,),
+            )
+        match = _ABSENT_SUMMARY_GROUP_RE.match(finding.summary)
+        if match is None:
+            return self.rejected_evaluation(
+                "could not extract receiver expression from absent_attribute_probe summary",
+                (NeededInput.PROOF,),
+            )
+        receiver_source = match.group(1)
+        primary = finding.evidence[0]
+        file_path = primary.file_path
+        site_lines = tuple(
+            dict.fromkeys(
+                loc.line for loc in finding.evidence if loc.file_path == file_path
+            )
+        )
+        snapshot = context.execution_snapshot()
+        enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(
+            file_path,
+            min(site_lines),
+            max(site_lines),
+        )
+        target = (
+            SourceRewriteTarget(target_id=enclosing.target_id)
+            if enclosing is not None
+            else SourceRewriteTarget(file_path=file_path)
+        )
+        try:
+            proof = FoldAbsentAttributeProbeProof.proved(
+                snapshot,
+                target,
+                receiver_source,
+                site_lines,
+            )
+            operation = FoldAbsentAttributeProbeOperation(
+                target=target,
+                receiver_source=receiver_source,
+                site_lines=site_lines,
+            )
+            recipe = RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+                reason=proof.rationale(),
+            ).with_proved_operation(operation, snapshot)
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)
 
 
 @dataclass(frozen=True)
@@ -986,7 +1272,9 @@ def _unreached_modules(
 
 
 class ExactKeySetDetector(
-    ExactKeySetFindingRecipeSynthesizer,
+    FindingEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    NominalBoundaryConcept,
     JoinedRestatedFactDetector[DeclaredRecords, RestatingSite],
 ):
     """A literal key collection compared with, or subtracted from, a mapping's keys."""
@@ -1072,6 +1360,88 @@ class ExactKeySetDetector(
     ) -> dict[str, object]:
         declared = self.declared(sites, context)
         return {} if not declared else {"authority_evidence": declared[0]}
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None or not finding.evidence:
+            return self.rejected_evaluation(
+                "deriving an exact key set needs source context and evidence location",
+                (NeededInput.PROOF,),
+            )
+        site_loc = finding.evidence[0]
+        snapshot = context.execution_snapshot()
+        module_node = snapshot.module_nodes_by_file_path.get(site_loc.file_path)
+        if module_node is None:
+            return self.rejected_evaluation(
+                f"source for {site_loc.file_path} is unavailable",
+                (NeededInput.PROOF,),
+            )
+        enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(
+            site_loc.file_path,
+            site_loc.line,
+            site_loc.line,
+        )
+        enclosing_node = (
+            snapshot.ast_target_nodes_by_id.get(enclosing.target_id)
+            if enclosing is not None
+            else None
+        )
+        scope_nodes: Iterable[ast.AST] = (
+            walk_function_body_nodes(enclosing_node.body)
+            if isinstance(enclosing_node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            else ast.walk(module_node)
+        )
+        extracted = _extract_set_literal_node(scope_nodes, site_loc.line)
+        if extracted is None:
+            return self.rejected_evaluation(
+                f"no unique literal set of 2+ string keys found at {site_loc.file_path}:{site_loc.line}; "
+                "declare a record class or family for these keys",
+                (NeededInput.SOURCE_CHANGE,),
+            )
+        _lit_node, _container_kind, key_set = extracted
+        class_index = snapshot.overlap_class_index
+        df_matches = matching_declared_family_authorities(snapshot, class_index, key_set)
+        dc_matches = matching_dataclass_authorities(class_index, key_set)
+        candidates = df_matches if len(df_matches) == 1 else (
+            dc_matches if len(dc_matches) == 1 and not df_matches else ()
+        )
+        if not candidates:
+            all_matches = (*df_matches, *dc_matches)
+            if len(all_matches) > 1:
+                names = ", ".join(c.qualname for c in all_matches[:4])
+                return self.rejected_evaluation(
+                    f"multiple scanned authorities match key set {sorted(key_set)} ({names}); "
+                    "pick the owning declaration",
+                    (NeededInput.OWNER_PICK,),
+                )
+            return self.rejected_evaluation(
+                f"no scanned dataclass or DeclaredFamily owns exact key set {sorted(key_set)}; "
+                "declare a record class or family for these keys",
+                (NeededInput.SOURCE_CHANGE,),
+            )
+        owner = candidates[0]
+        owner_target = source_rewrite_target(owner)
+        try:
+            proof = ExactKeySetDerivationProof.proved(
+                snapshot,
+                site_loc.file_path,
+                site_loc.line,
+                owner_target,
+            )
+            operation = DeriveExactKeySetOperation(
+                target=owner_target,
+                site=site_loc.line_reference,
+            )
+            recipe = RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+                reason=proof.rationale(),
+            ).with_proved_operation(operation, snapshot)
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)
 
 
 @dataclass(frozen=True)
@@ -1513,7 +1883,9 @@ class ForeignAbsenceProbeDetector(
 
 class LegacyPathMarkerDetector(
     JoinedRestatedFactDetector[ReferenceIndex, RestatingSite],
-    LegacyPathErasureFindingRecipeSynthesizer,
+    PrimaryEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    LegacyPathErasureConcept,
 ):
     """A declaration, parameter, import alias or warning that says it is the old path."""
 
@@ -1562,6 +1934,79 @@ class LegacyPathMarkerDetector(
                 SourceLocation(path, line, f"uses {sites[0].group}")
                 for path, line in self.consumers(sites, context)[:EVIDENCED_CONSUMERS]
             ),
+        )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        evidence = finding.primary_evidence
+        if context is None or evidence is None:
+            return self.rejected_evaluation(
+                "legacy path erasure requires source context and a primary witness",
+                (NeededInput.PROOF,),
+            )
+        targets = [
+            context.source_index.target_by_id[target_id]
+            for target_id in SourceIndexTargetSelector(
+                node_kinds=(
+                    AstTargetNodeKind.FUNCTION,
+                    AstTargetNodeKind.METHOD,
+                    AstTargetNodeKind.CLASS,
+                ),
+                file_paths=(evidence.file_path,),
+                qualnames=(evidence.symbol,),
+            ).target_ids(context)
+        ]
+        targets = [target for target in targets if target.line == evidence.line]
+        if len(targets) != 1:
+            return self.rejected_evaluation(
+                f"`{evidence.symbol}` at line {evidence.line} is not a function or "
+                "class declaration, so only a reader can retire it",
+                (NeededInput.SOURCE_CHANGE,),
+            )
+        (target,) = targets
+        snapshot = context.execution_snapshot()
+        consumers = snapshot.reference_index.consumers_of(
+            target.name, (target.file_path, target.line)
+        )
+        if consumers:
+            where = ", ".join(f"{path}:{line}" for path, line in consumers[:4])
+            return self.stopped_evaluation(
+                NeedsInput(
+                    f"`{target.qualname}` still has {len(consumers)} consumer(s) "
+                    f"({where}); migrate them onto the replacement before erasing it",
+                    NeededInput.SOURCE_CHANGE,
+                )
+            )
+        outside = EnclosingProjectConsumers.outside_scan(
+            snapshot, target.file_path, target.name
+        )
+        if outside:
+            where = ", ".join(f"{path}:{line}" for path, line in outside[:4])
+            return self.stopped_evaluation(
+                NeedsInput(
+                    f"`{target.qualname}` still has {len(outside)} consumer(s) outside "
+                    f"the scanned path ({where}); migrate them or scan the repository "
+                    "root before erasing it",
+                    NeededInput.SOURCE_CHANGE,
+                )
+            )
+        operation = EraseDeadCompatibilityOperation(
+            target=SourceRewriteTarget(target_id=target.target_id),
+            forbidden_call_names=(target.name,),
+            rationale="Delete the path that declares itself legacy.",
+        )
+        try:
+            operation.source_edits(context)
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(
+            RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-erase-legacy-path",
+                reason="Erase the legacy path once its consumers use the replacement.",
+            ).with_operation(operation)
         )
 
 
@@ -1682,7 +2127,9 @@ def _participates_in_dispatch(
 
 class DeadModuleDetector(
     JoinedRestatedFactDetector[UnreachedModules, RestatingSite],
-    DeadModuleDissolutionFindingRecipeSynthesizer,
+    PrimaryEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    NominalBoundaryConcept,
 ):
     """A scanned module that nothing imports and that is not an entry point."""
 
@@ -1809,6 +2256,48 @@ class DeadModuleDetector(
             f"`{sites[0].group}` ({sites[0].file_path}) is imported by no scanned "
             "module, named by no string, listed by no module loader, declared by no "
             "entry point, and has no main guard."
+        )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        evidence = finding.primary_evidence
+        if context is None or evidence is None:
+            return self.rejected_evaluation(
+                "dissolving a dead module requires source context and its path",
+                (NeededInput.PROOF,),
+            )
+        target = SourceRewriteTarget(file_path=evidence.file_path)
+        dissolve = DissolveModuleOperation(
+            target=target,
+            rationale="Nothing imports the module.",
+        )
+        try:
+            dissolve.source_edits(context)
+            dissolve.source_file_deletions(context)
+        except ValueError:
+            delete_dead = DeleteDeadModuleOperation(
+                target=target,
+                rationale="Nothing imports the module.",
+            )
+            try:
+                delete_dead.source_edits(context)
+                delete_dead.source_file_deletions(context)
+            except ValueError as error:
+                return self.stopped_evaluation(error)
+            return self.executable_evaluation(
+                RefactorRecipe(
+                    recipe_id=f"{finding.stable_id}-delete-dead-module",
+                    reason="Delete the dead module nothing reaches.",
+                ).with_operation(delete_dead)
+            )
+        return self.executable_evaluation(
+            RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-dissolve-module",
+                reason="Delete the module nothing imports.",
+            ).with_operation(dissolve)
         )
 
 

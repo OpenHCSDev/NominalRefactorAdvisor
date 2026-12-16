@@ -63,7 +63,6 @@ from nominal_refactor_advisor.models import (
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.query_ast import _function_signature
-from nominal_refactor_advisor.refactor_concepts import ConstantSubtypeAnswerConcept
 from nominal_refactor_advisor.refactors.class_overlap import (
     obsolete_import_edits,
     source_rewrite_target,
@@ -144,6 +143,7 @@ from nominal_refactor_advisor.relocation_observations import (
     ClassBodyReading,
     declares_abstract,
 )
+from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 
 ConstantValue = bool | str
 
@@ -3050,7 +3050,7 @@ class ConstantSubtypeAnswerFindingRecipeSynthesizer(
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
     PrewarmTypeCheckerMixin,
-    ConstantSubtypeAnswerConcept,
+    ClassFamilyAuthorityConcept,
 ):
     """Push branch consumers of a constant subtype answer onto its family and delete it when unread."""
 

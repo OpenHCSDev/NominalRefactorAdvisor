@@ -28,12 +28,7 @@ from nominal_refactor_advisor.class_index import (
 from nominal_refactor_advisor.collection_algebra import (
     UniqueIdentityIndexAuthority,
 )
-from nominal_refactor_advisor.refactors.carrier_collapse import (
-    CarrierCollapseFindingRecipeSynthesizer,
-    CarrierCollapseOperationABC,
-    CollapseClosedParameterConveyorOperation,
-    CollapseDeclaredCarrierExpansionOperation,
-)
+from nominal_refactor_advisor.refactors.carrier_collapse import CarrierCollapseOperationABC, CollapseClosedParameterConveyorOperation, CollapseDeclaredCarrierExpansionOperation
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.models import (
     ParameterThreadMetrics,
@@ -61,6 +56,15 @@ from nominal_refactor_advisor.detectors._base import (
     FocusedCompactScopeContext,
     high_confidence_certified_spec,
 )
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
+from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
+from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
+from nominal_refactor_advisor.refactor_concepts import SemanticCarrierConcept
+from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
 
 
 @ScanCache.cached
@@ -164,7 +168,9 @@ def _header_import_bindings_by_module(
 
 
 class CarrierCollapseCandidateDetector(
-    CarrierCollapseFindingRecipeSynthesizer,
+    FindingEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    SemanticCarrierConcept,
     CompactMultiProjectionCandidateDetector[ClosedCarrierCollapseComponent],
 ):
     """Share product-flow authority and finding assembly across collapse forms."""
@@ -315,6 +321,57 @@ class CarrierCollapseCandidateDetector(
                 shared_parameter_names=authority.field_names,
             ),
         )
+
+    @classmethod
+    @abstractmethod
+    def carrier_collapse_operation(
+        cls,
+        target: SourceRewriteTarget,
+    ) -> CarrierCollapseOperationABC:
+        raise NotImplementedError
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None:
+            return self.rejected_evaluation(
+                "carrier collapse requires source context",
+                (NeededInput.PROOF,),
+            )
+        authority_location = finding.authority_evidence
+        if authority_location is None:
+            return self.rejected_evaluation(
+                "carrier-collapse finding lacks authority evidence",
+                (NeededInput.PROOF,),
+            )
+        try:
+            authority_target = context.required_class_target_for_authority_evidence(
+                authority_location
+            )
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        operation = type(self).carrier_collapse_operation(
+            SourceRewriteTarget(target_id=authority_target.target_id)
+        )
+        recipe = (
+            RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+                reason=(
+                    "Replace the complete flat parameter component with its "
+                    "existing nominal carrier."
+                ),
+            )
+            .with_authority_claim(
+                ast_target_authority_claim_from_target(
+                    authority_target,
+                    authority_kind=SemanticAuthorityKind.DATACLASS_SCHEMA,
+                )
+            )
+            .with_operation(operation)
+        )
+        return self.executable_evaluation(recipe)
 
 
 class ClosedParameterConveyorDetector(CarrierCollapseCandidateDetector):

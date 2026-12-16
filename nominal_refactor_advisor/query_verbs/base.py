@@ -11,12 +11,18 @@ from metaclass_registry import AutoRegisterMeta, LazyDiscoveryDict, RegistryConf
 
 from nominal_refactor_advisor.command_example import CommandExamples
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
-from nominal_refactor_advisor.query_options import QueryOptions
+from nominal_refactor_advisor.query_options import configure
 from nominal_refactor_advisor.query_records import (
     matches_subtrees,
     normalize_subtree_prefixes,
 )
-from nominal_refactor_advisor.query_root import QueryRoot
+from nominal_refactor_advisor.query_root import (
+    add_option,
+    add_positional,
+    has_root,
+    reject_directory_as_target,
+    resolve,
+)
 
 
 class QueryVerb(CommandExamples, metaclass=AutoRegisterMeta):
@@ -46,9 +52,9 @@ class QueryVerb(CommandExamples, metaclass=AutoRegisterMeta):
 
     @classmethod
     def configure_example_parser(cls, parser: argparse.ArgumentParser) -> None:
-        QueryOptions.configure(parser)
+        configure(parser)
         cls.configure_parser(parser)
-        QueryRoot.add_option(parser)
+        add_option(parser)
 
     @classmethod
     @abstractmethod
@@ -56,11 +62,11 @@ class QueryVerb(CommandExamples, metaclass=AutoRegisterMeta):
 
     @classmethod
     def resolve_root(cls, args: argparse.Namespace) -> Path:
-        return QueryRoot.resolve(args.root, args.root_override)
+        return resolve(args.root, args.root_override)
 
     @staticmethod
     def add_root_argument(parser: argparse.ArgumentParser) -> None:
-        QueryRoot.add_positional(parser)
+        add_positional(parser)
 
     @classmethod
     def target_tokens(cls, args: argparse.Namespace) -> tuple[str, ...]:
@@ -184,17 +190,17 @@ class _BatchTargetQueryVerb(SubtreeScoped):
         root_override = str(args.root_override or "")
         if root_override:
             # An explicit root disambiguates directory-shaped target names; retain every target.
-            return raw_targets, QueryRoot.resolve(None, root_override)
+            return raw_targets, resolve(None, root_override)
         positional = raw_targets[-1] if len(raw_targets) >= 2 and Path(raw_targets[-1]).is_dir() else None
         if positional is not None:
-            return raw_targets[:-1], QueryRoot.resolve(positional, None)
+            return raw_targets[:-1], resolve(positional, None)
         cls.require_implicit_root_targets(raw_targets)
-        return raw_targets, QueryRoot.resolve(None, None)
+        return raw_targets, resolve(None, None)
 
     @classmethod
     def require_implicit_root_targets(cls, targets: tuple[str, ...]) -> None:
         if len(targets) == 1:
-            QueryRoot.reject_directory_as_target(cls.verb_name, targets[0])
+            reject_directory_as_target(cls.verb_name, targets[0])
         file_targets: list[str] = []
         for target in targets:
             if Path(target).is_file():
@@ -276,11 +282,11 @@ class _OptionalTargetQueryVerb(SubtreeScoped):
     @classmethod
     def _split_target_and_root(cls, args: argparse.Namespace) -> tuple[str, Path]:
         raw_target = str(args.target or "").strip()
-        if QueryRoot.has_root(args.root, args.root_override):
-            return raw_target, QueryRoot.resolve(args.root, args.root_override)
+        if has_root(args.root, args.root_override):
+            return raw_target, resolve(args.root, args.root_override)
         if raw_target and Path(raw_target).is_dir():
-            return "", QueryRoot.resolve(raw_target, None)
-        return raw_target, QueryRoot.resolve(None, None)
+            return "", resolve(raw_target, None)
+        return raw_target, resolve(None, None)
 
     @classmethod
     def resolve_root(cls, args: argparse.Namespace) -> Path:

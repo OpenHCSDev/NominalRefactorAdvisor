@@ -114,15 +114,6 @@ class HoistBaseArguments(CodemodArguments):
         parser.add_argument("--prepend", action="store_true", help="Prepend the hoisted base before existing bases on the common ancestor")
 
 
-class RebaseClassArguments(CodemodArguments):
-    verb_name = "rebase-class"
-    help_text = "Replace one base of a class with another class (scanned or installed), proving C3 and member owners, wiring the import and pruning the old one"
-
-    @classmethod
-    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("target", help="Class to rebase: `file.py:Class` or `pkg.mod:Class`")
-        parser.add_argument("--from", dest="old_base", required=True, help="The base to replace: `pkg.mod:Base`, `pkg.mod.Base` or `file.py:Base`")
-        parser.add_argument("--to", dest="new_base", required=True, help="The base to put in its place: `pkg.mod:Base`, `pkg.mod.Base` or `file.py:Base`")
 
 
 class AdoptMixinArguments(CodemodArguments):

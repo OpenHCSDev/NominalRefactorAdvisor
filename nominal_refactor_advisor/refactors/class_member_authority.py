@@ -35,7 +35,9 @@ from nominal_refactor_advisor.class_method_facets import (
 )
 from nominal_refactor_advisor.class_namespace import PROMOTABLE_METHOD_DECORATOR_IDENTITIES
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
-from nominal_refactor_advisor.codemod_authority_claims import AstTargetAuthorityClaim
+from nominal_refactor_advisor.codemod_authority_claims import (
+    ast_target_authority_claim_from_target,
+)
 from nominal_refactor_advisor.codemod_declaration_source import (
     ClassBodySourceAuthority,
     ClassHeaderSpanSourceAuthority,
@@ -2107,7 +2109,7 @@ class PromoteClassMembersToAncestorOperation(RepositorySourceReprovedOperation):
     ) -> tuple[AuthorityClaim, ...]:
         selection = self.selection(context.execution_snapshot())
         return (
-            AstTargetAuthorityClaim.from_target(
+            ast_target_authority_claim_from_target(
                 selection.context.destination_class,
                 authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
             ),

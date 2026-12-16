@@ -14,8 +14,8 @@ from typing import cast
 
 from nominal_refactor_advisor.analysis import (
     DetectorConfig,
-    SortedFindingsAuthority,
     default_detector_types_for_analysis,
+    sort,
 )
 from nominal_refactor_advisor.analysis_cache import PythonVersion
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope
@@ -201,7 +201,7 @@ class DiffBaselineStore:
                 if unnumbered not in seen:
                     seen.add(unnumbered)
                     unique_findings.append(unnumbered)
-        return tuple(SortedFindingsAuthority.sort(unique_findings))
+        return tuple(sort(unique_findings))
 
     @staticmethod
     def _root_keys(

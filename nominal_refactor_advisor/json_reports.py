@@ -96,20 +96,6 @@ class JsonReport(JsonProjectable, ABC):
         return json_report_object(self)
 
 
-class JsonText(JsonMappingKey, ABC):
-    """A value whose JSON form is the text it declares, as a mapping key or a value."""
-
-    @property
-    @abstractmethod
-    def text(self) -> str:
-        raise NotImplementedError
-
-    def project_json_value(self, projection: JsonReportValueProjection) -> str:
-        del projection
-        return self.text
-
-    def project_json_key(self) -> str:
-        return self.text
 
 
 class DataclassJsonRow(JsonProjectable, ABC):

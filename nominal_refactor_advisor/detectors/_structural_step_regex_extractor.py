@@ -6,7 +6,7 @@ import ast
 from collections import defaultdict
 from collections.abc import Callable, Hashable
 from dataclasses import dataclass
-from typing import ClassVar, Generic, TypeVar
+from typing import ClassVar, TypeVar
 
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.ast_tools import ParsedModule, _walk_nodes
@@ -76,39 +76,32 @@ _ParsedFamilyMethod = TypeVar("_ParsedFamilyMethod")
 _ShapeKey = TypeVar("_ShapeKey", bound=Hashable)
 
 
-@dataclass(frozen=True)
-class ClassMethodGroupsShapeProjector(Generic[_ParsedFamilyMethod, _ShapeKey]):
-    method_parser: Callable[[ast.FunctionDef], _ParsedFamilyMethod | None]
-    shape_key: Callable[[_ParsedFamilyMethod], _ShapeKey]
-
-    def project(
-        self, module: ParsedModule
-    ) -> tuple[tuple[ast.ClassDef, tuple[_ParsedFamilyMethod, ...]], ...]:
-        groups: list[tuple[ast.ClassDef, tuple[_ParsedFamilyMethod, ...]]] = []
-        for class_node in (
-            node
-            for node in module.syntax_index.breadth_first_nodes
-            if isinstance(node, ast.ClassDef)
-        ):
-            grouped: dict[_ShapeKey, list[_ParsedFamilyMethod]] = defaultdict(list)
-            for statement in class_node.body:
-                if not isinstance(statement, ast.FunctionDef):
-                    continue
-                method = self.method_parser(statement)
-                if method is not None:
-                    grouped[self.shape_key(method)].append(method)
-            for methods in grouped.values():
-                if len(methods) < 2:
-                    continue
-                groups.append(
-                    (
-                        class_node,
-                        sorted_tuple(
-                            methods, key=lambda item: (item.line, item.method_name)
-                        ),
-                    )
+def class_method_groups_shape_projector_project(method_parser: Callable[[ast.FunctionDef], _ParsedFamilyMethod | None], shape_key: Callable[[_ParsedFamilyMethod], _ShapeKey], module: ParsedModule) -> tuple[tuple[ast.ClassDef, tuple[_ParsedFamilyMethod, ...]], ...]:
+    groups: list[tuple[ast.ClassDef, tuple[_ParsedFamilyMethod, ...]]] = []
+    for class_node in (
+        node
+        for node in module.syntax_index.breadth_first_nodes
+        if isinstance(node, ast.ClassDef)
+    ):
+        grouped: dict[_ShapeKey, list[_ParsedFamilyMethod]] = defaultdict(list)
+        for statement in class_node.body:
+            if not isinstance(statement, ast.FunctionDef):
+                continue
+            method = method_parser(statement)
+            if method is not None:
+                grouped[shape_key(method)].append(method)
+        for methods in grouped.values():
+            if len(methods) < 2:
+                continue
+            groups.append(
+                (
+                    class_node,
+                    sorted_tuple(
+                        methods, key=lambda item: (item.line, item.method_name)
+                    ),
                 )
-        return tuple(groups)
+            )
+    return tuple(groups)
 
 
 def _accumulator_fold_method(
@@ -232,10 +225,8 @@ def _accumulator_fold_family_candidates(
     module: ParsedModule,
 ) -> tuple[AccumulatorFoldFamilyCandidate, ...]:
     candidates: list[AccumulatorFoldFamilyCandidate] = []
-    projector = ClassMethodGroupsShapeProjector(
-        _accumulator_fold_method, lambda method: method.shape_key
-    )
-    for class_node, ordered in projector.project(module):
+    _projector_shape_key = lambda method: method.shape_key
+    for class_node, ordered in class_method_groups_shape_projector_project(_accumulator_fold_method, _projector_shape_key, module):
         if len({method.step_method_name for method in ordered}) < 2:
             continue
         candidates.append(

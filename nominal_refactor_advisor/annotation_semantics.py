@@ -295,7 +295,7 @@ class StringizedAnnotationSurface(ModuleNameReferenceScope):
         expression = self.expression
         if expression is None:
             return 0
-        return _StringizedAnnotationNameCollector.count(expression, name)
+        return count(expression, name)
 
     def renamed_source(
         self,
@@ -368,18 +368,14 @@ class _StringizedAnnotationLiteralCollector:
         return (expression,)
 
 
-class _StringizedAnnotationNameCollector:
-    """Count names recursively exposed by deferred type expressions."""
-
-    @classmethod
-    def count(cls, expression: ast.expr, name: str) -> int:
-        direct_count = sum(
-            isinstance(node, ast.Name) and node.id == name
-            for node in ast.walk(expression)
-        )
-        return direct_count + sum(
-            cls.count(nested_expression, name)
-            for surface in StringizedAnnotationSurface.from_annotation(expression)
-            for nested_expression in (surface.expression,)
-            if nested_expression is not None
-        )
+def count(expression: ast.expr, name: str) -> int:
+    direct_count = sum(
+        isinstance(node, ast.Name) and node.id == name
+        for node in ast.walk(expression)
+    )
+    return direct_count + sum(
+        count(nested_expression, name)
+        for surface in StringizedAnnotationSurface.from_annotation(expression)
+        for nested_expression in (surface.expression,)
+        if nested_expression is not None
+    )

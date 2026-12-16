@@ -30,7 +30,6 @@ from nominal_refactor_advisor.models import (
     RefactorFinding,
 )
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactor_concepts import PrefixedCapabilityClassConcept
 from nominal_refactor_advisor.refactors.binding_rename import (
     RenameTopLevelDeclarationAuthorityOperation,
 )
@@ -44,6 +43,7 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
     PrimaryEvidenceActionKeysMixin,
 )
 from nominal_refactor_advisor.source_location import SourceLocation
+from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 
 _CAMEL_TOKEN_PATTERN = re.compile(r"[A-Z]+(?=[A-Z][a-z]|\d|$)|[A-Z][a-z\d]*|\d+")
 _MIN_GENERIC_SUFFIX_COUNT = 5
@@ -745,7 +745,7 @@ def prefixed_capability_candidates(
 class PrefixedCapabilityClassFindingRecipeSynthesizer(
     PrimaryEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
-    PrefixedCapabilityClassConcept,
+    ClassFamilyAuthorityConcept,
 ):
     """Synthesize a proved rename for a consumer-prefixed capability class."""
 

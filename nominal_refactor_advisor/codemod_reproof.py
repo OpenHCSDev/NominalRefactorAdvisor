@@ -7,7 +7,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import (
     ClassVar,
-    Protocol,
     TypeVar,
 )
 
@@ -46,6 +45,7 @@ from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit
 from nominal_refactor_advisor.json_reports import json_report_object
 from nominal_refactor_advisor.needed_input import NeedsInput
 from nominal_refactor_advisor.semantic_descent import AuthorityClaim
+from typing import Any
 
 SourceReproofValueT = TypeVar("SourceReproofValueT")
 
@@ -217,10 +217,6 @@ class RepositorySourceReprovedOperation(SourceReprovedOperation):
     )
 
 
-class SourceEditDerivationProtocol(Protocol):
-    """Source-backed derivation producing nominal edits from a snapshot."""
-
-    def source_edits(self) -> tuple[NominalSourceEdit, ...]: ...
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -231,7 +227,7 @@ class DerivationBackedReprovedOperationABC(RepositorySourceReprovedOperation):
     def required_derivation(
         self,
         snapshot: CodemodSourceSnapshot,
-    ) -> SourceEditDerivationProtocol:
+    ) -> Any:
         raise NotImplementedError
 
     def source_edits_from_snapshot(

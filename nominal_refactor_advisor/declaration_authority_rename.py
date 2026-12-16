@@ -444,49 +444,40 @@ class DeclarationAuthorityModuleReferenceProof:
             )
 
 
-@dataclass(frozen=True)
-class FunctionImportedRead:
-    """`m.Name` whose root `m` the innermost function binding it binds by an import in
-    its own body (`from pkg import mod` inside `def f():`): the qualified name it reads.
-    Module-level roots are the module reference proof's."""
-
-    module: ParsedModule
-    reference: ast.Attribute
-
-    def qualified_names(self) -> tuple[tuple[str, ...], bool]:
-        """Every qualified name the read can be, and whether the function binds the
+def function_imported_read_qualified_names(module: ParsedModule, reference: ast.Attribute) -> tuple[tuple[str, ...], bool]:
+    """Every qualified name the read can be, and whether the function binds the
         root only by that one import, so the name is certain."""
 
-        root = nominal_reference_root(self.reference)
-        chain = ExpressionReference.decoded(self.reference).attribute_chain
-        if root is None or chain is None:
-            return (), False
-        parents = self.module.fact(ModuleNodeIndex).parents
-        ancestors: list[ast.AST] = [self.reference]
-        while (parent := parents.get(ancestors[-1])) is not None:
-            ancestors.append(parent)
-        for function in FunctionDefinition.within(ancestors):
-            collector = ImportSeparatingScopeBindingCollector()
-            collector.visit(function.args)
-            for statement in function.body:
-                collector.visit(statement)
-            imports = [
-                statement
-                for statement in collector.imports
-                if root.id in ImportBoundNameProjection(statement).names()
-            ]
-            if not imports and root.id not in collector.bound_names:
-                continue
-            names = tuple(
-                ".".join((qualified, *chain[1:]))
-                for statement in imports
-                for bound, qualified in ImportBoundNameProjection(statement).qualified_origins(
-                    self.module.module_path_identity
-                )
-                if bound == root.id
-            )
-            return names, len(imports) == 1 and root.id not in collector.bound_names
+    root = nominal_reference_root(reference)
+    chain = ExpressionReference.decoded(reference).attribute_chain
+    if root is None or chain is None:
         return (), False
+    parents = module.fact(ModuleNodeIndex).parents
+    ancestors: list[ast.AST] = [reference]
+    while (parent := parents.get(ancestors[-1])) is not None:
+        ancestors.append(parent)
+    for function in FunctionDefinition.within(ancestors):
+        collector = ImportSeparatingScopeBindingCollector()
+        collector.visit(function.args)
+        for statement in function.body:
+            collector.visit(statement)
+        imports = [
+            statement
+            for statement in collector.imports
+            if root.id in ImportBoundNameProjection(statement).names()
+        ]
+        if not imports and root.id not in collector.bound_names:
+            continue
+        names = tuple(
+            ".".join((qualified, *chain[1:]))
+            for statement in imports
+            for bound, qualified in ImportBoundNameProjection(statement).qualified_origins(
+                module.module_path_identity
+            )
+            if bound == root.id
+        )
+        return names, len(imports) == 1 and root.id not in collector.bound_names
+    return (), False
 
 
 @dataclass(frozen=True)
@@ -631,7 +622,7 @@ class DeclarationAuthorityModuleRenameProof:
         for node in module.fact(ModuleNodeIndex).attributes_by_attr.get(target_name, ()):
             if id(node) in module_level_ids:
                 continue
-            names, certain = FunctionImportedRead(module, node).qualified_names()
+            names, certain = function_imported_read_qualified_names(module, node)
             if not any(name in binding_closure.renamed_symbols for name in names):
                 continue
             if not certain:

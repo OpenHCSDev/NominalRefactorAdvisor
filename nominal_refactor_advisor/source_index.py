@@ -485,10 +485,7 @@ class SourceIndex(DataclassJsonReport):
 
         return replace(
             self,
-            evidence=EvidenceDigestsAuthority(
-                file_ids_by_path=SourceIndexBuildAuthority._file_ids_by_path(self.files),
-                targets_by_file=self.targets_by_file,
-            ).digests(
+            evidence=evidence_digests_authority_digests(SourceIndexBuildAuthority._file_ids_by_path(self.files), self.targets_by_file, 
                 UniqueIdentityIndexAuthority.declarations_by_handle(
                     tuple(findings), lambda finding: finding.stable_id
                 ).values()
@@ -947,48 +944,37 @@ def _base_names(bases: Iterable[ast.expr]) -> tuple[str, ...]:
     return SURFACE_NAME_PROJECTION.project(bases, expand_subscripts=True)
 
 
-@dataclass(frozen=True)
-class AstTargetDigestsAuthority:
-    """Project parsed modules into module/class/function target digest rows."""
+def ast_target_digests_authority_artifacts(module: ParsedModule, file_digest: SourceFileDigest) -> AstTargetBuildArtifacts:
+    visitor = _AstTargetDigestVisitor(
+        file_digest.file_id,
+        file_digest.file_path,
+    )
+    visitor.visit(module.module)
+    return AstTargetBuildArtifacts(
+        targets=(ast_target_digests_authority_module_target_digest(module, file_digest), *visitor.targets),
+        node_index=AstTargetNodeIndex(visitor.target_node_index.values_by_handle()),
+    )
 
-    def artifacts(
-        self,
-        module: ParsedModule,
-        file_digest: SourceFileDigest,
-    ) -> AstTargetBuildArtifacts:
-        visitor = _AstTargetDigestVisitor(
-            file_digest.file_id,
-            file_digest.file_path,
-        )
-        visitor.visit(module.module)
-        return AstTargetBuildArtifacts(
-            targets=(self.module_target_digest(module, file_digest), *visitor.targets),
-            node_index=AstTargetNodeIndex(visitor.target_node_index.values_by_handle()),
-        )
 
-    def module_target_digest(
-        self,
-        module: ParsedModule,
-        file_digest: SourceFileDigest,
-    ) -> AstTargetDigest:
-        node_kind = AstTargetNodeKind.MODULE
-        end_line = max(1, len(module.source.splitlines()))
-        return AstTargetDigest(
-            target_id=STABLE_ID_AUTHORITY.ast_target_id(
-                file_path=file_digest.file_path,
-                node_kind=node_kind,
-                qualname=module.module_name,
-                line=1,
-                end_line=end_line,
-            ),
-            file_id=file_digest.file_id,
+def ast_target_digests_authority_module_target_digest(module: ParsedModule, file_digest: SourceFileDigest) -> AstTargetDigest:
+    node_kind = AstTargetNodeKind.MODULE
+    end_line = max(1, len(module.source.splitlines()))
+    return AstTargetDigest(
+        target_id=STABLE_ID_AUTHORITY.ast_target_id(
             file_path=file_digest.file_path,
             node_kind=node_kind,
-            name=module.module_name,
             qualname=module.module_name,
             line=1,
             end_line=end_line,
-        )
+        ),
+        file_id=file_digest.file_id,
+        file_path=file_digest.file_path,
+        node_kind=node_kind,
+        name=module.module_name,
+        qualname=module.module_name,
+        line=1,
+        end_line=end_line,
+    )
 
 
 @dataclass(frozen=True)
@@ -1002,7 +988,7 @@ class ModuleAstTargetArtifacts(ParsedModuleFact):
     @classmethod
     def derive(cls, parsed_module: ParsedModule) -> ModuleAstTargetArtifacts:
         return cls(
-            AstTargetDigestsAuthority().artifacts(
+            ast_target_digests_authority_artifacts(
                 parsed_module, SourceFileDigest.from_module(parsed_module)
             )
         )
@@ -1059,23 +1045,14 @@ class EvidenceTargetResolver:
         return tuple(target.target_id for target in targets)
 
 
-@dataclass(frozen=True)
-class EvidenceDigestsAuthority:
-    """Project findings and source targets into evidence digest rows."""
-
-    file_ids_by_path: dict[str, str]
-    targets_by_file: TargetsByFileIndex
-
-    def digests(
-        self, findings: Iterable[RefactorFinding]
-    ) -> tuple[EvidenceDigest, ...]:
-        builder = EvidenceDigestBuilder()
-        for finding in findings:
-            builder.append_finding(finding)
-        return builder.build(
-            file_ids_by_path=self.file_ids_by_path,
-            target_resolver=EvidenceTargetResolver(self.targets_by_file),
-        )
+def evidence_digests_authority_digests(file_ids_by_path: dict[str, str], targets_by_file: TargetsByFileIndex, findings: Iterable[RefactorFinding]) -> tuple[EvidenceDigest, ...]:
+    builder = EvidenceDigestBuilder()
+    for finding in findings:
+        builder.append_finding(finding)
+    return builder.build(
+        file_ids_by_path=file_ids_by_path,
+        target_resolver=EvidenceTargetResolver(targets_by_file),
+    )
 
 
 @dataclass(frozen=True)

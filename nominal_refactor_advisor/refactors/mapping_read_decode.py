@@ -33,7 +33,9 @@ from nominal_refactor_advisor.class_families.parsed_index import (
     ClassFamilyIndex,
     IndexedClass,
 )
-from nominal_refactor_advisor.codemod_authority_claims import AstTargetAuthorityClaim
+from nominal_refactor_advisor.codemod_authority_claims import (
+    ast_target_authority_claim_from_target,
+)
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
@@ -46,7 +48,6 @@ from nominal_refactor_advisor.codemod_payload import (
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import (
     CodemodSourceSnapshot,
-    FindingRecipeEvaluation,
     RefactorRecipe,
 )
 from nominal_refactor_advisor.codemod_selection_context import (
@@ -63,7 +64,6 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceTextSpanReplacement,
 )
 from nominal_refactor_advisor.declared_family import DeclaredFamily
-from nominal_refactor_advisor.finding_recipe_actions import FindingRecipeActionKey
 from nominal_refactor_advisor.foreign_family import (
     AssignmentStatement,
     AttributeAccess,
@@ -75,17 +75,9 @@ from nominal_refactor_advisor.json_reports import JsonObject
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactor_concepts import (
-    MappingReadDecodeConcept,
-    UnmodeledRecordShapeConcept,
-)
 from nominal_refactor_advisor.refactors import mapping_record
 from nominal_refactor_advisor.refactors.dataclass_projection import (
     DataclassPayloadAuthorityTarget,
-)
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    FindingRecipeSynthesizer,
 )
 from nominal_refactor_advisor.refactors.semantic_mirror import (
     MappingSemanticMirrorRecipeBuilder,
@@ -95,6 +87,7 @@ from nominal_refactor_advisor.refactors.semantic_mirror import (
 )
 from nominal_refactor_advisor.semantic_descent import PresentationProjectionKind
 from nominal_refactor_advisor.source_location import SourceLocation
+from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 
 _MUTATING_MAPPING_METHODS = frozenset(
     {"clear", "pop", "popitem", "setdefault", "update"}
@@ -219,28 +212,6 @@ class _KeyDecodeSpec:
 _NONE_CONST_AST = ast.Constant(value=None)
 
 
-class _ReadAccessStrategy(ABC):
-    """Nominal strategy for rendering decoded attribute reads (direct, method-require, or helper-require)."""
-
-    @abstractmethod
-    def render_source(
-        self,
-        decoded_var: str,
-        occ: _ReadOccurrence,
-        *,
-        default_source: str = "None",
-    ) -> str:
-        raise NotImplementedError
-
-    @abstractmethod
-    def render_ast(
-        self,
-        decoded_var: str,
-        occ: _ReadOccurrence,
-        *,
-        default_ast: ast.expr = _NONE_CONST_AST,
-    ) -> ast.expr:
-        raise NotImplementedError
 
 
 def _lazy_get_source(
@@ -276,7 +247,7 @@ def _lazy_get_ast(
     )
 
 
-class _DirectReadAccess(_ReadAccessStrategy):
+class _DirectReadAccess:
     def render_source(
         self,
         decoded_var: str,
@@ -468,7 +439,7 @@ class _DecodeScopeSite(ABC):
         spec: MappingReadSiteSpec,
         scope_plan: _ScopedDecodePlan,
         decode_call: _BoundaryDecodeCall,
-        read_access: _ReadAccessStrategy,
+        read_access: _DirectReadAccess,
         rationale: str,
     ) -> tuple[list[SourceInsertion], list[SourceTextSpanReplacement]]:
         raise NotImplementedError
@@ -522,7 +493,7 @@ class _StatementDecodeSite(_DecodeScopeSite):
         spec: MappingReadSiteSpec,
         scope_plan: _ScopedDecodePlan,
         decode_call: _BoundaryDecodeCall,
-        read_access: _ReadAccessStrategy,
+        read_access: _DirectReadAccess,
         rationale: str,
     ) -> tuple[list[SourceInsertion], list[SourceTextSpanReplacement]]:
         insert_line = _stmt_start_line(geometry, self.insert_stmt)
@@ -650,7 +621,7 @@ class _CompDecodeSite(_DecodeScopeSite):
         spec: MappingReadSiteSpec,
         scope_plan: _ScopedDecodePlan,
         decode_call: _BoundaryDecodeCall,
-        read_access: _ReadAccessStrategy,
+        read_access: _DirectReadAccess,
         rationale: str,
     ) -> tuple[list[SourceInsertion], list[SourceTextSpanReplacement]]:
         del rationale
@@ -1537,7 +1508,7 @@ def _node_span_key(node: ast.expr) -> tuple[int, int, int | None, int | None]:
 def _replace_ast_read_nodes(
     root: ast.AST,
     span_to_occ: dict[tuple[int, int, int, int], _ReadOccurrence],
-    read_access: _ReadAccessStrategy,
+    read_access: _DirectReadAccess,
     decoded_var: str,
 ) -> ast.AST:
     class _ReadRewriter(ast.NodeTransformer):
@@ -2468,7 +2439,7 @@ def _render_comp_decode_source(
     comp_site: _CompDecodeSite,
     decoded_var: str,
     decode_call: _BoundaryDecodeCall,
-    read_access: _ReadAccessStrategy,
+    read_access: _DirectReadAccess,
     subject_expr: str,
     occurrences: Sequence[_ReadOccurrence],
 ) -> str:
@@ -2515,7 +2486,7 @@ def _build_site_edits(
     spec: MappingReadSiteSpec,
     scope_plan: _ScopedDecodePlan,
     decode_call: _BoundaryDecodeCall,
-    read_access: _ReadAccessStrategy,
+    read_access: _DirectReadAccess,
     rationale: str,
 ) -> tuple[list[SourceInsertion], list[SourceTextSpanReplacement]]:
     return scope_plan.decode_site.build_site_edits(
@@ -3380,7 +3351,7 @@ class ExtractUnmodeledRecordOperation(RepositorySourceReprovedOperation):
                     if k in scope_spec_by_key
                     and (use_from_mapping or scope_spec_by_key[k].conditional_required)
                 )
-                read_access: _ReadAccessStrategy = (
+                read_access: _DirectReadAccess = (
                     _MethodRequireReadAccess(
                         scope_required_keys,
                         record_base.require_method,
@@ -3454,92 +3425,6 @@ def _pick_declaring_file(
     return candidates[0]
 
 
-class UnmodeledRecordShapeFindingRecipeSynthesizer(
-    FindingRecipeSynthesizer,
-    UnmodeledRecordShapeConcept,
-):
-    """Synthesize `extract_unmodeled_record` recipes for closed read-only unmodeled mapping shapes."""
-
-    def action_keys_for_finding(
-        self,
-        finding: RefactorFinding,
-    ) -> tuple[FindingRecipeActionKey, ...]:
-        return FindingRecipeActionKey.from_finding_file_subjects(
-            finding,
-            sorted(
-                {
-                    (evidence.file_path, f"{evidence.symbol}@{evidence.line}")
-                    for evidence in finding.evidence
-                }
-            ),
-        )
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None or not finding.evidence:
-            return self.rejected_evaluation(
-                "extracting an unmodeled record needs source context and evidence locations",
-                (NeededInput.PROOF,),
-            )
-        snapshot = context.execution_snapshot()
-        specs: list[MappingReadSiteSpec] = []
-        for loc in finding.evidence:
-            try:
-                resolved = context.resolve_source_paths((loc.file_path,))
-            except ValueError:
-                return self.rejected_evaluation(
-                    f"source path `{loc.file_path}` could not be resolved",
-                    (NeededInput.PROOF,),
-                )
-            if len(resolved) != 1:
-                return self.rejected_evaluation(
-                    f"source path `{loc.file_path}` did not resolve uniquely",
-                    (NeededInput.PROOF,),
-                )
-            spec = MappingReadSiteSpec.from_source_location(loc, next(iter(resolved)))
-            if spec is None:
-                return self.rejected_evaluation(
-                    f"evidence symbol `{loc.symbol}` is not a function:subject mapping read",
-                    (NeededInput.PROOF,),
-                )
-            specs.append(spec)
-
-        unique_specs = tuple(dict.fromkeys(specs))
-        try:
-            site_proofs = tuple(
-                _prove_mapping_read_site(snapshot, spec, allow_conditional_required=True)
-                for spec in unique_specs
-            )
-            _unify_multi_site_schema(site_proofs)
-            if sum(len(proof.scopes) for proof in site_proofs) == 1:
-                raise NeedsInput(
-                    "the record would be built at one site only, with every field typed "
-                    "`object`: it would restate that site's keys one-for-one "
-                    f"({PatternId.ERASED_DECODE_RECORD.display_name}); decode the mapping "
-                    "through the family that owns its shape, or declare the shape's types",
-                    NeededInput.SOURCE_CHANGE,
-                )
-            declaring_file = _pick_declaring_file(snapshot, unique_specs)
-            record_name = _pick_record_name(snapshot, declaring_file, site_proofs)
-            operation = ExtractUnmodeledRecordOperation(
-                target=SourceRewriteTarget(file_path=declaring_file),
-                record_name=record_name,
-                sites=unique_specs,
-            )
-            keys_label = ", ".join(ks.key for ks in site_proofs[0].key_specs)
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=(
-                    f"Declare frozen dataclass `{record_name}` for unmodeled keys "
-                    f"({keys_label}) and decode raw mapping reads at the boundary."
-                ),
-            ).with_proved_operation(operation, snapshot)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -3698,7 +3583,7 @@ class OutcomeBackedSemanticMirrorRecipeBuilder:
 class MappingReadDecodeRecipeBuilder(
     OutcomeBackedSemanticMirrorRecipeBuilder,
     MappingSemanticMirrorRecipeBuilder,
-    MappingReadDecodeConcept,
+    NominalBoundaryConcept,
 ):
     """Auto-discovered builder for `semantic_mirror_without_descent` `MAPPING_READ` findings."""
 
@@ -3785,7 +3670,7 @@ class MappingReadDecodeRecipeBuilder(
                 )
                 .with_proved_operation(operation, self)
                 .with_authority_claim(
-                    AstTargetAuthorityClaim.from_target(targets.authority)
+                    ast_target_authority_claim_from_target(targets.authority)
                 )
             )
         except ValueError as error:

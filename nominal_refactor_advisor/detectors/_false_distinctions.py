@@ -26,16 +26,7 @@ from nominal_refactor_advisor.detectors._base import (
     FocusedCompactScopeContext,
 )
 from nominal_refactor_advisor.models import RefactorFinding
-from nominal_refactor_advisor.refactors.false_distinctions import (
-    CollapseIdenticalArmsOperation,
-    EnumFoldFindingRecipeSynthesizer,
-    FoldEnumMembersOperation,
-    EmptySubclassFindingRecipeSynthesizer,
-    RedirectEmptySubclassOperation,
-    IdenticalArmsFindingRecipeSynthesizer,
-    MergeTypeTestArmsOperation,
-    UndistinguishedTypeTestFindingRecipeSynthesizer,
-)
+from nominal_refactor_advisor.refactors.false_distinctions import CollapseIdenticalArmsOperation, FoldEnumMembersOperation, RedirectEmptySubclassOperation, MergeTypeTestArmsOperation
 from nominal_refactor_advisor.false_distinction_observations import (
     EmptySubclassIndex,
     EnumMemberIndex,
@@ -53,13 +44,22 @@ from nominal_refactor_advisor.detectors._restated_facts import (
     SingleFamilyRestatedFactDetector,
     _listed,
 )
+from nominal_refactor_advisor.refactors.false_distinctions import ClassTargetFindingRecipeSynthesizer
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.refactors.false_distinctions import EnumFoldProof
+from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
+from nominal_refactor_advisor.refactors.false_distinctions import ScopeBranchFindingRecipeSynthesizer
 
 
 class IdenticalArmsDetector(
-    SingleFamilyRestatedFactDetector, IdenticalArmsFindingRecipeSynthesizer
+    SingleFamilyRestatedFactDetector,
+    ScopeBranchFindingRecipeSynthesizer,
 ):
     """A branch whose every arm is the same code."""
 
+    operation_type = CollapseIdenticalArmsOperation
+    recipe_reason = "Every arm runs the same code; the branch becomes that code."
     module_projection_family = IdenticalArmsSiteFamily
     supports_focused_report_scope = True
 
@@ -104,10 +104,16 @@ class IdenticalArmsDetector(
 
 
 class UndistinguishedTypeTestDetector(
-    SingleFamilyRestatedFactDetector, UndistinguishedTypeTestFindingRecipeSynthesizer
+    SingleFamilyRestatedFactDetector,
+    ScopeBranchFindingRecipeSynthesizer,
 ):
     """`isinstance` rungs that run the same code as their neighbour or as the else."""
 
+    operation_type = MergeTypeTestArmsOperation
+    recipe_reason = (
+        "Type tests whose arms run the same code become one test; "
+        "rungs that run the else body are deleted."
+    )
     module_projection_family = UndistinguishedTypeArmsSiteFamily
     supports_focused_report_scope = True
 
@@ -235,10 +241,11 @@ class _FocusedNamedSiteDetectorMixin:
 class NameOnlySubclassDetector(
     _FocusedNamedSiteDetectorMixin,
     JoinedRestatedFactDetector[EmptySubclassIndex, RestatingSite],
-    EmptySubclassFindingRecipeSynthesizer,
+    ClassTargetFindingRecipeSynthesizer,
 ):
     """An empty subclass that every spelling only constructs or raises."""
 
+    recipe_reason = "The subclass differs from its base only by name; its consumers use the base."
     module_projection_families = (
         EmptySubclassSiteFamily,
         CompactModuleClassProjectionFamily,
@@ -278,14 +285,21 @@ class NameOnlySubclassDetector(
             f"every spelling of it constructs or raises it{alongside}."
         )
 
+    def operation_for(
+        self, target: SourceRewriteTarget, context: CodemodSelectorContext
+    ) -> RefactorRecipeOperation:
+        del context
+        return RedirectEmptySubclassOperation(target=target)
+
 
 class UndistinguishedEnumMembersDetector(
     _FocusedNamedSiteDetectorMixin,
     JoinedRestatedFactDetector[EnumMemberIndex, RestatingSite],
-    EnumFoldFindingRecipeSynthesizer,
+    ClassTargetFindingRecipeSynthesizer,
 ):
     """Plain-Enum members that every spelling names together."""
 
+    recipe_reason = "The members are only ever named together; one member is all the code distinguishes."
     module_projection_families = (EnumUseSiteFamily, CompactModuleClassProjectionFamily)
     compact_class_projection_fact = ModuleClassTypingProjection
     compact_shared_group_context_builder = staticmethod(
@@ -315,6 +329,16 @@ class UndistinguishedEnumMembersDetector(
             for members in context.folds[sites[0].detail[0]]
         )
         return f"`{sites[0].symbol}` has members that every spelling names together: {folds}."
+
+    def operation_for(
+        self, target: SourceRewriteTarget, context: CodemodSelectorContext
+    ) -> RefactorRecipeOperation:
+        snapshot = context.execution_snapshot()
+        _, digest, node = snapshot.target_node_for_rewrite_target(target)
+        folds = EnumFoldProof.of(snapshot, node, digest.file_path).folds()
+        if not folds:
+            raise ValueError(f"`{digest.qualname}` has no members that are only named together")
+        return FoldEnumMembersOperation(target=target, members=folds[0])
 
 
 __all__ = (

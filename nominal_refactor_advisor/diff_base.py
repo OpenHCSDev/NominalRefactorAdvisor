@@ -41,10 +41,10 @@ from nominal_refactor_advisor.analysis import (
     DetectorConfig,
     ModuleSnapshotAnalysisCacheIdentity,
     analyze_detector_types,
-    SortedFindingsAuthority,
     analyze_modules_with_cache,
     default_detector_types_for_analysis,
     parse_python_module_roots,
+    sort,
 )
 from nominal_refactor_advisor.ast_tools import (
     ParsedModule,
@@ -4791,7 +4791,7 @@ def run_diff_base_analysis(
                                 )
                                 return {
                                     label: tuple(
-                                        SortedFindingsAuthority.sort(
+                                        sort(
                                             _normalize_finding_paths(finding, repo_root)
                                             for finding in root_scope.filter_findings(
                                                 base_result.findings

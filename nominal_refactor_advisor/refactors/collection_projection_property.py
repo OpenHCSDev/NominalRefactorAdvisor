@@ -40,9 +40,6 @@ from nominal_refactor_advisor.models import MappingMetrics, RefactorFinding
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactor_concepts import (
-    CollectionProjectionPropertyFamilyConcept,
-)
 from nominal_refactor_advisor.refactors.class_overlap import (
     obsolete_import_edits,
     source_rewrite_target,
@@ -51,6 +48,7 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
 )
+from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 
 _SUPPORTED_CONTAINERS: frozenset[str] = frozenset({"tuple", "list", "set", "frozenset"})
 _DEFAULT_DESCRIPTOR_NAME: str = "_CollectionProjection"
@@ -401,7 +399,7 @@ class DeriveCollectionProjectionDescriptorOperation(RepositorySourceReprovedOper
 class CollectionProjectionPropertyFamilyFindingRecipeSynthesizer(
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
-    CollectionProjectionPropertyFamilyConcept,
+    NominalBoundaryConcept,
 ):
     """Turn a `collection_projection_property_family` finding into a descriptor-derivation codemod."""
 

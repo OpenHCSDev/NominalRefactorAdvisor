@@ -24,13 +24,13 @@ from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.class_index import (
     CompactModuleClassHeader,
     CompactModuleClassProjection,
-    InstalledClassDeclarations,
     ModuleImportBindings,
     ModuleNominalBindingAuthority,
     NominalReferences,
     ModuleNominalBindingSnapshot,
     _module_type_aliases,
     module_import_names,
+    import_aliases_map,
 )
 from nominal_refactor_advisor.declared_family import DECLARED_NAME
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
@@ -1731,7 +1731,7 @@ def _installed_function_returns_object(qualified_name: str) -> bool:
         module_name, sep, func_name = current.rpartition(".")
         if not sep or not module_name:
             return False
-        aliases = InstalledClassDeclarations.import_aliases_map(module_name)
+        aliases = import_aliases_map(module_name)
         followed = aliases.get(func_name)
         if followed is not None and followed != current:
             current = followed

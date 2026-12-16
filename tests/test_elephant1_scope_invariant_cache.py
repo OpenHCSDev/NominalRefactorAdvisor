@@ -7,11 +7,7 @@ import textwrap
 
 import pytest
 
-from nominal_refactor_advisor.analysis import (
-    DetectorConfig,
-    SortedFindingsAuthority,
-    analyze_modules_with_cache,
-)
+from nominal_refactor_advisor.analysis import DetectorConfig, analyze_modules_with_cache, sort
 from nominal_refactor_advisor.analysis_cache import PythonVersion
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet, parse_python_module_roots
@@ -161,8 +157,8 @@ def test_diff_baseline_store_recall_roots_reuses_and_deduplicates(tmp_path: Path
     f_c = _sample_finding("det_c", ("c.py",), line=12, title="Only C")
 
     per_root_truth: dict[str, tuple[RefactorFinding, ...]] = {
-        "a.py": tuple(SortedFindingsAuthority.sort((f_a, f_shared))),
-        "b.py": tuple(SortedFindingsAuthority.sort((f_b, f_shared))),
+        "a.py": tuple(sort((f_a, f_shared))),
+        "b.py": tuple(sort((f_b, f_shared))),
         "c.py": (f_c,),
     }
 
@@ -183,16 +179,16 @@ def test_diff_baseline_store_recall_roots_reuses_and_deduplicates(tmp_path: Path
 
         res_ab = store.recall_roots(commit_key, ("a.py", "b.py"), compute_missing)
         assert computed_batches == [("a.py",), ("b.py",)]
-        assert res_ab == tuple(SortedFindingsAuthority.sort((f_a, f_b, f_shared)))
+        assert res_ab == tuple(sort((f_a, f_b, f_shared)))
 
         ResultReuse.baselines = ForgottenResults()
         res_abc = store.recall_roots(commit_key, ("a.py", "b.py", "c.py"), compute_missing)
         assert computed_batches == [("a.py",), ("b.py",), ("c.py",)]
-        assert res_abc == tuple(SortedFindingsAuthority.sort((f_a, f_b, f_shared, f_c)))
+        assert res_abc == tuple(sort((f_a, f_b, f_shared, f_c)))
 
         res_bc = store.recall_roots(commit_key, ("b.py", "c.py"), compute_missing)
         assert computed_batches == [("a.py",), ("b.py",), ("c.py",)]
-        assert res_bc == tuple(SortedFindingsAuthority.sort((f_b, f_shared, f_c)))
+        assert res_bc == tuple(sort((f_b, f_shared, f_c)))
     finally:
         ResultReuse.baselines = prev_baselines
 

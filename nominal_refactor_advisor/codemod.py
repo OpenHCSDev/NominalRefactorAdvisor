@@ -199,7 +199,6 @@ from nominal_refactor_advisor.codemod_runtime import (
     DeclaredRecipeEvaluation as DeclaredRecipeEvaluation,
     DiffPathPrefixAuthority as DiffPathPrefixAuthority,
     ExecutableRecipeEvaluation as ExecutableRecipeEvaluation,
-    FindingRecipeAuthorityClaimGate as FindingRecipeAuthorityClaimGate,
     FindingRecipeCandidateBatchEnumeration as FindingRecipeCandidateBatchEnumeration,
     FindingRecipeCandidatePairAssessment as FindingRecipeCandidatePairAssessment,
     FindingRecipeCandidatePairDisposition as FindingRecipeCandidatePairDisposition,
@@ -769,14 +768,11 @@ from nominal_refactor_advisor.codemod_selector_models import (
     SourceRewriteTargetReference as SourceRewriteTargetReference,
 )
 from nominal_refactor_advisor.codemod_authority_claims import (
-    AstTargetAuthorityClaim as AstTargetAuthorityClaim,
     AuthorityClaimContextPreflightDetail as AuthorityClaimContextPreflightDetail,
     AuthorityClaimDeclarationPreflightDetail as AuthorityClaimDeclarationPreflightDetail,
     AuthorityClaimPayload as AuthorityClaimPayload,
-    AuthorityClaimPreflightFinding as AuthorityClaimPreflightFinding,
     AuthorityClaimResolutionPreflightDetail as AuthorityClaimResolutionPreflightDetail,
     AuthorityClaimSourceIndexResolver as AuthorityClaimSourceIndexResolver,
-    CodemodPlanEvidenceLocation as CodemodPlanEvidenceLocation,
     SourceCreationConflictPreflightDetail as SourceCreationConflictPreflightDetail,
 )
 from nominal_refactor_advisor.codemod_selection_context import (

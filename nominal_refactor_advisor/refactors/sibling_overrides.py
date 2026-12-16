@@ -86,7 +86,6 @@ from nominal_refactor_advisor.codemod_statement_source import (
 )
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactor_concepts import SiblingOverrideConcept
 from nominal_refactor_advisor.registration_facets import _direct_class_assignments
 from nominal_refactor_advisor.class_creation_store import (
     ABSTRACT_HOOKS_META,
@@ -131,6 +130,7 @@ from nominal_refactor_advisor.refactors.restated_overrides import (
     next_binder,
 )
 from nominal_refactor_advisor.source_location import SourceLocation
+from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 
 
 @dataclass(frozen=True)
@@ -3784,7 +3784,7 @@ class SiblingOverrideFindingRecipeSynthesizer(
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
     PrewarmTypeCheckerMixin,
-    SiblingOverrideConcept,
+    ClassFamilyAuthorityConcept,
 ):
     """Lift a sibling override onto its existing shared ancestor; when no shared
     ancestor holds only these siblings, rebase them onto the sibling that is already

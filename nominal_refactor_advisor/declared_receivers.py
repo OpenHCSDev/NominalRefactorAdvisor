@@ -66,11 +66,12 @@ from nominal_refactor_advisor.class_index import (
     CompactModuleClassProjectionFamily,
     CompactRepositoryPublicExposureIndex,
     CompactUnannotatedCallable,
-    InstalledClassDeclarations,
     _module_type_aliases,
     _module_type_variable_names,
     native_identity,
     build_compact_class_family_index,
+    import_aliases_map,
+    is_nominal_non_protocol_class,
 )
 from nominal_refactor_advisor.class_syntax_facets import CompactClassMemberDeclaration
 from nominal_refactor_advisor.typeshed_stubs import (
@@ -847,7 +848,7 @@ def _is_installed_external_class(
 ) -> bool:
     return (
         qualified.partition(".")[0] not in scanned_roots
-        and InstalledClassDeclarations.is_nominal_non_protocol_class(
+        and is_nominal_non_protocol_class(
             qualified, _EMPTY_EXPOSURE_INDEX
         )
     )
@@ -1403,7 +1404,7 @@ class DeclaredReceiverTyping:
         aliases = aliases_map.get(module_name)
         if aliases is None:
             aliases = (
-                InstalledClassDeclarations.import_aliases_map(module_name)
+                import_aliases_map(module_name)
                 if module_name.partition(".")[0] not in self.scanned_roots
                 else {}
             )

@@ -20,11 +20,19 @@ from nominal_refactor_advisor.hidden_imports import (
 )
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactors.hidden_imports import (
-    HiddenImportFindingRecipeSynthesizer,
-)
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
+from nominal_refactor_advisor.hidden_imports import HiddenImportPlan
+from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceActionKeysMixin
+from nominal_refactor_advisor.refactors.hidden_imports import PromoteHiddenImportsOperation
+from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
+from nominal_refactor_advisor.stage_proof import ImportScopeStages
+from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 
 
 class CompactHiddenImportCandidateDetector[HiddenImportCandidateT](
@@ -83,11 +91,15 @@ def _focused_hidden_import_plan(
 
 
 class HiddenImportDetector(
-    HiddenImportFindingRecipeSynthesizer,
+    PrimaryEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    NominalBoundaryConcept,
     CompactHiddenImportCandidateDetector[HiddenImportCandidate],
 ):
     """A module whose guarded or function-local imports close no load-time cycle."""
 
+    stage_proof = ImportScopeStages
+    action_key_child_subject = "hidden_imports"
     candidate_type = HiddenImportCandidate
     supports_focused_report_scope = True
     finding_spec = finding_spec_template(
@@ -163,6 +175,36 @@ class HiddenImportDetector(
             f"`{candidate.module_name}` hides {candidate.accepted} import(s) that close no cycle{kept}{unpromotable}.",
             (SourceLocation(candidate.file_path, candidate.line, candidate.module_name),),
         )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        evidence = finding.primary_evidence
+        if context is None or evidence is None:
+            return self.rejected_evaluation(
+                "promoting hidden imports needs source context and its module",
+                (NeededInput.PROOF,),
+            )
+        operation = PromoteHiddenImportsOperation(target=SourceRewriteTarget(file_path=evidence.file_path))
+        plan = context.module_set.fact(HiddenImportPlan)
+        accepted = plan.accepted_in(evidence.file_path)
+        refused = plan.refused_in(evidence.file_path)
+        reason = (
+            f"Promote {len(accepted)} accepted hidden import(s); leave {len(refused)} "
+            "refused import(s) in place."
+            if refused
+            else "Each moved import closes no load-time cycle, even with every other accepted one in place."
+        )
+        try:
+            recipe = RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+                reason=reason,
+            ).with_proved_operation(operation, context)
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)
 
 
 __all__ = (

@@ -25,15 +25,7 @@ from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.audit.findings import Package, RawShape
 from nominal_refactor_advisor.audit.identity import TypePositions
 from nominal_refactor_advisor.audit.lexical import DecoratorBinding, ModuleScope, Scope
-from nominal_refactor_advisor.audit.measures import (
-    ForeignAbsenceSyntax,
-    ForeignAttributeProbe,
-    Headline,
-    Measure,
-    MechanismOwners,
-    NodeCount,
-    PatternMeasure,
-)
+from nominal_refactor_advisor.audit.measures import ForeignAttributeProbe, Headline, Measure, MechanismOwners, NodeCount, PatternMeasure
 from nominal_refactor_advisor.audit.project import Project
 from nominal_refactor_advisor.audit.gate import (
     CleanChangedLines,
@@ -798,13 +790,23 @@ class BooleanChainTerms(PerFileOccurrenceMeasure, NodeCount):
         return 0
 
 
-class ForeignAbsenceProbe(ForeignAbsenceSyntax, ForeignAttributeProbe, OutsideAbsenceBoundaries,
-                          PerFileOccurrenceMeasure):
+class ForeignAbsenceProbe(
+    ForeignAttributeProbe,
+    OutsideAbsenceBoundaries,
+    PerFileOccurrenceMeasure,
+):
     """Explicit foreign None comparisons (IDEN-3), not boolean negation; an absence
     boundary's body is not counted."""
 
     weight = 1
     node_types = (ast.Compare,)
+
+    @staticmethod
+    def attribute(node: ast.AST) -> ast.Attribute | None:
+        match node:
+            case ast.Compare(left=ast.Attribute() as attribute, ops=[ast.Is() | ast.IsNot()], comparators=[ast.Constant(value=None)]):
+                return attribute
+        return None
 
 
 class CodecSubclass(PerFileOccurrenceMeasure, NodeCount):

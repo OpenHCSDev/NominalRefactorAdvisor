@@ -25,32 +25,17 @@ from nominal_refactor_advisor.carrier_collapse import (
     ClosedCarrierCollapseComponent,
 )
 from nominal_refactor_advisor.carrier_expansion import DeclaredCarrierExpansionBuilder
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-)
 from nominal_refactor_advisor.refactors.class_base import ClassAuthorityReferenceProof
-from nominal_refactor_advisor.codemod_authority_claims import AstTargetAuthorityClaim
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodSourceSnapshot,
-    FindingRecipeEvaluation,
-    RefactorRecipe,
-)
-from nominal_refactor_advisor.codemod_selection_context import (
-    CodemodSelectorContext,
-    ResolvedClassTarget,
-)
-from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
+from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_source_edits import (
     NominalSourceEdit,
     SourceTextGeometry,
     SourceTextSpan,
     SourceTextSpanReplacement,
 )
-from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
 from nominal_refactor_advisor.parameter_conveyor import (
     ClosedParameterConveyorComponentBuilder,
@@ -59,8 +44,6 @@ from nominal_refactor_advisor.quoted_reference import (
     DeclaredInterpreter,
     ModuleReferenceScope,
 )
-from nominal_refactor_advisor.refactor_concepts import SemanticCarrierConcept
-from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from nominal_refactor_advisor.source_index import AstTargetDigest
 
@@ -653,60 +636,3 @@ class CollapseDeclaredCarrierExpansionOperation(CarrierCollapseOperationABC):
         )
 
 
-class CarrierCollapseFindingRecipeSynthesizer(
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    SemanticCarrierConcept,
-):
-    """Collapse a currently re-proven flat component into its carrier."""
-
-    @classmethod
-    @abstractmethod
-    def carrier_collapse_operation(
-        cls,
-        target: SourceRewriteTarget,
-    ) -> CarrierCollapseOperationABC:
-        raise NotImplementedError
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None:
-            return self.rejected_evaluation(
-                "carrier collapse requires source context",
-                (NeededInput.PROOF,),
-            )
-        authority_location = finding.authority_evidence
-        if authority_location is None:
-            return self.rejected_evaluation(
-                "carrier-collapse finding lacks authority evidence",
-                (NeededInput.PROOF,),
-            )
-        try:
-            authority_target = context.required_class_target_for_authority_evidence(
-                authority_location
-            )
-        except ValueError as error:
-            return self.stopped_evaluation(error)
-        operation = type(self).carrier_collapse_operation(
-            SourceRewriteTarget(target_id=authority_target.target_id)
-        )
-        recipe = (
-            RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=(
-                    "Replace the complete flat parameter component with its "
-                    "existing nominal carrier."
-                ),
-            )
-            .with_authority_claim(
-                AstTargetAuthorityClaim.from_target(
-                    authority_target,
-                    authority_kind=SemanticAuthorityKind.DATACLASS_SCHEMA,
-                )
-            )
-            .with_operation(operation)
-        )
-        return self.executable_evaluation(recipe)

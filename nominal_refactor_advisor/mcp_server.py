@@ -387,62 +387,6 @@ def _decode_query_args(
     )
 
 
-class _WarmQueryIndexCache:
-    """Bounded LRU in-memory cache of `RepositoryQueryIndex` instances auto-refreshed on file changes."""
-
-    max_entries: ClassVar[int] = 4
-
-    def __init__(self) -> None:
-        self._entries: OrderedDict[tuple[str, bool], RepositoryQueryIndex] = OrderedDict()
-
-    def get(
-        self,
-        root: Path,
-        *,
-        include_tests: bool,
-    ) -> tuple[RepositoryQueryIndex, bool]:
-        resolved = root.resolve()
-        key = (str(resolved), include_tests)
-        cached = self._entries.get(key)
-        if cached is not None and not cached.is_stale():
-            self._entries.move_to_end(key)
-            return cached, True
-        self._evict_under_pressure(keep_key=key)
-        loaded = RepositoryQueryIndex.load(
-            resolved,
-            include_tests=include_tests,
-            use_cache=True,
-        )
-        self._entries[key] = loaded
-        self._entries.move_to_end(key)
-        evicted = False
-        while len(self._entries) > self.max_entries:
-            self._entries.popitem(last=False)
-            evicted = True
-        if evicted:
-            gc.collect()
-        return loaded, False
-
-    def _evict_under_pressure(self, *, keep_key: tuple[str, bool]) -> None:
-        if not self._entries:
-            return
-        try:
-            spare_kib = HeavyAuditLane().budget_kib(HostMemory.read())
-        except OSError:
-            return
-        if spare_kib > 0:
-            return
-        evicted = False
-        for stale_key in [entry_key for entry_key in self._entries if entry_key != keep_key]:
-            del self._entries[stale_key]
-            evicted = True
-        if evicted:
-            gc.collect()
-
-    def clear(self) -> None:
-        if self._entries:
-            self._entries.clear()
-            gc.collect()
 
 
 def _query_item_properties(
@@ -1172,7 +1116,7 @@ class NraMcpServer:
         if not package.is_relative_to(self.runtime.root):
             raise RuntimeError(f'MCP worker imported {package} outside its pinned runtime {self.runtime.root}')
         self.runtime_metadata = {**asdict(self.runtime.manifest), 'root': str(self.runtime.root)}
-        self._index_cache = _WarmQueryIndexCache()
+        self._entries: OrderedDict[tuple[str, bool], RepositoryQueryIndex] = OrderedDict()
 
     def _run_one_query(
         self,
@@ -1181,12 +1125,12 @@ class NraMcpServer:
         argv = tool_args.to_argv()
         verb_cls, parsed = parse_query_argv(argv)
         root_path = verb_cls.resolve_root(parsed)
-        index, warm_hit = self._index_cache.get(
+        index, warm_hit = self.get(
             root_path,
             include_tests=bool(parsed.include_tests),
         )
         siblings = tuple(
-            self._index_cache.get(Path(sibling_root), include_tests=bool(parsed.include_tests))[0]
+            self.get(Path(sibling_root), include_tests=bool(parsed.include_tests))[0]
             for sibling_root in parsed.with_roots
         )
         result = execute_query_with_index(index, verb_cls, parsed, siblings)
@@ -1314,7 +1258,7 @@ class NraMcpServer:
                 exit_code = ExitStatus.of(exc)
 
         if apply and exit_code == 0:
-            self._index_cache.clear()
+            self.clear()
 
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         out_text = stdout_buf.getvalue()
@@ -1375,7 +1319,7 @@ class NraMcpServer:
             os.chdir(prev_cwd)
             sys.argv = prev_argv
             if apply and exit_code == 0:
-                self._index_cache.clear()
+                self.clear()
 
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         out_text = stdout_buf.getvalue()
@@ -1576,6 +1520,57 @@ class NraMcpServer:
             response = self.dispatch_raw(raw_msg)
             if response is not None:
                 transport.write_message(response)
+
+    max_entries: ClassVar[int] = 4
+
+    def get(
+        self,
+        root: Path,
+        *,
+        include_tests: bool,
+    ) -> tuple[RepositoryQueryIndex, bool]:
+        resolved = root.resolve()
+        key = (str(resolved), include_tests)
+        cached = self._entries.get(key)
+        if cached is not None and not cached.is_stale():
+            self._entries.move_to_end(key)
+            return cached, True
+        self._evict_under_pressure(keep_key=key)
+        loaded = RepositoryQueryIndex.load(
+            resolved,
+            include_tests=include_tests,
+            use_cache=True,
+        )
+        self._entries[key] = loaded
+        self._entries.move_to_end(key)
+        evicted = False
+        while len(self._entries) > self.max_entries:
+            self._entries.popitem(last=False)
+            evicted = True
+        if evicted:
+            gc.collect()
+        return loaded, False
+
+    def _evict_under_pressure(self, *, keep_key: tuple[str, bool]) -> None:
+        if not self._entries:
+            return
+        try:
+            spare_kib = HeavyAuditLane().budget_kib(HostMemory.read())
+        except OSError:
+            return
+        if spare_kib > 0:
+            return
+        evicted = False
+        for stale_key in [entry_key for entry_key in self._entries if entry_key != keep_key]:
+            del self._entries[stale_key]
+            evicted = True
+        if evicted:
+            gc.collect()
+
+    def clear(self) -> None:
+        if self._entries:
+            self._entries.clear()
+            gc.collect()
 
 
 def main() -> int:

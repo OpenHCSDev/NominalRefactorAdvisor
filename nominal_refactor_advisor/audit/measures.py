@@ -107,26 +107,8 @@ class PatternMeasure(NodeCount):
     def matches(cls, node: ast.AST) -> bool: ...
 
 
-class ForeignAbsenceSyntax:
-    """Select explicit None comparisons; truth-value negation does not prove absence."""
-
-    @staticmethod
-    def attribute(node: ast.AST) -> ast.Attribute | None:
-        match node:
-            case ast.Compare(left=ast.Attribute() as attribute, ops=[ast.Is() | ast.IsNot()], comparators=[ast.Constant(value=None)]):
-                return attribute
-        return None
 
 
-class ForeignNegationSyntax:
-    """Select negated attributes without claiming what their truth value means."""
-
-    @staticmethod
-    def attribute(node: ast.AST) -> ast.Attribute | None:
-        match node:
-            case ast.UnaryOp(op=ast.Not(), operand=ast.Attribute() as attribute):
-                return attribute
-        return None
 
 
 class ForeignAttributeProbe(NodeCount):
@@ -141,9 +123,16 @@ class ForeignAttributeProbe(NodeCount):
 
 
 
-class ForeignNegation(ForeignNegationSyntax, ForeignAttributeProbe, Measure):
+class ForeignNegation(ForeignAttributeProbe, Measure):
     """Unresolved truth-value syntax is a reading lead, not ranked absence debt."""
     node_types = (ast.UnaryOp,)
+
+    @staticmethod
+    def attribute(node: ast.AST) -> ast.Attribute | None:
+        match node:
+            case ast.UnaryOp(op=ast.Not(), operand=ast.Attribute() as attribute):
+                return attribute
+        return None
 
 
 def _is_self(node: ast.expr) -> bool:

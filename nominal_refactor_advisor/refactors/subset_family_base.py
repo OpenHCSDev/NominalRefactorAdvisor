@@ -41,7 +41,9 @@ from nominal_refactor_advisor.ast_field_decoders import (
 )
 from nominal_refactor_advisor.ast_projection import CallKeywords
 from nominal_refactor_advisor.class_families.parsed_index import IndexedClass
-from nominal_refactor_advisor.codemod_authority_claims import AstTargetAuthorityClaim
+from nominal_refactor_advisor.codemod_authority_claims import (
+    ast_target_authority_claim_from_target,
+)
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.models import RefactorFinding
@@ -68,7 +70,7 @@ from nominal_refactor_advisor.refactors.class_family_collection import (
     ClassFamilyCollectionProjection,
     ClassFamilyCollectionSemanticMirrorRecipeBuilder,
     ClassFamilyCollectionSite,
-    PositionalCollectionReads,
+    require_none,
 )
 from nominal_refactor_advisor.refactors.class_overlap import (
     DeclaredIntermediateBaseMixin,
@@ -186,7 +188,7 @@ class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
                 "header declares no keyword that keeps an unnamed base out",
                 NeededInput.PROOF,
             )
-        PositionalCollectionReads.require_none(
+        require_none(
             context,
             ClassFamilyCollectionCandidate(
                 statement=statement,
@@ -595,7 +597,7 @@ class SubsetFamilyBaseRecipeBuilder(ClassFamilyCollectionSemanticMirrorRecipeBui
                 reason="Declare the roster's members as a base of their own.",
             )
             .with_authority_claim(
-                AstTargetAuthorityClaim.from_target(
+                ast_target_authority_claim_from_target(
                     self.targets.authority,
                     authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
                 )

@@ -28,9 +28,19 @@ from nominal_refactor_advisor.detectors._base import (
 )
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactors.hidden_import_cuts import LayeringViolationFindingRecipeSynthesizer
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.hidden_import_cuts import HiddenImportCuts
+from nominal_refactor_advisor.refactors.hidden_import_cuts import HubCut
+from nominal_refactor_advisor.refactors.class_overlap import MovedClosure
+from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.needed_input import NeedsInput
+from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceActionKeysMixin
+from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
+from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 
 
 @dataclass(frozen=True)
@@ -61,11 +71,10 @@ def _layering_projections(
 
 
 class LayeringViolationDetector(
-    LayeringViolationFindingRecipeSynthesizer,
-    CompactProjectionCandidateDetector[
-        CompositionLayeringModuleFacts,
-        LayeringViolationCandidate,
-    ],
+    PrimaryEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    NominalBoundaryConcept,
+    CompactProjectionCandidateDetector[CompositionLayeringModuleFacts, LayeringViolationCandidate],
 ):
     """A declaration only a higher service loads, read by code a lower one loads."""
 
@@ -165,6 +174,54 @@ class LayeringViolationDetector(
                 *(SourceLocation(read.file_path, read.lineno, read.symbol or read.reader) for read in candidate.reads),
             ),
         )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        evidence = finding.primary_evidence
+        if context is None or evidence is None:
+            return self.rejected_evaluation(
+                "moving a misplaced declaration needs source context and its declaration",
+                (NeededInput.OPERATION,),
+            )
+        snapshot = context.execution_snapshot()
+        layering = snapshot.module_set.fact(CompositionRootLayering)
+        module = snapshot.parsed_module_for_source_path(evidence.file_path).module_name
+        if evidence.symbol == module:
+            return self.rejected_evaluation(
+                f"code below its layer imports the module `{module}` itself; a move takes named declarations",
+                (NeededInput.OPERATION,),
+            )
+        reads = layering.by_declaration.get((module, evidence.symbol))
+        if not reads:
+            return self.rejected_evaluation(
+                f"`{module}.{evidence.symbol}` is read from no layer below it",
+                (NeededInput.SOURCE_CHANGE,),
+            )
+        if not layering.layer_of(module, (evidence.symbol,)):
+            return self.rejected_evaluation(
+                f"no service at or below {', '.join(sorted({f'`{read.lower}`' for read in reads}))} "
+                f"loads every module reading `{evidence.symbol}`",
+                (NeededInput.SOURCE_CHANGE,),
+            )
+        cuts = HiddenImportCuts.of(snapshot)
+        closure = MovedClosure.of_roots(snapshot, evidence.file_path, (evidence.symbol,))
+        users = (module, *cuts.importers(module, frozenset(closure.qualnames)))
+        try:
+            destination = cuts.destination(module, users, tuple(sorted({read.reader for read in reads})), closure)
+            operation = HubCut(module, (), (), evidence.file_path, closure.qualnames, destination).operation()
+            recipe = RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+                reason=(
+                    f"Moving {len(closure.qualnames)} declaration(s) to `{destination}` puts "
+                    f"`{evidence.symbol}` in the layer of the {len(reads)} read(s) of it."
+                ),
+            ).with_proved_operation(operation, context)
+        except (NeedsInput, ValueError) as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)
 
 
 __all__ = ("LayeringViolationCandidate", "LayeringViolationDetector")

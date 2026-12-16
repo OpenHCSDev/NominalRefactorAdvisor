@@ -29,9 +29,6 @@ from nominal_refactor_advisor.class_index import (
 from nominal_refactor_advisor.refactors.class_overlap import (
     ClassOverlapFindingRecipeSynthesizer,
 )
-from nominal_refactor_advisor.refactors.twin_classes import (
-    TwinClassMergeFindingRecipeSynthesizer,
-)
 from nominal_refactor_advisor.class_overlap import (
     REPORTED,
     ClassOverlapCandidate,
@@ -49,6 +46,11 @@ from nominal_refactor_advisor.detectors._base import (
     DetectorConfig,
     finding_spec_template,
 )
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from collections.abc import Iterator
+from nominal_refactor_advisor.refactors.twin_classes import MergeTwinClassesOperation
+from nominal_refactor_advisor.needed_input import NeedsInput
+from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 
 
 _HEADER_FIELD_NAMES = tuple(
@@ -524,7 +526,7 @@ class ClassOverlapDetectorABC(
         )
 
 
-class DuplicateClassDetector(TwinClassMergeFindingRecipeSynthesizer, ClassOverlapDetectorABC):
+class DuplicateClassDetector(ClassOverlapDetectorABC):
     """A class whose every declaration another class already makes; twins merge
     into one when no use tells them apart beyond a subclass test."""
 
@@ -538,6 +540,35 @@ class DuplicateClassDetector(TwinClassMergeFindingRecipeSynthesizer, ClassOverla
         (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.SHARED_ALGORITHM_AUTHORITY),
         (ObservationTag.CLASS_FAMILY, ObservationTag.NORMALIZED_AST),
     )
+
+    @staticmethod
+    def preferred_operations(
+        metrics: ClassOverlapMetrics, context: CodemodSelectorContext
+    ) -> Iterator[RepositorySourceReprovedOperation]:
+        snapshot = context.execution_snapshot()
+        verdicts = snapshot.class_overlap_verdicts
+        pair = frozenset((metrics.owner_symbol, *metrics.restating_symbols))
+        merged = any(
+            candidate.move.merges_twins
+            and frozenset((candidate.owner.symbol, *candidate.restating_symbols)) == pair
+            for candidate in verdicts.candidates_touching(pair)
+        )
+        twins = tuple(
+            indexed
+            for symbol in sorted(pair)
+            if (indexed := verdicts.class_index.class_for(symbol)) is not None
+        )
+        for first, second in zip(twins[:1], twins[1:]):
+            if not merged or first.file_path != second.file_path:
+                continue
+            try:
+                operation = MergeTwinClassesOperation.between(
+                    snapshot, first.file_path, first.qualname, second.qualname
+                )
+                operation.source_edits(context)
+            except NeedsInput:
+                continue
+            yield operation
 
 
 class MissingMixinDetector(ClassOverlapDetectorABC):

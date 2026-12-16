@@ -7,33 +7,21 @@ from importlib import import_module
 from importlib.metadata import EntryPoint
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Protocol, cast
 
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
+from typing import Any
 
 
-class _ScriptMaker(Protocol):
-    executable: str
-    clobber: bool
-    set_mode: bool
-    variants: set[str]
-
-    def make_multiple(
-        self, specifications: list[str], options: dict[str, list[str]],
-    ) -> list[str]: ...
 
 
-class _ScriptModule(Protocol):
-    def ScriptMaker(self, source_dir: None, target_dir: str) -> _ScriptMaker: ...
-    def enquote_executable(self, executable: str) -> str: ...
 
 
 def install_isolated_scripts(
     python: Path, directory: Path, entry_points: Iterable[EntryPoint],
 ) -> tuple[Path, ...]:
     """Keep the installer's quoting/long-shebang support, with Python -I at startup."""
-    module = cast(_ScriptModule, import_module("pip._vendor.distlib.scripts"))
+    module = import_module("pip._vendor.distlib.scripts")
     maker = module.ScriptMaker(None, str(directory))
     maker.executable = module.enquote_executable(str(python))
     maker.clobber = True

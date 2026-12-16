@@ -11,7 +11,9 @@ from nominal_refactor_advisor.ast_projection import (
     ShallowAstNodeProbe,
 )
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
-from nominal_refactor_advisor.codemod_authority_claims import AstTargetAuthorityClaim
+from nominal_refactor_advisor.codemod_authority_claims import (
+    ast_target_authority_claim_from_target,
+)
 from nominal_refactor_advisor.codemod_declaration_source import (
     ClassHeaderSpanSourceAuthority,
 )
@@ -67,7 +69,7 @@ class RebaseClassOperation(RepositorySourceReprovedOperation):
         snapshot = context.execution_snapshot()
         self.source_edits_from_snapshot(snapshot)
         return (
-            AstTargetAuthorityClaim.from_target(
+            ast_target_authority_claim_from_target(
                 ResolvedClassTarget.from_rewrite_target(snapshot, self.target),
                 authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
             ),

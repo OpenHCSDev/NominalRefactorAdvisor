@@ -221,19 +221,8 @@ class ScopeBranchFindingRecipeSynthesizer(
         return self.executable_evaluation(recipe)
 
 
-class IdenticalArmsFindingRecipeSynthesizer(ScopeBranchFindingRecipeSynthesizer):
-    operation_type = CollapseIdenticalArmsOperation
-    recipe_reason = "Every arm runs the same code; the branch becomes that code."
 
 
-class UndistinguishedTypeTestFindingRecipeSynthesizer(
-    ScopeBranchFindingRecipeSynthesizer,
-):
-    operation_type = MergeTypeTestArmsOperation
-    recipe_reason = (
-        "Type tests whose arms run the same code become one test; "
-        "rungs that run the else body are deleted."
-    )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -491,14 +480,6 @@ class ClassTargetFindingRecipeSynthesizer(
         return self.executable_evaluation(recipe)
 
 
-class EmptySubclassFindingRecipeSynthesizer(ClassTargetFindingRecipeSynthesizer):
-    recipe_reason = "The subclass differs from its base only by name; its consumers use the base."
-
-    def operation_for(
-        self, target: SourceRewriteTarget, context: CodemodSelectorContext
-    ) -> RefactorRecipeOperation:
-        del context
-        return RedirectEmptySubclassOperation(target=target)
 
 
 @dataclass(frozen=True)
@@ -669,15 +650,3 @@ class FoldEnumMembersOperation(RepositorySourceReprovedOperation):
             )
 
 
-class EnumFoldFindingRecipeSynthesizer(ClassTargetFindingRecipeSynthesizer):
-    recipe_reason = "The members are only ever named together; one member is all the code distinguishes."
-
-    def operation_for(
-        self, target: SourceRewriteTarget, context: CodemodSelectorContext
-    ) -> RefactorRecipeOperation:
-        snapshot = context.execution_snapshot()
-        _, digest, node = snapshot.target_node_for_rewrite_target(target)
-        folds = EnumFoldProof.of(snapshot, node, digest.file_path).folds()
-        if not folds:
-            raise ValueError(f"`{digest.qualname}` has no members that are only named together")
-        return FoldEnumMembersOperation(target=target, members=folds[0])

@@ -22,8 +22,8 @@ from nominal_refactor_advisor.query_cross_repo import (
 )
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import matches_subtrees, normalize_subtree_prefixes
-from nominal_refactor_advisor.query_root import QueryRoot
-from nominal_refactor_advisor.query_options import QueryOptions
+from nominal_refactor_advisor.query_root import add_option, normalize
+from nominal_refactor_advisor.query_options import configure
 from nominal_refactor_advisor.query_verbs.base import QueryVerb
 from nominal_refactor_advisor.source_identity import SourceRoot
 
@@ -67,9 +67,9 @@ def _build_query_parser(
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description=_QUERY_HELP_DESCRIPTION,
     )
-    QueryRoot.add_option(parser, dest="root_before_verb")
+    add_option(parser, dest="root_before_verb")
     parser.set_defaults(root=None, root_override=None)
-    QueryOptions.configure(parser)
+    configure(parser)
 
     subparsers = parser.add_subparsers(dest="verb", metavar="VERB")
     for verb_name, verb_cls in registered_query_verbs().items():
@@ -78,9 +78,9 @@ def _build_query_parser(
             help=verb_cls.help_text,
             description=verb_cls.help_text,
         )
-        QueryOptions.configure(sub, suppress_defaults=True)
+        configure(sub, suppress_defaults=True)
         verb_cls.configure_parser(sub)
-        QueryRoot.add_option(sub, default=argparse.SUPPRESS)
+        add_option(sub, default=argparse.SUPPRESS)
     return parser
 
 
@@ -95,7 +95,7 @@ def parse_query_argv(
     verb_cls = verbs.get(args.verb or "")
     if verb_cls is None:
         raise ValueError(f"Unknown query verb: {args.verb!r}")
-    QueryRoot.normalize(args)
+    normalize(args)
     verb_cls.resolve_root(args)
     return verb_cls, args
 
@@ -179,7 +179,7 @@ def run_query_argv(argv: Sequence[str]) -> int:
         return 2
 
     try:
-        QueryRoot.normalize(args)
+        normalize(args)
         root_path = verb_cls.resolve_root(args)
         for root in (root_path, *(Path(root) for root in args.with_roots)):
             SourceRoot.admit(root)

@@ -84,7 +84,6 @@ from nominal_refactor_advisor.codemod_spacing import (
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactor_concepts import RepeatedLiteralRosterConcept
 from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
 from nominal_refactor_advisor.refactors.exact_key_set import (
     import_dataclasses_edit,
@@ -96,6 +95,7 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
 )
+from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 
 _TOKEN_SPLIT_RE = re.compile(r"[^A-Za-z0-9]+")
 _ROSTER_CONTAINER_AST_TYPES = (ast.Tuple, ast.Set, ast.List)
@@ -1245,7 +1245,7 @@ def _covered_class_family_for_roster(
 class RepeatedLiteralRosterFindingRecipeSynthesizer(
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
-    RepeatedLiteralRosterConcept,
+    NominalBoundaryConcept,
 ):
     """Synthesize derivation or immutable module-constant extraction for repeated string literal rosters."""
 

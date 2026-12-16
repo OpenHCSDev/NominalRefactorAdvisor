@@ -39,84 +39,74 @@ class AuthorityClaimPayload:
     field_name: ClassVar[str] = "authority_claims"
 
 
-class CodemodPlanEvidenceLocation:
-    """Synthetic source location owner for codemod-plan findings."""
+file_path: str = "<codemod-plan>"
 
-    file_path: ClassVar[str] = "<codemod-plan>"
-    line: ClassVar[int] = 0
+line: int = 0
 
-    @classmethod
-    def authority_claim(cls, recipe_id: str, claimed_symbol: str) -> SourceLocation:
-        return SourceLocation(
-            cls.file_path,
-            cls.line,
-            f"{recipe_id}:{claimed_symbol}",
-        )
+def authority_claim(recipe_id: str, claimed_symbol: str) -> SourceLocation:
+    return SourceLocation(
+        file_path,
+        line,
+        f"{recipe_id}:{claimed_symbol}",
+    )
 
 
-class AuthorityClaimPreflightFinding:
-    """Advisor finding projection for failed authority-claim preflight."""
+authority_claim_preflight_finding_detector_id: str = "unresolved_authority_claim"
 
-    detector_id: ClassVar[str] = "unresolved_authority_claim"
+def unresolved_resolution(
+    recipe_id: str,
+    resolution: AuthorityClaimResolution,
+) -> RefactorFinding:
+    discovery = resolution.discovery_required
+    reason = (
+        discovery.reason
+        if discovery is not None
+        else "authority claim is not resolved or declared"
+    )
+    return _finding(
+        recipe_id=recipe_id,
+        claimed_symbol=resolution.claim.claimed_symbol,
+        summary=(
+            f"Recipe `{recipe_id}` claims authority "
+            f"`{resolution.claim.claimed_symbol}` but preflight status is "
+            f"`{resolution.status.value}`: {reason}."
+        ),
+        evidence_symbol=resolution.claim.claimed_symbol,
+    )
 
-    @classmethod
-    def unresolved_resolution(
-        cls,
-        recipe_id: str,
-        resolution: AuthorityClaimResolution,
-    ) -> RefactorFinding:
-        discovery = resolution.discovery_required
-        reason = (
-            discovery.reason
-            if discovery is not None
-            else "authority claim is not resolved or declared"
-        )
-        return cls._finding(
-            recipe_id=recipe_id,
-            claimed_symbol=resolution.claim.claimed_symbol,
-            summary=(
-                f"Recipe `{recipe_id}` claims authority "
-                f"`{resolution.claim.claimed_symbol}` but preflight status is "
-                f"`{resolution.status.value}`: {reason}."
+def _finding(
+    *,
+    recipe_id: str,
+    claimed_symbol: str,
+    summary: str,
+    evidence_symbol: str,
+) -> RefactorFinding:
+    return RefactorFinding(
+        pattern_id=PatternId.AUTHORITATIVE_SCHEMA,
+        title="Unresolved authority claim",
+        why=(
+            "Authority-routing refactor plans must prove the named authority "
+            "against the source graph or explicitly declare the new boundary."
+        ),
+        capability_gap=(
+            "proof-carrying authority claim resolved by source-index target or "
+            "declare_authority operation"
+        ),
+        relation_context=(
+            "codemod plan asserts an authority boundary without an actionable "
+            "source proof edge"
+        ),
+        confidence=ConfidenceLevel.HIGH,
+        certification=CertificationLevel.CERTIFIED,
+        detector_id=authority_claim_preflight_finding_detector_id,
+        summary=summary,
+        evidence=(
+            authority_claim(
+                recipe_id,
+                evidence_symbol,
             ),
-            evidence_symbol=resolution.claim.claimed_symbol,
-        )
-
-    @classmethod
-    def _finding(
-        cls,
-        *,
-        recipe_id: str,
-        claimed_symbol: str,
-        summary: str,
-        evidence_symbol: str,
-    ) -> RefactorFinding:
-        return RefactorFinding(
-            pattern_id=PatternId.AUTHORITATIVE_SCHEMA,
-            title="Unresolved authority claim",
-            why=(
-                "Authority-routing refactor plans must prove the named authority "
-                "against the source graph or explicitly declare the new boundary."
-            ),
-            capability_gap=(
-                "proof-carrying authority claim resolved by source-index target or "
-                "declare_authority operation"
-            ),
-            relation_context=(
-                "codemod plan asserts an authority boundary without an actionable "
-                "source proof edge"
-            ),
-            confidence=ConfidenceLevel.HIGH,
-            certification=CertificationLevel.CERTIFIED,
-            detector_id=cls.detector_id,
-            summary=summary,
-            evidence=(
-                CodemodPlanEvidenceLocation.authority_claim(
-                    recipe_id,
-                    evidence_symbol,
-                ),
-            ),
-        )
+        ),
+    )
 
 
 @dataclass(frozen=True)
@@ -155,22 +145,18 @@ class AuthorityClaimResolutionPreflightDetail(DataclassJsonReport):
     findings: tuple[RefactorFinding, ...]
 
 
-class AstTargetAuthorityClaim:
-    """Authority claim derived from a concrete source-index AST target."""
-
-    @staticmethod
-    def from_target(
-        target: AstTargetDigest,
-        *,
-        authority_kind: SemanticAuthorityKind | None = None,
-    ) -> AuthorityClaim:
-        return AuthorityClaim(
-            claimed_symbol=target.name,
-            authority_kind=authority_kind,
-            file_path=target.file_path,
-            qualname=target.qualname,
-            authority_id=target.target_id,
-        )
+def ast_target_authority_claim_from_target(
+    target: AstTargetDigest,
+    *,
+    authority_kind: SemanticAuthorityKind | None = None,
+) -> AuthorityClaim:
+    return AuthorityClaim(
+        claimed_symbol=target.name,
+        authority_kind=authority_kind,
+        file_path=target.file_path,
+        qualname=target.qualname,
+        authority_id=target.target_id,
+    )
 
 
 @dataclass(frozen=True)

@@ -34,23 +34,7 @@ from nominal_refactor_advisor.move_string_audit import (
     moved_module_names_for_result,
     rewrite_and_audit_moved_module_strings,
 )
-from nominal_refactor_advisor.codemod_arguments import (
-    AdoptMixinArguments,
-    BindLeadingArgArguments,
-    CodemodArguments,
-    ComposeBasesArguments,
-    DEFAULT_CLOSURE_MAX_SYMBOLS,
-    ExtractArguments,
-    ExtractMixinArguments,
-    HoistBaseArguments,
-    MoveArguments,
-    MovePackageArguments,
-    RebaseClassArguments,
-    RenameMemberArguments,
-    RenameParamArguments,
-    ReplacePatternArguments,
-    add_shared_codemod_flags,
-)
+from nominal_refactor_advisor.codemod_arguments import AdoptMixinArguments, BindLeadingArgArguments, CodemodArguments, ComposeBasesArguments, DEFAULT_CLOSURE_MAX_SYMBOLS, ExtractArguments, ExtractMixinArguments, HoistBaseArguments, MoveArguments, MovePackageArguments, RenameMemberArguments, RenameParamArguments, ReplacePatternArguments, add_shared_codemod_flags
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import AllRows, FirstRows, ResultLimit
@@ -2577,8 +2561,10 @@ class HoistBaseCodemodVerb(HoistBaseArguments, SingleOperationCodemodVerb):
         )
 
 
-class RebaseClassCodemodVerb(RebaseClassArguments, CodemodCliVerb):
+class RebaseClassCodemodVerb(CodemodCliVerb):
 
+    verb_name = "rebase-class"
+    help_text = "Replace one base of a class with another class (scanned or installed), proving C3 and member owners, wiring the import and pruning the old one"
     @classmethod
     def build_operations(
         cls,
@@ -2588,6 +2574,12 @@ class RebaseClassCodemodVerb(RebaseClassArguments, CodemodCliVerb):
         return (
             rebase_class_operation(args.target, args.old_base, args.new_base, snapshot=snapshot),
         )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target", help="Class to rebase: `file.py:Class` or `pkg.mod:Class`")
+        parser.add_argument("--from", dest="old_base", required=True, help="The base to replace: `pkg.mod:Base`, `pkg.mod.Base` or `file.py:Base`")
+        parser.add_argument("--to", dest="new_base", required=True, help="The base to put in its place: `pkg.mod:Base`, `pkg.mod.Base` or `file.py:Base`")
 
 
 class AdoptMixinCodemodVerb(AdoptMixinArguments, CodemodCliVerb):

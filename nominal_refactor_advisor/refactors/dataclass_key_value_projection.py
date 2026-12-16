@@ -6,7 +6,9 @@ from dataclasses import dataclass
 from nominal_refactor_advisor.refactors.function_projection_targets import (
     FunctionReturnProjectionTarget,
     ReturnKeyValueSequenceProjectionTarget,
-    ReturnKeyValueSequenceProjectionTargetAuthority,
+    from_function_location,
+    from_return_node,
+    return_key_value_sequence_projection_target_authority_field_value,
 )
 from nominal_refactor_advisor.refactors.dataclass_projection import (
     DataclassAuthorityMappingRecipeBuilder,
@@ -109,7 +111,7 @@ class DataclassKeyValueSequenceProjectionDerivation(
         boundary: DataclassProjectionBoundary,
         return_node: ast.Return,
     ) -> DataclassKeyValueSequenceProjectionCandidate | None:
-        projection = ReturnKeyValueSequenceProjectionTargetAuthority.from_return_node(
+        projection = from_return_node(
             boundary.function,
             return_node,
             boundary.authority.field_names,
@@ -262,7 +264,7 @@ class DataclassKeyValueSequenceProjectionMappingRecipeBuilder(
             field_value is not None and field_value.field_name in field_names
             for element in function_return.return_node.value.elts
             for field_value in (
-                ReturnKeyValueSequenceProjectionTargetAuthority.field_value(element),
+                return_key_value_sequence_projection_target_authority_field_value(element),
             )
         )
 
@@ -271,7 +273,7 @@ class DataclassKeyValueSequenceProjectionMappingRecipeBuilder(
         seed: SemanticMirrorRecipeSeedLocations,
         source_path: str,
     ) -> ReturnKeyValueSequenceProjectionTarget | None:
-        return ReturnKeyValueSequenceProjectionTargetAuthority.from_function_location(
+        return from_function_location(
             self,
             source_path=source_path,
             function_qualname=seed.projection.subject_symbol,

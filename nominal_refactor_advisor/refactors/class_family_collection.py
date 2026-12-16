@@ -24,7 +24,9 @@ from nominal_refactor_advisor.refactors.class_base import ClassAuthorityReferenc
 from nominal_refactor_advisor.refactors.authority_extraction import (
     SourceDerivedAuthorityProjectionOperation,
 )
-from nominal_refactor_advisor.codemod_authority_claims import AstTargetAuthorityClaim
+from nominal_refactor_advisor.codemod_authority_claims import (
+    ast_target_authority_claim_from_target,
+)
 from nominal_refactor_advisor.codemod_runtime import (
     CodemodSourceSnapshot,
     RefactorRecipe,
@@ -674,7 +676,7 @@ class ClassFamilyCollectionDerivation(SemanticMirrorOperationTargets):
                 "Class-family authority and projection module must expose exactly "
                 f"one complete literal collection; found {len(candidates)}"
             )
-        PositionalCollectionReads.require_none(context, candidates[0])
+        require_none(context, candidates[0])
         return cls(
             authority=site.authority,
             projection_module=projection_module,
@@ -702,27 +704,20 @@ class ClassFamilyCollectionDerivation(SemanticMirrorOperationTargets):
             edits.extend(owner.required_import_mutations(self.projection_path, import_source=self.import_source, default_rationale='Import the class-family authority.'))
 
 
-class PositionalCollectionReads:
-    """A collection read by position gives each position a role: `row_tones[alternate]`
-    picks the plain or the alternate tone. Equal to the family today, it still
-    declares which member plays which role, a fact the family does not hold, so a
-    new member would silently shift or overflow it (paper1 Thm 4.8)."""
-
-    @staticmethod
-    def require_none(
-        context: CodemodSelectorContext, candidate: ClassFamilyCollectionCandidate
-    ) -> None:
-        name = candidate.assignment_name
-        for path, module in context.module_nodes_by_file_path.items():
-            for node in ast.walk(module):
-                match node:
-                    case ast.Subscript(
-                        value=ast.Attribute(attr=read) | ast.Name(id=read), slice=index
-                    ) if read == name and not isinstance(index, ast.Slice):
-                        raise ValueError(
-                            f"`{name}` is read by position at {path}:{node.lineno}: "
-                            "each position is a role the family does not declare"
-                        )
+def require_none(
+    context: CodemodSelectorContext, candidate: ClassFamilyCollectionCandidate
+) -> None:
+    name = candidate.assignment_name
+    for path, module in context.module_nodes_by_file_path.items():
+        for node in ast.walk(module):
+            match node:
+                case ast.Subscript(
+                    value=ast.Attribute(attr=read) | ast.Name(id=read), slice=index
+                ) if read == name and not isinstance(index, ast.Slice):
+                    raise ValueError(
+                        f"`{name}` is read by position at {path}:{node.lineno}: "
+                        "each position is a role the family does not declare"
+                    )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -854,7 +849,7 @@ class ClassFamilyCollectionSemanticMirrorRecipeBuilder(
                 reason="Derive subclass collection from the class-family authority.",
             )
             .with_authority_claim(
-                AstTargetAuthorityClaim.from_target(
+                ast_target_authority_claim_from_target(
                     self.targets.authority,
                     authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
                 )

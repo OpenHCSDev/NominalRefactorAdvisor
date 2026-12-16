@@ -103,115 +103,111 @@ def _answers_another_fact(caller: str, callee: str) -> bool:
     return not caller.startswith("_") and not callee.startswith("_") and caller != callee
 
 
-class BoundArgumentFamilies:
-    """The families of one index, with their co-call scopes and derived pairs."""
+def _bound_argument_families_introducer(index: RepositoryQueryIndex, method_fqn: str) -> str:
+    """The topmost class in the declaring class's MRO that declares the method."""
+    cls, _, name = method_fqn.rpartition(".")
+    return next(
+        (
+            f"{ancestor}.{name}"
+            for ancestor in reversed(index.c3_mro(cls))
+            if (record := index.classes_by_fqn.get(ancestor)) is not None
+            and any(member[0] == name for member in record.members)
+        ),
+        method_fqn,
+    )
 
-    def __init__(self, index: RepositoryQueryIndex, min_methods: int) -> None:
-        self.index = index
-        self.min_methods = min_methods
 
-    def _introducer(self, method_fqn: str) -> str:
-        """The topmost class in the declaring class's MRO that declares the method."""
-        cls, _, name = method_fqn.rpartition(".")
-        return next(
-            (
-                f"{ancestor}.{name}"
-                for ancestor in reversed(self.index.c3_mro(cls))
-                if (record := self.index.classes_by_fqn.get(ancestor)) is not None
-                and any(member[0] == name for member in record.members)
-            ),
-            method_fqn,
-        )
-
-    def _groups(self) -> dict[tuple[str, str], dict[str, tuple[str, str]]]:
-        """(family root, leading parameter) -> method name -> (introducing class, annotation). A subclass that
+def _bound_argument_families_groups(index: RepositoryQueryIndex, min_methods: int) -> dict[tuple[str, str], dict[str, tuple[str, str]]]:
+    """(family root, leading parameter) -> method name -> (introducing class, annotation). A subclass that
         introduces more methods on the same parameter joins its topmost such ancestor: one
         hierarchy threading one argument is one family."""
 
-        introduced: dict[tuple[str, str], dict[str, tuple[str, str]]] = defaultdict(dict)
-        for func_fqn, (leading, annotation) in self.index.leading_params.items():
-            cls = func_fqn.rpartition(".")[0]
-            if cls in self.index.classes_by_fqn and self._introducer(func_fqn) == func_fqn:
-                introduced[(cls, leading)][func_fqn.rpartition(".")[2]] = (cls, annotation)
-        groups: dict[tuple[str, str], dict[str, tuple[str, str]]] = defaultdict(dict)
-        for (cls, leading), methods in introduced.items():
-            root = next(
-                ancestor
-                for ancestor in reversed(self.index.c3_mro(cls))
-                if (ancestor, leading) in introduced
-            )
-            groups[(root, leading)].update(methods)
-        return {key: methods for key, methods in groups.items() if len(methods) >= self.min_methods}
+    introduced: dict[tuple[str, str], dict[str, tuple[str, str]]] = defaultdict(dict)
+    for func_fqn, (leading, annotation) in index.leading_params.items():
+        cls = func_fqn.rpartition(".")[0]
+        if cls in index.classes_by_fqn and _bound_argument_families_introducer(index, func_fqn) == func_fqn:
+            introduced[(cls, leading)][func_fqn.rpartition(".")[2]] = (cls, annotation)
+    groups: dict[tuple[str, str], dict[str, tuple[str, str]]] = defaultdict(dict)
+    for (cls, leading), methods in introduced.items():
+        root = next(
+            ancestor
+            for ancestor in reversed(index.c3_mro(cls))
+            if (ancestor, leading) in introduced
+        )
+        groups[(root, leading)].update(methods)
+    return {key: methods for key, methods in groups.items() if len(methods) >= min_methods}
 
-    def _wrapper_pairs(self, methods: dict[str, tuple[str, str]]) -> tuple[WrapperPair, ...]:
-        """Methods whose whole body is a sibling family method on the same argument, with the
+
+def _bound_argument_families_wrapper_pairs(index: RepositoryQueryIndex, methods: dict[str, tuple[str, str]]) -> tuple[WrapperPair, ...]:
+    """Methods whose whole body is a sibling family method on the same argument, with the
         fallback each adds: one fact answered by two names (a lenient getter over a strict one)."""
-        pairs = (
-            WrapperPair(name, sibling, fallback)
-            for name, (introducer, _annotation) in methods.items()
-            for sibling, fallback in [
-                self.index.answered_from.get(f"{introducer}.{name}", ("", ""))
-            ]
-            if sibling in methods and sibling != name
-        )
-        return tuple(sorted(pairs, key=str))
+    pairs = (
+        WrapperPair(name, sibling, fallback)
+        for name, (introducer, _annotation) in methods.items()
+        for sibling, fallback in [
+            index.answered_from.get(f"{introducer}.{name}", ("", ""))
+        ]
+        if sibling in methods and sibling != name
+    )
+    return tuple(sorted(pairs, key=str))
 
-    def families(self) -> list[BoundArgumentFamily]:
-        index = self.index
-        groups = self._groups()
-        member_of = {
-            f"{introducer}.{name}": (cls, leading)
-            for (cls, leading), methods in groups.items()
-            for name, (introducer, _annotation) in methods.items()
-        }
-        co_called: dict[tuple[str, str], dict[tuple[str, str, str], set[str]]] = defaultdict(
-            lambda: defaultdict(set)
-        )
-        derived: dict[tuple[str, str], set[DerivedPair]] = defaultdict(set)
-        for module in index.modules:
-            for owner_key, member, _keywords, line, scope, leading_arg in module.call_shapes:
-                if not leading_arg:
-                    continue
-                func_fqn, _receiver, _bound = index.callee(owner_key, member)
-                key = member_of.get(self._introducer(func_fqn)) if func_fqn else None
-                if key is None:
-                    continue
-                caller_key = member_of.get(self._introducer(scope))
-                caller_name = scope.rpartition(".")[2]
-                if caller_key == key and leading_arg == key[1]:
-                    if _answers_another_fact(caller_name, member):
-                        derived[key].add(DerivedPair(caller_name, member))
-                    continue
-                site = (index.relpath(module.source_path), scope, leading_arg)
-                co_called[key][site].add(f"{member}@{line}")
-        rows = []
-        for (cls, leading), methods in groups.items():
-            record = index.classes_by_fqn[cls]
-            sites = [
-                f"{path} {scope.rpartition('.')[2]}: `{arg}` -> {', '.join(sorted(calls))}"
-                for (path, scope, arg), calls in sorted(co_called[(cls, leading)].items())
-                if len({call.partition('@')[0] for call in calls}) >= 2
-            ]
-            annotation = next((text for _cls, text in methods.values() if text), "")
-            rows.append(
-                BoundArgumentFamily(
-                    location=f"{index.relpath(index.module_source_path(record.owner_module))}:{record.start_line}",
-                    owner=cls,
-                    parameter=f"{leading}: {annotation}" if annotation else leading,
-                    methods=tuple(sorted(methods)),
-                    introducers=tuple(
-                        sorted({introducer.rsplit(".", 1)[-1] for introducer, _ in methods.values()})
-                    ),
-                    co_calls=tuple(sites),
-                    derived_pairs=tuple(sorted(derived[(cls, leading)], key=str)),
-                    wrapper_pairs=self._wrapper_pairs(methods),
-                    codemod_hint=BindLeadingArgArguments.example_command(
-                        target_file=str(index.module_source_path(record.owner_module)),
-                        target_class=record.local_qualname, parameter=leading, root=str(index.root),
-                    ),
-                )
+
+def bound_argument_families_families(_wrapper_index: RepositoryQueryIndex, min_methods: int) -> list[BoundArgumentFamily]:
+    index = _wrapper_index
+    groups = _bound_argument_families_groups(_wrapper_index, min_methods)
+    member_of = {
+        f"{introducer}.{name}": (cls, leading)
+        for (cls, leading), methods in groups.items()
+        for name, (introducer, _annotation) in methods.items()
+    }
+    co_called: dict[tuple[str, str], dict[tuple[str, str, str], set[str]]] = defaultdict(
+        lambda: defaultdict(set)
+    )
+    derived: dict[tuple[str, str], set[DerivedPair]] = defaultdict(set)
+    for module in index.modules:
+        for owner_key, member, _keywords, line, scope, leading_arg in module.call_shapes:
+            if not leading_arg:
+                continue
+            func_fqn, _receiver, _bound = index.callee(owner_key, member)
+            key = member_of.get(_bound_argument_families_introducer(_wrapper_index, func_fqn)) if func_fqn else None
+            if key is None:
+                continue
+            caller_key = member_of.get(_bound_argument_families_introducer(_wrapper_index, scope))
+            caller_name = scope.rpartition(".")[2]
+            if caller_key == key and leading_arg == key[1]:
+                if _answers_another_fact(caller_name, member):
+                    derived[key].add(DerivedPair(caller_name, member))
+                continue
+            site = (index.relpath(module.source_path), scope, leading_arg)
+            co_called[key][site].add(f"{member}@{line}")
+    rows = []
+    for (cls, leading), methods in groups.items():
+        record = index.classes_by_fqn[cls]
+        sites = [
+            f"{path} {scope.rpartition('.')[2]}: `{arg}` -> {', '.join(sorted(calls))}"
+            for (path, scope, arg), calls in sorted(co_called[(cls, leading)].items())
+            if len({call.partition('@')[0] for call in calls}) >= 2
+        ]
+        annotation = next((text for _cls, text in methods.values() if text), "")
+        rows.append(
+            BoundArgumentFamily(
+                location=f"{index.relpath(index.module_source_path(record.owner_module))}:{record.start_line}",
+                owner=cls,
+                parameter=f"{leading}: {annotation}" if annotation else leading,
+                methods=tuple(sorted(methods)),
+                introducers=tuple(
+                    sorted({introducer.rsplit(".", 1)[-1] for introducer, _ in methods.values()})
+                ),
+                co_calls=tuple(sites),
+                derived_pairs=tuple(sorted(derived[(cls, leading)], key=str)),
+                wrapper_pairs=_bound_argument_families_wrapper_pairs(_wrapper_index, methods),
+                codemod_hint=BindLeadingArgArguments.example_command(
+                    target_file=str(index.module_source_path(record.owner_module)),
+                    target_class=record.local_qualname, parameter=leading, root=str(index.root),
+                ),
             )
-        return sorted(rows, key=lambda row: row.strength, reverse=True)
+        )
+    return sorted(rows, key=lambda row: row.strength, reverse=True)
 
 
 class BoundArgumentsQueryVerb(SubtreeScopedQueryVerb):
@@ -243,7 +239,7 @@ class BoundArgumentsQueryVerb(SubtreeScopedQueryVerb):
         min_call_sites = int(args.min_call_sites)
         families = [
             family
-            for family in BoundArgumentFamilies(index, int(args.min_methods)).families()
+            for family in bound_argument_families_families(index, int(args.min_methods))
             if len(family.co_calls) >= min_call_sites
             if cls.in_scope(args, family.location)
         ]

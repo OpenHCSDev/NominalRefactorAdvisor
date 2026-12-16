@@ -32,19 +32,25 @@ from nominal_refactor_advisor.detectors._base import (
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactors.sibling_override_block import (
-    SiblingBlockOccurrenceSpec,
-    SiblingOverrideBlockFindingRecipeSynthesizer,
-    SiblingOverrideBlockSite,
-    _chained_blocks_in_method,
-    _module_global_names,
-)
+from nominal_refactor_advisor.refactors.sibling_override_block import SiblingBlockOccurrenceSpec, SiblingOverrideBlockSite, _chained_blocks_in_method, _module_global_names
 from nominal_refactor_advisor.restated_fact_observations import (
     RestatingSiteFamily,
     RestatingSiteModule,
 )
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.refactors.sibling_override_block import ExtractSiblingOverrideBlockOperation
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeActionKey
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
+from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
+from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
+from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
+from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
+from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 
 
 @dataclass(frozen=True)
@@ -244,7 +250,8 @@ def _find_sibling_override_blocks_from_compact(
 
 
 class SiblingOverrideBlockDetector(
-    SiblingOverrideBlockFindingRecipeSynthesizer,
+    FindingRecipeSynthesizer,
+    NominalBoundaryConcept,
     CompactClassIndexMultiProjectionDetector,
     IssueDetector,
 ):
@@ -440,6 +447,106 @@ class SiblingOverrideBlockDetector(
         return self._findings_from_sites(
             _find_sibling_override_blocks_from_compact(class_index, block_modules)
         )
+
+    def action_keys_for_finding(
+        self,
+        finding: RefactorFinding,
+    ) -> tuple[FindingRecipeActionKey, ...]:
+        return FindingRecipeActionKey.from_finding_file_subjects(
+            finding,
+            tuple(
+                (loc.file_path, f"{loc.symbol}@{loc.line}")
+                for loc in finding.evidence[:-1]
+            ),
+        )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None or len(finding.evidence) < 3:
+            return self.rejected_evaluation(
+                "extracting a sibling override block requires at least 2 sibling sites and the declaring ancestor",
+                (NeededInput.PROOF,),
+            )
+        ancestor_loc = finding.evidence[-1]
+        sibling_locs = finding.evidence[:-1]
+        if "." not in ancestor_loc.symbol:
+            return self.rejected_evaluation(
+                "ancestor evidence must name `Ancestor.method`",
+                (NeededInput.PROOF,),
+            )
+        ancestor_qualname, method_name = ancestor_loc.symbol.rsplit(".", 1)
+        snapshot = context.execution_snapshot()
+        try:
+            anc_resolved = context.resolve_source_paths((ancestor_loc.file_path,))
+        except ValueError:
+            return self.rejected_evaluation(
+                "ancestor source path could not be resolved",
+                (NeededInput.PROOF,),
+            )
+        if len(anc_resolved) != 1:
+            return self.rejected_evaluation(
+                "ancestor source path did not resolve uniquely",
+                (NeededInput.PROOF,),
+            )
+        anc_path = next(iter(anc_resolved))
+        occ_specs: list[SiblingBlockOccurrenceSpec] = []
+        for loc in sibling_locs:
+            if "." not in loc.symbol:
+                return self.rejected_evaluation(
+                    f"sibling evidence `{loc.symbol}` must name `Class.method`",
+                    (NeededInput.PROOF,),
+                )
+            sib_qual, sib_method = loc.symbol.rsplit(".", 1)
+            try:
+                resolved = context.resolve_source_paths((loc.file_path,))
+            except ValueError:
+                return self.rejected_evaluation(
+                    f"sibling source path `{loc.file_path}` could not be resolved",
+                    (NeededInput.PROOF,),
+                )
+            if len(resolved) != 1:
+                return self.rejected_evaluation(
+                    f"sibling source path `{loc.file_path}` did not resolve uniquely",
+                    (NeededInput.PROOF,),
+                )
+            occ_specs.append(
+                SiblingBlockOccurrenceSpec(
+                    file_path=next(iter(resolved)),
+                    class_qualname=sib_qual,
+                    method_name=sib_method,
+                    first_stmt_line=loc.line,
+                )
+            )
+
+        ancestor_target = SourceRewriteTarget.for_symbol(anc_path, ancestor_qualname)
+        operation = ExtractSiblingOverrideBlockOperation(
+            target=ancestor_target,
+            occurrences=tuple(occ_specs),
+        )
+        try:
+            resolved_ancestor = ResolvedClassTarget.from_rewrite_target(snapshot, ancestor_target)
+            recipe = (
+                RefactorRecipe(
+                    recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+                    reason=(
+                        f"Extract repeated chained block in sibling overrides of "
+                        f"`{ancestor_qualname}.{method_name}` into one shared helper."
+                    ),
+                )
+                .with_authority_claim(
+                    ast_target_authority_claim_from_target(
+                        resolved_ancestor,
+                        authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
+                    )
+                )
+                .with_proved_operation(operation, snapshot)
+            )
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)
 
 
 __all__ = (

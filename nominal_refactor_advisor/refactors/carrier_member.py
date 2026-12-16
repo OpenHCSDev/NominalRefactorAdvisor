@@ -43,7 +43,7 @@ from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.refactors.answered_method import (
     AnsweredField,
     AnsweredUse,
-    AttributeLookup,
+    attribute_lookup_callee_name,
 )
 
 class _TextAnnotationProbe(ShallowAstNodeProbe):
@@ -288,7 +288,7 @@ class CarrierFieldBecomesMemberOperation(RepositorySourceReprovedOperation):
 
         answered = carrier.answered
         where = f"{file_path}:{call.lineno}"
-        if AttributeLookup.callee_name(call.func) == "replace" and any(
+        if attribute_lookup_callee_name(call.func) == "replace" and any(
             keyword.arg == answered.name for keyword in call.keywords
         ):
             raise ValueError(f"{where} replaces {answered.name!r} through replace()")

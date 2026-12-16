@@ -43,12 +43,12 @@ from nominal_refactor_advisor.codemod_source_edits import (
 )
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactor_concepts import SubclassLookupFamilyConcept
 from nominal_refactor_advisor.refactors.direct_attribute_access import _class_def_for_symbol
 from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
 )
+from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 
 _DECLARED_FAMILY_NAME = "DeclaredFamily"
 _DEFAULT_DECLARED_FAMILY_MODULE = "agent_comms.nominal.declared_family"
@@ -721,7 +721,7 @@ class SubclassLookupToDeclaredFamilyOperation(RepositorySourceReprovedOperation)
 class SubclassLookupFamilyFindingRecipeSynthesizer(
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
-    SubclassLookupFamilyConcept,
+    ClassFamilyAuthorityConcept,
 ):
     """Synthesize `DeclaredFamily` migration codemods for `subclass_lookup_family` findings."""
 

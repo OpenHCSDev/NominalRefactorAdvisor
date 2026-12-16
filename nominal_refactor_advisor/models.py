@@ -788,16 +788,10 @@ class BehaviorFindingMetrics(FindingMetrics):
     pass
 
 
-class MappingFindingMetrics(FindingMetrics):
-    pass
 
 
-class RegistrationFindingMetrics(FindingMetrics):
-    pass
 
 
-class DispatchFindingMetrics(FindingMetrics):
-    pass
 
 
 @dataclass(frozen=True)
@@ -1068,7 +1062,7 @@ class WitnessCarrierMetrics(BehaviorFindingMetrics):
 
 
 @dataclass(frozen=True)
-class MappingMetrics(MappingFindingMetrics):
+class MappingMetrics(FindingMetrics):
     """Metrics for repeated projection or mapping surfaces."""
 
     mapping_site_count: int
@@ -1804,7 +1798,7 @@ class ZeroOneTupleMetrics(FunctionBasePickMetrics):
 
 
 @dataclass(frozen=True)
-class RegistrationMetrics(RegistrationFindingMetrics, DeclaredBasePickMetrics):
+class RegistrationMetrics(DeclaredBasePickMetrics):
     """Metrics for manual or duplicated class-registration surfaces."""
 
     registration_site_count: int
@@ -1863,7 +1857,7 @@ class SentinelSimulationMetrics(FindingMetrics):
     branch_site_count: int
 
 
-class CountedDispatchMetrics(DispatchFindingMetrics, metaclass=AutoRegisterMeta):
+class CountedDispatchMetrics(FindingMetrics, metaclass=AutoRegisterMeta):
     """Shared dispatch-count substrate for dispatch-oriented findings."""
 
     __registry_key__ = "count_field_name"
@@ -1948,15 +1942,11 @@ class DispatchCountMetrics(CountedDispatchMetrics):
     )
 
 
-@dataclass(frozen=True)
-class CallSiteCountMetric:
-    """Nominal carrier for call-site count evidence."""
 
+
+@dataclass(frozen=True)
+class OrchestrationMetrics(BehaviorFindingMetrics):
     call_site_count: int
-
-
-@dataclass(frozen=True)
-class OrchestrationMetrics(CallSiteCountMetric, BehaviorFindingMetrics):
     function_line_count: int
     branch_site_count: int
     parameter_count: int

@@ -13,6 +13,7 @@ from collections.abc import (
     Mapping,
 )
 from dataclasses import dataclass, fields
+from doctest import DocTestParser
 from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import ClassVar, cast
@@ -50,14 +51,14 @@ from nominal_refactor_advisor.refactors.module_move_registration_wiring import (
 )
 from nominal_refactor_advisor.refactors.module_move_sibling_data import (
     _ModuleSiblingData,
-    _ProjectManifests,
+    project_manifests_governing,
 )
 from nominal_refactor_advisor.source_identity import PACKAGE_INIT_FILE_NAME
 from nominal_refactor_advisor.ast_tools import (
     ModuleAnnotationEvaluationMode,
     ParsedModule,
+    ParsedModuleFact,
 )
-from nominal_refactor_advisor.module_docstrings import ModuleProseDocstrings
 from nominal_refactor_advisor.module_node_index import (
     ModuleImportStatements,
     ModuleNodeIndex,
@@ -160,6 +161,36 @@ from nominal_refactor_advisor.public_exports import (
     module_public_export_contract,
 )
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
+
+
+@dataclass(frozen=True)
+class ModuleProseDocstrings(ParsedModuleFact):
+    """Original Python docstring nodes with no executable doctest examples."""
+
+    constants: frozenset[ast.Constant]
+
+    @classmethod
+    def derive(cls, parsed_module: ParsedModule) -> ModuleProseDocstrings:
+        constants: set[ast.Constant] = set()
+        parser = DocTestParser()
+        for node in ast.walk(parsed_module.module):
+            match node:
+                case (
+                    ast.Module(body=body)
+                    | ast.ClassDef(body=body)
+                    | ast.FunctionDef(body=body)
+                    | ast.AsyncFunctionDef(body=body)
+                ):
+                    if body:
+                        match body[0]:
+                            case ast.Expr(value=ast.Constant(value=str() as text) as constant):
+                                if not parser.get_examples(text):
+                                    constants.add(constant)
+        return cls(frozenset(constants))
+
+    def excluding(self, constants: Iterable[ast.Constant]) -> tuple[ast.Constant, ...]:
+        """Keep runtime candidates by original node identity, never equal text."""
+        return tuple(node for node in constants if node not in self.constants)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -3613,42 +3644,37 @@ class _ScriptEntry:
         return frozenset(loads - bound - builtin - {"__name__"})
 
 
-class _GluedModuleName:
-    """`f"...pkg.{name}"`: a dotted constant prefix with one name formatted onto it."""
+_PREFIX = re.compile(r"(?<![\w.])([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\.)$")
 
-    _PREFIX = re.compile(r"(?<![\w.])([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\.)$")
+def sites(index: ModuleNodeIndex) -> Iterator[tuple[ast.JoinedStr, str, str]]:
+    for node in index.parents:
+        match node:
+            case ast.JoinedStr(values=values):
+                pass
+            case _:
+                continue
+        for before, part, after in zip(values, values[1:], (*values[2:], None)):
+            match before, part, after:
+                case (
+                    ast.Constant(value=str(text)),
+                    ast.FormattedValue(value=ast.Name(id=name), format_spec=None),
+                    None | ast.Constant(value=str()),
+                ) if (found := _PREFIX.search(text)) and not (
+                    after is not None and re.match(r"[\w.]", after.value)
+                ):
+                    yield node, found.group(1), name
 
-    @classmethod
-    def sites(cls, index: ModuleNodeIndex) -> Iterator[tuple[ast.JoinedStr, str, str]]:
-        for node in index.parents:
-            match node:
-                case ast.JoinedStr(values=values):
-                    pass
-                case _:
-                    continue
-            for before, part, after in zip(values, values[1:], (*values[2:], None)):
-                match before, part, after:
-                    case (
-                        ast.Constant(value=str(text)),
-                        ast.FormattedValue(value=ast.Name(id=name), format_spec=None),
-                        None | ast.Constant(value=str()),
-                    ) if (found := cls._PREFIX.search(text)) and not (
-                        after is not None and re.match(r"[\w.]", after.value)
-                    ):
-                        yield node, found.group(1), name
+def bound_literals(
+    index: ModuleNodeIndex, node: ast.AST, name: str
+) -> tuple[ast.Constant, ...] | None:
+    """The string literals `name` takes where `node` reads it, or None when
+    the nearest binding is not a parametrize value or a literal iterable."""
 
-    @classmethod
-    def bound_literals(
-        cls, index: ModuleNodeIndex, node: ast.AST, name: str
-    ) -> tuple[ast.Constant, ...] | None:
-        """The string literals `name` takes where `node` reads it, or None when
-        the nearest binding is not a parametrize value or a literal iterable."""
-
-        while (node := index.parents.get(node)) is not None:
-            binding = _NameBinding.decoded(node)
-            if binding.binds(name):
-                return binding.literals(name)
-        return None
+    while (node := index.parents.get(node)) is not None:
+        binding = _NameBinding.decoded(node)
+        if binding.binds(name):
+            return binding.literals(name)
+    return None
 
 
 class _NameBinding(ForeignAdapter):
@@ -3810,112 +3836,91 @@ class _ListRow(_TupleRow):
     adapts = ast.List
 
 
-class _ProjectScripts:
-    """The executable scripts a governing project ships: files under the
-    manifest's directory with a shebang and the execute bit, outside hidden,
-    virtual-environment and dependency directories. A script that runs a module
-    by path or by `-m` names it in its text."""
+skipped_directories: frozenset[str] = frozenset(
+    ("node_modules", "__pycache__", "venv")
+)
 
-    skipped_directories: ClassVar[frozenset[str]] = frozenset(
-        ("node_modules", "__pycache__", "venv")
-    )
+def governing(manifests: Iterable[Path]) -> tuple[Path, ...]:
+    scripts: set[Path] = set()
+    for manifest in manifests:
+        for directory, subdirectories, files in os.walk(manifest.parent):
+            subdirectories[:] = [
+                name
+                for name in subdirectories
+                if not name.startswith(".") and name not in skipped_directories
+            ]
+            for name in files:
+                path = Path(directory) / name
+                if path.suffix != ".py" and os.access(path, os.X_OK) and _has_shebang(path):
+                    scripts.add(path)
+    return tuple(sorted(scripts))
 
-    @classmethod
-    def governing(cls, manifests: Iterable[Path]) -> tuple[Path, ...]:
-        scripts: set[Path] = set()
-        for manifest in manifests:
-            for directory, subdirectories, files in os.walk(manifest.parent):
-                subdirectories[:] = [
-                    name
-                    for name in subdirectories
-                    if not name.startswith(".") and name not in cls.skipped_directories
-                ]
-                for name in files:
-                    path = Path(directory) / name
-                    if path.suffix != ".py" and os.access(path, os.X_OK) and cls._has_shebang(path):
-                        scripts.add(path)
-        return tuple(sorted(scripts))
-
-    @staticmethod
-    def _has_shebang(path: Path) -> bool:
-        with path.open("rb") as script:
-            return script.read(2) == b"#!"
+def _has_shebang(path: Path) -> bool:
+    with path.open("rb") as script:
+        return script.read(2) == b"#!"
 
 
-class _ScriptCode:
-    """Offsets of a script's code: everything but its comments. A `#` starts a
-    comment at the start of a line or after whitespace, outside quotes; the
-    shebang is one."""
-
-    @staticmethod
-    def spans(source: str) -> Iterator[tuple[int, int]]:
-        start = index = 0
-        quote = ""
-        previous = "\n"
-        while index < len(source):
-            character = source[index]
-            if quote:
-                if character == "\\" and quote == '"':
-                    index += 1
-                elif character == quote:
-                    quote = ""
-            elif character in "\"'":
-                quote = character
-            elif character == "#" and previous.isspace():
-                yield start, index
-                newline = source.find("\n", index)
-                index = start = len(source) if newline < 0 else newline
-                previous = "\n"
-                continue
-            previous = character
-            index += 1
-        yield start, len(source)
-
-
-class _TomlStrings:
-    """Offsets of every string's text in a TOML document: basic and literal,
-    single- and multi-line, skipping comments."""
-
-    @staticmethod
-    def content_spans(source: str) -> Iterator[tuple[int, int]]:
-        index = 0
-        while index < len(source):
-            character = source[index]
-            if character == "#":
-                newline = source.find("\n", index)
-                index = len(source) if newline < 0 else newline
-            elif source.startswith(('"""', "'''"), index):
-                delimiter = source[index : index + 3]
-                end = _TomlStrings._closing(source, index + 3, delimiter)
-                yield index + 3, end
-                index = end + 3
-            elif character in "\"'":
-                end = _TomlStrings._closing(source, index + 1, character)
-                yield index + 1, end
-                index = end + 1
-            else:
+def spans(source: str) -> Iterator[tuple[int, int]]:
+    start = index = 0
+    quote = ""
+    previous = "\n"
+    while index < len(source):
+        character = source[index]
+        if quote:
+            if character == "\\" and quote == '"':
                 index += 1
+            elif character == quote:
+                quote = ""
+        elif character in "\"'":
+            quote = character
+        elif character == "#" and previous.isspace():
+            yield start, index
+            newline = source.find("\n", index)
+            index = start = len(source) if newline < 0 else newline
+            previous = "\n"
+            continue
+        previous = character
+        index += 1
+    yield start, len(source)
 
-    @classmethod
-    def entry_point_group_spans(cls, source: str) -> Iterator[tuple[int, int]]:
-        """Quoted PEP 621 group keys in table headers, never values or prose."""
-        for start, end in cls.content_spans(source):
-            line_start = source.rfind("\n", 0, start) + 1
-            line_end = source.find("\n", end)
-            line_end = len(source) if line_end < 0 else line_end
-            prefix = source[line_start : start - 1].strip()
-            suffix = source[end + 1 : line_end].partition("#")[0].strip()
-            if re.fullmatch(r"\[\s*project\s*\.\s*entry-points\s*\.\s*", prefix) and suffix == "]":
-                yield start, end
 
-    @staticmethod
-    def _closing(source: str, start: int, delimiter: str) -> int:
-        index = start
-        while not source.startswith(delimiter, index):
-            if index >= len(source):
-                raise ValueError(f"Unterminated TOML string at offset {start}")
-            index += 2 if delimiter[0] == '"' and source[index] == "\\" else 1
-        return index
+def content_spans(source: str) -> Iterator[tuple[int, int]]:
+    index = 0
+    while index < len(source):
+        character = source[index]
+        if character == "#":
+            newline = source.find("\n", index)
+            index = len(source) if newline < 0 else newline
+        elif source.startswith(('"""', "'''"), index):
+            delimiter = source[index : index + 3]
+            end = _closing(source, index + 3, delimiter)
+            yield index + 3, end
+            index = end + 3
+        elif character in "\"'":
+            end = _closing(source, index + 1, character)
+            yield index + 1, end
+            index = end + 1
+        else:
+            index += 1
+
+def entry_point_group_spans(source: str) -> Iterator[tuple[int, int]]:
+    """Quoted PEP 621 group keys in table headers, never values or prose."""
+    for start, end in content_spans(source):
+        line_start = source.rfind("\n", 0, start) + 1
+        line_end = source.find("\n", end)
+        line_end = len(source) if line_end < 0 else line_end
+        prefix = source[line_start : start - 1].strip()
+        suffix = source[end + 1 : line_end].partition("#")[0].strip()
+        if re.fullmatch(r"\[\s*project\s*\.\s*entry-points\s*\.\s*", prefix) and suffix == "]":
+            yield start, end
+
+def _closing(source: str, start: int, delimiter: str) -> int:
+    index = start
+    while not source.startswith(delimiter, index):
+        if index >= len(source):
+            raise ValueError(f"Unterminated TOML string at offset {start}")
+        index += 2 if delimiter[0] == '"' and source[index] == "\\" else 1
+    return index
 
 
 @dataclass(frozen=True)
@@ -4007,10 +4012,10 @@ class _ModuleIdentityStrings:
         return source_suffixes
 
     def project_manifests(self, context: CodemodSelectorContext) -> tuple[Path, ...]:
-        return _ProjectManifests.governing(context.execution_snapshot().sources_by_file_path)
+        return project_manifests_governing(context.execution_snapshot().sources_by_file_path)
 
     def manifest_string_spans(self, source: str) -> Iterable[tuple[int, int]]:
-        return _TomlStrings.content_spans(source)
+        return content_spans(source)
 
     def manifest_edits(
         self,
@@ -4058,11 +4063,11 @@ class _ModuleIdentityStrings:
 
         manifests = self.project_manifests(context)
         edits: list[TextFileEdit] = []
-        for script in _ProjectScripts.governing(manifests):
+        for script in governing(manifests):
             source = context.execution_snapshot().text_file(script).required_text(script)
             replacements = tuple(
                 replacement
-                for start, end in _ScriptCode.spans(source)
+                for start, end in spans(source)
                 for replacement in self.string_replacements(
                     context,
                     f"{script.as_posix()!r}:{source.count(chr(10), 0, start) + 1}",
@@ -4202,11 +4207,11 @@ class _ModuleIdentityStrings:
         that remainder, refuses instead of leaving the string behind."""
 
         replacements: list[SourceTextSpanReplacement] = []
-        for joined, prefix, name in _GluedModuleName.sites(index):
+        for joined, prefix, name in sites(index):
             if not self.source_module_name.startswith(prefix):
                 continue
             remainder = self.source_module_name[len(prefix):]
-            literals = _GluedModuleName.bound_literals(index, joined, name)
+            literals = bound_literals(index, joined, name)
             if literals is None:
                 if any(node.value == remainder for node in index.string_constants):
                     raise ValueError(

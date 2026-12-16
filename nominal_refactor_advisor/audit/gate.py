@@ -30,12 +30,7 @@ from pathlib import Path
 from metaclass_registry.mro_dispatch import MroDispatch, handles
 
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
-from nominal_refactor_advisor.json_reports import (
-    DataclassJsonReport,
-    JsonText,
-    json_report_object,
-    json_report_property,
-)
+from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_object, json_report_property
 from nominal_refactor_advisor.audit.family import Family
 from nominal_refactor_advisor.audit.lexical import (
     DecoratorBinding,
@@ -46,6 +41,8 @@ from nominal_refactor_advisor.audit.lexical import (
 from nominal_refactor_advisor.audit.measures import Measure, WholeModule, parsed, scoped
 from nominal_refactor_advisor.audit.project import Project
 from nominal_refactor_advisor.audit.repository import ChangedPaths, ChangedSource
+from nominal_refactor_advisor.json_reports import JsonMappingKey
+from nominal_refactor_advisor.json_reports import JsonReportValueProjection
 
 
 class Side(Family, ABC, root=True, affix="Side"):
@@ -175,7 +172,7 @@ class Compared(Measure, Runner[P]):
 
 
 @dataclass(frozen=True)
-class MeasureCount(JsonText):
+class MeasureCount(JsonMappingKey, ABC):
     """What one reported count counts: here, a measure's total over the change. Its text is
     only the report's key and its order; the comparison matches the record."""
 
@@ -210,6 +207,13 @@ class MeasureCount(JsonText):
             at = identity.moved(changed)
             result[at] = result.get(at, 0) + count
         return result
+
+    def project_json_value(self, projection: JsonReportValueProjection) -> str:
+        del projection
+        return self.text
+
+    def project_json_key(self) -> str:
+        return self.text
 
 
 @dataclass(frozen=True)

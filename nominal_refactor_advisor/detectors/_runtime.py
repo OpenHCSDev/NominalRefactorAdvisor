@@ -77,27 +77,11 @@ from nominal_refactor_advisor.codemod_foreign_adapter_source import (
 from nominal_refactor_advisor.codemod_static_projection_source import (
     StaticProjectionCallModuleFamily,
 )
-from nominal_refactor_advisor.codemod_foreign_family_recipe import (
-    ForeignAdapterBindChainFindingRecipeSynthesizer,
-    StaticProjectionAdapterFindingRecipeSynthesizer,
-    ForeignFamilyRoutableFilterFindingRecipeSynthesizer,
-    ForeignFamilySiteFindingRecipeSynthesizer,
-)
 from nominal_refactor_advisor.codemod_foreign_family_source import (
     ForeignFamilyFilterModuleFamily,
 )
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    KeyedMirrorFindingRecipeSynthesizer,
-    ParallelMirroredLeafFamilyFindingRecipeSynthesizer,
-    SemanticMirrorFindingRecipeEvaluator,
-    SourceDesignLeadRecipeSynthesizer,
-    TypedMirrorFindingRecipeSynthesizer,
-)
-from nominal_refactor_advisor.refactors.latent_roster import (
-    LatentImplementationRosterFindingRecipeSynthesizer,
-    concrete_descendants_of,
-    is_effectively_abstract_class,
-)
+from nominal_refactor_advisor.refactors.finding_recipes import KeyedMirrorFindingRecipeSynthesizer, ParallelMirroredLeafFamilyFindingRecipeSynthesizer, SemanticMirrorFindingRecipeEvaluator, SourceDesignLeadRecipeSynthesizer
+from nominal_refactor_advisor.refactors.latent_roster import concrete_descendants_of, is_effectively_abstract_class
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.installed_owners import RegistrationOwners
 from nominal_refactor_advisor.owner_candidates import OwnerCandidate, ranked
@@ -115,10 +99,7 @@ from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.autoregister import (
     ManualClassRegistrationFindingRecipeSynthesizer,
 )
-from nominal_refactor_advisor.refactors.dispatch_polymorphism import (
-    LiteralDispatchLeadRecipeSynthesizer,
-    NumericLiteralDispatchFindingRecipeSynthesizer,
-)
+from nominal_refactor_advisor.refactors.dispatch_polymorphism import LiteralDispatchLeadRecipeSynthesizer
 from nominal_refactor_advisor.refactors.hand_rolled_registration import (
     HandRolledRegistrationFindingRecipeSynthesizer,
 )
@@ -127,9 +108,9 @@ from nominal_refactor_advisor.refactors.repeated_builder import (
 )
 from nominal_refactor_advisor.registration_facets import CompactManualSubclassRosterRoot
 from nominal_refactor_advisor.semantic_identity import (
-    InheritanceIdentityAttributeProjection,
-    SemanticIdentifierTokenProjection,
     SemanticRoleIdentityToken,
+    inheritance_identity_attribute_projection_common_names,
+    semantic_identifier_token_projection_project,
 )
 from nominal_refactor_advisor.semantic_algebra import ObjectFamilyShape
 from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
@@ -198,6 +179,32 @@ from nominal_refactor_advisor.detectors._helpers import (
 )
 from nominal_refactor_advisor.detectors._substrate_support import _constant_string
 from nominal_refactor_advisor.detectors._base import high_confidence_certified_spec
+from nominal_refactor_advisor.refactors.function_operations import FoldAdapterBindChainOperation
+from nominal_refactor_advisor.codemod import ForeignAdapterBindChainConcept
+from nominal_refactor_advisor.codemod import ForeignFamilyRoutingConcept
+from nominal_refactor_advisor.refactors.function_operations import RouteForeignFamilyFilterOperation
+from nominal_refactor_advisor.source_index import AstTargetNodeKind
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.refactors.function_operations import ProjectStaticCallsToAdapterOperation
+from nominal_refactor_advisor.codemod_target_selectors import SourceIndexTargetSelector
+from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
+from nominal_refactor_advisor.codemod import StaticProjectionAdapterConcept
+from nominal_refactor_advisor.observation_shapes import StaticProjectionSiteShape
+from nominal_refactor_advisor.refactors.latent_roster import DeriveLatentImplementationRosterOperation
+from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.latent_roster import LatentRosterDerivationProof
+from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
+from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
+from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
+from nominal_refactor_advisor.refactors.finding_recipes import DescentFindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.projection_descent import TypedMirror
+from nominal_refactor_advisor.refactors.dispatch_polymorphism import LiteralDispatchFindingRecipeSynthesizer
+from nominal_refactor_advisor.needed_input import NeedsInput
+from nominal_refactor_advisor.observation_families import ShapeFamily
 
 
 class LiteralDispatchFindingFactory:
@@ -292,187 +299,173 @@ class FormalBoundaryStringRegistryConstant:
     line: int
 
 
-class FormalBoundaryStringRegistryAuthority:
-    @classmethod
-    def module_constants(
-        cls,
-        module: ParsedModule,
-    ) -> tuple[FormalBoundaryStringRegistryConstant, ...]:
-        statements = tuple(
-            statement
-            for statement in module.module.body
-            if isinstance(statement, (ast.Assign, ast.AnnAssign))
-        )
-        constants = cls.constants_from_statements(statements)
-        if not constants:
-            return ()
-        calls = tuple(
-            node
-            for node in ast.walk(module.module)
-            if isinstance(node, ast.Call) and cls.is_registry_call(node)
-        )
-        if not cls.has_formal_boundary_consumer(calls, constants):
-            return ()
-        return constants
+def module_constants(
+    module: ParsedModule,
+) -> tuple[FormalBoundaryStringRegistryConstant, ...]:
+    statements = tuple(
+        statement
+        for statement in module.module.body
+        if isinstance(statement, (ast.Assign, ast.AnnAssign))
+    )
+    constants = constants_from_statements(statements)
+    if not constants:
+        return ()
+    calls = tuple(
+        node
+        for node in ast.walk(module.module)
+        if isinstance(node, ast.Call) and is_registry_call(node)
+    )
+    if not has_formal_boundary_consumer(calls, constants):
+        return ()
+    return constants
 
-    @classmethod
-    def constants_from_statements(
-        cls,
-        statements: Sequence[ast.stmt],
-    ) -> tuple[FormalBoundaryStringRegistryConstant, ...]:
-        constants: list[FormalBoundaryStringRegistryConstant] = []
-        for statement in statements:
-            assignment_targets: tuple[ast.AST, ...]
-            assignment_value: ast.AST | None
-            assignment_statement = AssignmentStatement.decoded(statement)
-            if assignment_statement is None:
-                continue
-            assignment_targets = assignment_statement.targets
-            assignment_value = assignment_statement.value
-            if assignment_value is None:
-                continue
-            value = _constant_string(assignment_value)
-            if value is None:
-                continue
-            for target in assignment_targets:
-                for target_name in cls.target_names(target):
-                    if cls.is_registry_constant(target_name, value):
-                        constants.append(
-                            FormalBoundaryStringRegistryConstant(
-                                target_name=target_name,
-                                value=value,
-                                line=statement.lineno,
-                            )
+def constants_from_statements(
+    statements: Sequence[ast.stmt],
+) -> tuple[FormalBoundaryStringRegistryConstant, ...]:
+    constants: list[FormalBoundaryStringRegistryConstant] = []
+    for statement in statements:
+        assignment_targets: tuple[ast.AST, ...]
+        assignment_value: ast.AST | None
+        assignment_statement = AssignmentStatement.decoded(statement)
+        if assignment_statement is None:
+            continue
+        assignment_targets = assignment_statement.targets
+        assignment_value = assignment_statement.value
+        if assignment_value is None:
+            continue
+        value = _constant_string(assignment_value)
+        if value is None:
+            continue
+        for target in assignment_targets:
+            for target_name in formal_boundary_string_registry_authority_target_names(target):
+                if is_registry_constant(target_name, value):
+                    constants.append(
+                        FormalBoundaryStringRegistryConstant(
+                            target_name=target_name,
+                            value=value,
+                            line=statement.lineno,
                         )
-        return tuple(constants)
+                    )
+    return tuple(constants)
 
-    @classmethod
-    def has_formal_boundary_consumer(
-        cls,
-        calls: Sequence[ast.Call],
-        constants: tuple[FormalBoundaryStringRegistryConstant, ...],
-    ) -> bool:
+def has_formal_boundary_consumer(
+    calls: Sequence[ast.Call],
+    constants: tuple[FormalBoundaryStringRegistryConstant, ...],
+) -> bool:
+    constant_names = frozenset(constant.target_name for constant in constants)
+    if not constant_names:
+        return False
+    return any(call_consumes_constant(node, constant_names) for node in calls)
+
+def is_registry_call(node: ast.Call) -> bool:
+    call_name = ast.unparse(node.func).lower()
+    return any(
+        token in call_name
+        for token in _FORMAL_BOUNDARY_LITERAL_REGISTRY_CALL_TOKENS
+    )
+
+def formal_boundary_string_registry_authority_target_names(target: ast.AST) -> tuple[str, ...]:
+    if isinstance(target, ast.Name):
+        return (target.id,)
+    if isinstance(target, (ast.Tuple, ast.List)):
+        return tuple(
+            element.id for element in target.elts if isinstance(element, ast.Name)
+        )
+    return ()
+
+def is_registry_constant(target_name: str, value: str) -> bool:
+    boundary_tokens = frozenset(
+        (
+            *semantic_identifier_token_projection_project(target_name),
+            *semantic_identifier_token_projection_project(value),
+        )
+    )
+    return bool(
+        boundary_tokens & _FORMAL_BOUNDARY_LITERAL_REGISTRY_CALL_TOKENS
+    ) and bool(boundary_tokens & _FORMAL_BOUNDARY_STRING_ID_TOKENS)
+
+def call_consumes_constant(
+    node: ast.Call,
+    constant_names: frozenset[str],
+) -> bool:
+    return any(
+        isinstance(child, ast.Name) and child.id in constant_names
+        for child in ast.walk(node)
+    )
+
+def source_constants(
+    source_module: SourceModule,
+    syntax_index: NativePythonSyntaxIndex,
+) -> list[FormalBoundaryPythonStringConstant] | None:
+    """Collect formal-boundary constants without materializing a module AST."""
+
+    if not syntax_index.is_complete:
+        return None
+    try:
+        statements = tuple(
+            syntax_index.statement_for(node)
+            for node in syntax_index.top_level_assignment_statements()
+            if native_assignment_may_declare_constant(syntax_index, node)
+        )
+        constants = constants_from_statements(statements)
+        if not constants:
+            return []
         constant_names = frozenset(constant.target_name for constant in constants)
-        if not constant_names:
-            return False
-        return any(cls.call_consumes_constant(node, constant_names) for node in calls)
+        calls: list[ast.Call] = []
+        for call_node in sorted(
+            syntax_index.common_captures().calls,
+            key=lambda node: (node.start_byte, -node.end_byte),
+        ):
+            function = call_node.child_by_field_name("function")
+            if function is None:
+                continue
+            function_source = (
+                syntax_index.source_for(function).decode("utf-8").lower()
+            )
+            if not any(
+                token in function_source
+                for token in _FORMAL_BOUNDARY_LITERAL_REGISTRY_CALL_TOKENS
+            ):
+                continue
+            expression = syntax_index.expression_for(call_node)
+            if not isinstance(expression, ast.Call):
+                return None
+            if is_registry_call(expression) and call_consumes_constant(
+                expression,
+                constant_names,
+            ):
+                calls.append(expression)
+                break
+        if not has_formal_boundary_consumer(calls, constants):
+            return []
+        return [
+            FormalBoundaryPythonStringConstant(
+                file_path=source_module.file_path,
+                target_name=constant.target_name,
+                value=constant.value,
+                line=constant.line,
+            )
+            for constant in constants
+        ]
+    except (SyntaxError, UnicodeDecodeError, ValueError, TypeError):
+        return None
 
-    @staticmethod
-    def is_registry_call(node: ast.Call) -> bool:
-        call_name = ast.unparse(node.func).lower()
-        return any(
-            token in call_name
+def native_assignment_may_declare_constant(
+    syntax_index: NativePythonSyntaxIndex,
+    statement: Node,
+) -> bool:
+    statement_source = syntax_index.source_for(statement).decode("utf-8")
+    lowered_source = statement_source.lower()
+    return (
+        bool(statement_source)
+        and any(
+            token in lowered_source
             for token in _FORMAL_BOUNDARY_LITERAL_REGISTRY_CALL_TOKENS
         )
-
-    @staticmethod
-    def target_names(target: ast.AST) -> tuple[str, ...]:
-        if isinstance(target, ast.Name):
-            return (target.id,)
-        if isinstance(target, (ast.Tuple, ast.List)):
-            return tuple(
-                element.id for element in target.elts if isinstance(element, ast.Name)
-            )
-        return ()
-
-    @staticmethod
-    def is_registry_constant(target_name: str, value: str) -> bool:
-        boundary_tokens = frozenset(
-            (
-                *SemanticIdentifierTokenProjection.project(target_name),
-                *SemanticIdentifierTokenProjection.project(value),
-            )
+        and any(
+            token in lowered_source for token in _FORMAL_BOUNDARY_STRING_ID_TOKENS
         )
-        return bool(
-            boundary_tokens & _FORMAL_BOUNDARY_LITERAL_REGISTRY_CALL_TOKENS
-        ) and bool(boundary_tokens & _FORMAL_BOUNDARY_STRING_ID_TOKENS)
-
-    @staticmethod
-    def call_consumes_constant(
-        node: ast.Call,
-        constant_names: frozenset[str],
-    ) -> bool:
-        return any(
-            isinstance(child, ast.Name) and child.id in constant_names
-            for child in ast.walk(node)
-        )
-
-    @classmethod
-    def source_constants(
-        cls,
-        source_module: SourceModule,
-        syntax_index: NativePythonSyntaxIndex,
-    ) -> list[FormalBoundaryPythonStringConstant] | None:
-        """Collect formal-boundary constants without materializing a module AST."""
-
-        if not syntax_index.is_complete:
-            return None
-        try:
-            statements = tuple(
-                syntax_index.statement_for(node)
-                for node in syntax_index.top_level_assignment_statements()
-                if cls.native_assignment_may_declare_constant(syntax_index, node)
-            )
-            constants = cls.constants_from_statements(statements)
-            if not constants:
-                return []
-            constant_names = frozenset(constant.target_name for constant in constants)
-            calls: list[ast.Call] = []
-            for call_node in sorted(
-                syntax_index.common_captures().calls,
-                key=lambda node: (node.start_byte, -node.end_byte),
-            ):
-                function = call_node.child_by_field_name("function")
-                if function is None:
-                    continue
-                function_source = (
-                    syntax_index.source_for(function).decode("utf-8").lower()
-                )
-                if not any(
-                    token in function_source
-                    for token in _FORMAL_BOUNDARY_LITERAL_REGISTRY_CALL_TOKENS
-                ):
-                    continue
-                expression = syntax_index.expression_for(call_node)
-                if not isinstance(expression, ast.Call):
-                    return None
-                if cls.is_registry_call(expression) and cls.call_consumes_constant(
-                    expression,
-                    constant_names,
-                ):
-                    calls.append(expression)
-                    break
-            if not cls.has_formal_boundary_consumer(calls, constants):
-                return []
-            return [
-                FormalBoundaryPythonStringConstant(
-                    file_path=source_module.file_path,
-                    target_name=constant.target_name,
-                    value=constant.value,
-                    line=constant.line,
-                )
-                for constant in constants
-            ]
-        except (SyntaxError, UnicodeDecodeError, ValueError, TypeError):
-            return None
-
-    @staticmethod
-    def native_assignment_may_declare_constant(
-        syntax_index: NativePythonSyntaxIndex,
-        statement: Node,
-    ) -> bool:
-        statement_source = syntax_index.source_for(statement).decode("utf-8")
-        lowered_source = statement_source.lower()
-        return (
-            bool(statement_source)
-            and any(
-                token in lowered_source
-                for token in _FORMAL_BOUNDARY_LITERAL_REGISTRY_CALL_TOKENS
-            )
-            and any(
-                token in lowered_source for token in _FORMAL_BOUNDARY_STRING_ID_TOKENS
-            )
-        )
+    )
 
 
 _FORMAL_BOUNDARY_EXTERNAL_FILE_SUFFIXES = frozenset(
@@ -533,7 +526,7 @@ class FormalBoundaryPythonStringConstantFamily(
     item_type = FormalBoundaryPythonStringConstant
     report_presence_predicate = staticmethod(lambda items, config: bool(items))
     source_collector = staticmethod(
-        FormalBoundaryStringRegistryAuthority.source_constants
+        source_constants
     )
 
     @classmethod
@@ -549,7 +542,7 @@ class FormalBoundaryPythonStringConstantFamily(
                 value=constant.value,
                 line=constant.line,
             )
-            for constant in FormalBoundaryStringRegistryAuthority.module_constants(
+            for constant in module_constants(
                 parsed_module
             )
         ]
@@ -618,7 +611,7 @@ def _formal_boundary_external_path_has_authority_hint(path: Path) -> bool:
     path_tokens = frozenset(
         token
         for part in path.with_suffix("").parts
-        for token in SemanticIdentifierTokenProjection.project(part)
+        for token in semantic_identifier_token_projection_project(part)
     )
     return bool(path_tokens & _FORMAL_BOUNDARY_EXTERNAL_PATH_HINT_TOKENS)
 
@@ -714,90 +707,83 @@ def _formal_boundary_external_evidence_for_values(
     return tuple(evidence)
 
 
-class FormalBoundaryExternalStringRegistryMirrorAuthority:
-    @classmethod
-    def findings(
-        cls,
-        detector: IssueDetector,
-        modules: ParsedModuleSet,
-    ) -> list[RefactorFinding]:
-        constants = _module_formal_boundary_string_constants(modules)
-        return cls.findings_from_constants(detector, constants)
+def formal_boundary_external_string_registry_mirror_authority_findings(
+    detector: IssueDetector,
+    modules: ParsedModuleSet,
+) -> list[RefactorFinding]:
+    constants = _module_formal_boundary_string_constants(modules)
+    return findings_from_constants(detector, constants)
 
-    @classmethod
-    def findings_from_constants(
-        cls,
-        detector: IssueDetector,
-        constants: FormalBoundaryStringConstantRecords,
-    ) -> list[RefactorFinding]:
-        if len(constants) < _FORMAL_BOUNDARY_LITERAL_REGISTRY_MIN_FIELDS:
-            return []
-        root = _formal_boundary_scan_root_for_paths(
-            tuple(constant.file_path for constant in constants)
-        )
-        if root is None:
-            return []
-        external_paths = _formal_boundary_external_file_paths(root)
-        if not external_paths:
-            return []
-        constants_by_value = _formal_boundary_python_constants_by_value(constants)
-        values = tuple(sorted(constants_by_value))
-        return [
-            finding
-            for path in external_paths
-            if (
-                finding := cls.finding_for_external_path(
-                    detector,
-                    constants_by_value,
-                    values,
-                    path,
-                )
-            )
-            is not None
-        ]
-
-    @staticmethod
-    def finding_for_external_path(
-        detector: IssueDetector,
-        constants_by_value: FormalBoundaryStringConstantsByValue,
-        values: tuple[str, ...],
-        path: Path,
-    ) -> RefactorFinding | None:
-        sites_by_value = _formal_boundary_external_sites_by_value(path, values)
-        shared_values = tuple(sorted(set(sites_by_value) & set(constants_by_value)))
-        if len(shared_values) < _FORMAL_BOUNDARY_LITERAL_REGISTRY_MIN_FIELDS:
-            return None
-        projection_evidence = _formal_boundary_python_evidence_for_values(
-            constants_by_value,
-            shared_values[:6],
-        )
-        authority_evidence = _formal_boundary_external_evidence_for_values(
-            sites_by_value,
-            shared_values[:6],
-        )
-        return detector.build_finding(
-            FormalBoundaryExternalStringRegistryMirrorAuthority.summary(
+def findings_from_constants(
+    detector: IssueDetector,
+    constants: FormalBoundaryStringConstantRecords,
+) -> list[RefactorFinding]:
+    if len(constants) < _FORMAL_BOUNDARY_LITERAL_REGISTRY_MIN_FIELDS:
+        return []
+    root = _formal_boundary_scan_root_for_paths(
+        tuple(constant.file_path for constant in constants)
+    )
+    if root is None:
+        return []
+    external_paths = _formal_boundary_external_file_paths(root)
+    if not external_paths:
+        return []
+    constants_by_value = _formal_boundary_python_constants_by_value(constants)
+    values = tuple(sorted(constants_by_value))
+    return [
+        finding
+        for path in external_paths
+        if (
+            finding := finding_for_external_path(
+                detector,
+                constants_by_value,
+                values,
                 path,
-                shared_values,
-            ),
-            projection_evidence + authority_evidence,
-            projection_evidence=projection_evidence[0],
-            authority_evidence=authority_evidence[0],
-            metrics=MappingMetrics.from_field_names(
-                mapping_site_count=2,
-                field_names=shared_values,
-                mapping_name="formal_boundary_external_string_registry",
-                source_name=str(path),
-            ),
+            )
         )
+        is not None
+    ]
 
-    @staticmethod
-    def summary(path: Path, shared_values: tuple[str, ...]) -> str:
-        preview_values = ", ".join(shared_values[:6])
-        return (
-            f"`{path}` and Python runtime code mirror "
-            f"{len(shared_values)} formal-boundary string ids ({preview_values})."
-        )
+def finding_for_external_path(
+    detector: IssueDetector,
+    constants_by_value: FormalBoundaryStringConstantsByValue,
+    values: tuple[str, ...],
+    path: Path,
+) -> RefactorFinding | None:
+    sites_by_value = _formal_boundary_external_sites_by_value(path, values)
+    shared_values = tuple(sorted(set(sites_by_value) & set(constants_by_value)))
+    if len(shared_values) < _FORMAL_BOUNDARY_LITERAL_REGISTRY_MIN_FIELDS:
+        return None
+    projection_evidence = _formal_boundary_python_evidence_for_values(
+        constants_by_value,
+        shared_values[:6],
+    )
+    authority_evidence = _formal_boundary_external_evidence_for_values(
+        sites_by_value,
+        shared_values[:6],
+    )
+    return detector.build_finding(
+        formal_boundary_external_string_registry_mirror_authority_summary(
+            path,
+            shared_values,
+        ),
+        projection_evidence + authority_evidence,
+        projection_evidence=projection_evidence[0],
+        authority_evidence=authority_evidence[0],
+        metrics=MappingMetrics.from_field_names(
+            mapping_site_count=2,
+            field_names=shared_values,
+            mapping_name="formal_boundary_external_string_registry",
+            source_name=str(path),
+        ),
+    )
+
+def formal_boundary_external_string_registry_mirror_authority_summary(path: Path, shared_values: tuple[str, ...]) -> str:
+    preview_values = ", ".join(shared_values[:6])
+    return (
+        f"`{path}` and Python runtime code mirror "
+        f"{len(shared_values)} formal-boundary string ids ({preview_values})."
+    )
 
 
 class FormalBoundaryExternalStringRegistryMirrorDetector(
@@ -833,7 +819,7 @@ class FormalBoundaryExternalStringRegistryMirrorDetector(
     ) -> list[RefactorFinding]:
         del config
         return (
-            FormalBoundaryExternalStringRegistryMirrorAuthority.findings_from_constants(
+            findings_from_constants(
                 self,
                 projections,
             )
@@ -880,7 +866,7 @@ class FormalBoundaryExternalStringRegistryMirrorDetector(
             finding
             for path in matching_external
             if (
-                finding := FormalBoundaryExternalStringRegistryMirrorAuthority.finding_for_external_path(
+                finding := finding_for_external_path(
                     self,
                     constants_by_value,
                     values,
@@ -908,206 +894,189 @@ class GeneratedBoundarySemanticConstantSite(FormalBoundaryPythonStringConstant):
         return SourceLocation(self.file_path, self.line, self.target_name)
 
 
-class GeneratedBoundarySemanticConstantAuthority:
-    @classmethod
-    def source_sites(
-        cls,
-        source_module: SourceModule,
-        syntax_index: NativePythonSyntaxIndex,
-    ) -> list[GeneratedBoundarySemanticConstantSite] | None:
-        """Collect top-level semantic constants without materializing an AST."""
+def source_sites(
+    source_module: SourceModule,
+    syntax_index: NativePythonSyntaxIndex,
+) -> list[GeneratedBoundarySemanticConstantSite] | None:
+    """Collect top-level semantic constants without materializing an AST."""
 
-        if not syntax_index.is_complete:
-            return None
-        try:
-            statements = tuple(
-                syntax_index.statement_for(node)
-                for node in syntax_index.top_level_assignment_statements()
-                if cls.native_assignment_may_declare_constant(syntax_index, node)
+    if not syntax_index.is_complete:
+        return None
+    try:
+        statements = tuple(
+            syntax_index.statement_for(node)
+            for node in syntax_index.top_level_assignment_statements()
+            if generated_boundary_semantic_constant_authority_native_assignment_may_declare_constant(syntax_index, node)
+        )
+        return list(
+            sites_from_statements(
+                source_module.file_path,
+                statements,
+                source_is_generated_boundary(
+                    source_module.module_name,
+                    source_module.path,
+                    source_module.source,
+                ),
             )
-            return list(
-                cls.sites_from_statements(
-                    source_module.file_path,
-                    statements,
-                    cls.source_is_generated_boundary(
-                        source_module.module_name,
-                        source_module.path,
-                        source_module.source,
-                    ),
+        )
+    except (SyntaxError, UnicodeDecodeError, ValueError, TypeError):
+        return None
+
+def generated_boundary_semantic_constant_authority_native_assignment_may_declare_constant(
+    syntax_index: NativePythonSyntaxIndex,
+    statement: Node,
+) -> bool:
+    """Return whether native syntax can contain an owned constant site."""
+
+    pending = list(statement.named_children)
+    while pending:
+        node = pending.pop()
+        if node.type == "assignment":
+            target = node.child_by_field_name("left")
+            if target is not None and target.type == "identifier":
+                name = syntax_index.source_for(target).decode("utf-8")
+                if is_semantic_constant_name(name):
+                    return True
+        pending.extend(node.named_children)
+    return False
+
+def generated_boundary_semantic_constant_authority_findings(
+    detector: IssueDetector,
+    modules: ParsedModuleSet,
+) -> list[RefactorFinding]:
+    sites = tuple(
+        site
+        for module in modules
+        for site in collect_family_items(
+            module,
+            GeneratedBoundarySemanticConstantSiteFamily,
+        )
+    )
+    return findings_from_sites(detector, sites)
+
+def findings_from_sites(
+    detector: IssueDetector,
+    sites: Sequence[GeneratedBoundarySemanticConstantSite],
+) -> list[RefactorFinding]:
+    keys = tuple(sorted({site.key for site in sites}))
+    return [
+        finding
+        for key in keys
+        if (finding := finding_for_key(detector, key, sites)) is not None
+    ]
+
+def module_sites(
+    module: ParsedModule,
+) -> tuple[GeneratedBoundarySemanticConstantSite, ...]:
+    generated_boundary = module_is_generated_boundary(module)
+    return sites_from_statements(
+        module.file_path,
+        module.module.body,
+        generated_boundary,
+    )
+
+def sites_from_statements(
+    file_path: str,
+    statements: Sequence[ast.stmt],
+    generated_boundary: bool,
+) -> tuple[GeneratedBoundarySemanticConstantSite, ...]:
+    sites: list[GeneratedBoundarySemanticConstantSite] = []
+    for statement in statements:
+        assignment_targets: tuple[ast.AST, ...]
+        assignment_value: ast.AST | None
+        assignment_statement = AssignmentStatement.decoded(statement)
+        if assignment_statement is None:
+            continue
+        assignment_targets = assignment_statement.targets
+        assignment_value = assignment_statement.value
+        if assignment_value is None:
+            continue
+        value = _constant_string(assignment_value)
+        if value is None:
+            continue
+        for target in assignment_targets:
+            if not isinstance(target, ast.Name):
+                continue
+            if not is_semantic_constant_name(target.id):
+                continue
+            sites.append(
+                GeneratedBoundarySemanticConstantSite(
+                    file_path=file_path,
+                    target_name=target.id,
+                    value=value,
+                    line=statement.lineno,
+                    generated_boundary=generated_boundary,
                 )
             )
-        except (SyntaxError, UnicodeDecodeError, ValueError, TypeError):
-            return None
+    return tuple(sites)
 
-    @classmethod
-    def native_assignment_may_declare_constant(
-        cls,
-        syntax_index: NativePythonSyntaxIndex,
-        statement: Node,
-    ) -> bool:
-        """Return whether native syntax can contain an owned constant site."""
+def is_semantic_constant_name(name: str) -> bool:
+    return name.isupper() and "_" in name
 
-        pending = list(statement.named_children)
-        while pending:
-            node = pending.pop()
-            if node.type == "assignment":
-                target = node.child_by_field_name("left")
-                if target is not None and target.type == "identifier":
-                    name = syntax_index.source_for(target).decode("utf-8")
-                    if cls.is_semantic_constant_name(name):
-                        return True
-            pending.extend(node.named_children)
-        return False
+def module_is_generated_boundary(module: ParsedModule) -> bool:
+    return source_is_generated_boundary(
+        module.module_name,
+        module.path,
+        module.source,
+    )
 
-    @classmethod
-    def findings(
-        cls,
-        detector: IssueDetector,
-        modules: ParsedModuleSet,
-    ) -> list[RefactorFinding]:
-        sites = tuple(
-            site
-            for module in modules
-            for site in collect_family_items(
-                module,
-                GeneratedBoundarySemanticConstantSiteFamily,
-            )
+def source_is_generated_boundary(
+    module_name: str,
+    path: Path,
+    source: str,
+) -> bool:
+    path_tokens = frozenset(
+        token
+        for part in (*module_name.split("."), path.stem)
+        for token in semantic_identifier_token_projection_project(part)
+    )
+    if path_tokens & _GENERATED_BOUNDARY_TOKENS:
+        return True
+    return any(
+        line.lstrip().startswith("#")
+        and bool(
+            frozenset(semantic_identifier_token_projection_project(line))
+            & _GENERATED_BOUNDARY_TOKENS
         )
-        return cls.findings_from_sites(detector, sites)
+        for line in source.splitlines()[:8]
+    )
 
-    @classmethod
-    def findings_from_sites(
-        cls,
-        detector: IssueDetector,
-        sites: Sequence[GeneratedBoundarySemanticConstantSite],
-    ) -> list[RefactorFinding]:
-        keys = tuple(sorted({site.key for site in sites}))
-        return [
-            finding
-            for key in keys
-            if (finding := cls.finding_for_key(detector, key, sites)) is not None
-        ]
-
-    @classmethod
-    def module_sites(
-        cls,
-        module: ParsedModule,
-    ) -> tuple[GeneratedBoundarySemanticConstantSite, ...]:
-        generated_boundary = cls.module_is_generated_boundary(module)
-        return cls.sites_from_statements(
-            module.file_path,
-            module.module.body,
-            generated_boundary,
-        )
-
-    @classmethod
-    def sites_from_statements(
-        cls,
-        file_path: str,
-        statements: Sequence[ast.stmt],
-        generated_boundary: bool,
-    ) -> tuple[GeneratedBoundarySemanticConstantSite, ...]:
-        sites: list[GeneratedBoundarySemanticConstantSite] = []
-        for statement in statements:
-            assignment_targets: tuple[ast.AST, ...]
-            assignment_value: ast.AST | None
-            assignment_statement = AssignmentStatement.decoded(statement)
-            if assignment_statement is None:
-                continue
-            assignment_targets = assignment_statement.targets
-            assignment_value = assignment_statement.value
-            if assignment_value is None:
-                continue
-            value = _constant_string(assignment_value)
-            if value is None:
-                continue
-            for target in assignment_targets:
-                if not isinstance(target, ast.Name):
-                    continue
-                if not cls.is_semantic_constant_name(target.id):
-                    continue
-                sites.append(
-                    GeneratedBoundarySemanticConstantSite(
-                        file_path=file_path,
-                        target_name=target.id,
-                        value=value,
-                        line=statement.lineno,
-                        generated_boundary=generated_boundary,
-                    )
-                )
-        return tuple(sites)
-
-    @staticmethod
-    def is_semantic_constant_name(name: str) -> bool:
-        return name.isupper() and "_" in name
-
-    @classmethod
-    def module_is_generated_boundary(cls, module: ParsedModule) -> bool:
-        return cls.source_is_generated_boundary(
-            module.module_name,
-            module.path,
-            module.source,
-        )
-
-    @staticmethod
-    def source_is_generated_boundary(
-        module_name: str,
-        path: Path,
-        source: str,
-    ) -> bool:
-        path_tokens = frozenset(
-            token
-            for part in (*module_name.split("."), path.stem)
-            for token in SemanticIdentifierTokenProjection.project(part)
-        )
-        if path_tokens & _GENERATED_BOUNDARY_TOKENS:
-            return True
-        return any(
-            line.lstrip().startswith("#")
-            and bool(
-                frozenset(SemanticIdentifierTokenProjection.project(line))
-                & _GENERATED_BOUNDARY_TOKENS
-            )
-            for line in source.splitlines()[:8]
-        )
-
-    @staticmethod
-    def finding_for_key(
-        detector: IssueDetector,
-        key: tuple[str, str],
-        sites: Sequence[GeneratedBoundarySemanticConstantSite],
-    ) -> RefactorFinding | None:
-        matching_sites = tuple(site for site in sites if site.key == key)
-        generated_sites = tuple(
-            site for site in matching_sites if site.generated_boundary
-        )
-        runtime_sites = tuple(
-            site for site in matching_sites if not site.generated_boundary
-        )
-        if not generated_sites or not runtime_sites:
-            return None
-        target_name, value = key
-        authority_evidence = generated_sites[0].source_location()
-        projection_evidence = runtime_sites[0].source_location()
-        evidence = (
-            authority_evidence,
-            projection_evidence,
-        )
-        return detector.build_finding(
-            (
-                f"`{target_name}` mirrors generated semantic constant value "
-                f"{value!r} across generated and non-generated Python modules."
-            ),
-            evidence,
-            projection_evidence=projection_evidence,
-            authority_evidence=authority_evidence,
-            metrics=MappingMetrics.from_field_names(
-                mapping_site_count=len(matching_sites),
-                field_names=(target_name, value),
-                mapping_name="generated_boundary_semantic_constant",
-                source_name=target_name,
-            ),
-        )
+def finding_for_key(
+    detector: IssueDetector,
+    key: tuple[str, str],
+    sites: Sequence[GeneratedBoundarySemanticConstantSite],
+) -> RefactorFinding | None:
+    matching_sites = tuple(site for site in sites if site.key == key)
+    generated_sites = tuple(
+        site for site in matching_sites if site.generated_boundary
+    )
+    runtime_sites = tuple(
+        site for site in matching_sites if not site.generated_boundary
+    )
+    if not generated_sites or not runtime_sites:
+        return None
+    target_name, value = key
+    authority_evidence = generated_sites[0].source_location()
+    projection_evidence = runtime_sites[0].source_location()
+    evidence = (
+        authority_evidence,
+        projection_evidence,
+    )
+    return detector.build_finding(
+        (
+            f"`{target_name}` mirrors generated semantic constant value "
+            f"{value!r} across generated and non-generated Python modules."
+        ),
+        evidence,
+        projection_evidence=projection_evidence,
+        authority_evidence=authority_evidence,
+        metrics=MappingMetrics.from_field_names(
+            mapping_site_count=len(matching_sites),
+            field_names=(target_name, value),
+            mapping_name="generated_boundary_semantic_constant",
+            source_name=target_name,
+        ),
+    )
 
 
 class GeneratedBoundarySemanticConstantSiteFamily(
@@ -1118,7 +1087,7 @@ class GeneratedBoundarySemanticConstantSiteFamily(
     item_type = GeneratedBoundarySemanticConstantSite
     report_presence_predicate = staticmethod(lambda items, config: bool(items))
     source_collector = staticmethod(
-        GeneratedBoundarySemanticConstantAuthority.source_sites
+        source_sites
     )
 
     @classmethod
@@ -1128,7 +1097,7 @@ class GeneratedBoundarySemanticConstantSiteFamily(
     ) -> list[GeneratedBoundarySemanticConstantSite]:
         del cls
         return list(
-            GeneratedBoundarySemanticConstantAuthority.module_sites(parsed_module)
+            module_sites(parsed_module)
         )
 
 
@@ -1164,7 +1133,7 @@ class GeneratedBoundarySemanticConstantMirrorDetector(
         config: DetectorConfig,
     ) -> list[RefactorFinding]:
         del config
-        return GeneratedBoundarySemanticConstantAuthority.findings_from_sites(
+        return findings_from_sites(
             self,
             projections,
         )
@@ -1189,7 +1158,7 @@ class GeneratedBoundarySemanticConstantMirrorDetector(
         target_names = frozenset(site.target_name for site in target_sites)
         has_target_gen = any(site.generated_boundary for site in target_sites)
         if not has_target_gen and not any(
-            GeneratedBoundarySemanticConstantAuthority.module_is_generated_boundary(
+            module_is_generated_boundary(
                 module
             )
             for module in modules
@@ -1208,7 +1177,7 @@ class GeneratedBoundarySemanticConstantMirrorDetector(
                     collected.append(site)
         findings = [
             finding
-            for finding in GeneratedBoundarySemanticConstantAuthority.findings_from_sites(
+            for finding in findings_from_sites(
                 self, collected
             )
             if any(includes_path(Path(loc.file_path)) for loc in finding.evidence)
@@ -2471,7 +2440,9 @@ class LatentRosterObservationFamily(CollectedFamily[LatentRosterObservation]):
 
 
 class LatentImplementationRosterDetector(
-    LatentImplementationRosterFindingRecipeSynthesizer,
+    FindingEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    ClassFamilyAuthorityConcept,
     _CompactConcreteFamilyDetectorBase[LatentImplementationRosterCandidate],
 ):
     supports_focused_report_scope = True
@@ -2602,6 +2573,63 @@ class LatentImplementationRosterDetector(
                 class_names=roster_candidate.concrete_class_names,
             ),
         )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if (
+            context is None
+            or not isinstance(finding.metrics, RegistrationMetrics)
+            or len(finding.evidence) < 2
+        ):
+            return self.rejected_evaluation(
+                "deriving a latent implementation roster needs source context, roster location, and base class location",
+                (NeededInput.PROOF,),
+            )
+        roster_loc = finding.evidence[0]
+        base_loc = finding.evidence[1]
+        roster_name = finding.metrics.registry_name or roster_loc.symbol
+        snapshot = context.execution_snapshot()
+        classes = snapshot.overlap_class_index.classes_by_symbol
+        base_matches = [
+            indexed
+            for indexed in classes.values()
+            if indexed.file_path == base_loc.file_path
+            and (
+                indexed.qualname == base_loc.symbol
+                or indexed.simple_name == base_loc.symbol
+            )
+            and abs(indexed.line - base_loc.line) <= 5
+        ]
+        if len(base_matches) != 1:
+            return self.rejected_evaluation(
+                f"base class `{base_loc.symbol}` at {base_loc.file_path}:{base_loc.line} "
+                "does not resolve uniquely",
+                (NeededInput.PROOF,),
+            )
+        base_target = source_rewrite_target(base_matches[0])
+        try:
+            proof = LatentRosterDerivationProof.proved(
+                snapshot,
+                roster_loc.file_path,
+                roster_name,
+                roster_loc.line,
+                base_target,
+            )
+            operation = DeriveLatentImplementationRosterOperation(
+                target=base_target,
+                roster=roster_loc.line_reference,
+                roster_name=roster_name,
+            )
+            recipe = RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+                reason=proof.rationale(),
+            ).with_proved_operation(operation, snapshot)
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)
 
 
 def _compact_class_display_name(
@@ -2758,7 +2786,7 @@ def _latent_roster_candidates_for_root(
     )
     key_values_by_attr = tuple(
         (key_attr_name, key_values)
-        for key_attr_name in InheritanceIdentityAttributeProjection.common_names(
+        for key_attr_name in inheritance_identity_attribute_projection_common_names(
             tuple(
                 descendant.direct_non_none_assignment_names
                 for descendant in descendants
@@ -3319,8 +3347,14 @@ class ParallelMirroredLeafFamilyDetector(
 class TypeKeyedBehaviorProjectionDetector(
     CompactClassRepositoryCandidateDetector[TypeKeyedBehaviorProjectionComponent],
     SsotAuthorityBoundaryDetector,
-    TypedMirrorFindingRecipeSynthesizer,
+    DescentFindingRecipeSynthesizer,
+    ClassFamilyAuthorityConcept,
 ):
+    descent_types = (TypedMirror,)
+    recipe_reason = (
+        "Move behavior from the external type-keyed projection onto "
+        "the nominal hierarchy that already owns its dispatch."
+    )
     supports_focused_report_scope = True
     finding_spec = high_confidence_spec(
         PatternId.TYPE_NAMESPACE_INJECTION,
@@ -3399,6 +3433,15 @@ class TypeKeyedBehaviorProjectionDetector(
             projection_evidence=component.projection_evidence,
             authority_evidence=component.authority_evidence,
         )
+
+    def target_evidence(
+        self, finding: RefactorFinding, authority: SourceLocation
+    ) -> SourceLocation:
+        """The projection root the finding's first evidence names."""
+
+        if not finding.evidence:
+            raise ValueError("typed_mirror finding lacks projection-root evidence")
+        return finding.evidence[0]
 
 
 class EnumKeyedDerivedMapFacadeDetector(
@@ -3946,7 +3989,7 @@ class GuardedStringCaseOwnershipLeadDetector(
 
 class NumericLiteralDispatchDetector(
     PerModuleIssueDetector,
-    NumericLiteralDispatchFindingRecipeSynthesizer,
+    LiteralDispatchFindingRecipeSynthesizer,
 ):
     finding_spec = certified_spec(
         PatternId.CLOSED_FAMILY_DISPATCH,
@@ -4161,10 +4204,15 @@ class ScopedShapeWrapperDetector(PerModuleIssueDetector):
 
 class ForeignFamilySiteDetector(
     CompactModuleProjectionDetectorMixin[ForeignFamilySiteModule],
-    ForeignFamilySiteFindingRecipeSynthesizer,
+    FindingEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
 ):
     """Report, per declared family, the sites its recipe can move onto it."""
 
+    operation_type: ClassVar[type[SourceReprovedOperation]]
+    site_family: ClassVar[type[ShapeFamily[ForeignFamilySiteModule]]]
+    recipe_id_suffix: ClassVar[str]
+    recipe_reason: ClassVar[str]
     finding_message: ClassVar[str]
     family_root_owner: ClassVar[type[ForeignFamily] | type[ForeignAdapter]] = ForeignAdapter
 
@@ -4222,12 +4270,93 @@ class ForeignFamilySiteDetector(
             for family, sites in sorted(sites_by_family.items())
         ]
 
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None:
+            return self.rejected_evaluation(
+                "foreign family routing requires source context",
+                (NeededInput.PROOF,),
+            )
+        snapshot = context.execution_snapshot()
+        lines_by_file: dict[str, set[int]] = {}
+        for evidence in finding.evidence:
+            lines_by_file.setdefault(evidence.file_path, set()).add(evidence.line)
+        operations: dict[tuple[str, str, str], SourceReprovedOperation] = {}
+        refusals: list[str] = []
+        refusal_needs: list[NeededInput] = []
+        for file_path, lines in sorted(lines_by_file.items()):
+            parsed_module = snapshot.parsed_module_for_source_path(file_path)
+            for projection in self.site_family.collect(parsed_module):
+                for site in projection.sites:
+                    key = self.operation_scope(file_path, site)
+                    if site.lineno not in lines or key in operations:
+                        continue
+                    try:
+                        operations[key] = self.checked_operation(
+                            snapshot, file_path, site
+                        )
+                    except ValueError as error:
+                        refusals.append(str(error))
+                        refusal_needs.extend(NeedsInput.needs_of(error))
+        if not operations:
+            return self.rejected_evaluation(
+                "no evidenced function admits family routing"
+                + (f" ({'; '.join(refusals)})" if refusals else ""),
+                NeededInput.distinct(refusal_needs)
+                if refusal_needs
+                else (NeededInput.PROOF,),
+            )
+        recipe = RefactorRecipe(
+            recipe_id=f"{finding.stable_id}-{self.recipe_id_suffix}",
+            reason=self.recipe_reason,
+        )
+        for operation in operations.values():
+            recipe = recipe.with_operation(operation)
+        return self.executable_evaluation(recipe)
+
+    @classmethod
+    def operation_scope(
+        cls, file_path: str, site: ForeignFamilySiteShape
+    ) -> tuple[str, ...]:
+        """What one operation covers: the function holding the site."""
+
+        return (file_path, site.symbol, site.family)
+
+    @classmethod
+    def checked_operation(
+        cls,
+        snapshot: CodemodSelectorContext,
+        file_path: str,
+        site: ForeignFamilySiteShape,
+    ) -> SourceReprovedOperation:
+        """The operation for one function, proved against current source."""
+
+        (target_id,) = SourceIndexTargetSelector.for_function_or_method(
+            file_path, site.symbol
+        ).target_ids(snapshot)
+        operation = cls.operation_type(
+            target=SourceRewriteTarget(target_id=target_id), family=site.family
+        )
+        operation.source_edits_from_snapshot(snapshot.execution_snapshot())
+        return operation
+
 
 class ForeignFamilyRoutableFilterDetector(
-    ForeignFamilySiteDetector, ForeignFamilyRoutableFilterFindingRecipeSynthesizer
+    ForeignFamilySiteDetector,
+    ForeignFamilyRoutingConcept,
 ):
     """Find filters that restate the classes a declared foreign family owns."""
 
+    operation_type = RouteForeignFamilyFilterOperation
+    site_family = ForeignFamilyFilterModuleFamily
+    recipe_id_suffix = "route-foreign-family-filter"
+    recipe_reason = (
+        "Filters testing exactly a declared family's classes iterate "
+        "`Family.within(...)` instead of restating the type test."
+    )
     module_projection_family = ForeignFamilyFilterModuleFamily
     family_root_owner = ForeignFamily
     finding_message = (
@@ -4248,10 +4377,18 @@ class ForeignFamilyRoutableFilterDetector(
 
 
 class ForeignAdapterBindChainDetector(
-    ForeignFamilySiteDetector, ForeignAdapterBindChainFindingRecipeSynthesizer
+    ForeignFamilySiteDetector,
+    ForeignAdapterBindChainConcept,
 ):
     """Find bind chains that restate what a declared adapter family computes."""
 
+    operation_type = FoldAdapterBindChainOperation
+    site_family = ForeignAdapterBindChainModuleFamily
+    recipe_id_suffix = "fold-adapter-bind-chain"
+    recipe_reason = (
+        "Bindings read class by class from foreign nodes become property reads "
+        "of the adapter family that already implements them."
+    )
     module_projection_family = ForeignAdapterBindChainModuleFamily
     finding_message = (
         "{count} bind chain(s) in {modules} module(s) read, class by class, "
@@ -4271,10 +4408,18 @@ class ForeignAdapterBindChainDetector(
 
 
 class StaticProjectionAdapterCallDetector(
-    ForeignFamilySiteDetector, StaticProjectionAdapterFindingRecipeSynthesizer
+    ForeignFamilySiteDetector,
+    StaticProjectionAdapterConcept,
 ):
     """Find static projection calls that a declared adapter family answers."""
 
+    operation_type = ProjectStaticCallsToAdapterOperation
+    site_family = StaticProjectionCallModuleFamily
+    recipe_id_suffix = "project-static-calls-to-adapter"
+    recipe_reason = (
+        "Calls of a static projection class read the property of the same "
+        "name on the adapter family that already answers that question."
+    )
     module_projection_family = StaticProjectionCallModuleFamily
     finding_message = (
         "{count} static projection call(s) in {modules} module(s) ask what the "
@@ -4291,3 +4436,29 @@ class StaticProjectionAdapterCallDetector(
         (CapabilityTag.PROVENANCE,),
         (ObservationTag.PARTIAL_VIEW,),
     )
+
+    @classmethod
+    def operation_scope(
+        cls, file_path: str, site: ForeignFamilySiteShape
+    ) -> tuple[str, ...]:
+        """One operation per module and projector: it owns the module's imports."""
+
+        return (file_path, site.projector, site.family)
+
+    @classmethod
+    def checked_operation(
+        cls,
+        snapshot: CodemodSelectorContext,
+        file_path: str,
+        site: StaticProjectionSiteShape,
+    ) -> SourceReprovedOperation:
+        (target_id,) = SourceIndexTargetSelector(
+            node_kinds=(AstTargetNodeKind.MODULE,), file_paths=(file_path,)
+        ).target_ids(snapshot)
+        operation = cls.operation_type(
+            target=SourceRewriteTarget(target_id=target_id),
+            projector=site.projector,
+            family=site.family,
+        )
+        operation.source_edits_from_snapshot(snapshot.execution_snapshot())
+        return operation

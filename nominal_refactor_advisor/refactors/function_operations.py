@@ -1110,7 +1110,6 @@ class InlineForwarderOperation(RepositorySourceReprovedOperation):
                 f"{qualname!r} is a @classmethod forwarder whose target is not a proved @classmethod on the family",
                 NeededInput.OPERATION,
             )
-        callee = _ForwardedNames(snapshot, source_path, forwarder)
         answered = forwarder.answered_type(snapshot, source_class, method)
         answered.require_sole_dispatch("inlining it")
 
@@ -1131,7 +1130,7 @@ class InlineForwarderOperation(RepositorySourceReprovedOperation):
             replacements.setdefault(call.file_path, []).append(
                 (call.node, _inlined_use_source(call))
             )
-        _MethodNameStrings.require_none(answered)
+        require_none(answered)
         edits: list[NominalSourceEdit] = []
         for file_path, file_replacements in replacements.items():
             geometry = SourceTextGeometry(snapshot.sources_by_file_path[file_path])
@@ -1155,129 +1154,110 @@ class InlineForwarderOperation(RepositorySourceReprovedOperation):
                 )
             )
             if any(node is not method for node, _replacement in file_replacements):
-                edits.extend(callee.imports_into(file_path))
+                edits.extend(_forwarded_names_imports_into(snapshot, source_path, forwarder, file_path))
         edits.extend(imports_only_read_by(snapshot.module_nodes_by_file_path[source_path], source_path, method))
         return tuple(edits)
 
 
-class _MethodNameStrings:
-    """A string spelling the forwarder's name reaches it past every typed call only
-    through an attribute lookup by a name that is not a constant, run on a family
-    receiver. The inline deletes the method, so a string spelling it refuses while
-    such a lookup exists; with none, every such string is text (a message, a table
-    of words, a wire key) and outlives the method harmlessly."""
-
-    @staticmethod
-    def require_none(
-        answered: AnsweredMethod,
-    ) -> None:
-        name = answered.name
-        double_quoted = f'"{name}"'
-        single_quoted = f"'{name}'"
-        lookups: tuple[str, ...] | None = None
-        refused: list[ValueError] = []
-        for parsed in answered.snapshot.parsed_modules:
-            source = parsed.source
-            if double_quoted not in source and single_quoted not in source:
+def require_none(
+    answered: AnsweredMethod,
+) -> None:
+    name = answered.name
+    double_quoted = f'"{name}"'
+    single_quoted = f"'{name}'"
+    lookups: tuple[str, ...] | None = None
+    refused: list[ValueError] = []
+    for parsed in answered.snapshot.parsed_modules:
+        source = parsed.source
+        if double_quoted not in source and single_quoted not in source:
+            continue
+        index = parsed.fact(ModuleNodeIndex)
+        for node in index.string_constants:
+            if node.value != name or docstring(node, index.parents):
                 continue
-            index = parsed.fact(ModuleNodeIndex)
-            for node in index.string_constants:
-                if node.value != name or _MethodNameStrings.docstring(node, index.parents):
-                    continue
-                if lookups is None:
-                    lookups = answered.lookups_reaching_family()
-                    if not lookups:
-                        return
-                refused.append(
-                    NeedsInput(
-                        f"{parsed.file_path!r}:{node.lineno} names {name!r} in a string, and "
-                        f"{'; '.join(lookups)} look attributes up on the family by a name",
-                        NeededInput.PROOF,
-                    )
+            if lookups is None:
+                lookups = answered.lookups_reaching_family()
+                if not lookups:
+                    return
+            refused.append(
+                NeedsInput(
+                    f"{parsed.file_path!r}:{node.lineno} names {name!r} in a string, and "
+                    f"{'; '.join(lookups)} look attributes up on the family by a name",
+                    NeededInput.PROOF,
                 )
-        NeedsInput.refuse_all(refused)
+            )
+    NeedsInput.refuse_all(refused)
 
-    @staticmethod
-    def docstring(node: ast.Constant, parents: Mapping[ast.AST, ast.AST]) -> bool:
-        statement = parents.get(node)
-        owner = parents.get(statement) if isinstance(statement, ast.Expr) else None
-        return any(first is statement for block in StatementBlock.within((owner,)) for first in block.body[:1])
+def docstring(node: ast.Constant, parents: Mapping[ast.AST, ast.AST]) -> bool:
+    statement = parents.get(node)
+    owner = parents.get(statement) if isinstance(statement, ast.Expr) else None
+    return any(first is statement for block in StatementBlock.within((owner,)) for first in block.body[:1])
 
 
-@dataclass(frozen=True)
-class _ForwardedNames:
-    """What the forwarded call reads besides the forwarder's parameters, bound
-    where each call now lands the way the forwarder binds it: its own local
-    imports first, then the source module's imports and declarations. One the
-    call site binds to another object refuses."""
+def _forwarded_names_tables(snapshot: CodemodSourceSnapshot, source_path: str, forwarder: _Forwarder) -> tuple[ModuleSymbolTable, ...]:
+    source = snapshot.sources_by_file_path[source_path]
+    module = snapshot.module_nodes_by_file_path[source_path]
+    local = ast.Module(body=list(forwarder.imports), type_ignores=[])
+    return (
+        ModuleSymbolTable(file_path=source_path, source=source, module=local),
+        ModuleSymbolTable(file_path=source_path, source=source, module=module),
+    )
 
-    snapshot: CodemodSourceSnapshot
-    source_path: str
-    forwarder: _Forwarder
 
-    @property
-    def tables(self) -> tuple[ModuleSymbolTable, ...]:
-        source = self.snapshot.sources_by_file_path[self.source_path]
-        module = self.snapshot.module_nodes_by_file_path[self.source_path]
-        local = ast.Module(body=list(self.forwarder.imports), type_ignores=[])
-        return (
-            ModuleSymbolTable(file_path=self.source_path, source=source, module=local),
-            ModuleSymbolTable(file_path=self.source_path, source=source, module=module),
+def _forwarded_names_imports_into(snapshot: CodemodSourceSnapshot, source_path: str, forwarder: _Forwarder, file_path: str) -> tuple[ModuleImportMutation, ...]:
+    graph = snapshot.module_import_graph
+    source_module = snapshot.module_nodes_by_file_path[source_path]
+    unshadowed = frozenset(dir(builtins)) - LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(source_module.body)
+    consumer = ModuleSymbolTable.indexed(snapshot, file_path)
+    return tuple(
+        ModuleImportMutation.from_source(
+            file_path=file_path,
+            import_source=import_source,
+            rationale=f"The inlined call reads {name!r}.",
         )
+        for name in sorted(forwarder.free_names - unshadowed)
+        for import_source in _forwarded_names_imports_for(snapshot, source_path, forwarder, graph, consumer, name)
+    )
 
-    def imports_into(self, file_path: str) -> tuple[ModuleImportMutation, ...]:
-        graph = self.snapshot.module_import_graph
-        source_module = self.snapshot.module_nodes_by_file_path[self.source_path]
-        unshadowed = frozenset(dir(builtins)) - LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(source_module.body)
-        consumer = ModuleSymbolTable.indexed(self.snapshot, file_path)
-        return tuple(
-            ModuleImportMutation.from_source(
-                file_path=file_path,
-                import_source=import_source,
-                rationale=f"The inlined call reads {name!r}.",
-            )
-            for name in sorted(self.forwarder.free_names - unshadowed)
-            for import_source in self._imports_for(graph, consumer, name)
+
+def _forwarded_names_imports_for(snapshot: CodemodSourceSnapshot, source_path: str, forwarder: _Forwarder, graph: SourceModuleImportGraph, consumer: ModuleSymbolTable, name: str) -> Iterator[str]:
+    """The import `consumer` needs for `name`: one, or none when it already binds it."""
+
+    for table in _forwarded_names_tables(snapshot, source_path, forwarder):
+        resolved = table.import_binding_for_dependency(
+            name, import_graph=graph, permits_guarded_import=False,
         )
-
-    def _imports_for(self, graph: SourceModuleImportGraph, consumer: ModuleSymbolTable, name: str) -> Iterator[str]:
-        """The import `consumer` needs for `name`: one, or none when it already binds it."""
-
-        for table in self.tables:
-            resolved = table.import_binding_for_dependency(
-                name, import_graph=graph, permits_guarded_import=False,
-            )
-            if resolved is None:
-                continue
-            binding, identity = resolved
-            if identity.is_destination_declaration(
-                graph, destination_path=consumer.file_path, bound_name=name,
-            ) or consumer.satisfies_import_binding(name, identity, binding.request.scope, import_graph=graph):
-                return
-            if consumer.conflicts_with_import_binding(name, identity, import_graph=graph):
-                raise NeedsInput(
-                    f"{consumer.file_path!r} binds {name!r}, which the inlined call reads, to another object",
-                    NeededInput.SOURCE_CHANGE,
-                )
-            yield identity.source_for(
-                graph, importing_file_path=consumer.file_path, scope=binding.request.scope, bound_name=name,
-            )
+        if resolved is None:
+            continue
+        binding, identity = resolved
+        if identity.is_destination_declaration(
+            graph, destination_path=consumer.file_path, bound_name=name,
+        ) or consumer.satisfies_import_binding(name, identity, binding.request.scope, import_graph=graph):
             return
-        if name not in self.tables[1].declared_names:
-            raise NeedsInput(
-                f"The forwarded call reads {name!r}, which {self.source_path!r} does not bind",
-                NeededInput.PROOF,
-            )
-        if consumer.file_path == self.source_path:
-            return
-        if name in consumer.top_level_names:
+        if consumer.conflicts_with_import_binding(name, identity, import_graph=graph):
             raise NeedsInput(
                 f"{consumer.file_path!r} binds {name!r}, which the inlined call reads, to another object",
                 NeededInput.SOURCE_CHANGE,
             )
-        yield graph.required_import_source(
-            importing_file_path=consumer.file_path, imported_file_path=self.source_path, imported_name=name,
+        yield identity.source_for(
+            graph, importing_file_path=consumer.file_path, scope=binding.request.scope, bound_name=name,
         )
+        return
+    if name not in _forwarded_names_tables(snapshot, source_path, forwarder)[1].declared_names:
+        raise NeedsInput(
+            f"The forwarded call reads {name!r}, which {source_path!r} does not bind",
+            NeededInput.PROOF,
+        )
+    if consumer.file_path == source_path:
+        return
+    if name in consumer.top_level_names:
+        raise NeedsInput(
+            f"{consumer.file_path!r} binds {name!r}, which the inlined call reads, to another object",
+            NeededInput.SOURCE_CHANGE,
+        )
+    yield graph.required_import_source(
+        importing_file_path=consumer.file_path, imported_file_path=source_path, imported_name=name,
+    )
 
 
 def method_deletion_offsets(

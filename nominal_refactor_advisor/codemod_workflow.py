@@ -31,13 +31,13 @@ from nominal_refactor_advisor.analysis import (
     EvidenceLocalFindingReuseAuthority,
     EvidenceLocalPartialDetectorSelection,
     SemanticDescentGraphAnalysisSource,
-    SortedFindingsAuthority,
     _prewarm_compact_families,
     analyze_detector_types,
     analyze_modules,
     analyze_modules_with_cache,
     default_detector_types_for_analysis,
     prewarm_compact_families_and_analyze_per_module,
+    sort,
 )
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
@@ -1964,11 +1964,7 @@ class CodemodSimulationFindingProjection:
         return TextFileRewrite.carried(self.text_files, self.simulation.text_file_rewrites)
 
     def scan(self) -> CodemodWorkflowScan:
-        projected_modules = ProjectedScanModuleSet(
-            modules=self.modules,
-            simulation=self.simulation,
-            roots=self.roots,
-        ).modules_after_projection()
+        projected_modules = projected_scan_module_set_modules_after_projection(self.modules, self.simulation, self.roots)
         if self.report_roots:
             return self.evidence_local_projected_scan(projected_modules)
         module_set = ParsedModuleSet.of(projected_modules)
@@ -2004,7 +2000,7 @@ class CodemodSimulationFindingProjection:
             detector_types=rerun_detector_types,
         )
         findings = self.report_scoped_findings(
-            SortedFindingsAuthority.sort(
+            sort(
                 [
                     *EvidenceLocalFindingReuseAuthority.unchanged_findings(
                         self.findings,
@@ -2931,7 +2927,7 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
             return replace(
                 scan,
                 findings=self.report_scoped_findings(
-                    SortedFindingsAuthority.sort(
+                    sort(
                         (
                             *carried_exact,
                             *carried,
@@ -4242,9 +4238,9 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
                             os.close(prev_fd)
                     gc.disable()
                     try:
-                        projected: CodemodWorkflowScan | None = None
+                        projected_branch: CodemodWorkflowScan | None = None
                         try:
-                            projected = self.projected_target_scan(
+                            projected_branch = self.projected_target_scan(
                                 active_scan, simulation, target_findings
                             )
                             changed_paths = frozenset(
@@ -4255,14 +4251,14 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
                                     (b := module.family_batch(CompactModuleClassProjectionFamily)).items,
                                     b.content_signature,
                                 )
-                                for module in projected.modules
+                                for module in projected_branch.modules
                                 if module.file_path in changed_paths
                                 and module.has_family_batch(
                                     CompactModuleClassProjectionFamily
                                 )
                             }
                             next_targets = (
-                                self.target_findings(projected)
+                                self.target_findings(projected_branch)
                                 if pre_w is not None
                                 else ()
                             )
@@ -4271,8 +4267,8 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
                                 (
                                     True,
                                     (
-                                        projected.findings,
-                                        projected.coverage,
+                                        projected_branch.findings,
+                                        projected_branch.coverage,
                                         changed_projections,
                                         will_preplan,
                                     ),
@@ -4285,10 +4281,10 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
                         with os.fdopen(writer, "wb") as out:
                             out.write(payload)
                         if pre_w is not None:
-                            if will_preplan and projected is not None:
+                            if will_preplan and projected_branch is not None:
                                 try:
                                     next_plan = (
-                                        projected.source_snapshot.plan_from_findings(
+                                        projected_branch.source_snapshot.plan_from_findings(
                                             next_targets,
                                             frontier_budget=preplan_frontier_budget,
                                         )
@@ -4576,23 +4572,14 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
         )
 
 
-@dataclass(frozen=True)
-class ProjectedScanModuleSet:
-    """Parsed module set after a codemod simulation: created files in, deleted
-    files out."""
-
-    modules: tuple[ParsedModule, ...]
-    simulation: CodemodSimulationReport
-    roots: tuple[Path, ...] = ()
-
-    def modules_after_projection(self) -> tuple[ParsedModule, ...]:
-        deleted = frozenset(self.simulation.deleted_file_paths)
-        return tuple(
-            module
-            for module in ParsedModuleSourceProjection(
-                modules=self.modules,
-                source_overlay_by_file_path=self.simulation.rewritten_sources,
-                analysis_roots=self.roots,
-            ).projected_modules
-            if module.file_path not in deleted
-        )
+def projected_scan_module_set_modules_after_projection(modules: tuple[ParsedModule, ...], simulation: CodemodSimulationReport, roots: tuple[Path, ...]) -> tuple[ParsedModule, ...]:
+    deleted = frozenset(simulation.deleted_file_paths)
+    return tuple(
+        module
+        for module in ParsedModuleSourceProjection(
+            modules=modules,
+            source_overlay_by_file_path=simulation.rewritten_sources,
+            analysis_roots=roots,
+        ).projected_modules
+        if module.file_path not in deleted
+    )

@@ -15,7 +15,7 @@ import hashlib
 import os
 from pathlib import Path
 import pickle
-from typing import ClassVar, Protocol, TypeVar
+from typing import Any, ClassVar
 
 from zmqruntime.messages import ProcessIdentity
 
@@ -74,19 +74,6 @@ class HostMemory:
         return self.spare_kib_with_reserve(self.reserve_share, HeavyAuditLane.min_reserve_kib)
 
 
-_BackendT_co = TypeVar("_BackendT_co", covariant=True)
-
-
-class LaneBackends(Protocol[_BackendT_co]):
-    """Worker backends owned by `HeavyRunServer` for lane dispatch."""
-
-    @property
-    def zygote_backend(self) -> _BackendT_co: ...
-
-    @property
-    def resident_backend(self) -> _BackendT_co: ...
-
-
 @dataclass(frozen=True)
 class AdmissionLane(ABC):
     """Scheduling lane owning slot pool, channel isolation, RAM reserve, and queue priority."""
@@ -106,7 +93,7 @@ class AdmissionLane(ABC):
     uses_exact_input_cohort: ClassVar[bool] = True
     """Whether memory forecasts isolate each exact (argv, input-corpus) fingerprint."""
 
-    def select_backend(self, backends: LaneBackends[_BackendT_co]) -> _BackendT_co:
+    def select_backend(self, backends: Any) -> Any:
         """Select which worker backend serves jobs admitted in this lane."""
         return backends.zygote_backend
 
@@ -244,7 +231,7 @@ class ResidentDiffLane(IsolatedWorktreeLane):
     idle_admit_cap_kib: ClassVar[int] = 524_288
     cold_fallback_cap_kib: ClassVar[int] = 262_144
 
-    def select_backend(self, backends: LaneBackends[_BackendT_co]) -> _BackendT_co:
+    def select_backend(self, backends: Any) -> Any:
         return backends.resident_backend
 
 

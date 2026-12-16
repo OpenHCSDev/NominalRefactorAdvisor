@@ -37,7 +37,9 @@ from nominal_refactor_advisor.class_creation_store import (
 )
 from nominal_refactor_advisor.class_mro import NativeMroBase
 from nominal_refactor_advisor.class_symbols import referenced_bases
-from nominal_refactor_advisor.codemod_authority_claims import AstTargetAuthorityClaim
+from nominal_refactor_advisor.codemod_authority_claims import (
+    ast_target_authority_claim_from_target,
+)
 from nominal_refactor_advisor.codemod_declaration_source import (
     ClassHeaderSpanSourceAuthority,
 )
@@ -615,7 +617,7 @@ class _OverlapClassFamilyOperation(RepositorySourceReprovedOperation):
         self, context: CodemodSelectorContext
     ) -> tuple[AuthorityClaim, ...]:
         return (
-            AstTargetAuthorityClaim.from_target(
+            ast_target_authority_claim_from_target(
                 OverlapClass.require(context.execution_snapshot(), self.target),
                 authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
             ),
@@ -1247,7 +1249,7 @@ class ComposeBasesOperation(RelocationStep, RepositorySourceReprovedOperation):
         self, context: CodemodSelectorContext
     ) -> tuple[AuthorityClaim, ...]:
         return tuple(
-            AstTargetAuthorityClaim.from_target(source, authority_kind=SemanticAuthorityKind.CLASS_FAMILY)
+            ast_target_authority_claim_from_target(source, authority_kind=SemanticAuthorityKind.CLASS_FAMILY)
             for source in self.bundle(context.execution_snapshot()).sources
         )
 

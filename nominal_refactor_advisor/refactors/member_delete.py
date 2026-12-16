@@ -41,7 +41,7 @@ from nominal_refactor_advisor.codemod_statement_source import AttachedCommentDel
 from nominal_refactor_advisor.foreign_family import FunctionDefinition, NameExpression, StarredArgument
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactors.answered_method import AttributeLookup, TypedReceiver
+from nominal_refactor_advisor.refactors.answered_method import TypedReceiver, name_arguments
 from nominal_refactor_advisor.refactors.member_rename import (
     FamilyMember,
     FieldPassingCall,
@@ -218,7 +218,7 @@ class DeletedMember(FamilyMember):
                         parsed, namespace, index.parents[constant], f"{parsed.file_path}:{constant.lineno}", None,
                     ))
             for call in index.calls:
-                names = AttributeLookup.name_arguments(call)
+                names = name_arguments(call)
                 if spellings.isdisjoint(names) or call in self.vanishing:
                     continue
                 if call.args[0] in names:

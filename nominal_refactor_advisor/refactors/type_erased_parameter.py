@@ -20,26 +20,14 @@ from nominal_refactor_advisor.codemod_payload import (
 from nominal_refactor_advisor.codemod_reproof import (
     RepositorySourceReprovedOperation,
 )
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodSourceSnapshot,
-    FindingRecipeEvaluation,
-    RefactorRecipe,
-)
-from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import (
     NominalSourceEdit,
     SourceTextGeometry,
     SourceTextSpanReplacement,
 )
-from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactor_concepts import TypeErasedParameterConcept
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    PrewarmTypeCheckerMixin,
-)
 
 FunctionNode: TypeAlias = ast.FunctionDef | ast.AsyncFunctionDef
 _ERASED_TYPE_NAMES = frozenset({"object", "Any"})
@@ -350,57 +338,6 @@ class TightenTypeErasedParameterOperation(RepositorySourceReprovedOperation):
         return proof.render_edits(snapshot, self.rationale_text(proof.rationale()))
 
 
-class TypeErasedParameterFindingRecipeSynthesizer(
-    FindingEvidenceActionKeysMixin,
-    PrewarmTypeCheckerMixin,
-    FindingRecipeSynthesizer,
-    TypeErasedParameterConcept,
-):
-    """Synthesize parameter-tightening codemods for `type_erased_parameter` findings."""
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None or len(finding.evidence) < 2:
-            return self.rejected_evaluation(
-                "type-erased parameter synthesis needs source context and signature/assert locations",
-                (NeededInput.PROOF,),
-            )
-        param_loc = finding.evidence[0]
-        assert_loc = finding.evidence[1]
-        file_path = param_loc.file_path
-        param_name = param_loc.symbol.rsplit(".", 1)[-1]
-        snapshot = context.execution_snapshot()
-        enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(
-            file_path,
-            param_loc.line,
-            assert_loc.line,
-        )
-        if enclosing is not None:
-            target = SourceRewriteTarget(target_id=enclosing.target_id)
-        else:
-            target = SourceRewriteTarget(file_path=file_path)
-        try:
-            proof = TightenTypeErasedParameterProof.proved(
-                snapshot,
-                target,
-                param_name,
-                assert_loc.line,
-            )
-            operation = TightenTypeErasedParameterOperation(
-                target=target,
-                param_name=param_name,
-                assert_line=assert_loc.line,
-            )
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=proof.rationale(),
-            ).with_proved_operation(operation, snapshot)
-            return self.executable_evaluation(recipe)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
 
 
 __all__ = (

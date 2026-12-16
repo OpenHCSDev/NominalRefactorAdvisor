@@ -108,7 +108,9 @@ from nominal_refactor_advisor.class_references import (
 )
 from nominal_refactor_advisor.class_symbols import referenced_bases
 from nominal_refactor_advisor.overlap_receipts import OverlapReceiptKind
-from nominal_refactor_advisor.codemod_authority_claims import AstTargetAuthorityClaim
+from nominal_refactor_advisor.codemod_authority_claims import (
+    ast_target_authority_claim_from_target,
+)
 from nominal_refactor_advisor.codemod_declaration_source import (
     ClassBodySourceAuthority,
     ClassHeaderSpanSourceAuthority,
@@ -4218,7 +4220,7 @@ class KeywordOnlyComposition:
             owner = OverlapClass.for_symbol(self.snapshot, symbol)
             module = self.snapshot.parsed_module_for_source_path(owner.file_path)
             for method in FunctionDefinition.within(owner.node.body):
-                digest = FieldOrderDigest.in_method(self.snapshot, module, method)
+                digest = in_method(self.snapshot, module, method)
                 if digest is not None:
                     raise NeedsInput(
                         f"{owner.file_path}:{digest} digests `{owner.qualname}."
@@ -4248,65 +4250,60 @@ class KeywordOnlyComposition:
         )
 
 
-class FieldOrderDigest:
-    """A method that hashes or dumps a serialization of its whole instance."""
-
-    SERIALIZERS = frozenset(
-        (
-            "builtins.repr",
-            "builtins.str",
-            "dataclasses.asdict",
-            "dataclasses.fields",
-            "pickle.dumps",
-        )
+SERIALIZERS = frozenset(
+    (
+        "builtins.repr",
+        "builtins.str",
+        "dataclasses.asdict",
+        "dataclasses.fields",
+        "pickle.dumps",
     )
+)
 
-    @classmethod
-    def in_method(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        module: ParsedModule,
-        method: ast.FunctionDef | ast.AsyncFunctionDef,
-    ) -> int | None:
-        """The line of the method's digest of `self`'s serialization, if any."""
+def in_method(
+    snapshot: CodemodSourceSnapshot,
+    module: ParsedModule,
+    method: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> int | None:
+    """The line of the method's digest of `self`'s serialization, if any."""
 
-        receiver = (
-            method.args.args[0].arg
-            if method.args.args
-            else None
+    receiver = (
+        method.args.args[0].arg
+        if method.args.args
+        else None
+    )
+    if receiver is None:
+        return None
+    proof = snapshot.module_binding_proof
+    serializes = False
+    sink: int | None = None
+    for node in ast.walk(method):
+        if not isinstance(node, ast.Call):
+            continue
+        witness = proof.reference_or_builtin_witness_at(
+            module, node.func, line=node.lineno
         )
-        if receiver is None:
-            return None
-        proof = snapshot.module_binding_proof
-        serializes = False
-        sink: int | None = None
-        for node in ast.walk(method):
-            if not isinstance(node, ast.Call):
-                continue
-            witness = proof.reference_or_builtin_witness_at(
-                module, node.func, line=node.lineno
+        if witness is None:
+            continue
+        name = witness.qualified_name
+        if (
+            name in SERIALIZERS
+            and node.args
+            and isinstance(node.args[0], ast.Name)
+            and node.args[0].id == receiver
+        ):
+            serializes = True
+        if name.startswith("hashlib.") or (
+            name == "json.dumps"
+            and not any(
+                keyword.arg == "sort_keys"
+                and isinstance(keyword.value, ast.Constant)
+                and keyword.value.value is True
+                for keyword in node.keywords
             )
-            if witness is None:
-                continue
-            name = witness.qualified_name
-            if (
-                name in cls.SERIALIZERS
-                and node.args
-                and isinstance(node.args[0], ast.Name)
-                and node.args[0].id == receiver
-            ):
-                serializes = True
-            if name.startswith("hashlib.") or (
-                name == "json.dumps"
-                and not any(
-                    keyword.arg == "sort_keys"
-                    and isinstance(keyword.value, ast.Constant)
-                    and keyword.value.value is True
-                    for keyword in node.keywords
-                )
-            ):
-                sink = node.lineno if sink is None else sink
-        return sink if serializes else None
+        ):
+            sink = node.lineno if sink is None else sink
+    return sink if serializes else None
 
 
 def _line_difference_edits(
@@ -4698,7 +4695,7 @@ class ComposeExistingClassOperation(RepositorySourceReprovedOperation):
     ) -> tuple[AuthorityClaim, ...]:
         composition = self.composition(context.execution_snapshot())
         return (
-            AstTargetAuthorityClaim.from_target(
+            ast_target_authority_claim_from_target(
                 composition.owner,
                 authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
             ),
@@ -5046,7 +5043,7 @@ class ComposeMovedOwnerOperation(RelocationStep, RepositorySourceReprovedOperati
     ) -> tuple[AuthorityClaim, ...]:
         owner = OverlapClass.require(context.execution_snapshot(), self.owner)
         return (
-            AstTargetAuthorityClaim.from_target(
+            ast_target_authority_claim_from_target(
                 owner,
                 authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
             ),
@@ -5089,7 +5086,7 @@ class ComposeExistingClassesOperation(RepositorySourceReprovedOperation):
     ) -> tuple[AuthorityClaim, ...]:
         composition = self.composition(context.execution_snapshot())
         return tuple(
-            AstTargetAuthorityClaim.from_target(
+            ast_target_authority_claim_from_target(
                 owner,
                 authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
             )
@@ -5135,7 +5132,7 @@ class FoldSharedDeclarationsIntoBaseOperation(RepositorySourceReprovedOperation)
     ) -> tuple[AuthorityClaim, ...]:
         fold = self.fold(context.execution_snapshot())
         return (
-            AstTargetAuthorityClaim.from_target(
+            ast_target_authority_claim_from_target(
                 fold.base,
                 authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
             ),
@@ -6159,7 +6156,7 @@ class CreateMixinOperation(RelocationStep, RepositorySourceReprovedOperation):
     ) -> tuple[AuthorityClaim, ...]:
         creation = self.creation(context.execution_snapshot())
         return (
-            AstTargetAuthorityClaim.from_target(
+            ast_target_authority_claim_from_target(
                 creation.anchor,
                 authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
             ),
@@ -6233,7 +6230,7 @@ class ExtendOwnerOperation(RepositorySourceReprovedOperation):
     ) -> tuple[AuthorityClaim, ...]:
         extension = self.extension(context.execution_snapshot())
         return (
-            AstTargetAuthorityClaim.from_target(
+            ast_target_authority_claim_from_target(
                 extension.owner,
                 authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
             ),
@@ -6266,7 +6263,7 @@ class KeywordizeConstructionOperation(RepositorySourceReprovedOperation):
     ) -> tuple[AuthorityClaim, ...]:
         keywording = self.keywording(context.execution_snapshot())
         return (
-            AstTargetAuthorityClaim.from_target(
+            ast_target_authority_claim_from_target(
                 keywording.target,
                 authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
             ),

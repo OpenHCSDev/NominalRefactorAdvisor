@@ -235,247 +235,221 @@ class ReturnDictFieldValueExtractor:
     finding: RefactorFinding
 
     def field_values(self, dict_node: ast.Dict) -> tuple[ReturnDictFieldValue, ...]:
-        return ReturnDictProjectionTargetAuthority.field_values(
+        return return_dict_projection_target_authority_field_values(
             dict_node,
             self.finding.metrics.plan_field_names,
         )
 
     @staticmethod
     def string_key_value(node: ast.expr | None) -> str | None:
-        return ReturnDictProjectionTargetAuthority.string_key_value(node)
+        return return_dict_projection_target_authority_string_key_value(node)
 
 
-class ReturnDictProjectionTargetAuthority:
-    """Resolve return-dict projection targets from source-index function facts."""
-
-    @classmethod
-    def from_function_location(
-        cls,
-        context: CodemodSelectorContext,
-        *,
-        source_path: str,
-        function_qualname: str,
-        line: int,
-        field_names: tuple[str, ...],
-    ) -> ReturnDictProjectionTarget | None:
-        function_return = FunctionReturnProjectionTarget.from_return_location(
-            context,
-            source_path=source_path,
-            function_qualname=function_qualname,
-            line=line,
-        )
-        if function_return is None or not isinstance(
-            function_return.return_node.value,
-            ast.Dict,
-        ):
-            return None
-        return cls.from_return_node(
-            function_return,
-            function_return.return_node,
-            field_names,
-        )
-
-    @classmethod
-    def from_return_node(
-        cls,
-        function: ResolvedFunctionProjectionTarget,
-        return_node: ast.Return,
-        field_names: tuple[str, ...],
-    ) -> ReturnDictProjectionTarget | None:
-        if not isinstance(return_node.value, ast.Dict):
-            return None
-        dict_node = return_node.value
-        field_values = cls.field_values(dict_node, field_names)
-        if frozenset(field.field_name for field in field_values) != frozenset(
-            field_names
-        ):
-            return None
-        return ReturnDictProjectionTarget(
-            source_path=function.source_path,
-            function_qualname=function.function_qualname,
-            target=function.target,
-            node=function.node,
-            statement_node=return_node,
-            return_node=return_node,
-            dict_node=dict_node,
-            field_values=field_values,
-        )
-
-    @classmethod
-    def from_assigned_dict_location(
-        cls,
-        context: CodemodSelectorContext,
-        *,
-        source_path: str,
-        line: int,
-        field_names: tuple[str, ...],
-    ) -> DictProjectionTarget | None:
-        function = ResolvedFunctionProjectionTarget.from_source_line(
-            context,
-            source_path=source_path,
-            line=line,
-        )
-        if function is None:
-            return None
-        statement = cls.assigned_dict_statement_at_line(function, line)
-        if statement is None:
-            return None
-        return cls.from_statement_node(function, statement, field_names)
-
-    @staticmethod
-    def assigned_dict_statement_at_line(
-        function: ResolvedFunctionProjectionTarget,
-        line: int,
-    ) -> ast.Assign | ast.AnnAssign | None:
-        matches = tuple(
-            child
-            for child in walk_function_body_nodes(function.node.body)
-            if isinstance(child, ast.Assign | ast.AnnAssign)
-            and isinstance(child.value, ast.Dict)
-            and (child.lineno == line or child.value.lineno == line)
-        )
-        if len(matches) != 1:
-            return None
-        return matches[0]
-
-    @classmethod
-    def from_statement_node(
-        cls,
-        function: ResolvedFunctionProjectionTarget,
-        statement: ast.Return | ast.Assign | ast.AnnAssign,
-        field_names: tuple[str, ...],
-    ) -> DictProjectionTarget | None:
-        if isinstance(statement, ast.Return):
-            return cls.from_return_node(function, statement, field_names)
-        if not isinstance(statement.value, ast.Dict):
-            return None
-        dict_node = statement.value
-        field_values = cls.field_values(dict_node, field_names)
-        if frozenset(field.field_name for field in field_values) != frozenset(
-            field_names
-        ):
-            return None
-        return DictProjectionTarget(
-            source_path=function.source_path,
-            function_qualname=function.function_qualname,
-            target=function.target,
-            node=function.node,
-            statement_node=statement,
-            dict_node=dict_node,
-            field_values=field_values,
-        )
-
-    @classmethod
-    def field_values(
-        cls,
-        dict_node: ast.Dict,
-        field_names: tuple[str, ...],
-    ) -> tuple[ReturnDictFieldValue, ...]:
-        selected_field_names = frozenset(field_names)
-        values: list[ReturnDictFieldValue] = []
-        for key_node, value_node in zip(dict_node.keys, dict_node.values, strict=True):
-            field_name = cls.string_key_value(key_node)
-            if field_name in selected_field_names:
-                values.append(
-                    ReturnDictFieldValue(
-                        field_name=field_name,
-                        value_node=value_node,
-                    )
-                )
-        return tuple(values)
-
-    @staticmethod
-    def string_key_value(node: ast.expr | None) -> str | None:
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            return node.value
+def return_dict_projection_target_authority_from_function_location(
+    context: CodemodSelectorContext,
+    *,
+    source_path: str,
+    function_qualname: str,
+    line: int,
+    field_names: tuple[str, ...],
+) -> ReturnDictProjectionTarget | None:
+    function_return = FunctionReturnProjectionTarget.from_return_location(
+        context,
+        source_path=source_path,
+        function_qualname=function_qualname,
+        line=line,
+    )
+    if function_return is None or not isinstance(
+        function_return.return_node.value,
+        ast.Dict,
+    ):
         return None
+    return return_dict_projection_target_authority_from_return_node(
+        function_return,
+        function_return.return_node,
+        field_names,
+    )
+
+def return_dict_projection_target_authority_from_return_node(
+    function: ResolvedFunctionProjectionTarget,
+    return_node: ast.Return,
+    field_names: tuple[str, ...],
+) -> ReturnDictProjectionTarget | None:
+    if not isinstance(return_node.value, ast.Dict):
+        return None
+    dict_node = return_node.value
+    field_values = return_dict_projection_target_authority_field_values(dict_node, field_names)
+    if frozenset(field.field_name for field in field_values) != frozenset(
+        field_names
+    ):
+        return None
+    return ReturnDictProjectionTarget(
+        source_path=function.source_path,
+        function_qualname=function.function_qualname,
+        target=function.target,
+        node=function.node,
+        statement_node=return_node,
+        return_node=return_node,
+        dict_node=dict_node,
+        field_values=field_values,
+    )
+
+def from_assigned_dict_location(
+    context: CodemodSelectorContext,
+    *,
+    source_path: str,
+    line: int,
+    field_names: tuple[str, ...],
+) -> DictProjectionTarget | None:
+    function = ResolvedFunctionProjectionTarget.from_source_line(
+        context,
+        source_path=source_path,
+        line=line,
+    )
+    if function is None:
+        return None
+    statement = assigned_dict_statement_at_line(function, line)
+    if statement is None:
+        return None
+    return from_statement_node(function, statement, field_names)
+
+def assigned_dict_statement_at_line(
+    function: ResolvedFunctionProjectionTarget,
+    line: int,
+) -> ast.Assign | ast.AnnAssign | None:
+    matches = tuple(
+        child
+        for child in walk_function_body_nodes(function.node.body)
+        if isinstance(child, ast.Assign | ast.AnnAssign)
+        and isinstance(child.value, ast.Dict)
+        and (child.lineno == line or child.value.lineno == line)
+    )
+    if len(matches) != 1:
+        return None
+    return matches[0]
+
+def from_statement_node(
+    function: ResolvedFunctionProjectionTarget,
+    statement: ast.Return | ast.Assign | ast.AnnAssign,
+    field_names: tuple[str, ...],
+) -> DictProjectionTarget | None:
+    if isinstance(statement, ast.Return):
+        return return_dict_projection_target_authority_from_return_node(function, statement, field_names)
+    if not isinstance(statement.value, ast.Dict):
+        return None
+    dict_node = statement.value
+    field_values = return_dict_projection_target_authority_field_values(dict_node, field_names)
+    if frozenset(field.field_name for field in field_values) != frozenset(
+        field_names
+    ):
+        return None
+    return DictProjectionTarget(
+        source_path=function.source_path,
+        function_qualname=function.function_qualname,
+        target=function.target,
+        node=function.node,
+        statement_node=statement,
+        dict_node=dict_node,
+        field_values=field_values,
+    )
+
+def return_dict_projection_target_authority_field_values(
+    dict_node: ast.Dict,
+    field_names: tuple[str, ...],
+) -> tuple[ReturnDictFieldValue, ...]:
+    selected_field_names = frozenset(field_names)
+    values: list[ReturnDictFieldValue] = []
+    for key_node, value_node in zip(dict_node.keys, dict_node.values, strict=True):
+        field_name = return_dict_projection_target_authority_string_key_value(key_node)
+        if field_name in selected_field_names:
+            values.append(
+                ReturnDictFieldValue(
+                    field_name=field_name,
+                    value_node=value_node,
+                )
+            )
+    return tuple(values)
+
+def return_dict_projection_target_authority_string_key_value(node: ast.expr | None) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    return None
 
 
-class ReturnKeyValueSequenceProjectionTargetAuthority:
-    """Resolve returned ``("field", value)`` sequence projections from source facts."""
+def from_function_location(
+    context: CodemodSelectorContext,
+    *,
+    source_path: str,
+    function_qualname: str,
+    line: int,
+    field_names: tuple[str, ...],
+) -> ReturnKeyValueSequenceProjectionTarget | None:
+    function_return = FunctionReturnProjectionTarget.from_return_location(
+        context,
+        source_path=source_path,
+        function_qualname=function_qualname,
+        line=line,
+    )
+    if function_return is None or not isinstance(
+        function_return.return_node.value,
+        ast.Tuple | ast.List,
+    ):
+        return None
+    return from_return_node(
+        function_return,
+        function_return.return_node,
+        field_names,
+    )
 
-    @classmethod
-    def from_function_location(
-        cls,
-        context: CodemodSelectorContext,
-        *,
-        source_path: str,
-        function_qualname: str,
-        line: int,
-        field_names: tuple[str, ...],
-    ) -> ReturnKeyValueSequenceProjectionTarget | None:
-        function_return = FunctionReturnProjectionTarget.from_return_location(
-            context,
-            source_path=source_path,
-            function_qualname=function_qualname,
-            line=line,
-        )
-        if function_return is None or not isinstance(
-            function_return.return_node.value,
-            ast.Tuple | ast.List,
+def from_return_node(
+    function: ResolvedFunctionProjectionTarget,
+    return_node: ast.Return,
+    field_names: tuple[str, ...],
+) -> ReturnKeyValueSequenceProjectionTarget | None:
+    if not isinstance(return_node.value, ast.Tuple | ast.List):
+        return None
+    sequence_node = return_node.value
+    field_values = return_key_value_sequence_projection_target_authority_field_values(sequence_node, field_names)
+    if frozenset(field.field_name for field in field_values) != frozenset(
+        field_names
+    ):
+        return None
+    return ReturnKeyValueSequenceProjectionTarget(
+        source_path=function.source_path,
+        function_qualname=function.function_qualname,
+        target=function.target,
+        node=function.node,
+        return_node=return_node,
+        sequence_node=sequence_node,
+        field_values=field_values,
+    )
+
+def return_key_value_sequence_projection_target_authority_field_values(
+    sequence_node: ast.Tuple | ast.List,
+    field_names: tuple[str, ...],
+) -> tuple[ReturnKeyValueSequenceFieldValue, ...]:
+    selected_field_names = frozenset(field_names)
+    values: list[ReturnKeyValueSequenceFieldValue] = []
+    for element in sequence_node.elts:
+        field_value = return_key_value_sequence_projection_target_authority_field_value(element)
+        if (
+            field_value is not None
+            and field_value.field_name in selected_field_names
         ):
-            return None
-        return cls.from_return_node(
-            function_return,
-            function_return.return_node,
-            field_names,
-        )
+            values.append(field_value)
+    return tuple(values)
 
-    @classmethod
-    def from_return_node(
-        cls,
-        function: ResolvedFunctionProjectionTarget,
-        return_node: ast.Return,
-        field_names: tuple[str, ...],
-    ) -> ReturnKeyValueSequenceProjectionTarget | None:
-        if not isinstance(return_node.value, ast.Tuple | ast.List):
-            return None
-        sequence_node = return_node.value
-        field_values = cls.field_values(sequence_node, field_names)
-        if frozenset(field.field_name for field in field_values) != frozenset(
-            field_names
-        ):
-            return None
-        return ReturnKeyValueSequenceProjectionTarget(
-            source_path=function.source_path,
-            function_qualname=function.function_qualname,
-            target=function.target,
-            node=function.node,
-            return_node=return_node,
-            sequence_node=sequence_node,
-            field_values=field_values,
-        )
-
-    @classmethod
-    def field_values(
-        cls,
-        sequence_node: ast.Tuple | ast.List,
-        field_names: tuple[str, ...],
-    ) -> tuple[ReturnKeyValueSequenceFieldValue, ...]:
-        selected_field_names = frozenset(field_names)
-        values: list[ReturnKeyValueSequenceFieldValue] = []
-        for element in sequence_node.elts:
-            field_value = cls.field_value(element)
-            if (
-                field_value is not None
-                and field_value.field_name in selected_field_names
-            ):
-                values.append(field_value)
-        return tuple(values)
-
-    @classmethod
-    def field_value(
-        cls,
-        element: ast.expr,
-    ) -> ReturnKeyValueSequenceFieldValue | None:
-        if not isinstance(element, ast.Tuple | ast.List) or len(element.elts) != 2:
-            return None
-        key_node, value_node = element.elts
-        field_name = ReturnDictProjectionTargetAuthority.string_key_value(key_node)
-        if field_name is None:
-            return None
-        return ReturnKeyValueSequenceFieldValue(
-            field_name=field_name,
-            value_node=value_node,
-            element_node=element,
-        )
+def return_key_value_sequence_projection_target_authority_field_value(
+    element: ast.expr,
+) -> ReturnKeyValueSequenceFieldValue | None:
+    if not isinstance(element, ast.Tuple | ast.List) or len(element.elts) != 2:
+        return None
+    key_node, value_node = element.elts
+    field_name = return_dict_projection_target_authority_string_key_value(key_node)
+    if field_name is None:
+        return None
+    return ReturnKeyValueSequenceFieldValue(
+        field_name=field_name,
+        value_node=value_node,
+        element_node=element,
+    )

@@ -11,15 +11,14 @@ from typing import ClassVar
 from nominal_refactor_advisor.refactors.cases_family import (
     CasesFamily as CasesFamily,
 )
-from nominal_refactor_advisor.refactors.class_member_authority import (
-    FactorParallelMirroredLeafFamilyOperation,
-    PromoteExactLeafMethodsToAncestorOperation,
-)
+from nominal_refactor_advisor.refactors.class_member_authority import FactorParallelMirroredLeafFamilyOperation
 from nominal_refactor_advisor.refactors.semantic_mirror import (
     SemanticMirrorFindingRecipeStrategy,
 )
 from nominal_refactor_advisor.ast_tools import PythonSourcePathPolicy
-from nominal_refactor_advisor.codemod_authority_claims import AstTargetAuthorityClaim
+from nominal_refactor_advisor.codemod_authority_claims import (
+    ast_target_authority_claim_from_target,
+)
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightError
 from nominal_refactor_advisor.codemod_runtime import (
     DelegatedRecipeDeclaration,
@@ -37,7 +36,6 @@ from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorCo
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority
 from nominal_refactor_advisor.descent import (
-    Cases,
     CasesFold as CasesFold,
     Descent,
     KeyedMirror,
@@ -50,10 +48,7 @@ from nominal_refactor_advisor.json_reports import (
     json_report_field,
     json_report_property,
 )
-from nominal_refactor_advisor.models import (
-    EnvironmentBooleanDriftMetrics,
-    RefactorFinding,
-)
+from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.planner import (
     RefactorExecutionClass,
@@ -61,17 +56,13 @@ from nominal_refactor_advisor.planner import (
     build_refactor_execution_plan,
     build_refactor_execution_plan_from_groups,
 )
-from nominal_refactor_advisor.refactors.projection_descent import TypedMirror
-from nominal_refactor_advisor.refactor_concepts import (
-    ClassFamilyAuthorityConcept,
-    DomainDesignSourceChangeConcept,
-    RefactorConcept,
-)
+from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept, RefactorConcept
 from nominal_refactor_advisor.semantic_descent import (
     FindingDescentCertificateAuthority,
     build_finding_backed_semantic_descent_graph,
 )
 from nominal_refactor_advisor.source_location import SourceLocation
+from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 
 
 @dataclass(frozen=True)
@@ -506,101 +497,10 @@ class SingleSourcePathFindingMixin:
         return next(iter(file_paths))
 
 
-class EnvironmentBooleanAuthorityDriftFindingRecipeEvaluator(
-    PrimaryEvidenceActionKeysMixin,
-    FindingRecipeEvaluator,
-):
-    """Preserve the exact proof gap for environment-boolean drift findings."""
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        del context
-        metrics = finding.metrics
-        if not isinstance(metrics, EnvironmentBooleanDriftMetrics):
-            return self.rejected_evaluation(
-                "environment-boolean drift finding lacks typed drift evidence",
-                (NeededInput.PROOF,),
-            )
-        authority_location = finding.authority_evidence
-        if authority_location is None:
-            return self.rejected_evaluation(
-                metrics.recipe_rejection_reason(None),
-                (NeededInput.SOURCE_CHANGE,),
-            )
-        return self.rejected_evaluation(
-            metrics.recipe_rejection_reason(authority_location.symbol),
-            (metrics.proven_authority_need,),
-        )
 
 
-class ExactMethodRoleFindingRecipeSynthesizer(
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    ClassFamilyAuthorityConcept,
-):
-    """Expose the proved operation while leaving its semantic name explicit."""
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        del finding, context
-        return self.rejected_evaluation(
-            "Exact-method role factoring requires an explicit semantic authority "
-            "name; author factor_exact_method_role against any evidence method",
-            (NeededInput.OWNER_PICK,),
-        )
 
 
-class ExactLeafMethodAncestorPromotionFindingRecipeSynthesizer(
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    ClassFamilyAuthorityConcept,
-):
-    """Promote exact methods only to a source-proven existing authority."""
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None:
-            return self.rejected_evaluation(
-                "closed-family method promotion requires source context",
-                (NeededInput.PROOF,),
-            )
-        authority_location = finding.authority_evidence
-        if authority_location is None:
-            return self.rejected_evaluation(
-                "closed-family method promotion lacks authority evidence",
-                (NeededInput.PROOF,),
-            )
-        try:
-            authority_target = context.required_class_target_for_authority_evidence(
-                authority_location
-            )
-        except ValueError as error:
-            return self.stopped_evaluation(error)
-        operation = PromoteExactLeafMethodsToAncestorOperation(
-            target=SourceRewriteTarget(target_id=authority_target.target_id),
-            rationale="",
-        )
-        recipe = (
-            RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-promote-exact-leaf-methods",
-                reason=(
-                    "Move the complete exact method set to its proved existing "
-                    "nominal authority."
-                ),
-            )
-            .with_authority_claim(AstTargetAuthorityClaim.from_target(authority_target))
-            .with_operation(operation)
-        )
-        return self.executable_evaluation(recipe)
 
 
 class ParallelMirroredLeafFamilyFindingRecipeSynthesizer(
@@ -721,33 +621,13 @@ class DescentFindingRecipeSynthesizer(
                     recipe_id=f"{finding.stable_id}-{descent_type.operation_key()}",
                     reason=self.recipe_reason,
                 )
-                .with_authority_claim(AstTargetAuthorityClaim.from_target(authority))
+                .with_authority_claim(ast_target_authority_claim_from_target(authority))
                 .with_operation(operation)
             )
         typed_needs = tuple(need for need in needs if need is not NeededInput.UNTYPED)
         return self.rejected_evaluation("; ".join(refusals), typed_needs or tuple(needs))
 
 
-class TypedMirrorFindingRecipeSynthesizer(
-    DescentFindingRecipeSynthesizer,
-    ClassFamilyAuthorityConcept,
-):
-    """Behavior keyed by a family's own classes descends onto those classes."""
-
-    descent_types = (TypedMirror,)
-    recipe_reason = (
-        "Move behavior from the external type-keyed projection onto "
-        "the nominal hierarchy that already owns its dispatch."
-    )
-
-    def target_evidence(
-        self, finding: RefactorFinding, authority: SourceLocation
-    ) -> SourceLocation:
-        """The projection root the finding's first evidence names."""
-
-        if not finding.evidence:
-            raise ValueError("typed_mirror finding lacks projection-root evidence")
-        return finding.evidence[0]
 
 
 class KeyedMirrorFindingRecipeSynthesizer(
@@ -763,28 +643,11 @@ class KeyedMirrorFindingRecipeSynthesizer(
     )
 
 
-class CasesFindingRecipeSynthesizer(
-    DescentFindingRecipeSynthesizer,
-    ClassFamilyAuthorityConcept,
-):
-    """An enum branched on outside itself becomes a class family.
-
-    Held by one class and data only, it folds into that holder's family; an
-    enum that declares behaviour becomes the family itself.
-    """
-
-    recipe_reason = (
-        "Members become subclasses and each branch on them becomes one "
-        "override per class it decides."
-    )
-
-    def resolved_descent_types(self) -> tuple[type[Descent], ...]:
-        return Cases.leaf_operations()
 
 
 class SourceDesignLeadRecipeSynthesizer(
     FindingRecipeSynthesizer,
-    DomainDesignSourceChangeConcept,
+    NominalBoundaryConcept,
 ):
     """Classify open domain-design and boundary leads as needing source changes."""
 

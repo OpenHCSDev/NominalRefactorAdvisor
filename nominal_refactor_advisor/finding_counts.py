@@ -55,7 +55,7 @@ class FindingSummary(SemanticRecord):
                     Counter(int(finding.pattern_id) for finding in findings).items()
                 )
             ),
-            detector_counts=FindingDetectorCountsAuthority(findings).detector_counts(),
+            detector_counts=finding_detector_counts_authority_detector_counts(findings),
         )
 
     def detector_count(self, detector_id: str) -> int:
@@ -92,17 +92,11 @@ class FindingSummary(SemanticRecord):
         return head
 
 
-@dataclass(frozen=True)
-class FindingDetectorCountsAuthority:
-    """Project emitted findings into detector multiplicity records."""
-
-    findings: Iterable[RefactorFinding]
-
-    def detector_counts(self) -> tuple[FindingDetectorCount, ...]:
-        counts = Counter((finding.detector_id for finding in self.findings))
-        return tuple(
-            (
-                FindingDetectorCount(detector_id=detector_id, count=count)
-                for detector_id, count in sorted(counts.items())
-            )
+def finding_detector_counts_authority_detector_counts(findings: Iterable[RefactorFinding]) -> tuple[FindingDetectorCount, ...]:
+    counts = Counter((finding.detector_id for finding in findings))
+    return tuple(
+        (
+            FindingDetectorCount(detector_id=detector_id, count=count)
+            for detector_id, count in sorted(counts.items())
         )
+    )
