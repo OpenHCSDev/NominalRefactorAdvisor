@@ -14,6 +14,7 @@ from typing import Never
 
 from nominal_refactor_advisor.agent_tasks import UNDERSTAND, render_sections
 from nominal_refactor_advisor.cli_progress import CliProgress
+from nominal_refactor_advisor.ghost_telemetry import record_ghost_hit
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.query_cross_repo import (
     load_sibling_indexes,
@@ -138,6 +139,7 @@ def execute_query_with_index(
     empty_scope = _scope_matching_nothing(index, verb_cls.scoped_subtrees(args))
     if empty_scope is not None:
         return empty_scope
+    record_ghost_hit(f"nra:query:{verb_cls.verb_name}", repo="NominalRefactorAdvisor")
     # Bases outside the scan are read through the target repository's venv, for CLI and MCP alike.
     with InstalledModule.cached_if_unset(None, scanned=index.root.resolve()):
         direct = verb_cls.execute_for_siblings(index, args, siblings) if siblings else None
