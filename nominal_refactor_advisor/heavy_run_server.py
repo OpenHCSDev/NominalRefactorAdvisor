@@ -26,6 +26,7 @@ import gc
 import hashlib
 import logging
 import os
+import queue
 import signal
 import subprocess
 import sys
@@ -36,7 +37,7 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import Future
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
-from functools import wraps
+from functools import partial, wraps
 from importlib import import_module
 from multiprocessing.connection import Connection
 from pathlib import Path
@@ -209,6 +210,7 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
 
     _server_type = "nra-heavy-run"
     idle_seconds: ClassVar[float] = 180.0
+    interrupt_timeout_seconds: ClassVar[float] = 5.0
     kept_reports: ClassVar[int] = 4
     kept_baselines: ClassVar[int] = 8
     queue_threads: ClassVar[int] = 8
@@ -225,6 +227,9 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         self._last_finished = time.monotonic()
         self._answers: dict[str, HeavyAnswer] = {}
         self._waiting: dict[str, Future[HeavyAnswer]] = {}
+        self._cancelled: set[str] = set()
+        self._in_flight: dict[int, set[str]] = {self._zygote_pid: set()}
+        self._commands: queue.Queue[Callable[[], bool]] = queue.Queue()
         self._sending = threading.RLock()
         self._cancel_lock = threading.RLock()
         self._queue_workers: list[threading.Thread] = []
@@ -233,6 +238,11 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
             args=(self._zygote, self._zygote_pid),
             daemon=True,
         ).start()
+        self._command_dispatcher = threading.Thread(
+            target=self._dispatch_commands,
+            daemon=True,
+        )
+        self._command_dispatcher.start()
 
     def _respawn_zygote_locked(self) -> None:
         """Replace a dead zygote with a fresh warm one while holding `self._sending`."""
@@ -249,11 +259,104 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
             _run_in_this_process, HeavyAnswer.failed, self._warm_zygote
         )
         self._zygote_dead = False
+        with self._cancel_lock:
+            self._in_flight[self._zygote_pid] = set()
         threading.Thread(
             target=self._receive_answers,
             args=(self._zygote, self._zygote_pid),
             daemon=True,
         ).start()
+
+    def _dispatch_commands(self) -> None:
+        """Serialize writes to the zygote off the ZMQ control and queue-worker locks."""
+        while True:
+            action = self._commands.get()
+            if not action():
+                return
+
+    def _dispatch_run_job(self, job: RunJob[HeavyRequest, HeavyAnswer]) -> bool:
+        with self._cancel_lock:
+            waiting = self._waiting.get(job.job_id)
+            if waiting is None or waiting.done():
+                return True
+            if job.job_id in self._cancelled:
+                self._waiting.pop(job.job_id, None)
+                waiting.set_result(HeavyAnswer.failed("cancelled"))
+                return True
+        with self._sending:
+            if self._stopping:
+                self._fail_waiting(job.job_id, OtherNraCode("heavy-run server is stopping"))
+                return False
+            if self._zygote_dead:
+                self._respawn_zygote_locked()
+            pid = self._zygote_pid
+            with self._cancel_lock:
+                self._in_flight.setdefault(pid, set()).add(job.job_id)
+            if not self._send_to_zygote(job):
+                with self._cancel_lock:
+                    self._in_flight.get(pid, set()).discard(job.job_id)
+                self._respawn_zygote_locked()
+                pid = self._zygote_pid
+                with self._cancel_lock:
+                    self._in_flight.setdefault(pid, set()).add(job.job_id)
+                if not self._send_to_zygote(job):
+                    with self._cancel_lock:
+                        self._in_flight.get(pid, set()).discard(job.job_id)
+                    self._fail_waiting(job.job_id, OtherNraCode(f"its zygote (PID {pid}) exited"))
+        return True
+
+    @staticmethod
+    def _resolve_waiting(
+        waiting: Future[HeavyAnswer] | None,
+        answer: HeavyAnswer,
+    ) -> None:
+        if waiting is not None and not waiting.done():
+            waiting.set_result(answer)
+
+    def _dispatch_interrupt_job(self, execution_id: str) -> bool:
+        with self._sending:
+            pid = self._zygote_pid
+            with self._cancel_lock:
+                in_flight = execution_id in self._in_flight.get(pid, set())
+                waiting = self._waiting.get(execution_id)
+            if not in_flight:
+                self._resolve_waiting(waiting, HeavyAnswer.failed("cancelled"))
+                return True
+            if self._zygote_dead or not self._send_to_zygote(InterruptJob(execution_id)):
+                self._fail_waiting(
+                    execution_id,
+                    OtherNraCode(f"Cannot confirm cancellation: zygote {pid} exited"),
+                )
+        return True
+
+    def _dispatch_stop_zygote(self) -> bool:
+        self._send_to_zygote(StopZygote())
+        return False
+
+    def _fail_waiting(self, execution_id: str, exc: BaseException) -> None:
+        with self._cancel_lock:
+            waiting = self._waiting.pop(execution_id, None)
+        if waiting is not None and not waiting.done():
+            waiting.set_exception(exc)
+
+    def _terminate_wedged_zygote(self, execution_id: str) -> None:
+        """Kill an unresponsive zygote so `_receive_answers` unblocks waiters and respawns cleanly."""
+        pid = self._zygote_pid
+        conn = self._zygote
+        logging.getLogger(__name__).error(
+            "Zygote PID %d did not respond to InterruptJob(%s) within %.1fs; terminating it",
+            pid,
+            execution_id,
+            self.interrupt_timeout_seconds,
+        )
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            conn.close()
+        except OSError:
+            pass
 
     @classmethod
     def _warm_zygote(cls) -> None:
@@ -285,49 +388,61 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         return 0
 
     def _handle_cancel(self, message: dict[str, object]) -> dict[str, object]:
-        # Serialize registration and cancellation, including concurrent repeat cancels,
-        # without holding `self._sending` across `waiting.result()` (which would deadlock
-        # against `_receive_answers` if the zygote exits mid-cancel).
-        with self._cancel_lock:
-            response = super()._handle_cancel(message)
-            execution_id = message.get("execution_id")
-            if (
-                response.get("status") == ResponseType.OK.value
-                and isinstance(execution_id, str)
-                and execution_id in self.active_executions
-            ):
-                record = self.active_executions[execution_id]
-                operation = OperationIdentity.parse(record.subject_id)
-                ReceiptJournal.default().change(operation, lambda receipt: receipt.reaped(record))
-            return response
+        # Record cancellation under `self._cancel_lock` (microseconds, zero I/O) before
+        # running `super()._handle_cancel`, so `execute_task` cannot register after cancel
+        # and no lock is ever held across blocking pipe writes or `waiting.result()`.
+        execution_id = message.get("execution_id")
+        if isinstance(execution_id, str) and execution_id in self.active_executions:
+            with self._cancel_lock:
+                self._cancelled.add(execution_id)
+        response = super()._handle_cancel(message)
+        if (
+            response.get("status") == ResponseType.OK.value
+            and isinstance(execution_id, str)
+            and execution_id in self.active_executions
+        ):
+            record = self.active_executions[execution_id]
+            operation = OperationIdentity.parse(record.subject_id)
+            ReceiptJournal.default().change(operation, lambda receipt: receipt.reaped(record))
+        return response
 
     def _interrupt_execution(self, execution_id: str) -> int:
         """Return only after queued removal or active-worker reaping is acknowledged."""
-        with self._sending:
+        with self._cancel_lock:
+            self._cancelled.add(execution_id)
             self._answers.pop(execution_id, None)
             waiting = self._waiting.get(execution_id)
-            if waiting is not None and not self._send_to_zygote(InterruptJob(execution_id)):
-                raise OtherNraCode(f'Cannot confirm cancellation: zygote {self._zygote_pid} exited')
+            if waiting is not None:
+                self._commands.put(partial(self._dispatch_interrupt_job, execution_id))
         if waiting is not None:
-            waiting.result()
+            try:
+                waiting.result(timeout=self.interrupt_timeout_seconds)
+            except TimeoutError as exc:
+                self._terminate_wedged_zygote(execution_id)
+                raise OtherNraCode(
+                    f"Cannot confirm cancellation for {execution_id}: zygote did not respond "
+                    f"within {self.interrupt_timeout_seconds:.1f}s and was terminated"
+                ) from exc
         # A not-yet-registered execution cannot register after cancellation:
-        # execute_task checks the lifecycle under `self._cancel_lock`.
+        # execute_task checks `self._cancelled` and lifecycle under `self._cancel_lock`.
         record = self.active_executions[execution_id]
         operation = OperationIdentity.parse(record.subject_id)
         ReceiptJournal.default().change(operation, lambda receipt: receipt.reaped(record))
         return int(waiting is not None)
 
     def stop(self) -> None:
-        with self._sending:
-            self._stopping = True
+        self._stopping = True
         super().stop()
-        self._send_to_zygote(StopZygote())
+        self._commands.put(self._dispatch_stop_zygote)
+        self._command_dispatcher.join(timeout=2.0)
         try:
             os.waitpid(self._zygote_pid, 0)
         except ChildProcessError:
             pass
-        with self._sending:
+        try:
             self._zygote.close()
+        except OSError:
+            pass
 
     def _receive_answers(
         self,
@@ -335,7 +450,7 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         zygote_pid: int,
     ) -> None:
         """Hand each answer the zygote sends to the thread waiting for it; when the zygote
-        exits unexpectedly, fail only the jobs waiting on that dead zygote and mark it for
+        exits unexpectedly, fail only the jobs sent to that dead zygote and mark it for
         respawn on the next request instead of permanently bricking the server."""
 
         try:
@@ -350,7 +465,12 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
             with self._sending:
                 if self._zygote is conn:
                     self._zygote_dead = True
-                    to_fail = list(self._waiting.values())
+            with self._cancel_lock:
+                dead_ids = self._in_flight.pop(zygote_pid, set())
+                for job_id in dead_ids:
+                    waiting = self._waiting.pop(job_id, None)
+                    if waiting is not None:
+                        to_fail.append(waiting)
             for waiting in to_fail:
                 if not waiting.done():
                     waiting.set_exception(gone)
@@ -360,9 +480,11 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
                 pass
 
     def job_completed(self, job_id: str, answer: HeavyAnswer) -> None:
-        waiting = self._waiting.pop(job_id, None)
-        if waiting is not None and not waiting.done():
-            waiting.set_result(answer)
+        with self._cancel_lock:
+            waiting = self._waiting.pop(job_id, None)
+            for job_ids in self._in_flight.values():
+                job_ids.discard(job_id)
+        self._resolve_waiting(waiting, answer)
 
     def job_progressed(self, job_id: str, progress: HeavyRunProgress) -> None:
         record = self.active_executions[job_id]
@@ -422,25 +544,26 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
             memory_identity,
             heavy.admission_lane,
         )
-        with self._cancel_lock, self._sending:
-            if ExecutionStatus(self.active_executions[execution_id].status).is_terminal:
+        with self._cancel_lock:
+            if (
+                execution_id in self._cancelled
+                or ExecutionStatus(self.active_executions[execution_id].status).is_terminal
+            ):
                 return {}
             answer: Future[HeavyAnswer] = Future()
             self._waiting[execution_id] = answer
-            if self._zygote_dead:
-                self._respawn_zygote_locked()
-            if not self._send_to_zygote(job):
-                self._respawn_zygote_locked()
-                if not self._send_to_zygote(job):
-                    self._waiting.pop(execution_id, None)
-                    raise OtherNraCode(f"its zygote (PID {self._zygote_pid}) exited")
+            self._commands.put(partial(self._dispatch_run_job, job))
         try:
             resolved = answer.result()
         except BaseException:
-            self._waiting.pop(execution_id, None)
+            with self._cancel_lock:
+                self._waiting.pop(execution_id, None)
             raise
-        with self._sending:
-            if not ExecutionStatus(self.active_executions[execution_id].status).is_terminal:
+        with self._cancel_lock:
+            if (
+                execution_id not in self._cancelled
+                and not ExecutionStatus(self.active_executions[execution_id].status).is_terminal
+            ):
                 self._answers[execution_id] = resolved
         self._last_finished = time.monotonic()
         return {}
