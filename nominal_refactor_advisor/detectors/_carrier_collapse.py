@@ -148,10 +148,7 @@ def _header_import_bindings_by_module(
     resident = ResidentRepoStore.is_enabled()
     digest: str | None = None
     if resident:
-        cache_dir = next(
-            (m.family_cache_dir for m in modules.modules if m.family_cache_dir is not None),
-            None,
-        )
+        cache_dir = ParsedModule.first_family_cache_dir(modules.modules)
         digest = CompactModuleClassHeader.headers_content_digest(modules.modules, cache_dir)
         if digest is not None:
             cached: dict[str, tuple[frozenset[str], dict[str, frozenset[str]]]] | None = (

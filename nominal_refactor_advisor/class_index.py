@@ -2155,10 +2155,7 @@ class CompactModuleClassHeader(CompactModuleIdentity):
         modules: tuple[ParsedModule, ...],
     ) -> tuple[CompactModuleClassHeader, ...]:
         """Join original declarations with the repository's namespace proof."""
-        cache_dir = next(
-            (m.family_cache_dir for m in modules if m.family_cache_dir is not None),
-            None,
-        )
+        cache_dir = ParsedModule.first_family_cache_dir(modules)
         with suspend_cyclic_gc(), InstalledModule.cached_if_unset(cache_dir):
             CollectedFamilyCacheContext.preload_family_batches(
                 modules, CompactModuleClassHeaderFamily
@@ -10298,10 +10295,7 @@ class CompactClassFamilyIndexBuilder:
 def _compact_class_family_index_from_modules(
     modules: tuple[ParsedModule, ...],
 ) -> CompactClassFamilyIndex:
-    cache_dir = next(
-        (m.family_cache_dir for m in modules if m.family_cache_dir is not None),
-        None,
-    )
+    cache_dir = ParsedModule.first_family_cache_dir(modules)
     with suspend_cyclic_gc(), InstalledModule.cached_if_unset(cache_dir):
         return build_compact_class_family_index(
             CompactModuleClassHeader.from_modules(modules)

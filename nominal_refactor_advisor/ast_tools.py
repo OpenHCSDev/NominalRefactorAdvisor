@@ -812,6 +812,14 @@ class ParsedModule(ModulePathRecord):
     semantic_hash: str | None = None
     family_cache_dir: Path | None = None
 
+    @classmethod
+    def first_family_cache_dir(cls, modules: Sequence[ParsedModule]) -> Path | None:
+        for module in modules:
+            found = module.family_cache_dir
+            if found is not None:
+                return found
+        return None
+
     def __getattr__(self, name: str) -> object:
         if name == "module":
             tree = ast.parse(self.source, filename=str(self.path))
@@ -4027,18 +4035,15 @@ class CollectedFamilyCacheContext(ModulePathRecord):
                         typed_batch.items,
                         content_signature=typed_batch.content_signature,
                     )
-                    if typed_batch.content_signature is not None:
-                        mod_sigs_to_put.append(
-                            (
-                                (
-                                    cache.identity_path_text,
-                                    cache.module_name,
-                                    cache.source_signature,
-                                ),
-                                family,
-                                typed_batch.content_signature,
-                            )
-                        )
+                    typed_batch.append_module_sig(
+                        (
+                            cache.identity_path_text,
+                            cache.module_name,
+                            cache.source_signature,
+                        ),
+                        family,
+                        mod_sigs_to_put,
+                    )
                     continue
                 if identity is None:
                     if schema_by_family is None:
@@ -4128,18 +4133,15 @@ class CollectedFamilyCacheContext(ModulePathRecord):
                             ram_batches_to_put,
                             ram_sigs_to_put,
                         )
-                        if batch.content_signature is not None:
-                            disk_mod_sigs_to_put.append(
-                                (
-                                    (
-                                        cache.identity_path_text,
-                                        cache.module_name,
-                                        cache.source_signature,
-                                    ),
-                                    family,
-                                    batch.content_signature,
-                                )
-                            )
+                        batch.append_module_sig(
+                            (
+                                cache.identity_path_text,
+                                cache.module_name,
+                                cache.source_signature,
+                            ),
+                            family,
+                            disk_mod_sigs_to_put,
+                        )
                     if from_legacy:
                         backfill.append((token, raw_bytes))
                 if backfill:
@@ -4955,6 +4957,17 @@ class CollectedFamilyBatch(Generic[ShapeItemT]):
         batches_out.append(((token, checkout_key), self))
         if self.content_signature is not None:
             sigs_out.append((token, self.content_signature))
+
+    def append_module_sig(
+        self,
+        mod_key: tuple[str, str, str],
+        family: object,
+        mod_sigs_out: list[tuple[tuple[str, str, str], object, str]],
+    ) -> None:
+        """Queue this batch's optional content signature for the per-module resident index."""
+
+        if self.content_signature is not None:
+            mod_sigs_out.append((mod_key, family, self.content_signature))
 
 
 @dataclass(frozen=True, slots=True)
