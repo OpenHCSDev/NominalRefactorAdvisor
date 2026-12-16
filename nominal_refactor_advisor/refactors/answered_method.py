@@ -3361,6 +3361,9 @@ class _ModuleImportAdjacency:
     module_by_file: Mapping[str, str]
 
 
+_INDENTED_IMPORT_RE = re.compile(r"^[ \t]+(?:from|import)\s", re.MULTILINE)
+
+
 def _snapshot_import_adjacency(snapshot: CodemodSourceSnapshot) -> _ModuleImportAdjacency:
     def _build() -> _ModuleImportAdjacency:
         graph = snapshot.module_import_graph
@@ -3371,7 +3374,28 @@ def _snapshot_import_adjacency(snapshot: CodemodSourceSnapshot) -> _ModuleImport
         importers_sets: dict[str, set[str]] = {name: set() for name in parsed_by_module}
         for parsed in snapshot.parsed_modules:
             source_file = graph.source_file_for_path(parsed.file_path)
-            for target in graph.import_edges_for_source_file(source_file):
+            if source_file is None:
+                continue
+            edges = set(graph.import_edges_for_source_file(source_file))
+            if _INDENTED_IMPORT_RE.search(parsed.source) is not None:
+                fact = parsed.fact(_ModuleSymbolAccessFact)
+                for imported in fact.import_targets:
+                    edges.update(graph.known_import_targets(imported))
+                for level, raw_mod, pairs in fact.from_imports:
+                    resolved = parsed.module_path_identity.resolve_import_from_module(
+                        imported_module=raw_mod,
+                        level=level,
+                    )
+                    if resolved is None:
+                        continue
+                    edges.update(graph.known_import_targets(resolved))
+                    for orig, _bound in pairs:
+                        if orig != "*":
+                            candidate = f"{resolved}.{orig}"
+                            if candidate in parsed_by_module:
+                                edges.add(candidate)
+            edges.discard(parsed.module_name)
+            for target in edges:
                 if target in parsed_by_module:
                     imports_sets[parsed.module_name].add(target)
                     importers_sets[target].add(parsed.module_name)

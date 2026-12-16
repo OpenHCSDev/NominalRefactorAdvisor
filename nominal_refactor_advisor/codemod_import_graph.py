@@ -345,6 +345,10 @@ class SourceModuleImportGraph:
         self,
         source_file: SourceFileDigest,
     ) -> frozenset[str]:
+        if self.imported_modules_by_module is not None:
+            return self.imported_modules_by_module.get(
+                source_file.module_name, frozenset()
+            )
         if self.runtime_import_specs_by_file_path is not None:
             specs = self.runtime_import_specs_by_file_path.get(source_file.file_path)
             if specs is not None:
@@ -830,6 +834,11 @@ class SourceModuleImportGraph:
                     source_file, specs, line_by_edge
                 )
             return edges_by_module, line_by_edge
+        if (
+            self.imported_modules_by_module is not None
+            and not self.module_nodes_by_file_path
+        ):
+            return dict(self.imported_modules_by_module), line_by_edge
         for source_file in self.source_index.files:
             module_node = self.module_nodes_by_file_path.get(source_file.file_path)
             if module_node is None:

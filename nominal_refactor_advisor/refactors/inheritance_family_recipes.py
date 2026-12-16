@@ -14,10 +14,7 @@ from nominal_refactor_advisor.codemod_runtime import (
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.detectors._base import IssueDetector
-from nominal_refactor_advisor.detectors._base_method_shadows_sibling_mixin import (
-    BaseMethodShadowsSiblingMixinDetector,
-)
-from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
+from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 from nominal_refactor_advisor.refactors.class_base import (
@@ -40,7 +37,6 @@ from nominal_refactor_advisor.refactors.restated_fact_recipes import (
 from nominal_refactor_advisor.refactors.semantic_overlap_method import (
     SemanticOverlapMethodFindingRecipeSynthesizer,
 )
-from nominal_refactor_advisor.refactors.target_deletion import DeleteTargetOperation
 
 _INERT_BASES: frozenset[str] = frozenset(
     {
@@ -209,53 +205,6 @@ class RedundantMixinCollapseFindingRecipeSynthesizer(
             recipe_id=f"{finding.stable_id}-collapse-mro-intermediates",
             reason="Collapse behavior-free intermediate bases to bring MRO depth under ceiling.",
             operations=operations,
-            context=context,
-        )
-
-
-class HierarchyDeadMemberFindingRecipeSynthesizer(
-    PrimaryEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    ClassFamilyAuthorityConcept,
-):
-    """Delete dead, shadowed, or orphaned members/declarations in a class hierarchy."""
-
-    @classmethod
-    def target_detector_types(cls) -> tuple[type[IssueDetector], ...]:
-        return _registered_detectors(
-            "orphaned_noop_hook",
-            "duplicate_class_declaration",
-            "base_method_shadows_sibling_mixin",
-        )
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None or not finding.evidence:
-            return self.rejected_evaluation(
-                "deleting a dead or shadowed hierarchy member requires source context and evidence",
-                (NeededInput.PROOF,),
-            )
-        target_loc: SourceLocation = (
-            finding.evidence[1]
-            if finding.detector_id == BaseMethodShadowsSiblingMixinDetector.detector_id
-            and len(finding.evidence) >= 2
-            else finding.evidence[0]
-        )
-        operation = DeleteTargetOperation(
-            target=SourceRewriteTarget.for_symbol(target_loc.file_path, target_loc.symbol),
-            rationale=(
-                f"Delete dead/shadowed declaration `{target_loc.symbol}` proved safe "
-                "across the scanned snapshot."
-            ),
-        )
-        return _prove_operations_recipe(
-            self,
-            recipe_id=f"{finding.stable_id}-delete-hierarchy-member",
-            reason=f"Remove dead/shadowed hierarchy declaration `{target_loc.symbol}`.",
-            operations=(operation,),
             context=context,
         )
 
