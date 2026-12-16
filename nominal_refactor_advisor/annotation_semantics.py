@@ -7,7 +7,7 @@ import re
 import typing
 from dataclasses import dataclass
 from enum import Enum
-from functools import cached_property
+from functools import cached_property, singledispatch
 
 from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
@@ -159,6 +159,15 @@ class NominalAnnotationSourceAuthority:
             return None
         return self.reference_parts_or_none(annotation)
 
+    def annotation_allows_callable(self, annotation_source: str) -> bool:
+        """Whether a type annotation permits a callable value (`Callable[...]`, qualifiers, or unions)."""
+
+        try:
+            annotation = ast.parse(annotation_source, mode="eval").body
+        except SyntaxError:
+            return False
+        return _ast_annotation_allows_callable(annotation)
+
     @classmethod
     def reference_parts(
         cls,
@@ -179,6 +188,61 @@ class NominalAnnotationSourceAuthority:
 
 
 NOMINAL_ANNOTATION_SOURCE_AUTHORITY = NominalAnnotationSourceAuthority()
+
+_TRANSPARENT_CALLABLE_WRAPPER_ROOTS = frozenset(
+    (
+        TypeQualifier.CLASS_VARIABLE.value,
+        TypeQualifier.FINAL.value,
+        "Optional",
+        "Required",
+        "NotRequired",
+        "Union",
+    )
+)
+
+
+@singledispatch
+def _ast_annotation_allows_callable(node: ast.AST) -> bool:
+    del node
+    return False
+
+
+@_ast_annotation_allows_callable.register
+def _ast_name_allows_callable(node: ast.Name) -> bool:
+    return node.id == "Callable"
+
+
+@_ast_annotation_allows_callable.register
+def _ast_attribute_allows_callable(node: ast.Attribute) -> bool:
+    return node.attr == "Callable"
+
+
+@_ast_annotation_allows_callable.register
+def _ast_constant_allows_callable(node: ast.Constant) -> bool:
+    parsed = NominalAnnotationSourceAuthority.expression_or_none(node)
+    if parsed is None or parsed is node:
+        return False
+    return _ast_annotation_allows_callable(parsed)
+
+
+@_ast_annotation_allows_callable.register
+def _ast_binop_allows_callable(node: ast.BinOp) -> bool:
+    return _ast_annotation_allows_callable(node.left) or _ast_annotation_allows_callable(
+        node.right
+    )
+
+
+@_ast_annotation_allows_callable.register
+def _ast_subscript_allows_callable(node: ast.Subscript) -> bool:
+    if _ast_annotation_allows_callable(node.value):
+        return True
+    root_name = CLASSVAR_ANNOTATION_AUTHORITY.annotation_root_name(node.value)
+    parameters = _StringizedAnnotationLiteralCollector._subscript_parameters(node.slice)
+    if root_name in _StringizedAnnotationLiteralCollector._TYPE_THEN_VALUE_PARAMETER_ROOTS:
+        return bool(parameters) and _ast_annotation_allows_callable(parameters[0])
+    if root_name in _TRANSPARENT_CALLABLE_WRAPPER_ROOTS:
+        return any(_ast_annotation_allows_callable(part) for part in parameters)
+    return False
 
 
 @dataclass(frozen=True)

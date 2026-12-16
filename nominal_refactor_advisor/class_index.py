@@ -935,6 +935,13 @@ class CompactAnnotatedFunctionReturn(CompactAnnotatedReturnDeclaration):
     is_async: bool = False
 
 
+_NON_PROPERTY_BINDING_LABELS: dict[str, str] = {
+    "instance": "method",
+    "classmethod": "`@classmethod`",
+    "staticmethod": "`@staticmethod`",
+}
+
+
 @dataclass(frozen=True)
 class CompactCallableMemberDeclaration(CompactCallableDeclaration, ABC):
     """One `def` a class body binds: a method or a property, with what it declares it returns.
@@ -951,6 +958,11 @@ class CompactCallableMemberDeclaration(CompactCallableDeclaration, ABC):
     is_coroutine: bool = field(default=False, kw_only=True)
     min_call_args: int = field(default=0, kw_only=True)
     max_call_args: int | None = field(default=None, kw_only=True)
+
+    def non_property_kind_label(self) -> str | None:
+        """Diagnostic method kind label when not a `@property` / `@cached_property`, else `None`."""
+
+        return _NON_PROPERTY_BINDING_LABELS.get(self.binding_kind)
 
     def signature_compatible_with(
         self, other: CompactCallableMemberDeclaration
