@@ -719,12 +719,18 @@ class DtoOverlapCluster(QueryReportRow):
 
     def lines(self) -> list[str]:
         diff_note = f"  diff: {', '.join(self.differing_fields[:6])}" if self.differing_fields else "  diff: none (exact shape match)"
-        return [
+        out = [
             f"  [dto_overlap] jaccard={self.jaccard:.2f}  ~-{self.estimated_removable_loc} prod LOC  classes={len(self.classes)}  ({self.location})",
             f"    types: {', '.join(self.classes)}",
             f"    shared ({len(self.shared_fields)}): {', '.join(self.shared_fields[:8])}",
             f"    {diff_note.strip()}",
         ]
+        if not self.differing_fields and len(self.classes) >= 2:
+            out.append(
+                f"    Next: nra codemod merge-parallel-classes --keep '<file>:{self.classes[0].rsplit('.', 1)[-1]}' "
+                f"--drop {' '.join(repr(f'<file>:{c.rsplit('.', 1)[-1]}') for c in self.classes[1:])}"
+            )
+        return out
 
 
 @dataclass(frozen=True)
