@@ -52,6 +52,7 @@ from nominal_refactor_advisor.codemod_call_binding import ChangedCallBindingProo
 from nominal_refactor_advisor.codemod_composed_imports import composed_import_report
 from nominal_refactor_advisor.codemod_cross_repo_safety import (
     cross_repo_consumer_report,
+    path_within_writable_roots,
     require_no_uncovered_cross_repo_consumers,
 )
 from nominal_refactor_advisor.worker_plan import DetectorAnalysisWorkerPlan
@@ -242,6 +243,90 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
     """Files outside the Python index that earlier stages of the plan rewrote, as
     this state has them; every other one is as it is on disk."""
 
+    writable_roots: tuple[Path, ...] = field(default=(), repr=False, compare=False)
+    """When non-empty, only files under these roots may be edited, created, or deleted.
+    Set automatically when `--with` sibling context roots are read-only."""
+
+    def read_only_violation_paths(self, file_paths: Iterable[str]) -> tuple[str, ...]:
+        """Sorted file paths that lie outside this snapshot's writable roots."""
+        if not self.writable_roots:
+            return ()
+        return tuple(
+            sorted(
+                {
+                    file_path
+                    for file_path in file_paths
+                    if not path_within_writable_roots(file_path, self.writable_roots)
+                }
+            )
+        )
+
+    def read_only_write_report(
+        self,
+        file_paths: Iterable[str],
+        recipe_ids: tuple[str, ...] = (),
+    ) -> CodemodOperationPreflightReport | None:
+        """Return a failed preflight report when any planned write targets a read-only `--with` sibling."""
+        violations = self.read_only_violation_paths(file_paths)
+        if not violations:
+            return None
+        recipe_label = ", ".join(recipe_ids) if recipe_ids else "codemod"
+        shown = ", ".join(violations[:5])
+        extra = len(violations) - 5
+        if extra > 0:
+            shown = f"{shown} (+{extra} more)"
+        message = (
+            f"applying {recipe_label} would modify read-only --with sibling file(s): "
+            f"{shown}. Pass --mutate-siblings to apply lockstep cross-repo edits."
+        )
+        return CodemodOperationPreflightReport(
+            operation="read_only_sibling_guard",
+            status=CodemodPreflightStatus.FAILED,
+            message=message,
+            detail=RecipeEditConflictPreflightDetail(
+                recipe_id=recipe_label,
+                conflict_reason=message,
+            ),
+            needs=(NeededInput.OPERATION,),
+        )
+
+    def with_writable_roots(
+        self,
+        writable_roots: tuple[Path, ...],
+    ) -> CodemodSourceSnapshot:
+        """This state with `writable_roots` bounding every write, creation, and deletion."""
+        if writable_roots == self.writable_roots:
+            return self
+        cls = type(self)
+        product_flow_attr = cast(
+            cached_property[object], cls.product_flow_repository
+        ).attrname
+        existing_product_flow = (
+            self.__dict__.get(product_flow_attr)
+            if product_flow_attr is not None
+            else None
+        ) or self._retained_product_flow_repository
+        snapshot = cls._from_modules_with_indexes(
+            self.parsed_modules,
+            self._existing_class_family_index(),
+            self._source_index_build_artifacts,
+            retained_product_flow_repository=existing_product_flow,
+            text_files=self.text_files,
+            previous_compact_class_state=self._compact_class_predecessor(),
+            parent_snapshot=self._parent_snapshot,
+            changed_from_parent=self._changed_from_parent,
+            writable_roots=writable_roots,
+        )
+        for cached_prop in (
+            cast(cached_property[object], cls.compact_class_projections),
+            cast(cached_property[object], cls.compact_class_index),
+            cast(cached_property[object], cls._import_from_names_by_target_module),
+        ):
+            attr_name = cached_prop.attrname
+            if attr_name is not None and attr_name in self.__dict__:
+                snapshot.__dict__[attr_name] = self.__dict__[attr_name]
+        return snapshot
+
     @cached_property
     def type_checker(self) -> DeferredTypeChecker:
         """One type-checker build of this state's sources, started by the first
@@ -325,6 +410,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
             previous_compact_class_state=self._compact_class_predecessor(),
             parent_snapshot=self._parent_snapshot,
             changed_from_parent=self._changed_from_parent,
+            writable_roots=self.writable_roots,
         )
         for cached_prop in (
             cast(cached_property[object], cls.compact_class_projections),
@@ -348,6 +434,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
             retained_product_flow_repository=self._retained_product_flow_repository,
             text_files=text_files,
             previous_compact_class_state=self._compact_class_predecessor(),
+            writable_roots=self.writable_roots,
         )
 
     _retained_product_flow_repository: SourceProductFlowRepository | None = field(
@@ -897,6 +984,8 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
         cls,
         modules: ParsedModuleSet,
         findings: Iterable[RefactorFinding] = (),
+        *,
+        writable_roots: tuple[Path, ...] = (),
     ) -> CodemodSourceSnapshot:
         """A snapshot of one module set; `ClassFamilyIndex` is reused if already derived or built lazily on demand."""
 
@@ -904,6 +993,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
             modules.modules,
             modules.existing_fact(ClassFamilyIndex),
             build_lazy_source_index_artifacts(modules.modules, tuple(findings)),
+            writable_roots=writable_roots,
         )
 
     @classmethod
@@ -919,6 +1009,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
         ) = None,
         parent_snapshot: CodemodSourceSnapshot | None = None,
         changed_from_parent: frozenset[str] = frozenset(),
+        writable_roots: tuple[Path, ...] = (),
     ) -> CodemodSourceSnapshot:
         """Build from source and semantic indexes proved for that exact source."""
 
@@ -940,6 +1031,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
             _parent_snapshot=parent_snapshot,
             _changed_from_parent=changed_from_parent,
             text_files={} if text_files is None else text_files,
+            writable_roots=writable_roots,
         )
         snapshot._parsed_modules_by_file_path.update(
             (module.file_path, module) for module in modules
@@ -1003,6 +1095,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
             changed_from_parent=frozenset(
                 module.file_path for module in projection.changed_modules
             ),
+            writable_roots=self.writable_roots,
         )
 
     @cached_property
@@ -1097,6 +1190,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
             previous_compact_class_state=self._compact_class_predecessor(),
             parent_snapshot=parent_snapshot,
             changed_from_parent=changed_from_parent,
+            writable_roots=self.writable_roots,
         )
 
     def modules_with_source_overlay(
@@ -2135,6 +2229,7 @@ class CodemodPlanDocumentPreflight:
                 for deletion in self.document.source_file_deletions(self.rewrite_snapshot)
             ),
             tuple(recipe.recipe_id for recipe in self.document.recipes),
+            writable_roots=self.base_snapshot.writable_roots,
         )
 
     @classmethod
@@ -2204,6 +2299,20 @@ class CodemodPlanDocumentPreflight:
                 for recipe in document.recipes
             ),
         )
+        recipe_ids = tuple(recipe.recipe_id for recipe in document.recipes)
+        creations = document.source_file_creations(snapshot)
+        creation_write_report = snapshot.read_only_write_report(
+            (creation.file_path for creation in creations),
+            recipe_ids,
+        )
+        if creation_write_report is not None:
+            return cls(
+                document=document,
+                base_snapshot=snapshot,
+                rewrite_snapshot=snapshot,
+                report=CodemodPlanPreflightReport((creation_write_report,)),
+                edit_batch=None,
+            )
         rewrite_snapshot = document.rewrite_snapshot(snapshot)
         report = document.preflight_rewrite_snapshot(rewrite_snapshot)
         edit_batch = None
@@ -2213,7 +2322,26 @@ class CodemodPlanDocumentPreflight:
                 candidate = rewrite_snapshot.edit_batch_for_recipes(document.recipes)
                 # Lower now: compilation failures still belong to preflight.
                 candidate.planned_rewrites
-                edit_batch = candidate
+                touched_paths = (
+                    *(edit.file_path for edit in candidate.physical_edits),
+                    *(creation.file_path for creation in creations),
+                    *(
+                        deletion.file_path
+                        for deletion in document.source_file_deletions(rewrite_snapshot)
+                    ),
+                    *(
+                        change.file_path
+                        for change in document.text_file_changes(rewrite_snapshot)
+                    ),
+                )
+                read_only_report = snapshot.read_only_write_report(
+                    touched_paths,
+                    recipe_ids,
+                )
+                if read_only_report is not None:
+                    report = CodemodPlanPreflightReport((*report.reports, read_only_report))
+                else:
+                    edit_batch = candidate
             except CodemodOperationPreflightError as error:
                 report = CodemodPlanPreflightReport((*report.reports, *error.reports))
         return cls(
@@ -2288,6 +2416,7 @@ class CodemodPlanDocumentPreflight:
             simulation.rewritten_sources,
             frozenset(simulation.deleted_file_paths),
             recipe_ids,
+            writable_roots=self.base_snapshot.writable_roots,
         )
         if cross_repo is not None:
             reports.append(cross_repo)

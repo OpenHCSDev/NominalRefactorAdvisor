@@ -2489,7 +2489,10 @@ class _FineGrainedSessionDiskCache:
             _finalize_deserialized_builtins_repair(result.manager)
             manager: FineGrainedBuildManager = update_mod.FineGrainedBuildManager(result)
             return manager, compiler_sources, options, temp_dir
-        except (OSError, sqlite3.Error):
+        except (OSError, sqlite3.Error, *_MYPY_INCREMENTAL_ICE_ERRORS) as exc:
+            _MYPY_INCREMENTAL_ICE_LOGGER.debug(
+                "mypy fine-grained disk cache load fallback: %s", exc
+            )
             temp_dir.cleanup()
             return None
 
@@ -2551,7 +2554,10 @@ class _FineGrainedSessionDiskCache:
                 tmp_meta.write_text(meta_payload, encoding="utf-8")
                 os.replace(tmp_meta, meta_file)
             return True
-        except (OSError, sqlite3.Error):
+        except (OSError, sqlite3.Error, *_MYPY_INCREMENTAL_ICE_ERRORS) as exc:
+            _MYPY_INCREMENTAL_ICE_LOGGER.debug(
+                "mypy fine-grained disk cache seed fallback: %s", exc
+            )
             db_file.unlink(missing_ok=True)
             meta_file.unlink(missing_ok=True)
             return False
@@ -4104,46 +4110,68 @@ class FineGrainedTypeChecker(TypeCheckerSession):
                 if not to_export:
                     return
         started = perf_counter()
+        manager_options = self._manager.manager.options
         self._options.export_types = True
         self._options.preserve_asts = True
-        self._manager.manager.options.export_types = True
-        self._manager.manager.options.preserve_asts = True
+        manager_options.export_types = True
+        manager_options.preserve_asts = True
+        previous_fine_grained = manager_options.fine_grained_incremental
+        previous_cache_fine_grained = manager_options.cache_fine_grained
+        # Re-exporting unchanged cached modules only needs ASTs and manager.all_types;
+        # recomputing fine-grained deps here is redundant and triggers mypy's
+        # deps.py PartialType assertion on modules with unresolved partial types.
+        manager_options.fine_grained_incremental = False
+        manager_options.cache_fine_grained = False
         update_mod = importlib.import_module("mypy.server.update")
-        with _quiet_mypy():
-            for mod_name, mod_addr in to_export:
-                update_mod.update_module_isolated(
-                    mod_name,
-                    mod_addr,
-                    self._manager.manager,
-                    self._manager.previous_modules,
-                    self._manager.graph,
-                    False,
-                    False,
-                )
-        canonical_names = {mod for mod, _addr in to_export}
+        exported_modules: set[str] = set()
+        exported_paths: list[str] = []
+        try:
+            with _quiet_mypy():
+                for (mod_name, mod_addr), path in zip(to_export, export_paths, strict=True):
+                    try:
+                        update_mod.update_module_isolated(
+                            mod_name,
+                            mod_addr,
+                            self._manager.manager,
+                            self._manager.previous_modules,
+                            self._manager.graph,
+                            False,
+                            False,
+                        )
+                    except _MYPY_INCREMENTAL_ICE_ERRORS as exc:
+                        _MYPY_INCREMENTAL_ICE_LOGGER.debug(
+                            "mypy isolated export ICE on %s: %s", mod_name, exc
+                        )
+                        continue
+                    exported_modules.add(mod_name)
+                    exported_paths.append(path)
+        finally:
+            manager_options.fine_grained_incremental = previous_fine_grained
+            manager_options.cache_fine_grained = previous_cache_fine_grained
         self._state_by_path.update(
-            self._compiler_sources.canonical_states(self._manager.graph, canonical_names)
+            self._compiler_sources.canonical_states(self._manager.graph, exported_modules)
         )
         for path in export_paths:
             self._raw_by_file.pop(path, None)
             self._formatted_by_file.pop(path, None)
             self._exported_files.add(path)
-        if self._exported_types_cache is not None and not self._has_applied_delta:
-            to_store: dict[str, dict[ExpressionCoords, InferredReceiverType]] = {}
-            for path in export_paths:
-                raw_types = self._file_raw_types(path)
-                inferred_map = {
-                    coords: ExpressionExtractionScope._inferred_type(
-                        found,
-                        self._options,
-                        self._format_type_bare,
-                        self._mypy_types,
-                    )
-                    for coords, found in raw_types.items()
-                }
-                self._cached_inferred_by_file[path] = inferred_map
-                to_store[path] = inferred_map
-            self._exported_types_cache.store_many(to_store)
+        if exported_paths and self._exported_types_cache is not None:
+            if not self._has_applied_delta:
+                to_store: dict[str, dict[ExpressionCoords, InferredReceiverType]] = {}
+                for path in exported_paths:
+                    raw_types = self._file_raw_types(path)
+                    inferred_map = {
+                        coords: ExpressionExtractionScope._inferred_type(
+                            found,
+                            self._options,
+                            self._format_type_bare,
+                            self._mypy_types,
+                        )
+                        for coords, found in raw_types.items()
+                    }
+                    self._cached_inferred_by_file[path] = inferred_map
+                    to_store[path] = inferred_map
+                self._exported_types_cache.store_many(to_store)
         TypeCheckerTimingLedger.active().record(
             TypeCheckerTiming(build_seconds=perf_counter() - started)
         )

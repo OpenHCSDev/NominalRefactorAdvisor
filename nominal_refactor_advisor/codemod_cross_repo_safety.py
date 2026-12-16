@@ -1304,13 +1304,43 @@ def _scan_consumer_python_text(
     return import_visitor.hits
 
 
+def path_within_writable_roots(file_path: str | Path, writable_roots: tuple[Path, ...]) -> bool:
+    if not writable_roots:
+        return True
+    candidate = Path(file_path)
+    lexical = lexical_absolute_path(candidate)
+    if any(lexical.is_relative_to(root) for root in writable_roots):
+        return True
+    resolved = candidate.resolve()
+    return any(resolved.is_relative_to(root.resolve()) for root in writable_roots)
+
+
+def _read_only_sibling_modules(
+    before_modules: tuple[ParsedModule, ...],
+    rewritten_sources_by_path: Mapping[str, str],
+    deleted_file_paths: frozenset[str],
+    writable_roots: tuple[Path, ...],
+) -> tuple[ParsedModule, ...]:
+    if not writable_roots:
+        return ()
+    mutated = frozenset((*rewritten_sources_by_path, *deleted_file_paths))
+    return tuple(
+        mod
+        for mod in before_modules
+        if mod.file_path not in mutated
+        and not path_within_writable_roots(mod.file_path, writable_roots)
+    )
+
+
 def cross_repo_consumer_report(
     before_modules: tuple[ParsedModule, ...],
     rewritten_sources_by_path: Mapping[str, str],
     deleted_file_paths: frozenset[str],
     recipe_ids: tuple[str, ...],
+    *,
+    writable_roots: tuple[Path, ...] = (),
 ) -> CodemodOperationPreflightReport | None:
-    """Return a failed preflight report when edits break uncovered cross-repo consumers or entry points."""
+    """Return a failed preflight report when edits break uncovered or read-only cross-repo consumers."""
     removed_surfaces = _removed_public_surfaces_by_repo(
         before_modules,
         rewritten_sources_by_path,
@@ -1319,8 +1349,23 @@ def cross_repo_consumer_report(
     if not removed_surfaces:
         return None
 
+    writable_modules = (
+        tuple(
+            mod
+            for mod in before_modules
+            if path_within_writable_roots(mod.file_path, writable_roots)
+        )
+        if writable_roots
+        else before_modules
+    )
+    read_only_modules = _read_only_sibling_modules(
+        before_modules,
+        rewritten_sources_by_path,
+        deleted_file_paths,
+        writable_roots,
+    )
     covered_project_names, covered_repos, covered_top_packages = _snapshot_coverage(
-        before_modules
+        writable_modules
     )
     references: list[CrossRepoConsumerReference] = []
 
@@ -1342,6 +1387,30 @@ def cross_repo_consumer_report(
             references.extend(_check_entry_points(own_consumer, removed))
 
         ordered_packages = tuple(sorted(removed.top_packages))
+        seen_read_only_files: set[Path] = set()
+        if read_only_modules:
+            consumer_by_root: dict[Path, CheckoutConsumerRepository] = {}
+            for ro_mod in read_only_modules:
+                ro_path = lexical_absolute_path(Path(ro_mod.file_path))
+                if not any(pkg in ro_mod.source for pkg in ordered_packages):
+                    continue
+                ro_root = _enclosing_repo_root(ro_path.parent) or ro_path.parent
+                ro_consumer = consumer_by_root.get(ro_root)
+                if ro_consumer is None:
+                    ro_consumer = CheckoutConsumerRepository.from_checkout(ro_root)
+                    consumer_by_root[ro_root] = ro_consumer
+                    references.extend(_check_entry_points(ro_consumer, removed))
+                seen_read_only_files.add(ro_path)
+                references.extend(
+                    _scan_consumer_python_text(
+                        ro_path,
+                        ro_mod.source,
+                        ro_consumer,
+                        removed,
+                        frozen_members_by_class,
+                    )
+                )
+
         for consumer in discover_sibling_consumer_repositories(removed.repo_root):
             if consumer.is_covered(
                 covered_project_names,
@@ -1350,14 +1419,15 @@ def cross_repo_consumer_report(
             ):
                 continue
             references.extend(_check_entry_points(consumer, removed))
-            seen_consumer_files: set[Path] = set()
+            seen_consumer_files: set[Path] = set(seen_read_only_files)
             for pkg in ordered_packages:
                 for consumer_file, text in _consumer_files_mentioning_package(
                     consumer.source_roots, pkg
                 ):
-                    if consumer_file in seen_consumer_files:
+                    resolved_consumer_file = lexical_absolute_path(consumer_file)
+                    if resolved_consumer_file in seen_consumer_files:
                         continue
-                    seen_consumer_files.add(consumer_file)
+                    seen_consumer_files.add(resolved_consumer_file)
                     references.extend(
                         _scan_consumer_python_text(
                             consumer_file,
@@ -1384,7 +1454,7 @@ def cross_repo_consumer_report(
     extra = len(deduped) - len(shown)
     with_hints = tuple(dict.fromkeys(ref.with_hint for ref in deduped if ref.with_hint))
     guidance = (
-        f"pass {' '.join(f'--with {hint}' for hint in with_hints)} to rewrite both repositories atomically"
+        f"pass {' '.join(f'--with {hint}' for hint in with_hints)} --mutate-siblings to rewrite both repositories atomically"
         if with_hints
         else "update pyproject.toml entry points in the same change"
     )
@@ -1394,7 +1464,7 @@ def cross_repo_consumer_report(
     recipe_label = ", ".join(recipe_ids) if recipe_ids else "codemod"
     message = (
         f"applying {recipe_label} removes exported API or entry-point contract still used outside "
-        f"the scanned snapshot: {summary}. Needs cross-repo scope: {guidance}"
+        f"the writable snapshot: {summary}. Needs cross-repo scope: {guidance}"
     )
     return CodemodOperationPreflightReport(
         "cross_repo_consumers",
@@ -1410,13 +1480,16 @@ def require_no_uncovered_cross_repo_consumers(
     rewritten_sources_by_path: Mapping[str, str],
     deleted_file_paths: frozenset[str],
     recipe_ids: tuple[str, ...],
+    *,
+    writable_roots: tuple[Path, ...] = (),
 ) -> None:
-    """Raise `CodemodOperationPreflightError` if a rewrite wave breaks uncovered cross-repo consumers."""
+    """Raise `CodemodOperationPreflightError` if a rewrite wave breaks uncovered or read-only cross-repo consumers."""
     report = cross_repo_consumer_report(
         before_modules,
         rewritten_sources_by_path,
         deleted_file_paths,
         recipe_ids,
+        writable_roots=writable_roots,
     )
     if report is not None:
         raise CodemodOperationPreflightError(report)

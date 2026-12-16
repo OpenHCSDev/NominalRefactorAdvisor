@@ -1026,6 +1026,16 @@ _CLI_ARGUMENT_SPECS = (
             ),
         ),
         CliArgumentSpec(
+            flags=("--mutate-siblings",),
+            action="store_true",
+            default=False,
+            help=(
+                "Opt-in: allow codemod execution to modify, create, or delete files "
+                "inside --with/--context-root sibling repositories (default: sibling "
+                "roots are read-only consumer verification)."
+            ),
+        ),
+        CliArgumentSpec(
             flags=("--codemod-refactor-goal",),
             value_type=str,
             help=(
@@ -5592,6 +5602,12 @@ def _scan_main(
     elif codemod_requested:
         cold_outcome_method = ColdScanAnalysis.full
 
+    writable_roots = AnalysisPathScope.writable_roots_for(
+        invocation.requested_paths,
+        tuple(ExecutionWorkingDirectory.resolve(path) for path in args.context_roots),
+        auto_context=True,
+        mutate_siblings=bool(args.mutate_siblings),
+    )
     fast_codemod_source_snapshot = None
     if (
         codemod_execution_request.exact_recipe_execution
@@ -5600,6 +5616,10 @@ def _scan_main(
         and selected_command_type is None
     ):
         fast_codemod_source_snapshot = codemod_recipe_plan_fast_source_snapshot_optional_snapshot(codemod_execution_request.sequence, roots, ExecutionWorkingDirectory.current())
+        if fast_codemod_source_snapshot is not None and writable_roots:
+            fast_codemod_source_snapshot = fast_codemod_source_snapshot.with_writable_roots(
+                writable_roots
+            )
     if fast_codemod_source_snapshot is not None:
         fast_codemod_execution_result = CodemodCliExecution(
             parser=parser,
@@ -5780,6 +5800,8 @@ def _scan_main(
                 invocation.execution_options.parse_cache.collected_family_cache_dir
             ),
         )
+        if writable_roots:
+            source_snapshot = source_snapshot.with_writable_roots(writable_roots)
         source_index_seconds = round(perf_counter() - started, 3)
 
     if selected_command_type is not None:
@@ -6036,7 +6058,18 @@ def run_fix_argv(argv: tuple[str, ...]) -> int:
         action="append",
         default=[],
         metavar="ROOT",
-        help="Additional sibling repository root to include when rewriting cross-repo callers.",
+        help=(
+            "Additional sibling repository root for read-only cross-repo consumer "
+            "verification (repeatable; pass --mutate-siblings to also rewrite sibling callers)."
+        ),
+    )
+    parser.add_argument(
+        "--mutate-siblings",
+        action="store_true",
+        help=(
+            "Opt-in: allow nra fix to modify, create, or delete files inside --with "
+            "sibling repositories for lockstep cross-repo migrations."
+        ),
     )
     parser.add_argument("--json", action="store_true", help="Print the plan JSON alone.")
     args = parser.parse_args(argv)
@@ -6065,6 +6098,8 @@ def run_fix_argv(argv: tuple[str, ...]) -> int:
         scan_argv.append("--codemod-fast")
     for extra_root in args.with_roots:
         scan_argv.extend(("--with", extra_root))
+    if args.mutate_siblings:
+        scan_argv.append("--mutate-siblings")
     if args.apply:
         scan_argv.append("--codemod-apply")
     if args.drop_failing:

@@ -360,6 +360,7 @@ def snapshot_from_paths(
     auto_context: bool = True,
     context_roots: Iterable[str | Path] = (),
     exclude_paths: Iterable[str | Path] = (),
+    mutate_siblings: bool = False,
 ) -> CodemodSourceSnapshot:
     """Parse one or more repo paths into a `CodemodSourceSnapshot` using the disk cache."""
 
@@ -407,7 +408,13 @@ def snapshot_from_paths(
                 if not _path_excluded(Path(module.file_path), excluded_roots)
             )
         )
-    return CodemodSourceSnapshot.from_modules(modules)
+    writable_roots = AnalysisPathScope.writable_roots_for(
+        requested_roots,
+        explicit_context,
+        auto_context=auto_context,
+        mutate_siblings=mutate_siblings,
+    )
+    return CodemodSourceSnapshot.from_modules(modules, writable_roots=writable_roots)
 
 
 def _as_sequence(
@@ -840,6 +847,7 @@ def run_codemod(
     snapshot: CodemodSourceSnapshot | None = None,
     skip_unproved: bool = False,
     max_seconds: float | None = None,
+    mutate_siblings: bool = False,
 ) -> CodemodExecutionResult:
     """Simulate (or apply) typed codemod operations directly in Python with zero JSON.
 
@@ -866,6 +874,7 @@ def run_codemod(
             auto_context=auto_context,
             context_roots=context_roots,
             exclude_paths=exclude_paths,
+            mutate_siblings=mutate_siblings,
         )
     )
     # The proof reads bases installed outside the scan through the repository's venv, as a
@@ -1448,6 +1457,7 @@ def rebase_class(
     context_roots: Iterable[str | Path] = (),
     exclude_paths: Iterable[str | Path] = (),
     snapshot: CodemodSourceSnapshot | None = None,
+    mutate_siblings: bool = False,
 ) -> CodemodExecutionResult:
     """Replace one base of a class with another class, import it, prune the old import."""
 
@@ -1460,6 +1470,7 @@ def rebase_class(
             auto_context=auto_context,
             context_roots=context_roots,
             exclude_paths=exclude_paths,
+            mutate_siblings=mutate_siblings,
         )
     )
     return run_codemod(
@@ -1509,6 +1520,7 @@ def adopt_mixin(
     context_roots: Iterable[str | Path] = (),
     exclude_paths: Iterable[str | Path] = (),
     snapshot: CodemodSourceSnapshot | None = None,
+    mutate_siblings: bool = False,
 ) -> CodemodExecutionResult:
     """Adopt a shared mixin across target classes, drop or replace redundant overrides, and prune dead imports."""
 
@@ -1521,6 +1533,7 @@ def adopt_mixin(
             auto_context=auto_context,
             context_roots=context_roots,
             exclude_paths=exclude_paths,
+            mutate_siblings=mutate_siblings,
         )
     )
     return run_codemod(
@@ -3464,6 +3477,8 @@ class SubmittedCodemodExecutionOptions(NativeExecutionOptions):
     apply: bool
     json: bool
     diff: bool
+    context_roots: tuple[str, ...] = ()
+    mutate_siblings: bool = False
 
     @property
     def admission_lane(self) -> AdmissionLane:
@@ -3489,19 +3504,29 @@ class CodemodInvocation(ParsedAnalysisInvocation):
         inputs = PythonModuleInputs.current()
         base_roots = self.args.root if self.args.root else (".",)
         extra_roots = self.args.with_roots
-        merged_roots = tuple(
+        primary_roots = tuple(
             dict.fromkeys(
                 str(inputs.normalized_path(Path(root)))
-                for root in (*base_roots, *extra_roots)
+                for root in base_roots
+            )
+        )
+        sibling_roots = tuple(
+            dict.fromkeys(
+                str(inputs.normalized_path(Path(root)))
+                for root in extra_roots
             )
         )
         return SubmittedCodemodExecutionOptions(
-            roots=merged_roots,
+            roots=primary_roots,
             source_policy=PythonSourcePathPolicy(include_tests=True),
             verb=self.verb_cls,
             auto_context=True,
-            exclude_paths=(), 
-            apply=bool(self.args.apply), json=bool(self.args.json), diff=bool(self.args.diff),
+            exclude_paths=(),
+            apply=bool(self.args.apply),
+            json=bool(self.args.json),
+            diff=bool(self.args.diff),
+            context_roots=sibling_roots,
+            mutate_siblings=bool(self.args.mutate_siblings),
         )
 
     @property
@@ -3515,6 +3540,7 @@ class CodemodInvocation(ParsedAnalysisInvocation):
     def _live_path_scope(self) -> AnalysisPathScope:
         return AnalysisPathScope.from_requested_roots(
             tuple(Path(root) for root in self.roots),
+            tuple(Path(root) for root in self.execution_options.context_roots),
             auto_context=self.execution_options.auto_context,
         )
 
@@ -4152,7 +4178,9 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
                 roots,
                 include_tests=options.source_policy.include_tests,
                 auto_context=options.auto_context,
+                context_roots=options.context_roots,
                 exclude_paths=options.exclude_paths,
+                mutate_siblings=options.mutate_siblings,
             )
             CodemodProgress.phase(f"parsed {len(snapshot.parsed_modules)} modules; proving `{args.verb}`")
             execution = verb_cls.execute_on_snapshot(
