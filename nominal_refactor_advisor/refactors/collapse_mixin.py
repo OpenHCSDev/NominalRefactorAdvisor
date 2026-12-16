@@ -1796,6 +1796,149 @@ def _string_import_refusal_reason(
     return ""
 
 
+def _module_matches_name(resolved: str, target_module: str) -> bool:
+    return (
+        resolved == target_module
+        or resolved.endswith(f".{target_module}")
+        or target_module.endswith(f".{resolved}")
+    )
+
+
+def _bindings_for_parsed_module(parsed: object, module_name: str, file_path: str) -> _TopLevelBindingsCollector:
+    is_package = file_path.endswith("/__init__.py") or file_path.endswith("\\__init__.py")
+    return _TopLevelBindingsCollector(f"{module_name}.__init__" if is_package else module_name)
+
+
+def _non_direct_import_refusal_reason(
+    snapshot: CodemodSourceSnapshot,
+    dropped_by_module: dict[str, frozenset[str]],
+    defining_files_by_name: dict[str, str],
+) -> str:
+    """Refuse deleting symbols imported via re-exports, local imports, or cross-repo alias paths."""
+    all_dropped_names: frozenset[str] = frozenset().union(*dropped_by_module.values())
+    if not all_dropped_names:
+        return ""
+    src_mod_by_name: dict[str, str] = {}
+    for mod_name, names in dropped_by_module.items():
+        for name in names:
+            src_mod_by_name[name] = mod_name
+
+    # Map scanned modules and track which scanned modules define their own distinct symbol of the same name.
+    parsed_by_mod = {parsed.module_name: parsed for parsed in snapshot.parsed_modules}
+    distinct_def_mods: dict[str, set[str]] = {name: set() for name in all_dropped_names}
+    for cls_facts in snapshot.overlap_class_index.classes_by_symbol.values():
+        if (
+            cls_facts.simple_name in all_dropped_names
+            and cls_facts.file_path != defining_files_by_name.get(cls_facts.simple_name, "")
+        ):
+            distinct_def_mods[cls_facts.simple_name].add(cls_facts.module_name)
+
+    # Pre-filter to only modules mentioning at least one dropped symbol name.
+    candidate_modules = [
+        parsed
+        for parsed in snapshot.parsed_modules
+        if any(name in parsed.source for name in all_dropped_names)
+    ]
+
+    # Collect top-level bindings and all (top-level + local) ImportFrom nodes per candidate module.
+    module_top_imports: dict[str, set[int]] = {}
+    module_all_imports: dict[str, list[tuple[ast.ImportFrom, str]]] = {}
+    module_local_defs: dict[str, frozenset[str]] = {}
+    for parsed in candidate_modules:
+        tree_mod = _CollapseAstProbe().as_module(parsed.module)
+        if tree_mod is None:
+            continue
+        bindings = _bindings_for_parsed_module(parsed, parsed.module_name, parsed.file_path)
+        bindings.collect_module(tree_mod)
+        module_top_imports[parsed.file_path] = {id(n) for n in bindings.import_nodes}
+        module_local_defs[parsed.module_name] = frozenset(bindings.local_defs)
+        all_imps: list[tuple[ast.ImportFrom, str]] = []
+        for node in ast.walk(tree_mod):
+            imp_from = _CollapseAstProbe().as_import_from(node)
+            if imp_from is not None:
+                all_imps.append((imp_from, bindings._resolve_import_from_module(imp_from)))
+        module_all_imports[parsed.file_path] = all_imps
+
+    # Transitive re-export closure: any module importing `name` from a source of `name` becomes a re-export source.
+    reexport_mods_by_name: dict[str, set[str]] = {
+        name: {src_mod} for name, src_mod in src_mod_by_name.items()
+    }
+    changed = True
+    while changed:
+        changed = False
+        for parsed in candidate_modules:
+            for imp_from, resolved in module_all_imports.get(parsed.file_path, ()):
+                if not resolved:
+                    continue
+                for alias in imp_from.names:
+                    name = alias.name
+                    if name not in all_dropped_names:
+                        continue
+                    sources = reexport_mods_by_name[name]
+                    if parsed.module_name in sources:
+                        continue
+                    if any(_module_matches_name(resolved, src) for src in sources):
+                        sources.add(parsed.module_name)
+                        changed = True
+
+    for parsed in candidate_modules:
+        top_ids = module_top_imports.get(parsed.file_path, set())
+        for imp_from, resolved in module_all_imports.get(parsed.file_path, ()):
+            if not resolved:
+                continue
+            is_top_level = id(imp_from) in top_ids
+            for alias in imp_from.names:
+                name = alias.name
+                if name not in all_dropped_names:
+                    continue
+                src_mod = src_mod_by_name[name]
+                # Direct top-level import from defining module is rewritten by the codemod itself.
+                if is_top_level and (
+                    resolved == src_mod or resolved.endswith(f".{src_mod}")
+                ):
+                    continue
+                # Skip if `resolved` is a DIFFERENT scanned module declaring its own distinct symbol `name`.
+                if any(_module_matches_name(resolved, dmod) for dmod in distinct_def_mods[name]):
+                    continue
+                resolved_parsed = parsed_by_mod.get(resolved)
+                if (
+                    resolved_parsed is not None
+                    and resolved_parsed.file_path != defining_files_by_name.get(name, "")
+                    and name in module_local_defs.get(resolved, frozenset())
+                ):
+                    continue
+
+                if not is_top_level and any(
+                    _module_matches_name(resolved, src) for src in reexport_mods_by_name[name]
+                ):
+                    return (
+                        f"`{parsed.file_path}:{imp_from.lineno}` locally imports `{name}` from "
+                        f"`{resolved}`; promote or migrate local imports before deleting `{name}`."
+                    )
+                if any(
+                    _module_matches_name(resolved, src) for src in reexport_mods_by_name[name]
+                ):
+                    return (
+                        f"`{parsed.file_path}:{imp_from.lineno}` imports `{name}` via re-export / "
+                        f"prefixed module `{resolved}` (owner: `{src_mod}`); deleting `{name}` "
+                        f"would leave `{parsed.file_path}` broken."
+                    )
+                if resolved_parsed is None:
+                    src_pkg = src_mod.split(".", 1)[0] if "." in src_mod else ""
+                    res_pkg = resolved.split(".", 1)[0] if "." in resolved else ""
+                    src_leaf = src_mod.rsplit(".", 1)[-1]
+                    res_leaf = resolved.rsplit(".", 1)[-1]
+                    same_pkg = bool(src_pkg and res_pkg and src_pkg == res_pkg)
+                    same_leaf = bool(src_leaf and src_leaf != "__init__" and src_leaf == res_leaf)
+                    if same_pkg or same_leaf:
+                        return (
+                            f"`{parsed.file_path}:{imp_from.lineno}` imports `{name}` from "
+                            f"cross-repo / aliased module `{resolved}` (owner: `{src_mod}`); "
+                            f"deleting `{name}` would break `{parsed.file_path}`."
+                        )
+    return ""
+
+
 def _ancestor_closure_for_symbols(
     snapshot: CodemodSourceSnapshot,
     symbols: Iterable[str],
@@ -2510,6 +2653,13 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
         )
         if string_ref_reason:
             raise NeedsInput(string_ref_reason, NeededInput.PROOF)
+        non_direct_import_reason = _non_direct_import_refusal_reason(
+            snapshot,
+            {mixin_parsed.module_name: frozenset({mixin.facts.simple_name})},
+            {mixin.facts.simple_name: mixin.file_path},
+        )
+        if non_direct_import_reason:
+            raise NeedsInput(non_direct_import_reason, NeededInput.PROOF)
         index = snapshot.overlap_class_index
         direct_subclasses = [
             desc_cls

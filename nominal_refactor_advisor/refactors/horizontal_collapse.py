@@ -36,9 +36,11 @@ from nominal_refactor_advisor.refactors.collapse_mixin import (
     _CollapseAstProbe,
     _TopLevelBindingsCollector,
     _append_import_lines_edit,
+    _bindings_for_parsed_module,
     _class_line_bounds,
     _declared_member_names,
     _module_has_future_annotations,
+    _non_direct_import_refusal_reason,
     _open_extension_ancestor_refusal_reason,
     _registered_family_refusal_reason,
     _string_import_refusal_reason,
@@ -1147,6 +1149,13 @@ class CollapseHollowSubclassesOperation(RepositorySourceReprovedOperation):
                 sub_bindings_by_file[spec.cls_obj.file_path] = sb
 
         frozen_dropped_by_mod = {mod: frozenset(names) for mod, names in dropped_by_module.items()}
+        non_direct_reason = _non_direct_import_refusal_reason(
+            snapshot,
+            frozen_dropped_by_mod,
+            {spec.simple_name: spec.cls_obj.file_path for spec in specs},
+        )
+        if non_direct_reason:
+            raise NeedsInput(non_direct_reason, NeededInput.PROOF)
         all_dropped_names = frozenset(specs_by_name)
         all_rewritten_subclasses: set[str] = set()
 
@@ -1156,7 +1165,7 @@ class CollapseHollowSubclassesOperation(RepositorySourceReprovedOperation):
             tree_mod = _CollapseAstProbe().as_module(parsed.module)
             if tree_mod is None:
                 continue
-            bindings = _TopLevelBindingsCollector(parsed.module_name)
+            bindings = _bindings_for_parsed_module(parsed, parsed.module_name, parsed.file_path)
             bindings.collect_module(tree_mod)
 
             active_specs = _active_targets_in_module(
@@ -1647,6 +1656,13 @@ class MergeParallelClassesOperation(RepositorySourceReprovedOperation):
             )
 
         frozen_dropped_by_mod = {mod: frozenset(names) for mod, names in dropped_by_module.items()}
+        non_direct_reason = _non_direct_import_refusal_reason(
+            snapshot,
+            frozen_dropped_by_mod,
+            {spec.simple_name: spec.cls_obj.file_path for spec in dup_specs},
+        )
+        if non_direct_reason:
+            raise NeedsInput(non_direct_reason, NeededInput.PROOF)
         all_dup_names = frozenset(dups_by_name)
         keep_name = keep.facts.simple_name
 
@@ -1656,7 +1672,7 @@ class MergeParallelClassesOperation(RepositorySourceReprovedOperation):
             tree_mod = _CollapseAstProbe().as_module(parsed.module)
             if tree_mod is None:
                 continue
-            bindings = _TopLevelBindingsCollector(parsed.module_name)
+            bindings = _bindings_for_parsed_module(parsed, parsed.module_name, parsed.file_path)
             bindings.collect_module(tree_mod)
             active_dups = _active_targets_in_module(
                 parsed=parsed,
