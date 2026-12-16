@@ -174,6 +174,20 @@ class _NraQueryToolArgs:
     min_cluster: int | None
     convergent_only: bool
     cross_module: bool
+    kind: str
+    min_declarations: int | None
+    unused_days: float | None
+    repo: str
+    db: str
+    include_hit: bool
+    min_shared: int | None
+    git_commits: int | None
+    min_call_sites: int | None
+    min_methods: int | None
+    diff_base: str
+    entry_points: tuple[str, ...]
+    stop_at: tuple[str, ...]
+    hubs: bool
     with_roots: tuple[str, ...]
     output_format: type[_McpOutputFormat]
 
@@ -244,6 +258,34 @@ class _NraQueryToolArgs:
             argv.append("--convergent-only")
         if self.cross_module:
             argv.append("--cross-module")
+        if self.kind:
+            argv.extend(("--kind", self.kind))
+        if self.min_declarations is not None:
+            argv.extend(("--min-declarations", str(self.min_declarations)))
+        if self.unused_days is not None:
+            argv.extend(("--unused-days", str(self.unused_days)))
+        if self.repo:
+            argv.extend(("--repo", self.repo))
+        if self.db:
+            argv.extend(("--db", self.db))
+        if self.include_hit:
+            argv.append("--include-hit")
+        if self.min_shared is not None:
+            argv.extend(("--min-shared", str(self.min_shared)))
+        if self.git_commits is not None:
+            argv.extend(("--git-commits", str(self.git_commits)))
+        if self.min_call_sites is not None:
+            argv.extend(("--min-call-sites", str(self.min_call_sites)))
+        if self.min_methods is not None:
+            argv.extend(("--min-methods", str(self.min_methods)))
+        if self.diff_base:
+            argv.extend(("--diff-base", self.diff_base))
+        for entry_point in self.entry_points:
+            argv.extend(("--entry-points", entry_point))
+        for stop in self.stop_at:
+            argv.extend(("--stop-at", stop))
+        if self.hubs:
+            argv.append("--hubs")
         for sibling_root in self.with_roots:
             argv.extend(("--with", sibling_root))
         return argv
@@ -273,6 +315,12 @@ def _decode_query_args(
     default_format: str = "",
     default_with_roots: tuple[str, ...] = (),
 ) -> _NraQueryToolArgs:
+    unknown = sorted(set(raw) - _ALLOWED_QUERY_ITEM_KEYS)
+    if unknown:
+        raise ValueError(
+            f"Unknown nra_query parameter(s): {', '.join(unknown)}. "
+            f"Accepted keys: {', '.join(sorted(_ALLOWED_QUERY_ITEM_KEYS))}"
+        )
     verb = _optional_str(raw, "verb").strip()
     if not verb:
         raise ValueError("Missing required parameter 'verb'")
@@ -315,6 +363,20 @@ def _decode_query_args(
         min_cluster=_optional_int(raw, "min_cluster"),
         convergent_only=_optional_bool(raw, "convergent_only", False),
         cross_module=_optional_bool(raw, "cross_module", False),
+        kind=_optional_str(raw, "kind", "").strip(),
+        min_declarations=_optional_int(raw, "min_declarations"),
+        unused_days=_optional_float(raw, "unused_days"),
+        repo=_optional_str(raw, "repo", "").strip(),
+        db=_optional_str(raw, "db", "").strip(),
+        include_hit=_optional_bool(raw, "include_hit", False),
+        min_shared=_optional_int(raw, "min_shared"),
+        git_commits=_optional_int(raw, "git_commits"),
+        min_call_sites=_optional_int(raw, "min_call_sites"),
+        min_methods=_optional_int(raw, "min_methods"),
+        diff_base=_optional_str(raw, "diff_base", "").strip(),
+        entry_points=_optional_str_tuple(raw, "entry_points"),
+        stop_at=_optional_str_tuple(raw, "stop_at"),
+        hubs=_optional_bool(raw, "hubs", False),
         with_roots=_optional_str_tuple(raw, "with_roots") or default_with_roots,
         output_format=output_format,
     )
@@ -539,6 +601,67 @@ def _query_item_properties(
             "default": False,
             "description": "Track B of `parallel-paths`: join only motif copies living in different modules.",
         },
+        "kind": {
+            "type": "string",
+            "enum": ["member", "field", "method", "base"],
+            "description": "Declaration kind for `shared-members`: member, field, method, or base.",
+        },
+        "min_declarations": {
+            "type": "integer",
+            "description": "Minimum shared declarations per block for `shared-members`.",
+        },
+        "unused_days": {
+            "type": "number",
+            "description": "Unused-day cutoff for `ghost-paths`.",
+        },
+        "repo": {
+            "type": "string",
+            "description": "Repository name filter for `ghost-paths`.",
+        },
+        "db": {
+            "type": "string",
+            "description": "Telemetry SQLite path override for `ghost-paths`.",
+        },
+        "include_hit": {
+            "type": "boolean",
+            "default": False,
+            "description": "Include recently hit entrypoints in `ghost-paths`.",
+        },
+        "min_shared": {
+            "type": "integer",
+            "description": "Minimum shared downstream callees for `superseded-entrypoints`.",
+        },
+        "git_commits": {
+            "type": "integer",
+            "description": "Recent git commit window for `superseded-entrypoints`.",
+        },
+        "min_call_sites": {
+            "type": "integer",
+            "description": "Minimum call sites for `bound-arguments`.",
+        },
+        "min_methods": {
+            "type": "integer",
+            "description": "Minimum methods sharing a bound argument for `bound-arguments`.",
+        },
+        "diff_base": {
+            "type": "string",
+            "description": "Git revision diff base for `affected` / `analysis`.",
+        },
+        "entry_points": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Entry-point module prefixes for `reachers`.",
+        },
+        "stop_at": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Stop-boundary modules for `closure`.",
+        },
+        "hubs": {
+            "type": "boolean",
+            "default": False,
+            "description": "Show hub modules in `closure`.",
+        },
         "with_roots": {
             "type": "array",
             "items": {"type": "string"},
@@ -554,6 +677,12 @@ def _query_item_properties(
             "description": "Render output as compact text or JSON.",
         },
     }
+
+
+_ALLOWED_QUERY_ITEM_KEYS: frozenset[str] = frozenset(_query_item_properties((), ())) | {"target"}
+_ALLOWED_QUERY_BATCH_KEYS: frozenset[str] = frozenset(
+    {"root", "include_tests", "with_roots", "format", "queries"}
+)
 
 
 class _McpToolHandler(ABC, metaclass=AutoRegisterMeta):
@@ -597,6 +726,7 @@ class _NraQueryToolHandler(_McpToolHandler):
                 "type": "object",
                 "properties": _query_item_properties(verb_names, format_names),
                 "required": ["verb"],
+                "additionalProperties": False,
             },
         }
 
@@ -654,11 +784,13 @@ class _NraQueryBatchToolHandler(_McpToolHandler):
                             "type": "object",
                             "properties": _query_item_properties(verb_names, format_names),
                             "required": ["verb"],
+                            "additionalProperties": False,
                         },
                         "description": "Ordered list of query objects to execute in one warm pass.",
                     },
                 },
                 "required": ["queries"],
+                "additionalProperties": False,
             },
         }
 
@@ -1071,6 +1203,12 @@ class NraMcpServer:
     def execute_nra_query_batch(self, raw_args: Mapping[str, object]) -> dict[str, object]:
         t0 = time.perf_counter()
         try:
+            unknown_top = sorted(set(raw_args) - _ALLOWED_QUERY_BATCH_KEYS)
+            if unknown_top:
+                raise ValueError(
+                    f"Unknown nra_query_batch parameter(s): {', '.join(unknown_top)}. "
+                    f"Accepted keys: {', '.join(sorted(_ALLOWED_QUERY_BATCH_KEYS))}"
+                )
             default_root = _optional_str(raw_args, "root", ".").strip() or "."
             default_include_tests = _optional_bool(raw_args, "include_tests", False)
             default_with_roots = _optional_str_tuple(raw_args, "with_roots")

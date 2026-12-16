@@ -103,6 +103,12 @@ class ListedBases:
     def bundle_order(self, bundle: frozenset[str]) -> tuple[str, ...]:
         missing = sorted(bundle - frozenset(self.symbols))
         if missing:
+            if "typing.Generic" in missing and "typing.Generic" in self.implicit:
+                raise NeedsInput(
+                    f"`{self.owner.qualname}` inherits `typing.Generic` implicitly from PEP 695 "
+                    "type parameters, not its direct base list; omit `typing.Generic` from `--bases`",
+                    NeededInput.OPERATION,
+                )
             raise NeedsInput(
                 f"`{self.owner.qualname}` does not list {missing} as direct bases",
                 NeededInput.SOURCE_CHANGE,
@@ -396,30 +402,80 @@ class CompositeSlot:
                 and len(parent.comparators) == 1
                 and parent.comparators[0] is attr_node
             )
-        target: ast.AST = attr_node
-        if (
-            isinstance(parent, ast.Subscript)
-            and parent.value is attr_node
-            and isinstance(parent.slice, ast.Slice)
-            and isinstance(parent.slice.lower, ast.Constant)
-            and parent.slice.lower.value == 1
-            and parent.slice.upper is None
-            and parent.slice.step is None
-        ):
-            target = parent
-            parent = parents.get(target)
+        target, parent = _unwrap_mro_tail_slice(attr_node, parents)
         if isinstance(parent, ast.comprehension) and parent.iter is target:
             comp_owner = parents.get(parent)
             if isinstance(comp_owner, ast.SetComp):
                 return True
             if isinstance(comp_owner, ast.GeneratorExp):
                 call = parents.get(comp_owner)
-                if (
-                    isinstance(call, ast.Call)
-                    and isinstance(call.func, ast.Name)
-                    and call.func.id in {"any", "all", "set", "frozenset"}
-                ):
-                    return True
+                if isinstance(call, ast.Call):
+                    match call.func:
+                        case ast.Name(id="any" | "all" | "set" | "frozenset" | "sorted"):
+                            return True
+                        case ast.Attribute(value=ast.Name(id=recv), attr="update" | "union"):
+                            if _local_var_initialized_as_set(call, recv, parents):
+                                return True
+        return False
+
+    @classmethod
+    def _is_mro_read_invariant(
+        cls,
+        attr_node: ast.Attribute,
+        parents: dict[ast.AST, ast.AST],
+        *,
+        snapshot: CodemodSourceSnapshot,
+        owner_module: ParsedModule,
+        before: tuple[str, ...],
+        after: tuple[str, ...],
+        swapped: set[str],
+        resolver: MemberResolver,
+        inert_external: frozenset[str],
+    ) -> bool:
+        """Whether reading `.__mro__` at `attr_node` yields the identical result under
+        `after` as under `before`."""
+
+        if cls._is_order_independent_mro_read(attr_node, parents):
+            return True
+        if _is_first_own_member_mro_read_invariant(
+            attr_node,
+            parents,
+            snapshot=snapshot,
+            before=before,
+            after=after,
+            swapped=swapped,
+            resolver=resolver,
+            inert_external=inert_external,
+        ):
+            return True
+        if _is_unique_keyed_dict_mro_read(attr_node, parents):
+            return True
+        if _is_annotation_matched_mro_loop_invariant(
+            attr_node,
+            parents,
+            snapshot=snapshot,
+            before=before,
+            after=after,
+        ):
+            return True
+        if _is_subclass_filtered_mro_comp_invariant(
+            attr_node,
+            parents,
+            snapshot=snapshot,
+            owner_module=owner_module,
+            before=before,
+            after=after,
+        ):
+            return True
+        if _is_first_family_member_mro_read_invariant(
+            attr_node,
+            parents,
+            snapshot=snapshot,
+            owner_module=owner_module,
+            before=before,
+            after=after,
+        ):
+            return True
         return False
 
     @classmethod
@@ -507,6 +563,7 @@ class CompositeSlot:
                 if class_index.class_for(cls_sym) is None:
                     continue
                 overlap_cls = OverlapClass.for_symbol(snapshot, cls_sym)
+                owner_module = snapshot.parsed_module_for_source_path(overlap_cls.file_path)
                 nodes, parents = cls._class_body_nodes(overlap_cls.node)
                 old_tail = before[pos_before[cls_sym] + 1 :]
                 new_tail = after[pos_after[cls_sym] + 1 :]
@@ -529,8 +586,16 @@ class CompositeSlot:
                     elif isinstance(node, ast.Attribute):
                         if node.attr == "mro":
                             return f"`{cls_sym}` reads `.mro()` under changed MRO"
-                        if node.attr == "__mro__" and not cls._is_order_independent_mro_read(
-                            node, parents
+                        if node.attr == "__mro__" and not cls._is_mro_read_invariant(
+                            node,
+                            parents,
+                            snapshot=snapshot,
+                            owner_module=owner_module,
+                            before=before,
+                            after=after,
+                            swapped=swapped,
+                            resolver=resolver,
+                            inert_external=inert_external,
                         ):
                             return f"`{cls_sym}` reads `.__mro__` in an order-sensitive way under changed MRO"
         return None
@@ -2034,3 +2099,417 @@ def _init_subclass_safe_for_empty_composite(
                 if owner is None or symbol not in verdicts.linearized(owner):
                     return False
     return True
+
+
+def _unwrap_mro_tail_slice(
+    attr_node: ast.Attribute, parents: dict[ast.AST, ast.AST]
+) -> tuple[ast.AST, ast.AST | None]:
+    """Return `(target, parent)` unwrapping an optional `[1:]` slice over `.__mro__`."""
+
+    parent = parents.get(attr_node)
+    match parent:
+        case ast.Subscript(
+            value=value,
+            slice=ast.Slice(lower=ast.Constant(value=1), upper=None, step=None),
+        ) if value is attr_node:
+            return parent, parents.get(parent)
+    return attr_node, parent
+
+
+def _enclosing_function(
+    node: ast.AST, parents: dict[ast.AST, ast.AST]
+) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+    current: ast.AST | None = node
+    while current is not None:
+        match current:
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                return current
+        current = parents.get(current)
+    return None
+
+
+def _is_set_initializer(val: ast.expr) -> bool:
+    match val:
+        case ast.Set() | ast.SetComp() | ast.Call(func=ast.Name(id="set")):
+            return True
+    return False
+
+
+def _local_var_initialized_as_set(
+    node: ast.AST, var_name: str, parents: dict[ast.AST, ast.AST]
+) -> bool:
+    fn = _enclosing_function(node, parents)
+    if fn is None:
+        return False
+    initialized = False
+    for stmt in fn.body:
+        match stmt:
+            case ast.Assign(targets=[ast.Name(id=name)], value=val) | ast.AnnAssign(
+                target=ast.Name(id=name), value=ast.expr() as val
+            ) if name == var_name:
+                if not _is_set_initializer(val):
+                    return False
+                initialized = True
+    return initialized
+
+
+def _vars_membership_attr(test: ast.expr, loop_var: str) -> str:
+    match test:
+        case ast.Compare(
+            left=ast.Constant(value=attr_name),
+            ops=[ast.In()],
+            comparators=[
+                ast.Call(func=ast.Name(id="vars"), args=[ast.Name(id=owner)], keywords=[])
+                | ast.Attribute(value=ast.Name(id=owner), attr="__dict__")
+            ],
+        ) if owner == loop_var and attr_name.__class__ is str:
+            return attr_name
+    return ""
+
+
+def _is_first_own_member_mro_read_invariant(
+    attr_node: ast.Attribute,
+    parents: dict[ast.AST, ast.AST],
+    *,
+    snapshot: CodemodSourceSnapshot,
+    before: tuple[str, ...],
+    after: tuple[str, ...],
+    swapped: set[str],
+    resolver: MemberResolver,
+    inert_external: frozenset[str],
+) -> bool:
+    """`next(expr for x in cls.__mro__ if "<attr>" in vars(x))` depends only on the
+    first class in `cls.__mro__` that declares `<attr>` in its own namespace."""
+
+    target, parent = _unwrap_mro_tail_slice(attr_node, parents)
+    if not (isinstance(parent, ast.comprehension) and parent.iter is target):
+        return False
+    comp = parents.get(parent)
+    match parent, comp:
+        case (
+            ast.comprehension(target=ast.Name(id=loop_var), ifs=[cond], is_async=0),
+            ast.GeneratorExp(generators=[only]),
+        ) if only is parent:
+            pass
+        case _:
+            return False
+    call = parents.get(comp)
+    match call:
+        case ast.Call(func=ast.Name(id="next"), args=[first_arg, *_], keywords=[]) if (
+            first_arg is comp
+        ):
+            pass
+        case _:
+            return False
+    member_name = _vars_membership_attr(cond, loop_var)
+    if not member_name:
+        return False
+    class_index = snapshot.class_overlap_verdicts.class_index
+
+    def first_declaring(order: tuple[str, ...]) -> tuple[bool, str]:
+        for sym in order:
+            if class_index.class_for(sym) is None:
+                if sym in inert_external:
+                    continue
+                return False, ""
+            if member_name in resolver.own_members(sym):
+                return True, sym
+        return True, ""
+
+    ok_before, winner_before = first_declaring(before)
+    ok_after, winner_after = first_declaring(after)
+    return ok_before and ok_after and winner_before == winner_after and (
+        winner_before not in swapped or winner_before == winner_after
+    )
+
+
+def _is_unique_keyed_dict_mro_read(
+    attr_node: ast.Attribute,
+    parents: dict[ast.AST, ast.AST],
+) -> bool:
+    """`gen = (... for c in cls.__mro__ ...); d = {}; for item in gen: if k in d: raise ...; d[k] = v`
+    produces the identical key->value mapping (or raises on duplicate key) under any MRO order."""
+
+    gen_comp = parents.get(attr_node)
+    if not (isinstance(gen_comp, ast.comprehension) and gen_comp.iter is attr_node):
+        return False
+    gen_exp = parents.get(gen_comp)
+    if not isinstance(gen_exp, ast.GeneratorExp):
+        return False
+    fn = _enclosing_function(gen_exp, parents)
+    if fn is None:
+        return False
+    assign = parents.get(gen_exp)
+    match assign:
+        case ast.Assign(targets=[ast.Name(id=gen_var)], value=val) if val is gen_exp:
+            pass
+        case _:
+            return False
+    loop_stmt: ast.For | None = None
+    dict_vars: set[str] = set()
+    for stmt in fn.body:
+        match stmt:
+            case ast.Assign(targets=[ast.Name(id=name)], value=ast.Dict(keys=[])) | ast.AnnAssign(
+                target=ast.Name(id=name), value=ast.Dict(keys=[])
+            ):
+                dict_vars.add(name)
+            case ast.For(
+                target=ast.Name(),
+                iter=ast.Name(id=iter_name),
+                body=[
+                    ast.If(
+                        test=ast.Compare(
+                            left=check_key,
+                            ops=[ast.In()],
+                            comparators=[ast.Name(id=check_dict)],
+                        ),
+                        body=[ast.Raise()],
+                        orelse=[],
+                    ),
+                    ast.Assign(
+                        targets=[
+                            ast.Subscript(
+                                value=ast.Name(id=store_dict),
+                                slice=store_key,
+                                ctx=ast.Store(),
+                            )
+                        ]
+                    ),
+                ],
+                orelse=[],
+            ) if (
+                iter_name == gen_var
+                and check_dict == store_dict
+                and check_dict in dict_vars
+                and ast.dump(check_key) == ast.dump(store_key)
+            ):
+                loop_stmt = stmt
+    if loop_stmt is None:
+        return False
+    gen_reads = [
+        n
+        for n in ast.walk(fn)
+        if isinstance(n, ast.Name) and n.id == gen_var and isinstance(n.ctx, ast.Load)
+    ]
+    return len(gen_reads) == 1 and gen_reads[0] is loop_stmt.iter
+
+
+def _class_body_may_bind_instance_of_guard(
+    snapshot: CodemodSourceSnapshot, sym: str
+) -> bool:
+    """Whether `sym`'s own class body has any annotated attribute whose value could be a
+    constructed descriptor/marker object (not `None`/absent, constant, empty container, or class)."""
+
+    class_index = snapshot.class_overlap_verdicts.class_index
+    if class_index.class_for(sym) is None:
+        return sym not in ("builtins.object", "abc.ABC", "typing.Generic")
+    owner = OverlapClass.for_symbol(snapshot, sym)
+    for stmt in owner.node.body:
+        match stmt:
+            case ast.AnnAssign(value=ast.expr() as assigned_value):
+                pass
+            case _:
+                continue
+        match assigned_value:
+            case ast.Constant():
+                continue
+            case ast.Tuple(elts=[]) | ast.List(elts=[]) | ast.Dict(keys=[]) | ast.Set(elts=[]):
+                continue
+            case ast.Name():
+                module = snapshot.parsed_module_for_source_path(owner.file_path)
+                witness = snapshot.module_binding_proof.reference_or_builtin_witness_at(
+                    module, assigned_value, line=stmt.lineno
+                )
+                if witness is not None and (
+                    class_index.class_for(witness.qualified_name) is not None
+                    or witness.qualified_name.startswith("builtins.")
+                ):
+                    continue
+                return True
+            case _:
+                return True
+    return False
+
+
+def _is_annotation_matched_mro_loop_invariant(
+    attr_node: ast.Attribute,
+    parents: dict[ast.AST, ast.AST],
+    *,
+    snapshot: CodemodSourceSnapshot,
+    before: tuple[str, ...],
+    after: tuple[str, ...],
+) -> bool:
+    """`for owner in cls.__mro__: declared = ...get_annotations(owner, ...)...;
+    for ... in ...declared: match vars(owner).get(name): case Marker(): ...`
+    depends only on the order of classes that can bind a `Marker()` on an annotated attribute."""
+
+    loop = parents.get(attr_node)
+    match loop:
+        case ast.For(
+            target=ast.Name(id=owner_var),
+            iter=iterated,
+            body=[
+                ast.Assign(targets=[ast.Name(id=decl_var)], value=ann_expr),
+                ast.For(
+                    body=[
+                        ast.Match(
+                            subject=ast.Call(
+                                func=ast.Attribute(
+                                    value=ast.Call(
+                                        func=ast.Name(id="vars"),
+                                        args=[ast.Name(id=vars_owner)],
+                                        keywords=[],
+                                    ),
+                                    attr="get",
+                                ),
+                                args=[ast.Name()],
+                                keywords=[],
+                            ),
+                            cases=[ast.match_case(pattern=ast.MatchClass() | ast.MatchAs(pattern=ast.MatchClass()))],
+                        )
+                    ],
+                    orelse=[],
+                ),
+            ],
+            orelse=[],
+        ) if iterated is attr_node and vars_owner == owner_var:
+            pass
+        case _:
+            return False
+    has_get_annotations = any(
+        isinstance(n, ast.Call)
+        and (
+            (isinstance(n.func, ast.Name) and n.func.id == "get_annotations")
+            or (isinstance(n.func, ast.Attribute) and n.func.attr == "get_annotations")
+        )
+        and n.args
+        and isinstance(n.args[0], ast.Name)
+        and n.args[0].id == owner_var
+        for n in ast.walk(ann_expr)
+    )
+    if not has_get_annotations:
+        return False
+    del decl_var
+    before_matching = tuple(c for c in before if _class_body_may_bind_instance_of_guard(snapshot, c))
+    after_matching = tuple(c for c in after if _class_body_may_bind_instance_of_guard(snapshot, c))
+    return before_matching == after_matching
+
+
+def _is_subclass_filtered_mro_comp_invariant(
+    attr_node: ast.Attribute,
+    parents: dict[ast.AST, ast.AST],
+    *,
+    snapshot: CodemodSourceSnapshot,
+    owner_module: ParsedModule,
+    before: tuple[str, ...],
+    after: tuple[str, ...],
+) -> bool:
+    """`(... for p in x.__mro__ if issubclass(p, Base) [and ...])` is invariant when the
+    subsequence of classes inheriting `Base` is identical in `before` and `after`."""
+
+    comp_gen = parents.get(attr_node)
+    match comp_gen:
+        case ast.comprehension(target=ast.Name(id=loop_var), iter=iterated, ifs=[cond], is_async=0) if (
+            iterated is attr_node
+        ):
+            pass
+        case _:
+            return False
+    checks = cond.values if isinstance(cond, ast.BoolOp) and isinstance(cond.op, ast.And) else [cond]
+    base_expr: ast.expr | None = None
+    for part in checks:
+        match part:
+            case ast.Call(
+                func=ast.Name(id="issubclass"),
+                args=[ast.Name(id=tested), candidate],
+                keywords=[],
+            ) if tested == loop_var:
+                base_expr = candidate
+                break
+    if base_expr is None:
+        return False
+    witness = snapshot.module_binding_proof.reference_or_builtin_witness_at(
+        owner_module, base_expr, line=len(owner_module.source.splitlines()) + 1
+    )
+    if witness is None:
+        return False
+    base_sym = witness.qualified_name
+    verdicts = snapshot.class_overlap_verdicts
+
+    def inherits(sym: str) -> bool:
+        if verdicts.class_index.class_for(sym) is None:
+            return sym == base_sym
+        return base_sym in verdicts.linearized(sym)
+
+    return tuple(c for c in before if inherits(c)) == tuple(c for c in after if inherits(c))
+
+
+def _is_first_family_member_mro_read_invariant(
+    attr_node: ast.Attribute,
+    parents: dict[ast.AST, ast.AST],
+    *,
+    snapshot: CodemodSourceSnapshot,
+    owner_module: ParsedModule,
+    before: tuple[str, ...],
+    after: tuple[str, ...],
+) -> bool:
+    """`next((m for base in cls.__mro__ for m in Family.members if base is m), default)`
+    depends only on the relative order of `Family` subclasses in `cls.__mro__`."""
+
+    gen0 = parents.get(attr_node)
+    comp = parents.get(gen0) if gen0 is not None else None
+    match gen0, comp:
+        case (
+            ast.comprehension(target=ast.Name(id=base_var), iter=iterated, ifs=[], is_async=0),
+            ast.GeneratorExp(
+                elt=ast.Name(id=elt_var),
+                generators=[
+                    first_gen,
+                    ast.comprehension(
+                        target=ast.Name(id=member_var),
+                        iter=ast.Attribute(value=family_expr, attr="members")
+                        | ast.Call(func=ast.Attribute(value=family_expr, attr="members"), args=[], keywords=[]),
+                        ifs=[
+                            ast.Compare(
+                                left=ast.Name(id=lhs),
+                                ops=[ast.Is()],
+                                comparators=[ast.Name(id=rhs)],
+                            )
+                        ],
+                        is_async=0,
+                    ),
+                ],
+            ),
+        ) if (
+            iterated is attr_node
+            and first_gen is gen0
+            and elt_var in (base_var, member_var)
+            and {lhs, rhs} == {base_var, member_var}
+        ):
+            pass
+        case _:
+            return False
+    call = parents.get(comp)
+    match call:
+        case ast.Call(func=ast.Name(id="next"), args=[first_arg, *_], keywords=[]) if (
+            first_arg is comp
+        ):
+            pass
+        case _:
+            return False
+    witness = snapshot.module_binding_proof.reference_or_builtin_witness_at(
+        owner_module, family_expr, line=len(owner_module.source.splitlines()) + 1
+    )
+    if witness is None:
+        return False
+    family_sym = witness.qualified_name
+    verdicts = snapshot.class_overlap_verdicts
+
+    def inherits_family(sym: str) -> bool:
+        if verdicts.class_index.class_for(sym) is None:
+            return sym == family_sym
+        return family_sym in verdicts.linearized(sym)
+
+    return tuple(c for c in before if inherits_family(c)) == tuple(
+        c for c in after if inherits_family(c)
+    )

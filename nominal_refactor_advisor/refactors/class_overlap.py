@@ -1350,8 +1350,19 @@ class KeywordBinders:
     @staticmethod
     def _is_transparent_decorator(decorator: ast.expr) -> str | None:
         match decorator:
-            case ast.Name(id=name) if name in ("classmethod", "staticmethod", "cache", "lru_cache"):
+            case ast.Name(id=name) if name in (
+                "classmethod",
+                "staticmethod",
+                "abstractmethod",
+                "override",
+                "cache",
+                "lru_cache",
+            ):
                 return name
+            case ast.Attribute(value=ast.Name(id="abc"), attr="abstractmethod"):
+                return "abstractmethod"
+            case ast.Attribute(value=ast.Name(id="typing"), attr="override"):
+                return "override"
             case ast.Attribute(value=ast.Name(id="functools"), attr=attr) if attr in ("cache", "lru_cache"):
                 return attr
             case ast.Call(func=ast.Name(id="lru_cache")):
@@ -1418,14 +1429,25 @@ class KeywordBinders:
         method_name = call.func.attr
         if method_name not in self._scanned_method_names:
             return None
-        span = ReceiverSpan.of(module.file_path, call.func.value)
-        answer = self.snapshot.type_checker.receiver_types((span,)).get(span)
-        if answer is None:
-            return None
-        receiver_classes = answer.inferred_instance_classes()
+        class_index = self.snapshot.class_overlap_verdicts.class_index
+        receiver_classes: tuple[str, ...] = ()
+        if isinstance(call.func.value, ast.Call):
+            ctor_witness = self.snapshot.module_binding_proof.reference_or_builtin_witness_at(
+                module, call.func.value.func, line=len(module.source.splitlines()) + 1
+            )
+            if (
+                ctor_witness is not None
+                and class_index.class_for(ctor_witness.qualified_name) is not None
+            ):
+                receiver_classes = (ctor_witness.qualified_name,)
+        if not receiver_classes:
+            span = ReceiverSpan.of(module.file_path, call.func.value)
+            answer = self.snapshot.type_checker.receiver_types((span,)).get(span)
+            if answer is None:
+                return None
+            receiver_classes = answer.inferred_instance_classes()
         if not receiver_classes:
             return None
-        class_index = self.snapshot.class_overlap_verdicts.class_index
         declaring_symbols: list[str] = []
         seen_declaring: set[str] = set()
         for receiver_sym in receiver_classes:
@@ -1770,6 +1792,16 @@ class KeywordBinders:
                     return False
         return True
 
+    @staticmethod
+    def _forwarded_call_for(
+        qualified_name: str, call: ast.Call, argument: ast.expr
+    ) -> ast.Call | None:
+        if qualified_name not in ("asyncio.to_thread", "functools.partial"):
+            return None
+        if not call.args or argument is call.args[0]:
+            return None
+        return ast.Call(func=call.args[0], args=call.args[1:], keywords=call.keywords)
+
     def call_binds_by_keyword(
         self,
         module: ParsedModule,
@@ -1826,6 +1858,16 @@ class KeywordBinders:
             )
         if witness.qualified_name == self.SUPER and call.args[:1] == [argument]:
             return True
+        if (forwarded := self._forwarded_call_for(witness.qualified_name, call, argument)) is not None:
+            return self.call_binds_by_keyword(
+                module,
+                forwarded,
+                argument,
+                depth + 1,
+                owner_class=owner_class,
+                cls_param=cls_param,
+                seen_dataclass_fields=seen_dataclass_fields,
+            )
         if witness.qualified_name in self.DATACLASS_READERS and (
             call.args[:1] == [argument]
             or any(

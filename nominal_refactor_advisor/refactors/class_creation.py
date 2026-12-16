@@ -2763,6 +2763,7 @@ class CreationReads:
                 or self.reversed_type_filtered_dict_walk(parent)
                 or self.prefixed_dict_member_walk(parent)
                 or self.mro_membership_unchanged(parent)
+                or self.mro_original_bases_walk(parent)
             ):
                 return
             case ast.Attribute(attr="__dict__", ctx=ast.Load()):
@@ -3418,6 +3419,99 @@ class CreationReads:
         self.proof.require_generic_origin_bases_walk_kept(target_symbol, call, self)
         return True
 
+    def mro_original_bases_walk(self, attribute: ast.Attribute) -> bool:
+        """`(elt for owner in cls.__mro__ for base in get_original_bases(owner)
+        if get_origin(base) is Target)` visits only subscripted `Target[...]` bases
+        along the MRO; adding or dropping unsubscripted bases that preserve existing
+        MRO order leaves every yielded match and its order unchanged."""
+
+        first_gen = self.parents.get(attribute)
+        comprehension = self.parents.get(first_gen) if first_gen is not None else None
+        match first_gen, comprehension:
+            case (
+                ast.comprehension(
+                    target=ast.Name(id=owner_var),
+                    iter=iterated,
+                    ifs=[],
+                    is_async=0,
+                ),
+                ast.GeneratorExp(elt=elt, generators=[gen0, gen1])
+                | ast.ListComp(elt=elt, generators=[gen0, gen1])
+                | ast.SetComp(elt=elt, generators=[gen0, gen1]),
+            ) if iterated is attribute and gen0 is first_gen:
+                pass
+            case _:
+                return False
+        match gen1:
+            case ast.comprehension(
+                target=ast.Name(id=base_var),
+                iter=ast.Call(
+                    func=ast.Name() | ast.Attribute() as orig_bases_fn,
+                    args=[ast.Name(id=owner_arg)],
+                    keywords=[],
+                ),
+                ifs=[filter_test],
+                is_async=0,
+            ) if (
+                owner_arg == owner_var
+                and self.is_builtin(orig_bases_fn, "types.get_original_bases")
+            ):
+                pass
+            case _:
+                return False
+        target_expr: ast.expr | None = None
+        match filter_test:
+            case ast.Compare(
+                left=ast.Call(
+                    func=ast.Name() | ast.Attribute() as origin_fn,
+                    args=[ast.Name(id=tested_base)],
+                    keywords=[],
+                ),
+                ops=[ast.Is() | ast.Eq()],
+                comparators=[rhs],
+            ) if tested_base == base_var and self.is_builtin(origin_fn, "typing.get_origin"):
+                target_expr = rhs
+            case ast.Call(
+                func=ast.Name() as issub_fn,
+                args=[
+                    ast.Call(
+                        func=ast.Name() | ast.Attribute() as origin_fn,
+                        args=[ast.Name(id=tested_base)],
+                        keywords=[],
+                    ),
+                    rhs,
+                ],
+                keywords=[],
+            ) if (
+                tested_base == base_var
+                and self.is_builtin(issub_fn, "builtins.issubclass")
+                and self.is_builtin(origin_fn, "typing.get_origin")
+            ):
+                target_expr = rhs
+        if target_expr is None:
+            return False
+        if any(
+            isinstance(node, ast.Name) and node.id == owner_var and isinstance(node.ctx, ast.Load)
+            for node in ast.walk(elt)
+        ):
+            return False
+        owner = self.code.owner
+        if owner is None:
+            return False
+        target_symbol = self.proof.resolved(owner, target_expr, self.proof.module_end(owner))
+        if target_symbol is None:
+            return False
+        before_set = frozenset(self.proof.walk.before)
+        if tuple(sym for sym in self.proof.walk.after if sym in before_set) != self.proof.walk.before:
+            return False
+        added = frozenset(self.proof.walk.after) - before_set
+        for sym in added:
+            indexed = self.proof.walked(sym)
+            if any(isinstance(b, ast.Subscript) for b in self.proof.class_node(indexed).bases):
+                return False
+        self.proof.require_generic_origin_bases_walk_kept(target_symbol, attribute, self)
+        return True
+
     def _leaked_loop_read(self, walk: ast.For, names: tuple[str, ...]) -> ast.Name | None:
         """A `Load` of any loop variable in `names` outside `walk` that is not
         shadowed by an enclosing comprehension or another `for` loop's body."""
@@ -4009,6 +4103,7 @@ class OrderPreservingReads(CreationReads):
             or self.subclass_filtered_walk(attribute)
             or self.reversed_type_filtered_dict_walk(attribute)
             or self.prefixed_dict_member_walk(attribute)
+            or self.mro_original_bases_walk(attribute)
         )
 
     def require_new_class(self, node: ast.Name, parent: ast.AST | None) -> None:
@@ -4751,9 +4846,76 @@ class BaseDropReads(OrderPreservingReads):
             if winning_handler is None:
                 return False
             answer = self.answer(winning_handler)
-            if answer is None or ast.literal_eval(answer) not in empty_values:
-                return False
+            if answer is not None and ast.literal_eval(answer) in empty_values:
+                continue
+            if self._handler_returns_empty_for_unregistered_family_member(
+                winning_handler, symbol, empty_values
+            ):
+                continue
+            return False
         return True
+
+    def _handler_returns_empty_for_unregistered_family_member(
+        self,
+        handler: ast.FunctionDef,
+        symbol: str,
+        empty_values: tuple[object, ...],
+    ) -> bool:
+        """Whether `handler` is `return (...) if base in dict.values(base.__registry_config__.registry_dict) else ()`
+        and `symbol` explicitly opts out of registration with `declared_name=None`."""
+
+        body = [
+            stmt
+            for stmt in handler.body
+            if not (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant))
+        ]
+        if len(body) != 1:
+            return False
+        params = [arg.arg for arg in (*handler.args.posonlyargs, *handler.args.args)]
+        if not params:
+            return False
+        base_param = params[-1]
+        match body[0]:
+            case ast.Return(
+                value=ast.IfExp(
+                    test=ast.Compare(
+                        left=ast.Name(id=tested),
+                        ops=[ast.In()],
+                        comparators=[
+                            ast.Call(
+                                func=ast.Attribute(value=ast.Name(id="dict"), attr="values"),
+                                args=[
+                                    ast.Attribute(
+                                        value=ast.Attribute(
+                                            value=ast.Name(id=cfg_owner),
+                                            attr="__registry_config__",
+                                        ),
+                                        attr="registry_dict",
+                                    )
+                                ],
+                                keywords=[],
+                            )
+                        ],
+                    ),
+                    orelse=orelse_expr,
+                )
+            ) if tested == base_param and cfg_owner == base_param:
+                pass
+            case _:
+                return False
+        try:
+            if ast.literal_eval(orelse_expr) not in empty_values:
+                return False
+        except (ValueError, TypeError, SyntaxError):
+            return False
+        indexed = self.proof.snapshot.class_overlap_verdicts.ancestor(symbol)
+        if indexed is None:
+            return False
+        for kw in self.proof.class_node(indexed).keywords:
+            match kw:
+                case ast.keyword(arg="declared_name", value=ast.Constant(value=None)):
+                    return True
+        return False
 
     def handled_symbol(self, name: str, handler: ast.FunctionDef) -> str:
         """The qualified name a handler's `@handles` argument spells in its module."""

@@ -1315,6 +1315,9 @@ class _ReferenceAndFieldCollector(AstNodeVisitor):
         return self._var_type_stack[position].get(name, "") if position >= 0 else ""
 
     def _lookup_var_elem_type(self, name: str) -> str:
+        position = self._binding_frame(name)
+        if position >= 0:
+            return self._var_elem_type_stack[position].get(name, "")
         for frame in reversed(self._var_elem_type_stack):
             found = frame.get(name)
             if found:
@@ -1333,10 +1336,11 @@ class _ReferenceAndFieldCollector(AstNodeVisitor):
         expr_chain: str = "",
     ) -> None:
         """A binding replaces what the name held: `result = subprocess.run(...)` after
-        `result = BenchmarkResult(...)` leaves `result` untyped, not still a `BenchmarkResult`."""
+        `result = BenchmarkResult(...)` leaves `result` untyped, not still a `BenchmarkResult`.
+        Recording `""` in the innermost frame also shadows any enclosing frame's binding."""
 
+        self._var_type_stack[-1][name] = resolved_type
         for frame, value in (
-            (self._var_type_stack[-1], resolved_type),
             (self._var_chain_stack[-1], "" if resolved_type else expr_chain),
             (self._var_elem_type_stack[-1], elem_type),
         ):
@@ -1488,6 +1492,10 @@ class _ReferenceAndFieldCollector(AstNodeVisitor):
         )
 
     def _bind_loop_target(self, target: ast.expr, iter_expr: ast.expr) -> None:
+        bound: set[str] = set()
+        _collect_bound_targets(target, bound)
+        for name in bound:
+            self._bind_var_type(name, "")
         elem_type, elem_chain = self._infer_iter_elem_type_or_chain(iter_expr)
         if not elem_type and not elem_chain:
             return
@@ -2173,7 +2181,8 @@ class _ReferenceAndFieldCollector(AstNodeVisitor):
             if kw_default:
                 self.visit(kw_default)
         hint = self._lambda_arg_hints.pop(id(node), ("", ""))
-        var_types: dict[str, str] = {}
+        lambda_params = LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(node)
+        var_types: dict[str, str] = {param: "" for param in lambda_params}
         var_chains: dict[str, str] = {}
         pos_args = (*node.args.posonlyargs, *node.args.args)
         if pos_args and (hint[0] or hint[1]):
@@ -2182,9 +2191,7 @@ class _ReferenceAndFieldCollector(AstNodeVisitor):
                 var_types[first_arg] = hint[0]
             elif hint[1]:
                 var_chains[first_arg] = hint[1]
-        self._local_bound_stack.append(
-            LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(node)
-        )
+        self._local_bound_stack.append(lambda_params)
         self._push_type_frame(var_types=var_types, var_chains=var_chains)
         self.visit(node.body)
         self._pop_type_frame()
