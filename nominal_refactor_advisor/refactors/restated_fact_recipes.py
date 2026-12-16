@@ -26,6 +26,7 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
     PrimaryEvidenceActionKeysMixin,
 )
 from nominal_refactor_advisor.refactors.function_operations import InlineForwarderOperation
+from nominal_refactor_advisor.refactors.module_collapse import DeleteDeadModuleOperation
 from nominal_refactor_advisor.refactors.module_move import DissolveModuleOperation
 from nominal_refactor_advisor.refactors.sibling_overrides import (
     SiblingOverrideFindingRecipeSynthesizer,
@@ -87,8 +88,7 @@ class DeadModuleDissolutionFindingRecipeSynthesizer(
     FindingRecipeSynthesizer,
     DeadModuleDissolutionConcept,
 ):
-    """Dissolve the module the finding names; the operation refuses one that still
-    declares something or that a consumer binds for its side effect."""
+    """Dissolve an empty/re-export dead module, or delete an unreached dead module outright."""
 
     def evaluate_recipe_for_finding(
         self,
@@ -101,20 +101,35 @@ class DeadModuleDissolutionFindingRecipeSynthesizer(
                 "dissolving a dead module requires source context and its path",
                 (NeededInput.PROOF,),
             )
-        operation = DissolveModuleOperation(
-            target=SourceRewriteTarget(file_path=evidence.file_path),
+        target = SourceRewriteTarget(file_path=evidence.file_path)
+        dissolve = DissolveModuleOperation(
+            target=target,
             rationale="Nothing imports the module.",
         )
         try:
-            operation.source_edits(context)
-            operation.source_file_deletions(context)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
+            dissolve.source_edits(context)
+            dissolve.source_file_deletions(context)
+        except ValueError:
+            delete_dead = DeleteDeadModuleOperation(
+                target=target,
+                rationale="Nothing imports the module.",
+            )
+            try:
+                delete_dead.source_edits(context)
+                delete_dead.source_file_deletions(context)
+            except ValueError as error:
+                return self.stopped_evaluation(error)
+            return self.executable_evaluation(
+                RefactorRecipe(
+                    recipe_id=f"{finding.stable_id}-delete-dead-module",
+                    reason="Delete the dead module nothing reaches.",
+                ).with_operation(delete_dead)
+            )
         return self.executable_evaluation(
             RefactorRecipe(
                 recipe_id=f"{finding.stable_id}-dissolve-module",
                 reason="Delete the module nothing imports.",
-            ).with_operation(operation)
+            ).with_operation(dissolve)
         )
 
 
