@@ -725,7 +725,9 @@ class RosterToCapabilityMixinOperation(RepositorySourceReprovedOperation):
         file_path = self.target.file_path
         qualname = self.target.qualname
         if self.target.target_id is not None:
-            indexed_target = snapshot.source_index.target_for_id(self.target.target_id)
+            indexed_target = snapshot.source_index.target_by_id.get(
+                self.target.target_id
+            )
             if indexed_target is not None:
                 file_path = indexed_target.file_path
                 qualname = indexed_target.qualname
