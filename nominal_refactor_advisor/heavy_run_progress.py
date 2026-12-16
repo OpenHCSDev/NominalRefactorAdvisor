@@ -113,6 +113,22 @@ class QueuedProgress(HeavyRunProgress):
 
 
 @dataclass(frozen=True)
+class ResidentQueuedProgress(QueuedProgress):
+    """Waiting for an idle single-threaded resident worker slot."""
+
+    ahead: int
+    active_workers: int
+    worker_count: int
+
+    @property
+    def description(self) -> str:
+        return (
+            f"Waiting for a resident diff-base worker "
+            f"({self.ahead} ahead; {self.active_workers}/{self.worker_count} active)"
+        )
+
+
+@dataclass(frozen=True)
 class QueuedMemoryProgress(QueuedProgress):
     """The scheduler's capacity snapshot when this job entered its queue."""
 

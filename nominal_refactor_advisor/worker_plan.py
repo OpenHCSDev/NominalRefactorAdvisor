@@ -30,6 +30,7 @@ from nominal_refactor_advisor.ast_tools import flush_family_sqlite_stores
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.heavy_run_progress import StructuralProgress
 from nominal_refactor_advisor.heavy_run_reservations import HeavyAuditLane, HostMemory
+from nominal_refactor_advisor.resident_store import ExecutionCancelToken, ResidentRepoStore
 from nominal_refactor_advisor.scan_cache import ScanCache
 
 WorkItemT = TypeVar("WorkItemT")
@@ -203,6 +204,7 @@ def _fork_map_batches(
         claimed: list[tuple[int, list[WorkResultT]]] = []
         completed = 0
         while True:
+            ExecutionCancelToken.check("fork_pool")
             chunk_idx = _claim_work_chunk(work_r)
             if chunk_idx is None:
                 break
@@ -265,8 +267,17 @@ def _fork_map_batches(
         with selectors.DefaultSelector() as selector:
             for fd in children:
                 selector.register(fd, selectors.EVENT_READ)
+            last_progress_at = time.monotonic()
             while children:
-                for sel_key, _ in selector.select():
+                ExecutionCancelToken.check("fork_pool")
+                events = selector.select(timeout=0.5)
+                if not events:
+                    now = time.monotonic()
+                    if progress_label is not None and now - last_progress_at >= 1.0:
+                        _publish_fork_progress(len(items))
+                        last_progress_at = now
+                    continue
+                for sel_key, _ in events:
                     fd = sel_key.fd
                     _offset, pid, buf = children[fd]
                     chunk = os.read(fd, 1 << 20)
@@ -587,7 +598,10 @@ class DetectorAnalysisWorkerPlan(ParentBatchAllocation):
     def effective_worker_count(self) -> int:
         if threading.current_thread() is not threading.main_thread():
             return 1
-        return max(1, min(self.desired_worker_count, self._worker_capacity))
+        count = max(1, min(self.desired_worker_count, self._worker_capacity))
+        if ResidentRepoStore.is_enabled():
+            return min(count, max(1, min(4, (os.cpu_count() or 2) // 2)))
+        return count
 
     @property
     def desired_worker_count(self) -> int:
