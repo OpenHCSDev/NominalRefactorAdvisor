@@ -6696,7 +6696,14 @@ class CompactModuleClassProjectionFamily(AstFreeCollectedFamily[CompactModuleCla
         projections and derive only overlap facets for uncached virtual modules."""
 
         modules = tuple(parsed_modules)
-        CollectedFamilyCacheContext.preload_family_batches(modules, cls)
+        uncached = tuple(
+            module
+            for module in modules
+            if module.cached_family_batch(cls) is None
+            and module.existing_fact(ModuleClassOverlapProjection) is None
+        )
+        if uncached:
+            CollectedFamilyCacheContext.preload_family_batches(uncached, cls)
         return repository_settled_projections(
             tuple(
                 cls._required_module_projection(module)

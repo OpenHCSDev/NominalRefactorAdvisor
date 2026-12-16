@@ -886,6 +886,12 @@ class ParsedModule(ModulePathRecord):
             facts[kind] = kind.derive(self)
         return cast(ParsedModuleFactT, facts[kind])
 
+    def existing_fact(self, kind: type[ParsedModuleFactT]) -> ParsedModuleFactT | None:
+        """Return an already-derived fact of `kind` without triggering derivation."""
+
+        existing = self._facts.get(kind)
+        return None if existing is None else cast(ParsedModuleFactT, existing)
+
     @cached_property
     def _family_batches(
         self,

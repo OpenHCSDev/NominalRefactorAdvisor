@@ -224,6 +224,21 @@ class _KeyExtractorReadVisitor(ast.NodeVisitor):
 
 
 @dataclass(frozen=True)
+class _ModuleKeyExtractorReads(ParsedModuleFact):
+    """Whether one parsed module reads `__key_extractor__` directly or by key."""
+
+    has_reads: bool
+
+    @classmethod
+    def derive(cls, module: ParsedModule) -> _ModuleKeyExtractorReads:
+        if _KEY_EXTRACTOR_ATTRIBUTE not in module.source:
+            return cls(has_reads=False)
+        visitor = _KeyExtractorReadVisitor()
+        visitor.visit(module.module)
+        return cls(has_reads=visitor.found)
+
+
+@dataclass(frozen=True)
 class _KeyExtractorAttributeReads(ParsedModuleSetFact):
     """Whether any scanned module reads `__key_extractor__` directly or by key."""
 
@@ -231,14 +246,11 @@ class _KeyExtractorAttributeReads(ParsedModuleSetFact):
 
     @classmethod
     def derive(cls, modules: ParsedModuleSet) -> _KeyExtractorAttributeReads:
-        for module in modules:
-            if _KEY_EXTRACTOR_ATTRIBUTE not in module.source:
-                continue
-            visitor = _KeyExtractorReadVisitor()
-            visitor.visit(module.module)
-            if visitor.found:
-                return cls(has_reads=True)
-        return cls(has_reads=False)
+        return cls(
+            has_reads=any(
+                module.fact(_ModuleKeyExtractorReads).has_reads for module in modules
+            )
+        )
 
 
 class _ModuleExprChecker(ShallowAstNodeProbe):
@@ -342,6 +354,23 @@ class _KeyExtractorBindingChecker(ShallowAstNodeProbe):
 
 
 @dataclass(frozen=True)
+class _ModuleBaseListReads(ParsedModuleFact):
+    """Every read of `__bases__` or `__orig_bases__` inside one parsed module."""
+
+    reads: tuple[tuple[ParsedModule, ast.expr, ast.AST | None], ...]
+
+    @classmethod
+    def derive(cls, module: ParsedModule) -> _ModuleBaseListReads:
+        if not any(attribute in module.source for attribute in BASES_ATTRIBUTES):
+            return cls(())
+        reads = tuple(BaseListReads.found(module.module))
+        if not reads:
+            return cls(())
+        parents = module.syntax_index.parent_index
+        return cls(tuple((module, read, parents.get(read)) for read in reads))
+
+
+@dataclass(frozen=True)
 class BaseListReads(ParsedModuleSetFact):
     """Every read of a class's `__bases__` or `__orig_bases__` in one state's
     modules, found once for every drop proved over that state."""
@@ -353,13 +382,9 @@ class BaseListReads(ParsedModuleSetFact):
     def derive(cls, modules: ParsedModuleSet) -> BaseListReads:
         found: list[tuple[ParsedModule, ast.expr, ast.AST | None]] = []
         for module in modules:
-            if not any(attribute in module.source for attribute in BASES_ATTRIBUTES):
-                continue
-            reads = tuple(cls.found(module.module))
-            if not reads:
-                continue
-            parents = module.syntax_index.parent_index
-            found.extend((module, read, parents.get(read)) for read in reads)
+            module_reads = module.fact(_ModuleBaseListReads).reads
+            if module_reads:
+                found.extend(module_reads)
         return cls(tuple(found))
 
     @staticmethod

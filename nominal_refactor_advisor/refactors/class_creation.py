@@ -89,6 +89,31 @@ _UNSLOTTED_INSTANCE_KEYS: Final = ("__dict__", "__weakref__")
 
 
 @dataclass(frozen=True)
+class _ModuleAnnotationNames(ParsedModuleFact):
+    """Every name an annotation in one parsed module spells, string annotations included."""
+
+    names: frozenset[str]
+
+    @classmethod
+    def derive(cls, module: ParsedModule) -> _ModuleAnnotationNames:
+        names: set[str] = set()
+        index = module.syntax_index
+        for _idx, ann_assign in index.indexed_nodes_of_type(ast.AnnAssign):
+            if ann_assign.annotation is not None:
+                names.update(AnnotationNames.spelled(ann_assign.annotation))
+        for _idx, arg_node in index.indexed_nodes_of_type(ast.arg):
+            if arg_node.annotation is not None:
+                names.update(AnnotationNames.spelled(arg_node.annotation))
+        for _idx, func_node in index.indexed_nodes_of_type(ast.FunctionDef):
+            if func_node.returns is not None:
+                names.update(AnnotationNames.spelled(func_node.returns))
+        for _idx, async_func_node in index.indexed_nodes_of_type(ast.AsyncFunctionDef):
+            if async_func_node.returns is not None:
+                names.update(AnnotationNames.spelled(async_func_node.returns))
+        return cls(frozenset(names))
+
+
+@dataclass(frozen=True)
 class AnnotationNames(ParsedModuleSetFact):
     """Every name an annotation in one state's modules spells, string annotations
     included: the only names a namespace passed as `localns` to `get_type_hints`
@@ -100,19 +125,7 @@ class AnnotationNames(ParsedModuleSetFact):
     def derive(cls, modules: ParsedModuleSet) -> AnnotationNames:
         names: set[str] = set()
         for module in modules:
-            index = module.syntax_index
-            for _idx, node in index.indexed_nodes_of_type(ast.AnnAssign):
-                if node.annotation is not None:
-                    names.update(cls.spelled(node.annotation))
-            for _idx, node in index.indexed_nodes_of_type(ast.arg):
-                if node.annotation is not None:
-                    names.update(cls.spelled(node.annotation))
-            for _idx, node in index.indexed_nodes_of_type(ast.FunctionDef):
-                if node.returns is not None:
-                    names.update(cls.spelled(node.returns))
-            for _idx, node in index.indexed_nodes_of_type(ast.AsyncFunctionDef):
-                if node.returns is not None:
-                    names.update(cls.spelled(node.returns))
+            names.update(module.fact(_ModuleAnnotationNames).names)
         return cls(frozenset(names))
 
     @classmethod

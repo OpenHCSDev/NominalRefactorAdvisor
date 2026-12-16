@@ -86,6 +86,12 @@ class AdmissionLane(ABC):
     idle_admit_cap_kib: ClassVar[int] = 0
     """When nonzero and no counted lease is active, cap the first job's required spare budget so a
     historical outlier peak cannot permanently starve an idle host."""
+    cold_fallback_cap_kib: ClassVar[int] = 1_572_864
+    """Cold-workload memory forecast cap before a workload records its own measured peak."""
+    shares_repo_peak_history: ClassVar[bool] = True
+    """Whether cold forecasts read and completed runs update the shared repository peak."""
+    uses_exact_input_cohort: ClassVar[bool] = True
+    """Whether memory forecasts isolate each exact (argv, input-corpus) fingerprint."""
 
     @classmethod
     def slot_limit(cls) -> int:
@@ -167,9 +173,11 @@ class HeavyAuditLane(AdmissionLane):
 
 @dataclass(frozen=True)
 class CodemodFastLane(AdmissionLane):
-    """Bounded fast lane for small AST codemods: 1 per worktree, 5% (min 512 MiB) reserve.
+    """Bounded fast lane for AST codemods: 1 per worktree, 5% (min 512 MiB) reserve.
 
-    Codemods forecasting above `max_forecast_kib` demote automatically to `HeavyAuditLane`.
+    Codemods share one per-repo fast-lane memory cohort (never inheriting heavy `--diff-base`
+    peaks), forecast `cold_fallback_cap_kib` (512 MiB) when cold, and demote automatically to
+    `HeavyAuditLane` only when their forecast exceeds `max_forecast_kib` (1.25 GiB).
     """
 
     lane_name: ClassVar[str] = "codemod-fast"
@@ -177,7 +185,10 @@ class CodemodFastLane(AdmissionLane):
     max_jobs: ClassVar[int] = 2
     reserve_share: ClassVar[float] = 0.05
     min_reserve_kib: ClassVar[int] = 524_288
-    max_forecast_kib: ClassVar[int] = 524_288
+    max_forecast_kib: ClassVar[int] = 1_310_720
+    cold_fallback_cap_kib: ClassVar[int] = 524_288
+    shares_repo_peak_history: ClassVar[bool] = False
+    uses_exact_input_cohort: ClassVar[bool] = False
 
     def effective_for(self, forecast_kib: int) -> AdmissionLane:
         if forecast_kib > self.max_forecast_kib:
