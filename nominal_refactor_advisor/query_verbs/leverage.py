@@ -10,9 +10,13 @@ import json
 from pathlib import Path
 from typing import ClassVar
 
+from nominal_refactor_advisor.analysis_scope import AnalysisContextRootResolver
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.registration_facets import PackageWalkRoot
+from nominal_refactor_advisor.refactors.collapse_mixin import (
+    _REGISTERING_FAMILY_BASE_NAMES,
+)
 from nominal_refactor_advisor.refactors.horizontal_collapse import (
     _BOILERPLATE_DUNDER_MEMBERS,
     _node_accesses_subclasses_dunder,
@@ -98,24 +102,35 @@ _BUILTIN_EXCEPTION_NAMES: frozenset[str] = frozenset(
     for name, obj in vars(builtins).items()
     if isinstance(obj, type) and issubclass(obj, BaseException)
 )
-_NON_COLLAPSIBLE_BASE_NAMES: frozenset[str] = frozenset(
+_NON_COLLAPSIBLE_BASE_NAMES: frozenset[str] = (
+    frozenset(
+        {
+            "Protocol",
+            "Enum",
+            "IntEnum",
+            "StrEnum",
+            "Flag",
+            "IntFlag",
+            "ReprEnum",
+            "TypedDict",
+            "NamedTuple",
+            "ValidatedScalar",
+            "WireValue",
+            DeclaredFamily.__name__,
+            "DeclaredChoice",
+            "LifecycleState",
+        }
+    )
+    | _REGISTERING_FAMILY_BASE_NAMES
+    | _BUILTIN_EXCEPTION_NAMES
+)
+_REGISTRATION_AUTHORITY_MEMBERS: frozenset[str] = frozenset(
     {
-        "Protocol",
-        "Enum",
-        "IntEnum",
-        "StrEnum",
-        "Flag",
-        "IntFlag",
-        "ReprEnum",
-        "TypedDict",
-        "NamedTuple",
-        "ValidatedScalar",
-        "WireValue",
-        DeclaredFamily.__name__,
-        "DeclaredChoice",
-        "LifecycleState",
+        "__registry_key__",
+        "__registry_family__",
+        "__registry__",
     }
-) | _BUILTIN_EXCEPTION_NAMES
+)
 
 
 @dataclass(frozen=True)
@@ -619,24 +634,67 @@ def _find_single_consumer_collapses(
     return rows
 
 
+def _with_same_repo_sibling_indexes(
+    index: RepositoryQueryIndex,
+    siblings: Sequence[RepositoryQueryIndex],
+) -> tuple[RepositoryQueryIndex, ...]:
+    """Auto-load disjoint sibling packages in the same repo so scoped `leverage` matches `codemod`."""
+    resolved_root = index.root.resolve()
+    covered_roots = [resolved_root, *(sib.root.resolve() for sib in siblings)]
+    merged: list[RepositoryQueryIndex] = list(siblings)
+    for candidate in AnalysisContextRootResolver.context_roots_for_path(resolved_root):
+        resolved = candidate.resolve()
+        if not resolved.is_dir():
+            continue
+        is_covered = False
+        for existing in covered_roots:
+            if resolved.is_relative_to(existing) or existing.is_relative_to(resolved):
+                is_covered = True
+                break
+        if is_covered:
+            continue
+        try:
+            sib_index = RepositoryQueryIndex.load(resolved)
+        except (OSError, ValueError):
+            continue
+        if sib_index.modules:
+            merged.append(sib_index)
+            covered_roots.append(resolved)
+    return tuple(merged)
+
+
 def _class_has_non_collapsible_ancestor(
     index: RepositoryQueryIndex,
     cls_rec: QueryClassRecord,
 ) -> bool:
     if cls_rec.is_nominal_family:
         return True
+    if any(member[0] in _REGISTRATION_AUTHORITY_MEMBERS for member in cls_rec.members):
+        return True
     mro_ancestors = index.c3_mro(cls_rec.fqn)[1:]
     base_names: list[str] = [*cls_rec.resolved_bases, *cls_rec.raw_bases, *mro_ancestors]
     for anc_fqn in mro_ancestors:
         anc_rec = index.classes_by_fqn.get(anc_fqn)
         if anc_rec is None:
+            for ext_rec, _ext_path in index.external_mro(anc_fqn):
+                if ext_rec.is_nominal_family:
+                    return True
+                if any(
+                    member[0] in _REGISTRATION_AUTHORITY_MEMBERS
+                    for member in ext_rec.members
+                ):
+                    return True
+                base_names.append(ext_rec.fqn)
+                base_names.extend(ext_rec.raw_bases)
             continue
         if anc_rec.is_nominal_family:
+            return True
+        if any(member[0] in _REGISTRATION_AUTHORITY_MEMBERS for member in anc_rec.members):
             return True
         base_names.extend(anc_rec.raw_bases)
         base_names.extend(anc_rec.resolved_bases)
     for base in base_names:
-        tail = base.rsplit(".", 1)[-1]
+        tail = base.split("[", 1)[0].rsplit(".", 1)[-1]
         if tail in _NON_COLLAPSIBLE_BASE_NAMES:
             return True
     return False
@@ -1124,10 +1182,18 @@ def _find_pure_forwarders(
     sibling_overridden: dict[tuple[str, str], bool] = {}
     for sib in siblings:
         for sib_cls in sib.classes_by_fqn.values():
-            declared = {member[0] for member in sib_cls.members}
+            sib_mro = sib.c3_mro(sib_cls.fqn)
+            mro_member_owners: dict[str, set[str]] = {}
+            for mro_fqn in sib_mro:
+                mro_rec = sib.classes_by_fqn.get(mro_fqn)
+                if mro_rec is None:
+                    continue
+                for member in mro_rec.members:
+                    mro_member_owners.setdefault(member[0], set()).add(mro_fqn)
             for base in sib_cls.resolved_bases:
-                for name in declared:
-                    sibling_overridden[(base, name)] = True
+                for name, owners in mro_member_owners.items():
+                    if any(owner != base for owner in owners):
+                        sibling_overridden[(base, name)] = True
 
     ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
     rows: list[PureForwarderRow] = []
@@ -1146,11 +1212,20 @@ def _find_pure_forwarders(
             continue
         if sibling_overridden.get((cls_fqn, method_name), False):
             continue
-        if any(
-            (owner := index.method_owner(sub.fqn, method_name)) is not None
-            and owner[0].fqn != cls_fqn
-            for sub in index.all_subclasses(cls_fqn)
-        ):
+        has_competing_mro_decl = False
+        for sub in index.all_subclasses(cls_fqn):
+            for anc_fqn in index.c3_mro(sub.fqn):
+                if anc_fqn == cls_fqn:
+                    continue
+                anc_rec = index.classes_by_fqn.get(anc_fqn)
+                if anc_rec is not None and any(
+                    member[0] == method_name for member in anc_rec.members
+                ):
+                    has_competing_mro_decl = True
+                    break
+            if has_competing_mro_decl:
+                break
+        if has_competing_mro_decl:
             continue
         abs_path = str(index.module_source_path(cls_rec.owner_module))
         rel = index.relpath(abs_path)
@@ -1887,6 +1962,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
     ) -> LeverageChainPlan:
         """Collect executable net-negative collapse steps (fast zero-mypy collapses first)."""
         normalized_subtrees = normalize_subtree_prefixes(subtrees)
+        siblings = _with_same_repo_sibling_indexes(index, siblings)
         min_loc = max(int(min_net_loc), 0)
         allowed_verbs = verbs if verbs is not None else _ALL_CHAIN_VERBS
 
@@ -2157,6 +2233,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         siblings: Sequence[RepositoryQueryIndex] = (),
     ) -> QueryResult:
         subtrees = normalize_subtree_prefixes(args.in_subtrees)
+        siblings = _with_same_repo_sibling_indexes(index, siblings)
         min_lines = max(int(args.min_lines), 100)
         min_motif_loc = max(int(args.min_motif_loc), 0)
         min_net_loc = max(int(args.min_net_loc), 0)
