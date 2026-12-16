@@ -13,6 +13,11 @@ from dataclasses import dataclass
 from time import monotonic
 from typing import ClassVar, Self
 
+from nominal_refactor_advisor.heavy_run_progress import (
+    HeavyRunProgress,
+    StructuralProgress,
+)
+
 
 @dataclass(frozen=True)
 class CliProgress:
@@ -20,6 +25,7 @@ class CliProgress:
 
     started: float
     command_prefix: ClassVar[tuple[str, ...]]
+    heavy_progress_type: ClassVar[type[StructuralProgress]] = StructuralProgress
     _active: ClassVar[list[CliProgress]] = []
 
     @classmethod
@@ -41,8 +47,10 @@ class CliProgress:
             active._line(description)
 
     def _line(self, description: str) -> None:
+        elapsed = monotonic() - self.started
+        if HeavyRunProgress.has_bound_publisher():
+            self.heavy_progress_type(step=f"[{elapsed:6.1f}s] {description}").publish()
+            return
         command = " ".join(self.command_prefix)
-        sys.stderr.write(
-            f"{command} [{monotonic() - self.started:6.1f}s] {description}\n"
-        )
+        sys.stderr.write(f"{command} [{elapsed:6.1f}s] {description}\n")
         sys.stderr.flush()

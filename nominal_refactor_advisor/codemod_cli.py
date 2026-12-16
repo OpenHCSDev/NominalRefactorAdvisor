@@ -19,6 +19,7 @@ import shlex
 from pathlib import Path
 import sys
 import tempfile
+from time import monotonic
 from abc import ABC, abstractmethod
 from typing import ClassVar, cast
 
@@ -200,6 +201,8 @@ class CodemodExecutionResult:
     skipped_steps: tuple[SkippedCodemodStep, ...] = ()
     waves_executed: int = 0
     rounds_executed: int = 0
+    budget_exhausted: bool = False
+    remaining_step_count: int = 0
 
     def __repr__(self) -> str:
         created = self.created_file_paths
@@ -212,11 +215,16 @@ class CodemodExecutionResult:
         skipped = f", skipped={len(self.skipped_steps)}" if self.skipped_steps else ""
         waves = f", waves={self.waves_executed}" if self.waves_executed else ""
         rounds = f", rounds={self.rounds_executed}" if self.rounds_executed else ""
+        budget_part = (
+            f", budget_exhausted=True, remaining={self.remaining_step_count}"
+            if self.budget_exhausted
+            else ""
+        )
         return (
             f"CodemodExecutionResult({mode}, is_clean={self.is_clean}, "
             f"stages={len(self.sequence.documents)}{waves}{rounds}, "
             f"created={len(created)}, modified={modified_count}, deleted={len(deleted)}, "
-            f"written={len(self.written_paths)}{skipped}, "
+            f"written={len(self.written_paths)}{skipped}{budget_part}, "
             f"classes_delta={self.classes_delta:+d}, net_loc_delta={self.net_loc_delta:+d})"
         )
 
@@ -464,6 +472,35 @@ def _verb_step_builder(
 
 
 @dataclass(frozen=True)
+class _ChainTimeBudget:
+    """Wall-time budget governing when a wave/fixpoint chain stops starting new work."""
+
+    def is_exhausted(self) -> bool:
+        return False
+
+    def summary(self) -> str:
+        return "unbounded"
+
+
+@dataclass(frozen=True)
+class _BoundedChainTimeBudget(_ChainTimeBudget):
+    started: float
+    max_seconds: float
+
+    @classmethod
+    def of(cls, max_seconds: float) -> _BoundedChainTimeBudget:
+        if max_seconds <= 0:
+            raise ValueError("--max-seconds must be > 0")
+        return cls(started=monotonic(), max_seconds=float(max_seconds))
+
+    def is_exhausted(self) -> bool:
+        return monotonic() - self.started >= self.max_seconds
+
+    def summary(self) -> str:
+        return f"{monotonic() - self.started:.1f}s >= {self.max_seconds:.1f}s"
+
+
+@dataclass(frozen=True)
 class _WaveBatchOutcome:
     """Cumulative result of running one round of simultaneous disjoint waves."""
 
@@ -474,6 +511,8 @@ class _WaveBatchOutcome:
     waves_executed: int
     changed_file_paths: frozenset[str]
     deleted_file_paths: frozenset[str]
+    budget_exhausted: bool = False
+    remaining_step_count: int = 0
 
 
 def _execute_disjoint_waves(
@@ -482,6 +521,8 @@ def _execute_disjoint_waves(
     *,
     round_index: int = 1,
     skipped_steps: list[SkippedCodemodStep],
+    budget: _ChainTimeBudget = _ChainTimeBudget(),
+    preflight_heartbeat_seconds: float = 5.0,
 ) -> _WaveBatchOutcome:
     """Pack clean disjoint-file steps into simultaneous waves over one shared snapshot.
 
@@ -501,6 +542,8 @@ def _execute_disjoint_waves(
     waves_executed = 0
     pending: list[_WaveStepSpec] = list(items)
     wave_num = 0
+    budget_exhausted = False
+    remaining_step_count = 0
 
     def _record_skip(item: _WaveStepSpec, exc: Exception) -> None:
         step_index, verb_name, _builder = item
@@ -532,12 +575,41 @@ def _execute_disjoint_waves(
         return after, CodemodPlanSequence._stage_report(stage, before, after)
 
     while pending:
+        if wave_num > 0 and budget.is_exhausted():
+            budget_exhausted = True
+            remaining_step_count = len(pending)
+            CodemodProgress.phase(
+                f"round {round_index}: wall-time budget reached ({budget.summary()}); "
+                f"committing {len(proved_operations)} proved step(s) across "
+                f"{waves_executed} wave(s), {remaining_step_count} pending"
+            )
+            break
+
+        wave_started = monotonic()
+        last_heartbeat = wave_started
+        wave_skips_before = len(skipped_steps)
+        wave_proved_before = len(proved_operations)
         wave_entries: list[tuple[_WaveStepSpec, CodemodPlanDocumentPreflight]] = []
         wave_touched: set[str] = set()
         deferred: list[_WaveStepSpec] = []
         handled_multi_doc = False
 
-        for item in pending:
+        for idx, item in enumerate(pending, start=1):
+            if budget.is_exhausted():
+                budget_exhausted = True
+                deferred.extend(pending[idx - 1 :])
+                break
+            now = monotonic()
+            if now - last_heartbeat >= preflight_heartbeat_seconds:
+                CodemodProgress.phase(
+                    f"round {round_index} wave {wave_num + 1} preflight: "
+                    f"{idx - 1}/{len(pending)} checked "
+                    f"({len(wave_entries)} ready, "
+                    f"{len(skipped_steps) - wave_skips_before} skipped, "
+                    f"{len(deferred)} deferred)"
+                )
+                last_heartbeat = now
+
             _step_index, verb_name, build_documents = item
             try:
                 docs = build_documents(active_snapshot)
@@ -593,6 +665,14 @@ def _execute_disjoint_waves(
                 deferred.append(item)
 
         if not wave_entries:
+            if budget_exhausted:
+                remaining_step_count = len(deferred)
+                CodemodProgress.phase(
+                    f"round {round_index}: wall-time budget reached ({budget.summary()}); "
+                    f"committing {len(proved_operations)} proved step(s) across "
+                    f"{waves_executed} wave(s), {remaining_step_count} pending"
+                )
+                break
             if handled_multi_doc and deferred:
                 pending = deferred
                 continue
@@ -672,6 +752,22 @@ def _execute_disjoint_waves(
             active_snapshot = candidate
 
         _commit_wave_group(wave_entries, active_snapshot)
+        wave_applied = len(proved_operations) - wave_proved_before
+        wave_elapsed = monotonic() - wave_started
+        CodemodProgress.phase(
+            f"round {round_index} wave {wave_num}: +{wave_applied} applied "
+            f"(total {len(proved_operations)}), {len(skipped_steps)} skipped, "
+            f"{len(deferred)} deferred ({wave_elapsed:.1f}s)"
+        )
+        if budget_exhausted or budget.is_exhausted():
+            budget_exhausted = True
+            remaining_step_count = len(deferred)
+            CodemodProgress.phase(
+                f"round {round_index}: wall-time budget reached ({budget.summary()}); "
+                f"committing {len(proved_operations)} proved step(s) across "
+                f"{waves_executed} wave(s), {remaining_step_count} pending"
+            )
+            break
         pending = deferred
 
     return _WaveBatchOutcome(
@@ -682,6 +778,8 @@ def _execute_disjoint_waves(
         waves_executed=waves_executed,
         changed_file_paths=frozenset(changed_files),
         deleted_file_paths=frozenset(deleted_files),
+        budget_exhausted=budget_exhausted,
+        remaining_step_count=remaining_step_count,
     )
 
 
@@ -699,6 +797,7 @@ def run_codemod(
     exclude_paths: Iterable[str | Path] = (),
     snapshot: CodemodSourceSnapshot | None = None,
     skip_unproved: bool = False,
+    max_seconds: float | None = None,
 ) -> CodemodExecutionResult:
     """Simulate (or apply) typed codemod operations directly in Python with zero JSON.
 
@@ -706,8 +805,15 @@ def run_codemod(
     waves over one shared snapshot inside a single `ScanCache` scope; stages that fail
     preflight or lexical proof are recorded on `result.skipped_steps` while all remaining
     proved stages materialize into one transaction with inter-wave AST cache eviction.
+    When `max_seconds` is set alongside `skip_unproved=True`, wave execution stops once
+    wall-clock time reaches the budget and commits every already-proved wave cleanly.
     """
 
+    budget: _ChainTimeBudget = (
+        _ChainTimeBudget()
+        if max_seconds is None
+        else _BoundedChainTimeBudget.of(max_seconds)
+    )
     sequence = _as_sequence(plan_or_operations)
     resolved_snapshot = (
         snapshot
@@ -726,6 +832,8 @@ def run_codemod(
     skipped_steps: list[SkippedCodemodStep] = []
     waves_executed = 0
     rounds_executed = 1
+    budget_exhausted = False
+    remaining_step_count = 0
     try:
         with InstalledModule.cached_if_unset(
             None, scanned=None if first is None else first.path.resolve()
@@ -750,8 +858,17 @@ def run_codemod(
                     resolved_snapshot,
                     round_index=1,
                     skipped_steps=skipped_steps,
+                    budget=budget,
                 )
+                budget_exhausted = outcome.budget_exhausted
+                remaining_step_count = outcome.remaining_step_count
                 if not outcome.proved_documents:
+                    if budget_exhausted:
+                        raise ValueError(
+                            f"run_codemod(skip_unproved=True) stopped at wall-time budget "
+                            f"({budget.summary()}) with 0 proved stages "
+                            f"({len(skipped_steps)} skipped, {remaining_step_count} pending)"
+                        )
                     details = "; ".join(
                         f"stage {step.step_index} ({step.verb_name}): {step.error}"
                         for step in skipped_steps
@@ -784,6 +901,8 @@ def run_codemod(
         skipped_steps=tuple(skipped_steps),
         waves_executed=waves_executed,
         rounds_executed=rounds_executed,
+        budget_exhausted=budget_exhausted,
+        remaining_step_count=remaining_step_count,
     )
 
 
@@ -1954,6 +2073,8 @@ def _execution_result(
     skipped_steps: tuple[SkippedCodemodStep, ...] = (),
     waves_executed: int = 0,
     rounds_executed: int = 0,
+    budget_exhausted: bool = False,
+    remaining_step_count: int = 0,
 ) -> CodemodExecutionResult:
     written_paths = simulation.apply() if apply else ()
     return CodemodExecutionResult(
@@ -1965,6 +2086,8 @@ def _execution_result(
         skipped_steps=skipped_steps,
         waves_executed=waves_executed,
         rounds_executed=rounds_executed,
+        budget_exhausted=budget_exhausted,
+        remaining_step_count=remaining_step_count,
     )
 
 
@@ -3200,6 +3323,15 @@ class ChainCodemodVerb(CodemodCliVerb):
             default=[],
             help="Restrict auto-discovered fixpoint rounds to relative subtree prefix (repeatable)",
         )
+        parser.add_argument(
+            "--max-seconds",
+            type=float,
+            default=None,
+            help=(
+                "Stop starting new waves or fixpoint rounds after this wall-clock budget "
+                "(seconds) and commit all already-proved waves cleanly"
+            ),
+        )
 
     @classmethod
     def enforce_net_negative(cls, args: argparse.Namespace) -> bool:
@@ -3278,8 +3410,13 @@ class ChainCodemodVerb(CodemodCliVerb):
         )
         if max_rounds < 1:
             raise ValueError("--rounds must be >= 1")
+        budget: _ChainTimeBudget = (
+            _ChainTimeBudget()
+            if args.max_seconds is None
+            else _BoundedChainTimeBudget.of(args.max_seconds)
+        )
         fixpoint_mode = bool(args.fixpoint) or max_rounds > 1
-        if not args.skip_unproved and not fixpoint_mode:
+        if not any((args.skip_unproved, fixpoint_mode, args.max_seconds is not None)):
             return super().execute_on_snapshot(args, snapshot, apply=apply)
 
         verbs_by_name = {
@@ -3307,6 +3444,8 @@ class ChainCodemodVerb(CodemodCliVerb):
         waves_executed = 0
         rounds_executed = 0
         next_step_index = 1
+        budget_exhausted = False
+        remaining_step_count = 0
         query_index: RepositoryQueryIndex | None = None
 
         def _ensure_query_index() -> RepositoryQueryIndex:
@@ -3350,6 +3489,9 @@ class ChainCodemodVerb(CodemodCliVerb):
             if has_explicit_steps:
                 initial_tokens: list[list[str]] = _load_chain_step_tokens(args)
             elif fixpoint_mode:
+                CodemodProgress.phase(
+                    f"fixpoint round 1/{max_rounds}: discovering net-negative targets"
+                )
                 plan = LeverageQueryVerb.collect_chain_plan(
                     _ensure_query_index(),
                     subtrees=subtrees,
@@ -3369,6 +3511,14 @@ class ChainCodemodVerb(CodemodCliVerb):
             round_tokens: Sequence[Sequence[str]] = initial_tokens
             for round_idx in range(1, max_rounds + 1):
                 if round_idx > 1:
+                    if budget.is_exhausted():
+                        budget_exhausted = True
+                        CodemodProgress.phase(
+                            f"fixpoint stopped before round {round_idx}/{max_rounds}: "
+                            f"wall-time budget reached ({budget.summary()}); "
+                            f"committing {len(proved_operations)} proved step(s)"
+                        )
+                        break
                     CodemodProgress.phase(
                         f"fixpoint round {round_idx}/{max_rounds}: re-discovering cascading targets"
                     )
@@ -3391,14 +3541,25 @@ class ChainCodemodVerb(CodemodCliVerb):
                     round_tokens, verbs_by_name, start_index=next_step_index
                 )
                 next_step_index += len(items)
+                round_started = monotonic()
+                CodemodProgress.phase(
+                    f"round {round_idx}/{max_rounds}: evaluating {len(items)} step(s)"
+                )
                 outcome = _execute_disjoint_waves(
                     items,
                     active_snapshot,
                     round_index=round_idx,
                     skipped_steps=skipped_steps,
+                    budget=budget,
                 )
                 if not outcome.proved_operations:
                     if round_idx == 1:
+                        if outcome.budget_exhausted:
+                            raise ValueError(
+                                f"chain stopped at wall-time budget ({budget.summary()}) "
+                                f"with 0 proved steps ({len(skipped_steps)} skipped, "
+                                f"{outcome.remaining_step_count} pending)"
+                            )
                         details = "; ".join(
                             f"step {s.step_index} ({s.verb_name}): {s.error}"
                             for s in skipped_steps
@@ -3406,6 +3567,10 @@ class ChainCodemodVerb(CodemodCliVerb):
                         raise ValueError(
                             f"chain --skip-unproved proved 0 of {len(items)} step(s): {details}"
                         )
+                    if outcome.budget_exhausted:
+                        budget_exhausted = True
+                        remaining_step_count = outcome.remaining_step_count
+                        break
                     CodemodProgress.phase(
                         f"fixpoint reached after round {rounds_executed}: "
                         f"0 of {len(items)} newly discovered step(s) proved"
@@ -3417,6 +3582,16 @@ class ChainCodemodVerb(CodemodCliVerb):
                 waves_executed += outcome.waves_executed
                 rounds_executed += 1
                 active_snapshot = outcome.active_snapshot
+                CodemodProgress.phase(
+                    f"round {round_idx}/{max_rounds} done: "
+                    f"+{len(outcome.proved_operations)} proved (total {len(proved_operations)}), "
+                    f"{outcome.waves_executed} wave(s), {len(skipped_steps)} skipped "
+                    f"({monotonic() - round_started:.1f}s)"
+                )
+                if outcome.budget_exhausted or budget.is_exhausted():
+                    budget_exhausted = True
+                    remaining_step_count = outcome.remaining_step_count
+                    break
 
                 if round_idx < max_rounds:
                     query_index = _overlay_query_index(
@@ -3454,6 +3629,8 @@ class ChainCodemodVerb(CodemodCliVerb):
                 skipped_steps=tuple(skipped_steps),
                 waves_executed=waves_executed,
                 rounds_executed=rounds_executed,
+                budget_exhausted=budget_exhausted,
+                remaining_step_count=remaining_step_count,
             ),
             skipped_steps=tuple(skipped_steps),
         )
@@ -3540,6 +3717,9 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
             payload["waves_executed"] = result.waves_executed
         if result.rounds_executed:
             payload["rounds_executed"] = result.rounds_executed
+        if result.budget_exhausted:
+            payload["budget_exhausted"] = True
+            payload["remaining_step_count"] = result.remaining_step_count
         if string_outcome.rewritten_files:
             payload["rewritten_string_files"] = list(string_outcome.rewritten_files)
             payload["rewritten_string_count"] = string_outcome.rewritten_count
@@ -3580,6 +3760,11 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
         print(rewrite_line)
     for audit_line in format_string_audit_lines(string_refs, cwd=cwd):
         print(audit_line)
+    if result.budget_exhausted:
+        print(
+            f"BUDGET REACHED: committed {len(operations)} proved stage(s); "
+            f"{result.remaining_step_count} pending step(s) left unstarted (re-run to continue)."
+        )
     if skipped_steps:
         print(f"SKIPPED {len(skipped_steps)} unproved step(s):")
         for step in skipped_steps:

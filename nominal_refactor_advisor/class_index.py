@@ -1567,6 +1567,21 @@ class CompactIndexedClass(CompactClassHeader):
     """AST-free class declaration used to reconstruct inheritance globally."""
 
     @property
+    def concrete_abstract_satisfiers(self) -> frozenset[str]:
+        """Member names on this class body that satisfy an inherited `@abstractmethod`
+        under Python's `ABCMeta`: non-abstract methods, assigned class attributes, and
+        semantic dataclass fields."""
+
+        names = set(self.method_names) - set(self.abstract_method_names)
+        names.update(self.direct_value_writes_by_name)
+        names.update(
+            field.name
+            for field in self.dataclass_declaration.fields
+            if field.role.contributes_semantic_field
+        )
+        return frozenset(names)
+
+    @property
     def member_binding_names(self) -> frozenset[str]:
         """Every name the class body binds, by assignment or by `def`."""
 
@@ -3337,6 +3352,45 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
             return InstalledClassDeclarations.declaration(qualified_name, unscanned)
 
         return ClassMroAuthority(self.classes_by_symbol, DeclaredBases(installed))
+
+    @cached_property
+    def _effective_abstract_cache(self) -> dict[str, bool]:
+        return {}
+
+    def is_effectively_abstract(self, class_symbol: str) -> bool:
+        """Whether `class_symbol` is abstract directly (`ABC`/`@abstractmethod`/
+        `declared_name=None`) or inherits an unimplemented `@abstractmethod` along
+        its scanned MRO."""
+
+        cached = self._effective_abstract_cache.get(class_symbol)
+        if cached is not None:
+            return cached
+        decl = self.class_for(class_symbol)
+        if decl is None:
+            self._effective_abstract_cache[class_symbol] = False
+            return False
+        mro = self.mro_authority.resolve(class_symbol).mro_type
+        if mro is not None:
+            implemented: set[str] = set()
+            for entry in mro.declarations:
+                if frozenset(entry.abstract_method_names) - implemented:
+                    self._effective_abstract_cache[class_symbol] = True
+                    return True
+                implemented.update(entry.concrete_abstract_satisfiers)
+            result = decl.is_abstract
+            self._effective_abstract_cache[class_symbol] = result
+            return result
+        abstract_needed: set[str] = set(decl.abstract_method_names)
+        implemented = set(decl.concrete_abstract_satisfiers)
+        for anc_symbol in self.ancestor_symbols(class_symbol):
+            anc = self.class_for(anc_symbol)
+            if anc is None:
+                continue
+            abstract_needed.update(anc.abstract_method_names)
+            implemented.update(anc.concrete_abstract_satisfiers)
+        result = any((decl.is_abstract, bool(abstract_needed - implemented)))
+        self._effective_abstract_cache[class_symbol] = result
+        return result
 
     def member_in_mro(self, owner_symbol: str, member_name: str) -> ClassMemberLookup:
         """The binding of `member_name` that an instance of `owner_symbol` reads at runtime."""

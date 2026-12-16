@@ -30,6 +30,11 @@ class HeavyRunProgress:
         cls._publisher = publisher
         cls._publisher_pid = os.getpid()
 
+    @classmethod
+    def has_bound_publisher(cls) -> bool:
+        """Whether this process is streaming progress through a bound host server channel."""
+        return cls._publisher_pid == os.getpid()
+
     def publish(self) -> None:
         """Publish partial progress, without completing or reaping the operation."""
         owner_pid = HeavyRunProgress._publisher_pid
@@ -64,6 +69,13 @@ class StructuralProgress(HeavyRunProgress):
     @property
     def description(self) -> str:
         return self.step
+
+
+@dataclass(frozen=True)
+class CodemodStageProgress(StructuralProgress):
+    """Live codemod phase streamed to the waiting client through the host server."""
+
+    label = 'CODEMOD'
 
 
 @dataclass(frozen=True)
