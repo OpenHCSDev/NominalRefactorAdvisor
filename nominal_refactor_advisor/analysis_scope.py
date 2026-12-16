@@ -460,6 +460,37 @@ class AnalysisContextRootResolver:
             for resolved in self.context_roots_for_path(root)
         )
 
+    @staticmethod
+    def _enclosing_repo_root(directory: Path) -> Path | None:
+        for candidate in (directory, *directory.parents):
+            if (candidate / ".git").exists() or (candidate / "pyproject.toml").is_file():
+                return candidate
+        return None
+
+    @staticmethod
+    def _is_namespace_package_segment(name: str) -> bool:
+        if _is_ignored_sibling_dir(name):
+            return False
+        return name.isidentifier()
+
+    @classmethod
+    def _ascend_namespace_packages(cls, context_root: Path) -> Path:
+        repo_root = cls._enclosing_repo_root(context_root)
+        if repo_root is None or context_root == repo_root:
+            return context_root
+        rel_parts = context_root.relative_to(repo_root).parts
+        if not rel_parts:
+            return context_root
+        if rel_parts[0] == "src":
+            if len(rel_parts) < 2:
+                return context_root
+            if all(cls._is_namespace_package_segment(part) for part in rel_parts[1:]):
+                return repo_root / "src" / rel_parts[1]
+            return context_root
+        if all(cls._is_namespace_package_segment(part) for part in rel_parts):
+            return repo_root / rel_parts[0]
+        return context_root
+
     @classmethod
     def context_root_for_path(cls, target: Path) -> Path:
         absolute = lexical_absolute_path(target)
@@ -473,7 +504,7 @@ class AnalysisContextRootResolver:
         while (cursor / PACKAGE_INIT_FILE_NAME).is_file():
             context_root = cursor
             cursor = cursor.parent
-        return context_root
+        return cls._ascend_namespace_packages(context_root)
 
     @classmethod
     def context_roots_for_path(cls, target: Path) -> tuple[Path, ...]:
