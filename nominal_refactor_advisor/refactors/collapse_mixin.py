@@ -1437,7 +1437,12 @@ def _rewrite_external_mixin_references(
             for base in owner_node.bases:
                 excluded.add(id(base))
         in_defining_files = file_path in (mixin_file_path, owner_file_path)
-        bindings = _TopLevelBindingsCollector(parsed.module_name)
+        is_package = parsed.file_path.endswith("/__init__.py") or parsed.file_path.endswith(
+            "\\__init__.py"
+        )
+        bindings = _TopLevelBindingsCollector(
+            f"{parsed.module_name}.__init__" if is_package else parsed.module_name
+        )
         bindings.collect_module(tree)
         can_use_promoted_base = bool(promoted_base) and (
             in_defining_files or promoted_base_root in bindings.all_bound
@@ -1863,6 +1868,296 @@ def _c3_bases_are_consistent(
     return _c3_merge(parent_seqs) is not None
 
 
+_KNOWN_EMPTY_BASE_NAMES: frozenset[str] = frozenset({"object", "ABC", "Generic", "Protocol"})
+_KNOWN_EMPTY_EXTERNAL_SYMBOLS: frozenset[str] = frozenset(
+    {
+        "builtins.object",
+        "abc.ABC",
+        "typing.Generic",
+        "typing.Protocol",
+        "typing_extensions.Protocol",
+    }
+)
+
+
+def _statement_declared_names(stmt: ast.stmt) -> tuple[str, ...]:
+    """Return every member name declared by a single class-body statement."""
+    name = _statement_name(stmt)
+    if name:
+        return (name,)
+    if isinstance(stmt, ast.Assign):
+        return tuple(target.id for target in stmt.targets if isinstance(target, ast.Name))
+    return ()
+
+
+def _resolve_symbol_following_aliases(
+    snapshot: CodemodSourceSnapshot,
+    qualified_name: str,
+) -> str:
+    """Resolve `qualified_name` through module re-exports and simple `Alias = RealClass` assignments."""
+    index = snapshot.overlap_class_index
+    verdicts = snapshot.class_overlap_verdicts
+    parsed_by_mod = {parsed.module_name: parsed for parsed in snapshot.parsed_modules}
+    current = qualified_name
+    seen: set[str] = set()
+    for _ in range(8):
+        if not current or current in seen:
+            break
+        seen.add(current)
+        if current in index.classes_by_symbol:
+            return current
+        direct = index.class_for(current) or verdicts.ancestor(current)
+        if direct is not None:
+            return direct.symbol
+        if "." not in current:
+            break
+        mod_name, attr_name = current.rsplit(".", 1)
+        parsed = parsed_by_mod.get(mod_name)
+        if parsed is None:
+            suffix = f".{mod_name}"
+            parsed = next(
+                (
+                    candidate
+                    for candidate_mod, candidate in parsed_by_mod.items()
+                    if candidate_mod.endswith(suffix) or mod_name.endswith(f".{candidate_mod}")
+                ),
+                None,
+            )
+        if parsed is None:
+            break
+        tree_mod = _CollapseAstProbe().as_module(parsed.module)
+        if tree_mod is None:
+            break
+        is_package = parsed.file_path.endswith("/__init__.py") or parsed.file_path.endswith(
+            "\\__init__.py"
+        )
+        bindings = _TopLevelBindingsCollector(
+            f"{parsed.module_name}.__init__" if is_package else parsed.module_name
+        )
+        next_target = ""
+        for stmt in tree_mod.body:
+            match stmt:
+                case ast.Assign(targets=targets, value=ast.Name(id=rhs_name)):
+                    if any(
+                        _CollapseAstProbe().name_id(target) == attr_name for target in targets
+                    ):
+                        next_target = f"{parsed.module_name}.{rhs_name}"
+                        break
+                case ast.AnnAssign(target=target, value=ast.Name(id=rhs_name)):
+                    if _CollapseAstProbe().name_id(target) == attr_name:
+                        next_target = f"{parsed.module_name}.{rhs_name}"
+                        break
+                case ast.ImportFrom() as imp_from:
+                    for alias in imp_from.names:
+                        bound = alias.asname or alias.name
+                        if bound == attr_name and alias.name != "*":
+                            resolved_mod = bindings._resolve_import_from_module(imp_from)
+                            if resolved_mod:
+                                next_target = f"{resolved_mod}.{alias.name}"
+                            break
+                    if next_target:
+                        break
+        if not next_target:
+            break
+        current = next_target
+    return current
+
+
+def _resolve_base_symbol_map_for_class(
+    snapshot: CodemodSourceSnapshot,
+    cls_obj: OverlapClass,
+) -> dict[int, str]:
+    """Map each positional index of `cls_obj.node.bases` to its resolved symbol (following aliases)."""
+    base_refs = cls_obj.facts.base_references
+    if cls_obj.facts.base_references_are_complete and len(base_refs) == len(cls_obj.node.bases):
+        mapping: dict[int, str] = {}
+        for idx, ref in enumerate(base_refs):
+            qn = ".".join(ref.resolved_parts)
+            if not qn:
+                continue
+            mapping[idx] = _resolve_symbol_following_aliases(snapshot, qn)
+        return mapping
+    fallback = _base_symbol_map(_resolved_direct_bases(snapshot, cls_obj), cls_obj.node.bases)
+    return {
+        idx: _resolve_symbol_following_aliases(snapshot, sym)
+        for idx, sym in fallback.items()
+    }
+
+
+def _class_declared_member_names_from_facts(facts: CompactIndexedClass) -> frozenset[str]:
+    names: set[str] = {decl.name for decl in facts.direct_member_declarations}
+    names.update(facts.method_names)
+    if facts.dataclass_declaration.generates_construction:
+        names.update(_DATACLASS_GENERATED_DUNDERS)
+    return frozenset(names)
+
+
+def _intervening_mro_refusal(
+    snapshot: CodemodSourceSnapshot,
+    mixin: OverlapClass,
+    owner: OverlapClass,
+    *,
+    mixin_pos: int,
+    owner_base_syms: dict[int, str],
+    kept_stmts: Sequence[ast.stmt],
+) -> str:
+    """Refuse when folding `mixin` onto `owner` inverts MRO precedence or breaks `super()` chains."""
+    index = snapshot.overlap_class_index
+    verdicts = snapshot.class_overlap_verdicts
+
+    folded_member_names: frozenset[str] = frozenset(
+        name for stmt in kept_stmts for name in _statement_declared_names(stmt)
+    )
+    folded_abstract_names: frozenset[str] = frozenset(
+        name
+        for stmt in kept_stmts
+        if _is_abstractmethod_stmt(stmt)
+        for name in _statement_declared_names(stmt)
+    )
+    mixin_declared_names = _declared_member_names(mixin.node)
+
+    mixin_super_finder = _SuperCallFinder()
+    for stmt in kept_stmts:
+        mixin_super_finder.visit(stmt)
+    mixin_folded_has_super = mixin_super_finder.has_super
+    mixin_folded_super_attrs = frozenset(mixin_super_finder.super_attrs)
+
+    # Never paste @abstractmethod stubs when ANY remaining base is unresolved (it may supply a concrete impl).
+    if folded_abstract_names:
+        for idx, base in enumerate(owner.node.bases):
+            if idx == mixin_pos:
+                continue
+            base_simple = _base_simple_name(base)
+            if base_simple in _KNOWN_EMPTY_BASE_NAMES:
+                continue
+            sym = owner_base_syms.get(idx)
+            if sym is None or (
+                sym not in _KNOWN_EMPTY_EXTERNAL_SYMBOLS
+                and index.classes_by_symbol.get(sym) is None
+                and verdicts.ancestor(sym) is None
+            ):
+                label = sym or base_simple or ast.unparse(base)
+                return (
+                    f"`{owner.qualname}` inherits unresolved base `{label}`; folding "
+                    f"`@abstractmethod` stub(s) {', '.join(sorted(folded_abstract_names))} from "
+                    f"`{mixin.qualname}` into `{owner.qualname}` could shadow concrete "
+                    f"implementations supplied by `{label}`."
+                )
+
+    # Check direct left-hand bases of `owner` that could not be resolved to member facts.
+    if mixin_pos > 0 and (folded_member_names or mixin_folded_has_super):
+        for idx in range(mixin_pos):
+            base_simple = _base_simple_name(owner.node.bases[idx])
+            if base_simple in _KNOWN_EMPTY_BASE_NAMES:
+                continue
+            sym = owner_base_syms.get(idx)
+            if sym is None or (
+                sym not in _KNOWN_EMPTY_EXTERNAL_SYMBOLS
+                and index.classes_by_symbol.get(sym) is None
+                and verdicts.ancestor(sym) is None
+            ):
+                label = sym or base_simple or ast.unparse(owner.node.bases[idx])
+                return (
+                    f"`{owner.qualname}` lists unresolved base `{label}` to the left of "
+                    f"`{mixin.qualname}`; folding `{mixin.qualname}`'s members into "
+                    f"`{owner.qualname}` moves them ahead of `{label}` in MRO."
+                )
+
+    # Collect every class strictly between `owner` and `mixin` across `owner` and all descendants.
+    intervening_syms: list[str] = []
+    seen_intervening: set[str] = set()
+    owner_linearized_ok = False
+    family = (owner.symbol, *sorted(index.descendant_symbols(owner.symbol)))
+    for sym in family:
+        try:
+            before_mro = verdicts.linearized(sym)
+        except (ValueError, NeedsInput):
+            continue
+        if sym == owner.symbol:
+            owner_linearized_ok = True
+        if owner.symbol not in before_mro or mixin.symbol not in before_mro:
+            continue
+        owner_idx = before_mro.index(owner.symbol)
+        mixin_idx = before_mro.index(mixin.symbol)
+        if mixin_idx <= owner_idx + 1:
+            continue
+        for anc_sym in before_mro[owner_idx + 1 : mixin_idx]:
+            if anc_sym not in seen_intervening:
+                seen_intervening.add(anc_sym)
+                intervening_syms.append(anc_sym)
+
+    # Fallback when an external base (e.g. `QWidget`) prevented full C3 linearization of `owner`:
+    # include ancestors of direct bases left of `mixin_pos` excluding shared ancestors of `mixin`.
+    if not owner_linearized_ok and mixin_pos > 0:
+        mixin_ancestors = _ancestor_closure_for_symbols(snapshot, (mixin.symbol,))
+        earlier_direct_syms = tuple(
+            sym
+            for idx in range(mixin_pos)
+            if (sym := owner_base_syms.get(idx)) is not None
+        )
+        for anc_sym in _ancestor_closure_for_symbols(snapshot, earlier_direct_syms):
+            if (
+                anc_sym != owner.symbol
+                and anc_sym not in mixin_ancestors
+                and anc_sym not in seen_intervening
+            ):
+                seen_intervening.add(anc_sym)
+                intervening_syms.append(anc_sym)
+
+    if not intervening_syms:
+        return ""
+
+    for anc_sym in intervening_syms:
+        if anc_sym in _KNOWN_EMPTY_EXTERNAL_SYMBOLS:
+            continue
+        anc_facts = index.classes_by_symbol.get(anc_sym) or verdicts.ancestor(anc_sym)
+        if anc_facts is None:
+            if folded_member_names or mixin_folded_has_super:
+                return (
+                    f"unresolved ancestor `{anc_sym}` sits between `{owner.qualname}` and "
+                    f"`{mixin.qualname}` in MRO; folding `{mixin.qualname}` could shadow "
+                    f"`{anc_sym}`'s members or invert cooperative `super()` dispatch."
+                )
+            continue
+        anc_members = _class_declared_member_names_from_facts(anc_facts)
+        shadowed = sorted(folded_member_names & anc_members)
+        if shadowed:
+            return (
+                f"folding `{mixin.qualname}`'s {', '.join(shadowed)} into `{owner.qualname}` "
+                f"moves them ahead of left-hand MRO ancestor `{anc_facts.qualname}`, "
+                f"inverting precedence and shadowing `{anc_facts.qualname}`."
+            )
+        if anc_sym in index.classes_by_symbol and mixin_declared_names:
+            anc_cls = OverlapClass.for_symbol(snapshot, anc_sym)
+            for fn_stmt in FunctionDefinition.within(anc_cls.node.body):
+                finder = _SuperCallFinder()
+                for body_stmt in fn_stmt.body:
+                    finder.visit(body_stmt)
+                if not finder.has_super:
+                    continue
+                if fn_stmt.name in mixin_declared_names:
+                    return (
+                        f"left-hand MRO ancestor `{anc_facts.qualname}.{fn_stmt.name}` "
+                        f"cooperatively calls `super()` into `{mixin.qualname}`; collapsing "
+                        f"`{mixin.qualname}` into `{owner.qualname}` breaks that `super()` chain."
+                    )
+                chained = sorted(finder.super_attrs & mixin_declared_names)
+                if chained:
+                    return (
+                        f"left-hand MRO ancestor `{anc_facts.qualname}.{fn_stmt.name}` calls "
+                        f"`super().{chained[0]}` provided by `{mixin.qualname}`; collapsing "
+                        f"`{mixin.qualname}` into `{owner.qualname}` breaks that `super()` chain."
+                    )
+        intercepted = sorted(mixin_folded_super_attrs & anc_members)
+        if intercepted:
+            return (
+                f"folded `super().{intercepted[0]}` in `{mixin.qualname}` would dispatch to "
+                f"left-hand MRO ancestor `{anc_facts.qualname}` after collapsing into "
+                f"`{owner.qualname}`."
+            )
+    return ""
+
+
 def _base_symbol_map(
     resolved_base_symbols: Sequence[str],
     bases: Sequence[ast.expr],
@@ -2274,8 +2569,13 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
             )
         type_param_subs = _type_param_substitutions(mixin.node, owner.node, dropped_bases[0])
 
-        owner_base_syms = _base_symbol_map(_resolved_direct_bases(snapshot, owner), owner.node.bases)
-        mixin_base_syms = _base_symbol_map(_resolved_direct_bases(snapshot, mixin), mixin.node.bases)
+        owner_base_syms = _resolve_base_symbol_map_for_class(snapshot, owner)
+        mixin_base_syms = _resolve_base_symbol_map_for_class(snapshot, mixin)
+        mixin_pos = next(
+            idx
+            for idx, base in enumerate(owner.node.bases)
+            if _base_simple_name(base) == mixin_simple
+        )
         remaining_owner_syms = tuple(
             sym
             for idx, base in enumerate(owner.node.bases)
@@ -2298,6 +2598,15 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
                 continue
             promoted_entries.append((ast.unparse(base), resolved_sym))
 
+        verdicts = snapshot.class_overlap_verdicts
+
+        def _is_c3_known(sym: str) -> bool:
+            return (
+                sym in _KNOWN_EMPTY_EXTERNAL_SYMBOLS
+                or sym in index.classes_by_symbol
+                or verdicts.ancestor(sym) is not None
+            )
+
         rebuilt_bases: list[str] = []
         rebuilt_base_symbols: list[str] = []
         inserted_promoted = False
@@ -2306,12 +2615,12 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
                 if not inserted_promoted:
                     for src_text, sym in promoted_entries:
                         rebuilt_bases.append(src_text)
-                        if sym is not None:
+                        if sym is not None and _is_c3_known(sym):
                             rebuilt_base_symbols.append(sym)
                     inserted_promoted = True
             else:
                 rebuilt_bases.append(owner_header.item_source_in(owner_header.source, base))
-                if (sym := owner_base_syms.get(idx)) is not None:
+                if (sym := owner_base_syms.get(idx)) is not None and _is_c3_known(sym):
                     rebuilt_base_symbols.append(sym)
         new_base_items = tuple(rebuilt_bases)
 
@@ -2354,6 +2663,19 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
 
         owner_body_indent = " " * (owner.node.col_offset + 4)
         inherited_concrete_methods = _inherited_concrete_method_names(snapshot, remaining_ancestors)
+        kept_stmts = _kept_mixin_body_statements(
+            mixin.node, owner_member_names, inherited_concrete_methods
+        )
+        mro_inversion_reason = _intervening_mro_refusal(
+            snapshot,
+            mixin,
+            owner,
+            mixin_pos=mixin_pos,
+            owner_base_syms=owner_base_syms,
+            kept_stmts=kept_stmts,
+        )
+        if mro_inversion_reason:
+            raise NeedsInput(mro_inversion_reason, NeededInput.PROOF)
         self_ref_replacements = _collect_folded_mixin_self_ref_replacements(
             mixin_node=mixin.node,
             mixin_source=mixin_source,
@@ -2388,11 +2710,6 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
         if field_lines and _is_or_has_dataclass_descendant(
             snapshot, owner, owner_becomes_dataclass=bool(transferred_decorator_lines)
         ):
-            mixin_pos = next(
-                idx
-                for idx, base in enumerate(owner.node.bases)
-                if _base_simple_name(base) == mixin_simple
-            )
             earlier_syms = tuple(
                 sym
                 for idx in range(mixin_pos)

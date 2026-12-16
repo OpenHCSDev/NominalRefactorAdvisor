@@ -12,6 +12,7 @@ from typing import ClassVar
 
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.refactors.horizontal_collapse import (
+    _node_accesses_subclasses_dunder,
     is_hollow_subclass_ast_compatible,
 )
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
@@ -29,7 +30,10 @@ from nominal_refactor_advisor.query_verbs.analysis import (
     _find_parallel_method_contracts,
     _find_parallel_motif_clusters,
 )
-from nominal_refactor_advisor.query_verbs.audit import AdoptionMatrixQueryVerb
+from nominal_refactor_advisor.query_verbs.audit import (
+    AdoptionMatrixQueryVerb,
+    ZeroCallerCapabilityMethod,
+)
 from nominal_refactor_advisor.query_verbs.base import (
     PlanEmittingQueryMixin,
     SubtreeScoped,
@@ -292,6 +296,66 @@ def _single_consumer_preflight_incompatible(
         return True
     mixin_method_names = {member[0] for member in mixin_members if member[5]}
     child_method_names = {member[0] for member in child_members if member[5]}
+    child_all_member_names = {member[0] for member in child_members}
+    other_concrete_methods: set[str] = set()
+    for base_fqn in sole_child.resolved_bases:
+        if base_fqn == cls_rec.fqn:
+            continue
+        for anc_fqn in index.c3_mro(base_fqn):
+            anc = index.classes_by_fqn.get(anc_fqn)
+            if anc is None:
+                continue
+            for m in anc.members:
+                if m[5] and not m[4]:
+                    other_concrete_methods.add(m[0])
+    folded_member_names = {
+        member[0]
+        for member in mixin_members
+        if member[0] != "__slots__"
+        and member[0] not in child_all_member_names
+        and not (member[4] and member[0] in other_concrete_methods)
+    }
+
+    # MRO precedence & cooperative super() inversion across `sole_child` and all its descendants.
+    mixin_pos = next(
+        (
+            idx
+            for idx, raw_base in enumerate(sole_child.raw_bases)
+            if raw_base.rsplit(".", 1)[-1].split("[", 1)[0] == cls_rec.short_name
+        ),
+        0,
+    )
+    if mixin_pos > 0 and folded_member_names:
+        resolved_tails = {b.rsplit(".", 1)[-1] for b in sole_child.resolved_bases}
+        for raw_base in sole_child.raw_bases[:mixin_pos]:
+            tail = raw_base.rsplit(".", 1)[-1].split("[", 1)[0]
+            if tail and tail not in resolved_tails and tail not in ("object", "ABC", "Generic", "Protocol"):
+                return True
+    family_fqns = (sole_child.fqn, *(sub.fqn for sub in index.all_subclasses(sole_child.fqn)))
+    seen_intervening: set[str] = set()
+    for fam_fqn in family_fqns:
+        mro = index.c3_mro(fam_fqn)
+        if sole_child.fqn not in mro or cls_rec.fqn not in mro:
+            continue
+        child_idx = mro.index(sole_child.fqn)
+        mix_idx = mro.index(cls_rec.fqn)
+        if mix_idx <= child_idx + 1:
+            continue
+        for anc_fqn in mro[child_idx + 1 : mix_idx]:
+            if anc_fqn in seen_intervening:
+                continue
+            seen_intervening.add(anc_fqn)
+            anc = index.classes_by_fqn.get(anc_fqn)
+            if anc is None:
+                if folded_member_names:
+                    return True
+                continue
+            anc_members = {m[0] for m in anc.members}
+            if anc.is_dataclass_class:
+                anc_members.update(_DATACLASS_GENERATED_DUNDERS)
+            if folded_member_names & anc_members:
+                return True
+
     # Cooperative super() in child, in mixin itself, or in sibling bases of child targeting mixin methods
     if cls_rec.fqn in super_methods_by_class:
         return True
@@ -603,12 +667,30 @@ def _find_hollow_subclass_collapses(
                 sibling_used_fqns.add(sym_fqn)
                 sibling_used_names.add(sym_fqn.rsplit(".", 1)[-1])
 
-    # Track FQNs appearing in non-call contexts (type annotations / bare runtime refs / bases)
+    # Track FQNs appearing in non-call contexts (type annotations / bare runtime refs / bases),
+    # direct instantiation calls, and `__subclasses__()` introspection receivers.
     non_call_ref_fqns: set[str] = set()
     for _path, refs in index.references_by_path.items():
         for sym_fqn, _line, _scope, kind, _ctx in refs:
             if kind != "call":
                 non_call_ref_fqns.add(sym_fqn)
+
+    constructed_fqns: set[str] = set()
+    for mod in index.modules:
+        for constructed_fqn, *_rest in mod.constructions:
+            constructed_fqns.add(constructed_fqn)
+    direct_called_names: set[str] = set()
+    subclasses_dunder_receivers: set[str] = set()
+    for calls in index.call_sites_by_path.values():
+        for callee_leaf, dotted, _line, scope, _depth, _expr in calls:
+            if callee_leaf == "__subclasses__" or dotted.endswith(".__subclasses__"):
+                if dotted and "." in dotted:
+                    subclasses_dunder_receivers.add(dotted.split(".", 1)[0])
+                if scope:
+                    subclasses_dunder_receivers.add(scope.rsplit(".", 1)[0])
+                    subclasses_dunder_receivers.add(scope.rsplit(".", 1)[-1])
+            elif callee_leaf:
+                direct_called_names.add(callee_leaf)
 
     ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
     rows: list[HollowSubclassCollapseRow] = []
@@ -616,6 +698,21 @@ def _find_hollow_subclass_collapses(
         if base_rec.is_dataclass_class or _class_has_non_collapsible_ancestor(index, base_rec):
             continue
         if any(member[0] in ("__init__", "__init_subclass__") and member[5] for member in base_rec.members):
+            continue
+        # Classmethod/staticmethod-only namespaces are never instantiated.
+        base_callables = [m for m in base_rec.members if m[5]]
+        if base_callables and all(m[1] in ("classmethod", "staticmethod") for m in base_callables):
+            continue
+        base_mro = index.c3_mro(base_rec.fqn)
+        if any(
+            (anc := index.classes_by_fqn.get(anc_fqn)) is not None
+            and (
+                any(m[0] == "__init_subclass__" and m[5] for m in anc.members)
+                or anc.short_name in subclasses_dunder_receivers
+                or anc.fqn in subclasses_dunder_receivers
+            )
+            for anc_fqn in base_mro
+        ):
             continue
         base_rel = index.relpath(index.module_source_path(base_rec.owner_module))
         if subtrees and not matches_subtrees(base_rel, subtrees):
@@ -638,6 +735,8 @@ def _find_hollow_subclass_collapses(
                 continue
             if sub_rec.fqn in non_call_ref_fqns:
                 continue
+            if sub_rec.fqn not in constructed_fqns and sub_rec.short_name not in direct_called_names:
+                continue
             sig = _hollow_subclass_config_signature(sub_rec)
             if sig is None:
                 continue
@@ -647,6 +746,22 @@ def _find_hollow_subclass_collapses(
             if cls_node is None or not is_hollow_subclass_ast_compatible(cls_node, src_text):
                 continue
             by_signature.setdefault(sig, []).append(sub_rec)
+        if not any(len(subs) >= 2 for subs in by_signature.values()):
+            continue
+        # Confirm no class body in `base_rec`'s MRO calls `.__subclasses__()`.
+        uses_subclasses = False
+        for anc_fqn in base_mro:
+            anc = index.classes_by_fqn.get(anc_fqn)
+            if anc is None:
+                continue
+            anc_path = index.module_source_path(anc.owner_module)
+            _anc_src, anc_nodes = _load_class_nodes_by_line(anc_path, ast_cache)
+            anc_cls_node = anc_nodes.get(anc.start_line)
+            if anc_cls_node is not None and _node_accesses_subclasses_dunder(anc_cls_node):
+                uses_subclasses = True
+                break
+        if uses_subclasses:
+            continue
         for _sig, hollow_subs in by_signature.items():
             if len(hollow_subs) < 2:
                 continue
@@ -1007,6 +1122,37 @@ def _find_top_monoliths(
     return ranked
 
 
+_FAST_CHAIN_VERBS: frozenset[str] = frozenset(
+    {
+        "collapse-mixin",
+        "collapse-hollow-subclasses",
+        "merge-parallel-classes",
+    }
+)
+_ALL_CHAIN_VERBS: frozenset[str] = _FAST_CHAIN_VERBS | frozenset(
+    {
+        "delete-member",
+        "inline-forwarder",
+        "extract-mixin",
+    }
+)
+
+
+def _parse_chain_verbs(raw_verbs: str, *, fast_only: bool) -> frozenset[str] | None:
+    if fast_only:
+        return _FAST_CHAIN_VERBS
+    if not raw_verbs.strip():
+        return None
+    requested = frozenset(part.strip() for part in raw_verbs.split(",") if part.strip())
+    unknown = sorted(requested - _ALL_CHAIN_VERBS)
+    if unknown:
+        raise ValueError(
+            f"unknown --verbs value(s): {', '.join(unknown)} "
+            f"(valid: {', '.join(sorted(_ALL_CHAIN_VERBS))})"
+        )
+    return requested
+
+
 class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVerb):
     verb_name = "leverage"
     help_text = (
@@ -1044,8 +1190,26 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             action="store_true",
             help=(
                 "Emit one unified dependency-ordered JSON plan (`{'steps': [...]}`) combining "
-                "all executable net-negative targets (delete-member, inline-forwarder, "
-                "collapse-mixin, extract-mixin) pipeable into `nra codemod chain --skip-unproved --plan -`"
+                "all executable net-negative targets (fast zero-mypy class collapses first, then "
+                "delete-member, inline-forwarder, extract-mixin) pipeable into "
+                "`nra codemod chain --skip-unproved --plan -`"
+            ),
+        )
+        parser.add_argument(
+            "--verbs",
+            default="",
+            help=(
+                "Comma-separated subset of chain verbs for --emit-chain "
+                "(collapse-mixin,collapse-hollow-subclasses,merge-parallel-classes,"
+                "delete-member,inline-forwarder,extract-mixin)"
+            ),
+        )
+        parser.add_argument(
+            "--fast-only",
+            action="store_true",
+            help=(
+                "Restrict --emit-chain to fast zero-mypy class-collapse verbs "
+                "(collapse-mixin, collapse-hollow-subclasses, merge-parallel-classes)"
             ),
         )
         parser.add_argument(
@@ -1066,65 +1230,84 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         min_net_loc: int = 0,
         limit: ResultLimit = FirstRows(60),
         exclude_step_keys: frozenset[tuple[str, ...]] = frozenset(),
+        verbs: frozenset[str] | None = None,
     ) -> LeverageChainPlan:
-        """Collect executable net-negative collapse steps in strict dependency order."""
+        """Collect executable net-negative collapse steps (fast zero-mypy collapses first)."""
         normalized_subtrees = normalize_subtree_prefixes(subtrees)
         min_loc = max(int(min_net_loc), 0)
+        allowed_verbs = verbs if verbs is not None else _ALL_CHAIN_VERBS
 
-        adopt_ns = argparse.Namespace(
-            root=str(index.root),
-            consumer_subtrees=list(normalized_subtrees),
-            capabilities="*Capability,*Policy,*Mixin,*Controller",
-            consumer_bases=[],
-            consumer_entries=[],
-            hops=2,
-            html_path="",
-            limit=FirstRows(200),
-        )
-        adopt_snap = AdoptionMatrixQueryVerb.analyze(index, adopt_ns, siblings=siblings)
-        zero_caller_list = (
-            tuple(
-                row
-                for row in adopt_snap.zero_caller_rows
-                if matches_subtrees(row.location.rsplit(":", 1)[0], normalized_subtrees)
+        zero_caller_list: tuple[ZeroCallerCapabilityMethod, ...] = ()
+        if "delete-member" in allowed_verbs:
+            adopt_ns = argparse.Namespace(
+                root=str(index.root),
+                consumer_subtrees=list(normalized_subtrees),
+                capabilities="*Capability,*Policy,*Mixin,*Controller",
+                consumer_bases=[],
+                consumer_entries=[],
+                hops=2,
+                html_path="",
+                limit=FirstRows(200),
             )
-            if normalized_subtrees
-            else adopt_snap.zero_caller_rows
-        )
-        pure_forwarders = _find_pure_forwarders(index, normalized_subtrees, siblings)
-        single_consumer_collapses = _find_single_consumer_collapses(
-            index, normalized_subtrees, siblings
-        )
-        hollow_subclass_collapses = _find_hollow_subclass_collapses(
-            index, normalized_subtrees, siblings
-        )
-        dto_overlaps = find_dto_overlap_clusters(index, normalized_subtrees, target_filter="")
-        converter_chains = find_converter_chains(index, normalized_subtrees, target_filter="")
-        parallel_class_merges = _find_parallel_class_merges(
-            index, normalized_subtrees, siblings, dto_overlaps, converter_chains
-        )
-        scoped_classes = [
-            record
-            for record in index.classes_by_fqn.values()
-            if not normalized_subtrees
-            or matches_subtrees(
-                index.relpath(index.module_source_path(record.owner_module)),
-                normalized_subtrees,
+            adopt_snap = AdoptionMatrixQueryVerb.analyze(index, adopt_ns, siblings=siblings)
+            zero_caller_list = (
+                tuple(
+                    row
+                    for row in adopt_snap.zero_caller_rows
+                    if matches_subtrees(row.location.rsplit(":", 1)[0], normalized_subtrees)
+                )
+                if normalized_subtrees
+                else adopt_snap.zero_caller_rows
             )
-        ]
-        shared_grid = SharedDeclarations(index, MemberKind, scoped_classes)
-        hoist_floor = -max(min_loc, 1)
-        shared_member_hoists = [
-            block
-            for block in shared_grid.blocks(2)
-            if block.estimated_net_loc <= hoist_floor
-        ]
-        shared_method_grid = SharedDeclarations(index, MethodKind, scoped_classes)
-        shared_method_hoists = [
-            block
-            for block in shared_method_grid.blocks(1)
-            if block.estimated_net_loc <= hoist_floor
-        ]
+        pure_forwarders = (
+            _find_pure_forwarders(index, normalized_subtrees, siblings)
+            if "inline-forwarder" in allowed_verbs
+            else []
+        )
+        single_consumer_collapses = (
+            _find_single_consumer_collapses(index, normalized_subtrees, siblings)
+            if "collapse-mixin" in allowed_verbs
+            else []
+        )
+        hollow_subclass_collapses = (
+            _find_hollow_subclass_collapses(index, normalized_subtrees, siblings)
+            if "collapse-hollow-subclasses" in allowed_verbs
+            else []
+        )
+        parallel_class_merges: list[ParallelClassMergeRow] = []
+        if "merge-parallel-classes" in allowed_verbs:
+            dto_overlaps = find_dto_overlap_clusters(index, normalized_subtrees, target_filter="")
+            converter_chains = find_converter_chains(index, normalized_subtrees, target_filter="")
+            parallel_class_merges = _find_parallel_class_merges(
+                index, normalized_subtrees, siblings, dto_overlaps, converter_chains
+            )
+        shared_grid: SharedDeclarations | None = None
+        shared_method_grid: SharedDeclarations | None = None
+        shared_member_hoists = []
+        shared_method_hoists = []
+        if "extract-mixin" in allowed_verbs:
+            scoped_classes = [
+                record
+                for record in index.classes_by_fqn.values()
+                if not normalized_subtrees
+                or matches_subtrees(
+                    index.relpath(index.module_source_path(record.owner_module)),
+                    normalized_subtrees,
+                )
+            ]
+            shared_grid = SharedDeclarations(index, MemberKind, scoped_classes)
+            hoist_floor = -max(min_loc, 1)
+            shared_member_hoists = [
+                block
+                for block in shared_grid.blocks(2)
+                if block.estimated_net_loc <= hoist_floor
+            ]
+            shared_method_grid = SharedDeclarations(index, MethodKind, scoped_classes)
+            shared_method_hoists = [
+                block
+                for block in shared_method_grid.blocks(1)
+                if block.estimated_net_loc <= hoist_floor
+            ]
 
         candidates: list[tuple[int, int, int, int, str, tuple[str, ...]]] = []
         seen: set[tuple[str, ...]] = set(exclude_step_keys)
@@ -1138,13 +1321,49 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             net_classes: int,
             confidence_bonus: int = 0,
         ) -> None:
-            if -net_loc < min_loc or step in seen:
+            if verb not in allowed_verbs or -net_loc < min_loc or step in seen:
                 return
             seen.add(step)
             impact = max(-net_loc, 0) + 12 * max(-net_classes, 0) + confidence_bonus
             candidates.append((phase_order, impact, net_loc, net_classes, verb, step))
 
-        # Phase 1: Dead zero-caller suitcase methods (no unresolved external ABC base).
+        # Phase 1: Fast zero-mypy structural class collapses (`collapse-mixin`,
+        # `collapse-hollow-subclasses`, `merge-parallel-classes`) — banked first so
+        # chains realize all fast wins before any mypy-heavy wave runs.
+        phase1_dropped_specs: set[str] = set()
+        for sc in single_consumer_collapses:
+            conf_bonus = (10 if sc.same_file else 0) + (6 if sc.external_ref_count == 0 else 0)
+            _add_candidate(
+                1,
+                sc.chain_step(),
+                verb="collapse-mixin",
+                net_loc=sc.estimated_net_loc,
+                net_classes=sc.net_classes,
+                confidence_bonus=conf_bonus,
+            )
+            phase1_dropped_specs.add(f"{sc.file_path}:{sc.local_qualname}")
+        for hc in hollow_subclass_collapses:
+            _add_candidate(
+                1,
+                hc.chain_step(),
+                verb="collapse-hollow-subclasses",
+                net_loc=hc.estimated_net_loc,
+                net_classes=hc.net_classes,
+                confidence_bonus=12,
+            )
+            phase1_dropped_specs.update(hc.target_specs)
+        for pm in parallel_class_merges:
+            _add_candidate(
+                1,
+                pm.chain_step(),
+                verb="merge-parallel-classes",
+                net_loc=pm.estimated_net_loc,
+                net_classes=pm.net_classes,
+                confidence_bonus=12,
+            )
+            phase1_dropped_specs.update(pm.drop_specs)
+
+        # Phase 2: Dead zero-caller suitcase methods (no unresolved external ABC base).
         for zero_row in zero_caller_list:
             if zero_row.unresolved_external_bases:
                 continue
@@ -1153,64 +1372,29 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 continue
             abs_path = str(index.module_source_path(cls_rec.owner_module))
             _add_candidate(
-                1,
+                2,
                 ("delete-member", abs_path, cls_rec.local_qualname, zero_row.method),
                 verb="delete-member",
                 net_loc=-8,
                 net_classes=0,
             )
 
-        # Phase 2: Pure alias forwarders (`inline-forwarder`).
+        # Phase 3: Pure alias forwarders (`inline-forwarder`).
         for fwd in pure_forwarders:
             _add_candidate(
-                2,
+                3,
                 fwd.chain_step(),
                 verb="inline-forwarder",
                 net_loc=fwd.estimated_net_loc,
                 net_classes=0,
             )
 
-        # Phase 3: Single-consumer mixin/wrapper collapses (`collapse-mixin`, -1 class each)
-        # + horizontal hollow-subclass collapses + parallel twin-class merges.
-        phase3_dropped_specs: set[str] = set()
-        for sc in single_consumer_collapses:
-            conf_bonus = (10 if sc.same_file else 0) + (6 if sc.external_ref_count == 0 else 0)
-            _add_candidate(
-                3,
-                sc.chain_step(),
-                verb="collapse-mixin",
-                net_loc=sc.estimated_net_loc,
-                net_classes=sc.net_classes,
-                confidence_bonus=conf_bonus,
-            )
-            phase3_dropped_specs.add(f"{sc.file_path}:{sc.local_qualname}")
-        for hc in hollow_subclass_collapses:
-            _add_candidate(
-                3,
-                hc.chain_step(),
-                verb="collapse-hollow-subclasses",
-                net_loc=hc.estimated_net_loc,
-                net_classes=hc.net_classes,
-                confidence_bonus=12,
-            )
-            phase3_dropped_specs.update(hc.target_specs)
-        for pm in parallel_class_merges:
-            _add_candidate(
-                3,
-                pm.chain_step(),
-                verb="merge-parallel-classes",
-                net_loc=pm.estimated_net_loc,
-                net_classes=pm.net_classes,
-                confidence_bonus=12,
-            )
-            phase3_dropped_specs.update(pm.drop_specs)
-
         # Phase 4: Net-negative shared-member and shared-method hoists (`extract-mixin`).
         for grid, hoist_blocks in (
             (shared_grid, shared_member_hoists),
             (shared_method_grid, shared_method_hoists),
         ):
-            if not hoist_blocks:
+            if grid is None or not hoist_blocks:
                 continue
             for block, raw_step in grid.chain_step_pairs(hoist_blocks, limit=limit):
                 step_tuple = tuple(raw_step)
@@ -1219,7 +1403,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                     if "--from" in step_tuple and step_tuple.index("--from") + 1 < len(step_tuple)
                     else ()
                 )
-                if from_specs and sum(1 for spec in from_specs if spec not in phase3_dropped_specs) < 2:
+                if from_specs and sum(1 for spec in from_specs if spec not in phase1_dropped_specs) < 2:
                     continue
                 _add_candidate(
                     4,
@@ -1229,19 +1413,19 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                     net_classes=1,
                 )
 
-        # Pick the highest-leverage candidates across all 4 categories, then order by
-        # strict dependency phase (`delete-member` -> `inline-forwarder` -> `collapse-mixin` -> `extract-mixin`).
+        # Pick the highest-leverage candidates across all phases, then order fast zero-mypy
+        # collapses first (`collapse-*`/`merge-*` -> `delete-member` -> `inline-forwarder` -> `extract-mixin`).
         candidates.sort(key=lambda item: (-item[1], item[2], item[0], item[5]))
         selected = sorted(
             limit.take(candidates),
             key=lambda item: (item[0], -item[1], item[5]),
         )
         breakdown: dict[str, int] = {
-            "delete-member": 0,
-            "inline-forwarder": 0,
             "collapse-mixin": 0,
             "collapse-hollow-subclasses": 0,
             "merge-parallel-classes": 0,
+            "delete-member": 0,
+            "inline-forwarder": 0,
             "extract-mixin": 0,
         }
         steps: list[tuple[str, ...]] = []
@@ -1297,12 +1481,17 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             else FirstRows(60 if args.emit_plan else 8)
         )
         if args.emit_plan:
+            selected_verbs = _parse_chain_verbs(
+                str(args.verbs),
+                fast_only=bool(args.fast_only),
+            )
             plan = cls.collect_chain_plan(
                 index,
                 subtrees=subtrees,
                 siblings=siblings,
                 min_net_loc=min_net_loc,
                 limit=limit,
+                verbs=selected_verbs,
             )
             payload = plan.to_payload()
             return QueryResult.from_lines(
@@ -1657,8 +1846,8 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             "6. MEGA-BATCH COLLAPSE CHAIN (simultaneous waves + sequential fixpoint rounds):"
         )
         lines.append(
-            f"  nra query leverage {index.root} --emit-chain "
-            f"| nra codemod chain --root {index.root} --skip-unproved --fixpoint --plan -"
+            f"  nra query leverage {index.root} --emit-chain --fast-only "
+            f"| nra codemod chain --root {index.root} --skip-unproved --plan -"
         )
 
         return QueryResult.from_lines(
