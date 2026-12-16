@@ -376,7 +376,7 @@ def test_cache_prune_preserves_sqlite_wal_and_shm_files(tmp_path: Path) -> None:
 def test_heavy_client_falls_back_to_runs_here_on_stale_socket(tmp_path: Path, monkeypatch: object) -> None:
     """A stale/vanished Unix socket ([Errno 2] No such file or directory) must fall back
     to RunsHere instead of crashing the CLI."""
-    from nominal_refactor_advisor.heavy_run_server import HeavyRunClient, RunsHere
+    from nominal_refactor_advisor.heavy_run_client import HeavyRunClient, RunsHere
 
     def _stale_connect(self: object, *, timeout: float) -> bool:
         raise FileNotFoundError(2, "No such file or directory", "/tmp/missing.sock")

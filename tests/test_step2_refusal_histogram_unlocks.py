@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import patch
 
-from nominal_refactor_advisor.heavy_run_server import HeavyRunClient
+from nominal_refactor_advisor.heavy_run_client import HeavyRunClient
 from nominal_refactor_advisor.owner_candidates import (
     ComposeExistingOwner,
     ExistingClassOwner,

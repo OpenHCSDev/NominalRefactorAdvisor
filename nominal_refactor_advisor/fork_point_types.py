@@ -31,7 +31,10 @@ from typing import ClassVar
 from nominal_refactor_advisor.ast_tools import PythonModuleInputs
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.interpreter import PythonVersion
-from nominal_refactor_advisor.resident_store import ExecutionWorkingDirectory
+from nominal_refactor_advisor.resident_store import (
+    ExecutionWorkingDirectory,
+    ResidentRepoStore,
+)
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.heavy_run_progress import (
@@ -671,6 +674,8 @@ def _serve_warm_child(seed: ForkPointSeed, ready_writer: Connection) -> None:
 
 class PendingTypeComparison:
     """An in-flight `(head_errors, base_errors)` comparison overlapping with detectors."""
+
+    _terminate_fn: Callable[[], None] | None = None
 
     def __init__(
         self,
@@ -1395,6 +1400,15 @@ class ForkPointTypes:
         scoped = cls._scoped_build.get()
         return scoped if scoped is not None else cls._build
 
+    @staticmethod
+    def _resident_cache_key(
+        key: ForkPointKey,
+        head: SourceState,
+        base: SourceState,
+        inputs_digest: str,
+    ) -> tuple[ForkPointKey, str, str, str]:
+        return (key, head.content_digest(), base.content_digest(), inputs_digest)
+
     @classmethod
     def compared(
         cls,
@@ -1404,6 +1418,23 @@ class ForkPointTypes:
         *,
         baseline_inputs: PythonModuleInputs | None = None,
     ) -> tuple[TypeErrors, TypeErrors]:
+        if ResidentRepoStore.is_enabled():
+            inputs_digest = (
+                ""
+                if baseline_inputs is None
+                else hashlib.blake2b(pickle.dumps(baseline_inputs), digest_size=16).hexdigest()
+            )
+            cache_key = cls._resident_cache_key(key, head, base, inputs_digest)
+            cached: tuple[TypeErrors, TypeErrors] | None = (
+                ResidentRepoStore.get_type_comparison(*cache_key)
+            )
+            if cached is not None:
+                return cached
+            head_errors, base_errors, _ = cls._active().compared(
+                key, head, base, baseline_inputs=baseline_inputs
+            )
+            ResidentRepoStore.put_type_comparison(*cache_key, (head_errors, base_errors))
+            return head_errors, base_errors
         head_errors, base_errors, _ = cls._active().compared(
             key, head, base, baseline_inputs=baseline_inputs
         )
@@ -1418,6 +1449,28 @@ class ForkPointTypes:
         *,
         baseline_inputs: PythonModuleInputs | None = None,
     ) -> PendingTypeComparison:
-        return cls._active().start_compared(
+        if not ResidentRepoStore.is_enabled():
+            return cls._active().start_compared(
+                key, head, base, baseline_inputs=baseline_inputs
+            )
+        inputs_digest = (
+            ""
+            if baseline_inputs is None
+            else hashlib.blake2b(pickle.dumps(baseline_inputs), digest_size=16).hexdigest()
+        )
+        cache_key = cls._resident_cache_key(key, head, base, inputs_digest)
+        cached: tuple[TypeErrors, TypeErrors] | None = (
+            ResidentRepoStore.get_type_comparison(*cache_key)
+        )
+        if cached is not None:
+            return ReadyTypeComparison(cached[0], cached[1])
+        pending = cls._active().start_compared(
             key, head, base, baseline_inputs=baseline_inputs
         )
+
+        def _wait_and_cache() -> tuple[TypeErrors, TypeErrors]:
+            result = pending.wait()
+            ResidentRepoStore.put_type_comparison(*cache_key, result)
+            return result
+
+        return PendingTypeComparison(_wait_and_cache, pending.terminate)

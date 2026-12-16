@@ -17,7 +17,7 @@ from nominal_refactor_advisor import sdk_worker
 from nominal_refactor_advisor.cache_checkout import lexical_absolute_path
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.heavy_run_messages import CapturedSourceRequest, code_identity
-from nominal_refactor_advisor.heavy_run_server import HeavyRun, HeavyRunClient
+from nominal_refactor_advisor.heavy_run_client import HeavyRun, HeavyRunClient
 from nominal_refactor_advisor.operation_receipts import ReceiptJournal
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
 from nominal_refactor_advisor.sdk_environment import SdkEnvironment

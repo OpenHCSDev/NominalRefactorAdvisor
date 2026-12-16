@@ -6,7 +6,6 @@ from abc import ABC, abstractmethod
 import ast
 from collections import Counter, defaultdict, deque
 from collections.abc import Iterable, Mapping, Sequence
-from functools import cache
 from dataclasses import dataclass, field, replace
 import hashlib
 from importlib.metadata import PackageNotFoundError, version as package_version
@@ -64,7 +63,10 @@ from nominal_refactor_advisor.cache_paths import ParseCacheDirectory
 from nominal_refactor_advisor.class_overlap import top_subpackage
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.declared_root import DeclaredRoot
-from nominal_refactor_advisor.cache_checkout import checkout_relative_path
+from nominal_refactor_advisor.cache_checkout import (
+    checkout_relative_path,
+    relative_posix_path,
+)
 from nominal_refactor_advisor.diff_base_reuse import (
     DiffBaselineStore,
     DiffCommitBaselineKey,
@@ -144,7 +146,10 @@ from nominal_refactor_advisor.diff_compression_gate import (
     evaluate_yield_gate,
     is_low_leverage_micro_finding,
 )
-from nominal_refactor_advisor.query_ast import _extract_class_members
+from nominal_refactor_advisor.query_ast_probes import (
+    _bare_name_id,
+    _constant_str_values,
+)
 from nominal_refactor_advisor.query_index import (
     QueryIndexIdentity,
     RepositoryQueryIndex,
@@ -159,8 +164,6 @@ from nominal_refactor_advisor.query_verbs.stale_members import (
     StaleReferences,
 )
 from nominal_refactor_advisor.taxonomy import (
-    CERTIFIED,
-    HIGH_CONFIDENCE,
     CapabilityTag,
     ObservationTag,
 )
@@ -178,13 +181,7 @@ from nominal_refactor_advisor.detectors._sibling_family_duplication import (
 
 
 def _relative_posix(path_text: str, root: Path) -> str:
-    path = Path(path_text)
-    if not path.is_absolute():
-        return path.as_posix()
-    try:
-        return path.resolve().relative_to(root.resolve()).as_posix()
-    except ValueError:
-        return path.as_posix()
+    return relative_posix_path(path_text, root)
 
 
 def _normalize_finding_paths(
@@ -236,13 +233,9 @@ def _import_only_changed_files(
     whole_files: frozenset[str],
 ) -> frozenset[str]:
     """Normalized repo-relative paths whose diff lines fall entirely inside import statements."""
-    resolved_root = repo_root.resolve()
     result: set[str] = set()
     for module in head_modules:
-        try:
-            rel_path = Path(module.file_path).resolve().relative_to(resolved_root).as_posix()
-        except ValueError:
-            rel_path = module.file_path
+        rel_path = relative_posix_path(module.resolved_file_path, repo_root)
         if rel_path in whole_files:
             continue
         changed_lines = changed_lines_by_file.get(rel_path)
@@ -278,49 +271,45 @@ def _class_header_digest(node: ast.ClassDef) -> str:
     return _ast_node_digest(header)
 
 
+type _MethodAst = ast.FunctionDef | ast.AsyncFunctionDef
+
+
+class _DirectMethodNodeProbe(ShallowAstNodeProbe):
+    """Collect direct method AST nodes of one class body without descending into nested classes."""
+
+    def __init__(self) -> None:
+        self.methods: dict[str, _MethodAst] = {}
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self.methods[node.name] = node
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self.methods[node.name] = node
+
+
 class _TopLevelDeclCollector(ast.NodeVisitor):
-    """Collect top-level class and function digests without ast type-switch boilerplate."""
+    """Collect top-level class and function AST nodes so digests run lazily only on relocation candidates."""
 
     def __init__(self) -> None:
-        self.classes: dict[str, tuple[str, str, dict[str, str]]] = {}
-        self.functions: dict[str, str] = {}
+        self.classes: dict[str, tuple[ast.ClassDef, dict[str, _MethodAst]]] = {}
+        self.functions: dict[str, _MethodAst] = {}
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        method_collector = _DirectMethodDigestCollector()
+        probe = _DirectMethodNodeProbe()
         for stmt in node.body:
-            method_collector.visit(stmt)
-        self.classes[node.name] = (
-            _ast_node_digest(node),
-            _class_header_digest(node),
-            method_collector.digests,
-        )
+            probe.visit(stmt)
+        self.classes[node.name] = (node, probe.methods)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.functions[node.name] = _ast_node_digest(node)
+        self.functions[node.name] = node
 
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self.functions[node.name] = _ast_node_digest(node)
-
-
-class _DirectMethodDigestCollector(ast.NodeVisitor):
-    """Collect direct method AST digests of one class body."""
-
-    def __init__(self) -> None:
-        self.digests: dict[str, str] = {}
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        del node
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.digests[node.name] = _ast_node_digest(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self.digests[node.name] = _ast_node_digest(node)
+        self.functions[node.name] = node
 
 
 def _collect_top_level_decls(
     module: ParsedModule,
-) -> tuple[dict[str, tuple[str, str, dict[str, str]]], dict[str, str]]:
+) -> tuple[dict[str, tuple[ast.ClassDef, dict[str, _MethodAst]]], dict[str, _MethodAst]]:
     collector = _TopLevelDeclCollector()
     for stmt in module.module.body:
         collector.visit(stmt)
@@ -362,41 +351,60 @@ class _RelocatedSymbols:
     ) -> _RelocatedSymbols:
         if not changed_files:
             return cls.empty()
-        base_classes_by_mod: dict[str, tuple[str, dict[str, tuple[str, str, dict[str, str]]]]] = {}
-        base_funcs_by_mod: dict[str, tuple[str, dict[str, str]]] = {}
+        base_classes_by_mod: dict[str, tuple[str, dict[str, tuple[ast.ClassDef, dict[str, _MethodAst]]]]] = {}
+        base_funcs_by_mod: dict[str, tuple[str, dict[str, _MethodAst]]] = {}
         for mod in base_modules:
-            rel = _relative_posix(mod.file_path, repo_root)
+            rel = _relative_posix(mod.resolved_file_path, repo_root)
             if rel in changed_files:
                 classes, funcs = _collect_top_level_decls(mod)
                 base_classes_by_mod[mod.module_name] = (rel, classes)
                 base_funcs_by_mod[mod.module_name] = (rel, funcs)
-        head_classes_by_mod: dict[str, tuple[str, dict[str, tuple[str, str, dict[str, str]]]]] = {}
-        head_funcs_by_mod: dict[str, tuple[str, dict[str, str]]] = {}
+        head_classes_by_mod: dict[str, tuple[str, dict[str, tuple[ast.ClassDef, dict[str, _MethodAst]]]]] = {}
+        head_funcs_by_mod: dict[str, tuple[str, dict[str, _MethodAst]]] = {}
         for mod in head_modules:
-            rel = _relative_posix(mod.file_path, repo_root)
+            rel = _relative_posix(mod.resolved_file_path, repo_root)
             if rel in changed_files:
                 classes, funcs = _collect_top_level_decls(mod)
                 head_classes_by_mod[mod.module_name] = (rel, classes)
                 head_funcs_by_mod[mod.module_name] = (rel, funcs)
 
         removed_classes: dict[
-            str, list[tuple[str, str, str, str, dict[str, str]]]
+            str, list[tuple[str, str, ast.ClassDef, dict[str, _MethodAst]]]
         ] = defaultdict(list)
         for mod_name, (rel, classes) in base_classes_by_mod.items():
             head_cls = head_classes_by_mod.get(mod_name, ("", {}))[1]
-            for name, (digest, header_digest, methods) in classes.items():
+            for name, (cls_node, methods) in classes.items():
                 if name not in head_cls:
-                    removed_classes[name].append((mod_name, rel, digest, header_digest, methods))
+                    removed_classes[name].append((mod_name, rel, cls_node, methods))
 
-        removed_funcs: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
+        removed_funcs: dict[str, list[tuple[str, str, _MethodAst]]] = defaultdict(list)
         for mod_name, (rel, funcs) in base_funcs_by_mod.items():
             head_fn = head_funcs_by_mod.get(mod_name, ("", {}))[1]
-            for name, digest in funcs.items():
+            for name, fn_node in funcs.items():
                 if name not in head_fn:
-                    removed_funcs[name].append((mod_name, rel, digest))
+                    removed_funcs[name].append((mod_name, rel, fn_node))
 
         if not removed_classes and not removed_funcs:
             return cls.empty()
+
+        node_digests: dict[int, str] = {}
+        header_digests: dict[int, str] = {}
+
+        def _digest(node: ast.AST) -> str:
+            key = id(node)
+            cached = node_digests.get(key)
+            if cached is None:
+                cached = _ast_node_digest(node)
+                node_digests[key] = cached
+            return cached
+
+        def _header_digest(node: ast.ClassDef) -> str:
+            key = id(node)
+            cached = header_digests.get(key)
+            if cached is None:
+                cached = _class_header_digest(node)
+                header_digests[key] = cached
+            return cached
 
         head_to_base_fqns: dict[str, str] = {}
         relocated_classes: set[str] = set()
@@ -406,31 +414,35 @@ class _RelocatedSymbols:
         contrib_rel: dict[str, set[str]] = defaultdict(set)
         contrib_mod: dict[str, set[str]] = defaultdict(set)
 
-        removed_method_digests: dict[str, set[str]] = defaultdict(set)
+        removed_method_nodes: dict[str, list[_MethodAst]] = defaultdict(list)
         for items in removed_classes.values():
-            for _mod_name, _rel, _digest, _header, methods in items:
-                for m_name, m_digest in methods.items():
-                    removed_method_digests[m_name].add(m_digest)
+            for _mod_name, _rel, _cls_node, methods in items:
+                for m_name, m_node in methods.items():
+                    removed_method_nodes[m_name].append(m_node)
+        removed_method_digests: dict[str, set[str]] = {}
 
         for head_mod, (head_rel, classes) in head_classes_by_mod.items():
             base_cls = base_classes_by_mod.get(head_mod, ("", {}))[1]
-            for name, (head_digest, head_header, head_methods) in classes.items():
+            for name, (head_cls_node, head_methods) in classes.items():
                 if name in base_cls:
-                    base_methods_existing = base_cls[name][2]
+                    base_methods_existing = base_cls[name][1]
                     head_fqn = f"{head_mod}.{name}"
-                    for m_name, m_digest in head_methods.items():
-                        if (
-                            m_name not in base_methods_existing
-                            and m_digest in removed_method_digests.get(m_name, ())
-                        ):
-                            verbatim_methods.add((head_fqn, m_name))
+                    for m_name, m_node in head_methods.items():
+                        if m_name not in base_methods_existing and m_name in removed_method_nodes:
+                            digests = removed_method_digests.get(m_name)
+                            if digests is None:
+                                digests = {_digest(node) for node in removed_method_nodes[m_name]}
+                                removed_method_digests[m_name] = digests
+                            if _digest(m_node) in digests:
+                                verbatim_methods.add((head_fqn, m_name))
                     continue
                 candidates = [
                     item for item in removed_classes.get(name, ()) if item[0] != head_mod
                 ]
                 if not candidates:
                     continue
-                exact = [item for item in candidates if item[2] == head_digest]
+                head_digest = _digest(head_cls_node)
+                exact = [item for item in candidates if _digest(item[2]) == head_digest]
                 if exact:
                     matched = exact[0]
                     is_verbatim = True
@@ -439,7 +451,7 @@ class _RelocatedSymbols:
                     is_verbatim = False
                 else:
                     continue
-                base_mod, base_rel, _b_digest, base_header, base_methods = matched
+                base_mod, base_rel, base_cls_node, base_methods = matched
                 head_fqn = f"{head_mod}.{name}"
                 head_to_base_fqns[head_fqn] = f"{base_mod}.{name}"
                 contrib_rel[head_rel].add(base_rel)
@@ -449,15 +461,16 @@ class _RelocatedSymbols:
                     verbatim_classes.add(head_fqn)
                     verbatim_base_header_classes.add(head_fqn)
                 else:
-                    if head_header == base_header:
+                    if _header_digest(head_cls_node) == _header_digest(base_cls_node):
                         verbatim_base_header_classes.add(head_fqn)
-                    for m_name, m_digest in head_methods.items():
-                        if base_methods.get(m_name) == m_digest:
+                    for m_name, m_node in head_methods.items():
+                        base_m = base_methods.get(m_name)
+                        if base_m is not None and _digest(base_m) == _digest(m_node):
                             verbatim_methods.add((head_fqn, m_name))
 
         for head_mod, (head_rel, funcs) in head_funcs_by_mod.items():
             base_fn = base_funcs_by_mod.get(head_mod, ("", {}))[1]
-            for name, head_digest in funcs.items():
+            for name, head_fn_node in funcs.items():
                 if name in base_fn:
                     continue
                 fn_candidates = [
@@ -465,7 +478,8 @@ class _RelocatedSymbols:
                 ]
                 if not fn_candidates:
                     continue
-                fn_exact = [item for item in fn_candidates if item[2] == head_digest]
+                head_digest = _digest(head_fn_node)
+                fn_exact = [item for item in fn_candidates if _digest(item[2]) == head_digest]
                 if fn_exact:
                     base_mod, base_rel, _ = fn_exact[0]
                 elif len(fn_candidates) == 1:
@@ -901,6 +915,7 @@ class StructuralCouplingDelta(CodeSizeDelta, DataclassJsonReport):
         *,
         repo_root: Path,
         changed_files: Sequence[str],
+        size_delta: ChangedCodeSizeDelta | None = None,
     ) -> StructuralCouplingDelta:
         resolved_root = repo_root.resolve()
         target_paths = frozenset(
@@ -922,16 +937,20 @@ class StructuralCouplingDelta(CodeSizeDelta, DataclassJsonReport):
             head_modules,
             target_paths,
         )
-        size_delta = compute_changed_code_size_delta(
-            repo_root=repo_root,
-            head_modules=head_modules,
-            base_modules=base_modules,
-            changed_files=changed_files,
+        effective_size_delta = (
+            size_delta
+            if size_delta is not None
+            else compute_changed_code_size_delta(
+                repo_root=repo_root,
+                head_modules=head_modules,
+                base_modules=base_modules,
+                changed_files=changed_files,
+            )
         )
         return cls(
             class_delta=head_classes - base_classes,
-            loc_delta=size_delta.loc_delta,
-            ast_node_delta=size_delta.ast_node_delta,
+            loc_delta=effective_size_delta.loc_delta,
+            ast_node_delta=effective_size_delta.ast_node_delta,
             none_check_delta=head_none - base_none,
             type_check_delta=head_type - base_type,
             new_cross_package_edges=new_edges,
@@ -3243,105 +3262,135 @@ def _is_public_concrete_method(
     return not fn_node.name.startswith("_") and "abstractmethod" not in dec_names
 
 
-class _ModuleDiffGateFacts(ast.NodeVisitor):
-    """Collect capability methods, owned domain factories, and external attr/name refs per module."""
+class _StatementBlockWalker(ShallowAstNodeProbe):
+    """Walk statement blocks of a module while tracking nested class/function scopes."""
 
-    def __init__(self, parsed: ParsedModule) -> None:
-        self._module = parsed
-        self._class_stack: list[tuple[str, bool, bool, list[str]]] = []
+    def __init__(self) -> None:
         self._scope_stack: list[str] = []
-        self.capability_methods: dict[tuple[str, str], tuple[str, int, str, str]] = {}
-        self.domain_factories: dict[str, tuple[str, str, int, tuple[str, ...]]] = {}
-        self.producers: dict[
-            tuple[str, str],
-            tuple[str, int, str, str, frozenset[str], frozenset[str], str],
-        ] = {}
-        self.attr_and_name_refs: list[tuple[str, str]] = []
+        self._class_stack: list[ast.ClassDef] = []
 
-    def _current_scope(self) -> str:
-        if not self._scope_stack:
-            return self._module.module_name
-        return f"{self._module.module_name}.{'.'.join(self._scope_stack)}"
+    def visit_Module(self, node: ast.Module) -> None:
+        self._walk_stmts(node.body)
+
+    def _walk_stmts(self, stmts: Sequence[ast.stmt]) -> None:
+        for stmt in stmts:
+            self.visit(stmt)
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        is_cap = node.name.endswith(_CAPABILITY_CLASS_SUFFIXES) and not node.name.startswith("_")
-        is_domain = _is_dataclass_or_family_class(node) and not node.name.startswith("_")
-        cls_factories: list[str] = []
-        self._class_stack.append((node.name, is_cap, is_domain, cls_factories))
-        self._scope_stack.append(node.name)
-        qualname = ".".join(name for name, _, _, _ in self._class_stack)
-        cls_symbol = f"{self._module.module_name}.{qualname}"
-        for child in node.body:
-            self.visit(child)
-        if is_domain and len(cls_factories) >= 2:
-            self.domain_factories[cls_symbol] = (
-                node.name,
-                self._module.file_path,
-                node.lineno,
-                tuple(sorted(cls_factories)),
-            )
-        self._scope_stack.pop()
-        self._class_stack.pop()
-
-    def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        if self._class_stack and len(self._scope_stack) == len(self._class_stack):
-            _cls_name, is_cap, is_domain, cls_factories = self._class_stack[-1]
-            dec_names = frozenset(
-                ExpressionReference.decoded(dec).called_name for dec in node.decorator_list
-            )
-            if _is_public_concrete_method(node, dec_names):
-                is_prop = bool(
-                    dec_names & {"property", "cached_property", "setter", "deleter"}
-                )
-                if is_domain and "classmethod" in dec_names:
-                    cls_factories.append(node.name)
-                if is_cap and not is_prop:
-                    qualname = ".".join(name for name, _, _, _ in self._class_stack)
-                    cls_symbol = f"{self._module.module_name}.{qualname}"
-                    self.capability_methods[(cls_symbol, node.name)] = (
-                        self._module.file_path,
-                        node.lineno,
-                        qualname,
-                        ast.dump(node, include_attributes=False),
-                    )
-        self._scope_stack.append(node.name)
-        enclosing_cls = (
-            f"{self._module.module_name}.{'.'.join(n for n, _, _, _ in self._class_stack)}"
-            if self._class_stack
-            else ""
-        )
-        ret_names = _return_type_short_names(node.returns)
-        if ret_names and not node.name.startswith("_"):
-            body_calls = _CallTargetCollector()
-            for stmt in node.body:
-                body_calls.visit(stmt)
-            fn_qual = ".".join(self._scope_stack)
-            self.producers[(self._module.module_name, fn_qual)] = (
-                self._module.file_path,
-                node.lineno,
-                enclosing_cls,
-                fn_qual,
-                ret_names,
-                frozenset(body_calls.targets),
-                ast.dump(node, include_attributes=False),
-            )
-        for child in node.body:
-            self.visit(child)
-        self._scope_stack.pop()
+        self._enter_class_scope(node)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_function(node)
+        self._on_function(node)
 
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._visit_function(node)
+        self._on_function(node)
 
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.attr_and_name_refs.append((self._current_scope(), node.attr))
-        self.generic_visit(node)
+    def _walk_body_and_orelse(
+        self,
+        node: ast.If | ast.For | ast.AsyncFor | ast.While,
+    ) -> None:
+        self._walk_stmts(node.body)
+        self._walk_stmts(node.orelse)
 
-    def visit_Name(self, node: ast.Name) -> None:
-        self.attr_and_name_refs.append((self._current_scope(), node.id))
-        self.generic_visit(node)
+    visit_If = _walk_body_and_orelse
+    visit_For = _walk_body_and_orelse
+    visit_AsyncFor = _walk_body_and_orelse
+    visit_While = _walk_body_and_orelse
+
+    def _walk_body(self, node: ast.With | ast.AsyncWith) -> None:
+        self._walk_stmts(node.body)
+
+    visit_With = _walk_body
+    visit_AsyncWith = _walk_body
+
+    def _walk_try(self, node: ast.Try | ast.TryStar) -> None:
+        self._walk_stmts(node.body)
+        for handler in node.handlers:
+            self._walk_stmts(handler.body)
+        self._walk_stmts(node.orelse)
+        self._walk_stmts(node.finalbody)
+
+    visit_Try = _walk_try
+    visit_TryStar = _walk_try
+
+    def visit_Match(self, node: ast.Match) -> None:
+        for case in node.cases:
+            self._walk_stmts(case.body)
+
+    def _enter_class_scope(self, node: ast.ClassDef) -> None:
+        self._scope_stack.append(node.name)
+        self._class_stack.append(node)
+        self._enter_class(node)
+        self._walk_stmts(node.body)
+        self._class_stack.pop()
+        self._scope_stack.pop()
+
+    def _enter_class(self, node: ast.ClassDef) -> None:
+        del node
+
+    def _enter_function(self, node: _MethodAst) -> None:
+        del node
+
+    def _on_function(self, node: _MethodAst) -> None:
+        self._scope_stack.append(node.name)
+        self._enter_function(node)
+        self._walk_stmts(node.body)
+        self._scope_stack.pop()
+
+
+class _ModuleDiffGateFacts(_StatementBlockWalker):
+    """Collect capability methods and typed-return producers lazily without eager `ast.dump` or call unparsing."""
+
+    def __init__(self, parsed: ParsedModule) -> None:
+        super().__init__()
+        self._module = parsed
+        self.capability_methods: dict[tuple[str, str], tuple[str, int, str, _MethodAst]] = {}
+        self.producers: dict[
+            tuple[str, str],
+            tuple[str, int, str, str, frozenset[str], _MethodAst],
+        ] = {}
+
+    def _enter_function(self, node: _MethodAst) -> None:
+        if self._class_stack and len(self._scope_stack) == len(self._class_stack) + 1:
+            owner = self._class_stack[-1]
+            is_cap = (
+                owner.name.endswith(_CAPABILITY_CLASS_SUFFIXES)
+                and not owner.name.startswith("_")
+            )
+            if is_cap and not node.name.startswith("_"):
+                dec_names = frozenset(
+                    ExpressionReference.decoded(dec).called_name for dec in node.decorator_list
+                )
+                if _is_public_concrete_method(node, dec_names):
+                    is_prop = bool(
+                        dec_names & {"property", "cached_property", "setter", "deleter"}
+                    )
+                    if not is_prop:
+                        qualname = ".".join(cls_node.name for cls_node in self._class_stack)
+                        cls_symbol = f"{self._module.module_name}.{qualname}"
+                        self.capability_methods[(cls_symbol, node.name)] = (
+                            self._module.file_path,
+                            node.lineno,
+                            qualname,
+                            node,
+                        )
+        if not node.name.startswith("_"):
+            ret_names = _return_type_short_names(node.returns)
+            if ret_names:
+                enclosing_cls = (
+                    f"{self._module.module_name}.{'.'.join(cls_node.name for cls_node in self._class_stack)}"
+                    if self._class_stack
+                    else ""
+                )
+                fn_qual = ".".join(self._scope_stack)
+                self.producers[(self._module.module_name, fn_qual)] = (
+                    self._module.file_path,
+                    node.lineno,
+                    enclosing_cls,
+                    fn_qual,
+                    ret_names,
+                    node,
+                )
 
 
 class _CallTargetCollector(ast.NodeVisitor):
@@ -3468,10 +3517,10 @@ def _newly_introduced_adoption_and_factory_findings(
         if not PythonSourcePathPolicy.is_test_path(resolved_root / rel_path)
     )
 
-    head_cap_methods: dict[tuple[str, str], tuple[str, int, str, str]] = {}
+    head_cap_methods: dict[tuple[str, str], tuple[str, int, str, _MethodAst]] = {}
     head_producers: dict[
         tuple[str, str],
-        tuple[str, int, str, str, frozenset[str], frozenset[str], str],
+        tuple[str, int, str, str, frozenset[str], _MethodAst],
     ] = {}
     for parsed in head_modules:
         if parsed.resolved_file_path not in changed_paths:
@@ -3485,44 +3534,61 @@ def _newly_introduced_adoption_and_factory_findings(
         return (), ()
 
     base_cap_methods: set[tuple[str, str]] = set()
-    base_cap_relocated: set[tuple[str, str, str]] = set()
+    base_cap_nodes_by_name: dict[tuple[str, str], list[_MethodAst]] = defaultdict(list)
     base_producers: set[tuple[str, str]] = set()
-    base_producer_relocated: set[tuple[str, str]] = set()
+    base_producer_nodes_by_qual: dict[str, list[_MethodAst]] = defaultdict(list)
     for parsed in base_modules:
         if parsed.resolved_file_path not in base_scan_paths:
             continue
         collector = _ModuleDiffGateFacts(parsed)
         collector.visit(parsed.module)
         base_cap_methods.update(collector.capability_methods)
-        base_cap_relocated.update(
-            (qualname, method_name, body_fingerprint)
-            for (_cls_sym, method_name), (_fp, _ln, qualname, body_fingerprint) in collector.capability_methods.items()
-        )
+        for (_cls_sym, method_name), (_fp, _ln, qualname, fn_node) in collector.capability_methods.items():
+            base_cap_nodes_by_name[(qualname, method_name)].append(fn_node)
         base_producers.update(collector.producers)
-        base_producer_relocated.update(
-            (fn_qual, body_fingerprint)
-            for (_mod, fn_qual), (_fp, _ln, _enc, _q, _ret, _calls, body_fingerprint) in collector.producers.items()
-        )
+        for (_mod, fn_qual), (_fp, _ln, _enc, _q, _ret, fn_node) in collector.producers.items():
+            base_producer_nodes_by_qual[fn_qual].append(fn_node)
 
-    new_cap_methods = {
-        key: value
-        for key, value in head_cap_methods.items()
-        if key not in base_cap_methods
-        and (value[2], key[1], value[3]) not in base_cap_relocated
-    }
-    new_producers = {
-        key: value
-        for key, value in head_producers.items()
-        if key not in base_producers
-        and (value[3], value[6]) not in base_producer_relocated
-    }
+    base_cap_relocated_cache: dict[tuple[str, str], set[str]] = {}
+    new_cap_methods: dict[tuple[str, str], tuple[str, int, str]] = {}
+    for key, (file_path, lineno, qualname, fn_node) in head_cap_methods.items():
+        if key in base_cap_methods:
+            continue
+        reloc_key = (qualname, key[1])
+        base_nodes = base_cap_nodes_by_name.get(reloc_key)
+        if base_nodes:
+            base_dumps = base_cap_relocated_cache.get(reloc_key)
+            if base_dumps is None:
+                base_dumps = {ast.dump(node, include_attributes=False) for node in base_nodes}
+                base_cap_relocated_cache[reloc_key] = base_dumps
+            if ast.dump(fn_node, include_attributes=False) in base_dumps:
+                continue
+        new_cap_methods[key] = (file_path, lineno, qualname)
+
+    base_producer_relocated_cache: dict[str, set[str]] = {}
+    new_producers: dict[
+        tuple[str, str],
+        tuple[str, int, str, str, frozenset[str], _MethodAst],
+    ] = {}
+    for key, (file_path, lineno, enclosing_cls, fn_qual, ret_names, fn_node) in head_producers.items():
+        if key in base_producers:
+            continue
+        base_nodes = base_producer_nodes_by_qual.get(fn_qual)
+        if base_nodes:
+            base_dumps = base_producer_relocated_cache.get(fn_qual)
+            if base_dumps is None:
+                base_dumps = {ast.dump(node, include_attributes=False) for node in base_nodes}
+                base_producer_relocated_cache[fn_qual] = base_dumps
+            if ast.dump(fn_node, include_attributes=False) in base_dumps:
+                continue
+        new_producers[key] = (file_path, lineno, enclosing_cls, fn_qual, ret_names, fn_node)
     if not new_cap_methods and not new_producers:
         return (), ()
 
     class_index = class_index_holder.index()
     # Filter out capability methods that override an ancestor or are overridden by a
     # descendant before scanning the repository for external callers.
-    filtered_cap_methods: dict[tuple[str, str], tuple[str, int, str, str]] = {}
+    filtered_cap_methods: dict[tuple[str, str], tuple[str, int, str]] = {}
     for (cls_symbol, method_name), value in new_cap_methods.items():
         family = (
             *class_index.ancestor_symbols(cls_symbol),
@@ -3576,7 +3642,7 @@ def _newly_introduced_adoption_and_factory_findings(
     unverified_zero_callers: list[UnverifiedZeroCallerCandidate] = []
 
     # 1. Newly introduced 0-caller capability methods (suitcases).
-    for (cls_symbol, method_name), (file_path, lineno, qualname, _body_fp) in sorted(
+    for (cls_symbol, method_name), (file_path, lineno, qualname) in sorted(
         new_cap_methods.items()
     ):
         own_prefix = f"{cls_symbol}."
@@ -3638,9 +3704,9 @@ def _newly_introduced_adoption_and_factory_findings(
         enclosing_cls,
         fn_qual,
         ret_names,
-        called_targets,
-        _body_fp,
+        fn_node,
     ) in sorted(new_producers.items()):
+        called_targets: set[str] | None = None
         for ret_name in sorted(ret_names):
             entries = domain_by_short.get(ret_name)
             if not entries or len(entries) != 1:
@@ -3651,6 +3717,11 @@ def _newly_introduced_adoption_and_factory_findings(
                 or dom_sym in class_index.ancestor_symbols(enclosing_cls)
             ):
                 continue
+            if called_targets is None:
+                body_calls = _CallTargetCollector()
+                for stmt in fn_node.body:
+                    body_calls.visit(stmt)
+                called_targets = body_calls.targets
             direct_ctor_or_parse = ret_name in called_targets or any(
                 f"{ret_name}.{pm}" in called_targets for pm in _RAW_PARSE_METHOD_NAMES
             )
@@ -3677,78 +3748,75 @@ def _newly_introduced_adoption_and_factory_findings(
     return tuple(findings), tuple(unverified_zero_callers)
 
 
-class _KeywordParameters:
+class _KeywordParameters(_StatementBlockWalker):
     """The parameter names each function of one module accepts by keyword, keyed by its
     qualified name, as they were before the diff."""
 
     def __init__(self, module_name: str) -> None:
-        self._scope = [module_name]
+        super().__init__()
+        self._scope_stack = [module_name]
         self.by_function: dict[str, frozenset[str]] = {}
 
-    def visit(self, node: ast.Module) -> None:
-        self._visit_stmts(node.body)
-
-    def _visit_stmts(self, stmts: Sequence[ast.stmt]) -> None:
-        for stmt in stmts:
-            if isinstance(stmt, ast.ClassDef):
-                self._scope.append(stmt.name)
-                self._visit_stmts(stmt.body)
-                self._scope.pop()
-            elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                self._scope.append(stmt.name)
-                self.by_function[".".join(self._scope)] = frozenset(
-                    arg.arg for arg in (*stmt.args.args, *stmt.args.kwonlyargs)
-                )
-                self._visit_stmts(stmt.body)
-                self._scope.pop()
-            elif isinstance(stmt, (ast.If, ast.For, ast.AsyncFor, ast.While)):
-                self._visit_stmts(stmt.body)
-                self._visit_stmts(stmt.orelse)
-            elif isinstance(stmt, (ast.With, ast.AsyncWith)):
-                self._visit_stmts(stmt.body)
-            elif isinstance(stmt, (ast.Try, ast.TryStar)):
-                self._visit_stmts(stmt.body)
-                for handler in stmt.handlers:
-                    self._visit_stmts(handler.body)
-                self._visit_stmts(stmt.orelse)
-                self._visit_stmts(stmt.finalbody)
-            elif isinstance(stmt, ast.Match):
-                for case in stmt.cases:
-                    self._visit_stmts(case.body)
+    def _enter_function(self, node: _MethodAst) -> None:
+        self.by_function[".".join(self._scope_stack)] = frozenset(
+            arg.arg for arg in (*node.args.args, *node.args.kwonlyargs)
+        )
 
 
-class _DeclaredMemberNames(ast.NodeVisitor):
+class _DeclaredMemberNames(_StatementBlockWalker):
     """Member names each class in one module declares: its class body
     (methods, fields, class attributes) and `self.<name> = ...` in its methods,
     keyed by the class's import path."""
 
     def __init__(self, module_name: str) -> None:
+        super().__init__()
         self._module_name = module_name
-        self._class_stack: list[str] = []
         self.names_by_class: dict[str, set[str]] = {}
 
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._class_stack.append(node.name)
-        fqn = f"{self._module_name}.{'.'.join(self._class_stack)}"
-        names = self.names_by_class.setdefault(fqn, set())
-        names.update(member[0] for member in _extract_class_members(node))
-        for child in node.body:
-            match child:
-                case ast.FunctionDef() | ast.AsyncFunctionDef():
-                    names.update(_self_written_names(child))
-            self.visit(child)
-        self._class_stack.pop()
+    def _current_class_names(self) -> set[str] | None:
+        if not self._class_stack or len(self._scope_stack) != len(self._class_stack):
+            return None
+        fqn = f"{self._module_name}.{'.'.join(cls_node.name for cls_node in self._class_stack)}"
+        return self.names_by_class.setdefault(fqn, set())
 
+    def _enter_class(self, node: ast.ClassDef) -> None:
+        del node
+        self._current_class_names()
 
-def _self_written_names(function: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
-    return {
-        node.attr
-        for node in ast.walk(function)
-        if isinstance(node, ast.Attribute)
-        and isinstance(node.ctx, ast.Store)
-        and isinstance(node.value, ast.Name)
-        and node.value.id == "self"
-    }
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        names = self._current_class_names()
+        if names is None:
+            return
+        attr_name = _bare_name_id(node.target)
+        if attr_name:
+            names.add(attr_name)
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        names = self._current_class_names()
+        if names is None:
+            return
+        for target in node.targets:
+            attr_name = _bare_name_id(target)
+            if not attr_name:
+                continue
+            names.add(attr_name)
+            if attr_name == "__slots__":
+                for item in ast.walk(node.value):
+                    names.update(_constant_str_values(item))
+
+    def _on_function(self, node: _MethodAst) -> None:
+        if not self._class_stack:
+            self._walk_stmts(node.body)
+            return
+        fqn = f"{self._module_name}.{'.'.join(cls_node.name for cls_node in self._class_stack)}"
+        names = self.names_by_class[fqn]
+        names.add(node.name)
+        for sub in ast.walk(node):
+            match sub:
+                case ast.Attribute(value=ast.Name(id="self"), ctx=ast.Store(), attr=attr_name):
+                    names.add(attr_name)
+                case ast.ClassDef():
+                    self._enter_class_scope(sub)
 
 
 def _declared_member_names(modules: ParsedModuleSet, paths: frozenset[str]) -> dict[str, set[str]]:
@@ -3807,7 +3875,9 @@ def _newly_written_index_findings(
             if parts:
                 base_sources[head_abs] = "\n".join(parts)
     within = {
-        path for path in index.field_accesses_by_path if str(Path(path).resolve()) in changed
+        path
+        for path in index.field_accesses_by_path
+        if path in changed or str(Path(path).resolve()) in changed
     }
     base_keywords: dict[str, frozenset[str]] = {}
     for module in base_modules:
@@ -4746,11 +4816,18 @@ def run_diff_base_analysis(
                     relocated=relocated_symbols,
                 )
                 StructuralProgress('Comparing structure and checking dependency cycles').publish()
+                size_delta = compute_changed_code_size_delta(
+                    repo_root=repo_root,
+                    head_modules=head_modules,
+                    base_modules=base_modules,
+                    changed_files=changed_files,
+                )
                 structural_delta = StructuralCouplingDelta.from_module_sets(
                     head_modules,
                     base_modules,
                     repo_root=repo_root,
                     changed_files=changed_files,
+                    size_delta=size_delta,
                 )
                 cycle_findings = _newly_introduced_top_level_cycle_findings(
                     head_modules,
@@ -4763,10 +4840,12 @@ def run_diff_base_analysis(
                 StructuralProgress('Checking orphaned attribute readers').publish()
                 if eager_head_query_index is None:
                     for module in head_modules.modules:
-                        if _relative_posix(str(module.path), repo_root) not in changed_file_set:
+                        if _relative_posix(module.resolved_file_path, repo_root) not in changed_file_set:
                             module.release_transient_ast_caches()
+                    base_keep_rel = changed_file_set | frozenset(git_changes.restore_from_base)
                     for module in base_modules.modules:
-                        module.release_transient_ast_caches()
+                        if _relative_posix(module.resolved_file_path, repo_root) not in base_keep_rel:
+                            module.release_transient_ast_caches()
                     release_process_heap_pages()
                     head_query_index = _load_head_query_index()
                     deferred_query_readers.append(head_query_index.captured_identity())
@@ -4835,12 +4914,6 @@ def run_diff_base_analysis(
                 )
 
                 widening_findings = newly_introduced_type_widening_findings(
-                    repo_root=repo_root,
-                    head_modules=head_modules,
-                    base_modules=base_modules,
-                    changed_files=changed_files,
-                )
-                size_delta = compute_changed_code_size_delta(
                     repo_root=repo_root,
                     head_modules=head_modules,
                     base_modules=base_modules,

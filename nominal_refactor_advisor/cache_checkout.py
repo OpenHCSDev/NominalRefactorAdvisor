@@ -70,6 +70,32 @@ class CacheCheckoutPathError(ValueError):
     """A cached path has no unambiguous address in the declared root slots."""
 
 
+@lru_cache(maxsize=64)
+def _resolved_root_info(root_text: str) -> tuple[Path, str]:
+    resolved = Path(root_text).resolve()
+    return resolved, resolved.as_posix().rstrip("/") + "/"
+
+
+def relative_posix_path(path_text: str | Path, root: Path) -> str:
+    """Return `path_text` relative to `root` in POSIX form without redundant `resolve()` syscalls."""
+
+    raw = os.fspath(path_text)
+    if not os.path.isabs(raw):
+        return Path(raw).as_posix()
+    raw_posix = raw.replace("\\", "/")
+    resolved_root, root_prefix = _resolved_root_info(str(root))
+    if ".." not in raw_posix and "/./" not in raw_posix:
+        if raw_posix.startswith(root_prefix):
+            return raw_posix[len(root_prefix):]
+        if raw_posix == root_prefix[:-1]:
+            return "."
+    path = Path(raw)
+    try:
+        return path.resolve().relative_to(resolved_root).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
 def presentation_root_texts(roots: tuple[Path | str, ...]) -> tuple[str, ...]:
     """Return canonical absolute presentation roots without giving them identity."""
 

@@ -288,6 +288,18 @@ class SourceState(TypeCheckerSources):
         build_source = importlib.import_module("mypy.modulefinder").BuildSource
         return [build_source(path, name, text=text) for path, name, text in self.state]
 
+    def content_digest(self) -> str:
+        """Exact content fingerprint of every (path, module_name, text) in this build."""
+        digest = hashlib.blake2b(digest_size=16)
+        for path, name, text in sorted(self.state):
+            digest.update(path.encode("utf-8"))
+            digest.update(b"\0")
+            digest.update(name.encode("utf-8"))
+            digest.update(b"\0")
+            digest.update(text.encode("utf-8"))
+            digest.update(b"\0")
+        return digest.hexdigest()
+
 
 @dataclass(frozen=True)
 class TextState(SourceState):
@@ -330,6 +342,18 @@ class SourceTexts(SourceState):
         """Everything a build of these modules reads: each one's file, name and text."""
 
         return tuple((module.file_path, module.module_name, module.source) for module in self.modules)
+
+    def content_digest(self) -> str:
+        """Exact content fingerprint using already-computed per-module source signatures."""
+        digest = hashlib.blake2b(digest_size=16)
+        for module in sorted(self.modules, key=lambda m: (m.file_path, m.module_name)):
+            digest.update(module.file_path.encode("utf-8"))
+            digest.update(b"\0")
+            digest.update(module.module_name.encode("utf-8"))
+            digest.update(b"\0")
+            digest.update(module.source_signature.encode("ascii"))
+            digest.update(b"\0")
+        return digest.hexdigest()
 
     def resolve_answers(self, asked) -> Mapping[ReceiverSpan, ReceiverType]:
         existing = TypeCheckerSession._active_incremental()

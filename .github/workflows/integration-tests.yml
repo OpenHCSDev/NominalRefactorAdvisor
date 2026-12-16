@@ -70,7 +70,7 @@ jobs:
 
       - name: Plan a whole-module move on NRA itself
         run: >-
-          nra codemod --root . move
+          "$RUNNER_TEMP/nra-mcp/bin/nra" codemod --root . move
           nominal_refactor_advisor/refactors/target_deletion.py
           nominal_refactor_advisor/refactors/deletion/target_deletion.py
 
@@ -93,7 +93,7 @@ jobs:
           if [ -z "$BASE_REF" ] || [ "$BASE_REF" = "0000000000000000000000000000000000000000" ]; then
             BASE_REF=HEAD~1
           fi
-          nra --no-economics nominal_refactor_advisor --diff-base "$BASE_REF" --fail-on-new
+          "$RUNNER_TEMP/nra-mcp/bin/nra" --no-economics nominal_refactor_advisor --diff-base "$BASE_REF" --fail-on-new
 
       - name: Prune ephemeral server state before saving cache
         if: "!cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main'"

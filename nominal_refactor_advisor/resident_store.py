@@ -250,6 +250,7 @@ class ResidentRepoStore:
     _family_batches: ClassVar[_BoundedLRU[tuple[str, str], object]] = _BoundedLRU(65_000)
     _family_signatures: ClassVar[_BoundedLRU[str, str]] = _BoundedLRU(200_000)
     _family_tokens: ClassVar[_BoundedLRU[tuple[str, str, str, object, str], str]] = _BoundedLRU(200_000)
+    _type_comparisons: ClassVar[_BoundedLRU[tuple[object, str, str, object], tuple[object, object]]] = _BoundedLRU(32)
 
     @classmethod
     def enable(
@@ -267,6 +268,7 @@ class ResidentRepoStore:
         cls._family_batches = _BoundedLRU(family_batch_capacity)
         cls._family_signatures = _BoundedLRU(family_signature_capacity)
         cls._family_tokens = _BoundedLRU(family_signature_capacity)
+        cls._type_comparisons = _BoundedLRU(32)
         cls._enabled = True
 
     @classmethod
@@ -440,6 +442,36 @@ class ResidentRepoStore:
         cls._family_signatures.put_many(pairs)
 
     @classmethod
+    def get_type_comparison[ResultT](
+        cls,
+        fork_point: object,
+        head_digest: str,
+        base_digest: str,
+        baseline_inputs_key: object,
+    ) -> ResultT | None:
+        if not cls._enabled:
+            return None
+        return cls._type_comparisons.get(  # type: ignore[return-value]
+            (fork_point, head_digest, base_digest, baseline_inputs_key)
+        )
+
+    @classmethod
+    def put_type_comparison(
+        cls,
+        fork_point: object,
+        head_digest: str,
+        base_digest: str,
+        baseline_inputs_key: object,
+        result: tuple[object, object],
+    ) -> None:
+        if not cls._enabled:
+            return
+        cls._type_comparisons.put(
+            (fork_point, head_digest, base_digest, baseline_inputs_key),
+            result,
+        )
+
+    @classmethod
     def shed(cls) -> int:
         """Drop resident cached entries under host memory pressure."""
         evicted = (
@@ -450,6 +482,7 @@ class ResidentRepoStore:
             + cls._family_batches.clear()
             + cls._family_signatures.clear()
             + cls._family_tokens.clear()
+            + cls._type_comparisons.clear()
         )
         if evicted > 0:
             gc.collect()

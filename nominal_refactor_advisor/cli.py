@@ -41,8 +41,7 @@ from nominal_refactor_advisor.resident_store import (
 )
 from nominal_refactor_advisor.scan_cache import ScanCache
 
-from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, InvocationScope, SubmittedAnalysisPathScope
-from nominal_refactor_advisor.submission_inputs import DiffInvocation, SubmittedDiffInputs
+from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, InvocationScope
 from nominal_refactor_advisor.analysis import (
     AnalysisResultQuestion,
     CachedGraphDemand,
@@ -100,8 +99,13 @@ from nominal_refactor_advisor.cache_paths import (
     default_parse_cache_dir,
     maintain_default_cache,
 )
-from nominal_refactor_advisor.heavy_run_messages import AnalysisInvocation, DiffAnalysisRequest, ExecutionOptions, NativeExecutionOptions, ParsedAnalysisInvocation
-from nominal_refactor_advisor.heavy_run_server import heavy_run
+from nominal_refactor_advisor.heavy_run_messages import AnalysisInvocation, ExecutionOptions, NativeExecutionOptions, ParsedAnalysisInvocation
+from nominal_refactor_advisor.heavy_run_client import heavy_run
+from nominal_refactor_advisor.cli_diff_specs import (
+    DIFF_BASE_CLI_SPECS,
+    CliArgumentSpec,
+    DiffRequestInvocation,
+)
 from nominal_refactor_advisor.calibration import (
     CalibrationReport,
     format_calibration_markdown,
@@ -158,7 +162,6 @@ from nominal_refactor_advisor.codemod_runtime import (
 from nominal_refactor_advisor.codemod_source_cache import (
     CodemodSourceContext,
     CodemodSourceContextCache,
-    CodemodSourceContextCacheLookup,
 )
 from nominal_refactor_advisor.codemod_target_selectors import CodemodTargetSelector
 from nominal_refactor_advisor.needed_input import NeededInput
@@ -253,50 +256,10 @@ from nominal_refactor_advisor.refactor_concepts import RefactorConcept
 
 MEMBER_AWARENESS_LISTING_LIMIT = 20
 MEMBER_AWARENESS_BYPASS_LIMIT = 3
-_VALUELESS_ARGUMENT_ACTIONS = frozenset(
-    {
-        "store_true",
-        "store_false",
-        "store_const",
-        "append_const",
-        "count",
-        "help",
-        "version",
-    }
-)
-CliArgumentDefault: TypeAlias = JsonValue | Path
-CliArgumentValueType: TypeAlias = type[str] | type[int] | type[float] | type[Path]
 CodemodSelectorReportFactory: TypeAlias = Callable[
     [CodemodSourceSnapshot, CodemodTargetSelector],
     JsonReport,
 ]
-
-
-@dataclass(frozen=True)
-class CliArgumentSpec:
-    flags: tuple[str, ...]
-    help: str
-    action: str | None = None
-    default: CliArgumentDefault | None = None
-    default_supplied: bool = False
-    dest: str | None = None
-    nargs: str | int | None = None
-    value_type: CliArgumentValueType | None = None
-
-    def add_to_parser(self, parser: argparse.ArgumentParser) -> None:
-        kwargs: dict[str, object] = {"help": self.help}
-        if self.action is not None:
-            kwargs["action"] = self.action
-        if self.default is not None or self.default_supplied:
-            kwargs["default"] = self.default
-        if self.dest is not None:
-            kwargs["dest"] = self.dest
-        if self.action not in _VALUELESS_ARGUMENT_ACTIONS:
-            if self.nargs is not None:
-                kwargs["nargs"] = self.nargs
-            if self.value_type is not None:
-                kwargs["type"] = self.value_type
-        parser.add_argument(*self.flags, **kwargs)
 
 
 class SearchBudgetArguments:
@@ -355,254 +318,7 @@ def destination_table_text(path: str) -> str:
 
 _CLI_ARGUMENT_SPECS = (
     (
-        CliArgumentSpec(
-            flags=("paths",),
-            nargs="*",
-            default=[],
-            help=(
-                "File or directory paths to analyze "
-                "(defaults to current working directory, or nominal_refactor_advisor "
-                "inside the NRA repository)."
-            ),
-        ),
-        CliArgumentSpec(
-            flags=("--json",),
-            action="store_true",
-            help="Emit JSON instead of Markdown.",
-        ),
-        CliArgumentSpec(
-            flags=("--json-payload",),
-            default="agent",
-            value_type=str,
-            help=(
-                "JSON payload profile: agent, full, summary, or loop. The agent "
-                "profile is the default and skips source index and observation "
-                "graph payloads; loop emits compact findings for fast edit cycles."
-            ),
-        ),
-        CliArgumentSpec(
-            flags=("--raw-findings",),
-            action="store_true",
-            help=(
-                "Show full raw finding details even when semantic refactor gate "
-                "is active. Raw findings are supporting evidence, not the default "
-                "evidence surface."
-            ),
-        ),
-        CliArgumentSpec(
-            flags=("--parse-workers",),
-            value_type=int,
-            default=0,
-            help=(
-                "Number of concurrent parser workers for Python source loading. "
-                "Use 0 to choose automatically."
-            ),
-        ),
-        CliArgumentSpec(
-            flags=("--analysis-workers",),
-            value_type=int,
-            default=0,
-            help=(
-                "Number of detector-analysis worker processes. Use 0 to choose "
-                "automatically for package scans, or 1 for sequential analysis."
-            ),
-        ),
-        CliArgumentSpec(
-            flags=("--include-tests",),
-            action="store_true",
-            default=False,
-            help=(
-                "Include test files and test directories in source discovery. "
-                "By default repo scans analyze production source only."
-            ),
-        ),
-        CliArgumentSpec(
-            flags=("--cache-dir",),
-            value_type=Path,
-            help=(
-                "AST parse cache directory. Defaults to an NRA cache-home entry "
-                "keyed by the analysis root."
-            ),
-        ),
-        CliArgumentSpec(
-            flags=("--context-root", "--with"),
-            action="append",
-            dest="context_roots",
-            value_type=Path,
-            default=[],
-            help=(
-                "Parse and analyze this sibling/consumer repository for cross-repo "
-                "context, combined prod net-LOC accounting, and cross-repo consumer "
-                "counting (including generalization_tax) while limiting reported "
-                "findings and synthesized edits to the positional paths."
-            ),
-        ),
-        CliArgumentSpec(
-            flags=("--no-cache",),
-            action="store_false",
-            dest="use_parse_cache",
-            default=True,
-            help="Disable the AST parse cache for this run.",
-        ),
-        CliArgumentSpec(
-            flags=("--diff-base",),
-            dest="diff_base",
-            value_type=str,
-            default=None,
-            help=(
-                "Compare findings on changed Python files against this git ref "
-                "(e.g. origin/main or HEAD~1), rank Compression (-LOC) vs. Hygiene "
-                "(~0 LOC) frontier targets, enforce generalization_tax on "
-                "single-consumer abstractions inflating net LOC, and report NEW, "
-                "GONE, and UNCHANGED."
-            ),
-        ),
-        CliArgumentSpec(
-            flags=("--fail-on-new",),
-            action="store_true",
-            default=False,
-            help=(
-                "With --diff-base, exit 1 when any NEW finding, omitted changed file, "
-                "partial-class survivor, or blocking ## SIBLING COVERAGE partial sweep is "
-                "introduced relative to the base ref."
-            ),
-        ),
-        CliArgumentSpec(
-            flags=("--fail-on-partial-sweep",),
-            action="store_true",
-            default=False,
-            help=(
-                "With --diff-base, exit 1 on ANY ## SIBLING COVERAGE partial-sweep callout "
-                "(including 1-sibling advisory slices). Can be enabled repo-wide via "
-                "[tool.nominal-refactor-advisor] fail-on-partial-sweep = true."
-            ),
-        ),
-        CliArgumentSpec(
-            flags=("--allow-partial-sweep",),
-            action="store_true",
-            default=False,
-            help=(
-                "With --diff-base --fail-on-new (or --fail-on-partial-sweep), bypass "
-                "## SIBLING COVERAGE and pre-existing ## PARTIAL CLASS FIX partial-sweep "
-                "gating when a single-slice change is justified."
-            ),
-        ),
-        CliArgumentSpec(
-            flags=("--require-compression",),
-            action="store_true",
-            default=False,
-            help=(
-                "With --diff-base, exit 1 unless the diff achieves structural compression "
-                "(GONE > 0, class_delta < 0, or positive certified MDL savings) plus net code-size reduction. "
-                "Can be enabled repo-wide via [tool.nominal-refactor-advisor] require-compression = true."
-            ),
-        ),
-        CliArgumentSpec(
-            flags=("--allow-zero-compression",),
-            action="store_true",
-            default=False,
-            help=(
-                "With --diff-base, bypass [tool.nominal-refactor-advisor] require-compression / "
-                "min-net-reduction defaults for pure feature or bugfix PRs."
-            ),
-        ),
-        CliArgumentSpec(
-            flags=("--min-net-reduction",),
-            value_type=int,
-            default=None,
-            help=(
-                "With --diff-base, exit 1 unless at least this many net logical LOC "
-                "are removed across changed Python files."
-            ),
-        ),
-        CliArgumentSpec(
-            flags=("--min-gone",),
-            value_type=int,
-            default=None,
-            help=(
-                "With --diff-base, exit 1 unless at least N GONE findings are "
-                "eliminated. Can be set repo-wide via "
-                "[tool.nominal-refactor-advisor] min-gone = N."
-            ),
-        ),
-        CliArgumentSpec(
-            flags=("--drain-plan",),
-            action="store_true",
-            default=False,
-            help=(
-                "With --diff-base, exit 1 while auto-fixable codemod plan "
-                "operations remain unapplied in the analyzed scope. Can be "
-                "enabled repo-wide via [tool.nominal-refactor-advisor] drain-plan = true."
-            ),
-        ),
-        CliArgumentSpec(
-            flags=("--class-complete",),
-            action="store_true",
-            default=False,
-            help=(
-                "With --diff-base, rescan the whole package for every pattern class "
-                "that had >= 1 GONE finding in the diff and fail if any unallowed "
-                "survivor remains."
-            ),
-        ),
-        CliArgumentSpec(
-            flags=("--class",),
-            action="append",
-            dest="target_classes",
-            value_type=str,
-            default=[],
-            help=(
-                "Comma-separated pattern IDs or detector IDs (e.g. P37,P24,P14 or "
-                "family_flattened) to audit for zero remaining instances across the "
-                "scanned root (with --expect-zero or --diff-base)."
-            ),
-        ),
-        CliArgumentSpec(
-            flags=("--expect-zero",),
-            action="store_true",
-            default=False,
-            help=(
-                "With --class (or --diff-base --class), exit 1 if any unallowed "
-                "finding of the requested pattern class(es) remains in the scanned root."
-            ),
-        ),
-        CliArgumentSpec(
-            flags=("--include-plans",),
-            action="store_true",
-            dest="include_plans",
-            default=True,
-            default_supplied=True,
-            help="Emit subsystem structural hypotheses (always enabled by default).",
-        ),
-        CliArgumentSpec(
-            flags=("--include-execution-plan",),
-            action="store_true",
-            help=(
-                "Also emit graph-grounded classes derived from shared structural "
-                "evidence."
-            ),
-        ),
-        CliArgumentSpec(
-            flags=("--plans-only",),
-            action="store_true",
-            help="Emit only subsystem-level structural hypotheses.",
-        ),
-        CliArgumentSpec(
-            flags=("--include-economics",),
-            action="store_true",
-            dest="include_economics",
-            default=True,
-            default_supplied=True,
-            help="Emit portfolio-level payoff economics (default: on; disable with --no-economics).",
-        ),
-        CliArgumentSpec(
-            flags=("--no-economics",),
-            action="store_false",
-            dest="include_economics",
-            default=True,
-            default_supplied=True,
-            help="Skip portfolio-level payoff economics.",
-        ),
+        *DIFF_BASE_CLI_SPECS,
         CliArgumentSpec(
             flags=("--include-change-budget",),
             action="store_true",
@@ -1610,32 +1326,23 @@ class RepositoryGraphPayload(SemanticDescentGraphQuestion[None]):
 
 
 @dataclass(frozen=True)
-class SemanticRefactorGateQuestion(
+class SourceBackedSemanticRefactorGateQuestion(
     SemanticDescentGraphQuestion[SemanticRefactorGateReport]
 ):
-    """Resolve the semantic refactor gate against a held repository graph when present."""
+    """Resolve the gate from the held graph, or build it from parsed modules when absent."""
 
     findings: tuple[RefactorFinding, ...]
+    source: JsonSemanticDescentPayloadSource
 
     def held(self, graph: SemanticDescentGraph) -> SemanticRefactorGateReport:
         return SemanticRefactorGateReport.from_repository_graph(self.findings, graph)
-
-    def absent(self) -> SemanticRefactorGateReport:
-        return SemanticRefactorGateReport.from_findings(self.findings)
-
-
-@dataclass(frozen=True)
-class SourceBackedSemanticRefactorGateQuestion(SemanticRefactorGateQuestion):
-    """Resolve the gate from the held graph, or build it from parsed modules when absent."""
-
-    source: JsonSemanticDescentPayloadSource
 
     def absent(self) -> SemanticRefactorGateReport:
         if self.source.modules:
             return self.held(
                 self.source.graph_source.graph_for_modules(self.source.modules)
             )
-        return super().absent()
+        return SemanticRefactorGateReport.from_findings(self.findings)
 
 
 @dataclass(frozen=True)
@@ -2264,6 +1971,8 @@ def format_raw_findings_suppressed_markdown(findings: list[RefactorFinding]) -> 
     return "\n".join(lines)
 
 
+
+
 class MarkdownReportRenderer(ABC):
     """Shared markdown rendering algorithm with one layout hook."""
 
@@ -2660,15 +2369,19 @@ class ParsedCliExecutionOptions(CliExecutionOptions):
         mode = CodemodExecutionMode.from_namespace(args, parser)
         sequence = (invocation.selected_command_type or CliCommand).scan_plan_sequence(args)
         config = DetectorConfig.from_namespace(args)
-        policy = PythonSourcePathPolicy(include_tests=(
-            args.include_tests
-            or any(PythonSourcePathPolicy.is_test_path(root) for root in (
-                *invocation.requested_paths, *args.context_roots,
-            ))
-            or (invocation.selected_command_type is None and mode.exact_recipe_execution(
-                sequence, projects_findings=args.codemod_project_findings,
-            ))
-        ))
+        policy = PythonSourcePathPolicy.for_roots(
+            (*invocation.requested_paths, *args.context_roots),
+            include_tests=(
+                args.include_tests
+                or (
+                    invocation.selected_command_type is None
+                    and mode.exact_recipe_execution(
+                        sequence,
+                        projects_findings=args.codemod_project_findings,
+                    )
+                )
+            ),
+        )
         selected = invocation.selected_command_type
         if selected is not None:
             config = selected.scan_detector_config(args, config)
@@ -3087,36 +2800,10 @@ class CalibrationCliCommand(CliReportCommand):
         ).exit_code()
 
 
-class DiffBaseCliCommand(NativeSourceCliCommand, CliReportCommand):
+class DiffBaseCliCommand(NativeSourceCliCommand, CliReportCommand, DiffRequestInvocation):
     """Compare findings on changed Python files against a git base ref."""
 
     command_id = "diff_base"
-
-    @property
-    def diff_invocation(self) -> DiffInvocation:
-        cache_dir = self.configured_parse_cache_dir
-        return DiffInvocation(
-            requested_paths=tuple(str(path) for path in self.requested_paths),
-            working_directory=str(ExecutionWorkingDirectory.current()),
-            context_roots=tuple(str(path) for path in self.args.context_roots),
-            auto_context_root=True,
-            class_complete=self.args.class_complete,
-            target_class_tokens=tuple(self.args.target_classes or ()),
-            use_parse_cache=self.args.use_parse_cache,
-            cache_dir=str(cache_dir) if cache_dir is not None else None,
-            analysis_workers=self.args.analysis_workers,
-        )
-
-    def create_request(self) -> DiffAnalysisRequest:
-        return DiffAnalysisRequest(
-            argv=self.argv,
-            scope=SubmittedAnalysisPathScope.capture(self.path_scope),
-            reader_roots=self.reader_roots,
-            execution_options=self.execution_options,
-            diff_inputs=SubmittedDiffInputs.capture(
-                self.diff_invocation, self.args.diff_base, self.source_policy,
-            ),
-        )
 
     @classmethod
     def requested(cls, args: argparse.Namespace) -> bool:
@@ -3394,20 +3081,8 @@ class CodemodPlanConsumingCliCommand(ABC):
         pass
 
 
-class CodemodExecutionModeCliCommand(ABC):
-    """Nominal family accepting all codemod execution modes."""
-
-    @classmethod
-    def accepts_codemod_execution_mode(cls) -> bool:
-        return True
 
 
-class CodemodApplyExecutionModeCliCommand(ABC):
-    """Nominal family accepting default, simulate, and apply execution modes."""
-
-    @classmethod
-    def accepts_apply_execution_mode(cls) -> bool:
-        return True
 
 
 @dataclass(frozen=True)
@@ -4271,7 +3946,6 @@ class CodemodScanQueryCliCommand(
 
 class CodemodSynthesisExecutionCliCommand(
     NativeSourceCliCommand,
-    CodemodExecutionModeCliCommand,
     CodemodPlanProducingCliCommand,
     CodemodScanQueryCliCommand,
 ):
@@ -4358,6 +4032,10 @@ class CodemodSynthesisExecutionCliCommand(
         workflow_scan: CodemodWorkflowScan,
     ) -> CodemodSynthesisExecution:
         raise NotImplementedError
+
+    @classmethod
+    def accepts_codemod_execution_mode(cls) -> bool:
+        return True
 
 
 class CodemodSynthesizePlanCliCommand(CodemodSynthesisExecutionCliCommand):
@@ -4858,7 +4536,6 @@ class CodemodTargetSourceCliCommand(CodemodSelectorQueryCliCommand):
 
 class CodemodRefactorGoalCliCommand(
     CodemodPlanConsumingCliCommand,
-    CodemodApplyExecutionModeCliCommand,
     CodemodPlanProducingCliCommand,
     CodemodScanCliCommand,
 ):
@@ -4944,6 +4621,10 @@ class CodemodRefactorGoalCliCommand(
         else:
             print(format_codemod_refactor_goal_markdown(report))
         return 0 if report.stop_reason.completed else 1
+
+    @classmethod
+    def accepts_apply_execution_mode(cls) -> bool:
+        return True
 
 
 @dataclass(frozen=True)

@@ -27,7 +27,7 @@ from zmqruntime.timeouts import OperationDeadline
 
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.heavy_run_messages import HeavyAnswer, HeavyRequest
-from nominal_refactor_advisor.heavy_run_server import HeavyRunClient, HeavyRunConfig
+from nominal_refactor_advisor.heavy_run_client import HeavyRunClient, HeavyRunConfig
 from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.operation_receipts import (
     OriginalCapacity,

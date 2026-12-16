@@ -22,14 +22,14 @@ from zmqruntime.messages import ExecutionRecord, ExecutionStatus, ProcessIdentit
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.heavy_run_messages import HeavyAnswer, HeavyRequest, code_identity
 from nominal_refactor_advisor.heavy_run_progress import HeavyRunProgress, QueuedProgress
+from nominal_refactor_advisor.heavy_run_memory_cost import (
+    HeavyJobMemoryCost,
+    repository_of,
+)
 from nominal_refactor_advisor.heavy_run_reservations import (
     HostMemory,
     HostMemoryReservations,
     MemoryReservation,
-)
-from nominal_refactor_advisor.heavy_run_zygote import (
-    HeavyJobMemoryCost,
-    repository_of,
 )
 from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.runtime_layout import RuntimeLayout, RuntimeRef
@@ -149,18 +149,6 @@ class NoRemoteWork(RunReceipt):
         return self
 
 
-class ReapedExecution(NoRemoteWork):
-    """The execution owner confirmed queued removal or active-worker reaping."""
-
-    @property
-    def execution_reaped(self) -> bool:
-        return True
-
-    def reaping_description(self) -> str:
-        return 'reaped'
-
-    def require_reaped(self) -> None:
-        return None
 
 
 @dataclass(frozen=True)
@@ -270,8 +258,18 @@ class TerminalRun(AnsweredRun, AdmittedExecution):
         return HeavyAnswer.of(self.record)
 
 
-class ReapedRun(ReapedExecution, TerminalRun):
+class ReapedRun(NoRemoteWork, TerminalRun):
     """The zygote removed the queued job or reaped its active worker."""
+
+    @property
+    def execution_reaped(self) -> bool:
+        return True
+
+    def reaping_description(self) -> str:
+        return 'reaped'
+
+    def require_reaped(self) -> None:
+        return None
 
 
 @dataclass(frozen=True)

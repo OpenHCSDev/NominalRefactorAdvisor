@@ -7,7 +7,7 @@ import os
 import subprocess
 
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from functools import cached_property, lru_cache
@@ -187,6 +187,17 @@ class PythonSourcePathPolicy(SemanticRecord):
     @staticmethod
     def is_test_directory_name(directory_name: str) -> bool:
         return directory_name.lower() in {"test", "tests"}
+
+    @classmethod
+    def for_roots(
+        cls,
+        roots: Iterable[Path],
+        *,
+        include_tests: bool = False,
+    ) -> PythonSourcePathPolicy:
+        return cls(
+            include_tests=include_tests or any(cls.is_test_path(root) for root in roots)
+        )
 
     @classmethod
     def is_test_path(cls, path: Path) -> bool:
