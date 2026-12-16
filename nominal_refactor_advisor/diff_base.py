@@ -5,7 +5,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 import ast
 from collections import Counter, defaultdict, deque
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 import hashlib
 from importlib.metadata import PackageNotFoundError, version as package_version
@@ -77,6 +77,7 @@ from nominal_refactor_advisor.resident_store import (
     ResidentRepoStore,
 )
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
+from nominal_refactor_advisor.foreign_family import ClassDefinition, FunctionDefinition
 from nominal_refactor_advisor.diff_report_inputs import (
     DiffInputReceipt,
     DiffReportContext,
@@ -727,6 +728,7 @@ def _project_base_modules(
         modules=retained_head,
         source_overlay_by_file_path=overlay,
         analysis_roots=analysis_roots,
+        persist_cache=True,
     ).projected_modules
     return ParsedModuleSet.of(projected)
 
@@ -1361,11 +1363,15 @@ def _build_touched_family_contexts(
         str((repo_root / rel_path).resolve()): rel_path
         for rel_path in (*whole_files, *changed_lines_by_file)
     }
-    rel_by_file_path = {
-        module.file_path: changed_abs[module.resolved_file_path]
-        for module in head_modules
-        if module.resolved_file_path in changed_abs
-    }
+    rel_by_file_path: dict[str, str] = {}
+    changed_module_by_file_path: dict[str, ParsedModule] = {}
+    for module in head_modules:
+        if module.resolved_file_path in changed_abs:
+            rel_by_file_path[module.file_path] = changed_abs[module.resolved_file_path]
+            changed_module_by_file_path[module.file_path] = module
+    method_spans_by_file: dict[
+        str, dict[tuple[int, str], dict[tuple[str, int], tuple[int, int]]]
+    ] = {}
     contexts: list[TouchedClassFamilyContext] = []
     touched_decls = [
         (sym, decl, rel_path)
@@ -1433,21 +1439,41 @@ def _build_touched_family_contexts(
     return tuple(contexts)
 
 
+def _class_method_line_spans(
+    module: ParsedModule,
+) -> dict[tuple[int, str], dict[tuple[str, int], tuple[int, int]]]:
+    """Exact `(start_line, end_line)` spans (including decorators) for methods in `module`."""
+    spans_by_class: dict[tuple[int, str], dict[tuple[str, int], tuple[int, int]]] = {}
+    for node in ClassDefinition.within(ast.walk(module.module)):
+        method_spans: dict[tuple[str, int], tuple[int, int]] = {}
+        for stmt in FunctionDefinition.within(node.body):
+            start = min((stmt.lineno, *(dec.lineno for dec in stmt.decorator_list)))
+            stop = stmt.end_lineno or stmt.lineno
+            span = (start, stop)
+            method_spans[(stmt.name, stmt.lineno)] = span
+            method_spans[(stmt.name, start)] = span
+        cls_start = min((node.lineno, *(dec.lineno for dec in node.decorator_list)))
+        spans_by_class[(node.lineno, node.name)] = method_spans
+        spans_by_class[(cls_start, node.name)] = method_spans
+    return spans_by_class
+
+
 def _touched_non_dunder_methods(
     decl: CompactIndexedClass,
     changed_lines: frozenset[int],
     is_whole: bool,
+    *,
+    method_spans: Mapping[tuple[str, int], tuple[int, int]] | None = None,
 ) -> tuple[str, ...]:
-    """Return non-dunder method names on `decl` whose source spans overlap changed lines."""
+    """Return non-dunder method names on `decl` whose exact source spans overlap changed lines."""
     members = sorted(decl.callable_member_declarations, key=lambda item: item.line)
-    class_end = decl.end_line if decl.end_line else decl.line
     touched: list[str] = []
-    for idx, member in enumerate(members):
+    for member in members:
         if member.name.startswith("__") and member.name.endswith("__"):
             continue
-        next_line = members[idx + 1].line - 1 if idx + 1 < len(members) else class_end
-        stop = max(member.line, next_line)
-        if _line_overlaps_changed(member.line, stop, changed_lines, is_whole):
+        span = None if method_spans is None else method_spans.get((member.name, member.line))
+        start, stop = span if span is not None else (member.line, member.line)
+        if _line_overlaps_changed(start, stop, changed_lines, is_whole):
             touched.append(member.name)
     return tuple(dict.fromkeys(touched))
 
@@ -1483,10 +1509,7 @@ def _build_partial_base_cluster_callouts(
     """Surface untouched concrete peers when a diff edits a slice of a repeated multi-base cluster."""
     by_base_key: dict[tuple[str, ...], list[CompactIndexedClass]] = defaultdict(list)
     for decl in class_index.classes_by_symbol.values():
-        if (
-            class_index.is_effectively_abstract(decl.symbol)
-            or len(decl.resolved_base_symbols) < 2
-        ):
+        if len(decl.resolved_base_symbols) < 2:
             continue
         if PythonSourcePathPolicy.is_test_path(Path(decl.file_path)):
             continue
@@ -1498,7 +1521,22 @@ def _build_partial_base_cluster_callouts(
         relocated.verbatim_base_header_classes if relocated is not None else frozenset()
     )
     callouts: list[PartialBaseClusterCallout] = []
-    for base_key, cluster in sorted(by_base_key.items()):
+    for base_key, raw_cluster in sorted(by_base_key.items()):
+        if len(raw_cluster) < 3:
+            continue
+        if not any(
+            _class_overlaps_diff(
+                decl, rel_by_file_path, changed_lines_by_file, whole_files
+            )[0]
+            and decl.symbol not in verbatim_headers
+            for decl in raw_cluster
+        ):
+            continue
+        cluster = [
+            decl
+            for decl in raw_cluster
+            if not class_index.is_effectively_abstract(decl.symbol)
+        ]
         if len(cluster) < 3:
             continue
         cluster.sort(key=lambda item: (item.file_path, item.line, item.symbol))
@@ -1686,11 +1724,15 @@ def _build_partial_family_sweep_callouts(
         str((repo_root / rel_path).resolve()): rel_path
         for rel_path in (*whole_files, *changed_lines_by_file)
     }
-    rel_by_file_path = {
-        module.file_path: changed_abs[module.resolved_file_path]
-        for module in head_modules
-        if module.resolved_file_path in changed_abs
-    }
+    rel_by_file_path: dict[str, str] = {}
+    changed_module_by_file_path: dict[str, ParsedModule] = {}
+    for module in head_modules:
+        if module.resolved_file_path in changed_abs:
+            rel_by_file_path[module.file_path] = changed_abs[module.resolved_file_path]
+            changed_module_by_file_path[module.file_path] = module
+    method_spans_by_file: dict[
+        str, dict[tuple[int, str], dict[tuple[str, int], tuple[int, int]]]
+    ] = {}
 
     verbatim_classes = relocated.verbatim_classes if relocated is not None else frozenset()
     relocated_classes = relocated.relocated_classes if relocated is not None else frozenset()
@@ -1717,7 +1759,21 @@ def _build_partial_family_sweep_callouts(
         )
         if not overlaps:
             continue
-        touched_methods = _touched_non_dunder_methods(decl, changed_lines, is_whole)
+        file_spans = method_spans_by_file.get(decl.file_path)
+        if file_spans is None:
+            changed_mod = changed_module_by_file_path.get(decl.file_path)
+            file_spans = (
+                _class_method_line_spans(changed_mod)
+                if changed_mod is not None
+                else {}
+            )
+            method_spans_by_file[decl.file_path] = file_spans
+        touched_methods = _touched_non_dunder_methods(
+            decl,
+            changed_lines,
+            is_whole,
+            method_spans=file_spans.get((decl.line, decl.simple_name)),
+        )
         if verbatim_methods and touched_methods:
             touched_methods = tuple(
                 name for name in touched_methods if (sym, name) not in verbatim_methods
@@ -3935,10 +3991,10 @@ def _newly_written_index_findings(
         source_path = absolute(path)
         return head_lines[source_path][line - 1] not in base_lines.get(source_path, frozenset())
 
-    reads = tuple(
-        read
-        for read in (stale.reads(within) if within else ())
-        if written_here(read.path, read.line_number)
+    reads = (
+        stale.reads(within, include_site=written_here)
+        if within
+        else ()
     )
     skipped = tuple(
         SkippedSetupCall(protocol, site)
@@ -4576,20 +4632,28 @@ def run_diff_base_analysis(
                     if head_scope is None:
                         head_findings: tuple[RefactorFinding, ...] = ()
                     else:
-                        head_carried = (
-                            carry_forward_pure_compact_detector_findings(
-                                source_modules=base_modules,
-                                target_modules=head_modules,
-                                source_findings_raw=preloaded_normalized_base,
-                                source_scope=base_scope,
-                                target_scope=head_scope,
-                                config=config,
-                                source_findings_repo_root=repo_root,
-                            )
-                            if preloaded_normalized_base is not None
-                            and base_scope is not None
-                            else {}
-                        )
+                        head_carry_forward: (
+                            Callable[[], Mapping[str, tuple[RefactorFinding, ...]]] | None
+                        ) = None
+                        if preloaded_normalized_base is not None and base_scope is not None:
+                            _preloaded_base = preloaded_normalized_base
+                            _base_scope = base_scope
+                            _head_scope = head_scope
+
+                            def _carry_forward_to_head() -> Mapping[
+                                str, tuple[RefactorFinding, ...]
+                            ]:
+                                return carry_forward_pure_compact_detector_findings(
+                                    source_modules=base_modules,
+                                    target_modules=head_modules,
+                                    source_findings_raw=_preloaded_base,
+                                    source_scope=_base_scope,
+                                    target_scope=_head_scope,
+                                    config=config,
+                                    source_findings_repo_root=repo_root,
+                                )
+
+                            head_carry_forward = _carry_forward_to_head
                         with ScanCache.isolated_scope():
                             StructuralProgress('Analyzing head detectors').publish()
                             head_result = analyze_modules_with_cache(
@@ -4600,7 +4664,7 @@ def run_diff_base_analysis(
                                 analysis_workers=analysis_workers,
                                 source_policy=source_policy,
                                 report_scope=head_scope,
-                                carried_detector_findings=head_carried,
+                                carry_forward_findings=head_carry_forward,
                             )
                             head_findings_raw = tuple(head_result.findings)
                             head_findings = tuple(
@@ -4640,18 +4704,26 @@ def run_diff_base_analysis(
                                         ),
                                     )
                                 )
-                                carried = (
-                                    {}
-                                    if head_scope is None
-                                    else carry_forward_pure_compact_detector_findings(
-                                        source_modules=head_modules,
-                                        target_modules=base_modules,
-                                        source_findings_raw=head_findings_raw,
-                                        source_scope=head_scope,
-                                        target_scope=missing_scope,
-                                        config=config,
-                                    )
-                                )
+                                base_carry_forward: (
+                                    Callable[[], Mapping[str, tuple[RefactorFinding, ...]]]
+                                    | None
+                                ) = None
+                                if head_scope is not None:
+                                    _src_head_scope = head_scope
+
+                                    def _carry_forward_to_base() -> Mapping[
+                                        str, tuple[RefactorFinding, ...]
+                                    ]:
+                                        return carry_forward_pure_compact_detector_findings(
+                                            source_modules=head_modules,
+                                            target_modules=base_modules,
+                                            source_findings_raw=head_findings_raw,
+                                            source_scope=_src_head_scope,
+                                            target_scope=missing_scope,
+                                            config=config,
+                                        )
+
+                                    base_carry_forward = _carry_forward_to_base
                                 with ScanCache.isolated_scope():
                                     StructuralProgress('Running baseline detector analysis').publish()
                                     base_result = analyze_modules_with_cache(
@@ -4663,7 +4735,7 @@ def run_diff_base_analysis(
                                         source_policy=source_policy,
                                         report_scope=missing_scope,
                                         cache_identity_policy=ModuleSnapshotAnalysisCacheIdentity,
-                                        carried_detector_findings=carried,
+                                        carry_forward_findings=base_carry_forward,
                                     )
                                 for module in base_modules.modules:
                                     if _relative_posix(str(module.path), repo_root) not in changed_file_set:

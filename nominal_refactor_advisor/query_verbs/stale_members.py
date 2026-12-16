@@ -16,7 +16,7 @@ from __future__ import annotations
 import argparse
 from abc import ABC, ABCMeta, abstractmethod
 from collections import defaultdict
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from functools import cached_property
 from typing import ClassVar
@@ -396,21 +396,28 @@ class StaleReferences:
         cached = self._assigned_by_name.get(name)
         if cached is not None:
             return cached
+        sites = self.index.accesses_for_names(frozenset((name,)), WriteAccess).get(name, ())
         receivers = frozenset(
             receiver
-            for _path, _line, _scope, _mode, _hint, _loop, receiver in (
-                self.index.accesses_by_name(WriteAccess).get(name, ())
-            )
+            for _path, _line, _scope, _mode, _hint, _loop, receiver in sites
             if receiver
         )
         self._assigned_by_name[name] = receivers
         return receivers
 
-    def _has_dynamic_assigned_hook(self, scanned: frozenset[str]) -> bool:
-        return any(
-            not scanned.isdisjoint(self._assigned_receivers_for_name(hook))
-            for hook in _DYNAMIC_ATTRIBUTE_HOOKS
+    @cached_property
+    def _dynamic_hook_assigned_receivers(self) -> frozenset[str]:
+        """Receivers that dynamically assign any `_DYNAMIC_ATTRIBUTE_HOOKS` member."""
+        by_name = self.index.accesses_for_names(_DYNAMIC_ATTRIBUTE_HOOKS, WriteAccess)
+        return frozenset(
+            receiver
+            for sites in by_name.values()
+            for _path, _line, _scope, _mode, _hint, _loop, receiver in sites
+            if receiver
         )
+
+    def _has_dynamic_assigned_hook(self, scanned: frozenset[str]) -> bool:
+        return not scanned.isdisjoint(self._dynamic_hook_assigned_receivers)
 
     @cached_property
     def _classes_by_simple_name(self) -> dict[str, tuple[str, ...]]:
@@ -498,7 +505,12 @@ class StaleReferences:
             receiver=receiver,
         )
 
-    def reads(self, within: Collection[str] = ()) -> tuple[StaleMemberRead, ...]:
+    def reads(
+        self,
+        within: Collection[str] = (),
+        *,
+        include_site: Callable[[str, int], bool] | None = None,
+    ) -> tuple[StaleMemberRead, ...]:
         """Every stale read, or only those in the source files `within` names."""
 
         index = self.index
@@ -507,9 +519,12 @@ class StaleReferences:
         if files:
             by_path = index.accesses_by_path(ReadAccess)
             for path in sorted(files):
+                rel_path = index.relpath(path)
                 for site in by_path.get(path, ()):
                     name, line, scope, _mode, hint, _loop, _receiver, _chain = site
                     if name.startswith("__") and name.endswith("__"):
+                        continue
+                    if include_site is not None and not include_site(rel_path, line):
                         continue
                     receiver = index.resolve_access_receiver(site)
                     if receiver not in index.classes_by_fqn:

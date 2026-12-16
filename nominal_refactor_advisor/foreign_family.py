@@ -131,10 +131,11 @@ class ForeignFamily(DeclaredFamily, metaclass=ForeignFamilyMeta):
 
 
 class _LocatedFields:
-    """Where a statement starts."""
+    """Where a statement starts and ends."""
 
     lineno: int
     col_offset: int
+    end_lineno: int | None
 
 
 class _BlockFields(_LocatedFields):
