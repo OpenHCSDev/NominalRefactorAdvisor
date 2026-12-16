@@ -183,6 +183,7 @@ class RuntimeLayout:
     admissions: ClassVar[_HomePath] = _HomePath()
     writer_lock: ClassVar[_HomePath] = _HomePath()
     updates: ClassVar[_HomePath] = _HomePath()
+    ghost_telemetry: ClassVar[_HomePath] = _HomePath()
 
     @contextmanager
     def writing(self) -> Iterator[RuntimeWrite]:

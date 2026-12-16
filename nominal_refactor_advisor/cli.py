@@ -33,6 +33,7 @@ from nominal_refactor_advisor.refactor_frontier import (
 )
 from nominal_refactor_advisor.type_checker_session import TypeCheckerTimingLedger
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet, flush_family_sqlite_stores
+from nominal_refactor_advisor.ghost_telemetry import record_ghost_hit
 from nominal_refactor_advisor.heavy_run_progress import StructuralProgress
 from nominal_refactor_advisor.scan_cache import ScanCache
 
@@ -5973,8 +5974,13 @@ def main(
     if len(sys.argv) >= 2 and sys.argv[1] == "query":
         return run_query_argv(tuple(sys.argv[2:]))
     if len(sys.argv) >= 2 and sys.argv[1] == "codemod":
+        sub = sys.argv[2] if len(sys.argv) >= 3 and not sys.argv[2].startswith("-") else "help"
+        record_ghost_hit(f"nra:codemod:{sub}", repo="NominalRefactorAdvisor")
         return run_codemod_argv(tuple(sys.argv[2:]))
     invocation = CliArguments.from_argv(tuple(sys.argv[1:]), execution_options=execution_options)
+    cmd_cls = invocation.selected_command_type
+    cmd_label = cmd_cls.__name__ if cmd_cls else "scan"
+    record_ghost_hit(f"nra:cli:{cmd_label}", repo="NominalRefactorAdvisor")
     request = invocation.scan_deadline_request
     if request is None:
         return _main_without_deadline(invocation)
