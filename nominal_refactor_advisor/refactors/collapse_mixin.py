@@ -1761,6 +1761,8 @@ _REGISTERING_FAMILY_BASE_NAMES: frozenset[str] = frozenset(
         "DeclaredChoice",
         "TitledChoice",
         "AutoRegisterMeta",
+        "KeyedAutoRegistry",
+        "AutoRegistry",
     }
 )
 

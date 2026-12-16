@@ -2082,6 +2082,16 @@ class RepositoryQueryIndex(_QueryIndexScope):
                     if parent in known and parent != mod.import_name:
                         upstream[mod.import_name].add(parent)
                         downstream[parent].add(mod.import_name)
+            for target_mod, imported_names, _lineno, is_top_level in mod.import_edges:
+                if not include_local and not is_top_level:
+                    continue
+                for imported_name in imported_names:
+                    if "*" in imported_name:
+                        continue
+                    submod = f"{target_mod}.{imported_name}"
+                    if submod in known and submod != mod.import_name:
+                        upstream[mod.import_name].add(submod)
+                        downstream[submod].add(mod.import_name)
         return (
             {k: tuple(sorted(v)) for k, v in upstream.items()},
             {k: tuple(sorted(v)) for k, v in downstream.items()},
