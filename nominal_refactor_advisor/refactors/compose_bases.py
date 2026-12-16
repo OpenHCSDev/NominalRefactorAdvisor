@@ -22,7 +22,7 @@ from __future__ import annotations
 import ast
 from abc import ABC, ABCMeta, abstractmethod
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import Self
 
@@ -184,6 +184,284 @@ def _explicit_metaclass_keyword_text(
     return f"metaclass={ClassHeaderSpanSourceAuthority.item_source_in(source, meta_kw.value)}"
 
 
+def _dotted_name_parts(expr: ast.expr) -> tuple[str, ...]:
+    parts: list[str] = []
+    cur: ast.expr = expr
+    while True:
+        match cur:
+            case ast.Name(id=ident):
+                parts.append(ident)
+                parts.reverse()
+                return tuple(parts)
+            case ast.Attribute(value=inner, attr=attr):
+                parts.append(attr)
+                cur = inner
+            case _:
+                return ()
+
+
+@dataclass(frozen=True, slots=True)
+class DirectBaseIntrospectionSite(ABC):
+    """One `B in ...__bases__` membership test or non-recursive `B.__subclasses__()` call."""
+
+    lineno: int
+    snippet: str
+    reason: str
+
+    @abstractmethod
+    def matched_bundle_symbols(
+        self,
+        *,
+        readers: BasesReaders,
+        parsed: ParsedModule,
+        bundle: frozenset[str],
+        lineage_by_base: Mapping[str, frozenset[str]],
+    ) -> tuple[str, ...]: ...
+
+    @abstractmethod
+    def record_query_targets(
+        self,
+        *,
+        resolve_parts: Callable[[tuple[str, ...]], str | None],
+        probed: set[str],
+        cls_probed_roots: set[str],
+    ) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ExplicitTargetIntrospectionSite(DirectBaseIntrospectionSite):
+    """Direct introspection naming a class expression (`FamilyScan in owner.__bases__`)."""
+
+    target_expr: ast.expr
+    target_parts: tuple[str, ...]
+
+    def matched_bundle_symbols(
+        self,
+        *,
+        readers: BasesReaders,
+        parsed: ParsedModule,
+        bundle: frozenset[str],
+        lineage_by_base: Mapping[str, frozenset[str]],
+    ) -> tuple[str, ...]:
+        del lineage_by_base
+        resolved = readers.named(parsed, self.target_expr)
+        if resolved is not None and resolved in bundle:
+            return (resolved,)
+        return ()
+
+    def record_query_targets(
+        self,
+        *,
+        resolve_parts: Callable[[tuple[str, ...]], str | None],
+        probed: set[str],
+        cls_probed_roots: set[str],
+    ) -> None:
+        del cls_probed_roots
+        fqn = resolve_parts(self.target_parts)
+        if fqn is not None:
+            probed.add(fqn)
+
+
+@dataclass(frozen=True, slots=True)
+class EnclosingClassIntrospectionSite(DirectBaseIntrospectionSite):
+    """Direct introspection via a `@classmethod` receiver (`cls.__subclasses__()`)."""
+
+    enclosing_class: str
+
+    def matched_bundle_symbols(
+        self,
+        *,
+        readers: BasesReaders,
+        parsed: ParsedModule,
+        bundle: frozenset[str],
+        lineage_by_base: Mapping[str, frozenset[str]],
+    ) -> tuple[str, ...]:
+        del readers, parsed, bundle
+        return tuple(
+            sym for sym, lineage in lineage_by_base.items() if self.enclosing_class in lineage
+        )
+
+    def record_query_targets(
+        self,
+        *,
+        resolve_parts: Callable[[tuple[str, ...]], str | None],
+        probed: set[str],
+        cls_probed_roots: set[str],
+    ) -> None:
+        del resolve_parts, probed
+        cls_probed_roots.add(self.enclosing_class)
+
+
+class _DirectBaseIntrospectionCollector(ast.NodeVisitor):
+    """Collect direct `__bases__` membership checks and non-recursive `__subclasses__()` calls."""
+
+    def __init__(self, module_name: str) -> None:
+        self._module_name = module_name
+        self._class_stack: list[str] = []
+        self._classmethod_cls_param = ""
+        self._recursive_subclasses_fn = False
+        self.sites: list[DirectBaseIntrospectionSite] = []
+
+    @staticmethod
+    def _function_is_recursive_subclasses_walker(
+        node: ast.FunctionDef | ast.AsyncFunctionDef,
+    ) -> bool:
+        subclasses_calls = 0
+        calls_self_name = False
+        while_walks_subclasses = False
+        for child in ast.walk(node):
+            match child:
+                case ast.Call(func=ast.Attribute(attr="__subclasses__")):
+                    subclasses_calls += 1
+                case ast.Call(func=ast.Attribute(attr=attr_name)) if attr_name == node.name:
+                    calls_self_name = True
+                case ast.Call(func=ast.Name(id=fn_name)) if fn_name == node.name:
+                    calls_self_name = True
+                case ast.While(body=loop_body):
+                    for stmt in loop_body:
+                        for sub in ast.walk(stmt):
+                            match sub:
+                                case ast.Call(func=ast.Attribute(attr="__subclasses__")):
+                                    while_walks_subclasses = True
+        if subclasses_calls >= 2:
+            return True
+        if while_walks_subclasses:
+            return True
+        return subclasses_calls >= 1 and calls_self_name
+
+    @staticmethod
+    def _is_classmethod_def(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+        for dec in node.decorator_list:
+            match dec:
+                case ast.Name(id="classmethod"):
+                    return True
+        return False
+
+    def _visit_fn(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        prev_cls_param = self._classmethod_cls_param
+        prev_recursive = self._recursive_subclasses_fn
+        self._classmethod_cls_param = ""
+        if self._class_stack and self._is_classmethod_def(node):
+            if node.args.args:
+                self._classmethod_cls_param = node.args.args[0].arg
+        self._recursive_subclasses_fn = self._function_is_recursive_subclasses_walker(node)
+        try:
+            self.generic_visit(node)
+        finally:
+            self._classmethod_cls_param = prev_cls_param
+            self._recursive_subclasses_fn = prev_recursive
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._class_stack.append(node.name)
+        try:
+            self.generic_visit(node)
+        finally:
+            self._class_stack.pop()
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._visit_fn(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._visit_fn(node)
+
+    def _record_target(
+        self,
+        expr: ast.expr,
+        lineno: int,
+        node: ast.AST,
+        reason: str,
+    ) -> None:
+        parts = _dotted_name_parts(expr)
+        if not parts:
+            return
+        snippet = ast.unparse(node)
+        if len(parts) == 1 and parts[0] == self._classmethod_cls_param:
+            enclosing = f"{self._module_name}.{'.'.join(self._class_stack)}"
+            self.sites.append(
+                EnclosingClassIntrospectionSite(lineno, snippet, reason, enclosing)
+            )
+            return
+        self.sites.append(
+            ExplicitTargetIntrospectionSite(lineno, snippet, reason, expr, parts)
+        )
+
+    def visit_Compare(self, node: ast.Compare) -> None:
+        match node:
+            case ast.Compare(
+                left=tested,
+                ops=[ast.In() | ast.NotIn()],
+                comparators=[ast.Attribute(attr="__bases__")],
+            ):
+                self._record_target(
+                    tested, node.lineno, node, "checks direct `__bases__` membership"
+                )
+        self.generic_visit(node)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if not self._recursive_subclasses_fn:
+            match node:
+                case ast.Call(func=ast.Attribute(value=recv, attr="__subclasses__")):
+                    self._record_target(
+                        recv, node.lineno, node, "enumerates direct `__subclasses__()`"
+                    )
+        self.generic_visit(node)
+
+
+def collect_direct_base_introspection_sites(
+    tree: ast.AST,
+    *,
+    module_name: str,
+) -> tuple[DirectBaseIntrospectionSite, ...]:
+    """Return direct `__bases__` membership checks and non-recursive `__subclasses__()` calls."""
+    collector = _DirectBaseIntrospectionCollector(module_name)
+    collector.visit(tree)
+    return tuple(collector.sites)
+
+
+def _direct_base_introspection_refusals(
+    snapshot: CodemodSourceSnapshot,
+    bundle: frozenset[str],
+) -> list[NeedsInput]:
+    """Refuse composing any base probed via `B in ...__bases__` or non-recursive `B.__subclasses__()`."""
+    readers = BasesReaders(snapshot)
+    verdicts = snapshot.class_overlap_verdicts
+    lineage_by_base: dict[str, frozenset[str]] = {}
+    for sym in bundle:
+        try:
+            lineage_by_base[sym] = frozenset(verdicts.linearized(sym))
+        except (ValueError, NeedsInput):
+            lineage_by_base[sym] = frozenset((sym,))
+
+    refusals: list[NeedsInput] = []
+    seen_keys: set[tuple[str, int, str]] = set()
+    for parsed in snapshot.parsed_modules:
+        if "__bases__" not in parsed.source and "__subclasses__" not in parsed.source:
+            continue
+        for site in collect_direct_base_introspection_sites(
+            parsed.module, module_name=parsed.module_name
+        ):
+            for sym in site.matched_bundle_symbols(
+                readers=readers,
+                parsed=parsed,
+                bundle=bundle,
+                lineage_by_base=lineage_by_base,
+            ):
+                key = (parsed.file_path, site.lineno, sym)
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
+                base_name = sym.rpartition(".")[2]
+                refusals.append(
+                    NeedsInput(
+                        f"{parsed.file_path}:{site.lineno} `{site.snippet}` {site.reason} for "
+                        f"`{base_name}`; composing `{base_name}` into a composite base would "
+                        "hijack or replace its direct subclasses",
+                        NeededInput.PROOF,
+                    )
+                )
+    return refusals
+
+
 @dataclass(frozen=True)
 class BaseBundle:
     """Bases every source class lists, in the one order they all list them."""
@@ -248,6 +526,7 @@ class BaseBundle:
                     )
                 )
         NeedsInput.refuse_all(generic_refusals)
+        NeedsInput.refuse_all(_direct_base_introspection_refusals(snapshot, bundle))
         return cls(classes, orders[0])
 
     def require_inert_creation(
@@ -415,6 +694,7 @@ class CompositeSlot:
     ) -> Self:
         listed = ListedBases.of(snapshot, owner)
         listed.bundle_order(bundle)
+        NeedsInput.refuse_all(_direct_base_introspection_refusals(snapshot, bundle))
         composite_listed = ListedBases.of(snapshot, composite)
         owner_type_args = dict(listed.bundle_type_args(bundle))
         composite_type_args = dict(composite_listed.bundle_type_args(bundle))

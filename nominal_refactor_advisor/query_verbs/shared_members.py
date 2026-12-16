@@ -26,6 +26,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import ClassVar, cast
+from weakref import finalize
 
 from metaclass_registry import AutoRegisterMeta
 
@@ -38,6 +39,9 @@ from nominal_refactor_advisor.query_verbs.base import (
     MergedSiblingsQueryVerbMixin,
     PlanEmittingQueryMixin,
     SubtreeScopedQueryVerb,
+)
+from nominal_refactor_advisor.refactors.compose_bases import (
+    collect_direct_base_introspection_sites,
 )
 
 
@@ -363,6 +367,71 @@ class MemberKind(SharedKind):
         yield from MethodKind.declarations(index, record)
 
 
+_INTROSPECTED_BASES_CACHE: dict[int, frozenset[str]] = {}
+
+
+def _resolve_target_parts_fqn(
+    index: RepositoryQueryIndex,
+    module_name: str,
+    parts: tuple[str, ...],
+    import_bindings: Mapping[str, str],
+) -> str | None:
+    if len(parts) == 1:
+        ident = parts[0]
+        local_fqn = f"{module_name}.{ident}"
+        if local_fqn in index.classes_by_fqn:
+            return local_fqn
+        imported = import_bindings.get(ident)
+        if imported is not None:
+            return index._resolve_class_fqn(imported) or imported
+        return index._resolve_class_fqn(ident)
+    imported_root = import_bindings.get(parts[0])
+    if imported_root is not None:
+        candidate = ".".join((imported_root, *parts[1:]))
+        return index._resolve_class_fqn(candidate) or candidate
+    dotted = ".".join(parts)
+    return index._resolve_class_fqn(dotted)
+
+
+def _direct_base_introspected_fqns(index: RepositoryQueryIndex) -> frozenset[str]:
+    """Bases probed via `B in ...__bases__` or non-recursive `B.__subclasses__()` in `index`."""
+    index_id = id(index)
+    cached = _INTROSPECTED_BASES_CACHE.get(index_id)
+    if cached is not None:
+        return cached
+    probed: set[str] = set()
+    cls_probed_roots: set[str] = set()
+    for module_name, mod_rec in index.modules_by_name.items():
+        snap = index.module_source_snapshot(module_name)
+        text = snap.source_text.text
+        if "__bases__" not in text and "__subclasses__" not in text:
+            continue
+        tree = index.module_source_tree(snap)
+        bindings = dict(mod_rec.top_import_bindings)
+
+        def _resolve_parts(
+            parts: tuple[str, ...],
+            _module_name: str = module_name,
+            _bindings: Mapping[str, str] = bindings,
+        ) -> str | None:
+            return _resolve_target_parts_fqn(index, _module_name, parts, _bindings)
+
+        for site in collect_direct_base_introspection_sites(tree, module_name=module_name):
+            site.record_query_targets(
+                resolve_parts=_resolve_parts,
+                probed=probed,
+                cls_probed_roots=cls_probed_roots,
+            )
+    for root in cls_probed_roots:
+        probed.add(root)
+        for subclass in index.all_subclasses(root):
+            probed.add(subclass.fqn)
+    result = frozenset(probed)
+    _INTROSPECTED_BASES_CACHE[index_id] = result
+    finalize(index, _INTROSPECTED_BASES_CACHE.pop, index_id, None)
+    return result
+
+
 class BaseKind(SharedKind):
     """Direct bases: equal when they resolve to the same class."""
 
@@ -437,9 +506,9 @@ class BaseKind(SharedKind):
     def declarations(
         cls, index: RepositoryQueryIndex, record: QueryClassRecord
     ) -> Iterator[Declaration]:
-        del index
+        introspected = _direct_base_introspected_fqns(index)
         for base in record.resolved_bases:
-            if base in cls._UNCOMPOSABLE_BASES:
+            if base in cls._UNCOMPOSABLE_BASES or base in introspected:
                 continue
             yield Declaration(base.rsplit(".", 1)[-1], base, loc=0)
 
