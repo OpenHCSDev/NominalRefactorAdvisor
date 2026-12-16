@@ -10036,6 +10036,10 @@ class ClassCreationOrderProof:
                 continue
             metaclass = self.metaclasses.declaration_for(reference, module_name)
             if metaclass is None:
+                if len(reference.source_parts) == 1 and InstalledModule.is_stub_c_extension_metaclass_alias(
+                    reference.source_parts[0], module_name
+                ):
+                    continue
                 raise NeedsInput(
                     f"metaclass `{qualified or '.'.join(reference.source_parts)}` has no source "
                     "the scan or an installed module holds",

@@ -32,6 +32,7 @@ from nominal_refactor_advisor.submission_inputs import (
     SubmittedInputReceipt,
     SubmittedSourceCorpus,
 )
+from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
 from nominal_refactor_advisor.sdk_environment import SdkEnvironment
 
@@ -70,6 +71,7 @@ class HeavyRequest(AdmittedInLane, ABC):
 
     argv: tuple[str, ...]
     cwd: str = field(default_factory=os.getcwd)
+    virtual_env: str | None = field(default_factory=lambda: os.environ.get("VIRTUAL_ENV"))
     code: str = field(default_factory=code_identity)
     operation: OperationIdentity = field(default_factory=OperationIdentity.new)
 
@@ -91,8 +93,9 @@ class HeavyRequest(AdmittedInLane, ABC):
 
     def invoke(self) -> int:
         """Execute this request once inside its admitted worker."""
-        cli = cast(_Cli, import_module('.cli', __package__))
-        return cli.main(hard_exit_on_deadline=False)
+        with InstalledModule.with_virtual_env(self.virtual_env):
+            cli = cast(_Cli, import_module('.cli', __package__))
+            return cli.main(hard_exit_on_deadline=False)
 
     def source(self) -> str:
         """This request as Python source, which the server executes to rebuild it."""
@@ -150,7 +153,7 @@ class AnalysisRequest(CapturedSourceRequest):
     execution_options: ExecutionOptions
 
     def invoke(self) -> int:
-        with self.scope.activated():
+        with InstalledModule.with_virtual_env(self.virtual_env), self.scope.activated():
             return self.execution_options.invoke()
 
     def memory_workload_identity(

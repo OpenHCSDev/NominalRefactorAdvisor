@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import os
 import sys
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager
@@ -61,9 +62,12 @@ class InstalledModule:
     _repo_root: ClassVar[ContextVar[Path | None]] = ContextVar(
         "installed_module_repo_root", default=None
     )
+    _virtual_env: ClassVar[ContextVar[str | None]] = ContextVar(
+        "installed_module_virtual_env", default=None
+    )
     _family_items_cache: ClassVar[
         dict[
-            tuple[str, type[CollectedFamily[object]], bool, Path | None, Path | None],
+            tuple[str, type[CollectedFamily[object]], bool, Path | None, str | None, Path | None],
             tuple[object, ...] | None,
         ]
     ] = {}
@@ -78,6 +82,21 @@ class InstalledModule:
     @classmethod
     def current_repo_root(cls) -> Path | None:
         return cls._repo_root.get()
+
+    @classmethod
+    def current_virtual_env(cls) -> str | None:
+        return cls._virtual_env.get() or os.environ.get("VIRTUAL_ENV")
+
+    @classmethod
+    @contextmanager
+    def with_virtual_env(cls, virtual_env: str | None) -> Iterator[None]:
+        """Use `virtual_env`'s site-packages for external module lookup within this scope."""
+
+        token = cls._virtual_env.set(virtual_env)
+        try:
+            yield
+        finally:
+            cls._virtual_env.reset(token)
 
     @classmethod
     def current_family_cache_dir(cls) -> Path | None:
@@ -240,6 +259,23 @@ class InstalledModule:
                     yield directory.resolve()
 
     @staticmethod
+    @lru_cache(maxsize=16)
+    def _virtual_env_site_packages(virtual_env: str) -> tuple[str, ...]:
+        venv_lib = Path(virtual_env) / "lib"
+        if not venv_lib.is_dir():
+            return ()
+        found: list[str] = []
+        seen: set[str] = set()
+        for site_packages in sorted(venv_lib.glob("python*/site-packages")):
+            if site_packages.is_dir():
+                for directory in (site_packages, *InstalledModule._pth_directories(site_packages)):
+                    text = str(directory)
+                    if text not in seen:
+                        seen.add(text)
+                        found.append(text)
+        return tuple(found)
+
+    @staticmethod
     def source_path(module_name: str, repo_root: Path | None = None) -> Path | None:
         """The file a module name selects: a sibling package inside the enclosing
         repository root (for non-stdlib names), or the top package through
@@ -252,13 +288,20 @@ class InstalledModule:
             None if raw_root is None else DeclaredRoot.enclosing_repo_root(raw_root)
         )
         spec = None
-        if effective_root is not None and top not in sys.stdlib_module_names:
-            sibling = DeclaredRoot.module_file(effective_root, module_name)
-            if sibling is not None:
-                return sibling
-            venv_paths = InstalledModule._repo_venv_site_packages(effective_root)
-            if venv_paths:
-                spec = PathFinder.find_spec(top, venv_paths)
+        if top not in sys.stdlib_module_names:
+            if effective_root is not None:
+                sibling = DeclaredRoot.module_file(effective_root, module_name)
+                if sibling is not None:
+                    return sibling
+                venv_paths = InstalledModule._repo_venv_site_packages(effective_root)
+                if venv_paths:
+                    spec = PathFinder.find_spec(top, venv_paths)
+            if spec is None or (spec.origin is None and not spec.submodule_search_locations):
+                active_venv = InstalledModule.current_virtual_env()
+                if active_venv:
+                    active_paths = InstalledModule._virtual_env_site_packages(active_venv)
+                    if active_paths:
+                        spec = PathFinder.find_spec(top, active_paths)
         if spec is None or (spec.origin is None and not spec.submodule_search_locations):
             spec = PathFinder.find_spec(top)
         if spec is None or spec.origin is None and not spec.submodule_search_locations:
@@ -302,13 +345,14 @@ class InstalledModule:
     @staticmethod
     @lru_cache(maxsize=128)
     def _located_source(
-        module_name: str, stub: bool, repo_root: Path | None
+        module_name: str, stub: bool, repo_root: Path | None, virtual_env: str | None
     ) -> tuple[Path, str] | None:
-        path = (
-            InstalledModule.stub_path(module_name, repo_root=repo_root)
-            if stub
-            else InstalledModule.source_path(module_name, repo_root=repo_root)
-        )
+        with InstalledModule.with_virtual_env(virtual_env):
+            path = (
+                InstalledModule.stub_path(module_name, repo_root=repo_root)
+                if stub
+                else InstalledModule.source_path(module_name, repo_root=repo_root)
+            )
         return None if path is None else (path, path.read_text())
 
     @staticmethod
@@ -321,7 +365,9 @@ class InstalledModule:
         effective_root = (
             None if raw_root is None else DeclaredRoot.enclosing_repo_root(raw_root)
         )
-        return InstalledModule._located_source(module_name, stub, effective_root)
+        return InstalledModule._located_source(
+            module_name, stub, effective_root, InstalledModule.current_virtual_env()
+        )
 
     @staticmethod
     def parse_located(
@@ -350,12 +396,14 @@ class InstalledModule:
         or they are collected from the parsed source and stored there."""
 
         effective_root = repo_root if repo_root is not None else cls._repo_root.get()
+        active_venv = cls.current_virtual_env()
         cache_dir = cls.current_family_cache_dir()
         cache_key = (
             module_name,
             cast(type[CollectedFamily[object]], family),
             stub,
             effective_root,
+            active_venv,
             cache_dir,
         )
         if cache_key in cls._family_items_cache:
@@ -387,9 +435,9 @@ class InstalledModule:
     @staticmethod
     @lru_cache(maxsize=64)
     def _parsed(
-        module_name: str, stub: bool, repo_root: Path | None
+        module_name: str, stub: bool, repo_root: Path | None, virtual_env: str | None
     ) -> ParsedModule | None:
-        located = InstalledModule._located_source(module_name, stub, repo_root)
+        located = InstalledModule._located_source(module_name, stub, repo_root, virtual_env)
         if located is None:
             return None
         path, source = located
@@ -402,7 +450,48 @@ class InstalledModule:
         """The module parsed from its installed or sibling-repo source, or None."""
 
         effective_root = repo_root if repo_root is not None else InstalledModule._repo_root.get()
-        return InstalledModule._parsed(module_name, stub, effective_root)
+        return InstalledModule._parsed(
+            module_name, stub, effective_root, InstalledModule.current_virtual_env()
+        )
+
+    @staticmethod
+    def is_stub_c_extension_metaclass_alias(alias_name: str, module_name: str) -> bool:
+        """Whether `alias_name` in `module_name` is a module-level alias
+        `Alias = type(ExtClass)` whose target is imported from a stub-only
+        C-extension module (e.g. `_QtMetaclass = type(QObject)` -> `Shiboken.ObjectType`)."""
+
+        parsed = InstalledModule.parsed(module_name)
+        if parsed is None:
+            return False
+        target_name: str | None = None
+        for stmt in parsed.module.body:
+            match stmt:
+                case ast.Assign(
+                    targets=[ast.Name(id=lhs)],
+                    value=ast.Call(
+                        func=ast.Name(id="type"),
+                        args=[ast.Name(id=rhs)],
+                        keywords=[],
+                    ),
+                ) if lhs == alias_name:
+                    target_name = rhs
+                    break
+        if target_name is None:
+            return False
+        imported_module: str | None = None
+        for stmt in parsed.module.body:
+            if isinstance(stmt, ast.ImportFrom) and stmt.module:
+                for alias in stmt.names:
+                    bound = alias.asname or alias.name
+                    if bound == target_name:
+                        imported_module = stmt.module
+                        break
+            if imported_module is not None:
+                break
+        if imported_module is None:
+            return False
+        source = InstalledModule.source_path(imported_module)
+        return source is not None and source.suffix == STUB_SUFFIX
 
     @classmethod
     def clear_caches(cls) -> None:
@@ -410,6 +499,7 @@ class InstalledModule:
 
         cls._linked_worktree_main_root.cache_clear()
         cls._repo_venv_site_packages.cache_clear()
+        cls._virtual_env_site_packages.cache_clear()
         cls._located_source.cache_clear()
         cls._parsed.cache_clear()
         cls._family_items_cache.clear()
