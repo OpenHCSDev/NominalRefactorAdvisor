@@ -1814,152 +1814,142 @@ class _PositionalSlot(_ParameterSlot):
         return tuple(call.args[start : start + 1]) if start >= 0 else ()
 
 
-class _PassedParameter:
-    """A parameter of a function or method that a value passes straight through."""
+HOPS: int = 3
 
-    HOPS: ClassVar[int] = 3
+def passed_parameter_literals(
+    snapshot: CodemodSourceSnapshot, parsed: ParsedModule, value: ast.expr, hop: int = 0
+) -> tuple[str, ...] | None:
+    """The literals a parameter is ever given, when `value` is that parameter passed
+    straight through (`json_report_alias(source_name)` building the field from its own
+    argument): its literal default and what every call passes for it, following a
+    caller that passes its own parameter on, up to `HOPS` deep. A module-level
+    function's calls are those its binding reaches; a method's are the calls its
+    family answers, each receiver typed. None when any of those is not a literal,
+    the function rebinds the parameter, or a call cannot be typed."""
 
-    @classmethod
-    def literals(
-        cls, snapshot: CodemodSourceSnapshot, parsed: ParsedModule, value: ast.expr, hop: int = 0
-    ) -> tuple[str, ...] | None:
-        """The literals a parameter is ever given, when `value` is that parameter passed
-        straight through (`json_report_alias(source_name)` building the field from its own
-        argument): its literal default and what every call passes for it, following a
-        caller that passes its own parameter on, up to `HOPS` deep. A module-level
-        function's calls are those its binding reaches; a method's are the calls its
-        family answers, each receiver typed. None when any of those is not a literal,
-        the function rebinds the parameter, or a call cannot be typed."""
+    name = ExpressionReference.decoded(value).identifier
+    index = parsed.fact(ModuleNodeIndex)
+    function = next(FunctionDefinition.within((index.scope_of(value),)), None)
+    if name is None or function is None:
+        return None
+    if hop > HOPS:
+        return None
+    slots = _ParameterSlot.of(function, name)
+    if not slots or name in _rebound_names(function):
+        return None
+    callers = _callers(snapshot, parsed, index, function)
+    if callers is None:
+        return None
+    collected: list[str] = []
+    for given in (
+        _default(function, name),
+        *(_passed_parameter_given(snapshot, module, call, slots[0], bound, hop) for module, call, bound in callers),
+    ):
+        if given is None:
+            return None
+        collected.extend(given)
+    return tuple(collected)
 
-        name = ExpressionReference.decoded(value).identifier
-        index = parsed.fact(ModuleNodeIndex)
-        function = next(FunctionDefinition.within((index.scope_of(value),)), None)
-        if name is None or function is None:
-            return None
-        if hop > cls.HOPS:
-            return None
-        slots = _ParameterSlot.of(function, name)
-        if not slots or name in _rebound_names(function):
-            return None
-        callers = cls._callers(snapshot, parsed, index, function)
-        if callers is None:
-            return None
-        collected: list[str] = []
-        for given in (
-            cls._default(function, name),
-            *(cls._given(snapshot, module, call, slots[0], bound, hop) for module, call, bound in callers),
-        ):
-            if given is None:
-                return None
-            collected.extend(given)
-        return tuple(collected)
+def _callers(
+    snapshot: CodemodSourceSnapshot, parsed: ParsedModule, index: ModuleNodeIndex, function: FunctionDefinition
+) -> tuple[tuple[ParsedModule, ast.Call, int], ...] | None:
+    """Every call of `function`, with how many leading parameters its receiver fills;
+    None for a nested function or a method call that cannot be typed."""
 
-    @classmethod
-    def _callers(
-        cls, snapshot: CodemodSourceSnapshot, parsed: ParsedModule, index: ModuleNodeIndex, function: FunctionDefinition
-    ) -> tuple[tuple[ParsedModule, ast.Call, int], ...] | None:
-        """Every call of `function`, with how many leading parameters its receiver fills;
-        None for a nested function or a method call that cannot be typed."""
-
-        owner = index.scope_of(cast(ast.AST, function))
-        owner_class = next(ClassDefinition.within((owner,)), None)
-        if owner_class is not None:
-            bound = 0 if cls._is_static(function) else 1
-            calls = cls._method_calls(snapshot, parsed, owner_class, function)
-            return None if calls is None else tuple((module, call, bound) for module, call in calls)
-        if owner is not None:
-            return None
-        qualified = f"{parsed.module_name}.{function.name}"
-        proof = snapshot.module_binding_proof
-        return tuple(
-            (module, call, 0)
-            for module in snapshot.parsed_modules
-            if function.name in module.source
-            for _index, call in module.syntax_index.indexed_nodes_of_type(ast.Call)
-            for witness in (
-                proof.reference_or_builtin_witness_at(
-                    module, ExpressionReference.decoded(call.func).referenced, line=call.lineno
-                ),
-            )
-            if witness is not None and witness.qualified_name == qualified
+    owner = index.scope_of(cast(ast.AST, function))
+    owner_class = next(ClassDefinition.within((owner,)), None)
+    if owner_class is not None:
+        bound = 0 if _is_static(function) else 1
+        calls = _method_calls(snapshot, parsed, owner_class, function)
+        return None if calls is None else tuple((module, call, bound) for module, call in calls)
+    if owner is not None:
+        return None
+    qualified = f"{parsed.module_name}.{function.name}"
+    proof = snapshot.module_binding_proof
+    return tuple(
+        (module, call, 0)
+        for module in snapshot.parsed_modules
+        if function.name in module.source
+        for _index, call in module.syntax_index.indexed_nodes_of_type(ast.Call)
+        for witness in (
+            proof.reference_or_builtin_witness_at(
+                module, ExpressionReference.decoded(call.func).referenced, line=call.lineno
+            ),
         )
+        if witness is not None and witness.qualified_name == qualified
+    )
 
-    @classmethod
-    def _given(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        module: ParsedModule,
-        call: ast.Call,
-        slot: _ParameterSlot,
-        bound: int,
-        hop: int,
-    ) -> tuple[str, ...] | None:
-        """What one call gives the parameter: nothing, a literal, or what the caller's own
-        parameter is given when it passes that straight on."""
+def _passed_parameter_given(
+    snapshot: CodemodSourceSnapshot,
+    module: ParsedModule,
+    call: ast.Call,
+    slot: _ParameterSlot,
+    bound: int,
+    hop: int,
+) -> tuple[str, ...] | None:
+    """What one call gives the parameter: nothing, a literal, or what the caller's own
+    parameter is given when it passes that straight on."""
 
-        keywords = CallKeywords.of(call.keywords)
-        if any(StarredArgument.within(call.args)) or keywords.splats:
-            return None
-        collected: list[str] = []
-        for passed in slot.passed_at(call, bound):
-            given = CompactValueExpression.project(passed).constant_strings or cls.literals(
-                snapshot, module, passed, hop + 1
-            )
-            if given is None:
-                return None
-            collected.extend(given)
-        return tuple(collected)
-
-    @staticmethod
-    def _default(function: FunctionDefinition, name: str) -> tuple[str, ...] | None:
-        """The literal default the parameter takes, none without a default, None when the
-        default is not a literal."""
-
-        arguments = function.args
-        positional = [*arguments.posonlyargs, *arguments.args]
-        pairs = [
-            *zip(positional[len(positional) - len(arguments.defaults) :], arguments.defaults),
-            *zip(arguments.kwonlyargs, arguments.kw_defaults),
-        ]
-        defaults = [default for argument, default in pairs if argument.arg == name and default is not None]
-        literals = tuple(literal for default in defaults for literal in CompactValueExpression.project(default).constant_strings)
-        return None if len(literals) != len(defaults) else literals
-
-    @staticmethod
-    def _is_static(function: FunctionDefinition) -> bool:
-        return any(ExpressionReference.decoded(decorator).attribute_chain == ("staticmethod",) for decorator in function.decorator_list)
-
-    @staticmethod
-    def _method_calls(
-        snapshot: CodemodSourceSnapshot,
-        parsed: ParsedModule,
-        owner_class: ClassDefinition,
-        function: FunctionDefinition,
-    ) -> tuple[tuple[ParsedModule, ast.Call], ...] | None:
-        """The calls the method's family answers, each receiver typed; None when one
-        cannot be typed."""
-
-        qualnames = [
-            indexed.qualname
-            for indexed in snapshot.compact_class_index.classes_by_symbol.values()
-            if indexed.file_path == parsed.file_path and indexed.line == owner_class.lineno
-        ]
-        if len(qualnames) != 1:
-            return None
-        target = ResolvedClassTarget.from_rewrite_target(
-            snapshot, SourceRewriteTarget.for_symbol(parsed.file_path, qualnames[0])
+    keywords = CallKeywords.of(call.keywords)
+    if any(StarredArgument.within(call.args)) or keywords.splats:
+        return None
+    collected: list[str] = []
+    for passed in slot.passed_at(call, bound):
+        given = CompactValueExpression.project(passed).constant_strings or passed_parameter_literals(
+            snapshot, module, passed, hop + 1
         )
-        try:
-            uses = AnsweredMethod(snapshot, target, cast(ast.FunctionDef, function)).answering_calls()
-        except ValueError:
-            # The calls are unproven (an untyped receiver, a `super()` read): what the
-            # parameter is given stays open.
+        if given is None:
             return None
-        return tuple(
-            (snapshot.parsed_module_for_source_path(use.file_path), use.call)
-            for use in uses
-            if isinstance(use, MethodCall)
-        )
+        collected.extend(given)
+    return tuple(collected)
+
+def _default(function: FunctionDefinition, name: str) -> tuple[str, ...] | None:
+    """The literal default the parameter takes, none without a default, None when the
+    default is not a literal."""
+
+    arguments = function.args
+    positional = [*arguments.posonlyargs, *arguments.args]
+    pairs = [
+        *zip(positional[len(positional) - len(arguments.defaults) :], arguments.defaults),
+        *zip(arguments.kwonlyargs, arguments.kw_defaults),
+    ]
+    defaults = [default for argument, default in pairs if argument.arg == name and default is not None]
+    literals = tuple(literal for default in defaults for literal in CompactValueExpression.project(default).constant_strings)
+    return None if len(literals) != len(defaults) else literals
+
+def _is_static(function: FunctionDefinition) -> bool:
+    return any(ExpressionReference.decoded(decorator).attribute_chain == ("staticmethod",) for decorator in function.decorator_list)
+
+def _method_calls(
+    snapshot: CodemodSourceSnapshot,
+    parsed: ParsedModule,
+    owner_class: ClassDefinition,
+    function: FunctionDefinition,
+) -> tuple[tuple[ParsedModule, ast.Call], ...] | None:
+    """The calls the method's family answers, each receiver typed; None when one
+    cannot be typed."""
+
+    qualnames = [
+        indexed.qualname
+        for indexed in snapshot.compact_class_index.classes_by_symbol.values()
+        if indexed.file_path == parsed.file_path and indexed.line == owner_class.lineno
+    ]
+    if len(qualnames) != 1:
+        return None
+    target = ResolvedClassTarget.from_rewrite_target(
+        snapshot, SourceRewriteTarget.for_symbol(parsed.file_path, qualnames[0])
+    )
+    try:
+        uses = AnsweredMethod(snapshot, target, cast(ast.FunctionDef, function)).answering_calls()
+    except ValueError:
+        # The calls are unproven (an untyped receiver, a `super()` read): what the
+        # parameter is given stays open.
+        return None
+    return tuple(
+        (snapshot.parsed_module_for_source_path(use.file_path), use.call)
+        for use in uses
+        if isinstance(use, MethodCall)
+    )
 
 
 def _rebound_names(function: FunctionDefinition) -> frozenset[str]:
@@ -1996,7 +1986,7 @@ class _PassedName(_LookupNames):
         )
         return method.snapshot.derived(
             cache_key,
-            lambda: _PassedParameter.literals(
+            lambda: passed_parameter_literals(
                 method.snapshot,
                 method.snapshot.parsed_module_for_source_path(self.file_path),
                 self.expression,
@@ -2167,7 +2157,7 @@ class FieldWalk:
                 pass
             case _:
                 return None
-        if AttributeLookup.module_lookup_callee(call.callee.referenced) not in AttributeLookup.OBJECT_LOOKUPS:
+        if module_lookup_callee(call.callee.referenced) not in OBJECT_LOOKUPS:
             return None
         return lookup
 
@@ -2216,7 +2206,7 @@ class _DynamicAttributeLookupFact(ParsedModuleFact):
         source = module.source
         if not any(
             token in source
-            for token in (*AttributeLookup.LOOKUPS, "__dict__", "vars")
+            for token in (*LOOKUPS, "__dict__", "vars")
         ):
             return cls((), (), (), ())
         syntax_index = module.syntax_index
@@ -2253,14 +2243,14 @@ class _DynamicAttributeLookupFact(ParsedModuleFact):
             if site is not None:
                 namespaces.append(site)
                 continue
-            callee_name = AttributeLookup.module_lookup_callee(
+            callee_name = module_lookup_callee(
                 call.func,
                 builtins_aliases=frozenset(builtins_aliases),
                 operator_aliases=frozenset(operator_aliases),
             )
             if callee_name is None:
                 continue
-            names = AttributeLookup.name_arguments_for_callee(call, callee_name)
+            names = name_arguments_for_callee(call, callee_name)
             if not names or all(isinstance(name, ast.Constant) for name in names):
                 continue
             where = f"{module.file_path}:{call.lineno}"
@@ -2269,7 +2259,7 @@ class _DynamicAttributeLookupFact(ParsedModuleFact):
             lookup_names = (
                 _EnumeratedFieldName() if call in enumerating_lookups else _LookupNames.of(module, names, node_index)
             )
-            if callee_name in AttributeLookup.NAME_LOOKUPS:
+            if callee_name in NAME_LOOKUPS:
                 parent = node_index.parents.get(call)
                 if (
                     isinstance(parent, ast.Call)
@@ -2436,7 +2426,7 @@ class _FieldLiteralNames:
         collected: list[str] = []
         for value in values:
             literal = CompactValueExpression.project(value).constant_string
-            given = (literal,) if literal is not None else _PassedParameter.literals(self.snapshot, parsed, value)
+            given = (literal,) if literal is not None else passed_parameter_literals(self.snapshot, parsed, value)
             if given is None:
                 return None
             collected.extend(given)
@@ -3640,59 +3630,51 @@ class AnsweredField(AnsweredMethod):
         return AnsweredUse(site.file_path, site.attribute)
 
 
-class AttributeLookup:
-    """The calls that reach an attribute by its name as a value."""
+OBJECT_LOOKUPS: frozenset[str] = frozenset({"getattr", "hasattr", "setattr", "delattr"})
 
-    OBJECT_LOOKUPS: ClassVar[frozenset[str]] = frozenset({"getattr", "hasattr", "setattr", "delattr"})
-    """Lookups that take an object, then the attribute name."""
-    NAME_LOOKUPS: ClassVar[frozenset[str]] = frozenset({"attrgetter", "methodcaller"})
-    """Lookups that take only attribute names (methodcaller: one, then call arguments)."""
-    LOOKUPS: ClassVar[frozenset[str]] = OBJECT_LOOKUPS | NAME_LOOKUPS
+NAME_LOOKUPS: frozenset[str] = frozenset({"attrgetter", "methodcaller"})
 
-    @staticmethod
-    def callee_name(func: ast.expr) -> str | None:
-        match func:
-            case ast.Name(id=name) | ast.Attribute(attr=name):
-                return name
-        return None
+LOOKUPS: frozenset[str] = OBJECT_LOOKUPS | NAME_LOOKUPS
 
-    @classmethod
-    def module_lookup_callee(
-        cls,
-        func: ast.expr,
-        *,
-        builtins_aliases: frozenset[str] = frozenset({"builtins"}),
-        operator_aliases: frozenset[str] = frozenset({"operator"}),
-    ) -> str | None:
-        """Return the lookup name when `func` calls `builtins`/`operator` directly, not a method like `self.getattr`."""
+def attribute_lookup_callee_name(func: ast.expr) -> str | None:
+    match func:
+        case ast.Name(id=name) | ast.Attribute(attr=name):
+            return name
+    return None
 
-        match func:
-            case ast.Name(id=name) if name in cls.LOOKUPS:
-                return name
-            case ast.Attribute(value=ast.Name(id=owner), attr=name) if (
-                (name in cls.OBJECT_LOOKUPS and owner in builtins_aliases)
-                or (name in cls.NAME_LOOKUPS and owner in operator_aliases)
-            ):
-                return name
-        return None
+def module_lookup_callee(
+    func: ast.expr,
+    *,
+    builtins_aliases: frozenset[str] = frozenset({"builtins"}),
+    operator_aliases: frozenset[str] = frozenset({"operator"}),
+) -> str | None:
+    """Return the lookup name when `func` calls `builtins`/`operator` directly, not a method like `self.getattr`."""
 
-    @classmethod
-    def name_arguments_for_callee(cls, call: ast.Call, callee: str | None) -> list[ast.expr]:
-        """The arguments a lookup reads as attribute names for an already-classified callee."""
+    match func:
+        case ast.Name(id=name) if name in LOOKUPS:
+            return name
+        case ast.Attribute(value=ast.Name(id=owner), attr=name) if (
+            (name in OBJECT_LOOKUPS and owner in builtins_aliases)
+            or (name in NAME_LOOKUPS and owner in operator_aliases)
+        ):
+            return name
+    return None
 
-        if callee in cls.OBJECT_LOOKUPS:
-            return call.args[1:2]
-        if callee == "methodcaller":
-            return call.args[:1]
-        if callee in cls.NAME_LOOKUPS:
-            return list(call.args)
-        return []
+def name_arguments_for_callee(call: ast.Call, callee: str | None) -> list[ast.expr]:
+    """The arguments a lookup reads as attribute names for an already-classified callee."""
 
-    @classmethod
-    def name_arguments(cls, call: ast.Call) -> list[ast.expr]:
-        """The arguments a lookup reads as attribute names; none for any other call."""
+    if callee in OBJECT_LOOKUPS:
+        return call.args[1:2]
+    if callee == "methodcaller":
+        return call.args[:1]
+    if callee in NAME_LOOKUPS:
+        return list(call.args)
+    return []
 
-        return cls.name_arguments_for_callee(call, cls.module_lookup_callee(call.func))
+def name_arguments(call: ast.Call) -> list[ast.expr]:
+    """The arguments a lookup reads as attribute names; none for any other call."""
+
+    return name_arguments_for_callee(call, module_lookup_callee(call.func))
 
 
 def _namespace_lookup(node: ast.AST) -> tuple[ast.expr, ast.expr] | None:
@@ -3973,7 +3955,7 @@ def dynamic_access(node: ast.AST, name: str) -> bool:
 
     return isinstance(node, ast.Call) and any(
         isinstance(argument, ast.Constant) and argument.value == name
-        for argument in AttributeLookup.name_arguments(node)
+        for argument in name_arguments(node)
     )
 
 

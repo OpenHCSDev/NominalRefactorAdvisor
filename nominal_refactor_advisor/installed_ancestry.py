@@ -16,7 +16,7 @@ from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
 from nominal_refactor_advisor.class_index import (
     CompactIndexedClass,
     CompactRepositoryPublicExposureIndex,
-    InstalledClassDeclarations,
+    installed_class_declarations_declaration,
 )
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.role_suffixes import NameDispatchConvention
@@ -174,7 +174,7 @@ def installed_external_ancestry(
 
     if qualified_name in cache:
         return cache[qualified_name]
-    root = InstalledClassDeclarations.declaration(qualified_name, unscanned)
+    root = installed_class_declarations_declaration(qualified_name, unscanned)
     if root is None:
         cache[qualified_name] = None
         return None
@@ -196,7 +196,7 @@ def installed_external_ancestry(
             seen.add(base_name)
             if base_name.rsplit(".", 1)[-1] in _TRIVIAL_EXTERNAL_BASE_SIMPLE_NAMES:
                 continue
-            resolved_base = InstalledClassDeclarations.declaration(base_name, unscanned)
+            resolved_base = installed_class_declarations_declaration(base_name, unscanned)
             if resolved_base is None:
                 cache[qualified_name] = None
                 return None
@@ -266,7 +266,7 @@ def external_method_declares_plural_return(
     `method_name` with a variable-length plural collection return annotation
     (such as `tuple[T, ...]` or `Sequence[T]`)."""
 
-    root = InstalledClassDeclarations.declaration(qualified_name, unscanned)
+    root = installed_class_declarations_declaration(qualified_name, unscanned)
     if root is None:
         return False
     pending: list[CompactIndexedClass] = [root]
@@ -296,7 +296,7 @@ def external_method_declares_plural_return(
             seen.add(base_name)
             if base_name.rsplit(".", 1)[-1] in _TRIVIAL_EXTERNAL_BASE_SIMPLE_NAMES:
                 continue
-            resolved_base = InstalledClassDeclarations.declaration(base_name, unscanned)
+            resolved_base = installed_class_declarations_declaration(base_name, unscanned)
             if resolved_base is not None:
                 pending.append(resolved_base)
     return False

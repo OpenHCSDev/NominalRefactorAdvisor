@@ -3408,7 +3408,7 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
             # A module the scan holds is read from the scan, never an installed copy.
             if qualified_name.rpartition(".")[0] in scanned_modules:
                 return None
-            return InstalledClassDeclarations.declaration(qualified_name, unscanned)
+            return installed_class_declarations_declaration(qualified_name, unscanned)
 
         return ClassMroAuthority(self.classes_by_symbol, DeclaredBases(installed))
 
@@ -8361,7 +8361,7 @@ class FieldDeclarationIndex:
 
         if qualified_name in self.named_classes:
             return self.named_classes[qualified_name]
-        found = InstalledClassDeclarations.declaration(qualified_name, self.classes.exposure)
+        found = installed_class_declarations_declaration(qualified_name, self.classes.exposure)
         resolved = None if found is None else self.classes.scanned.get(found.symbol, found)
         self.named_classes[qualified_name] = resolved
         return resolved
@@ -9436,390 +9436,365 @@ STATIC_METHOD_DECORATOR = native_identity(staticmethod)
 CLASS_METHOD_DECORATOR = native_identity(classmethod)
 
 
-class InstalledClassDeclarations:
-    """Classes of modules outside the scan, projected from installed source and never run."""
+MAX_REEXPORTS: int = 8
 
-    MAX_REEXPORTS: ClassVar[int] = 8
-
-    @staticmethod
-    @cache
-    def _module(
-        module_name: str, repo_root: Path | None
-    ) -> CompactModuleClassHeader | None:
-        found = InstalledModule.family_items(
-            module_name,
-            CompactModuleClassHeaderFamily,
-            repo_root=repo_root,
-        )
-        if found is None:
-            return None
-        (projection,) = found
-        return projection
-
-    @staticmethod
-    def module(
-        module_name: str, repo_root: Path | None = None
-    ) -> CompactModuleClassHeader | None:
-        effective_root = (
-            repo_root if repo_root is not None else InstalledModule.current_repo_root()
-        )
-        return InstalledClassDeclarations._module(module_name, effective_root)
-
-    @staticmethod
-    @cache
-    def _stub(
-        module_name: str, repo_root: Path | None
-    ) -> CompactModuleClassHeader | None:
-        found = InstalledModule.family_items(
-            module_name,
-            CompactModuleClassHeaderFamily,
-            stub=True,
-            repo_root=repo_root,
-        )
-        if found is None:
-            return None
-        (projection,) = found
-        return projection
-
-    @staticmethod
-    def stub(
-        module_name: str, repo_root: Path | None = None
-    ) -> CompactModuleClassHeader | None:
-        """What the stub beside the module's `.py` states, for a name the `.py`
-        binds only at run time."""
-
-        effective_root = (
-            repo_root if repo_root is not None else InstalledModule.current_repo_root()
-        )
-        return InstalledClassDeclarations._stub(module_name, effective_root)
-
-    @staticmethod
-    @cache
-    def _import_aliases_map(
-        module_name: str, repo_root: Path | None
-    ) -> Mapping[str, str]:
-        projection = InstalledClassDeclarations._module(module_name, repo_root)
-        return dict(projection.import_aliases) if projection is not None else {}
-
-    @staticmethod
-    def import_aliases_map(
-        module_name: str, repo_root: Path | None = None
-    ) -> Mapping[str, str]:
-        """Import aliases of an installed module, cached once per module."""
-
-        effective_root = (
-            repo_root if repo_root is not None else InstalledModule.current_repo_root()
-        )
-        return InstalledClassDeclarations._import_aliases_map(
-            module_name, effective_root
-        )
-
-    @classmethod
-    def is_nominal_non_protocol_class(
-        cls,
-        qualified_name: str,
-        scan: CompactRepositoryPublicExposureIndex,
-    ) -> bool:
-        """Whether `qualified_name` resolves to an installed non-`Protocol`, non-`object` class."""
-
-        if qualified_name in {"builtins.object", "typing.Any", "typing_extensions.Any"}:
-            return False
-        protocol_names = frozenset(("typing.Protocol", "typing_extensions.Protocol"))
-        root = cls.declaration(qualified_name, scan)
-        if root is None:
-            return False
-        pending = [root]
-        seen: set[str] = {root.symbol}
-        while pending:
-            current = pending.pop()
-            for base_ref in current.base_references:
-                base_name = base_ref.qualified_name
-                if base_name in protocol_names:
-                    return False
-                if base_name == "builtins.object" or base_name in seen:
-                    continue
-                seen.add(base_name)
-                resolved_base = cls.declaration(base_name, scan)
-                if resolved_base is not None:
-                    pending.append(resolved_base)
-        return True
-
-    @staticmethod
-    @cache
-    def _module_lookup(
-        module_name: str, repo_root: Path | None
-    ) -> (
-        tuple[
-            dict[str, CompactIndexedClass],
-            dict[str, str],
-            tuple[CompactModuleStarImportOrigin, ...],
-            frozenset[str],
-        ]
-        | None
-    ):
-        projection = InstalledClassDeclarations._module(module_name, repo_root)
-        if projection is None:
-            return None
-        return (
-            {declared.symbol: declared for declared in projection.classes},
-            dict(projection.import_aliases),
-            projection.star_import_origins,
-            frozenset(
-                constant.qualified_name
-                for constant in projection.field_declaration_constants
-                if constant.value_call is None
-            ),
-        )
-
-    @staticmethod
-    @cache
-    def _stub_aliases_map(
-        module_name: str, repo_root: Path | None
-    ) -> Mapping[str, str]:
-        stated = InstalledClassDeclarations._stub(module_name, repo_root)
-        return dict(stated.import_aliases) if stated is not None else {}
-
-    @staticmethod
-    def _assigns_sys_modules_self(module: ast.Module) -> bool:
-        for node in ast.walk(module):
-            if not isinstance(node, ast.Assign):
-                continue
-            for target in node.targets:
-                match target:
-                    case ast.Subscript(
-                        value=ast.Attribute(
-                            value=ast.Name(id="sys"),
-                            attr="modules",
-                        ),
-                        slice=ast.Name(id="__name__"),
-                    ):
-                        return True
-        return False
-
-    @staticmethod
-    def _has_lazy_module_exports(module: ast.Module) -> bool:
-        return any(
-            isinstance(statement, ast.FunctionDef) and statement.name == "__getattr__"
-            for statement in module.body
-        ) or InstalledClassDeclarations._assigns_sys_modules_self(module)
-
-    @staticmethod
-    def _nested_import_froms(statements: Sequence[ast.stmt]) -> list[ast.ImportFrom]:
-        found: list[ast.ImportFrom] = []
-        pending: list[ast.stmt] = list(reversed(statements))
-        while pending:
-            stmt = pending.pop()
-            if isinstance(stmt, ast.ImportFrom):
-                found.append(stmt)
-                continue
-            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                continue
-            for child in reversed(list(ast.iter_child_nodes(stmt))):
-                if isinstance(child, ast.stmt):
-                    pending.append(child)
-        return found
-
-    @staticmethod
-    @cache
-    def _lazy_getattr_aliases(
-        module_name: str, repo_root: Path | None
-    ) -> Mapping[str, str]:
-        located = InstalledModule.located_source(module_name, repo_root=repo_root)
-        if located is None:
-            return {}
-        path, source = located
-        if "TYPE_CHECKING" not in source or (
-            "__getattr__" not in source and "sys.modules" not in source
-        ):
-            return {}
-        parsed = InstalledModule.parse_located(path, module_name, source)
-        if parsed is None or not InstalledClassDeclarations._has_lazy_module_exports(
-            parsed.module
-        ):
-            return {}
-        aliases: dict[str, str] = {}
-        identity = parsed.module_path_identity
-        for guard in TypeCheckingGuardProjection.from_module(parsed.module).guards:
-            for statement in InstalledClassDeclarations._nested_import_froms(guard.body):
-                resolved_module = identity.resolve_import_from_module(
-                    imported_module=statement.module, level=statement.level
-                )
-                if resolved_module is None:
-                    continue
-                for alias in statement.names:
-                    if alias.name == "*":
-                        continue
-                    aliases[alias.asname or alias.name] = f"{resolved_module}.{alias.name}"
-        return aliases
-
-    @staticmethod
-    def lazy_getattr_aliases(
-        module_name: str, repo_root: Path | None = None
-    ) -> Mapping[str, str]:
-        """Re-export targets declared under `if TYPE_CHECKING:` in an installed
-        module that lazily resolves exports (`def __getattr__` or
-        `sys.modules[__name__] = ...`)."""
-
-        effective_root = (
-            repo_root if repo_root is not None else InstalledModule.current_repo_root()
-        )
-        return InstalledClassDeclarations._lazy_getattr_aliases(
-            module_name, effective_root
-        )
-
-    _IDENTIFIER_RE: ClassVar[re.Pattern[str]] = re.compile(r"[A-Za-z_]\w*")
-
-    @staticmethod
-    @cache
-    def _installed_source_presence(
-        module_name: str,
-        repo_root: Path | None,
-    ) -> tuple[bool, frozenset[str]] | None:
-        located = InstalledModule.located_source(module_name, repo_root=repo_root)
-        if located is None:
-            return None
-        _path, source = located
-        has_star = "import *" in source
-        if has_star:
-            return (True, frozenset())
-        tokens = set(InstalledClassDeclarations._IDENTIFIER_RE.findall(source))
-        stub_located = InstalledModule.located_source(
-            module_name, stub=True, repo_root=repo_root
-        )
-        if stub_located is not None:
-            _stub_path, stub_source = stub_located
-            if "import *" in stub_source:
-                return (True, frozenset())
-            tokens.update(
-                InstalledClassDeclarations._IDENTIFIER_RE.findall(stub_source)
-            )
-        return (False, frozenset(tokens))
-
-    @staticmethod
-    def _installed_source_may_provide(
-        module_name: str,
-        name: str,
-        repo_root: Path | None,
-    ) -> bool:
-        presence = InstalledClassDeclarations._installed_source_presence(
-            module_name, repo_root
-        )
-        if presence is None:
-            return False
-        has_star, tokens = presence
-        return has_star or name in tokens
-
-    @classmethod
-    def clear_caches(cls) -> None:
-        """Clear all process-wide installed class declaration caches."""
-
-        cls._module.cache_clear()
-        cls._stub.cache_clear()
-        cls._import_aliases_map.cache_clear()
-        cls._module_lookup.cache_clear()
-        cls._stub_aliases_map.cache_clear()
-        cls._lazy_getattr_aliases.cache_clear()
-        cls._installed_source_presence.cache_clear()
-
-    @classmethod
-    def declaration(
-        cls,
-        qualified_name: str,
-        scan: CompactRepositoryPublicExposureIndex,
-    ) -> CompactIndexedClass | None:
-        """The class a qualified name reaches, following re-exports.
-
-        A module the scan holds is read from the scan, never from an installed
-        copy: the installed bytes of a scanned package can be another checkout
-        of it. A module the scan holds more than once is not known. Only a
-        module outside the scan is read from its installed source.
-        """
-
-        return cls._declaration(
-            qualified_name,
-            scan,
-            remaining_hops=cls.MAX_REEXPORTS,
-            visited=frozenset(),
-        )
-
-    @classmethod
-    def _declaration(
-        cls,
-        qualified_name: str,
-        scan: CompactRepositoryPublicExposureIndex,
-        *,
-        remaining_hops: int,
-        visited: frozenset[str],
-    ) -> CompactIndexedClass | None:
-        modules = scan.module_projection_multiplicity
-        seen = set(visited)
-        current = qualified_name
-        for hop in range(remaining_hops):
-            if current in seen:
-                return None
-            seen.add(current)
-            module_name, _dot, name = current.rpartition(".")
-            if module_name in modules.ambiguous_handles:
-                return None
-            scan_lookup = scan.module_declaration_lookup(module_name)
-            star_origins: tuple[CompactModuleStarImportOrigin, ...] = ()
-            non_class_constants: frozenset[str] = frozenset()
-            if scan_lookup is not None:
-                classes_by_symbol, aliases = scan_lookup
-            else:
-                repo_root = scan.enclosing_repo_root or InstalledModule.current_repo_root()
-                installed = (
-                    cls._module_lookup(module_name, repo_root)
-                    if module_name
-                    else None
-                )
-                if installed is None:
-                    return None
-                classes_by_symbol, aliases, star_origins, non_class_constants = installed
-            declared = classes_by_symbol.get(current)
-            if declared is not None:
-                return declared
-            if current in non_class_constants:
-                return None
-            target = aliases.get(name)
-            if target is None and scan_lookup is None:
-                # The `.py` computes the name when it is read (`__getattr__` or
-                # `_LazyModule`); check its sibling `.pyi` stub, then `if TYPE_CHECKING:` imports.
-                target = cls._stub_aliases_map(module_name, repo_root).get(name)
-                if target is None:
-                    target = cls.lazy_getattr_aliases(
-                        module_name, repo_root=repo_root
-                    ).get(name)
-            if target is None and scan_lookup is None and star_origins:
-                # Follow `from <origin> import *` in Python's runtime precedence order
-                # (later star imports shadow earlier ones).
-                next_hops = remaining_hops - hop - 1
-                if next_hops > 0:
-                    frozen_seen = frozenset(seen)
-                    for origin in reversed(star_origins):
-                        origin_module = origin.resolved_module_name
-                        if origin_module is None:
-                            continue
-                        if (
-                            scan.module_declaration_lookup(origin_module) is None
-                            and not cls._installed_source_may_provide(
-                                origin_module, name, repo_root
-                            )
-                        ):
-                            continue
-                        found = cls._declaration(
-                            f"{origin_module}.{name}",
-                            scan,
-                            remaining_hops=next_hops,
-                            visited=frozen_seen,
-                        )
-                        if found is not None:
-                            return found
-                return None
-            if target is None or target == current:
-                return None
-            current = target
+@cache
+def _module(
+    module_name: str, repo_root: Path | None
+) -> CompactModuleClassHeader | None:
+    found = InstalledModule.family_items(
+        module_name,
+        CompactModuleClassHeaderFamily,
+        repo_root=repo_root,
+    )
+    if found is None:
         return None
+    (projection,) = found
+    return projection
+
+def installed_class_declarations_module(
+    module_name: str, repo_root: Path | None = None
+) -> CompactModuleClassHeader | None:
+    effective_root = (
+        repo_root if repo_root is not None else InstalledModule.current_repo_root()
+    )
+    return _module(module_name, effective_root)
+
+@cache
+def _stub(
+    module_name: str, repo_root: Path | None
+) -> CompactModuleClassHeader | None:
+    found = InstalledModule.family_items(
+        module_name,
+        CompactModuleClassHeaderFamily,
+        stub=True,
+        repo_root=repo_root,
+    )
+    if found is None:
+        return None
+    (projection,) = found
+    return projection
+
+def installed_class_declarations_stub(
+    module_name: str, repo_root: Path | None = None
+) -> CompactModuleClassHeader | None:
+    """What the stub beside the module's `.py` states, for a name the `.py`
+    binds only at run time."""
+
+    effective_root = (
+        repo_root if repo_root is not None else InstalledModule.current_repo_root()
+    )
+    return _stub(module_name, effective_root)
+
+@cache
+def _import_aliases_map(
+    module_name: str, repo_root: Path | None
+) -> Mapping[str, str]:
+    projection = _module(module_name, repo_root)
+    return dict(projection.import_aliases) if projection is not None else {}
+
+def import_aliases_map(
+    module_name: str, repo_root: Path | None = None
+) -> Mapping[str, str]:
+    """Import aliases of an installed module, cached once per module."""
+
+    effective_root = (
+        repo_root if repo_root is not None else InstalledModule.current_repo_root()
+    )
+    return _import_aliases_map(
+        module_name, effective_root
+    )
+
+def is_nominal_non_protocol_class(
+    qualified_name: str,
+    scan: CompactRepositoryPublicExposureIndex,
+) -> bool:
+    """Whether `qualified_name` resolves to an installed non-`Protocol`, non-`object` class."""
+
+    if qualified_name in {"builtins.object", "typing.Any", "typing_extensions.Any"}:
+        return False
+    protocol_names = frozenset(("typing.Protocol", "typing_extensions.Protocol"))
+    root = installed_class_declarations_declaration(qualified_name, scan)
+    if root is None:
+        return False
+    pending = [root]
+    seen: set[str] = {root.symbol}
+    while pending:
+        current = pending.pop()
+        for base_ref in current.base_references:
+            base_name = base_ref.qualified_name
+            if base_name in protocol_names:
+                return False
+            if base_name == "builtins.object" or base_name in seen:
+                continue
+            seen.add(base_name)
+            resolved_base = installed_class_declarations_declaration(base_name, scan)
+            if resolved_base is not None:
+                pending.append(resolved_base)
+    return True
+
+@cache
+def _module_lookup(
+    module_name: str, repo_root: Path | None
+) -> (
+    tuple[
+        dict[str, CompactIndexedClass],
+        dict[str, str],
+        tuple[CompactModuleStarImportOrigin, ...],
+        frozenset[str],
+    ]
+    | None
+):
+    projection = _module(module_name, repo_root)
+    if projection is None:
+        return None
+    return (
+        {declared.symbol: declared for declared in projection.classes},
+        dict(projection.import_aliases),
+        projection.star_import_origins,
+        frozenset(
+            constant.qualified_name
+            for constant in projection.field_declaration_constants
+            if constant.value_call is None
+        ),
+    )
+
+@cache
+def _stub_aliases_map(
+    module_name: str, repo_root: Path | None
+) -> Mapping[str, str]:
+    stated = _stub(module_name, repo_root)
+    return dict(stated.import_aliases) if stated is not None else {}
+
+def _assigns_sys_modules_self(module: ast.Module) -> bool:
+    for node in ast.walk(module):
+        if not isinstance(node, ast.Assign):
+            continue
+        for target in node.targets:
+            match target:
+                case ast.Subscript(
+                    value=ast.Attribute(
+                        value=ast.Name(id="sys"),
+                        attr="modules",
+                    ),
+                    slice=ast.Name(id="__name__"),
+                ):
+                    return True
+    return False
+
+def _has_lazy_module_exports(module: ast.Module) -> bool:
+    return any(
+        isinstance(statement, ast.FunctionDef) and statement.name == "__getattr__"
+        for statement in module.body
+    ) or _assigns_sys_modules_self(module)
+
+def _nested_import_froms(statements: Sequence[ast.stmt]) -> list[ast.ImportFrom]:
+    found: list[ast.ImportFrom] = []
+    pending: list[ast.stmt] = list(reversed(statements))
+    while pending:
+        stmt = pending.pop()
+        if isinstance(stmt, ast.ImportFrom):
+            found.append(stmt)
+            continue
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        for child in reversed(list(ast.iter_child_nodes(stmt))):
+            if isinstance(child, ast.stmt):
+                pending.append(child)
+    return found
+
+@cache
+def _lazy_getattr_aliases(
+    module_name: str, repo_root: Path | None
+) -> Mapping[str, str]:
+    located = InstalledModule.located_source(module_name, repo_root=repo_root)
+    if located is None:
+        return {}
+    path, source = located
+    if "TYPE_CHECKING" not in source or (
+        "__getattr__" not in source and "sys.modules" not in source
+    ):
+        return {}
+    parsed = InstalledModule.parse_located(path, module_name, source)
+    if parsed is None or not _has_lazy_module_exports(
+        parsed.module
+    ):
+        return {}
+    aliases: dict[str, str] = {}
+    identity = parsed.module_path_identity
+    for guard in TypeCheckingGuardProjection.from_module(parsed.module).guards:
+        for statement in _nested_import_froms(guard.body):
+            resolved_module = identity.resolve_import_from_module(
+                imported_module=statement.module, level=statement.level
+            )
+            if resolved_module is None:
+                continue
+            for alias in statement.names:
+                if alias.name == "*":
+                    continue
+                aliases[alias.asname or alias.name] = f"{resolved_module}.{alias.name}"
+    return aliases
+
+def lazy_getattr_aliases(
+    module_name: str, repo_root: Path | None = None
+) -> Mapping[str, str]:
+    """Re-export targets declared under `if TYPE_CHECKING:` in an installed
+    module that lazily resolves exports (`def __getattr__` or
+    `sys.modules[__name__] = ...`)."""
+
+    effective_root = (
+        repo_root if repo_root is not None else InstalledModule.current_repo_root()
+    )
+    return _lazy_getattr_aliases(
+        module_name, effective_root
+    )
+
+_IDENTIFIER_RE: re.Pattern[str] = re.compile(r"[A-Za-z_]\w*")
+
+@cache
+def _installed_source_presence(
+    module_name: str,
+    repo_root: Path | None,
+) -> tuple[bool, frozenset[str]] | None:
+    located = InstalledModule.located_source(module_name, repo_root=repo_root)
+    if located is None:
+        return None
+    _path, source = located
+    has_star = "import *" in source
+    if has_star:
+        return (True, frozenset())
+    tokens = set(_IDENTIFIER_RE.findall(source))
+    stub_located = InstalledModule.located_source(
+        module_name, stub=True, repo_root=repo_root
+    )
+    if stub_located is not None:
+        _stub_path, stub_source = stub_located
+        if "import *" in stub_source:
+            return (True, frozenset())
+        tokens.update(
+            _IDENTIFIER_RE.findall(stub_source)
+        )
+    return (False, frozenset(tokens))
+
+def _installed_source_may_provide(
+    module_name: str,
+    name: str,
+    repo_root: Path | None,
+) -> bool:
+    presence = _installed_source_presence(
+        module_name, repo_root
+    )
+    if presence is None:
+        return False
+    has_star, tokens = presence
+    return has_star or name in tokens
+
+def clear_caches() -> None:
+    """Clear all process-wide installed class declaration caches."""
+
+    _module.cache_clear()
+    _stub.cache_clear()
+    _import_aliases_map.cache_clear()
+    _module_lookup.cache_clear()
+    _stub_aliases_map.cache_clear()
+    _lazy_getattr_aliases.cache_clear()
+    _installed_source_presence.cache_clear()
+
+def installed_class_declarations_declaration(
+    qualified_name: str,
+    scan: CompactRepositoryPublicExposureIndex,
+) -> CompactIndexedClass | None:
+    """The class a qualified name reaches, following re-exports.
+
+    A module the scan holds is read from the scan, never from an installed
+    copy: the installed bytes of a scanned package can be another checkout
+    of it. A module the scan holds more than once is not known. Only a
+    module outside the scan is read from its installed source.
+    """
+
+    return _declaration(
+        qualified_name,
+        scan,
+        remaining_hops=MAX_REEXPORTS,
+        visited=frozenset(),
+    )
+
+def _declaration(
+    qualified_name: str,
+    scan: CompactRepositoryPublicExposureIndex,
+    *,
+    remaining_hops: int,
+    visited: frozenset[str],
+) -> CompactIndexedClass | None:
+    modules = scan.module_projection_multiplicity
+    seen = set(visited)
+    current = qualified_name
+    for hop in range(remaining_hops):
+        if current in seen:
+            return None
+        seen.add(current)
+        module_name, _dot, name = current.rpartition(".")
+        if module_name in modules.ambiguous_handles:
+            return None
+        scan_lookup = scan.module_declaration_lookup(module_name)
+        star_origins: tuple[CompactModuleStarImportOrigin, ...] = ()
+        non_class_constants: frozenset[str] = frozenset()
+        if scan_lookup is not None:
+            classes_by_symbol, aliases = scan_lookup
+        else:
+            repo_root = scan.enclosing_repo_root or InstalledModule.current_repo_root()
+            installed = (
+                _module_lookup(module_name, repo_root)
+                if module_name
+                else None
+            )
+            if installed is None:
+                return None
+            classes_by_symbol, aliases, star_origins, non_class_constants = installed
+        declared = classes_by_symbol.get(current)
+        if declared is not None:
+            return declared
+        if current in non_class_constants:
+            return None
+        target = aliases.get(name)
+        if target is None and scan_lookup is None:
+            # The `.py` computes the name when it is read (`__getattr__` or
+            # `_LazyModule`); check its sibling `.pyi` stub, then `if TYPE_CHECKING:` imports.
+            target = _stub_aliases_map(module_name, repo_root).get(name)
+            if target is None:
+                target = lazy_getattr_aliases(
+                    module_name, repo_root=repo_root
+                ).get(name)
+        if target is None and scan_lookup is None and star_origins:
+            # Follow `from <origin> import *` in Python's runtime precedence order
+            # (later star imports shadow earlier ones).
+            next_hops = remaining_hops - hop - 1
+            if next_hops > 0:
+                frozen_seen = frozenset(seen)
+                for origin in reversed(star_origins):
+                    origin_module = origin.resolved_module_name
+                    if origin_module is None:
+                        continue
+                    if (
+                        scan.module_declaration_lookup(origin_module) is None
+                        and not _installed_source_may_provide(
+                            origin_module, name, repo_root
+                        )
+                    ):
+                        continue
+                    found = _declaration(
+                        f"{origin_module}.{name}",
+                        scan,
+                        remaining_hops=next_hops,
+                        visited=frozen_seen,
+                    )
+                    if found is not None:
+                        return found
+            return None
+        if target is None or target == current:
+            return None
+        current = target
+    return None
 
 
 @dataclass(frozen=True)
@@ -10058,7 +10033,7 @@ class RegisteringMetaclassAuthority(Generic[ClassDeclarationT]):
         if qualified_name is None:
             self._declaration_cache[key] = None
             return None
-        installed = InstalledClassDeclarations.declaration(qualified_name, self.exposure)
+        installed = installed_class_declarations_declaration(qualified_name, self.exposure)
         found = None if installed is None else self.scanned.get(installed.symbol, installed)
         self._declaration_cache[key] = found
         return found

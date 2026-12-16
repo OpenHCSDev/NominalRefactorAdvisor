@@ -873,22 +873,23 @@ class SymbolDependencyGraph:
         snk_id = 2 * n + 1
         inf = n + 5
 
-        dinic = _Dinic(2 * n + 2)
+        _dinic__n = 2 * n + 2
+        _dinic__adj: list[list[list[int]]] = [[] for _ in range(2 * n + 2)]
         for i, sym in enumerate(sub_nodes):
             v_in = 2 * i
             v_out = 2 * i + 1
-            dinic.add_edge(v_in, v_out, 1)
+            _dinic_add_edge(_dinic__adj, v_in, v_out, 1)
             if sym in active_sources:
-                dinic.add_edge(src_id, v_in, inf)
+                _dinic_add_edge(_dinic__adj, src_id, v_in, inf)
             if sym in active_sinks:
-                dinic.add_edge(v_out, snk_id, inf)
+                _dinic_add_edge(_dinic__adj, v_out, snk_id, inf)
             for edge in self.outgoing_edges.get(sym, ()):
                 j = idx_of.get(edge.target)
                 if j is not None:
-                    dinic.add_edge(v_out, 2 * j, inf)
+                    _dinic_add_edge(_dinic__adj, v_out, 2 * j, inf)
 
-        dinic.max_flow(src_id, snk_id)
-        reachable = dinic.reachable_from(src_id)
+        _dinic_max_flow(_dinic__n, _dinic__adj, src_id, snk_id)
+        reachable = _dinic_reachable_from(_dinic__adj, src_id)
 
         seams: list[InversionSeam] = []
         for i, sym in enumerate(sub_nodes):
@@ -920,78 +921,68 @@ class SymbolDependencyGraph:
         return seams
 
 
-class _Dinic:
-    """Compact Dinic max-flow / min-cut solver for unit-capacity vertex-cut seam planning."""
+def _dinic_add_edge(_adj: list[list[list[int]]], u: int, v: int, cap: int) -> None:
+    fwd = [v, cap, len(_adj[v])]
+    rev = [u, 0, len(_adj[u])]
+    _adj[u].append(fwd)
+    _adj[v].append(rev)
 
-    def __init__(self, n: int) -> None:
-        self._n = n
-        self._adj: list[list[list[int]]] = [[] for _ in range(n)]
 
-    def add_edge(self, u: int, v: int, cap: int) -> None:
-        fwd = [v, cap, len(self._adj[v])]
-        rev = [u, 0, len(self._adj[u])]
-        self._adj[u].append(fwd)
-        self._adj[v].append(rev)
+def _dinic_bfs(_n: int, _adj: list[list[list[int]]], src: int, snk: int) -> list[int]:
+    level = [-1] * _n
+    level[src] = 0
+    q: deque[int] = deque([src])
+    while q:
+        u = q.popleft()
+        for v, cap, _rev in _adj[u]:
+            if cap > 0 and level[v] < 0:
+                level[v] = level[u] + 1
+                q.append(v)
+    return level
 
-    def _bfs(self, src: int, snk: int) -> list[int]:
-        level = [-1] * self._n
-        level[src] = 0
-        q: deque[int] = deque([src])
-        while q:
-            u = q.popleft()
-            for v, cap, _rev in self._adj[u]:
-                if cap > 0 and level[v] < 0:
-                    level[v] = level[u] + 1
-                    q.append(v)
-        return level
 
-    def _dfs(
-        self,
-        u: int,
-        snk: int,
-        pushed: int,
-        level: list[int],
-        it: list[int],
-    ) -> int:
-        if u == snk or pushed == 0:
-            return pushed
-        edges = self._adj[u]
-        while it[u] < len(edges):
-            edge = edges[it[u]]
-            v, cap, rev = edge
-            if cap > 0 and level[v] == level[u] + 1:
-                tr = self._dfs(v, snk, min(pushed, cap), level, it)
-                if tr > 0:
-                    edge[1] -= tr
-                    self._adj[v][rev][1] += tr
-                    return tr
-            it[u] += 1
-        return 0
+def _dinic_dfs(_adj: list[list[list[int]]], u: int, snk: int, pushed: int, level: list[int], it: list[int]) -> int:
+    if u == snk or pushed == 0:
+        return pushed
+    edges = _adj[u]
+    while it[u] < len(edges):
+        edge = edges[it[u]]
+        v, cap, rev = edge
+        if cap > 0 and level[v] == level[u] + 1:
+            tr = _dinic_dfs(_adj, v, snk, min(pushed, cap), level, it)
+            if tr > 0:
+                edge[1] -= tr
+                _adj[v][rev][1] += tr
+                return tr
+        it[u] += 1
+    return 0
 
-    def max_flow(self, src: int, snk: int) -> int:
-        flow = 0
+
+def _dinic_max_flow(_n: int, _adj: list[list[list[int]]], src: int, snk: int) -> int:
+    flow = 0
+    while True:
+        level = _dinic_bfs(_n, _adj, src, snk)
+        if level[snk] < 0:
+            break
+        it = [0] * _n
         while True:
-            level = self._bfs(src, snk)
-            if level[snk] < 0:
+            pushed = _dinic_dfs(_adj, src, snk, 10**9, level, it)
+            if pushed == 0:
                 break
-            it = [0] * self._n
-            while True:
-                pushed = self._dfs(src, snk, 10**9, level, it)
-                if pushed == 0:
-                    break
-                flow += pushed
-        return flow
+            flow += pushed
+    return flow
 
-    def reachable_from(self, src: int) -> set[int]:
-        seen: set[int] = {src}
-        q: deque[int] = deque([src])
-        while q:
-            u = q.popleft()
-            for v, cap, _rev in self._adj[u]:
-                if cap > 0 and v not in seen:
-                    seen.add(v)
-                    q.append(v)
-        return seen
+
+def _dinic_reachable_from(_adj: list[list[list[int]]], src: int) -> set[int]:
+    seen: set[int] = {src}
+    q: deque[int] = deque([src])
+    while q:
+        u = q.popleft()
+        for v, cap, _rev in _adj[u]:
+            if cap > 0 and v not in seen:
+                seen.add(v)
+                q.append(v)
+    return seen
 
 
 _EDGE_PRIORITY: dict[str, int] = {

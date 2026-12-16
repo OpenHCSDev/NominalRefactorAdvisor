@@ -19,19 +19,26 @@ from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.forgotten_capability import (
     ForgottenCapabilityCandidate,
 )
-from nominal_refactor_advisor.refactors.repeated_leaf_mixin import (
-    RepeatedLeafMixinCandidate,
-    RepeatedLeafMixinFindingRecipeSynthesizer,
-    _identity_discriminated_names,
-    identity_discriminated_predicate,
-    repeated_leaf_mixin_candidates,
-)
+from nominal_refactor_advisor.refactors.repeated_leaf_mixin import RepeatedLeafMixinCandidate, _identity_discriminated_names, identity_discriminated_predicate, repeated_leaf_mixin_candidates
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.repeated_leaf_mixin import HoistRepeatedLeafMixinOperation
+from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.needed_input import NeedsInput
+from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceActionKeysMixin
+from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
+from nominal_refactor_advisor.source_location import SourceLocation
+from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
+from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 
 
 class RepeatedLeafMixinDetector(
     CompactClassRepositoryCandidateDetector[RepeatedLeafMixinCandidate],
-    RepeatedLeafMixinFindingRecipeSynthesizer,
+    PrimaryEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    ClassFamilyAuthorityConcept,
 ):
     """A capability mixin manually repeated on sibling leaf subclasses instead of their shared base."""
 
@@ -110,6 +117,70 @@ class RepeatedLeafMixinDetector(
             )
             is None
         )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None:
+            return self.rejected_evaluation(
+                "hoisting a repeated leaf mixin requires source context",
+                (NeededInput.PROOF,),
+            )
+        return self._evaluate_hoist(finding, finding.evidence, context)
+
+    def _evaluate_hoist(
+        self,
+        finding: RefactorFinding,
+        evidence_items: tuple[SourceLocation, ...],
+        context: CodemodSelectorContext,
+    ) -> FindingRecipeEvaluation:
+        if len(evidence_items) < 2:
+            return self.rejected_evaluation(
+                "hoisting a repeated leaf mixin requires base and mixin evidence",
+                (NeededInput.PROOF,),
+            )
+        snapshot = context.execution_snapshot()
+        index = snapshot.overlap_class_index
+        base_ev = evidence_items[0]
+        mixin_ev = evidence_items[1]
+        base_sym = index.symbol_for(file_path=base_ev.file_path, qualname=base_ev.symbol)
+        mixin_sym = index.symbol_for(file_path=mixin_ev.file_path, qualname=mixin_ev.symbol)
+        if base_sym is None or mixin_sym is None:
+            return self.rejected_evaluation(
+                f"`{base_ev.symbol}` or `{mixin_ev.symbol}` left the source",
+                (NeededInput.PROOF,),
+            )
+        base_cls = index.classes_by_symbol[base_sym]
+        mixin_cls = index.classes_by_symbol[mixin_sym]
+        covered_targets = tuple(
+            source_rewrite_target(index.classes_by_symbol[sym])
+            for ev in evidence_items[2:]
+            if (sym := index.symbol_for(file_path=ev.file_path, qualname=ev.symbol))
+            is not None
+        )
+        if not covered_targets:
+            return self.rejected_evaluation(
+                f"no covered leaf subclasses remain for `{mixin_cls.qualname}` under `{base_cls.qualname}`",
+                (NeededInput.PROOF,),
+            )
+        operation = HoistRepeatedLeafMixinOperation(
+            target=source_rewrite_target(base_cls),
+            mixin_target=source_rewrite_target(mixin_cls),
+            covered_targets=covered_targets,
+        )
+        try:
+            recipe = RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+                reason=(
+                    f"Hoist `{mixin_cls.qualname}` onto `{base_cls.qualname}` so covered leaves "
+                    "inherit it once from their shared base."
+                ),
+            ).with_proved_operation(operation, context)
+        except (NeedsInput, ValueError) as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)
 
 
 __all__ = ("RepeatedLeafMixinDetector",)

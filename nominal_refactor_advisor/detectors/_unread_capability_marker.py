@@ -24,9 +24,6 @@ from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, _li
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactors.class_base import (
-    UnreadCapabilityMarkerFindingRecipeSynthesizer,
-)
 from nominal_refactor_advisor.relocation_escape_observations import ScanModule
 from nominal_refactor_advisor.semantic_algebra import ObjectFamilyShape
 from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
@@ -37,6 +34,19 @@ from nominal_refactor_advisor.unread_marker_observations import (
     ModuleNameUses,
     collect_module_class_headers,
 )
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.refactors.class_base import CollapseIntermediateClassAuthorityOperation
+from nominal_refactor_advisor.refactors.class_base import DeleteUnusedBaseOperation
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
+from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.needed_input import NeedsInput
+from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceActionKeysMixin
+from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
+from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
+from nominal_refactor_advisor.refactors.class_base import _INERT_EXTERNAL_BASES
+from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 
 _INDENTED_CLASS_RE = re.compile(r"^[ \t]+class ", re.MULTILINE)
 
@@ -82,7 +92,9 @@ class ClassNameUses:
 
 class UnreadCapabilityMarkerDetector(
     FileScopedEscapeDetector[RestatingSite, ModuleNameUses, ClassNameUses],
-    UnreadCapabilityMarkerFindingRecipeSynthesizer,
+    PrimaryEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    ClassFamilyAuthorityConcept,
 ):
     """A member-less class that other classes inherit and nothing else names."""
 
@@ -228,6 +240,80 @@ class UnreadCapabilityMarkerDetector(
             replacement_shape=ObjectFamilyShape(shared_objects=()),
             semantic_axes=tuple(site.group for site in sites),
         )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None or not finding.evidence:
+            return self.rejected_evaluation(
+                "deleting an unread capability marker requires source context and marker evidence",
+                (NeededInput.PROOF,),
+            )
+        snapshot = context.execution_snapshot()
+        family_index = snapshot.required_class_family_index
+        index = snapshot.overlap_class_index
+        operations: list[RepositorySourceReprovedOperation] = []
+        for location in finding.evidence:
+            marker_sym = index.symbol_for(
+                file_path=location.file_path, qualname=location.symbol
+            )
+            if marker_sym is None or marker_sym not in family_index.classes_by_symbol:
+                return self.rejected_evaluation(
+                    f"`{location.symbol}` left the source",
+                    (NeededInput.PROOF,),
+                )
+            marker_cls = family_index.classes_by_symbol[marker_sym]
+            non_neutral = tuple(
+                base
+                for base in marker_cls.resolved_base_symbols
+                if base not in _INERT_EXTERNAL_BASES
+            )
+            target = SourceRewriteTarget(
+                file_path=marker_cls.file_path,
+                qualname=marker_cls.qualname,
+            )
+            if not non_neutral:
+                operations.append(
+                    DeleteUnusedBaseOperation(
+                        target=target,
+                        rationale=(
+                            f"Delete unread capability marker `{marker_cls.qualname}` "
+                            "and drop it from subclass base lists."
+                        ),
+                    )
+                )
+            elif len(non_neutral) == 1 and non_neutral[0] in family_index.classes_by_symbol:
+                parent_cls = family_index.classes_by_symbol[non_neutral[0]]
+                operations.append(
+                    CollapseIntermediateClassAuthorityOperation(
+                        target=target,
+                        replacement_base=SourceRewriteTarget(
+                            file_path=parent_cls.file_path,
+                            qualname=parent_cls.qualname,
+                        ),
+                        rationale=(
+                            f"Collapse unread intermediate marker `{marker_cls.qualname}` "
+                            f"into `{parent_cls.qualname}`."
+                        ),
+                    )
+                )
+            else:
+                return self.rejected_evaluation(
+                    f"`{marker_cls.qualname}` inherits non-neutral base(s) {', '.join(non_neutral)}",
+                    (NeededInput.SOURCE_CHANGE,),
+                )
+        recipe = RefactorRecipe(
+            recipe_id=f"{finding.stable_id}-delete-unused-base",
+            reason="Delete empty capability marker(s) that nothing queries and drop them from subclass headers.",
+        )
+        try:
+            for operation in operations:
+                recipe = recipe.with_proved_operation(operation, context)
+        except (NeedsInput, ValueError) as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)
 
 
 __all__ = ("UnreadCapabilityMarkerDetector",)

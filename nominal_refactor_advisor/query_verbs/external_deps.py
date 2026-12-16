@@ -5,7 +5,7 @@ from collections import defaultdict, deque
 from pathlib import Path
 
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
-from nominal_refactor_advisor.query_root import QueryRoot
+from nominal_refactor_advisor.query_root import resolve
 from nominal_refactor_advisor.query_verbs.base import UnscopedQueryVerb
 
 
@@ -45,7 +45,7 @@ class ExternalDepsQueryVerb(UnscopedQueryVerb):
     @classmethod
     def resolve_root(cls, args: argparse.Namespace) -> Path:
         if cls._target_is_root_override(args):
-            return QueryRoot.resolve(args.target, None)
+            return resolve(args.target, None)
         return super().resolve_root(args)
 
     @classmethod

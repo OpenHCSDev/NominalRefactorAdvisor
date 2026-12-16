@@ -58,9 +58,6 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceTextSpan,
 )
 from nominal_refactor_advisor.codemod_target_selectors import SourceIndexTargetSelector
-from nominal_refactor_advisor.declaration_binding_transfer import (
-    ClassBodyReferenceCapture,
-)
 from nominal_refactor_advisor.declaration_dependencies import (
     ModuleLexicalDependencyProjection,
 )
@@ -79,7 +76,6 @@ from nominal_refactor_advisor.detectors._base import (
 )
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.native_class_mro import NativeClassMroDeclaration
-from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 from nominal_refactor_advisor.source_index import (
     AstTargetDigest,
     AstTargetNodeKind,
@@ -88,6 +84,11 @@ from nominal_refactor_advisor.source_native_mro import (
     NativeClassBaseSubstitution,
     SourceNativeClassMro,
 )
+from nominal_refactor_advisor.declaration_binding_transfer import DeclarationModuleBindingEnvironment
+from nominal_refactor_advisor.declaration_binding_transfer import DeclarationModuleBindingTransfer
+from nominal_refactor_advisor.declaration_dependencies import ModuleBindingResolutionPhase
+from nominal_refactor_advisor.source_geometry import SourceByteSpan
+from dataclasses import replace
 
 
 @dataclass(frozen=True)
@@ -120,12 +121,7 @@ class CandidateCollectorMigration:
             self.node,
             self.candidate.collector_descriptor_type,
         )
-        ClassBodyReferenceCapture(
-            context.parsed_module_for_source_path(self.target.file_path),
-            self.node,
-            self.candidate_method,
-            self.candidate.forwarding.callee,
-        ).require_preserved()
+        class_body_reference_capture_require_preserved(context.parsed_module_for_source_path(self.target.file_path), self.node, self.candidate_method, self.candidate.forwarding.callee)
         if any(
             ClassDeclarationPromotionStatement(statement).name
             == self.candidate.collector_declaration_name
@@ -594,24 +590,35 @@ class DeclareDetectorClassOperation(
         )
 
 
-class DirectBuildFindingRendererFindingRecipeSynthesizer(
-    SourceReprovedLineWitnessFindingRecipeSynthesizer,
-    ClassFamilyAuthorityConcept,
-):
-    operation_type = DeclareCandidateFindingRendererOperation
 
 
-class DeclarativeDetectorClassFindingRecipeSynthesizer(
-    SourceReprovedLineWitnessFindingRecipeSynthesizer,
-    ClassFamilyAuthorityConcept,
-):
-    operation_type = DeclareDetectorClassOperation
 
 
-class CandidateCollectorBoilerplateFindingRecipeSynthesizer(
-    SourceReprovedLineWitnessFindingRecipeSynthesizer,
-    ClassFamilyAuthorityConcept,
-):
-    """Compile a forwarding-method finding through its current source witness."""
 
-    operation_type = DeriveCandidateCollectorOperation
+
+def class_body_reference_capture_require_preserved(module: ParsedModule, owner: ast.ClassDef, method: ast.FunctionDef | ast.AsyncFunctionDef, reference: ast.expr) -> None:
+    if not isinstance(reference, ast.Name):
+        raise ValueError("Callable capture requires a proved bare module binding")
+    projection = ModuleLexicalDependencyProjection.from_module(
+        ast.Module(body=[method], type_ignores=[])
+    )
+    surfaces = tuple(
+        surface
+        for surface in projection.name_surfaces
+        if SourceByteSpan.require_node(surface.reference)
+        == SourceByteSpan.require_node(reference)
+    )
+    if len(surfaces) != 1:
+        raise ValueError("Callable capture requires one external module reference")
+    source_surface = surfaces[0]
+    destination_surface = replace(
+        source_surface,
+        owner_classes=(owner,),
+        binding_phase=ModuleBindingResolutionPhase.SOURCE_POSITION,
+    )
+    if not destination_surface.resolves_module_name(reference.id, None):
+        raise ValueError("Class namespace does not prove the same captured binding")
+    DeclarationModuleBindingTransfer(
+        source=DeclarationModuleBindingEnvironment(module, method),
+        destination=DeclarationModuleBindingEnvironment(module, owner),
+    ).require_reference_preserved(source_surface, destination_surface)

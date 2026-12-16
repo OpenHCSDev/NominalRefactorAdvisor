@@ -506,7 +506,7 @@ class ModuleNameRedirect:
         embedded = _EmbeddedImportFrom(source_module_name)
         replacements: list[SourceTextSpanReplacement] = []
         for node in parsed.fact(ModuleNodeIndex).string_constants:
-            statement = _SingleImportFromText.of(str(node.value))
+            statement = single_import_from_text_of(str(node.value))
             if statement is None or statement.level or statement.module != source_module_name:
                 replacements.extend(
                     self._embedded_import_replacements(import_graph, geometry, node, embedded)
@@ -1037,20 +1037,16 @@ class _EmbeddedImportFrom:
         return [name.strip() for name in match.group(1).split(",")]
 
 
-class _SingleImportFromText:
-    """The `from ... import ...` statement a string's whole text is, if it is one."""
-
-    @staticmethod
-    def of(text: str) -> ast.ImportFrom | None:
-        if "import" not in text:
-            return None
-        try:
-            parsed = ast.parse(text)
-        except SyntaxError:
-            return None
-        if len(parsed.body) != 1 or not isinstance(parsed.body[0], ast.ImportFrom):
-            return None
-        return parsed.body[0]
+def single_import_from_text_of(text: str) -> ast.ImportFrom | None:
+    if "import" not in text:
+        return None
+    try:
+        parsed = ast.parse(text)
+    except SyntaxError:
+        return None
+    if len(parsed.body) != 1 or not isinstance(parsed.body[0], ast.ImportFrom):
+        return None
+    return parsed.body[0]
 
 
 @dataclass(frozen=True)
@@ -1555,92 +1551,79 @@ class _SourceModuleAliasRetargets:
         )
 
 
-@dataclass(frozen=True)
-class _ModuleIdentityReads:
-    """The reads of a module object that answer only which module it is: the
-    metadata it carries (`module.__file__`, `module.__name__`, `module.__spec__`,
-    ...) and the calls that read nothing else from it (`inspect.getfile(module)`).
-    Moving a symbol out of the module changes none of them, so a consumer that
-    uses the source module object only these ways keeps working as written. This
-    is the one declaration of those reads; `_SourceModuleObjectReads` consults it.
-
-    A use reads only identity when the module object is an attribute's owner
-    whose attribute is in `ATTRIBUTES`, a positional argument of a call whose
-    callee resolves, through the consumer's imports, to one of `CALLEES`, or an
-    element of a tuple, list or set literal that a `for` or comprehension
-    iterates into one name bound nowhere else in its scope, every use of which
-    reads only identity."""
-
-    ATTRIBUTES: ClassVar[frozenset[str]] = frozenset(
-        (
-            "__name__",
-            "__file__",
-            "__package__",
-            "__spec__",
-            "__loader__",
-            "__path__",
-            "__doc__",
-            "__cached__",
-        )
+ATTRIBUTES: frozenset[str] = frozenset(
+    (
+        "__name__",
+        "__file__",
+        "__package__",
+        "__spec__",
+        "__loader__",
+        "__path__",
+        "__doc__",
+        "__cached__",
     )
-    CALLEES: ClassVar[frozenset[str]] = frozenset(
-        ("inspect.getfile", "inspect.getsourcefile", "inspect.getmodule")
-    )
+)
 
-    parsed: ParsedModule
 
-    @property
-    def _index(self) -> ModuleNodeIndex:
-        return self.parsed.fact(ModuleNodeIndex)
+CALLEES: frozenset[str] = frozenset(
+    ("inspect.getfile", "inspect.getsourcefile", "inspect.getmodule")
+)
 
-    def only_identity(self, value: ast.expr, iterated: frozenset[ast.AST] = frozenset()) -> bool:
-        """Whether `value`, which evaluates to the module object, is read only
+
+def _module_identity_reads_index(parsed: ParsedModule) -> ModuleNodeIndex:
+    return parsed.fact(ModuleNodeIndex)
+
+
+def _module_identity_reads_only_identity(parsed: ParsedModule, value: ast.expr, iterated: frozenset[ast.AST] = frozenset()) -> bool:
+    """Whether `value`, which evaluates to the module object, is read only
         for which module it is; `iterated` holds the literals already followed
         into their loop variable."""
 
-        holder = self._index.parents.get(value)
-        if any(access.attr in self.ATTRIBUTES for access in AttributeAccess.within((holder,))):
-            return True
-        call = ExpressionReference.decoded(holder)
-        if any(argument is value for argument in call.arguments):
-            return self._resolved_callee(call.callee.referenced) in self.CALLEES
-        if holder is None or holder in iterated:
-            return False
-        return LiteralSequence.decoded(holder).holds(value) and self._iterated_only_for_identity(
-            holder, iterated | {holder}
-        )
+    holder = _module_identity_reads_index(parsed).parents.get(value)
+    if any(access.attr in ATTRIBUTES for access in AttributeAccess.within((holder,))):
+        return True
+    call = ExpressionReference.decoded(holder)
+    if any(argument is value for argument in call.arguments):
+        return _module_identity_reads_resolved_callee(parsed, call.callee.referenced) in CALLEES
+    if holder is None or holder in iterated:
+        return False
+    return LiteralSequence.decoded(holder).holds(value) and _module_identity_reads_iterated_only_for_identity(parsed, 
+        holder, iterated | {holder}
+    )
 
-    def _iterated_only_for_identity(self, literal: ast.AST, iterated: frozenset[ast.AST]) -> bool:
-        index = self._index
-        loop = LoopIteration.decoded(index.parents.get(literal))
-        if loop is None or loop.iterable is not literal:
-            return False
-        name = ExpressionReference.decoded(loop.target).identifier
-        if name is None:
-            return False
-        scope = index.binding_scope(loop.target, name)
-        return index.bindings_in(name, scope) == 1 and all(
-            use is loop.target or self.only_identity(use, iterated)
-            for use in index.uses_of(name, scope)
-        )
 
-    def _resolved_callee(self, callee: ast.expr) -> str | None:
-        """The dotted name `callee` reaches through the import its root name's
+def _module_identity_reads_iterated_only_for_identity(parsed: ParsedModule, literal: ast.AST, iterated: frozenset[ast.AST]) -> bool:
+    index = _module_identity_reads_index(parsed)
+    loop = LoopIteration.decoded(index.parents.get(literal))
+    if loop is None or loop.iterable is not literal:
+        return False
+    name = ExpressionReference.decoded(loop.target).identifier
+    if name is None:
+        return False
+    scope = index.binding_scope(loop.target, name)
+    return index.bindings_in(name, scope) == 1 and all(
+        use is loop.target or _module_identity_reads_only_identity(parsed, use, iterated)
+        for use in index.uses_of(name, scope)
+    )
+
+
+def _module_identity_reads_resolved_callee(parsed: ParsedModule, callee: ast.expr) -> str | None:
+    """The dotted name `callee` reaches through the import its root name's
         variable reads (`ModuleImportBindings` for the module's own,
         `ScopedImportBindings` for an inner scope's); none when that variable
         is bound any other way."""
 
-        root = nominal_reference_root(callee)
-        chain = ExpressionReference.decoded(callee).attribute_chain
-        if root is None or chain is None:
-            return None
-        scope = self._index.binder_of(root, root.id)
-        imported = (
-            module_import_aliases(self.parsed)
-            if scope is None
-            else self.parsed.fact(ScopedImportBindings).imported_names.get(scope, {})
-        ).get(root.id)
-        return None if imported is None else ".".join((imported, *chain[1:]))
+    root = nominal_reference_root(callee)
+    chain = ExpressionReference.decoded(callee).attribute_chain
+    if root is None or chain is None:
+        return None
+    scope = _module_identity_reads_index(parsed).binder_of(root, root.id)
+    imported = (
+        module_import_aliases(parsed)
+        if scope is None
+        else parsed.fact(ScopedImportBindings).imported_names.get(scope, {})
+    ).get(root.id)
+    return None if imported is None else ".".join((imported, *chain[1:]))
 
 
 @dataclass(frozen=True)
@@ -1711,7 +1694,7 @@ class _SourceModuleObjectReads:
                     continue
                 match scanned_parents.get(attr_node):
                     case ast.Attribute(value=target, attr=meta_attr, ctx=ast.Load()) if (
-                        target is attr_node and meta_attr in _ModuleIdentityReads.ATTRIBUTES
+                        target is attr_node and meta_attr in ATTRIBUTES
                     ):
                         continue
                     case _:
@@ -1750,7 +1733,6 @@ class _SourceModuleObjectReads:
             return cls(file_path, (), (), frozenset(), ())
         bindings = index.bound_name_counts
         parents = index.parents
-        identity_reads = _ModuleIdentityReads(parsed)
         reads: list[tuple[ast.expr, str]] = []
         accesses: list[tuple[ast.expr, _NamedModuleMemberAccess]] = []
         rewritten_loads: Counter[str] = Counter()
@@ -1787,7 +1769,7 @@ class _SourceModuleObjectReads:
                     continue
                 elif parts == chain:
                     if not source_removed and (
-                        identity_reads.only_identity(outermost)
+                        _module_identity_reads_only_identity(parsed, outermost)
                         or cls._stored_only_for_module_metadata(
                             outermost, parents, selector_context
                         )

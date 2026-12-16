@@ -37,25 +37,14 @@ from nominal_refactor_advisor.codemod_payload import (
 from nominal_refactor_advisor.codemod_reproof import (
     RepositorySourceReprovedOperation,
 )
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodSourceSnapshot,
-    FindingRecipeEvaluation,
-    RefactorRecipe,
-)
-from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import (
     NominalSourceEdit,
     SourceTextGeometry,
     SourceTextSpanReplacement,
 )
-from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactor_concepts import ManualWireCodecConcept
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-)
 from nominal_refactor_advisor.refactors.subclass_lookup_family import (
     _class_header_offsets,
     _format_class_header,
@@ -691,58 +680,6 @@ class DeriveWireRecordOperation(RepositorySourceReprovedOperation):
         return proof.edits(snapshot, self.rationale_text(proof.rationale()))
 
 
-class ManualWireCodecFindingRecipeSynthesizer(
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    ManualWireCodecConcept,
-):
-    """Synthesize `WireRecord`/`CoercedWireRecord` codemods for `manual_wire_codec` findings."""
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None or not finding.evidence:
-            return self.rejected_evaluation(
-                "manual wire codec derivation needs source context and method evidence",
-                (NeededInput.PROOF,),
-            )
-        match = _SUMMARY_SYMBOL_RE.match(finding.summary)
-        if match is None:
-            return self.rejected_evaluation(
-                "could not extract class and method name from manual_wire_codec summary",
-                (NeededInput.PROOF,),
-            )
-        _class_name, method_name = match.group(1), match.group(2)
-        loc = finding.evidence[0]
-        snapshot = context.execution_snapshot()
-        enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(
-            loc.file_path,
-            loc.line,
-            loc.line,
-        )
-        target = (
-            SourceRewriteTarget(target_id=enclosing.target_id)
-            if enclosing is not None
-            else SourceRewriteTarget(
-                file_path=loc.file_path,
-                target_qualname=loc.symbol,
-            )
-        )
-        try:
-            proof = _prove_manual_wire_codec(snapshot, target, method_name)
-            operation = DeriveWireRecordOperation(
-                target=target,
-                method_name=method_name,
-            )
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=proof.rationale(),
-            ).with_proved_operation(operation, snapshot)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
 
 
 __all__ = (

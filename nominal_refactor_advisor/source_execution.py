@@ -18,7 +18,10 @@ from types import (
 )
 from typing import ClassVar, Generic, TypeVar, cast
 
-from nominal_refactor_advisor.ast_projection import AstClassProjection
+from nominal_refactor_advisor.ast_projection import (
+    explicit_metaclass,
+    require_explicit_metaclass,
+)
 
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.call_binding import (
@@ -3554,7 +3557,7 @@ class SourceClassBodyEntryABC(
     ) -> SourceClassBodyEntryABC:
         """Select actual header evidence before publishing one canonical entry."""
         execution.definition_operation(node)
-        operand = AstClassProjection.explicit_metaclass(node)
+        operand = explicit_metaclass(node)
         if operand is None:
             return SourceClassEntry(execution, node)
         family = NativeSourceClassEntryABC.select_from_capture(
@@ -4155,7 +4158,7 @@ class NativeSourceClassEntryABC(SourceClassBodyEntryABC, NativeDeclarationFamily
     @cached_property
     def metaclass_declaration(self) -> NativeDeclaration:
         self.require_original_operation()
-        operand = AstClassProjection.require_explicit_metaclass(self.node)
+        operand = require_explicit_metaclass(self.node)
         read = self.execution.source.value_reads_by_node[operand]
         if read.context is not self.parent_context or not any(
             read.use is original for original in self.definition.target.input_uses
@@ -5115,105 +5118,8 @@ class DeclaredSourceModuleImportResult(DeclaredOperationCompletion):
         return self.completion.execution.entry
 
 
-@dataclass(frozen=True)
-class DeclaredSourceModuleImportMember(DeclaredSourceModuleImportResult):
-    """Supplied no-callback dictionary-slot read at the original IMPORT_FROM.
-
-    The target premise asserts that this member instruction returns the existing
-    completed namespace slot, unchanged since module completion, without invoking
-    attribute hooks or the import fallback. No arbitrary result value is supplied:
-    the completed activation owns the slot and its independently closed value.
-    This law covers this member read only, not importer effects, storage, cleanup,
-    registration or availability after the native instruction.
-    """
-
-    def resolve_import_member(
-        self,
-        authority: SourceActivationAuthorityABC,
-        native: CapturedReferenceResolution,
-    ) -> CapturedReferenceResolution:
-        if not isinstance(authority, SourceMemberImportStore):
-            raise ValueError("Member capture requires its original member import")
-        authority.require_declared_effects()
-        return self.require_import_member(authority)
-
-    def require_import_member(
-        self, authority: SourceActivationAuthorityABC
-    ) -> CapturedReferenceResolution:
-        if not isinstance(authority, SourceMemberImportStore):
-            raise ValueError("Import member read requires its original member store")
-        authority.require_native_importer()
-        store = authority.production
-        member = authority.require_original_member(store)
-        request = authority.require_original_request(store)
-        self.require_import_namespace(
-            authority,
-            request,
-            NativeCaptureSite(store.frame, request.instruction_offset),
-        )
-        if member.instruction_offset <= request.instruction_offset:
-            raise ValueError("Import member read must follow its original module request")
-        return self.completion.member(member.name)
 
 
-@dataclass(frozen=True)
-class DeclaredSourceModuleImportRegistration(DeclaredSourceModuleImportResult):
-    """Supplied exact registration from import return through one native suffix.
-
-    The target premise asserts the returned module remains registered under its
-    original requested module association throughout this interval, including
-    member callbacks. A matching continuation authenticates the interval, not
-    that a target satisfies it. No effects, release safety, source binding or
-    subsequent frame availability follow from this contract.
-    """
-
-    continuation: NativeReturn
-
-    def require_import_cleanup_registration(
-        self,
-        authority: SourceMemberImportAuthorityABC,
-        prefix: AdmittedExecutionPrefixABC,
-        cut: NativeCaptureSite,
-    ) -> None:
-        self.require_import_registration(authority, cut)
-
-    def require_import_registration(
-        self,
-        authority: SourceActivationAuthorityABC,
-        cut: NativeCaptureSite,
-    ) -> NamespaceEvidenceABC:
-        if not isinstance(authority, SourceImportStoreABC):
-            raise ValueError("Import registration requires its original import store")
-        authority.require_native_importer()
-        store = authority.production
-        request = authority.require_original_request(store)
-        namespace = self.require_import_namespace(
-            authority,
-            request,
-            NativeCaptureSite(store.frame, request.instruction_offset),
-        )
-        continuation = store.require_return()
-        if continuation is not self.continuation:
-            raise ValueError("Import registration belongs to another native continuation")
-        if (
-            cut.frame is not continuation.frame
-            or cut.instruction_offset < request.instruction_offset
-            or cut.instruction_offset > continuation.instruction_offset
-        ):
-            raise ValueError("Import registration cut is outside its native interval")
-        if not (
-            cut.instruction_offset == continuation.instruction_offset
-            or any(
-                value.instruction_offset == cut.instruction_offset
-                for value in continuation.values
-            )
-            or any(
-                binding.instruction_offset == cut.instruction_offset
-                for binding in continuation.stores
-            )
-        ):
-            raise ValueError("Import registration cut has no original native instruction")
-        return namespace
 
 
 @dataclass(frozen=True)
@@ -5305,11 +5211,85 @@ class DeclaredImportedDefinitionUse(DeclaredOperationCondition):
 
 @dataclass(frozen=True)
 class DeclaredSourceModuleImportMemberBehavior(
-    DeclaredSourceModuleImportMember,
-    DeclaredSourceModuleImportRegistration,
+    DeclaredSourceModuleImportResult,
     DeclaredNativeOperationBehavior,
 ):
     """Independent member-read, registration and importer-effect premises."""
+
+    continuation: NativeReturn
+    def resolve_import_member(
+        self,
+        authority: SourceActivationAuthorityABC,
+        native: CapturedReferenceResolution,
+    ) -> CapturedReferenceResolution:
+        if not isinstance(authority, SourceMemberImportStore):
+            raise ValueError("Member capture requires its original member import")
+        authority.require_declared_effects()
+        return self.require_import_member(authority)
+
+    def require_import_member(
+        self, authority: SourceActivationAuthorityABC
+    ) -> CapturedReferenceResolution:
+        if not isinstance(authority, SourceMemberImportStore):
+            raise ValueError("Import member read requires its original member store")
+        authority.require_native_importer()
+        store = authority.production
+        member = authority.require_original_member(store)
+        request = authority.require_original_request(store)
+        self.require_import_namespace(
+            authority,
+            request,
+            NativeCaptureSite(store.frame, request.instruction_offset),
+        )
+        if member.instruction_offset <= request.instruction_offset:
+            raise ValueError("Import member read must follow its original module request")
+        return self.completion.member(member.name)
+
+    def require_import_cleanup_registration(
+        self,
+        authority: SourceMemberImportAuthorityABC,
+        prefix: AdmittedExecutionPrefixABC,
+        cut: NativeCaptureSite,
+    ) -> None:
+        self.require_import_registration(authority, cut)
+
+    def require_import_registration(
+        self,
+        authority: SourceActivationAuthorityABC,
+        cut: NativeCaptureSite,
+    ) -> NamespaceEvidenceABC:
+        if not isinstance(authority, SourceImportStoreABC):
+            raise ValueError("Import registration requires its original import store")
+        authority.require_native_importer()
+        store = authority.production
+        request = authority.require_original_request(store)
+        namespace = self.require_import_namespace(
+            authority,
+            request,
+            NativeCaptureSite(store.frame, request.instruction_offset),
+        )
+        continuation = store.require_return()
+        if continuation is not self.continuation:
+            raise ValueError("Import registration belongs to another native continuation")
+        if (
+            cut.frame is not continuation.frame
+            or cut.instruction_offset < request.instruction_offset
+            or cut.instruction_offset > continuation.instruction_offset
+        ):
+            raise ValueError("Import registration cut is outside its native interval")
+        if not (
+            cut.instruction_offset == continuation.instruction_offset
+            or any(
+                value.instruction_offset == cut.instruction_offset
+                for value in continuation.values
+            )
+            or any(
+                binding.instruction_offset == cut.instruction_offset
+                for binding in continuation.stores
+            )
+        ):
+            raise ValueError("Import registration cut has no original native instruction")
+        return namespace
 
 
 @dataclass(eq=False)

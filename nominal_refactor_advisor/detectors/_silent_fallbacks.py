@@ -54,13 +54,7 @@ from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.finding_recipes import (
     SourceDesignLeadRecipeSynthesizer,
 )
-from nominal_refactor_advisor.refactors.manual_wire_codec import (
-    ManualWireCodecFindingRecipeSynthesizer,
-    _PureFromPayloadRepair,
-    _PureFromWireRepair,
-    _PureToWireRepair,
-    _RedundantCoerceWireFieldRepair,
-)
+from nominal_refactor_advisor.refactors.manual_wire_codec import _PureFromPayloadRepair, _PureFromWireRepair, _PureToWireRepair, _RedundantCoerceWireFieldRepair
 from nominal_refactor_advisor.refactors.silent_exception_fallback import (
     SilentExceptionFallbackFindingRecipeSynthesizer,
     caught_exception_names,
@@ -70,6 +64,17 @@ from nominal_refactor_advisor.refactors.subclass_lookup_family import (
 )
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.refactors.manual_wire_codec import DeriveWireRecordOperation
+from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
+from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
+from nominal_refactor_advisor.refactors.manual_wire_codec import _SUMMARY_SYMBOL_RE
+from nominal_refactor_advisor.refactors.manual_wire_codec import _prove_manual_wire_codec
+from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 
 
 @dataclass(frozen=True)
@@ -1238,7 +1243,9 @@ _WIRE_CODEC_METHOD_CHECKERS: tuple[
 
 
 class ManualWireCodecDetector(
-    ManualWireCodecFindingRecipeSynthesizer,
+    FindingEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    NominalBoundaryConcept,
     PerModuleIssueDetector,
 ):
     """Detect dataclasses hand-rolling `to_wire`, `_coerce_wire_field`, or `from_payload`/`from_wire`."""
@@ -1284,6 +1291,52 @@ class ManualWireCodecDetector(
                         )
                         break
         return findings
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None or not finding.evidence:
+            return self.rejected_evaluation(
+                "manual wire codec derivation needs source context and method evidence",
+                (NeededInput.PROOF,),
+            )
+        match = _SUMMARY_SYMBOL_RE.match(finding.summary)
+        if match is None:
+            return self.rejected_evaluation(
+                "could not extract class and method name from manual_wire_codec summary",
+                (NeededInput.PROOF,),
+            )
+        _class_name, method_name = match.group(1), match.group(2)
+        loc = finding.evidence[0]
+        snapshot = context.execution_snapshot()
+        enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(
+            loc.file_path,
+            loc.line,
+            loc.line,
+        )
+        target = (
+            SourceRewriteTarget(target_id=enclosing.target_id)
+            if enclosing is not None
+            else SourceRewriteTarget(
+                file_path=loc.file_path,
+                target_qualname=loc.symbol,
+            )
+        )
+        try:
+            proof = _prove_manual_wire_codec(snapshot, target, method_name)
+            operation = DeriveWireRecordOperation(
+                target=target,
+                method_name=method_name,
+            )
+            recipe = RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+                reason=proof.rationale(),
+            ).with_proved_operation(operation, snapshot)
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)
 
 
 __all__ = (

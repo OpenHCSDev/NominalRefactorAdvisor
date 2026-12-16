@@ -11,14 +11,7 @@ from pathlib import Path
 
 
 from nominal_refactor_advisor.codemod_arguments import AdoptMixinArguments, HoistBaseArguments
-from nominal_refactor_advisor.adoption_reach import (
-    AdoptionCells,
-    AdoptionMatrixPage,
-    ClassGraph,
-    ConsumerUnit,
-    HandWiredSite,
-    UnitReach,
-)
+from nominal_refactor_advisor.adoption_reach import AdoptionCells, ClassGraph, ConsumerUnit, HandWiredSite, UnitReach
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import (
@@ -38,6 +31,10 @@ from nominal_refactor_advisor.role_suffixes import (
     EXTERNAL_NON_FAMILY_BASES,
     is_non_dunder_method,
 )
+from nominal_refactor_advisor.adoption_reach import Adoption
+from typing import ClassVar
+from string import Template
+import html
 
 
 @dataclass(frozen=True)
@@ -822,12 +819,7 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
         if args.html_path:
             html_path = Path(args.html_path)
             html_path.write_text(
-                AdoptionMatrixPage(
-                    root=str(index.root),
-                    globs=snap.cap_globs,
-                    hops=snap.hops,
-                    rows=list(snap.cell_rows),
-                ).render(),
+                adoption_matrix_page_render(str(index.root), snap.cap_globs, snap.hops, list(snap.cell_rows)),
                 encoding="utf-8",
             )
             lines.append("")
@@ -885,3 +877,70 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
                 "hand_wired_beside_inheritors": [row.to_payload() for row in snap.hand_wired_rows],
             },
         )
+
+
+TEMPLATE: str = "adoption_matrix.html"
+
+
+def adoption_matrix_page_section(heading: str, note: str, rows: Sequence[AdoptionCells]) -> str:
+    if not rows:
+        return ""
+    head = "".join(f"<th>{html.escape(unit)}</th>" for unit in rows[0].units)
+    body = "".join(
+        f"<tr class='{'split' if row.is_split else 'uniform'}'><td><b>{html.escape(row.capability)}</b>"
+        f"<br><span class='where'>{html.escape(row.location)}</span>"
+        + "".join(f"<br><span class='where'>{html.escape(site.text)}</span>" for site in row.hand_sites)
+        + "</td>"
+        + "".join(f"<td class='{cell.style}'>{html.escape(cell.mark)}</td>" for cell in row.cells)
+        + "</tr>"
+        for row in rows
+    )
+    return (
+        f"<h2>{html.escape(heading)} ({len(rows)})</h2><p>{html.escape(note)}</p>"
+        f"<div class='scroll'><table><tr><th>class</th>{head}</tr>{body}</table></div>"
+    )
+
+
+def adoption_matrix_page_render(root: str, globs: tuple[str, ...], hops: int, rows: Sequence[AdoptionCells]) -> str:
+    held = sorted((row for row in rows if row.holders), key=lambda row: (-row.holders, row.capability))
+    template = Template(
+        (Path(__file__).parent / "templates" / TEMPLATE).read_text(encoding="utf-8")
+    )
+    return template.substitute(
+        title="Capability adoption by consumer",
+        root=html.escape(root),
+        globs=html.escape(", ".join(globs)),
+        legend="".join(
+            f"<li><b class='{member.style}'>{html.escape(member.mark)}</b>: {html.escape(member.meaning)}</li>"
+            for member in Adoption.strongest_first(min(hops, 1))
+        ),
+        sections="".join(
+            (
+                adoption_matrix_page_section(
+                    "Inherited by some, wired by hand by others",
+                    "The same class is in one consumer's MRO while another declares a class restating its methods.",
+                    [row for row in held if row.is_hand_wired_beside_inheritors],
+                ),
+                adoption_matrix_page_section(
+                    "Inherited by some, missing in others",
+                    "Some consumers inherit the class and the rest do not reach it.",
+                    [row for row in held if row.is_split and not row.is_hand_wired_beside_inheritors],
+                ),
+                adoption_matrix_page_section(
+                    "Wired by hand everywhere it is used",
+                    "No consumer inherits the class; each one that has it restates its methods.",
+                    [row for row in held if not row.inheriting_units and row.hand_wired_units],
+                ),
+                adoption_matrix_page_section(
+                    "Declared by one consumer for itself",
+                    "A class matching the globs that only its declaring consumer has.",
+                    [row for row in held if not row.inheriting_units and not row.hand_wired_units],
+                ),
+                adoption_matrix_page_section(
+                    "Inherited by every consumer",
+                    "In an MRO every consumer reaches.",
+                    [row for row in held if len(row.inheriting_units) == len(row.units)],
+                ),
+            )
+        ),
+    )

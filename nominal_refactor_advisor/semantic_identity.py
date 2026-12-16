@@ -11,18 +11,14 @@ _SEMANTIC_IDENTIFIER_TOKEN_PATTERN = re.compile(
 )
 
 
-class SemanticIdentifierTokenProjection:
-    """Project identifier-like text into stable lowercase semantic tokens."""
-
-    @staticmethod
-    @lru_cache(maxsize=16_384)
-    def project(text: str) -> tuple[str, ...]:
-        return tuple(
-            token.lower()
-            for segment in re.split(r"[^0-9A-Za-z]+", text)
-            if segment
-            for token in _SEMANTIC_IDENTIFIER_TOKEN_PATTERN.findall(segment)
-        )
+@lru_cache(maxsize=16_384)
+def semantic_identifier_token_projection_project(text: str) -> tuple[str, ...]:
+    return tuple(
+        token.lower()
+        for segment in re.split(r"[^0-9A-Za-z]+", text)
+        if segment
+        for token in _SEMANTIC_IDENTIFIER_TOKEN_PATTERN.findall(segment)
+    )
 
 
 class SemanticRoleIdentityToken(StrEnum):
@@ -143,32 +139,26 @@ class SemanticRoleIdentityToken(StrEnum):
         return frozenset((*values, *(f"{value}s" for value in values)))
 
 
-class InheritanceIdentityAttributeProjection:
-    """Select shared declaration attributes that can identify hierarchy leaves."""
-
-    @staticmethod
-    def is_identity_name(name: str) -> bool:
-        normalized = name.lower()
-        return (
-            normalized in SemanticRoleIdentityToken.inheritance_identity_attr_names()
-            or any(
-                normalized.endswith(f"_{suffix}")
-                for suffix in SemanticRoleIdentityToken.inheritance_identity_attr_suffixes()
-            )
+def is_identity_name(name: str) -> bool:
+    normalized = name.lower()
+    return (
+        normalized in SemanticRoleIdentityToken.inheritance_identity_attr_names()
+        or any(
+            normalized.endswith(f"_{suffix}")
+            for suffix in SemanticRoleIdentityToken.inheritance_identity_attr_suffixes()
         )
+    )
 
-    @classmethod
-    def common_names(
-        cls,
-        declared_name_groups: tuple[tuple[str, ...], ...],
-    ) -> tuple[str, ...]:
-        if not declared_name_groups:
-            return ()
-        identity_name_sets = tuple(
-            frozenset(name for name in names if cls.is_identity_name(name))
-            for names in declared_name_groups
-        )
-        common_names = set(identity_name_sets[0])
-        for identity_names in identity_name_sets[1:]:
-            common_names &= identity_names
-        return tuple(sorted(common_names))
+def inheritance_identity_attribute_projection_common_names(
+    declared_name_groups: tuple[tuple[str, ...], ...],
+) -> tuple[str, ...]:
+    if not declared_name_groups:
+        return ()
+    identity_name_sets = tuple(
+        frozenset(name for name in names if is_identity_name(name))
+        for names in declared_name_groups
+    )
+    common_names = set(identity_name_sets[0])
+    for identity_names in identity_name_sets[1:]:
+        common_names &= identity_names
+    return tuple(sorted(common_names))

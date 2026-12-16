@@ -5,7 +5,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator
 from dataclasses import Field, fields
-from functools import cached_property, lru_cache, partial
+from functools import lru_cache, partial
 from operator import attrgetter
 from typing import Any
 
@@ -231,24 +231,6 @@ class FastSlottedState(DeclaredPickleState):
     __setstate__ = _fast_slotted_setstate
 
 
-class CachedDataclassRepresentation(StoredDataclassState):
-    """Opt-in representation for acyclic, transitively immutable stored records.
-
-    Declare participants with ``frozen=True, repr=False``. Field values must have
-    stable representations throughout the record lifetime. Declared fields and
-    their repr flags remain the authority; the derived text is not transported.
-    """
-
-    @cached_property
-    def _representation(self) -> str:
-        members = ", ".join(
-            f"{name}={getattr(self, name)!r}"
-            for name in _dataclass_repr_field_names(type(self))
-        )
-        return f"{type(self).__qualname__}({members})"
-
-    def __repr__(self) -> str:
-        return self._representation
 
 
 class DataclassGraphNode(FastSlottedState, ABC):

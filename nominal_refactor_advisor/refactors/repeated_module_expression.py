@@ -43,7 +43,6 @@ from nominal_refactor_advisor.codemod_source_edits import (
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.observation_families import _reads_only_modules
-from nominal_refactor_advisor.refactor_concepts import RepeatedModuleExpressionConcept
 from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
@@ -55,6 +54,7 @@ from nominal_refactor_advisor.refactors.repeated_literal_roster import (
     _top_level_binding_count,
     _top_level_binding_counts,
 )
+from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 
 
 def _top_level_imported_module_names(module_node: ast.Module) -> frozenset[str]:
@@ -427,7 +427,7 @@ class ReuseModuleExpressionConstantOperation(RepositorySourceReprovedOperation):
 class RepeatedModuleExpressionFindingRecipeSynthesizer(
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
-    RepeatedModuleExpressionConcept,
+    NominalBoundaryConcept,
 ):
     """Synthesize `reuse_module_expression_constant` when a unique top-level constant owns a repeated module expression."""
 

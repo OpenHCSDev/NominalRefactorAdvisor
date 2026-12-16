@@ -1565,90 +1565,6 @@ class CallableAnnotation:
                 yield annotation
 
 
-class FakeStandInFindingRecipeSynthesizer(
-    PrimaryEvidenceLineActionKeysMixin,
-    FindingRecipeSynthesizer,
-    TestContractInheritanceConcept,
-):
-    """Add stateless production ABC bases onto conforming test classes; route remaining stand-ins to source changes."""
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None:
-            return self.rejected_evaluation(
-                "fake stand-in synthesis requires a source selector context",
-                (NeededInput.PROOF,),
-            )
-        evidence = finding.primary_evidence
-        if evidence is None:
-            return self.rejected_evaluation(
-                "fake stand-in finding has no primary source evidence",
-                (NeededInput.PROOF,),
-            )
-        scope = context.retained_operation_derivation(
-            ("fake_stand_in_scope",),
-            lambda: _ProductionScope.of(
-                ParsedModuleSet.of(
-                    context.parsed_module_for_source_path(path)
-                    for path in sorted(context.source_file_paths)
-                )
-            ),
-        )
-        flow = context.retained_operation_derivation(
-            ("fake_stand_in_flow", evidence.file_path),
-            lambda: _TestModuleFakeFlow(
-                context.parsed_module_for_source_path(evidence.file_path),
-                scope,
-            ),
-        )
-        match = flow.contract_inheritance_matches.get(
-            (evidence.line, evidence.subject_symbol)
-        )
-        if match is None:
-            return self.rejected_evaluation(
-                "test stand-in does not satisfy a stateless production ABC contract; "
-                "build the production object or declare a conforming subclass in source",
-                (NeededInput.SOURCE_CHANGE,),
-            )
-        target = next(
-            (
-                digest
-                for digest in context.source_index.target_by_id.values()
-                if digest.node_kind is AstTargetNodeKind.CLASS
-                and digest.file_path == match.test_class_file_path
-                and digest.line == match.test_class_line
-                and digest.name == match.test_class_name
-            ),
-            None,
-        )
-        if target is None:
-            return self.rejected_evaluation(
-                f"could not index test class `{match.test_class_name}` at "
-                f"{match.test_class_file_path}:{match.test_class_line}",
-                (NeededInput.PROOF,),
-            )
-        operation = InheritDeclaredContractOperation(
-            target=SourceRewriteTarget(target_id=target.target_id),
-            contract_file_path=match.contract_file_path,
-            contract_name=match.contract_name,
-            rationale="",
-        )
-        try:
-            operation.source_edits(context)
-        except ValueError as refusal:
-            return self.stopped_evaluation(refusal)
-        return self.executable_evaluation(
-            RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-inherit-declared-contract",
-                reason=(
-                    f"Inherit stateless production contract `{match.contract_name}` "
-                    f"on `{match.test_class_name}`."
-                ),
-            ).with_operation(operation)
-        )
 
 
 @dataclass(frozen=True)
@@ -1686,7 +1602,9 @@ class FakeStandInProjectionFamily(RestatingSiteFamily[FakeStandInModuleProjectio
 
 class FakeStandInDetector(
     CompactMultiProjectionCandidateDetector[FakeStandInCandidate],
-    FakeStandInFindingRecipeSynthesizer,
+    PrimaryEvidenceLineActionKeysMixin,
+    FindingRecipeSynthesizer,
+    TestContractInheritanceConcept,
 ):
     """A fake object standing in for a production object in a test."""
 
@@ -1806,6 +1724,84 @@ class FakeStandInDetector(
                     for use in candidate.uses[:5]
                 ),
             ),
+        )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None:
+            return self.rejected_evaluation(
+                "fake stand-in synthesis requires a source selector context",
+                (NeededInput.PROOF,),
+            )
+        evidence = finding.primary_evidence
+        if evidence is None:
+            return self.rejected_evaluation(
+                "fake stand-in finding has no primary source evidence",
+                (NeededInput.PROOF,),
+            )
+        scope = context.retained_operation_derivation(
+            ("fake_stand_in_scope",),
+            lambda: _ProductionScope.of(
+                ParsedModuleSet.of(
+                    context.parsed_module_for_source_path(path)
+                    for path in sorted(context.source_file_paths)
+                )
+            ),
+        )
+        flow = context.retained_operation_derivation(
+            ("fake_stand_in_flow", evidence.file_path),
+            lambda: _TestModuleFakeFlow(
+                context.parsed_module_for_source_path(evidence.file_path),
+                scope,
+            ),
+        )
+        match = flow.contract_inheritance_matches.get(
+            (evidence.line, evidence.subject_symbol)
+        )
+        if match is None:
+            return self.rejected_evaluation(
+                "test stand-in does not satisfy a stateless production ABC contract; "
+                "build the production object or declare a conforming subclass in source",
+                (NeededInput.SOURCE_CHANGE,),
+            )
+        target = next(
+            (
+                digest
+                for digest in context.source_index.target_by_id.values()
+                if digest.node_kind is AstTargetNodeKind.CLASS
+                and digest.file_path == match.test_class_file_path
+                and digest.line == match.test_class_line
+                and digest.name == match.test_class_name
+            ),
+            None,
+        )
+        if target is None:
+            return self.rejected_evaluation(
+                f"could not index test class `{match.test_class_name}` at "
+                f"{match.test_class_file_path}:{match.test_class_line}",
+                (NeededInput.PROOF,),
+            )
+        operation = InheritDeclaredContractOperation(
+            target=SourceRewriteTarget(target_id=target.target_id),
+            contract_file_path=match.contract_file_path,
+            contract_name=match.contract_name,
+            rationale="",
+        )
+        try:
+            operation.source_edits(context)
+        except ValueError as refusal:
+            return self.stopped_evaluation(refusal)
+        return self.executable_evaluation(
+            RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-inherit-declared-contract",
+                reason=(
+                    f"Inherit stateless production contract `{match.contract_name}` "
+                    f"on `{match.test_class_name}`."
+                ),
+            ).with_operation(operation)
         )
 
 

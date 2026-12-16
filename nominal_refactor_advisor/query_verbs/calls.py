@@ -7,7 +7,7 @@ from pathlib import Path
 
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import ResultLimit
-from nominal_refactor_advisor.query_root import QueryRoot
+from nominal_refactor_advisor.query_root import has_root, reject_directory_as_target
 from nominal_refactor_advisor.query_records import (
     ReadAccess,
     UseAccess,
@@ -90,8 +90,8 @@ class CallsQueryVerb(SubtreeScoped):
 
     @classmethod
     def resolve_root(cls, args: argparse.Namespace) -> Path:
-        if not QueryRoot.has_root(args.root, args.root_override):
-            QueryRoot.reject_directory_as_target(cls.verb_name, str(args.target))
+        if not has_root(args.root, args.root_override):
+            reject_directory_as_target(cls.verb_name, str(args.target))
         return super().resolve_root(args)
 
     @classmethod

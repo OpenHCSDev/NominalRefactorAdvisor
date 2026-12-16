@@ -71,7 +71,7 @@ from nominal_refactor_advisor.class_index import (
     CompactModuleClassProjection,
     CompactRepositoryPublicExposureIndex,
     DataclassFrozenness,
-    InstalledClassDeclarations,
+    installed_class_declarations_declaration,
 )
 from nominal_refactor_advisor.class_symbols import followed_reexports
 from nominal_refactor_advisor.class_mro import NativeMroBase, namespace_read_native
@@ -1505,7 +1505,7 @@ class ClassOverlapVerdicts(DeclaredC3):
         """The class a base names: the scan's, or else one an installed module
         declares in its `.py` source, read without running it, re-exports followed."""
 
-        return self.class_index.class_for(qualified_name) or InstalledClassDeclarations.declaration(
+        return self.class_index.class_for(qualified_name) or installed_class_declarations_declaration(
             qualified_name, self.exposure
         )
 

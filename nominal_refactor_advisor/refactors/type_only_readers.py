@@ -28,7 +28,7 @@ from nominal_refactor_advisor.audit.family import snake_case
 from nominal_refactor_advisor.class_index import (
     CompactIndexedClass,
     CompactRepositoryPublicExposureIndex,
-    InstalledClassDeclarations,
+    installed_class_declarations_declaration,
 )
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
 from nominal_refactor_advisor.codemod_imports import (
@@ -267,7 +267,7 @@ class TypeOnlyRead:
                 continue
             if imports.reaches(module, reader):
                 continue
-            if not ContractBase.declares(index.class_for(declaration.symbol) or declaration):
+            if not declares(index.class_for(declaration.symbol) or declaration):
                 mixins.append(declaration.symbol)
                 continue
             return module, declaration.qualname
@@ -289,18 +289,12 @@ class TypeOnlyRead:
         )
 
 
-class ContractBase:
-    """Whether a class declares what its subclasses are, not only code they reuse:
-    an abstract member it declares, or membership in a registry family. A
-    `Protocol` is structural, so it names no nominal identity."""
+PROTOCOL = f"{typing.Protocol.__module__}.{typing.Protocol.__qualname__}"
 
-    PROTOCOL = f"{typing.Protocol.__module__}.{typing.Protocol.__qualname__}"
-
-    @classmethod
-    def declares(cls, declaration: CompactIndexedClass) -> bool:
-        if any(reference.qualified_name == cls.PROTOCOL for reference in declaration.base_references):
-            return False
-        return bool(declaration.abstract_method_names) or declaration.is_registration_authority
+def declares(declaration: CompactIndexedClass) -> bool:
+    if any(reference.qualified_name == PROTOCOL for reference in declaration.base_references):
+        return False
+    return bool(declaration.abstract_method_names) or declaration.is_registration_authority
 
 
 @dataclass(frozen=True)
@@ -778,7 +772,7 @@ def _is_abc_compatible_metaclass(
         seen.add(current)
         if current in COMPATIBLE_ABC_METACLASSES:
             return True
-        target = index.class_for(current) or InstalledClassDeclarations.declaration(
+        target = index.class_for(current) or installed_class_declarations_declaration(
             current, exposure
         )
         if target is None:
@@ -842,7 +836,7 @@ def _require_abc_compatible_class(
                 )
             if base_name in ("builtins.object", "abc.ABC", "typing.Generic", "typing_extensions.Generic"):
                 continue
-            ancestor = index.class_for(base_name) or InstalledClassDeclarations.declaration(
+            ancestor = index.class_for(base_name) or installed_class_declarations_declaration(
                 base_name, exposure
             )
             if ancestor is not None:
@@ -1327,7 +1321,7 @@ def _extract_one_contract_member(
                                 qn = callee_witness.qualified_name
                                 is_class_callee = (
                                     snapshot.compact_class_index.class_for(qn) is not None
-                                    or InstalledClassDeclarations.declaration(
+                                    or installed_class_declarations_declaration(
                                         qn, CompactRepositoryPublicExposureIndex(())
                                     )
                                     is not None

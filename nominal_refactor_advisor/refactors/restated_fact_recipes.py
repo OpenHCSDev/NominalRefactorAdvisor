@@ -11,11 +11,6 @@ from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorCo
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactor_concepts import (
-    AttributeAliasMethodConcept,
-    DeadModuleDissolutionConcept,
-    ForwarderInlineConcept,
-)
 from nominal_refactor_advisor.refactors.class_overlap import (
     FoldSharedDeclarationsIntoBaseOperation,
 )
@@ -23,22 +18,20 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
     PrewarmTypeCheckerMixin,
-    PrimaryEvidenceActionKeysMixin,
 )
 from nominal_refactor_advisor.refactors.function_operations import InlineForwarderOperation
-from nominal_refactor_advisor.refactors.module_collapse import DeleteDeadModuleOperation
-from nominal_refactor_advisor.refactors.module_move import DissolveModuleOperation
 from nominal_refactor_advisor.refactors.sibling_overrides import (
     SiblingOverrideFindingRecipeSynthesizer,
     sibling_override_candidates,
 )
+from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 
 
 class ForwarderInlineFindingRecipeSynthesizer(
     PrewarmTypeCheckerMixin,
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
-    ForwarderInlineConcept,
+    NominalBoundaryConcept,
 ):
     """Inline every forward of a facade that proves, one operation each.
 
@@ -47,6 +40,7 @@ class ForwarderInlineFindingRecipeSynthesizer(
     recipe's rejection only when no forward proves.
     """
 
+    search_nice = 5
     def evaluate_recipe_for_finding(
         self,
         finding: RefactorFinding,
@@ -83,65 +77,18 @@ class ForwarderInlineFindingRecipeSynthesizer(
         return self.executable_evaluation(recipe)
 
 
-class DeadModuleDissolutionFindingRecipeSynthesizer(
-    PrimaryEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    DeadModuleDissolutionConcept,
-):
-    """Dissolve an empty/re-export dead module, or delete an unreached dead module outright."""
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        evidence = finding.primary_evidence
-        if context is None or evidence is None:
-            return self.rejected_evaluation(
-                "dissolving a dead module requires source context and its path",
-                (NeededInput.PROOF,),
-            )
-        target = SourceRewriteTarget(file_path=evidence.file_path)
-        dissolve = DissolveModuleOperation(
-            target=target,
-            rationale="Nothing imports the module.",
-        )
-        try:
-            dissolve.source_edits(context)
-            dissolve.source_file_deletions(context)
-        except ValueError:
-            delete_dead = DeleteDeadModuleOperation(
-                target=target,
-                rationale="Nothing imports the module.",
-            )
-            try:
-                delete_dead.source_edits(context)
-                delete_dead.source_file_deletions(context)
-            except ValueError as error:
-                return self.stopped_evaluation(error)
-            return self.executable_evaluation(
-                RefactorRecipe(
-                    recipe_id=f"{finding.stable_id}-delete-dead-module",
-                    reason="Delete the dead module nothing reaches.",
-                ).with_operation(delete_dead)
-            )
-        return self.executable_evaluation(
-            RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-dissolve-module",
-                reason="Delete the module nothing imports.",
-            ).with_operation(dissolve)
-        )
 
 
 class AttributeAliasMethodFindingRecipeSynthesizer(
     PrewarmTypeCheckerMixin,
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
-    AttributeAliasMethodConcept,
+    NominalBoundaryConcept,
 ):
     """Inline a lone attribute-alias method/property at every consumer, or lift a
     repeated alias onto the shared base its declaring classes inherit."""
 
+    search_nice = 5
     def evaluate_recipe_for_finding(
         self,
         finding: RefactorFinding,

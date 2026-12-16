@@ -93,7 +93,7 @@ class _ModuleSiblingData(ABC):
         module = parsed.module
         stays: dict[str, str] = {}
         try:
-            reads = _SiblingFileReads.reads(parsed)
+            reads = sibling_file_reads_reads(parsed)
         except _UnrecognizedFileRead as read:
             reads = ()
             stays["__file__"] = f"it reads `__file__` as {read}, not as a file beside the module"
@@ -119,7 +119,7 @@ class _ModuleSiblingData(ABC):
         # A neighbour reaches the file only by spelling its name.
         for other_path, other_module in context.module_nodes_by_file_path.items():
             if other_path != source_path and Path(other_path).parent == source_dir:
-                if shared := sorted(names & _SiblingFileReads.spelled(other_module)):
+                if shared := sorted(names & spelled(other_module)):
                     return _NoSiblingCarry({**stays, "__file__": f"{other_path!r} also names {shared!r}"})
         files: list[tuple[Path, Path]] = []
         for name in sorted(names):
@@ -181,7 +181,7 @@ class _CarriedSiblingData(_ModuleSiblingData):
                     operation, source_path=source, destination_path=destination, text=text
                 )
             ),
-            *_CodeReadDataFiles.path_edits(
+            *path_edits(
                 context,
                 operation,
                 tuple((source, destination) for source, destination, _text in self.files),
@@ -333,62 +333,51 @@ class _ResolveReadStep(_PathFileReadStep, name="resolve"):
         return None
 
 
-class _SiblingFileReads:
-    """How a module reads where it sits through `__file__`."""
+def sibling_file_reads_reads(parsed: ParsedModule) -> tuple[_LocationRead, ...]:
+    parents = parsed.syntax_index.parent_by_node
+    return tuple(
+        _read(node, parents)
+        for node in ast.walk(parsed.module)
+        if isinstance(node, ast.Name) and node.id == "__file__"
+    )
 
-    @staticmethod
-    def reads(parsed: ParsedModule) -> tuple[_LocationRead, ...]:
-        parents = parsed.syntax_index.parent_by_node
-        return tuple(
-            _SiblingFileReads._read(node, parents)
-            for node in ast.walk(parsed.module)
-            if isinstance(node, ast.Name) and node.id == "__file__"
-        )
+def spelled(module: ast.Module) -> frozenset[str]:
+    """Every string constant the module spells, any one of which may name a file."""
+    return frozenset(
+        node.value
+        for node in ast.walk(module)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    )
 
-    @staticmethod
-    def spelled(module: ast.Module) -> frozenset[str]:
-        """Every string constant the module spells, any one of which may name a file."""
-        return frozenset(
-            node.value
-            for node in ast.walk(module)
-            if isinstance(node, ast.Constant) and isinstance(node.value, str)
-        )
-
-    @staticmethod
-    def _read(node: ast.Name, parents: Mapping[ast.AST, ast.AST]) -> _LocationRead:
-        call = parents.get(node)
-        if not (
-            isinstance(call, ast.Call)
-            and isinstance(call.func, ast.Name)
-            and call.func.id == "Path"
-            and call.args == [node]
-            and not call.keywords
-        ):
-            raise _UnrecognizedFileRead(ast.unparse(call or node))
-        step = parents.get(call)
-        if isinstance(step, ast.Attribute):
-            decoded = _PathFileReadStep.decode_step(step, parents)
-            if decoded is not None:
-                return decoded
-        raise _UnrecognizedFileRead(ast.unparse(step or call))
+def _read(node: ast.Name, parents: Mapping[ast.AST, ast.AST]) -> _LocationRead:
+    call = parents.get(node)
+    if not (
+        isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Name)
+        and call.func.id == "Path"
+        and call.args == [node]
+        and not call.keywords
+    ):
+        raise _UnrecognizedFileRead(ast.unparse(call or node))
+    step = parents.get(call)
+    if isinstance(step, ast.Attribute):
+        decoded = _PathFileReadStep.decode_step(step, parents)
+        if decoded is not None:
+            return decoded
+    raise _UnrecognizedFileRead(ast.unparse(step or call))
 
 
-class _ProjectManifests:
-    """The `pyproject.toml` governing each indexed source: the nearest one in
-    the source's directory or above it."""
+project_manifests_file_name: str = "pyproject.toml"
 
-    file_name: ClassVar[str] = "pyproject.toml"
-
-    @classmethod
-    def governing(cls, file_paths: Iterable[str]) -> tuple[Path, ...]:
-        manifests: set[Path] = set()
-        for directory in {Path(file_path).parent for file_path in file_paths}:
-            for candidate in (directory, *directory.parents):
-                manifest = candidate / cls.file_name
-                if manifest.is_file():
-                    manifests.add(manifest)
-                    break
-        return tuple(sorted(manifests))
+def project_manifests_governing(file_paths: Iterable[str]) -> tuple[Path, ...]:
+    manifests: set[Path] = set()
+    for directory in {Path(file_path).parent for file_path in file_paths}:
+        for candidate in (directory, *directory.parents):
+            manifest = candidate / project_manifests_file_name
+            if manifest.is_file():
+                manifests.add(manifest)
+                break
+    return tuple(sorted(manifests))
 
 
 @dataclass(frozen=True)
@@ -415,52 +404,42 @@ class DataFilePathLiterals(ParsedModuleFact):
         )
 
 
-class _CodeReadDataFiles:
-    """Data files the indexed code reads by a literal path under its project root,
-    such as `root / "stack/native/repository-inputs.json"`. The program consumes
-    them, so a project path spelled inside one is a declaration that must stay
-    true; prose and records no code reads keep what they said. Each file is read
-    as the plan's state has it, so a later stage's carry edits an earlier stage's
-    rewrite, not the file on disk."""
-
-    @classmethod
-    def path_edits(
-        cls,
-        context: CodemodSelectorContext,
-        operation: RefactorRecipeOperation,
-        moves: tuple[tuple[str, str], ...],
-    ) -> tuple[TextFileEdit, ...]:
-        snapshot = context.execution_snapshot()
-        literals = frozenset().union(
-            *(module.fact(DataFilePathLiterals).paths for module in snapshot.parsed_modules)
+def path_edits(
+    context: CodemodSelectorContext,
+    operation: RefactorRecipeOperation,
+    moves: tuple[tuple[str, str], ...],
+) -> tuple[TextFileEdit, ...]:
+    snapshot = context.execution_snapshot()
+    literals = frozenset().union(
+        *(module.fact(DataFilePathLiterals).paths for module in snapshot.parsed_modules)
+    )
+    edits: list[TextFileEdit] = []
+    for manifest in project_manifests_governing(snapshot.sources_by_file_path):
+        root = manifest.parent
+        renames = tuple(
+            (Path(source).relative_to(root).as_posix(), Path(destination).relative_to(root).as_posix())
+            for source, destination in moves
+            if Path(source).is_relative_to(root) and Path(destination).is_relative_to(root)
         )
-        edits: list[TextFileEdit] = []
-        for manifest in _ProjectManifests.governing(snapshot.sources_by_file_path):
-            root = manifest.parent
-            renames = tuple(
-                (Path(source).relative_to(root).as_posix(), Path(destination).relative_to(root).as_posix())
-                for source, destination in moves
-                if Path(source).is_relative_to(root) and Path(destination).is_relative_to(root)
-            )
-            for data in sorted({root / literal for literal in literals}):
-                for file_path, text in snapshot.text_file(data).sources(data.as_posix()).items():
-                    replacements = tuple(
-                        SourceTextSpanReplacement.from_offsets(
-                            start_offset=match.start(), end_offset=match.end(), replacement_source=new
-                        )
-                        for old, new in renames
-                        for match in re.finditer(rf"(?<![\w./-]){re.escape(old)}(?![\w./-])", text)
+        for data in sorted({root / literal for literal in literals}):
+            for file_path, text in snapshot.text_file(data).sources(data.as_posix()).items():
+                replacements = tuple(
+                    SourceTextSpanReplacement.from_offsets(
+                        start_offset=match.start(), end_offset=match.end(), replacement_source=new
                     )
-                    if replacements:
-                        edits.append(
-                            TextFileEdit(
-                                operation_type=type(operation),
-                                file_path=file_path,
-                                source=text,
-                                replacements=replacements,
-                                rationale=operation.rationale_text(
-                                    f"{file_path!r} names a carried file by its project path."
-                                ),
-                            )
+                    for old, new in renames
+                    for match in re.finditer(rf"(?<![\w./-]){re.escape(old)}(?![\w./-])", text)
+                )
+                if replacements:
+                    edits.append(
+                        TextFileEdit(
+                            operation_type=type(operation),
+                            file_path=file_path,
+                            source=text,
+                            replacements=replacements,
+                            rationale=operation.rationale_text(
+                                f"{file_path!r} names a carried file by its project path."
+                            ),
                         )
-        return tuple(edits)
+                    )
+    return tuple(edits)

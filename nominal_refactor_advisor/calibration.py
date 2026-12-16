@@ -410,28 +410,21 @@ class CalibrationReport(DataclassJsonReport):
             )
         )
 
-@dataclass(frozen=True)
-class EmptyCalibrationScanAuthority:
-    """Build the zero-work proof result for an unavailable target path."""
-
-    target: CalibrationTarget
-    unavailable_reason: str
-
-    def target_result(self) -> CalibrationTargetResult:
-        path = Path(self.target.path)
-        scan = ScanEconomicsProof.from_findings_and_plans(
-            label=self.target.name,
-            path=path,
-            elapsed_seconds=0.0,
-            scan_budget_seconds=self.target.max_scan_seconds,
-            findings=(),
-            plans=(),
-        )
-        return CalibrationTargetResult(
-            target=self.target,
-            scan=scan,
-            unavailable_reason=self.unavailable_reason,
-        )
+def empty_calibration_scan_authority_target_result(target: CalibrationTarget, unavailable_reason: str) -> CalibrationTargetResult:
+    path = Path(target.path)
+    scan = ScanEconomicsProof.from_findings_and_plans(
+        label=target.name,
+        path=path,
+        elapsed_seconds=0.0,
+        scan_budget_seconds=target.max_scan_seconds,
+        findings=(),
+        plans=(),
+    )
+    return CalibrationTargetResult(
+        target=target,
+        scan=scan,
+        unavailable_reason=unavailable_reason,
+    )
 
 
 def run_calibration_target(
@@ -445,10 +438,7 @@ def run_calibration_target(
 
     path = Path(target.path)
     if not path.exists():
-        return EmptyCalibrationScanAuthority(
-            target,
-            unavailable_reason=f"path does not exist: {path}",
-        ).target_result()
+        return empty_calibration_scan_authority_target_result(target, f"path does not exist: {path}")
     started = perf_counter()
     modules = parse_python_modules(
         path,

@@ -47,7 +47,6 @@ from nominal_refactor_advisor.codemod_source_edits import (
 )
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactor_concepts import HandRolledRegistrationConcept
 from nominal_refactor_advisor.refactors.direct_attribute_access import _class_def_for_symbol
 from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingEvidenceActionKeysMixin,
@@ -64,6 +63,7 @@ from nominal_refactor_advisor.refactors.subclass_lookup_family import (
     _resolve_declared_family_module,
     _statement_delete_offsets,
 )
+from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 
 _AUTOREGISTER_META_NAME = "AutoRegisterMeta"
 _AUTOREGISTER_META_MODULE = "metaclass_registry"
@@ -998,7 +998,7 @@ class MigrateHandRolledRegistrationOperation(RepositorySourceReprovedOperation):
 class HandRolledRegistrationFindingRecipeSynthesizer(
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
-    HandRolledRegistrationConcept,
+    ClassFamilyAuthorityConcept,
 ):
     """Synthesize `AutoRegisterMeta`/`DeclaredFamily` codemods for hand-rolled `__init_subclass__` registries."""
 

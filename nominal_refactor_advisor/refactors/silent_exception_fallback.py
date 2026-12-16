@@ -50,7 +50,6 @@ from nominal_refactor_advisor.codemod_source_edits import (
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.probe_owner import ReceiverSpan
-from nominal_refactor_advisor.refactor_concepts import SilentExceptionFallbackConcept
 from nominal_refactor_advisor.refactors.direct_attribute_access import (
     name_is_shadowed_in_scope,
     verify_guaranteed_receiver_attribute,
@@ -61,6 +60,7 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
     PrewarmTypeCheckerMixin,
 )
 from nominal_refactor_advisor.restated_fact_observations import is_dunder
+from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 
 _BROAD_EXCEPTION_NAMES = frozenset({"Exception", "BaseException"})
 _IMPORT_EXCEPTION_NAMES = frozenset({"ImportError", "ModuleNotFoundError"})
@@ -443,7 +443,7 @@ class SilentExceptionFallbackFindingRecipeSynthesizer(
     FindingEvidenceActionKeysMixin,
     PrewarmTypeCheckerMixin,
     FindingRecipeSynthesizer,
-    SilentExceptionFallbackConcept,
+    NominalBoundaryConcept,
 ):
     """Synthesize pure-import narrowing or proved-attribute unwrapping for `silent_exception_fallback`."""
 

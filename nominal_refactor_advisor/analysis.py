@@ -1004,7 +1004,7 @@ class DetectorTypeShardRunner:
         return pooled_results, in_process_results
 
     def sorted_findings(self) -> list[RefactorFinding]:
-        return SortedFindingsAuthority.sort(
+        return sort(
             (
                 finding
                 for detector_findings in self.findings_by_detector()
@@ -1720,7 +1720,7 @@ def build_compact_projection_shard(
             add_runtime_projection(family, batch.items, batch.content_signature)
         del module
     if local_findings:
-        local_findings = tuple(SortedFindingsAuthority.sort(local_findings))
+        local_findings = tuple(sort(local_findings))
     cache_bundle_complete = bool(
         request.bundle_families
         and not request.family_demands
@@ -4459,7 +4459,7 @@ def _analyze_compact_roots_with_cache_body(
     findings = (
         list(aggregate_lookup.findings)
         if aggregate_lookup.status.is_hit
-        else SortedFindingsAuthority.sort(
+        else sort(
             [
                 *local_findings,
                 *global_findings,
@@ -4530,87 +4530,77 @@ class EvidenceLocalPartialDetectorSelection:
         )
 
 
-class SortedFindingsAuthority:
-    """Order findings by source identity without implying semantic priority."""
+def sort(
+    findings: Iterable[RefactorFinding],
+) -> list[RefactorFinding]:
+    return list(
+        numbered(
+            sorted(findings, key=sort_key)
+        )
+    )
 
-    @staticmethod
-    def sort(
-        findings: Iterable[RefactorFinding],
-    ) -> list[RefactorFinding]:
-        return list(
-            SortedFindingsAuthority.numbered(
-                sorted(findings, key=SortedFindingsAuthority.sort_key)
-            )
+def numbered(ordered: Iterable[RefactorFinding]) -> Iterator[RefactorFinding]:
+    """Give distinct findings that share one identity their source-order occurrence.
+
+    Twins share a detector, summary and evidence symbols, so they always sort
+    into the same list; renumbering a numbered list gives the same numbers.
+    """
+
+    twins: defaultdict[str, list[RefactorFinding]] = defaultdict(list)
+    for finding in ordered:
+        unnumbered = finding if not finding.occurrence else replace(finding, occurrence=0)
+        siblings = twins[unnumbered.stable_id]
+        if unnumbered not in siblings:
+            siblings.append(unnumbered)
+        occurrence = siblings.index(unnumbered)
+        yield (
+            finding
+            if occurrence == finding.occurrence
+            else replace(finding, occurrence=occurrence)
         )
 
-    @staticmethod
-    def numbered(ordered: Iterable[RefactorFinding]) -> Iterator[RefactorFinding]:
-        """Give distinct findings that share one identity their source-order occurrence.
-
-        Twins share a detector, summary and evidence symbols, so they always sort
-        into the same list; renumbering a numbered list gives the same numbers.
-        """
-
-        twins: defaultdict[str, list[RefactorFinding]] = defaultdict(list)
-        for finding in ordered:
-            unnumbered = finding if not finding.occurrence else replace(finding, occurrence=0)
-            siblings = twins[unnumbered.stable_id]
-            if unnumbered not in siblings:
-                siblings.append(unnumbered)
-            occurrence = siblings.index(unnumbered)
-            yield (
-                finding
-                if occurrence == finding.occurrence
-                else replace(finding, occurrence=occurrence)
+def sort_key(
+    finding: RefactorFinding,
+) -> tuple[tuple[tuple[str, int, str], ...], str, int, str, str]:
+    return (
+        tuple(
+            (
+                location.file_path,
+                location.line,
+                location.symbol or "",
             )
-
-    @staticmethod
-    def sort_key(
-        finding: RefactorFinding,
-    ) -> tuple[tuple[tuple[str, int, str], ...], str, int, str, str]:
-        return (
-            tuple(
-                (
-                    location.file_path,
-                    location.line,
-                    location.symbol or "",
-                )
-                for location in finding.evidence
-            ),
-            finding.detector_id,
-            finding.pattern_id.value,
-            finding.title,
-            finding.summary,
-        )
+            for location in finding.evidence
+        ),
+        finding.detector_id,
+        finding.pattern_id.value,
+        finding.title,
+        finding.summary,
+    )
 
 
-class ChangedSourcePathAuthority:
-    """Resolve changed source paths between current and previous cache identities."""
-
-    @staticmethod
-    def paths(
-        current_identity: AnalysisCacheIdentity,
-        previous_identity: AnalysisCacheIdentity,
-    ) -> frozenset[str]:
-        previous_hashes = {
-            source_file.path: source_file.source_hash
-            for source_file in previous_identity.source_files
-        }
-        current_hashes = {
-            source_file.path: source_file.source_hash
-            for source_file in current_identity.source_files
-        }
-        all_paths = previous_hashes.keys() | current_hashes.keys()
-        return frozenset(
-            resolved_source_path_text(
-                absolute_checkout_path(
-                    path,
-                    current_identity.presentation_roots,
-                )
+def changed_source_path_authority_paths(
+    current_identity: AnalysisCacheIdentity,
+    previous_identity: AnalysisCacheIdentity,
+) -> frozenset[str]:
+    previous_hashes = {
+        source_file.path: source_file.source_hash
+        for source_file in previous_identity.source_files
+    }
+    current_hashes = {
+        source_file.path: source_file.source_hash
+        for source_file in current_identity.source_files
+    }
+    all_paths = previous_hashes.keys() | current_hashes.keys()
+    return frozenset(
+        resolved_source_path_text(
+            absolute_checkout_path(
+                path,
+                current_identity.presentation_roots,
             )
-            for path in all_paths
-            if previous_hashes.get(path) != current_hashes.get(path)
         )
+        for path in all_paths
+        if previous_hashes.get(path) != current_hashes.get(path)
+    )
 
 
 @dataclass(frozen=True)
@@ -4736,7 +4726,7 @@ def analyze_detector_types(
                 findings.extend(
                     detector._collect_findings_from_graph(graph, modules, config)
                 )
-    return SortedFindingsAuthority.sort(findings)
+    return sort(findings)
 
 
 @dataclass(frozen=True)
@@ -5521,7 +5511,7 @@ def analyze_module_detector_types_with_cache(
         identity,
         finding_bundles,
     )
-    findings = SortedFindingsAuthority.sort(
+    findings = sort(
         detector_bundle_plan.findings(finding_bundles)
     )
     return IncrementalAnalysisResult(findings, cache_lookup.status)
@@ -5650,7 +5640,7 @@ class IncrementalAnalysisCacheResolver:
         contextual_module_findings = self._contextual_module_findings()
         contextual_global_findings = self._contextual_global_findings()
         global_findings = self._global_findings()
-        findings = SortedFindingsAuthority.sort(
+        findings = sort(
             [
                 *per_module_findings.findings,
                 *contextual_module_findings.findings,
@@ -6979,7 +6969,7 @@ class FastCachedPathAnalysisAuthority:
             return PartialCacheReuse(
                 list(partial_cache_lookup.findings), cache_result.cache_identity
             )
-        changed_paths = ChangedSourcePathAuthority.paths(
+        changed_paths = changed_source_path_authority_paths(
             cache_result.cache_identity,
             cache_result.previous_cache_identity,
         )
@@ -6999,7 +6989,7 @@ class FastCachedPathAnalysisAuthority:
         # changed-module slices. Changed-path findings from non-rerunnable detector
         # families are dropped rather than replayed stale. This is intentionally a
         # fast loop result, not a proof of full-context absence.
-        findings = SortedFindingsAuthority.sort(
+        findings = sort(
             [
                 *EvidenceLocalFindingReuseAuthority.unchanged_findings(
                     cache_result.previous_findings,
@@ -7052,11 +7042,7 @@ class FastCachedPathAnalysisAuthority:
         modules: list[ParsedModule] = []
         seen_paths: set[Path] = set()
         for root, paths in (
-            ChangedPathRootAssignment(
-                roots=self._request.roots,
-                changed_paths=changed_paths,
-            )
-            .paths_by_root()
+            changed_path_root_assignment_paths_by_root(self._request.roots, changed_paths)
             .items()
         ):
             parser = PythonModuleRootParser.for_root(
@@ -7074,31 +7060,25 @@ class FastCachedPathAnalysisAuthority:
         return ParsedModuleSet(tuple(modules))
 
 
-@dataclass(frozen=True)
-class ChangedPathRootAssignment:
-    """Assign changed source paths to the analysis roots that own them."""
+def changed_path_root_assignment_paths_by_root(roots: tuple[Path, ...], changed_paths: frozenset[str]) -> dict[Path, tuple[Path, ...]]:
+    buckets: dict[Path, list[Path]] = {PythonModuleInputs.current().normalized_path(root): [] for root in roots}
+    for path_text in sorted(changed_paths):
+        path = Path(path_text)
+        owner = _changed_path_root_assignment_owning_root(roots, path)
+        buckets[owner].append(path)
+    return {root: tuple(paths) for root, paths in buckets.items() if paths}
 
-    roots: tuple[Path, ...]
-    changed_paths: frozenset[str]
 
-    def paths_by_root(self) -> dict[Path, tuple[Path, ...]]:
-        buckets: dict[Path, list[Path]] = {PythonModuleInputs.current().normalized_path(root): [] for root in self.roots}
-        for path_text in sorted(self.changed_paths):
-            path = Path(path_text)
-            owner = self._owning_root(path)
-            buckets[owner].append(path)
-        return {root: tuple(paths) for root, paths in buckets.items() if paths}
-
-    def _owning_root(self, path: Path) -> Path:
-        candidate = PythonModuleInputs.current().normalized_path(path)
-        for root in self.roots:
-            resolved_root = PythonModuleInputs.current().normalized_path(root)
-            if resolved_root.is_file():
-                if candidate == resolved_root:
-                    return resolved_root
-            elif candidate == resolved_root or candidate.is_relative_to(resolved_root):
+def _changed_path_root_assignment_owning_root(roots: tuple[Path, ...], path: Path) -> Path:
+    candidate = PythonModuleInputs.current().normalized_path(path)
+    for root in roots:
+        resolved_root = PythonModuleInputs.current().normalized_path(root)
+        if resolved_root.is_file():
+            if candidate == resolved_root:
                 return resolved_root
-        raise ValueError(f"changed source path is outside analysis roots: {path}")
+        elif candidate == resolved_root or candidate.is_relative_to(resolved_root):
+            return resolved_root
+    raise ValueError(f"changed source path is outside analysis roots: {path}")
 
 
 @dataclass(frozen=True)

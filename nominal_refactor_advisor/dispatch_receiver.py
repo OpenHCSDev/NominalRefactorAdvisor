@@ -9,10 +9,5 @@ class DispatchReceiver:
     decorators: ClassVar[tuple[str, ...]] = ()
 
 
-class InstanceDispatchReceiver(DispatchReceiver):
-    receiver = "self"
 
 
-class ClassDispatchReceiver(DispatchReceiver):
-    receiver = "cls"
-    decorators = ("@classmethod",)

@@ -165,36 +165,30 @@ class FindingSpecCallSemantics:
         )
 
 
-class FindingSpecConstructionCandidateCollector:
-    """Collect direct spec construction through its typed semantic interpretation."""
+def finding_spec_construction_candidate_collector_candidate(
+    module: ParsedModule,
+    node: ast.Call,
+) -> tuple[FindingSpecConstructionCandidate, ...]:
+    semantics = FindingSpecCallSemantics.from_call(node)
+    if semantics is None:
+        return ()
+    candidate = semantics.candidate(module, node)
+    return () if candidate is None else (candidate,)
 
-    @staticmethod
-    def candidate(
-        module: ParsedModule,
-        node: ast.Call,
-    ) -> tuple[FindingSpecConstructionCandidate, ...]:
-        semantics = FindingSpecCallSemantics.from_call(node)
-        if semantics is None:
-            return ()
-        candidate = semantics.candidate(module, node)
-        return () if candidate is None else (candidate,)
-
-    @classmethod
-    def collect(
-        cls,
-        module: ParsedModule,
-    ) -> tuple[FindingSpecConstructionCandidate, ...]:
-        return tuple(
-            candidate
-            for node in module.module.body
-            if isinstance(node, ast.ClassDef)
-            for _target, assigned in StatementValues.keyed(
-                (target, statement)
-                for statement in node.body
-                if isinstance(statement, ast.Assign | ast.AnnAssign)
-                for target in single_name_targets(statement)
-                if target.id == "finding_spec"
-            ).supplied
-            if isinstance(assigned.value, ast.Call)
-            for candidate in cls.candidate(module, assigned.value)
-        )
+def finding_spec_construction_candidate_collector_collect(
+    module: ParsedModule,
+) -> tuple[FindingSpecConstructionCandidate, ...]:
+    return tuple(
+        candidate
+        for node in module.module.body
+        if isinstance(node, ast.ClassDef)
+        for _target, assigned in StatementValues.keyed(
+            (target, statement)
+            for statement in node.body
+            if isinstance(statement, ast.Assign | ast.AnnAssign)
+            for target in single_name_targets(statement)
+            if target.id == "finding_spec"
+        ).supplied
+        if isinstance(assigned.value, ast.Call)
+        for candidate in finding_spec_construction_candidate_collector_candidate(module, assigned.value)
+    )

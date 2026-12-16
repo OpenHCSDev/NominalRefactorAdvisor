@@ -23,7 +23,7 @@ from nominal_refactor_advisor.lexical_bindings import (
 )
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod, AnsweredProperty
-from nominal_refactor_advisor.refactors.function_operations import _MethodNameStrings
+from nominal_refactor_advisor.refactors.function_operations import require_none
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 
 DECORATOR_KINDS = {"property": "property", "classmethod": "classmethod", "abstractmethod": "abstract"}
@@ -228,7 +228,7 @@ class MethodToClassVarOperation(RepositorySourceReprovedOperation):
         answered = (AnsweredProperty if "property" in base_definition.accessor else AnsweredMethod)(
             snapshot, base, base_method
         )
-        _MethodNameStrings.require_none(answered)
+        require_none(answered)
         replacements: dict[str, list[tuple[tuple[int, int], str]]] = {}
         base_source = snapshot.sources_by_file_path[source_path]
         type_text = ast.get_source_segment(base_source, declared_type) or ast.unparse(declared_type)

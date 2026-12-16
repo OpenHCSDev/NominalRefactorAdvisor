@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import ast
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from functools import cached_property
 
 from nominal_refactor_advisor.ast_tools import (
@@ -19,7 +19,6 @@ from nominal_refactor_advisor.codemod_module_declarations import (
     SourceTopLevelDeclarationIndex,
 )
 from nominal_refactor_advisor.codemod_module_move_reports import ModuleMoveObstacle
-from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from nominal_refactor_advisor.declaration_dependencies import (
     ModuleBindingResolutionPhase,
     ModuleLexicalDependencyProjection,
@@ -121,38 +120,3 @@ class DeclarationModuleBindingTransfer:
             )
 
 
-@dataclass(frozen=True)
-class ClassBodyReferenceCapture:
-    """Prove a method's module reference can be captured in its class body."""
-
-    module: ParsedModule
-    owner: ast.ClassDef
-    method: ast.FunctionDef | ast.AsyncFunctionDef
-    reference: ast.expr
-
-    def require_preserved(self) -> None:
-        if not isinstance(self.reference, ast.Name):
-            raise ValueError("Callable capture requires a proved bare module binding")
-        projection = ModuleLexicalDependencyProjection.from_module(
-            ast.Module(body=[self.method], type_ignores=[])
-        )
-        surfaces = tuple(
-            surface
-            for surface in projection.name_surfaces
-            if SourceByteSpan.require_node(surface.reference)
-            == SourceByteSpan.require_node(self.reference)
-        )
-        if len(surfaces) != 1:
-            raise ValueError("Callable capture requires one external module reference")
-        source_surface = surfaces[0]
-        destination_surface = replace(
-            source_surface,
-            owner_classes=(self.owner,),
-            binding_phase=ModuleBindingResolutionPhase.SOURCE_POSITION,
-        )
-        if not destination_surface.resolves_module_name(self.reference.id, None):
-            raise ValueError("Class namespace does not prove the same captured binding")
-        DeclarationModuleBindingTransfer(
-            source=DeclarationModuleBindingEnvironment(self.module, self.method),
-            destination=DeclarationModuleBindingEnvironment(self.module, self.owner),
-        ).require_reference_preserved(source_surface, destination_surface)

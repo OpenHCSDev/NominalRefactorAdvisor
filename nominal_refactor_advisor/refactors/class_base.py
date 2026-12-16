@@ -35,7 +35,9 @@ from nominal_refactor_advisor.refactors.import_pruning import (
     prune_unused_imports_for_removed_nodes,
 )
 from nominal_refactor_advisor.refactors.target_deletion import DeleteTargetOperation
-from nominal_refactor_advisor.codemod_authority_claims import AstTargetAuthorityClaim
+from nominal_refactor_advisor.codemod_authority_claims import (
+    ast_target_authority_claim_from_target,
+)
 from nominal_refactor_advisor.codemod_declaration_source import (
     ClassHeaderSpanSourceAuthority,
 )
@@ -77,10 +79,6 @@ from nominal_refactor_advisor.declaration_dependencies import (
 )
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.native_declarations import NativeDeclaration
-from nominal_refactor_advisor.refactor_concepts import (
-    PartialSiblingCapabilityConcept,
-    UnreadCapabilityMarkerConcept,
-)
 from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingRecipeSynthesizer,
     PrimaryEvidenceActionKeysMixin,
@@ -89,6 +87,7 @@ from nominal_refactor_advisor.semantic_descent import (
     AuthorityClaim,
     SemanticAuthorityKind,
 )
+from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -327,7 +326,7 @@ class DirectClassBaseReplacementOperationABC(RepositorySourceReprovedOperation):
             self.replacement_base,
         )
         return (
-            AstTargetAuthorityClaim.from_target(
+            ast_target_authority_claim_from_target(
                 replacement,
                 authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
             ),
@@ -961,7 +960,7 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
         self.source_edits_from_snapshot(snapshot)
         hoisted = ResolvedClassTarget.from_rewrite_target(snapshot, self.hoisted_base)
         return (
-            AstTargetAuthorityClaim.from_target(
+            ast_target_authority_claim_from_target(
                 hoisted,
                 authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
             ),
@@ -1554,7 +1553,7 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
 class PartialSiblingCapabilityFindingRecipeSynthesizer(
     PrimaryEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
-    PartialSiblingCapabilityConcept,
+    ClassFamilyAuthorityConcept,
 ):
     """Synthesize a supply-preserving `HoistSharedBaseOperation` making a dedicated
     sibling capability mixin inherit its shared base (`class Mixin(Base): ...`) and
@@ -1691,7 +1690,7 @@ class DeleteUnusedBaseOperation(RepositorySourceReprovedOperation):
         snapshot = context.execution_snapshot()
         target_class = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
         return (
-            AstTargetAuthorityClaim.from_target(
+            ast_target_authority_claim_from_target(
                 target_class,
                 authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
             ),
@@ -1968,84 +1967,3 @@ class DeleteUnusedBaseOperation(RepositorySourceReprovedOperation):
         )
 
 
-class UnreadCapabilityMarkerFindingRecipeSynthesizer(
-    PrimaryEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    UnreadCapabilityMarkerConcept,
-):
-    """Delete empty unread capability marker classes (dropping them from subclass base
-    lists and pruning dead imports, or collapsing through a non-neutral sole parent)."""
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None or not finding.evidence:
-            return self.rejected_evaluation(
-                "deleting an unread capability marker requires source context and marker evidence",
-                (NeededInput.PROOF,),
-            )
-        snapshot = context.execution_snapshot()
-        family_index = snapshot.required_class_family_index
-        index = snapshot.overlap_class_index
-        operations: list[RepositorySourceReprovedOperation] = []
-        for location in finding.evidence:
-            marker_sym = index.symbol_for(
-                file_path=location.file_path, qualname=location.symbol
-            )
-            if marker_sym is None or marker_sym not in family_index.classes_by_symbol:
-                return self.rejected_evaluation(
-                    f"`{location.symbol}` left the source",
-                    (NeededInput.PROOF,),
-                )
-            marker_cls = family_index.classes_by_symbol[marker_sym]
-            non_neutral = tuple(
-                base
-                for base in marker_cls.resolved_base_symbols
-                if base not in _INERT_EXTERNAL_BASES
-            )
-            target = SourceRewriteTarget(
-                file_path=marker_cls.file_path,
-                qualname=marker_cls.qualname,
-            )
-            if not non_neutral:
-                operations.append(
-                    DeleteUnusedBaseOperation(
-                        target=target,
-                        rationale=(
-                            f"Delete unread capability marker `{marker_cls.qualname}` "
-                            "and drop it from subclass base lists."
-                        ),
-                    )
-                )
-            elif len(non_neutral) == 1 and non_neutral[0] in family_index.classes_by_symbol:
-                parent_cls = family_index.classes_by_symbol[non_neutral[0]]
-                operations.append(
-                    CollapseIntermediateClassAuthorityOperation(
-                        target=target,
-                        replacement_base=SourceRewriteTarget(
-                            file_path=parent_cls.file_path,
-                            qualname=parent_cls.qualname,
-                        ),
-                        rationale=(
-                            f"Collapse unread intermediate marker `{marker_cls.qualname}` "
-                            f"into `{parent_cls.qualname}`."
-                        ),
-                    )
-                )
-            else:
-                return self.rejected_evaluation(
-                    f"`{marker_cls.qualname}` inherits non-neutral base(s) {', '.join(non_neutral)}",
-                    (NeededInput.SOURCE_CHANGE,),
-                )
-        recipe = RefactorRecipe(
-            recipe_id=f"{finding.stable_id}-delete-unused-base",
-            reason="Delete empty capability marker(s) that nothing queries and drop them from subclass headers.",
-        )
-        try:
-            for operation in operations:
-                recipe = recipe.with_proved_operation(operation, context)
-        except (NeedsInput, ValueError) as error:
-            return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)

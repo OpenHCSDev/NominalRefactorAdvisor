@@ -157,8 +157,6 @@ class FunctionBodyExecutionMixin(StaticExecutionLevelMixin):
     OBSERVATION_EXECUTION_LEVEL = StructuralExecutionLevel.FUNCTION_BODY
 
 
-class ModuleBodyExecutionMixin(StaticExecutionLevelMixin):
-    OBSERVATION_EXECUTION_LEVEL = StructuralExecutionLevel.MODULE_BODY
 
 
 class LineObservationMixin(ABC):
@@ -179,32 +177,18 @@ class SymbolOwnerMixin(ABC):
         return cast(Any, self).symbol
 
 
-class SymbolNominalWitnessMixin(ABC):
+
+
+class LineSymbolObservationMixin(LineObservationMixin, SymbolOwnerMixin):
+    file_path: str
+
     @property
     def nominal_witness(self) -> str:
         return cast(Any, self).symbol
 
 
-class LineSymbolObservationMixin(
-    LineObservationMixin,
-    SymbolOwnerMixin,
-    SymbolNominalWitnessMixin,
-):
-    file_path: str
 
 
-class FunctionBodyLineSymbolObservationMixin(
-    FunctionBodyExecutionMixin,
-    LineSymbolObservationMixin,
-):
-    pass
-
-
-class ModuleBodyLineSymbolObservationMixin(
-    ModuleBodyExecutionMixin,
-    LineSymbolObservationMixin,
-):
-    pass
 
 
 class LinenoSymbolObservationMixin(
@@ -214,16 +198,12 @@ class LinenoSymbolObservationMixin(
     file_path: str
 
 
-class FunctionBodyLinenoSymbolObservationMixin(
-    FunctionBodyExecutionMixin,
-    LinenoSymbolObservationMixin,
-):
-    pass
 
 
 @dataclass(frozen=True)
 class FunctionBodyCallLikeShape(
-    FunctionBodyLinenoSymbolObservationMixin,
+    FunctionBodyExecutionMixin,
+    LinenoSymbolObservationMixin,
     StructuralObservationTemplate,
 ):
     """Shared function-body call projection fields for call-like observations."""
@@ -328,9 +308,11 @@ class LiteralDispatchObservation(
 
 @dataclass(frozen=True)
 class SentinelTypeObservation(
-    ModuleBodyLineSymbolObservationMixin,
+    StaticExecutionLevelMixin,
+    LineSymbolObservationMixin,
     StructuralObservationTemplate,
 ):
+    OBSERVATION_EXECUTION_LEVEL = StructuralExecutionLevel.MODULE_BODY
     OBSERVATION_KIND = ObservationKind.SENTINEL_TYPE
     line: int
     symbol: str
@@ -342,7 +324,8 @@ class SentinelTypeObservation(
 
 @dataclass(frozen=True)
 class DynamicMethodInjectionObservation(
-    FunctionBodyLineSymbolObservationMixin,
+    FunctionBodyExecutionMixin,
+    LineSymbolObservationMixin,
     StructuralObservationTemplate,
 ):
     OBSERVATION_KIND = ObservationKind.DYNAMIC_METHOD_INJECTION

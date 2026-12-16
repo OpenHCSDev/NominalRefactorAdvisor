@@ -37,20 +37,15 @@ from nominal_refactor_advisor.ast_tools import (
 from nominal_refactor_advisor.class_families.parsed_index import (
     ModuleClassReferenceResolver,
 )
-from nominal_refactor_advisor.refactors.semantic_mirror import (
-    FindingRecipeParts,
-    MappingSemanticMirrorRecipeStrategy,
-    PartsBackedMappingRecipeBuilder,
-    RecipePartsT,
-    SemanticMirrorImportBoundary,
-    SemanticMirrorRecipeSeedLocations,
-)
+from nominal_refactor_advisor.refactors.semantic_mirror import FindingRecipeParts, MappingSemanticMirrorRecipeStrategy, RecipePartsT, SemanticMirrorImportBoundary, SemanticMirrorRecipeSeedLocations
 from nominal_refactor_advisor.refactors.class_base import ClassAuthorityReferenceProof
 from nominal_refactor_advisor.refactors.authority_extraction import (
     SourceDerivedAuthorityProjectionOperation,
 )
 from nominal_refactor_advisor.codemod import PatchTargetOperation
-from nominal_refactor_advisor.codemod_authority_claims import AstTargetAuthorityClaim
+from nominal_refactor_advisor.codemod_authority_claims import (
+    ast_target_authority_claim_from_target,
+)
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
 from nominal_refactor_advisor.codemod_runtime import (
     CodemodSourceSnapshot,
@@ -78,6 +73,7 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
 from nominal_refactor_advisor.semantic_match import Maybe
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
+from nominal_refactor_advisor.refactors.semantic_mirror import MappingSemanticMirrorRecipeBuilder
 
 
 @dataclass(frozen=True)
@@ -1227,7 +1223,8 @@ class DataclassesModuleReference:
 
 
 class DataclassAuthorityMappingRecipeBuilder(
-    PartsBackedMappingRecipeBuilder[RecipePartsT],
+    MappingSemanticMirrorRecipeBuilder,
+    ABC,
     Generic[ProjectionTargetT, RecipePartsT],
 ):
     """Shared seed-to-authority workflow for dataclass projection recipes."""
@@ -1347,6 +1344,11 @@ class DataclassAuthorityMappingRecipeBuilder(
     @staticmethod
     def is_dataclass_authority(node: ast.ClassDef) -> bool:
         return DataclassPayloadAuthorityTarget.node_is_dataclass(node)
+
+    def recipe(self) -> RefactorRecipe | None:
+        if self.parts is None:
+            return None
+        return self.parts.recipe_for(self.finding)
 
 
 @dataclass(frozen=True)
@@ -1497,7 +1499,7 @@ class SourceDerivedDataclassProjectionRecipeParts(
                 reason="Derive a mirrored projection from its dataclass authority.",
             )
             .with_authority_claim(
-                AstTargetAuthorityClaim.from_target(
+                ast_target_authority_claim_from_target(
                     self.authority,
                     authority_kind=SemanticAuthorityKind.DATACLASS_SCHEMA,
                 )

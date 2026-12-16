@@ -97,10 +97,10 @@ from nominal_refactor_advisor.codemod_authority_claims import (
     AuthorityClaimContextPreflightDetail,
     AuthorityClaimDeclarationPreflightDetail,
     AuthorityClaimPayload,
-    AuthorityClaimPreflightFinding,
     AuthorityClaimResolutionPreflightDetail,
     AuthorityClaimSourceIndexResolver,
     SourceCreationConflictPreflightDetail,
+    unresolved_resolution,
 )
 from nominal_refactor_advisor.codemod_import_graph import (
     SourceModuleImportGraph,
@@ -1801,7 +1801,7 @@ class RefactorRecipe(SourceRewriteBatchContainer):
                 recipe_id=self.recipe_id,
                 resolutions=resolutions,
                 findings=tuple(
-                    AuthorityClaimPreflightFinding.unresolved_resolution(
+                    unresolved_resolution(
                         self.recipe_id,
                         resolution,
                     )
@@ -4504,7 +4504,7 @@ class ExecutableRecipeEvaluation(DeclaredRecipeEvaluation):
     ) -> FindingRecipeEvaluation:
         if context is None:
             authority_report = (
-                FindingRecipeAuthorityClaimGate.authority_report_for_recipe(
+                authority_report_for_recipe(
                     self.executable_recipe,
                     context,
                 )
@@ -4681,19 +4681,14 @@ class IneffectiveRecipeEvaluation(NonPlanningExecutableRecipeEvaluation):
     status = FindingRecipeSynthesisStatus.NO_EFFECTIVE_REWRITES
 
 
-class FindingRecipeAuthorityClaimGate:
-    """Validate the proof carried by a generated recipe's authority claims."""
+def authority_report_for_recipe(
+    recipe: RefactorRecipe,
+    context: CodemodSelectorContext | None,
+) -> CodemodOperationPreflightReport | None:
+    return recipe.authority_claim_preflight_report(context)
 
-    @staticmethod
-    def authority_report_for_recipe(
-        recipe: RefactorRecipe,
-        context: CodemodSelectorContext | None,
-    ) -> CodemodOperationPreflightReport | None:
-        return recipe.authority_claim_preflight_report(context)
-
-    @staticmethod
-    def rejection_reason(report: CodemodOperationPreflightReport) -> str:
-        return f"generated recipe failed Authority Claim Gate: {report.message}"
+def finding_recipe_authority_claim_gate_rejection_reason(report: CodemodOperationPreflightReport) -> str:
+    return f"generated recipe failed Authority Claim Gate: {report.message}"
 
 
 @dataclass(frozen=True)

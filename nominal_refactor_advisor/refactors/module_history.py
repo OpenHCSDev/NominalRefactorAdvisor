@@ -28,14 +28,16 @@ from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, Tex
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.refactors.module_move import (
     _ModuleIdentityStrings,
-    _TomlStrings,
+    entry_point_group_spans,
 )
 from nominal_refactor_advisor.refactors.module_move_redirects import (
     FilesReachingModule,
     ModuleNameRedirect,
     WholeModuleNameRedirect,
 )
-from nominal_refactor_advisor.refactors.module_move_sibling_data import _ProjectManifests
+from nominal_refactor_advisor.refactors.module_move_sibling_data import (
+    project_manifests_governing,
+)
 from nominal_refactor_advisor.source_identity import PACKAGE_INIT_FILE_NAME
 
 
@@ -135,7 +137,7 @@ class _CallerManifestScope:
                      if Path(module.file_path).is_relative_to(Path(self.caller_root)))
 
     def project_manifests(self, context: CodemodSelectorContext) -> tuple[Path, ...]:
-        return tuple(path for path in _ProjectManifests.governing(
+        return tuple(path for path in project_manifests_governing(
             module.file_path for module in self.caller_modules(context)
         ) if path.is_relative_to(Path(self.caller_root)))
 
@@ -145,7 +147,7 @@ class _EntryPointGroupStrings(_CallerManifestScope, _ModuleIdentityStrings):
     caller_root: str
 
     def manifest_string_spans(self, source: str) -> tuple[tuple[int, int], ...]:
-        spans = tuple(_TomlStrings.entry_point_group_spans(source))
+        spans = tuple(entry_point_group_spans(source))
         groups = tomllib.loads(source).get("project", {}).get("entry-points", {})
         if self.source_module_name in groups and not any(
             source[start:end] == self.source_module_name for start, end in spans

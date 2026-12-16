@@ -78,9 +78,9 @@ from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.native_declarations import NativeDeclaration
 from nominal_refactor_advisor.probe_owner import ProbeOwnerResolver
-from nominal_refactor_advisor.refactor_concepts import OptionalAstFieldDecoderConcept
 from nominal_refactor_advisor.registry_identity import DEFAULT_REGISTRY_KEY_ATTRIBUTE
 from nominal_refactor_advisor.source_index import AstTargetDigest
+from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 
@@ -4299,7 +4299,7 @@ def _functions(
 class OptionalAstFieldDecoderFindingRecipeSynthesizer(
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
-    OptionalAstFieldDecoderConcept,
+    ClassFamilyAuthorityConcept,
 ):
     """One routing per evidenced function whose probes a registered decoder owns.
 
@@ -4307,6 +4307,7 @@ class OptionalAstFieldDecoderFindingRecipeSynthesizer(
     declares the decoder and routes every consumer; the others point at it.
     """
 
+    search_nice = 5
     def evaluate_recipe_for_finding(
         self,
         finding: RefactorFinding,

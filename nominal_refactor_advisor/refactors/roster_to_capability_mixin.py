@@ -23,7 +23,6 @@ from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
 
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.codemod_declaration_source import (
@@ -57,20 +56,9 @@ from nominal_refactor_advisor.refactors.class_family_collection import (
     ClassFamilyCollectionFactory,
 )
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
+from nominal_refactor_advisor.class_index import ClassDeclarationIndex
 
 
-class IndexedClassGraph(Protocol):
-    """Minimal graph interface shared by `ClassFamilyIndex` and `CompactClassFamilyIndex`."""
-
-    @property
-    def classes_by_symbol(self) -> dict[str, object]: ...
-
-    @property
-    def children_by_symbol(self) -> dict[str, tuple[str, ...]]: ...
-
-    def ancestor_symbols(self, symbol: str) -> tuple[str, ...]: ...
-
-    def descendant_symbols(self, symbol: str) -> tuple[str, ...]: ...
 
 
 @dataclass(frozen=True)
@@ -256,7 +244,7 @@ def module_compares_roster_against_dotted_names(
 
 
 def most_specific_common_ancestor(
-    class_index: IndexedClassGraph,
+    class_index: ClassDeclarationIndex,
     symbols: Sequence[str],
 ) -> str | None:
     """Return the most-specific indexed ancestor shared by every symbol, if any."""
@@ -286,7 +274,7 @@ def most_specific_common_ancestor(
 
 
 def minimal_sound_ancestor_cover(
-    class_index: IndexedClassGraph,
+    class_index: ClassDeclarationIndex,
     target_symbols: frozenset[str],
     *,
     family_root: str | None = None,
@@ -916,15 +904,4 @@ class RosterToCapabilityMixinOperation(RepositorySourceReprovedOperation):
         return replacements
 
 
-__all__ = (
-    "IndexedClassGraph",
-    "ModuleDottedRoster",
-    "RosterToCapabilityMixinOperation",
-    "dotted_name_format_subject",
-    "extract_dotted_class_rosters",
-    "extract_dotted_string_roster",
-    "is_dotted_class_string",
-    "minimal_sound_ancestor_cover",
-    "module_compares_roster_against_dotted_names",
-    "most_specific_common_ancestor",
-)
+__all__ = ('ModuleDottedRoster', 'RosterToCapabilityMixinOperation', 'dotted_name_format_subject', 'extract_dotted_class_rosters', 'extract_dotted_string_roster', 'is_dotted_class_string', 'minimal_sound_ancestor_cover', 'module_compares_roster_against_dotted_names', 'most_specific_common_ancestor')

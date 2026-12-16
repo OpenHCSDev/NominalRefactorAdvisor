@@ -19,27 +19,15 @@ from nominal_refactor_advisor.codemod_declaration_source import (
     ClassHeaderSpanSourceAuthority,
 )
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodSourceSnapshot,
-    FindingRecipeEvaluation,
-    RefactorRecipe,
-)
-from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit
-from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactor_concepts import RestatedBaseConcept
 from nominal_refactor_advisor.refactors.class_attribute_reads import BasesReaders
 from nominal_refactor_advisor.refactors.class_creation import ClassCreationProof
 from nominal_refactor_advisor.refactors.class_overlap import (
     OverlapClass,
     obsolete_import_edits,
     require_static_c3,
-    source_rewrite_target,
-)
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    FindingRecipeSynthesizer,
-    PrimaryEvidenceActionKeysMixin,
 )
 
 
@@ -128,42 +116,6 @@ class DropRestatedBasesOperation(RepositorySourceReprovedOperation):
         )
 
 
-class RestatedBaseFindingRecipeSynthesizer(
-    PrimaryEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    RestatedBaseConcept,
-):
-    """One drop of the restated bases the finding's class lists."""
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        evidence = finding.primary_evidence
-        if context is None or evidence is None:
-            return self.rejected_evaluation(
-                "dropping a restated base needs source context and its class",
-                (NeededInput.PROOF,),
-            )
-        snapshot = context.execution_snapshot()
-        index = snapshot.overlap_class_index
-        symbol = index.symbol_for(file_path=evidence.file_path, qualname=evidence.symbol)
-        indexed = None if symbol is None else index.classes_by_symbol.get(symbol)
-        if indexed is None:
-            return self.rejected_evaluation(
-                f"`{evidence.symbol}` left the source",
-                (NeededInput.PROOF,),
-            )
-        operation = DropRestatedBasesOperation(target=source_rewrite_target(indexed))
-        try:
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason="Another base already supplies it: the class order and every lookup stay the same.",
-            ).with_proved_operation(operation, context)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
 
 
 __all__ = (

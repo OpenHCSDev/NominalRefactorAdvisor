@@ -39,7 +39,6 @@ from typing import (
     Callable,
     ClassVar,
     Generic,
-    Protocol,
     Self,
     TypeAlias,
     TypeVar,
@@ -128,19 +127,13 @@ from nominal_refactor_advisor.source_identity import (
     python_source_cache_signature as python_source_cache_signature,
     resolved_source_path_text,
 )
-from nominal_refactor_advisor.semantic_match import (
-    GuardedEffectStep,
-    Maybe,
-    SingleCompareEffectStep,
-    as_ast,
-    named_value_binding,
-    single_item,
-)
-from nominal_refactor_advisor.value_graph import (
-    CachedDataclassRepresentation,
-    DeclaredPickleState,
-    StoredDataclassState,
-)
+from nominal_refactor_advisor.semantic_match import GuardedEffectStep, Maybe, as_ast, named_value_binding, single_item
+from nominal_refactor_advisor.value_graph import DeclaredPickleState, StoredDataclassState
+from typing import Any
+from nominal_refactor_advisor.semantic_match import EffectStep
+from nominal_refactor_advisor.semantic_match import U
+from nominal_refactor_advisor.semantic_match import single_compare_match
+from nominal_refactor_advisor.value_graph import _dataclass_repr_field_names
 
 FunctionDefinitionNode: TypeAlias = ast.FunctionDef | ast.AsyncFunctionDef
 
@@ -221,7 +214,7 @@ def _cached_family_implementation_identity(
 
 
 @dataclass(frozen=True, repr=False)
-class CollectedFamilySchemaIdentity(CachedDataclassRepresentation):
+class CollectedFamilySchemaIdentity(StoredDataclassState):
     """Nominal identity of one collected family and its persisted item schema."""
 
     family_module: str
@@ -304,6 +297,17 @@ class CollectedFamilySchemaIdentity(CachedDataclassRepresentation):
             if cached is not None:
                 return cached
         return _cached_family_schema_identity(family)
+
+    @cached_property
+    def _representation(self) -> str:
+        members = ", ".join(
+            f"{name}={getattr(self, name)!r}"
+            for name in _dataclass_repr_field_names(type(self))
+        )
+        return f"{type(self).__qualname__}({members})"
+
+    def __repr__(self) -> str:
+        return self._representation
 
 
 @cache
@@ -1515,15 +1519,6 @@ class ParsedModuleSourceProjection:
         )
 
 
-@dataclass(frozen=True)
-class SourceModuleBatchParser:
-    """Parse exact in-memory source modules with the shared worker policy."""
-
-    source_modules: tuple[SourceModule, ...]
-
-    def parsed_modules(self) -> tuple[ParsedModule, ...]:
-        with suspend_cyclic_gc():
-            return tuple(module.parse() for module in self.source_modules)
 
 
 _DATACLASS_FIELD_NAMES: dict[type, tuple[str, ...] | None] = {}
@@ -1583,10 +1578,6 @@ class VariableAnnotationVisitorABC(ABC):
         raise NotImplementedError
 
 
-class EagerAnnotationReferenceProver(Protocol):
-    """Owner that proves direct annotation references when annotations execute eagerly."""
-
-    def require_resolved_eager_annotation_references(self) -> None: ...
 
 
 class ModuleAnnotationEvaluationMode(Case):
@@ -1628,7 +1619,7 @@ class ModuleAnnotationEvaluationMode(Case):
     @classmethod
     def require_complete_eager_annotations(
         cls,
-        prover: EagerAnnotationReferenceProver,
+        prover: Any,
     ) -> None:
         del prover
         return
@@ -1643,7 +1634,7 @@ class Eager(ModuleAnnotationEvaluationMode):
     @classmethod
     def require_complete_eager_annotations(
         cls,
-        prover: EagerAnnotationReferenceProver,
+        prover: Any,
     ) -> None:
         return prover.require_resolved_eager_annotation_references()
 
@@ -1785,22 +1776,8 @@ class ScopedAstObservationRole(StrEnum):
 _ScopedEmissionT = TypeVar("_ScopedEmissionT", covariant=True)
 
 
-class _ScopedFunctionBuilder(Protocol[_ScopedEmissionT]):
-    def build_scoped_function(
-        self,
-        parsed_module: ParsedModule,
-        function: ast.FunctionDef | ast.AsyncFunctionDef,
-        observation: ScopedAstObservation,
-    ) -> _ScopedEmissionT | None: ...
 
 
-class _ScopedAssignBuilder(Protocol[_ScopedEmissionT]):
-    def build_scoped_assign(
-        self,
-        parsed_module: ParsedModule,
-        node: ast.Assign,
-        observation: ScopedAstObservation,
-    ) -> _ScopedEmissionT | None: ...
 
 
 @dataclass(frozen=True)
@@ -1837,7 +1814,7 @@ class ScopedAstObservation:
 
     def emit_module_function(
         self,
-        spec: _ScopedFunctionBuilder[_ScopedEmissionT],
+        spec: Any,
         parsed_module: ParsedModule,
         function: ast.FunctionDef | ast.AsyncFunctionDef,
     ) -> _ScopedEmissionT | None:
@@ -1846,7 +1823,7 @@ class ScopedAstObservation:
 
     def emit_class_function(
         self,
-        spec: _ScopedFunctionBuilder[_ScopedEmissionT],
+        spec: Any,
         parsed_module: ParsedModule,
         function: ast.FunctionDef | ast.AsyncFunctionDef,
     ) -> _ScopedEmissionT | None:
@@ -1855,7 +1832,7 @@ class ScopedAstObservation:
 
     def emit_module_assign(
         self,
-        spec: _ScopedAssignBuilder[_ScopedEmissionT],
+        spec: Any,
         parsed_module: ParsedModule,
         node: ast.Assign,
     ) -> _ScopedEmissionT | None:
@@ -1919,7 +1896,7 @@ class _NonClassScopedAstObservation(ScopedAstObservation):
 
     def emit_module_function(
         self,
-        spec: _ScopedFunctionBuilder[_ScopedEmissionT],
+        spec: Any,
         parsed_module: ParsedModule,
         function: ast.FunctionDef | ast.AsyncFunctionDef,
     ) -> _ScopedEmissionT | None:
@@ -1932,7 +1909,7 @@ class ModuleScopedAstObservation(_NonClassScopedAstObservation):
 
     def emit_module_assign(
         self,
-        spec: _ScopedAssignBuilder[_ScopedEmissionT],
+        spec: Any,
         parsed_module: ParsedModule,
         node: ast.Assign,
     ) -> _ScopedEmissionT | None:
@@ -1950,7 +1927,7 @@ class ClassScopedAstObservation(ScopedAstObservation):
 
     def emit_class_function(
         self,
-        spec: _ScopedFunctionBuilder[_ScopedEmissionT],
+        spec: Any,
         parsed_module: ParsedModule,
         function: ast.FunctionDef | ast.AsyncFunctionDef,
     ) -> _ScopedEmissionT | None:
@@ -6262,12 +6239,25 @@ class _LiteralDispatchCompare:
     right: ast.AST
 
 
-class _LiteralDispatchCompareStep(SingleCompareEffectStep[_LiteralDispatchCompare]):
+class _LiteralDispatchCompareStep(EffectStep[ast.AST, _LiteralDispatchCompare]):
+    node_type = ast.Compare
     step_id = "literal_dispatch_compare"
     operator_type = ast.Eq
 
     def project_compare(self, left: ast.AST, right: ast.AST) -> _LiteralDispatchCompare:
         return _LiteralDispatchCompare(left, right)
+
+    def project_ast(self, value: ast.Compare) -> _LiteralDispatchCompare | None:
+        match = single_compare_match(value, self.operator_type)
+        if match is None:
+            return None
+        return self.project_compare(match.left, match.right)
+
+    def apply(self, value: ast.AST) -> _LiteralDispatchCompare | None:
+        node = as_ast(value, self.node_type)
+        if node is None:
+            return None
+        return self.project_ast(node)
 
 
 @dataclass(frozen=True)

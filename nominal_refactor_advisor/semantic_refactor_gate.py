@@ -248,95 +248,85 @@ class SemanticRefactorBoundaryEvidence(SemanticRecord):
         return any(not claim.is_actionable for claim in self.authority_claims)
 
 
-class AuthorityDiscoveryRequiredFindingProjection:
-    """Project unresolved gate authority claims into hard advisor findings."""
+synthetic_file_path: str = "<semantic-refactor-gate>"
 
-    synthetic_file_path: str = "<semantic-refactor-gate>"
+def findings_for_boundary_evidence(
+    boundary_evidence: tuple[SemanticRefactorBoundaryEvidence, ...],
+) -> tuple[RefactorFinding, ...]:
+    return tuple(
+        finding_for_resolution(item, resolution)
+        for item in boundary_evidence
+        for resolution in item.authority_claims
+        if not resolution.is_actionable
+    )
 
-    @classmethod
-    def findings_for_boundary_evidence(
-        cls,
-        boundary_evidence: tuple[SemanticRefactorBoundaryEvidence, ...],
-    ) -> tuple[RefactorFinding, ...]:
-        return tuple(
-            cls.finding_for_resolution(item, resolution)
-            for item in boundary_evidence
-            for resolution in item.authority_claims
-            if not resolution.is_actionable
+def finding_for_resolution(
+    item: SemanticRefactorBoundaryEvidence,
+    resolution: AuthorityClaimResolution,
+) -> RefactorFinding:
+    discovery = discovery_for_resolution(resolution)
+    claim = resolution.claim
+    return RefactorFinding(
+        pattern_id=PatternId.AUTHORITATIVE_SCHEMA,
+        title="Authority discovery required",
+        why=(
+            "Unknown authority is acceptable, but fabricated authority is not. "
+            "A refactor gate evidence group that names an authority must carry a "
+            "unique proof path or explicitly ask for discovery."
+        ),
+        capability_gap=(
+            "resolved AuthorityClaim with source/graph proof edge, or an "
+            "explicit DeclareAuthority operation"
+        ),
+        relation_context=(
+            "semantic refactor gate encountered an authority claim without a "
+            "unique source-backed proof path"
+        ),
+        confidence=ConfidenceLevel.HIGH,
+        certification=CertificationLevel.CERTIFIED,
+        detector_id=UNRESOLVED_AUTHORITY_CLAIM_DETECTOR_ID,
+        summary=(
+            f"You claimed `{claim.claimed_symbol}`, but NRA found "
+            f"{discovery.candidate_count} candidate authority proof path(s) after "
+            f"searching {discovery.searched_symbols}: {discovery.reason}."
+        ),
+        evidence=evidence_for_resolution(item, resolution),
+    )
+
+def discovery_for_resolution(
+    resolution: AuthorityClaimResolution,
+) -> AuthorityDiscoveryRequired:
+    if resolution.discovery_required is None:
+        raise ValueError(
+            "non-actionable authority claim resolution must carry "
+            "AuthorityDiscoveryRequired evidence"
         )
+    return resolution.discovery_required
 
-    @classmethod
-    def finding_for_resolution(
-        cls,
-        item: SemanticRefactorBoundaryEvidence,
-        resolution: AuthorityClaimResolution,
-    ) -> RefactorFinding:
-        discovery = cls.discovery_for_resolution(resolution)
-        claim = resolution.claim
-        return RefactorFinding(
-            pattern_id=PatternId.AUTHORITATIVE_SCHEMA,
-            title="Authority discovery required",
-            why=(
-                "Unknown authority is acceptable, but fabricated authority is not. "
-                "A refactor gate evidence group that names an authority must carry a "
-                "unique proof path or explicitly ask for discovery."
-            ),
-            capability_gap=(
-                "resolved AuthorityClaim with source/graph proof edge, or an "
-                "explicit DeclareAuthority operation"
-            ),
-            relation_context=(
-                "semantic refactor gate encountered an authority claim without a "
-                "unique source-backed proof path"
-            ),
-            confidence=ConfidenceLevel.HIGH,
-            certification=CertificationLevel.CERTIFIED,
-            detector_id=UNRESOLVED_AUTHORITY_CLAIM_DETECTOR_ID,
-            summary=(
-                f"You claimed `{claim.claimed_symbol}`, but NRA found "
-                f"{discovery.candidate_count} candidate authority proof path(s) after "
-                f"searching {discovery.searched_symbols}: {discovery.reason}."
-            ),
-            evidence=cls.evidence_for_resolution(item, resolution),
+def evidence_for_resolution(
+    item: SemanticRefactorBoundaryEvidence,
+    resolution: AuthorityClaimResolution,
+) -> tuple[SourceLocation, ...]:
+    proof_evidence = tuple(
+        SourceLocation(
+            edge.file_path,
+            edge.line,
+            edge.symbol,
         )
-
-    @staticmethod
-    def discovery_for_resolution(
-        resolution: AuthorityClaimResolution,
-    ) -> AuthorityDiscoveryRequired:
-        if resolution.discovery_required is None:
-            raise ValueError(
-                "non-actionable authority claim resolution must carry "
-                "AuthorityDiscoveryRequired evidence"
-            )
-        return resolution.discovery_required
-
-    @classmethod
-    def evidence_for_resolution(
-        cls,
-        item: SemanticRefactorBoundaryEvidence,
-        resolution: AuthorityClaimResolution,
-    ) -> tuple[SourceLocation, ...]:
-        proof_evidence = tuple(
-            SourceLocation(
-                edge.file_path,
-                edge.line,
-                edge.symbol,
-            )
-            for edge in resolution.proof_edges
-            if edge.file_path
-        )
-        if proof_evidence:
-            return proof_evidence
-        if item.evidence_locations:
-            return item.evidence_locations[:6]
-        return (
-            SourceLocation(
-                cls.synthetic_file_path,
-                0,
-                resolution.claim.claimed_symbol,
-            ),
-        )
+        for edge in resolution.proof_edges
+        if edge.file_path
+    )
+    if proof_evidence:
+        return proof_evidence
+    if item.evidence_locations:
+        return item.evidence_locations[:6]
+    return (
+        SourceLocation(
+            synthetic_file_path,
+            0,
+            resolution.claim.claimed_symbol,
+        ),
+    )
 
 @dataclass(frozen=True)
 class SemanticRefactorGateReport(SemanticRecord):
@@ -367,7 +357,7 @@ class SemanticRefactorGateReport(SemanticRecord):
         return cls(
             boundary_evidence=boundary_evidence,
             authority_discovery_findings=(
-                AuthorityDiscoveryRequiredFindingProjection.findings_for_boundary_evidence(
+                findings_for_boundary_evidence(
                     boundary_evidence
                 )
             ),

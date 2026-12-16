@@ -30,7 +30,6 @@ from nominal_refactor_advisor.codemod_cli import (
 )
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
-from nominal_refactor_advisor.query_root import QueryRoot
 from nominal_refactor_advisor.query_verbs.base import PlanEmittingQueryMixin, UnscopedQueryVerb
 from nominal_refactor_advisor.stratum_contract import StratumGraph
 from nominal_refactor_advisor.subgraph_leverage import (

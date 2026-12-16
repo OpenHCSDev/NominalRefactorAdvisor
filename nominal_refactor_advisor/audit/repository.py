@@ -113,7 +113,7 @@ class Repository:
     @cache
     def production_paths(self, ref: str) -> frozenset[str]:
         """Every Python path the revision tracks outside its declared test tree."""
-        tests = PytestTestPaths.at(self, ref)
+        tests = at(self, ref)
         return frozenset(path for path in self.python_paths(ref, ".")
                          if not any(Path(path).is_relative_to(tree) for tree in tests))
 
@@ -314,20 +314,18 @@ class Deleted(SinglePathChange, name="D"):
         return _absent(self.path)
 
 
-class PytestTestPaths:
-    """Where pytest's configuration declares the test tree; pytest owns these spellings."""
+file = "pyproject.toml"
 
-    file = "pyproject.toml"
-    table = ("tool", "pytest", "ini_options")
-    key = "testpaths"
+table = ("tool", "pytest", "ini_options")
 
-    @classmethod
-    def at(cls, repo: Repository, ref: str) -> tuple[str, ...]:
-        """A revision without the configuration file declares no test tree."""
-        declared = tomllib.loads(repo.contents(ref, cls.file).decode())
-        for section in cls.table:
-            declared = declared.get(section, {})
-        return tuple(declared.get(cls.key, ()))
+key = "testpaths"
+
+def at(repo: Repository, ref: str) -> tuple[str, ...]:
+    """A revision without the configuration file declares no test tree."""
+    declared = tomllib.loads(repo.contents(ref, file).decode())
+    for section in table:
+        declared = declared.get(section, {})
+    return tuple(declared.get(key, ()))
 
 
 @dataclass(frozen=True)

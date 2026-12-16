@@ -9,14 +9,13 @@ from collections.abc import Iterator
 
 from metaclass_registry.mro_dispatch import MroDispatch, handles
 
-from nominal_refactor_advisor.audit.handler_declarations import (
-    BuiltinHandlerDeclarations,
-)
 from nominal_refactor_advisor.audit.measures import NodeCount
 from nominal_refactor_advisor.audit.gate import (
     PerFileModuleMeasure,
     PerFileOccurrenceMeasure,
 )
+from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.audit.measures import MechanismOwners
 
 
 class MatchArms:
@@ -217,7 +216,7 @@ class TypeSwitchArms(DispatchArms, TypeSwitch):
     """Distinct type arms in the type-switch candidates."""
 
 
-class BuiltinHandlerTypeSwitch(BuiltinHandlerDeclarations, PerFileModuleMeasure):
+class BuiltinHandlerTypeSwitch(PerFileModuleMeasure):
     """Primitive MroDispatch arms outside the codec, even one per method; per-file counts
     prevent moving primitive debt.
 
@@ -226,4 +225,49 @@ class BuiltinHandlerTypeSwitch(BuiltinHandlerDeclarations, PerFileModuleMeasure)
     does not prove native execution ownership.
     """
 
+    builtin_types = (dict, list, str, int, float, bool, tuple)
     weight = 5
+
+    @classmethod
+    def admits(cls, repo: MechanismOwners, path: str) -> bool:
+        # Only the repository's declared codec and schema mechanism owns primitive
+        # discrimination. Naming another module *_codec.py does not admit a bypass.
+        return not repo.owns_mechanism(path)
+
+    @classmethod
+    def module_occurrences(cls, node: ast.Module) -> int:
+        bindings: dict[str, str] = {}
+        for statement in node.body:
+            match statement:
+                case ast.ImportFrom(module=module, names=names) if module:
+                    for alias in names:
+                        bindings[alias.asname or alias.name] = f"{module}.{alias.name}"
+                case ast.Import(names=names):
+                    for alias in names:
+                        bindings[alias.asname or alias.name.split('.')[0]] = (
+                            alias.name if alias.asname else alias.name.split('.')[0])
+                case ast.ClassDef(name=name) | ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name):
+                    bindings[name] = ""
+                case ast.Assign(targets=targets) | ast.AnnAssign(target=targets):
+                    for target in targets if isinstance(targets, list) else (targets,):
+                        for child in ast.walk(target):
+                            if isinstance(child, ast.Name):
+                                bindings[child.id] = ""
+
+        def qualified(expression: ast.AST) -> str:
+            match expression:
+                case ast.Name(id=name):
+                    return bindings.get(name, f"builtins.{name}")
+                case ast.Attribute(value=owner, attr=name):
+                    return f"{qualified(owner)}.{name}"
+            return ""
+
+        primitives = {f"builtins.{kind.__name__}" for kind in cls.builtin_types}
+        total = 0
+        for function in FunctionDefinition.within(ast.walk(node)):
+            for decorator in function.decorator_list:
+                match decorator:
+                    case ast.Call(func=handler, args=arguments):
+                        if qualified(handler).rsplit('.', 2)[-2:] == ['mro_dispatch', 'handles']:
+                            total += sum(qualified(argument) in primitives for argument in arguments)
+        return total

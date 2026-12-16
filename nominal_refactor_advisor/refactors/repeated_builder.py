@@ -20,7 +20,6 @@ from dataclasses import (
 from enum import StrEnum
 import textwrap
 from typing import (
-    Generic,
     Self,
     TypeVar,
     cast,
@@ -109,7 +108,9 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     _class_append_edits,
 )
 from nominal_refactor_advisor.codemod import NominalConstructorCall
-from nominal_refactor_advisor.codemod_authority_claims import AstTargetAuthorityClaim
+from nominal_refactor_advisor.codemod_authority_claims import (
+    ast_target_authority_claim_from_target,
+)
 from nominal_refactor_advisor.codemod_declaration_source import (
     ClassBodySourceAuthority,
     PythonExpressionSourceFormatter,
@@ -248,30 +249,16 @@ class RepeatedBuilderConstructorArgument:
     value_source: str
 
 
-@dataclass(frozen=True)
-class RepeatedAuthorityMethodName:
-    """Shared method identity for generated repeated-call authorities."""
 
-    method_name: str
+
 
 
 @dataclass(frozen=True)
-class RepeatedAuthorityMethodSpec(
-    RepeatedAuthorityMethodName,
-    Generic[RepeatedAuthorityParameterT],
-):
-    """Shared method signature for generated repeated-call authorities."""
-
-    parameters: tuple[RepeatedAuthorityParameterT, ...]
-
-
-@dataclass(frozen=True)
-class RepeatedBuilderAuthorityMethod(
-    RepeatedAuthorityMethodSpec[RepeatedBuilderAuthorityParameter],
-    ConstructorKwargCollapseConcept,
-):
+class RepeatedBuilderAuthorityMethod(ConstructorKwargCollapseConcept):
     """Generated builder-authority method signature and constructor mapping."""
 
+    method_name: str
+    parameters: tuple[RepeatedBuilderAuthorityParameter, ...]
     constructor_arguments: tuple[RepeatedBuilderConstructorArgument, ...]
 
     @property
@@ -1249,7 +1236,7 @@ class RepeatedBuilderCallFindingRecipeSynthesizer(
             return None, error
         return (
             RepeatedBuilderAuthorityRecipeParts(
-                authority_claim=AstTargetAuthorityClaim.from_target(
+                authority_claim=ast_target_authority_claim_from_target(
                     derivation.authority_target(context),
                     authority_kind=derivation.authority_kind,
                 ),
@@ -1291,7 +1278,7 @@ class RepeatedBuilderCallFindingRecipeSynthesizer(
                     ),
                 )
                 .with_authority_claim(
-                    AstTargetAuthorityClaim.from_target(
+                    ast_target_authority_claim_from_target(
                         constructor_target,
                         authority_kind=SemanticAuthorityKind.DATACLASS_SCHEMA,
                     )
@@ -1494,8 +1481,253 @@ class RepeatedBuilderCallFindingRecipeSynthesizer(
         )
 
 
-class RepeatedBuilderAuthorityMethodDeriver(ABC):
-    """Derive one owned builder method from repeated constructor calls."""
+
+
+@dataclass(frozen=True)
+class RepeatedBuilderAuthorityDerivation(CallReplacementBuilderDerivation):
+    """Current-source proof for one batched constructor-authority extraction."""
+
+    authority: DataclassPayloadAuthorityTarget
+    participants: tuple[ResolvedFunctionProjectionTarget, ...]
+    call_sites: tuple[RepeatedBuilderCallSite, ...]
+    method: RepeatedBuilderAuthorityMethod
+
+    @classmethod
+    def from_authority(
+        cls,
+        context: CodemodSelectorContext,
+        authority: DataclassPayloadAuthorityTarget,
+    ) -> RepeatedBuilderAuthorityDerivation:
+        derivations = cls.proven_derivations(context, authority)
+        if not derivations:
+            raise NeedsInput(
+                "Repeated-builder authority extraction requires a source projection "
+                "or invariant selector axis",
+                NeededInput.SOURCE_CHANGE,
+            )
+        if len(derivations) > 1:
+            raise NeedsInput(
+                f"Authority {authority.qualname!r} has {len(derivations)} "
+                "current proven repeated-builder families",
+                NeededInput.OWNER_PICK,
+            )
+        derivation = derivations[0]
+        method = derivation.method
+        if authority.family_defines_method(context, method.method_name):
+            raise NeedsInput(
+                "Repeated-builder authority extraction will not overwrite or shadow "
+                f"{method.method_name}",
+                NeededInput.SOURCE_CHANGE,
+            )
+        return derivation
+
+    @property
+    def executable_declaration_type(self) -> type[RefactorConcept]:
+        return type(self.method)
+
+    @property
+    def authority_kind(self) -> SemanticAuthorityKind:
+        return SemanticAuthorityKind.DATACLASS_SCHEMA
+
+    def authority_target(self, context: CodemodSelectorContext) -> AstTargetDigest:
+        del context
+        return self.authority
+
+    @property
+    def rewrite_call_sites(self) -> tuple[RepeatedBuilderCallSite, ...]:
+        return self.call_sites
+
+    @property
+    def call_rewrite_rationale(self) -> str:
+        return "Rewrite repeated construction through its owned authority."
+
+    @classmethod
+    def proven_derivations(
+        cls,
+        context: CodemodSelectorContext,
+        authority: DataclassPayloadAuthorityTarget,
+    ) -> tuple[RepeatedBuilderAuthorityDerivation, ...]:
+        grouped_call_sites: dict[tuple[str, ...], list[RepeatedBuilderCallSite]] = (
+            defaultdict(list)
+        )
+        for call_site in cls.peer_call_sites(context, authority):
+            fingerprint = cls.mapping_fingerprint(
+                call_site.call,
+                authority.field_names,
+            )
+            if fingerprint is not None:
+                grouped_call_sites[fingerprint].append(call_site)
+        derivations: list[RepeatedBuilderAuthorityDerivation] = []
+        for grouped_sites in grouped_call_sites.values():
+            call_sites = tuple(
+                sorted(
+                    grouped_sites,
+                    key=lambda site: (
+                        site.participant.source_path,
+                        site.call.lineno,
+                        site.call.col_offset,
+                    ),
+                )
+            )
+            participants = tuple(dict.fromkeys(site.participant for site in call_sites))
+            if len(participants) < 2:
+                continue
+            method = cls.authority_method_or_none(
+                context,
+                authority.field_names,
+                authority.field_annotations,
+                call_sites,
+            )
+            if method is None or len(call_sites) < method.minimum_call_site_count:
+                continue
+            derivations.append(
+                cls(
+                    authority=authority,
+                    participants=participants,
+                    call_sites=call_sites,
+                    method=method,
+                )
+            )
+        return tuple(derivations)
+
+    @classmethod
+    def peer_call_sites(
+        cls,
+        context: CodemodSelectorContext,
+        authority: DataclassPayloadAuthorityTarget,
+    ) -> tuple[RepeatedBuilderCallSite, ...]:
+        return tuple(
+            call_site
+            for call_site in cls.constructor_call_sites(context, authority)
+            if cls.constructor_call_matches(call_site.call, authority.field_names)
+        )
+
+    @classmethod
+    def constructor_call_sites(
+        cls,
+        context: CodemodSelectorContext,
+        authority: DataclassPayloadAuthorityTarget,
+    ) -> tuple[RepeatedBuilderCallSite, ...]:
+        return cls.constructor_call_sites_in_files(
+            context,
+            authority,
+            (authority.file_path,),
+        )
+
+    @classmethod
+    def constructor_call_sites_in_files(
+        cls,
+        context: CodemodSelectorContext,
+        authority: DataclassPayloadAuthorityTarget,
+        file_paths: Sequence[str],
+    ) -> tuple[RepeatedBuilderCallSite, ...]:
+        authority_symbol = authority.symbol_in(context)
+        if authority_symbol is None:
+            raise ValueError(
+                "Repeated-builder authority extraction requires nominal class identity"
+            )
+        call_sites: list[RepeatedBuilderCallSite] = []
+        for file_path in dict.fromkeys(file_paths):
+            resolver = context.class_reference_resolver_for_source_path(file_path)
+            for target in context.source_index.targets_by_file[file_path]:
+                if not target.node_kind.is_function_like or (
+                    file_path == authority.file_path
+                    and target.qualname.startswith(f"{authority.qualname}.")
+                ):
+                    continue
+                participant = ResolvedFunctionProjectionTarget.from_target(
+                    context,
+                    source_path=file_path,
+                    target=target,
+                )
+                if participant is None:
+                    continue
+                call_sites.extend(
+                    RepeatedBuilderCallSite(call=node, participant=participant)
+                    for node in walk_function_body_nodes(participant.node.body)
+                    if isinstance(node, ast.Call)
+                    and resolver.symbol_for_reference(node.func) == authority_symbol
+                    and not node.args
+                    and bool(node.keywords)
+                    and not CallKeywords.of(node.keywords).splats
+                )
+        return tuple(call_sites)
+
+    @classmethod
+    def mapping_fingerprint(
+        cls,
+        call: ast.Call,
+        field_names: tuple[str, ...],
+    ) -> tuple[str, ...] | None:
+        values_by_field = cls.call_keyword_values_by_field(call, field_names)
+        if values_by_field is None:
+            return None
+        return tuple(
+            root_agnostic_expression_fingerprint(
+                values_by_field[field_name], preserve_constants=True
+            )
+            for field_name in field_names
+        )
+
+    @staticmethod
+    def constructor_call_matches(
+        call: ast.Call,
+        field_names: tuple[str, ...],
+    ) -> bool:
+        return bool(
+            not call.args
+            and not CallKeywords.of(call.keywords).splats
+            and len(call.keywords) == len(field_names)
+            and frozenset(CallKeywords.of(call.keywords).names)
+            == frozenset(field_names)
+        )
+
+    def authority_source_edits(
+        self,
+        context: CodemodSelectorContext,
+    ) -> tuple[NominalSourceEdit, ...]:
+        source = context.sources_by_file_path[self.authority.file_path]
+        constructor_source = self.constructor_replacement_source(
+            source,
+            self.authority,
+            self.authority.node,
+            constructor_name=self.authority.name,
+            method=self.method,
+        )
+        return (
+            SourceSpanReplacement(
+                file_path=self.authority.file_path,
+                span=SourceLineSpan(self.authority.line, self.authority.end_line),
+                replacement_lines=SourceTargetEditor.source_lines(constructor_source),
+                rationale=(
+                    "Insert the source-derived builder on its constructor authority."
+                ),
+            ),
+        )
+
+    def required_call_replacement(
+        self,
+        geometry: SourceTextGeometry,
+        call_site: RepeatedBuilderCallSite,
+    ) -> SourceTextSpanReplacement:
+        call = call_site.call
+        offsets = geometry.required_node_offsets(call)
+        span = SourceTextSpan.from_offsets(offsets)
+        if span.contains_comment(geometry.source):
+            raise ValueError(
+                "Repeated-builder authority extraction will not discard call comments"
+            )
+        replacement = self.call_replacement(
+            geometry,
+            call,
+            constructor_name=self.authority.name,
+            method=self.method,
+        )
+        if replacement is None:
+            raise ValueError(
+                "Repeated-builder call no longer satisfies its derived authority"
+            )
+        return replacement
 
     @classmethod
     def authority_method_or_none(
@@ -2122,256 +2354,6 @@ class RepeatedBuilderAuthorityMethodDeriver(ABC):
             if value is None:
                 return None
         return parameter.value_projection.source_from(geometry, value)
-
-
-@dataclass(frozen=True)
-class RepeatedBuilderAuthorityDerivation(
-    CallReplacementBuilderDerivation,
-    RepeatedBuilderAuthorityMethodDeriver,
-):
-    """Current-source proof for one batched constructor-authority extraction."""
-
-    authority: DataclassPayloadAuthorityTarget
-    participants: tuple[ResolvedFunctionProjectionTarget, ...]
-    call_sites: tuple[RepeatedBuilderCallSite, ...]
-    method: RepeatedBuilderAuthorityMethod
-
-    @classmethod
-    def from_authority(
-        cls,
-        context: CodemodSelectorContext,
-        authority: DataclassPayloadAuthorityTarget,
-    ) -> RepeatedBuilderAuthorityDerivation:
-        derivations = cls.proven_derivations(context, authority)
-        if not derivations:
-            raise NeedsInput(
-                "Repeated-builder authority extraction requires a source projection "
-                "or invariant selector axis",
-                NeededInput.SOURCE_CHANGE,
-            )
-        if len(derivations) > 1:
-            raise NeedsInput(
-                f"Authority {authority.qualname!r} has {len(derivations)} "
-                "current proven repeated-builder families",
-                NeededInput.OWNER_PICK,
-            )
-        derivation = derivations[0]
-        method = derivation.method
-        if authority.family_defines_method(context, method.method_name):
-            raise NeedsInput(
-                "Repeated-builder authority extraction will not overwrite or shadow "
-                f"{method.method_name}",
-                NeededInput.SOURCE_CHANGE,
-            )
-        return derivation
-
-    @property
-    def executable_declaration_type(self) -> type[RefactorConcept]:
-        return type(self.method)
-
-    @property
-    def authority_kind(self) -> SemanticAuthorityKind:
-        return SemanticAuthorityKind.DATACLASS_SCHEMA
-
-    def authority_target(self, context: CodemodSelectorContext) -> AstTargetDigest:
-        del context
-        return self.authority
-
-    @property
-    def rewrite_call_sites(self) -> tuple[RepeatedBuilderCallSite, ...]:
-        return self.call_sites
-
-    @property
-    def call_rewrite_rationale(self) -> str:
-        return "Rewrite repeated construction through its owned authority."
-
-    @classmethod
-    def proven_derivations(
-        cls,
-        context: CodemodSelectorContext,
-        authority: DataclassPayloadAuthorityTarget,
-    ) -> tuple[RepeatedBuilderAuthorityDerivation, ...]:
-        grouped_call_sites: dict[tuple[str, ...], list[RepeatedBuilderCallSite]] = (
-            defaultdict(list)
-        )
-        for call_site in cls.peer_call_sites(context, authority):
-            fingerprint = cls.mapping_fingerprint(
-                call_site.call,
-                authority.field_names,
-            )
-            if fingerprint is not None:
-                grouped_call_sites[fingerprint].append(call_site)
-        derivations: list[RepeatedBuilderAuthorityDerivation] = []
-        for grouped_sites in grouped_call_sites.values():
-            call_sites = tuple(
-                sorted(
-                    grouped_sites,
-                    key=lambda site: (
-                        site.participant.source_path,
-                        site.call.lineno,
-                        site.call.col_offset,
-                    ),
-                )
-            )
-            participants = tuple(dict.fromkeys(site.participant for site in call_sites))
-            if len(participants) < 2:
-                continue
-            method = cls.authority_method_or_none(
-                context,
-                authority.field_names,
-                authority.field_annotations,
-                call_sites,
-            )
-            if method is None or len(call_sites) < method.minimum_call_site_count:
-                continue
-            derivations.append(
-                cls(
-                    authority=authority,
-                    participants=participants,
-                    call_sites=call_sites,
-                    method=method,
-                )
-            )
-        return tuple(derivations)
-
-    @classmethod
-    def peer_call_sites(
-        cls,
-        context: CodemodSelectorContext,
-        authority: DataclassPayloadAuthorityTarget,
-    ) -> tuple[RepeatedBuilderCallSite, ...]:
-        return tuple(
-            call_site
-            for call_site in cls.constructor_call_sites(context, authority)
-            if cls.constructor_call_matches(call_site.call, authority.field_names)
-        )
-
-    @classmethod
-    def constructor_call_sites(
-        cls,
-        context: CodemodSelectorContext,
-        authority: DataclassPayloadAuthorityTarget,
-    ) -> tuple[RepeatedBuilderCallSite, ...]:
-        return cls.constructor_call_sites_in_files(
-            context,
-            authority,
-            (authority.file_path,),
-        )
-
-    @classmethod
-    def constructor_call_sites_in_files(
-        cls,
-        context: CodemodSelectorContext,
-        authority: DataclassPayloadAuthorityTarget,
-        file_paths: Sequence[str],
-    ) -> tuple[RepeatedBuilderCallSite, ...]:
-        authority_symbol = authority.symbol_in(context)
-        if authority_symbol is None:
-            raise ValueError(
-                "Repeated-builder authority extraction requires nominal class identity"
-            )
-        call_sites: list[RepeatedBuilderCallSite] = []
-        for file_path in dict.fromkeys(file_paths):
-            resolver = context.class_reference_resolver_for_source_path(file_path)
-            for target in context.source_index.targets_by_file[file_path]:
-                if not target.node_kind.is_function_like or (
-                    file_path == authority.file_path
-                    and target.qualname.startswith(f"{authority.qualname}.")
-                ):
-                    continue
-                participant = ResolvedFunctionProjectionTarget.from_target(
-                    context,
-                    source_path=file_path,
-                    target=target,
-                )
-                if participant is None:
-                    continue
-                call_sites.extend(
-                    RepeatedBuilderCallSite(call=node, participant=participant)
-                    for node in walk_function_body_nodes(participant.node.body)
-                    if isinstance(node, ast.Call)
-                    and resolver.symbol_for_reference(node.func) == authority_symbol
-                    and not node.args
-                    and bool(node.keywords)
-                    and not CallKeywords.of(node.keywords).splats
-                )
-        return tuple(call_sites)
-
-    @classmethod
-    def mapping_fingerprint(
-        cls,
-        call: ast.Call,
-        field_names: tuple[str, ...],
-    ) -> tuple[str, ...] | None:
-        values_by_field = cls.call_keyword_values_by_field(call, field_names)
-        if values_by_field is None:
-            return None
-        return tuple(
-            root_agnostic_expression_fingerprint(
-                values_by_field[field_name], preserve_constants=True
-            )
-            for field_name in field_names
-        )
-
-    @staticmethod
-    def constructor_call_matches(
-        call: ast.Call,
-        field_names: tuple[str, ...],
-    ) -> bool:
-        return bool(
-            not call.args
-            and not CallKeywords.of(call.keywords).splats
-            and len(call.keywords) == len(field_names)
-            and frozenset(CallKeywords.of(call.keywords).names)
-            == frozenset(field_names)
-        )
-
-    def authority_source_edits(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[NominalSourceEdit, ...]:
-        source = context.sources_by_file_path[self.authority.file_path]
-        constructor_source = self.constructor_replacement_source(
-            source,
-            self.authority,
-            self.authority.node,
-            constructor_name=self.authority.name,
-            method=self.method,
-        )
-        return (
-            SourceSpanReplacement(
-                file_path=self.authority.file_path,
-                span=SourceLineSpan(self.authority.line, self.authority.end_line),
-                replacement_lines=SourceTargetEditor.source_lines(constructor_source),
-                rationale=(
-                    "Insert the source-derived builder on its constructor authority."
-                ),
-            ),
-        )
-
-    def required_call_replacement(
-        self,
-        geometry: SourceTextGeometry,
-        call_site: RepeatedBuilderCallSite,
-    ) -> SourceTextSpanReplacement:
-        call = call_site.call
-        offsets = geometry.required_node_offsets(call)
-        span = SourceTextSpan.from_offsets(offsets)
-        if span.contains_comment(geometry.source):
-            raise ValueError(
-                "Repeated-builder authority extraction will not discard call comments"
-            )
-        replacement = self.call_replacement(
-            geometry,
-            call,
-            constructor_name=self.authority.name,
-            method=self.method,
-        )
-        if replacement is None:
-            raise ValueError(
-                "Repeated-builder call no longer satisfies its derived authority"
-            )
-        return replacement
 
 
 _NON_CONCRETE_RECEIPT_BASES = frozenset(

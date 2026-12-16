@@ -19,9 +19,9 @@ from nominal_refactor_advisor.class_index import (
     CompactIndexedClass,
 )
 from nominal_refactor_advisor.codemod_authority_claims import (
-    AstTargetAuthorityClaim,
     AuthorityClaim,
     SemanticAuthorityKind,
+    ast_target_authority_claim_from_target,
 )
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
@@ -32,13 +32,10 @@ from nominal_refactor_advisor.codemod_payload import (
     StringArrayPayloadValueCodec,
     codemod_payload_field,
 )
-from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightError
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import (
     CodemodSourceSnapshot,
-    FindingRecipeEvaluation,
     NominalEditBatch,
-    RefactorRecipe,
 )
 from nominal_refactor_advisor.codemod_selection_context import (
     CodemodSelectorContext,
@@ -47,7 +44,7 @@ from nominal_refactor_advisor.codemod_selection_context import (
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit
 from nominal_refactor_advisor.fresh_names import has_numbered_declaration_suffix
-from nominal_refactor_advisor.models import ProductAxisPick, RefactorFinding
+from nominal_refactor_advisor.models import ProductAxisPick
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.owner_candidates import (
     ModuleImportGraph,
@@ -58,19 +55,13 @@ from nominal_refactor_advisor.product_factorization import (
     CrossingGapCertificate,
     certify_crossing_gap,
 )
-from nominal_refactor_advisor.refactor_concepts import ClassBodyCompositionConcept
 from nominal_refactor_advisor.refactors.class_overlap import (
     ComposeExistingClassOperation,
     MixinCreation,
-    PrewarmSynthesizerMixin,
     changed_source_edits,
     in_order_states,
     relocation_to,
     source_rewrite_target,
-)
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
 )
 
 
@@ -404,7 +395,7 @@ class FactorProductMixinsOperation(RepositorySourceReprovedOperation):
             composer_symbols,
         )
         return (
-            AstTargetAuthorityClaim.from_target(
+            ast_target_authority_claim_from_target(
                 creation.anchor,
                 authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
             ),
@@ -615,68 +606,6 @@ def discover_product_mixin_axes(
     return plan_from_bundles(snapshot, family_base_symbol, bundles)
 
 
-class ManualProductEnumerationFindingRecipeSynthesizer(
-    PrewarmSynthesizerMixin,
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    ClassBodyCompositionConcept,
-):
-    """Synthesize an atomic `factor_product_mixins` recipe for crossing capability products."""
-
-    def _build_product_recipe(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext,
-    ) -> RefactorRecipe:
-        bundles = finding.metrics.product_factorization_bundles()
-        if not bundles:
-            raise NeedsInput(
-                "a manual product enumeration finding needs its bundles",
-                NeededInput.PROOF,
-            )
-        snapshot = context.execution_snapshot()
-        plan = plan_from_bundles(
-            snapshot,
-            finding.metrics.product_factorization_family_base(),
-            bundles,
-        )
-        if plan is None:
-            raise NeedsInput(
-                "crossing capability bundles are no longer present in the current source",
-                NeededInput.PROOF,
-            )
-        base_pick = finding.metrics.picked_base
-        owner_name = finding.metrics.base_pick_owner_name(finding.authority_evidence)
-        explicit_axes = () if base_pick is None else base_pick.explicit_product_axes()
-        if not explicit_axes:
-            raise NeedsInput(plan.owner_pick_hint(owner_name), NeededInput.OWNER_PICK)
-        picks_by_members = {
-            tuple(sorted(axis_pick.members)): axis_pick
-            for axis_pick in explicit_axes
-        }
-        operation = plan.with_picks(plan.axes[0].anchor, picks_by_members)
-        return RefactorRecipe(
-            recipe_id=f"{finding.stable_id}-product-mixins",
-            reason=finding.summary,
-        ).with_proved_operation(operation, context)
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None:
-            return self.stopped_evaluation(
-                NeedsInput(
-                    "a manual product enumeration finding needs source context",
-                    NeededInput.PROOF,
-                )
-            )
-        try:
-            recipe = self._build_product_recipe(finding, context)
-        except (NeedsInput, CodemodOperationPreflightError) as error:
-            return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
 
 
 __all__ = (

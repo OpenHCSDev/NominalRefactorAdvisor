@@ -11,12 +11,9 @@ This module computes that distinction for `nra query adoption-matrix`.
 
 from __future__ import annotations
 
-import html
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
-from pathlib import Path
-from string import Template
 from typing import ClassVar
 
 from nominal_refactor_advisor.query_report_rows import CapabilityReportRow, QueryReportRow
@@ -300,74 +297,3 @@ class AdoptionCells(CapabilityReportRow):
         }
 
 
-@dataclass(frozen=True)
-class AdoptionMatrixPage:
-    """The matrix as one self-contained HTML page."""
-
-    root: str
-    globs: tuple[str, ...]
-    hops: int
-    rows: Sequence[AdoptionCells]
-    TEMPLATE: ClassVar[str] = "adoption_matrix.html"
-
-    def section(self, heading: str, note: str, rows: Sequence[AdoptionCells]) -> str:
-        if not rows:
-            return ""
-        head = "".join(f"<th>{html.escape(unit)}</th>" for unit in rows[0].units)
-        body = "".join(
-            f"<tr class='{'split' if row.is_split else 'uniform'}'><td><b>{html.escape(row.capability)}</b>"
-            f"<br><span class='where'>{html.escape(row.location)}</span>"
-            + "".join(f"<br><span class='where'>{html.escape(site.text)}</span>" for site in row.hand_sites)
-            + "</td>"
-            + "".join(f"<td class='{cell.style}'>{html.escape(cell.mark)}</td>" for cell in row.cells)
-            + "</tr>"
-            for row in rows
-        )
-        return (
-            f"<h2>{html.escape(heading)} ({len(rows)})</h2><p>{html.escape(note)}</p>"
-            f"<div class='scroll'><table><tr><th>class</th>{head}</tr>{body}</table></div>"
-        )
-
-    def render(self) -> str:
-        held = sorted((row for row in self.rows if row.holders), key=lambda row: (-row.holders, row.capability))
-        template = Template(
-            (Path(__file__).parent / "templates" / self.TEMPLATE).read_text(encoding="utf-8")
-        )
-        return template.substitute(
-            title="Capability adoption by consumer",
-            root=html.escape(self.root),
-            globs=html.escape(", ".join(self.globs)),
-            legend="".join(
-                f"<li><b class='{member.style}'>{html.escape(member.mark)}</b>: {html.escape(member.meaning)}</li>"
-                for member in Adoption.strongest_first(min(self.hops, 1))
-            ),
-            sections="".join(
-                (
-                    self.section(
-                        "Inherited by some, wired by hand by others",
-                        "The same class is in one consumer's MRO while another declares a class restating its methods.",
-                        [row for row in held if row.is_hand_wired_beside_inheritors],
-                    ),
-                    self.section(
-                        "Inherited by some, missing in others",
-                        "Some consumers inherit the class and the rest do not reach it.",
-                        [row for row in held if row.is_split and not row.is_hand_wired_beside_inheritors],
-                    ),
-                    self.section(
-                        "Wired by hand everywhere it is used",
-                        "No consumer inherits the class; each one that has it restates its methods.",
-                        [row for row in held if not row.inheriting_units and row.hand_wired_units],
-                    ),
-                    self.section(
-                        "Declared by one consumer for itself",
-                        "A class matching the globs that only its declaring consumer has.",
-                        [row for row in held if not row.inheriting_units and not row.hand_wired_units],
-                    ),
-                    self.section(
-                        "Inherited by every consumer",
-                        "In an MRO every consumer reaches.",
-                        [row for row in held if len(row.inheriting_units) == len(row.units)],
-                    ),
-                )
-            ),
-        )

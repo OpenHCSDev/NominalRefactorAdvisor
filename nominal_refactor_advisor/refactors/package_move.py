@@ -32,7 +32,6 @@ from nominal_refactor_advisor.ast_tools import (
     PythonSourcePathPolicy,
 )
 from nominal_refactor_advisor.class_index import CompactModuleClassHeader
-from nominal_refactor_advisor.detectors._base import DetectorConfig
 from nominal_refactor_advisor.codemod_import_bindings import DirectModuleImportBindingIdentity
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
@@ -41,21 +40,12 @@ from nominal_refactor_advisor.codemod_preflight import (
     CodemodOperationPreflightReport,
 )
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
-from nominal_refactor_advisor.codemod_runtime import (
-    FindingRecipeEvaluation,
-    RefactorRecipe,
-)
+from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.models import PackageDestinationMetrics, RefactorFinding
+from nominal_refactor_advisor.models import PackageDestinationMetrics
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
-from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
-from nominal_refactor_advisor.refactor_concepts import PackageMoveConcept
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    FindingRecipeSynthesizer,
-    PrimaryEvidenceActionKeysMixin,
-)
 from nominal_refactor_advisor.refactors.module_move import (
     BatchModuleMove,
     DissolveModuleOperation,
@@ -979,112 +969,3 @@ class ClusterLayers:
         )
 
 
-class PackageMoveFindingRecipeSynthesizer(
-    PrimaryEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    PackageMoveConcept,
-):
-    """Relocate a flat module's names into its declared package, then dissolve it."""
-
-    @classmethod
-    def scan_policy(
-        cls,
-        policy: PythonSourcePathPolicy,
-        roots: tuple[Path, ...],
-        config: DetectorConfig,
-    ) -> PythonSourcePathPolicy:
-        return DestinationTable.from_texts(config.package_destination_tables).scan_domain(
-            policy, roots
-        )
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        metrics = finding.metrics
-        evidence = finding.primary_evidence
-        if (
-            context is None
-            or evidence is None
-            or not isinstance(metrics, PackageDestinationMetrics)
-        ):
-            return self.rejected_evaluation(
-                "a package move needs source context and its destination metrics",
-                (NeededInput.PROOF,),
-            )
-        source_path = evidence.file_path
-        layers = ClusterLayers(
-            context,
-            metrics.cluster_paths,
-            metrics.cluster_destination_paths,
-            metrics.cluster_merge_source_paths,
-        )
-        if source_path not in layers.present_paths:
-            return self.rejected_evaluation(
-                f"{source_path!r} is already gone",
-                (NeededInput.PROOF,),
-            )
-        if layers.mutual_imports:
-            return self.rejected_evaluation(
-                "; ".join(
-                    f"{left} and {right} import each other"
-                    for left, right in layers.mutual_imports
-                )
-                + ", so no move order keeps either importable: declare one "
-                "merging into the other (`a.py` merges into `b.py`)",
-                (NeededInput.OWNER_PICK,),
-            )
-        if source_path in layers.dissolve_refusals:
-            report = layers.dissolve_refusals[source_path]
-            return self.rejected_evaluation(
-                f"stays: its dissolve refused: {report.message}",
-                report.needs,
-            )
-        if source_path in layers.dissolving_paths[1:]:
-            return self.rejected_evaluation(
-                f"dissolves in {layers.dissolving_paths[0]}'s stage",
-                (NeededInput.OPERATION,),
-            )
-        if source_path in layers.dissolving_paths:
-            return self.executable_evaluation(layers.dissolve_recipe())
-        batch = layers.batch_paths
-        if batch and source_path in layers.batch_refusals:
-            report = layers.batch_refusals[source_path]
-            return self.rejected_evaluation(
-                f"left {batch[0]}'s batch, refused: {report.message}",
-                report.needs,
-            )
-        if batch and source_path in layers.batch_exclusions:
-            return self.rejected_evaluation(
-                f"left {batch[0]}'s batch: {layers.batch_exclusions[source_path]}",
-                (NeededInput.OPERATION,),
-            )
-        if batch:
-            if source_path != batch[0]:
-                return self.rejected_evaluation(
-                    f"moves in {batch[0]}'s batch",
-                    (NeededInput.OPERATION,),
-                )
-            return self.executable_evaluation(layers.batch_recipe())
-        if source_path in layers.top_refusals:
-            report = layers.top_refusals[source_path]
-            return self.rejected_evaluation(
-                f"refused: {report.message}",
-                report.needs,
-            )
-        if layers.next_path is None:
-            return self.rejected_evaluation(
-                "every flat module of the table is imported by another one that "
-                "still declares names, so their imports form a cycle no move order breaks",
-                (NeededInput.SOURCE_CHANGE,),
-            )
-        if layers.next_path != source_path:
-            waits_for = layers.upper_importers(source_path)
-            reason = (
-                f"waits for {', '.join(waits_for)}, which import it and move first"
-                if waits_for
-                else f"waits its turn behind {layers.next_path}"
-            )
-            return self.rejected_evaluation(reason, (NeededInput.OPERATION,))
-        return self.executable_evaluation(layers.single_recipe(source_path))

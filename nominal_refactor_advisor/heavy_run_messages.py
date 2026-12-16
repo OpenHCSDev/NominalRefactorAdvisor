@@ -16,7 +16,6 @@ from dataclasses import dataclass, field, fields
 from functools import cache
 from importlib import import_module
 from pathlib import Path
-from typing import Protocol, cast
 
 from pycodify import Assignment, generate_python_source
 from zmqruntime.messages import ExecutionRecord, ProcessIdentity
@@ -45,8 +44,6 @@ from nominal_refactor_advisor.runtime_layout import RuntimeRef
 from nominal_refactor_advisor.sdk_environment import SdkEnvironment
 
 
-class _Cli(Protocol):
-    def main(self, *, hard_exit_on_deadline: bool = False) -> int: ...
 
 
 @cache
@@ -111,7 +108,7 @@ class HeavyRequest(AdmittedInLane, ABC):
     def invoke(self) -> int:
         """Execute this request once inside its admitted worker."""
         with InstalledModule.with_virtual_env(self.virtual_env):
-            cli = cast(_Cli, import_module('.cli', __package__))
+            cli = import_module('.cli', __package__)
             return cli.main(hard_exit_on_deadline=False)
 
     def source(self) -> str:
@@ -162,7 +159,7 @@ class ThinCliExecutionOptions(NativeExecutionOptions):
     """Defer full CLI/detector import until execution inside the already-warm server."""
 
     def invoke(self) -> int:
-        cli = cast(_Cli, import_module(f"{__package__}.cli"))
+        cli = import_module(f"{__package__}.cli")
         return cli.main(hard_exit_on_deadline=False)
 
 

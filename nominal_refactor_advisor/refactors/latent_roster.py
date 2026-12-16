@@ -37,29 +37,15 @@ from nominal_refactor_advisor.codemod_payload import (
     codemod_payload_field,
 )
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodSourceSnapshot,
-    FindingRecipeEvaluation,
-    RefactorRecipe,
-)
-from nominal_refactor_advisor.codemod_selection_context import (
-    CodemodSelectorContext,
-    ResolvedClassTarget,
-)
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
+from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import (
     NominalSourceEdit,
     SourceTextGeometry,
     SourceTextSpanReplacement,
 )
-from nominal_refactor_advisor.models import RefactorFinding, RegistrationMetrics
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactor_concepts import LatentImplementationRosterConcept
-from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-)
 from nominal_refactor_advisor.refactors.function_operations import imports_only_read_by
 from nominal_refactor_advisor.source_location import SourceLineReference
 
@@ -572,69 +558,6 @@ class DeriveLatentImplementationRosterOperation(RepositorySourceReprovedOperatio
         return proof.edits(snapshot, self.rationale_text(proof.rationale()))
 
 
-class LatentImplementationRosterFindingRecipeSynthesizer(
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    LatentImplementationRosterConcept,
-):
-    """Turn a 100%-coverage `latent_implementation_roster` finding into a family-derivation codemod."""
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if (
-            context is None
-            or not isinstance(finding.metrics, RegistrationMetrics)
-            or len(finding.evidence) < 2
-        ):
-            return self.rejected_evaluation(
-                "deriving a latent implementation roster needs source context, roster location, and base class location",
-                (NeededInput.PROOF,),
-            )
-        roster_loc = finding.evidence[0]
-        base_loc = finding.evidence[1]
-        roster_name = finding.metrics.registry_name or roster_loc.symbol
-        snapshot = context.execution_snapshot()
-        classes = snapshot.overlap_class_index.classes_by_symbol
-        base_matches = [
-            indexed
-            for indexed in classes.values()
-            if indexed.file_path == base_loc.file_path
-            and (
-                indexed.qualname == base_loc.symbol
-                or indexed.simple_name == base_loc.symbol
-            )
-            and abs(indexed.line - base_loc.line) <= 5
-        ]
-        if len(base_matches) != 1:
-            return self.rejected_evaluation(
-                f"base class `{base_loc.symbol}` at {base_loc.file_path}:{base_loc.line} "
-                "does not resolve uniquely",
-                (NeededInput.PROOF,),
-            )
-        base_target = source_rewrite_target(base_matches[0])
-        try:
-            proof = LatentRosterDerivationProof.proved(
-                snapshot,
-                roster_loc.file_path,
-                roster_name,
-                roster_loc.line,
-                base_target,
-            )
-            operation = DeriveLatentImplementationRosterOperation(
-                target=base_target,
-                roster=roster_loc.line_reference,
-                roster_name=roster_name,
-            )
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=proof.rationale(),
-            ).with_proved_operation(operation, snapshot)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
 
 
 __all__ = (

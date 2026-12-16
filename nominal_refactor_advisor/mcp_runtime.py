@@ -72,31 +72,25 @@ class McpRuntimeWorker:
         threading.Thread(target=self._reap, daemon=True).start()
 
 
-class McpRuntimeGateway:
-    """The transport stays open; execution and warm indexes belong to a pinned worker."""
-
-    def __init__(self, layout: RuntimeLayout) -> None:
-        self.layout = layout
-
-    def serve(self, reader: BinaryIO, writer: BinaryIO) -> int:
-        transport = _StdioJsonRpcTransport(reader, writer)
-        worker = McpRuntimeWorker(self.layout.current_ref())
-        try:
-            while True:
-                message, eof = transport.read_message()
-                if eof:
-                    return 0
-                worker = worker.for_runtime(self.layout.current_ref())
-                try:
-                    expects_response = _decode_rpc_request(message).has_id
-                except ValueError:
-                    # The worker owns the malformed-request reply as well.
-                    expects_response = True
-                worker.send(message)
-                if expects_response:
-                    transport.write_message(worker.response())
-        finally:
-            worker.retire()
+def mcp_runtime_gateway_serve(layout: RuntimeLayout, reader: BinaryIO, writer: BinaryIO) -> int:
+    transport = _StdioJsonRpcTransport(reader, writer)
+    worker = McpRuntimeWorker(layout.current_ref())
+    try:
+        while True:
+            message, eof = transport.read_message()
+            if eof:
+                return 0
+            worker = worker.for_runtime(layout.current_ref())
+            try:
+                expects_response = _decode_rpc_request(message).has_id
+            except ValueError:
+                # The worker owns the malformed-request reply as well.
+                expects_response = True
+            worker.send(message)
+            if expects_response:
+                transport.write_message(worker.response())
+    finally:
+        worker.retire()
 
 
 def main() -> int:
@@ -105,7 +99,7 @@ def main() -> int:
     parser.add_argument('--home', type=Path, default=defaults.home)
     args = parser.parse_args()
     layout = RuntimeLayout(args.home, defaults.launcher_dir)
-    return McpRuntimeGateway(layout).serve(sys.stdin.buffer, sys.stdout.buffer)
+    return mcp_runtime_gateway_serve(layout, sys.stdin.buffer, sys.stdout.buffer)
 
 
 if __name__ == '__main__':

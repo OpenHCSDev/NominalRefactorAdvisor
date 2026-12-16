@@ -31,11 +31,11 @@ from nominal_refactor_advisor.fork_point_types import (
     ForkPointTypes,
     PendingTypeComparison,
 )
-from nominal_refactor_advisor.heavy_run_progress import CompletedPhaseProgress
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.type_checker_session import SourceTexts, TypeErrors
+from nominal_refactor_advisor.heavy_run_progress import HeavyRunProgress
 
 
 UNANALYZED_BASE_ARTIFACTS = ('for "__init_subclass__" of "object"',)
@@ -81,7 +81,7 @@ class TypeErrorsWritten(DiffGateFinding):
 
 
 @dataclass(frozen=True)
-class TypeErrorsReadyProgress(CompletedPhaseProgress):
+class TypeErrorsReadyProgress(HeavyRunProgress):
     """The computed diagnostics, before the remaining structural report is ready."""
 
     findings: tuple[TypeErrorsWritten, ...]
@@ -94,6 +94,9 @@ class TypeErrorsReadyProgress(CompletedPhaseProgress):
             f'Fresh type diagnostics ready: {count} introduced errors; structural analysis pending',
             *(f'{finding.path}:{finding.line}: {finding.summary}' for finding in self.findings),
         ))
+
+    def retain_result(self, write: Callable[[HeavyRunProgress], None]) -> None:
+        write(self)
 
 
 def _make_message_normalizer(

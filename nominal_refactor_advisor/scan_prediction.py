@@ -68,61 +68,45 @@ class ScanPredictionReport(SemanticRecord):
     branches: tuple[ScanBranchPrediction, ...]
 
 
-@dataclass(frozen=True)
-class ModulesPathsAuthority:
-    """Project parsed modules onto a changed path set."""
-
-    modules: Iterable[ParsedModule]
-    root: Path
-    paths: Iterable[str]
-
-    @property
-    def changed_absolute_paths(self) -> frozenset[Path]:
-        return frozenset(
-            (self.root / path).resolve() for path in self.paths if path.endswith(".py")
-        )
-
-    def modules_for_paths(self) -> tuple[ParsedModule, ...]:
-        changed_absolute_paths = self.changed_absolute_paths
-        return tuple(
-            module
-            for module in self.modules
-            if module.path.resolve() in changed_absolute_paths
-        )
+def modules_paths_authority_changed_absolute_paths(root: Path, paths: Iterable[str]) -> frozenset[Path]:
+    return frozenset(
+        (root / path).resolve() for path in paths if path.endswith(".py")
+    )
 
 
-@dataclass(frozen=True)
-class PredictionBranchAuthority:
-    """Build one scan-prediction branch from a module slice."""
+def modules_paths_authority_modules_for_paths(modules: Iterable[ParsedModule], root: Path, paths: Iterable[str]) -> tuple[ParsedModule, ...]:
+    changed_absolute_paths = modules_paths_authority_changed_absolute_paths(root, paths)
+    return tuple(
+        module
+        for module in modules
+        if module.path.resolve() in changed_absolute_paths
+    )
 
-    label: str
-    modules: tuple[ParsedModule, ...]
-    total_module_count: int
-    config: DetectorConfig
 
-    def branch(self) -> ScanBranchPrediction:
-        started = perf_counter()
-        findings = self.findings()
-        elapsed = round(perf_counter() - started, 3)
-        source_index = build_source_index(self.modules, findings)
-        estimated_repository_seconds = _project_repository_seconds(
-            elapsed, len(self.modules), self.total_module_count
-        )
-        return ScanBranchPrediction(
-            label=self.label,
-            module_count=len(self.modules),
-            finding_count=len(findings),
-            elapsed_seconds=elapsed,
-            estimated_repository_seconds=estimated_repository_seconds,
-            source_file_count=len(source_index.files),
-            ast_target_count=len(source_index.ast_targets),
-            evidence_count=len(source_index.evidence),
-        )
+def prediction_branch_authority_branch(label: str, modules: tuple[ParsedModule, ...], total_module_count: int, config: DetectorConfig) -> ScanBranchPrediction:
+    started = perf_counter()
+    findings = prediction_branch_authority_findings(modules, config)
+    elapsed = round(perf_counter() - started, 3)
+    source_index = build_source_index(modules, findings)
+    estimated_repository_seconds = _project_repository_seconds(
+        elapsed, len(modules), total_module_count
+    )
+    return ScanBranchPrediction(
+        label=label,
+        module_count=len(modules),
+        finding_count=len(findings),
+        elapsed_seconds=elapsed,
+        estimated_repository_seconds=estimated_repository_seconds,
+        source_file_count=len(source_index.files),
+        ast_target_count=len(source_index.ast_targets),
+        evidence_count=len(source_index.evidence),
+    )
 
-    def findings(self) -> list[RefactorFinding]:
-        if not self.modules:
-            return []
-        return analyze_modules(ParsedModuleSet(tuple(self.modules)), self.config)
+
+def prediction_branch_authority_findings(modules: tuple[ParsedModule, ...], config: DetectorConfig) -> list[RefactorFinding]:
+    if not modules:
+        return []
+    return analyze_modules(ParsedModuleSet(tuple(modules)), config)
 
 
 def _project_repository_seconds(
@@ -157,17 +141,8 @@ def build_scan_prediction_report(
         if changed_paths is not None
         else changed_python_paths(root, compare_ref)
     )
-    changed_modules = ModulesPathsAuthority(
-        module_tuple,
-        root,
-        changed_path_tuple,
-    ).modules_for_paths()
-    changed_branch = PredictionBranchAuthority(
-        label="changed_only",
-        modules=changed_modules,
-        total_module_count=len(module_tuple),
-        config=config,
-    ).branch()
+    changed_modules = modules_paths_authority_modules_for_paths(module_tuple, root, changed_path_tuple)
+    changed_branch = prediction_branch_authority_branch("changed_only", changed_modules, len(module_tuple), config)
     repository_projection = ScanBranchPrediction(
         label="repository_projection",
         module_count=len(module_tuple),

@@ -136,18 +136,69 @@ class StoredFormat(DataclassJsonReport):
         return later == earlier
 
 
+
+
 @dataclass(frozen=True)
-class ContentCache(ABC):
-    """Capability: results that are pure functions of content, stored under a digest of that
-    content, of the measuring code and of the environment its checkers run in. The key is the
-    content, so an entry never goes stale: any change to what produced it is a different key.
-    Batch 3579 went red on 170 Toad errors nobody wrote, because the key held mypy's version but
-    not Textual's commit, and a git dependency moves without changing its version."""
+class Project[Guard](MechanismOwners, Repository, ABC):
+    """The measured repository and its own facts. Guard is the class of its standing guards."""
 
     retention_days: typing.ClassVar[int] = 14
-    # The measuring code's digest, part of every key, taken when the cache's owner is made:
-    # after the measures it runs are imported, so every worker a comparison forks carries it.
     code: bytes = field(init=False, repr=False, compare=False)
+    @abstractmethod
+    def pool(self, workers: int) -> Executor:
+        """The process pool a comparison runs its parts in. Workers are forked, so they start
+        from the measures this process already imported."""
+
+    @abstractmethod
+    def run(self, command: tuple[str, ...], *, cwd: Path, env: dict[str, str],
+            timeout: float) -> subprocess.CompletedProcess[bytes]:
+        """One checker or probe process, collected with its output."""
+
+    @abstractmethod
+    def lock_owners(self) -> tuple[str, ...]:
+        """The modules that own locking; a lock call inside one is the owner's own."""
+
+    @abstractmethod
+    def lock_functions(self) -> frozenset[str]:
+        """The project's own lock functions, by name."""
+
+    @abstractmethod
+    def absence_boundaries(self) -> tuple[Callable[..., object], ...]:
+        """Decorators marking a boundary where absence meets the outside, a decoder reading
+        foreign values or an encoder writing them; the marked body is the boundary."""
+
+    @abstractmethod
+    def mechanism_modules(self) -> frozenset[Path]:
+        """The modules that own codec and schema behaviour, by repository path."""
+
+    def owns_mechanism(self, path: str) -> bool:
+        """Only the exact repository paths of the mechanism modules own it; nested package
+        tails do not."""
+        return Path(path) in self.mechanism_modules()
+
+    @abstractmethod
+    def selecting_calls(self) -> frozenset[str]:
+        """The project's calls that select a family member by its spelled name."""
+
+    @abstractmethod
+    def stored_formats(self, ref: str, root: str, changed: set[str]) -> dict[str, StoredFormat]:
+        """Each versioned record in the changed modules, read by that revision's own code."""
+
+    @abstractmethod
+    def carried(self, base: str, head: str) -> bool:
+        """Whether the change adds a step that rewrites stored records into their new format."""
+
+    @abstractmethod
+    def guard_roots(self) -> frozenset[str]:
+        """The source roots that declare the project's standing guards."""
+
+    @abstractmethod
+    def failing_guards(self, commit: str) -> frozenset[type[Guard]]:
+        """Each standing guard that does not hold at a commit."""
+
+    @abstractmethod
+    def guard_sites(self, head: str, guard: type[Guard]) -> tuple[str, ...]:
+        """Where a guard fails at the head, or its description when it names no site."""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "code", self.measuring_code())
@@ -223,64 +274,3 @@ class ContentCache(ABC):
         for value in self.stored(*parts):
             return typing.cast(Value, value)
         return self.store(compute(), *parts)
-
-
-@dataclass(frozen=True)
-class Project[Guard](ContentCache, MechanismOwners, Repository, ABC):
-    """The measured repository and its own facts. Guard is the class of its standing guards."""
-
-    @abstractmethod
-    def pool(self, workers: int) -> Executor:
-        """The process pool a comparison runs its parts in. Workers are forked, so they start
-        from the measures this process already imported."""
-
-    @abstractmethod
-    def run(self, command: tuple[str, ...], *, cwd: Path, env: dict[str, str],
-            timeout: float) -> subprocess.CompletedProcess[bytes]:
-        """One checker or probe process, collected with its output."""
-
-    @abstractmethod
-    def lock_owners(self) -> tuple[str, ...]:
-        """The modules that own locking; a lock call inside one is the owner's own."""
-
-    @abstractmethod
-    def lock_functions(self) -> frozenset[str]:
-        """The project's own lock functions, by name."""
-
-    @abstractmethod
-    def absence_boundaries(self) -> tuple[Callable[..., object], ...]:
-        """Decorators marking a boundary where absence meets the outside, a decoder reading
-        foreign values or an encoder writing them; the marked body is the boundary."""
-
-    @abstractmethod
-    def mechanism_modules(self) -> frozenset[Path]:
-        """The modules that own codec and schema behaviour, by repository path."""
-
-    def owns_mechanism(self, path: str) -> bool:
-        """Only the exact repository paths of the mechanism modules own it; nested package
-        tails do not."""
-        return Path(path) in self.mechanism_modules()
-
-    @abstractmethod
-    def selecting_calls(self) -> frozenset[str]:
-        """The project's calls that select a family member by its spelled name."""
-
-    @abstractmethod
-    def stored_formats(self, ref: str, root: str, changed: set[str]) -> dict[str, StoredFormat]:
-        """Each versioned record in the changed modules, read by that revision's own code."""
-
-    @abstractmethod
-    def carried(self, base: str, head: str) -> bool:
-        """Whether the change adds a step that rewrites stored records into their new format."""
-
-    @abstractmethod
-    def guard_roots(self) -> frozenset[str]:
-        """The source roots that declare the project's standing guards."""
-
-    @abstractmethod
-    def failing_guards(self, commit: str) -> frozenset[type[Guard]]:
-        """Each standing guard that does not hold at a commit."""
-
-    @abstractmethod
-    def guard_sites(self, head: str, guard: type[Guard]) -> tuple[str, ...]:
-        """Where a guard fails at the head, or its description when it names no site."""

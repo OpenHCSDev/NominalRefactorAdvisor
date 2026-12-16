@@ -43,7 +43,6 @@ from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactor_concepts import CatchRaisedFamilyErrorConcept
 from nominal_refactor_advisor.refactors.dead_except_family_lookup import (
     CatchRaisedFamilyErrorOperation,
 )
@@ -57,6 +56,7 @@ from nominal_refactor_advisor.restated_fact_observations import (
     RestatingSiteModule,
 )
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 
 _MIN_HANDLER_TABLE_ENTRIES = 3
 _SAFE_CATCH_NAMES = frozenset(
@@ -561,47 +561,13 @@ class DeadExceptFamilyLookupSiteFamily(RestatingSiteFamily):
                 )
 
 
-class DeadExceptFamilyLookupRecipeSynthesizer(
-    PrimaryEvidenceLineActionKeysMixin,
-    FindingRecipeSynthesizer,
-    CatchRaisedFamilyErrorConcept,
-):
-    """Catch the error `member_named` raises in place of the dead `KeyError`."""
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        evidence = finding.primary_evidence
-        if context is None or evidence is None:
-            return self.rejected_evaluation(
-                "catching the raised family error needs a source context and the handler's line",
-                (NeededInput.PROOF,),
-            )
-        operation = CatchRaisedFamilyErrorOperation(
-            target=SourceRewriteTarget.for_symbol(evidence.file_path, evidence.subject_symbol),
-            handler_line=evidence.line,
-            rationale="",
-        )
-        try:
-            operation.source_edits(context)
-        except ValueError as refusal:
-            return self.stopped_evaluation(refusal)
-        return self.executable_evaluation(
-            RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-catch-raised-family-error",
-                reason=(
-                    f"Catch the error `{evidence.subject_symbol}`'s family lookup raises "
-                    "instead of the `KeyError` it never does."
-                ),
-            ).with_operation(operation)
-        )
 
 
 class DeadExceptFamilyLookupDetector(
     SingleFamilyRestatedFactDetector,
-    DeadExceptFamilyLookupRecipeSynthesizer,
+    PrimaryEvidenceLineActionKeysMixin,
+    FindingRecipeSynthesizer,
+    NominalBoundaryConcept,
 ):
     """Flag dead `except KeyError` handlers guarding `DeclaredFamily.member_named(...)`."""
 
@@ -640,4 +606,34 @@ class DeadExceptFamilyLookupDetector(
             "`UnknownFamilyMember(ValueError)` and never `KeyError` — this fallback branch "
             "is dead and crashes on unknown inputs; use `member_or_default(...)` or catch "
             "`UnknownFamilyMember`."
+        )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        evidence = finding.primary_evidence
+        if context is None or evidence is None:
+            return self.rejected_evaluation(
+                "catching the raised family error needs a source context and the handler's line",
+                (NeededInput.PROOF,),
+            )
+        operation = CatchRaisedFamilyErrorOperation(
+            target=SourceRewriteTarget.for_symbol(evidence.file_path, evidence.subject_symbol),
+            handler_line=evidence.line,
+            rationale="",
+        )
+        try:
+            operation.source_edits(context)
+        except ValueError as refusal:
+            return self.stopped_evaluation(refusal)
+        return self.executable_evaluation(
+            RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-catch-raised-family-error",
+                reason=(
+                    f"Catch the error `{evidence.subject_symbol}`'s family lookup raises "
+                    "instead of the `KeyError` it never does."
+                ),
+            ).with_operation(operation)
         )

@@ -21,7 +21,7 @@ from metaclass_registry import AutoRegisterMeta, DuplicateRegistryKeyError
 from nominal_refactor_advisor.assignment_projection import (
     SingleAssignmentAndValueNameProjection,
 )
-from nominal_refactor_advisor.ast_projection import AstClassProjection
+from nominal_refactor_advisor.ast_projection import require_explicit_metaclass
 from nominal_refactor_advisor.native_declarations import NativeDeclaration
 from nominal_refactor_advisor.value_expression import LiteralExpressionEffects
 
@@ -97,7 +97,7 @@ class AutoRegisterClassAuthority:
     @property
     def metaclass_operand(self) -> ast.expr:
         """Select the actual source operand without claiming its native identity."""
-        return AstClassProjection.require_explicit_metaclass(self.node)
+        return require_explicit_metaclass(self.node)
 
     def require_native_metaclass(self, environment: NativeReferenceEnvironment) -> None:
         """Authenticate the original metaclass operand; its name is only discovery."""

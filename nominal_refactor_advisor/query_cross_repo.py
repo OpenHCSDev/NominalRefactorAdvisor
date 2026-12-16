@@ -134,173 +134,166 @@ class SiblingUse(CallSiteRow):
         return f"    [{self.kind}] {self.repo}:{self.location}  in {self.scope}  :: {self.expr}"
 
 
-@dataclass(frozen=True)
-class SiblingUses:
-    """Every recorded use of the foreign targets inside one sibling index."""
+def sibling_uses_repo(sibling: RepositoryQueryIndex) -> str:
+    return sibling.root.name
 
-    sibling: RepositoryQueryIndex
-    targets: tuple[ForeignTarget, ...]
 
-    @property
-    def repo(self) -> str:
-        return self.sibling.root.name
+def sibling_uses_rows(sibling: RepositoryQueryIndex, targets: tuple[ForeignTarget, ...]) -> tuple[SiblingUse, ...]:
+    rows = [
+        *_sibling_uses_subclass_rows(sibling, targets),
+        *_sibling_uses_reference_rows(sibling, targets),
+        *_sibling_uses_typed_receiver_rows(sibling, targets),
+        *_sibling_uses_super_call_rows(sibling, targets),
+        *_sibling_uses_keyword_rows(sibling, targets),
+    ]
+    return tuple(sorted(set(rows), key=lambda row: (row.target, row.location, row.kind)))
 
-    def rows(self) -> tuple[SiblingUse, ...]:
-        rows = [
-            *self._subclass_rows(),
-            *self._reference_rows(),
-            *self._typed_receiver_rows(),
-            *self._super_call_rows(),
-            *self._keyword_rows(),
-        ]
-        return tuple(sorted(set(rows), key=lambda row: (row.target, row.location, row.kind)))
 
-    def untyped_rows(self) -> tuple[SiblingUse, ...]:
-        rows = list(self._untyped_receiver_rows())
-        return tuple(sorted(set(rows), key=lambda row: (row.target, row.location, row.kind)))
+def sibling_uses_untyped_rows(sibling: RepositoryQueryIndex, targets: tuple[ForeignTarget, ...]) -> tuple[SiblingUse, ...]:
+    rows = list(_sibling_uses_untyped_receiver_rows(sibling, targets))
+    return tuple(sorted(set(rows), key=lambda row: (row.target, row.location, row.kind)))
 
-    def _row(
-        self,
-        *,
-        location: str,
-        target: ForeignTarget,
-        kind: str,
-        scope: str,
-        expr: str,
-    ) -> SiblingUse:
-        return SiblingUse(
-            location=location,
-            repo=self.repo,
-            target=target.label,
-            kind=kind,
-            scope=scope,
-            expr=expr,
-        )
 
-    def _subclass_rows(self) -> Iterable[SiblingUse]:
-        for target in self.targets:
-            if target.member:
-                continue
-            for cls_rec in self.sibling.classes_by_fqn.values():
-                if any(target.names_family_member(base) for base in cls_rec.resolved_bases):
-                    path = self.sibling.module_source_path(cls_rec.owner_module)
-                    yield self._row(
-                        location=f"{self.sibling.relpath(path)}:{cls_rec.start_line}",
-                        target=target,
-                        kind="subclass",
-                        scope=cls_rec.owner_module,
-                        expr=cls_rec.local_qualname,
-                    )
+def _sibling_uses_row(sibling: RepositoryQueryIndex, *, location: str, target: ForeignTarget, kind: str, scope: str, expr: str) -> SiblingUse:
+    return SiblingUse(
+        location=location,
+        repo=sibling_uses_repo(sibling),
+        target=target.label,
+        kind=kind,
+        scope=scope,
+        expr=expr,
+    )
 
-    def _reference_rows(self) -> Iterable[SiblingUse]:
-        for src_path, refs in self.sibling.references_by_path.items():
-            rel_path = self.sibling.relpath(src_path)
-            for ref_target, line, scope, role, expr in refs:
-                if role == "base":
-                    continue
-                for target in self.targets:
-                    if target.names_target(ref_target):
-                        yield self._row(
-                            location=f"{rel_path}:{line}",
-                            target=target,
-                            kind=role,
-                            scope=scope,
-                            expr=expr,
-                        )
 
-    def _typed_receiver_rows(self) -> Iterable[SiblingUse]:
-        for target in self.targets:
-            if not target.member:
-                continue
-            for src_path, line, scope, mode, owner_hint, _depth, receiver in (
-                self.sibling.accesses_by_name(UseAccess).get(target.member, ())
-            ):
-                if not receiver:
-                    continue
-                if any(
-                    target.names_family_member(fqn)
-                    for fqn in (receiver, *self.sibling.c3_mro(receiver))
-                ):
-                    yield self._row(
-                        location=f"{self.sibling.relpath(src_path)}:{line}",
-                        target=target,
-                        kind=f"typed {mode}",
-                        scope=scope,
-                        expr=f"{owner_hint}.{target.member}",
-                    )
-
-    def _super_call_rows(self) -> Iterable[SiblingUse]:
-        member_targets = tuple(target for target in self.targets if target.member)
-        if not member_targets:
-            return
-        targets_by_member: dict[str, list[ForeignTarget]] = {}
-        for target in member_targets:
-            targets_by_member.setdefault(target.member, []).append(target)
-        for mod in self.sibling.modules:
-            if not mod.super_calls:
-                continue
-            rel_path = self.sibling.relpath(mod.source_path)
-            for scope, line, enclosing_cls_fqn, member in mod.super_calls:
-                matching_targets = targets_by_member.get(member)
-                if not matching_targets:
-                    continue
-                mro = self.sibling.c3_mro(enclosing_cls_fqn)
-                for target in matching_targets:
-                    if any(target.names_family_member(fqn) for fqn in mro):
-                        yield self._row(
-                            location=f"{rel_path}:{line}",
-                            target=target,
-                            kind="super call",
-                            scope=scope,
-                            expr=f"super().{member}(...)",
-                        )
-
-    def _untyped_receiver_rows(self) -> Iterable[SiblingUse]:
-        for target in self.targets:
-            if not target.member:
-                continue
-            for src_path, line, scope, mode, owner_hint, _depth, receiver in (
-                self.sibling.accesses_by_name(UseAccess).get(target.member, ())
-            ):
-                if receiver:
-                    continue
-                yield self._row(
-                    location=f"{self.sibling.relpath(src_path)}:{line}",
+def _sibling_uses_subclass_rows(sibling: RepositoryQueryIndex, targets: tuple[ForeignTarget, ...]) -> Iterable[SiblingUse]:
+    for target in targets:
+        if target.member:
+            continue
+        for cls_rec in sibling.classes_by_fqn.values():
+            if any(target.names_family_member(base) for base in cls_rec.resolved_bases):
+                path = sibling.module_source_path(cls_rec.owner_module)
+                yield _sibling_uses_row(sibling, 
+                    location=f"{sibling.relpath(path)}:{cls_rec.start_line}",
                     target=target,
-                    kind=f"untyped {mode}",
+                    kind="subclass",
+                    scope=cls_rec.owner_module,
+                    expr=cls_rec.local_qualname,
+                )
+
+
+def _sibling_uses_reference_rows(sibling: RepositoryQueryIndex, targets: tuple[ForeignTarget, ...]) -> Iterable[SiblingUse]:
+    for src_path, refs in sibling.references_by_path.items():
+        rel_path = sibling.relpath(src_path)
+        for ref_target, line, scope, role, expr in refs:
+            if role == "base":
+                continue
+            for target in targets:
+                if target.names_target(ref_target):
+                    yield _sibling_uses_row(sibling, 
+                        location=f"{rel_path}:{line}",
+                        target=target,
+                        kind=role,
+                        scope=scope,
+                        expr=expr,
+                    )
+
+
+def _sibling_uses_typed_receiver_rows(sibling: RepositoryQueryIndex, targets: tuple[ForeignTarget, ...]) -> Iterable[SiblingUse]:
+    for target in targets:
+        if not target.member:
+            continue
+        for src_path, line, scope, mode, owner_hint, _depth, receiver in (
+            sibling.accesses_by_name(UseAccess).get(target.member, ())
+        ):
+            if not receiver:
+                continue
+            if any(
+                target.names_family_member(fqn)
+                for fqn in (receiver, *sibling.c3_mro(receiver))
+            ):
+                yield _sibling_uses_row(sibling, 
+                    location=f"{sibling.relpath(src_path)}:{line}",
+                    target=target,
+                    kind=f"typed {mode}",
                     scope=scope,
                     expr=f"{owner_hint}.{target.member}",
                 )
 
-    def _keyword_rows(self) -> Iterable[SiblingUse]:
-        """`Declaration(member=...)` constructions: the call index keeps no keywords, so only
+
+def _sibling_uses_super_call_rows(sibling: RepositoryQueryIndex, targets: tuple[ForeignTarget, ...]) -> Iterable[SiblingUse]:
+    member_targets = tuple(target for target in targets if target.member)
+    if not member_targets:
+        return
+    targets_by_member: dict[str, list[ForeignTarget]] = {}
+    for target in member_targets:
+        targets_by_member.setdefault(target.member, []).append(target)
+    for mod in sibling.modules:
+        if not mod.super_calls:
+            continue
+        rel_path = sibling.relpath(mod.source_path)
+        for scope, line, enclosing_cls_fqn, member in mod.super_calls:
+            matching_targets = targets_by_member.get(member)
+            if not matching_targets:
+                continue
+            mro = sibling.c3_mro(enclosing_cls_fqn)
+            for target in matching_targets:
+                if any(target.names_family_member(fqn) for fqn in mro):
+                    yield _sibling_uses_row(sibling, 
+                        location=f"{rel_path}:{line}",
+                        target=target,
+                        kind="super call",
+                        scope=scope,
+                        expr=f"super().{member}(...)",
+                    )
+
+
+def _sibling_uses_untyped_receiver_rows(sibling: RepositoryQueryIndex, targets: tuple[ForeignTarget, ...]) -> Iterable[SiblingUse]:
+    for target in targets:
+        if not target.member:
+            continue
+        for src_path, line, scope, mode, owner_hint, _depth, receiver in (
+            sibling.accesses_by_name(UseAccess).get(target.member, ())
+        ):
+            if receiver:
+                continue
+            yield _sibling_uses_row(sibling, 
+                location=f"{sibling.relpath(src_path)}:{line}",
+                target=target,
+                kind=f"untyped {mode}",
+                scope=scope,
+                expr=f"{owner_hint}.{target.member}",
+            )
+
+
+def _sibling_uses_keyword_rows(sibling: RepositoryQueryIndex, targets: tuple[ForeignTarget, ...]) -> Iterable[SiblingUse]:
+    """`Declaration(member=...)` constructions: the call index keeps no keywords, so only
         the sibling lines that construct the declaration are parsed to read them."""
 
-        member_targets = tuple(target for target in self.targets if target.member)
-        if not member_targets:
-            return
-        calls_by_file: dict[str, dict[int, list[ast.Call]]] = {}
-        for src_path, refs in self.sibling.references_by_path.items():
-            for ref_target, line, scope, role, _expr in refs:
-                if role != "call":
+    member_targets = tuple(target for target in targets if target.member)
+    if not member_targets:
+        return
+    calls_by_file: dict[str, dict[int, list[ast.Call]]] = {}
+    for src_path, refs in sibling.references_by_path.items():
+        for ref_target, line, scope, role, _expr in refs:
+            if role != "call":
+                continue
+            for target in member_targets:
+                if not target.names_declaration(ref_target):
                     continue
-                for target in member_targets:
-                    if not target.names_declaration(ref_target):
-                        continue
-                    if src_path not in calls_by_file:
-                        calls_by_file[src_path] = _collect_calls_by_line(
-                            ast.parse(Path(src_path).read_text(encoding="utf-8"))
-                        )
-                    for call_node in calls_by_file[src_path].get(line, ()):
-                        for keyword in call_node.keywords:
-                            if keyword.arg == target.member:
-                                yield self._row(
-                                    location=f"{self.sibling.relpath(src_path)}:{line}",
-                                    target=target,
-                                    kind="keyword argument",
-                                    scope=scope,
-                                    expr=f"{ast.unparse(call_node.func)}({keyword.arg}=...)",
-                                )
+                if src_path not in calls_by_file:
+                    calls_by_file[src_path] = _collect_calls_by_line(
+                        ast.parse(Path(src_path).read_text(encoding="utf-8"))
+                    )
+                for call_node in calls_by_file[src_path].get(line, ()):
+                    for keyword in call_node.keywords:
+                        if keyword.arg == target.member:
+                            yield _sibling_uses_row(sibling, 
+                                location=f"{sibling.relpath(src_path)}:{line}",
+                                target=target,
+                                kind="keyword argument",
+                                scope=scope,
+                                expr=f"{ast.unparse(call_node.func)}({keyword.arg}=...)",
+                            )
 
 
 def with_sibling_uses(
@@ -323,9 +316,8 @@ def with_sibling_uses(
     untyped_payload: list[dict[str, object]] = []
     untyped_preview_cap = 15
     for sibling in siblings:
-        finder = SiblingUses(sibling, targets)
-        uses = finder.rows()
-        untyped = finder.untyped_rows()
+        uses = sibling_uses_rows(sibling, targets)
+        untyped = sibling_uses_untyped_rows(sibling, targets)
         lines.append("")
         untyped_note = (
             f"; untyped name-only: {len(untyped)}" if untyped else ""

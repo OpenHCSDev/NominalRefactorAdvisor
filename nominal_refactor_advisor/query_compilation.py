@@ -47,13 +47,46 @@ class ModuleCompilationStamp:
     interpreter: tuple[str, str, str]
 
 
+
+
 @dataclass(frozen=True)
-class ModuleCompilationContext(PythonImportNamespace, ModuleCompilationStamp):
-    """Authenticated source and environment, before positioned syntax is prepared."""
+class SummaryInput(PythonImportNamespace, ModuleCompilationStamp, QuerySyntaxInput):
+    """Shared compilation-input authority for disk-parsed and caller-captured AST summaries."""
 
     import_name: str
     relative_import_package: str
     repository_roots: tuple[str, ...]
+    cache_bucket_name: ClassVar[str]
+
+    @abstractmethod
+    def recontext_inputs(
+        self, identity: PythonImportNamespace, repo_roots: frozenset[str]
+    ) -> SummaryInput: ...
+
+    @abstractmethod
+    def recontext_request(
+        self,
+        next_inputs: SummaryInput,
+        summary: ModuleSummary,
+        syntax_bytes_for: Callable[[QuerySyntaxInput], bytes],
+        source_path: str,
+    ) -> PendingModuleSummary: ...
+
+    def cache_records(
+        self, summary: ModuleSummary, syntax: bytes
+    ) -> tuple[tuple[str, str, object], ...]:
+        """Ordered `(bucket, cache_key, payload)` records to publish atomically."""
+        del syntax
+        return ((self.cache_bucket_name, self.cache_key, summary),)
+
+    def verify_compiled(self, summary: ModuleSummary, syntax: bytes) -> None:
+        if summary.inputs != self or summary.source_text.digest != self.source_digest:
+            raise ValueError("Compiled module did not retain its admitted inputs")
+        self.verify_syntax(syntax)
+
+    def verify_syntax(self, syntax: bytes) -> None:
+        if syntax:
+            raise ValueError("Source summary must not carry a syntax certificate")
 
     @property
     def package_name(self) -> str:
@@ -91,43 +124,6 @@ class ModuleCompilationContext(PythonImportNamespace, ModuleCompilationStamp):
             repository_roots=tuple(sorted(repo_roots)), source_digest=source_digest,
             producer_revision=producer_revision, interpreter=query_runtime_identity(),
         )
-
-
-@dataclass(frozen=True)
-class SummaryInput(ModuleCompilationContext, QuerySyntaxInput):
-    """Shared compilation-input authority for disk-parsed and caller-captured AST summaries."""
-
-    cache_bucket_name: ClassVar[str]
-
-    @abstractmethod
-    def recontext_inputs(
-        self, identity: PythonImportNamespace, repo_roots: frozenset[str]
-    ) -> SummaryInput: ...
-
-    @abstractmethod
-    def recontext_request(
-        self,
-        next_inputs: SummaryInput,
-        summary: ModuleSummary,
-        syntax_bytes_for: Callable[[QuerySyntaxInput], bytes],
-        source_path: str,
-    ) -> PendingModuleSummary: ...
-
-    def cache_records(
-        self, summary: ModuleSummary, syntax: bytes
-    ) -> tuple[tuple[str, str, object], ...]:
-        """Ordered `(bucket, cache_key, payload)` records to publish atomically."""
-        del syntax
-        return ((self.cache_bucket_name, self.cache_key, summary),)
-
-    def verify_compiled(self, summary: ModuleSummary, syntax: bytes) -> None:
-        if summary.inputs != self or summary.source_text.digest != self.source_digest:
-            raise ValueError("Compiled module did not retain its admitted inputs")
-        self.verify_syntax(syntax)
-
-    def verify_syntax(self, syntax: bytes) -> None:
-        if syntax:
-            raise ValueError("Source summary must not carry a syntax certificate")
 
 
 @dataclass(frozen=True)

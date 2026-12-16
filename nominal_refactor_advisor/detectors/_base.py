@@ -169,37 +169,7 @@ from nominal_refactor_advisor.collection_algebra import (
     UniqueIdentityIndexAuthority,
     sorted_tuple,
 )
-from nominal_refactor_advisor.models import (
-    CERTIFIED,
-    STRONG_HEURISTIC,
-    BranchCountMetrics,
-    CallSiteCountMetric,
-    CertifiedFindingSpec,
-    DispatchCountMetrics,
-    FindingMetrics,
-    FindingBuildContext,
-    FindingBuildContextKwargs,
-    FindingObligationClass,
-    FindingSemantics,
-    FindingSpec,
-    HighConfidenceCertifiedFindingSpec,
-    HighConfidenceFindingSpec,
-    HierarchyCandidateMetrics,
-    ImpactDelta,
-    MappingMetrics,
-    OrchestrationMetrics,
-    ParameterThreadMetrics,
-    ProbeCountMetrics,
-    RefactorFinding,
-    RequiredRelationDeclaration,
-    RegistrationMetrics,
-    RepeatedMethodMetrics,
-    ResolutionAxisMetrics,
-    SemanticFieldRole,
-    SentinelSimulationMetrics,
-    SourceLocationZipDescriptorShape,
-    WitnessCarrierMetrics,
-)
+from nominal_refactor_advisor.models import CERTIFIED, STRONG_HEURISTIC, BranchCountMetrics, CertifiedFindingSpec, DispatchCountMetrics, FindingMetrics, FindingBuildContext, FindingBuildContextKwargs, FindingObligationClass, FindingSemantics, FindingSpec, HighConfidenceCertifiedFindingSpec, HighConfidenceFindingSpec, HierarchyCandidateMetrics, ImpactDelta, MappingMetrics, OrchestrationMetrics, ParameterThreadMetrics, ProbeCountMetrics, RefactorFinding, RequiredRelationDeclaration, RegistrationMetrics, RepeatedMethodMetrics, ResolutionAxisMetrics, SemanticFieldRole, SentinelSimulationMetrics, SourceLocationZipDescriptorShape, WitnessCarrierMetrics
 from nominal_refactor_advisor.observation_graph import (
     ObservationGraph,
     ObservationKind,
@@ -2312,13 +2282,6 @@ class DerivedCandidateCollectorMixin(
             collector_base.__name__
             for collector_base in cls.collector_base_types_by_shape().values()
         )
-
-    @classmethod
-    def collector_base_name_for_shape(
-        cls,
-        shape: CandidateCollectorBaseShape,
-    ) -> str:
-        return cls.collector_base_types_by_shape()[shape].__name__
 
     @classmethod
     def forwarding_detector_type(
@@ -6485,10 +6448,6 @@ class QualnameWitnessNameMixin(WitnessNameAliasMixin):
     witness_name = AliasProperty[str]("qualname")
 
 
-@dataclass(frozen=True)
-class EnumCaseFamilyMixin(ABC):
-    enum_name: str
-    case_names: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -6769,10 +6728,6 @@ class BuilderKeywordSurface:
     keyword_names: tuple[str, ...]
 
 
-@dataclass(frozen=True)
-class PositionalKeywordCallSurface:
-    positional_arg_count: int
-    keyword_names: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -6847,7 +6802,9 @@ class QualnameLineWitnessCandidate(QualnameWitnessNameMixin, LineWitnessCandidat
 
 
 @dataclass(frozen=True)
-class EnumProjectionTableCandidate(EnumCaseFamilyMixin, LineWitnessCandidate):
+class EnumProjectionTableCandidate(LineWitnessCandidate):
+    enum_name: str
+    case_names: tuple[str, ...]
     table_name: str
     value_summaries: tuple[str, ...]
     witness_name = AliasProperty[str]("table_name")
@@ -7691,10 +7648,11 @@ class ConcreteCandidateDetectorShape:
 
 @dataclass(frozen=True)
 class DirectBuildFindingRendererCandidate(
-    PositionalKeywordCallSurface,
     ClassMethodLineWitnessCandidate,
     ClassDefCollectedLineWitnessCandidate,
 ):
+    positional_arg_count: int
+    keyword_names: tuple[str, ...]
     base_name: str
     parameter_name: str
 

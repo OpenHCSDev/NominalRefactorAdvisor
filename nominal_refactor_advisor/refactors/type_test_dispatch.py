@@ -24,7 +24,7 @@ import tokenize
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import ClassVar, Generic, Protocol, Self, TypeVar, cast
+from typing import ClassVar, Generic, TypeVar, cast
 
 from nominal_refactor_advisor.ast_field_decoders import (
     TYPE_PARAMETERS,
@@ -147,11 +147,7 @@ from nominal_refactor_advisor.refactors.answered_method import (
     AnsweredMethod,
     closed_parameter_call_argument_spans,
 )
-from nominal_refactor_advisor.dispatch_receiver import (
-    ClassDispatchReceiver,
-    DispatchReceiver,
-    InstanceDispatchReceiver,
-)
+from nominal_refactor_advisor.dispatch_receiver import DispatchReceiver
 from nominal_refactor_advisor.refactors.class_overlap import (
     is_typing_self_qualified_name,
     obsolete_import_edits,
@@ -162,6 +158,7 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
     PrewarmTypeCheckerMixin,
 )
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
+from typing import Any
 
 
 class DispatchKind(DispatchReceiver, ABC):
@@ -201,9 +198,10 @@ class DispatchKind(DispatchReceiver, ABC):
 
 
 @dataclass(frozen=True)
-class InstanceDispatchKind(InstanceDispatchReceiver, DispatchKind):
+class InstanceDispatchKind(DispatchKind):
     """Instance dispatch: plain method with `self`."""
 
+    receiver = "self"
     def unwrap_annotation(self, annotation: ast.expr) -> ast.expr | None:
         match annotation:
             case ast.Subscript(value=ast.Name(id="type")):
@@ -248,9 +246,11 @@ class InstanceDispatchKind(InstanceDispatchReceiver, DispatchKind):
 
 
 @dataclass(frozen=True)
-class ClassDispatchKind(ClassDispatchReceiver, DispatchKind):
+class ClassDispatchKind(DispatchKind):
     """Class dispatch: `@classmethod` with `cls`."""
 
+    receiver = "cls"
+    decorators = ("@classmethod",)
     def unwrap_annotation(self, annotation: ast.expr) -> ast.expr | None:
         match annotation:
             case ast.Subscript(value=ast.Name(id="type"), slice=inner):
@@ -8296,12 +8296,6 @@ class ConsumerBranchProofBase(EnclosedFunctionMixin, PushedBranchCallCaptureMixi
     test_line: int
 
 
-class TargetedProof(Protocol):
-    """What `MethodTargetProofABC.rationale` reads from its receiver: a method target
-    that explains proofs of the receiver's own class."""
-
-    @property
-    def method_target(self) -> ProofMethodTargetABC[Self]: ...
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -8313,7 +8307,7 @@ class MethodTargetProofABC(ConsumerBranchProofBase, SourceEditProofABC):
     attribute `@dataclass` deletes, and left every member abstract and uninstantiable.
     `rationale` states what it reads through its receiver's type instead."""
 
-    def rationale(self: TargetedProof) -> str:
+    def rationale(self: Any) -> str:
         return self.method_target.rationale(self)
 
 

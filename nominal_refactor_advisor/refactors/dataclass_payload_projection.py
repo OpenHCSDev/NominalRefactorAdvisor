@@ -8,7 +8,10 @@ from nominal_refactor_advisor.refactors.function_projection_targets import (
     FunctionReturnProjectionTarget,
     ResolvedFunctionProjectionTarget,
     ReturnDictFieldValueExtractor,
-    ReturnDictProjectionTargetAuthority,
+    assigned_dict_statement_at_line,
+    from_assigned_dict_location,
+    from_statement_node,
+    return_dict_projection_target_authority_from_function_location,
 )
 from nominal_refactor_advisor.refactors.dataclass_projection import (
     DataclassAuthorityMappingRecipeBuilder,
@@ -116,7 +119,7 @@ class DataclassPayloadProjectionDerivation(
         statement: ast.Return | ast.Assign | ast.AnnAssign,
         authority_import_source: str | None,
     ) -> DataclassPayloadProjectionCandidate | None:
-        projection = ReturnDictProjectionTargetAuthority.from_statement_node(
+        projection = from_statement_node(
             function,
             statement,
             authority.field_names,
@@ -257,7 +260,7 @@ class DataclassPayloadProjectionMappingRecipeBuilder(
         )
         return (
             function is not None
-            and ReturnDictProjectionTargetAuthority.assigned_dict_statement_at_line(
+            and assigned_dict_statement_at_line(
                 function,
                 seed.projection.line,
             )
@@ -269,7 +272,7 @@ class DataclassPayloadProjectionMappingRecipeBuilder(
         seed: SemanticMirrorRecipeSeedLocations,
         source_path: str,
     ) -> DictProjectionTarget | None:
-        return_target = ReturnDictProjectionTargetAuthority.from_function_location(
+        return_target = return_dict_projection_target_authority_from_function_location(
             self,
             source_path=source_path,
             function_qualname=seed.projection.subject_symbol,
@@ -278,7 +281,7 @@ class DataclassPayloadProjectionMappingRecipeBuilder(
         )
         if return_target is not None:
             return return_target
-        return ReturnDictProjectionTargetAuthority.from_assigned_dict_location(
+        return from_assigned_dict_location(
             self,
             source_path=source_path,
             line=seed.projection.line,

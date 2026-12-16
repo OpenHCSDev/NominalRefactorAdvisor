@@ -60,42 +60,6 @@ class EffectStep(ABC, Generic[T, U]):
         raise NotImplementedError
 
 
-class EffectCarrier(ABC, Generic[T]):
-    """Nominal carrier for optional semantic extraction effects."""
-
-    @abstractmethod
-    def bind_step(self, step: EffectStep[T, U]) -> EffectCarrier[U]:
-        raise NotImplementedError
-
-    @abstractmethod
-    def project(self, projector: Callable[[T], U | None]) -> EffectCarrier[U]:
-        raise NotImplementedError
-
-    @abstractmethod
-    def map(self, projector: Callable[[T], U]) -> EffectCarrier[U]:
-        raise NotImplementedError
-
-    @abstractmethod
-    def filter(self, predicate: Callable[[T], bool]) -> EffectCarrier[T]:
-        raise NotImplementedError
-
-    @abstractmethod
-    def with_projection(
-        self, projector: Callable[[T], U | None]
-    ) -> EffectCarrier[tuple[T, U]]:
-        raise NotImplementedError
-
-    @abstractmethod
-    def combine(
-        self,
-        projector: Callable[[T], U | None],
-        combiner: Callable[[T, U], V],
-    ) -> EffectCarrier[V]:
-        raise NotImplementedError
-
-    @abstractmethod
-    def unwrap_or_none(self) -> T | None:
-        raise NotImplementedError
 
 
 class GuardedEffectStep(EffectStep[T, U], Generic[T, U]):
@@ -115,20 +79,6 @@ class GuardedEffectStep(EffectStep[T, U], Generic[T, U]):
         raise NotImplementedError
 
 
-class AstTypedEffectStep(EffectStep[ast.AST, U], Generic[AstT, U]):
-    """Template-method effect step that owns AST type narrowing."""
-
-    node_type: ClassVar[type[AstT]]
-
-    def apply(self, value: ast.AST) -> U | None:
-        node = as_ast(value, self.node_type)
-        if node is None:
-            return None
-        return self.project_ast(node)
-
-    @abstractmethod
-    def project_ast(self, value: AstT) -> U | None:
-        raise NotImplementedError
 
 
 class AstPredicateRule(ABC, Generic[ContextT, AstT, U]):
@@ -172,21 +122,6 @@ class SingleCompareMatch:
     right: ast.AST
 
 
-class SingleCompareEffectStep(AstTypedEffectStep[ast.Compare, U]):
-    """Comparison step whose leaf declares the operator and comparison hook."""
-
-    node_type = ast.Compare
-    operator_type: ClassVar[type[ast.cmpop]]
-
-    def project_ast(self, value: ast.Compare) -> U | None:
-        match = single_compare_match(value, self.operator_type)
-        if match is None:
-            return None
-        return self.project_compare(match.left, match.right)
-
-    @abstractmethod
-    def project_compare(self, left: ast.AST, right: ast.AST) -> U | None:
-        raise NotImplementedError
 
 
 @dataclass(frozen=True)
@@ -453,7 +388,7 @@ class _AttributeCallArgumentStep(
         )
 
 
-class Maybe(EffectCarrier[T]):
+class Maybe(ABC, Generic[T]):
     """Typed optional-effect carrier for semantic extractors."""
 
     @classmethod
@@ -490,6 +425,10 @@ class Maybe(EffectCarrier[T]):
         projector: Callable[[T], U | None],
         combiner: Callable[[T, U], V],
     ) -> Maybe[V]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def unwrap_or_none(self) -> T | None:
         raise NotImplementedError
 
     def bind_all(self, steps: Sequence[EffectStep[Any, Any]]) -> Maybe[Any]:

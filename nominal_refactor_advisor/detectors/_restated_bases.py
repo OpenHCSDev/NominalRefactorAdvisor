@@ -32,12 +32,18 @@ from nominal_refactor_advisor.detectors._base import (
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeedsInput
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactors.restated_bases import (
-    RestatedBaseFindingRecipeSynthesizer,
-)
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.refactors.restated_bases import DropRestatedBasesOperation
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
+from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceActionKeysMixin
+from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
+from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
+from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 
 
 @ScanCache.cached
@@ -129,7 +135,9 @@ class ClassRestatementDetector[
 class RestatedBaseDetector(
     ClassRestatementDetector[CompactModuleClassProjection, RestatedBaseCandidate],
     CompactClassRepositoryCandidateDetector[RestatedBaseCandidate],
-    RestatedBaseFindingRecipeSynthesizer,
+    PrimaryEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    ClassFamilyAuthorityConcept,
 ):
     """A class listing a base its other bases already supply."""
 
@@ -284,6 +292,36 @@ class RestatedBaseDetector(
             + ": its order is the same without it.",
             candidate.evidence,
         )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        evidence = finding.primary_evidence
+        if context is None or evidence is None:
+            return self.rejected_evaluation(
+                "dropping a restated base needs source context and its class",
+                (NeededInput.PROOF,),
+            )
+        snapshot = context.execution_snapshot()
+        index = snapshot.overlap_class_index
+        symbol = index.symbol_for(file_path=evidence.file_path, qualname=evidence.symbol)
+        indexed = None if symbol is None else index.classes_by_symbol.get(symbol)
+        if indexed is None:
+            return self.rejected_evaluation(
+                f"`{evidence.symbol}` left the source",
+                (NeededInput.PROOF,),
+            )
+        operation = DropRestatedBasesOperation(target=source_rewrite_target(indexed))
+        try:
+            recipe = RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+                reason="Another base already supplies it: the class order and every lookup stay the same.",
+            ).with_proved_operation(operation, context)
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)
 
 
 __all__ = ("ClassRestatementDetector", "RestatedBaseCandidate", "RestatedBaseDetector")

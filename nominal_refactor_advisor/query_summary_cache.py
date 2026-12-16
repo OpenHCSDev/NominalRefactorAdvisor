@@ -12,7 +12,7 @@ import zlib
 from abc import ABC, abstractmethod
 from collections import defaultdict
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
 from typing import ClassVar
@@ -89,305 +89,293 @@ def _write_pickle_atomic(
         raise
 
 
-class _QuerySummarySqliteStore:
-    """Per-cache-dir WAL SQLite blob store for query summaries, syntax, and external classes.
+DB_FILENAME: str = "summaries.sqlite3"
 
-    Replaces thousands of individual `.pkl` file opens across 256 shard directories with one
-    chunked SQLite batch query per load and one atomic transaction per batch write. Connections
-    are keyed by `(os.getpid(), directory)` so forked workers never inherit parent handles.
-    """
+_COMPRESSED_MAGIC: bytes = b"NRAZ"
 
-    DB_FILENAME: ClassVar[str] = "summaries.sqlite3"
-    _COMPRESSED_MAGIC: ClassVar[bytes] = b"NRAZ"
-    _CHUNK_SIZE: ClassVar[int] = 500
-    _KEEP_RECENT_DBS: ClassVar[int] = 2
-    _PRUNE_MIN_AGE_SECONDS: ClassVar[float] = 120.0
-    _SCHEMA_SQL: ClassVar[str] = (
-        "CREATE TABLE IF NOT EXISTS records ("
-        "bucket TEXT NOT NULL, "
-        "cache_key TEXT NOT NULL, "
-        "payload BLOB NOT NULL, "
-        "PRIMARY KEY (bucket, cache_key)"
-        ") WITHOUT ROWID"
-    )
-    _conns: ClassVar[dict[tuple[int, int, Path], sqlite3.Connection]] = {}
-    _initialized_dbs: ClassVar[set[tuple[int, int, Path]]] = set()
-    _pruned_dirs: ClassVar[set[tuple[int, Path]]] = set()
+_CHUNK_SIZE: int = 500
 
-    @classmethod
-    def _db_filename(cls) -> str:
-        revision = query_cache_revision(_summarize_module.__module__)[:16]
-        return f"summaries-{revision}.sqlite3"
+_KEEP_RECENT_DBS: int = 2
 
-    @classmethod
-    def _encode_blob(cls, raw: bytes) -> bytes:
-        return cls._COMPRESSED_MAGIC + zlib.compress(raw, level=1)
+_PRUNE_MIN_AGE_SECONDS: float = 120.0
 
-    @classmethod
-    def _decode_blob(cls, payload: bytes | memoryview) -> bytes | None:
-        raw = bytes(payload)
-        if raw.startswith(cls._COMPRESSED_MAGIC):
-            try:
-                return zlib.decompress(raw[len(cls._COMPRESSED_MAGIC) :])
-            except zlib.error:
-                return None
-        return raw
+_SCHEMA_SQL: str = (
+    "CREATE TABLE IF NOT EXISTS records ("
+    "bucket TEXT NOT NULL, "
+    "cache_key TEXT NOT NULL, "
+    "payload BLOB NOT NULL, "
+    "PRIMARY KEY (bucket, cache_key)"
+    ") WITHOUT ROWID"
+)
 
-    @classmethod
-    def _prune_stale_dbs(cls, directory: Path, current_name: str) -> None:
-        prune_key = (os.getpid(), directory)
-        if prune_key in cls._pruned_dirs:
-            return
-        cls._pruned_dirs.add(prune_key)
-        now = time.time()
+_conns: dict[tuple[int, int, Path], sqlite3.Connection] = {}
+
+_initialized_dbs: set[tuple[int, int, Path]] = set()
+
+_pruned_dirs: set[tuple[int, Path]] = set()
+
+def _db_filename() -> str:
+    revision = query_cache_revision(_summarize_module.__module__)[:16]
+    return f"summaries-{revision}.sqlite3"
+
+def _encode_blob(raw: bytes) -> bytes:
+    return _COMPRESSED_MAGIC + zlib.compress(raw, level=1)
+
+def _decode_blob(payload: bytes | memoryview) -> bytes | None:
+    raw = bytes(payload)
+    if raw.startswith(_COMPRESSED_MAGIC):
         try:
-            candidates: list[tuple[float, Path]] = []
-            legacy = directory / cls.DB_FILENAME
-            if legacy.is_file() and legacy.name != current_name:
-                if now - legacy.stat().st_mtime >= cls._PRUNE_MIN_AGE_SECONDS:
-                    for suffix in ("", "-wal", "-shm"):
-                        Path(f"{legacy}{suffix}").unlink(missing_ok=True)
-            for entry in directory.glob("summaries-*.sqlite3"):
-                if entry.name == current_name:
-                    continue
-                try:
-                    mtime = entry.stat().st_mtime
-                except OSError:
-                    continue
-                candidates.append((mtime, entry))
-            candidates.sort(reverse=True)
-            for mtime, stale in candidates[cls._KEEP_RECENT_DBS - 1 :]:
-                if now - mtime < cls._PRUNE_MIN_AGE_SECONDS:
-                    continue
+            return zlib.decompress(raw[len(_COMPRESSED_MAGIC) :])
+        except zlib.error:
+            return None
+    return raw
+
+def _prune_stale_dbs(directory: Path, current_name: str) -> None:
+    prune_key = (os.getpid(), directory)
+    if prune_key in _pruned_dirs:
+        return
+    _pruned_dirs.add(prune_key)
+    now = time.time()
+    try:
+        candidates: list[tuple[float, Path]] = []
+        legacy = directory / DB_FILENAME
+        if legacy.is_file() and legacy.name != current_name:
+            if now - legacy.stat().st_mtime >= _PRUNE_MIN_AGE_SECONDS:
                 for suffix in ("", "-wal", "-shm"):
-                    Path(f"{stale}{suffix}").unlink(missing_ok=True)
-        except OSError:
+                    Path(f"{legacy}{suffix}").unlink(missing_ok=True)
+        for entry in directory.glob("summaries-*.sqlite3"):
+            if entry.name == current_name:
+                continue
+            try:
+                mtime = entry.stat().st_mtime
+            except OSError:
+                continue
+            candidates.append((mtime, entry))
+        candidates.sort(reverse=True)
+        for mtime, stale in candidates[_KEEP_RECENT_DBS - 1 :]:
+            if now - mtime < _PRUNE_MIN_AGE_SECONDS:
+                continue
+            for suffix in ("", "-wal", "-shm"):
+                Path(f"{stale}{suffix}").unlink(missing_ok=True)
+    except OSError:
+        pass
+
+def close_all() -> None:
+    """Close cached connections in this process before `fork()` so children never inherit WAL FDs."""
+    pid = os.getpid()
+    for key in tuple(_conns):
+        if key[0] != pid:
+            continue
+        conn = _conns.pop(key)
+        _initialized_dbs.discard(key)
+        try:
+            conn.close()
+        except sqlite3.Error:
             pass
 
-    @classmethod
-    def close_all(cls) -> None:
-        """Close cached connections in this process before `fork()` so children never inherit WAL FDs."""
-        pid = os.getpid()
-        for key in tuple(cls._conns):
-            if key[0] != pid:
-                continue
-            conn = cls._conns.pop(key)
-            cls._initialized_dbs.discard(key)
+def _discard_inherited_state() -> None:
+    """Drop parent-PID handles after `os.fork()`."""
+    pid = os.getpid()
+    for key in [k for k in _conns if k[0] != pid]:
+        _conns.pop(key, None)
+    for key in [k for k in _initialized_dbs if k[0] != pid]:
+        _initialized_dbs.discard(key)
+
+def _quarantine_corrupted_db(directory: Path) -> None:
+    pid = os.getpid()
+    for key in [k for k in _conns if k[0] == pid and k[2] == directory]:
+        conn = _conns.pop(key, None)
+        _initialized_dbs.discard(key)
+        if conn is not None:
             try:
                 conn.close()
             except sqlite3.Error:
                 pass
+    unlink_sqlite_db_files(directory / _db_filename())
 
-    @classmethod
-    def _discard_inherited_state(cls) -> None:
-        """Drop parent-PID handles after `os.fork()`."""
-        pid = os.getpid()
-        for key in [k for k in cls._conns if k[0] != pid]:
-            cls._conns.pop(key, None)
-        for key in [k for k in cls._initialized_dbs if k[0] != pid]:
-            cls._initialized_dbs.discard(key)
+def _evict_keys(
+    directory: Path, bad_keys: Sequence[tuple[str, str]]
+) -> None:
+    if not bad_keys:
+        return
+    conn = _connect(directory, create=False)
+    if conn is None:
+        return
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.executemany(
+            "DELETE FROM records WHERE bucket = ? AND cache_key = ?",
+            bad_keys,
+        )
+        conn.execute("COMMIT")
+    except sqlite3.Error as exc:
+        try:
+            conn.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass
+        if is_sqlite_corruption_error(exc):
+            _quarantine_corrupted_db(directory)
 
-    @classmethod
-    def _quarantine_corrupted_db(cls, directory: Path) -> None:
-        pid = os.getpid()
-        for key in [k for k in cls._conns if k[0] == pid and k[2] == directory]:
-            conn = cls._conns.pop(key, None)
-            cls._initialized_dbs.discard(key)
-            if conn is not None:
-                try:
-                    conn.close()
-                except sqlite3.Error:
-                    pass
-        unlink_sqlite_db_files(directory / cls._db_filename())
+def _connect(
+    directory: Path, *, create: bool, _retry_on_corruption: bool = True
+) -> sqlite3.Connection | None:
+    key = (os.getpid(), threading.get_ident(), directory)
+    conn = _conns.get(key)
+    if conn is not None:
+        if create and key not in _initialized_dbs:
+            try:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA synchronous=NORMAL")
+                conn.execute(_SCHEMA_SQL)
+                _initialized_dbs.add(key)
+            except sqlite3.Error as exc:
+                if _retry_on_corruption and is_sqlite_corruption_error(exc):
+                    _quarantine_corrupted_db(directory)
+                    return _connect(
+                        directory, create=create, _retry_on_corruption=False
+                    )
+                return None
+        return conn
+    db_path = directory / _db_filename()
+    if not create and not db_path.is_file():
+        return None
+    try:
+        if create:
+            directory.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(db_path), timeout=30.0, isolation_level=None)
+        conn.execute("PRAGMA busy_timeout=30000")
+        conn.execute("PRAGMA mmap_size=0")
+        conn.execute("PRAGMA cache_size=-65536")
+        conn.execute("PRAGMA temp_store=MEMORY")
+        if create:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute(_SCHEMA_SQL)
+            _initialized_dbs.add(key)
+        _conns[key] = conn
+        return conn
+    except sqlite3.Error as exc:
+        if is_sqlite_corruption_error(exc):
+            _quarantine_corrupted_db(directory)
+            if create and _retry_on_corruption:
+                return _connect(
+                    directory, create=create, _retry_on_corruption=False
+                )
+        return None
+    except OSError:
+        return None
 
-    @classmethod
-    def _evict_keys(
-        cls, directory: Path, bad_keys: Sequence[tuple[str, str]]
-    ) -> None:
-        if not bad_keys:
-            return
-        conn = cls._connect(directory, create=False)
+def load_many(
+    directory: Path, keys: Sequence[tuple[str, str]]
+) -> dict[tuple[str, str], bytes]:
+    if not keys:
+        return {}
+    conn = _connect(directory, create=False)
+    if conn is None:
+        return {}
+    by_bucket: dict[str, list[str]] = defaultdict(list)
+    for bucket, cache_key in keys:
+        by_bucket[bucket].append(cache_key)
+    found: dict[tuple[str, str], bytes] = {}
+    bad_keys: list[tuple[str, str]] = []
+    try:
+        for bucket, bucket_keys in by_bucket.items():
+            for start in range(0, len(bucket_keys), _CHUNK_SIZE):
+                chunk = bucket_keys[start : start + _CHUNK_SIZE]
+                placeholders = ",".join("?" * len(chunk))
+                rows = conn.execute(
+                    f"SELECT cache_key, payload FROM records "
+                    f"WHERE bucket = ? AND cache_key IN ({placeholders})",
+                    (bucket, *chunk),
+                )
+                for cache_key, payload in rows:
+                    decoded = _decode_blob(payload)
+                    if decoded is None:
+                        bad_keys.append((bucket, cache_key))
+                    else:
+                        found[(bucket, cache_key)] = decoded
+    except sqlite3.Error as exc:
+        if is_sqlite_corruption_error(exc):
+            _quarantine_corrupted_db(directory)
+            return {}
+        return found
+    if bad_keys:
+        _evict_keys(directory, bad_keys)
+    return found
+
+def load_one(directory: Path, bucket: str, cache_key: str) -> bytes | None:
+    conn = _connect(directory, create=False)
+    if conn is None:
+        return None
+    try:
+        row = conn.execute(
+            "SELECT payload FROM records WHERE bucket = ? AND cache_key = ?",
+            (bucket, cache_key),
+        ).fetchone()
+    except sqlite3.Error as exc:
+        if is_sqlite_corruption_error(exc):
+            _quarantine_corrupted_db(directory)
+        return None
+    if row is None:
+        return None
+    decoded = _decode_blob(row[0])
+    if decoded is None:
+        _evict_keys(directory, ((bucket, cache_key),))
+        return None
+    return decoded
+
+def store_many(
+    directory: Path, rows: Sequence[tuple[str, str, bytes]]
+) -> bool:
+    if not rows:
+        return True
+    compressed_rows = [
+        (bucket, cache_key, _encode_blob(payload))
+        for bucket, cache_key, payload in rows
+    ]
+    for attempt in range(2):
+        conn = _connect(directory, create=True)
         if conn is None:
-            return
+            return False
         try:
             conn.execute("BEGIN IMMEDIATE")
             conn.executemany(
-                "DELETE FROM records WHERE bucket = ? AND cache_key = ?",
-                bad_keys,
+                "INSERT OR REPLACE INTO records (bucket, cache_key, payload) VALUES (?, ?, ?)",
+                compressed_rows,
             )
             conn.execute("COMMIT")
+            _prune_stale_dbs(directory, _db_filename())
+            return True
         except sqlite3.Error as exc:
             try:
                 conn.execute("ROLLBACK")
             except sqlite3.Error:
                 pass
-            if is_sqlite_corruption_error(exc):
-                cls._quarantine_corrupted_db(directory)
-
-    @classmethod
-    def _connect(
-        cls, directory: Path, *, create: bool, _retry_on_corruption: bool = True
-    ) -> sqlite3.Connection | None:
-        key = (os.getpid(), threading.get_ident(), directory)
-        conn = cls._conns.get(key)
-        if conn is not None:
-            if create and key not in cls._initialized_dbs:
-                try:
-                    conn.execute("PRAGMA journal_mode=WAL")
-                    conn.execute("PRAGMA synchronous=NORMAL")
-                    conn.execute(cls._SCHEMA_SQL)
-                    cls._initialized_dbs.add(key)
-                except sqlite3.Error as exc:
-                    if _retry_on_corruption and is_sqlite_corruption_error(exc):
-                        cls._quarantine_corrupted_db(directory)
-                        return cls._connect(
-                            directory, create=create, _retry_on_corruption=False
-                        )
-                    return None
-            return conn
-        db_path = directory / cls._db_filename()
-        if not create and not db_path.is_file():
-            return None
-        try:
-            if create:
-                directory.mkdir(parents=True, exist_ok=True)
-            conn = sqlite3.connect(str(db_path), timeout=30.0, isolation_level=None)
-            conn.execute("PRAGMA busy_timeout=30000")
-            conn.execute("PRAGMA mmap_size=0")
-            conn.execute("PRAGMA cache_size=-65536")
-            conn.execute("PRAGMA temp_store=MEMORY")
-            if create:
-                conn.execute("PRAGMA journal_mode=WAL")
-                conn.execute("PRAGMA synchronous=NORMAL")
-                conn.execute(cls._SCHEMA_SQL)
-                cls._initialized_dbs.add(key)
-            cls._conns[key] = conn
-            return conn
-        except sqlite3.Error as exc:
-            if is_sqlite_corruption_error(exc):
-                cls._quarantine_corrupted_db(directory)
-                if create and _retry_on_corruption:
-                    return cls._connect(
-                        directory, create=create, _retry_on_corruption=False
-                    )
-            return None
-        except OSError:
-            return None
-
-    @classmethod
-    def load_many(
-        cls, directory: Path, keys: Sequence[tuple[str, str]]
-    ) -> dict[tuple[str, str], bytes]:
-        if not keys:
-            return {}
-        conn = cls._connect(directory, create=False)
-        if conn is None:
-            return {}
-        by_bucket: dict[str, list[str]] = defaultdict(list)
-        for bucket, cache_key in keys:
-            by_bucket[bucket].append(cache_key)
-        found: dict[tuple[str, str], bytes] = {}
-        bad_keys: list[tuple[str, str]] = []
-        try:
-            for bucket, bucket_keys in by_bucket.items():
-                for start in range(0, len(bucket_keys), cls._CHUNK_SIZE):
-                    chunk = bucket_keys[start : start + cls._CHUNK_SIZE]
-                    placeholders = ",".join("?" * len(chunk))
-                    rows = conn.execute(
-                        f"SELECT cache_key, payload FROM records "
-                        f"WHERE bucket = ? AND cache_key IN ({placeholders})",
-                        (bucket, *chunk),
-                    )
-                    for cache_key, payload in rows:
-                        decoded = cls._decode_blob(payload)
-                        if decoded is None:
-                            bad_keys.append((bucket, cache_key))
-                        else:
-                            found[(bucket, cache_key)] = decoded
-        except sqlite3.Error as exc:
-            if is_sqlite_corruption_error(exc):
-                cls._quarantine_corrupted_db(directory)
-                return {}
-            return found
-        if bad_keys:
-            cls._evict_keys(directory, bad_keys)
-        return found
-
-    @classmethod
-    def load_one(cls, directory: Path, bucket: str, cache_key: str) -> bytes | None:
-        conn = cls._connect(directory, create=False)
-        if conn is None:
-            return None
-        try:
-            row = conn.execute(
-                "SELECT payload FROM records WHERE bucket = ? AND cache_key = ?",
-                (bucket, cache_key),
-            ).fetchone()
-        except sqlite3.Error as exc:
-            if is_sqlite_corruption_error(exc):
-                cls._quarantine_corrupted_db(directory)
-            return None
-        if row is None:
-            return None
-        decoded = cls._decode_blob(row[0])
-        if decoded is None:
-            cls._evict_keys(directory, ((bucket, cache_key),))
-            return None
-        return decoded
-
-    @classmethod
-    def store_many(
-        cls, directory: Path, rows: Sequence[tuple[str, str, bytes]]
-    ) -> bool:
-        if not rows:
-            return True
-        compressed_rows = [
-            (bucket, cache_key, cls._encode_blob(payload))
-            for bucket, cache_key, payload in rows
-        ]
-        for attempt in range(2):
-            conn = cls._connect(directory, create=True)
-            if conn is None:
-                return False
-            try:
-                conn.execute("BEGIN IMMEDIATE")
-                conn.executemany(
-                    "INSERT OR REPLACE INTO records (bucket, cache_key, payload) VALUES (?, ?, ?)",
-                    compressed_rows,
-                )
-                conn.execute("COMMIT")
-                cls._prune_stale_dbs(directory, cls._db_filename())
-                return True
-            except sqlite3.Error as exc:
-                try:
-                    conn.execute("ROLLBACK")
-                except sqlite3.Error:
-                    pass
-                if attempt == 0:
-                    if is_sqlite_corruption_error(exc):
-                        cls._quarantine_corrupted_db(directory)
-                        continue
-                    # Reopen connection cleanly on transient WAL/lock failure before retrying once.
-                    key = (os.getpid(), threading.get_ident(), directory)
-                    stale = cls._conns.pop(key, None)
-                    cls._initialized_dbs.discard(key)
-                    if stale is not None:
-                        try:
-                            stale.close()
-                        except sqlite3.Error:
-                            pass
+            if attempt == 0:
+                if is_sqlite_corruption_error(exc):
+                    _quarantine_corrupted_db(directory)
                     continue
-                CliProgress.phase(
-                    f"Warning: summary SQLite write failed for {len(rows)} record(s): {exc}"
-                )
-                return False
-        return False
+                # Reopen connection cleanly on transient WAL/lock failure before retrying once.
+                key = (os.getpid(), threading.get_ident(), directory)
+                stale = _conns.pop(key, None)
+                _initialized_dbs.discard(key)
+                if stale is not None:
+                    try:
+                        stale.close()
+                    except sqlite3.Error:
+                        pass
+                continue
+            CliProgress.phase(
+                f"Warning: summary SQLite write failed for {len(rows)} record(s): {exc}"
+            )
+            return False
+    return False
 
 
 if hasattr(os, "register_at_fork"):
     os.register_at_fork(
-        before=_QuerySummarySqliteStore.close_all,
-        after_in_child=_QuerySummarySqliteStore._discard_inherited_state,
+        before=close_all,
+        after_in_child=_discard_inherited_state,
     )
 
 
@@ -509,60 +497,42 @@ class _ModuleSummaries:
         """Nonpersistent queries publish no disk syntax stamps."""
 
 
-@dataclass
-class _CacheReadStats:
-    lookups: int = 0
-    seconds: float = 0.0
-    reported_at: float = field(default_factory=time.perf_counter)
-    report_interval: ClassVar[float] = 1.0
-
-    def observe(self, path: Path, started: float) -> None:
-        now = time.perf_counter()
-        elapsed = now - started
-        self.lookups += 1
-        self.seconds += elapsed
-        if elapsed >= self.report_interval:
-            CliProgress.phase(f"Slow cache record: {path} ({elapsed:.3f}s)")
-        if now - self.reported_at >= self.report_interval:
-            self.report()
-
-    def report(self) -> None:
-        CliProgress.phase(f"Cache reads: {self.lookups} record lookups in {self.seconds:.3f}s")
-        self.reported_at = time.perf_counter()
 
 
 class _CachedModuleSummaries(_ModuleSummaries):
     def __init__(self, directory: Path) -> None:
         super().__init__()
         self.directory = directory
-        self.read_stats = _CacheReadStats()
+        self.lookups = 0
+        self.seconds = 0.0
+        self.reported_at = time.perf_counter()
         self._prefetched_blobs: dict[tuple[str, str], bytes] | None = None
         self._prefetched_keys: frozenset[tuple[str, str]] | None = None
         self._backfill_rows: list[tuple[str, str, bytes]] = []
         self._pending_store_rows: list[tuple[str, str, bytes]] = []
 
     def before_parallel_compile(self) -> None:
-        _QuerySummarySqliteStore.close_all()
+        close_all()
 
     def report_reads(self) -> None:
-        self.read_stats.report()
+        self.report()
 
     def _syntax_path(self, inputs: QuerySyntaxInput) -> Path:
         return _sharded_cache_path(self.directory, "syntax-v2", inputs.cache_key)
 
     def syntax_for(self, inputs: QuerySyntaxInput) -> bytes:
-        blob = _QuerySummarySqliteStore.load_one(self.directory, "syntax-v2", inputs.cache_key)
+        blob = load_one(self.directory, "syntax-v2", inputs.cache_key)
         if blob is not None:
             try:
                 return self._decode_record(blob, bytes, f"sqlite:syntax-v2:{inputs.cache_key}")
             except (pickle.UnpicklingError, EOFError, ValueError, TypeError, AttributeError):
-                _QuerySummarySqliteStore._evict_keys(
+                _evict_keys(
                     self.directory, (("syntax-v2", inputs.cache_key),)
                 )
         path = self._syntax_path(inputs)
         raw_bytes = path.read_bytes()
         raw = self._decode_record(raw_bytes, bytes, path)
-        _QuerySummarySqliteStore.store_many(
+        store_many(
             self.directory, (("syntax-v2", inputs.cache_key, raw_bytes),)
         )
         return raw
@@ -588,12 +558,12 @@ class _CachedModuleSummaries(_ModuleSummaries):
         try:
             prefetched, blob = self._prefetched_blob(key)
             if not prefetched:
-                blob = _QuerySummarySqliteStore.load_one(self.directory, bucket, cache_key)
+                blob = load_one(self.directory, bucket, cache_key)
             if blob is not None:
                 try:
                     return self._decode_record(blob, record_type, f"sqlite:{bucket}:{cache_key}")
                 except (pickle.UnpicklingError, EOFError, ValueError, TypeError, AttributeError):
-                    _QuerySummarySqliteStore._evict_keys(self.directory, (key,))
+                    _evict_keys(self.directory, (key,))
             try:
                 raw_bytes = path.read_bytes()
             except FileNotFoundError:
@@ -602,7 +572,7 @@ class _CachedModuleSummaries(_ModuleSummaries):
             self._backfill_rows.append((bucket, cache_key, raw_bytes))
             return record
         finally:
-            self.read_stats.observe(path, started)
+            self.observe(path, started)
 
     def get(self, inputs: SummaryInput) -> ModuleSummary | None:
         if ResidentRepoStore.is_enabled():
@@ -654,7 +624,7 @@ class _CachedModuleSummaries(_ModuleSummaries):
                 seen_keys.add(key)
                 prefetch_keys.append(key)
         self._prefetched_blobs = (
-            _QuerySummarySqliteStore.load_many(self.directory, prefetch_keys)
+            load_many(self.directory, prefetch_keys)
             if prefetch_keys
             else {}
         )
@@ -666,7 +636,7 @@ class _CachedModuleSummaries(_ModuleSummaries):
             self._prefetched_blobs = None
             self._prefetched_keys = None
             if self._backfill_rows:
-                _QuerySummarySqliteStore.store_many(self.directory, self._backfill_rows)
+                store_many(self.directory, self._backfill_rows)
                 self._backfill_rows = []
 
     def publish_compiled(self, summary: ModuleSummary, syntax: bytes) -> None:
@@ -685,7 +655,7 @@ class _CachedModuleSummaries(_ModuleSummaries):
 
     def flush_published(self) -> None:
         if self._pending_store_rows:
-            _QuerySummarySqliteStore.store_many(self.directory, self._pending_store_rows)
+            store_many(self.directory, self._pending_store_rows)
             self._pending_store_rows = []
 
     def external_classes(self, source: ExternalModuleSource) -> ExternalModuleClasses | None:
@@ -696,12 +666,12 @@ class _CachedModuleSummaries(_ModuleSummaries):
             if raw.source_text.digest != source.inputs.source_digest:
                 raise ValueError(f"External module source mismatch for {source.inputs.cache_token}")
             if self._backfill_rows:
-                _QuerySummarySqliteStore.store_many(self.directory, self._backfill_rows)
+                store_many(self.directory, self._backfill_rows)
                 self._backfill_rows = []
             return raw
         compiled = super().external_classes(source)
         if compiled is not None:
-            _QuerySummarySqliteStore.store_many(
+            store_many(
                 self.directory,
                 (
                     (
@@ -736,6 +706,22 @@ class _CachedModuleSummaries(_ModuleSummaries):
         _write_pickle_atomic(
             self._root_path(root, include_tests), stamps, _ENSURED_SHARD_DIRS
         )
+
+    report_interval: ClassVar[float] = 1.0
+
+    def observe(self, path: Path, started: float) -> None:
+        now = time.perf_counter()
+        elapsed = now - started
+        self.lookups += 1
+        self.seconds += elapsed
+        if elapsed >= self.report_interval:
+            CliProgress.phase(f"Slow cache record: {path} ({elapsed:.3f}s)")
+        if now - self.reported_at >= self.report_interval:
+            self.report()
+
+    def report(self) -> None:
+        CliProgress.phase(f"Cache reads: {self.lookups} record lookups in {self.seconds:.3f}s")
+        self.reported_at = time.perf_counter()
 
 
 @dataclass(frozen=True)

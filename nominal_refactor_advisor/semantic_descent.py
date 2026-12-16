@@ -135,8 +135,8 @@ from nominal_refactor_advisor.registry_identity import (
     class_name_registry_key,
 )
 from nominal_refactor_advisor.semantic_identity import (
-    SemanticIdentifierTokenProjection,
     SemanticRoleIdentityToken,
+    semantic_identifier_token_projection_project,
 )
 from nominal_refactor_advisor.source_identity import resolved_source_path_text
 from nominal_refactor_advisor.source_location import SourceLocation
@@ -902,12 +902,6 @@ class SemanticProjectionReference(DataclassJsonReport):
     projection_id: str
 
 
-@dataclass(frozen=True)
-class SemanticAuthorityProjectionReference(
-    SemanticAuthorityReference,
-    SemanticProjectionReference,
-):
-    """Reference binding a nominal authority to a presentation projection."""
 
 
 @dataclass(frozen=True)
@@ -1613,7 +1607,7 @@ class SemanticClassSupplement:
                 for child in ast.walk(statement):
                     if isinstance(child, ast.Call):
                         collected_constructed_type_names.update(
-                            PresentationAuthorityConstructionCollector.construction_type_names(
+                            construction_type_names(
                                 child
                             )
                         )
@@ -1772,7 +1766,7 @@ class ProjectionSuppressionPolicy:
 
     @cached_property
     def label_tokens(self) -> frozenset[str]:
-        return NormalizeNameProjection.token_set(self.label)
+        return token_set(self.label)
 
     def suppresses_semantic_projection(self) -> bool:
         return any(
@@ -1819,7 +1813,7 @@ class SemanticAuthorityAffinityPolicy(AuthorityProjectionNames):
         weak_tokens = SemanticRoleIdentityToken.authority_affinity_weak_values()
         return frozenset(
             token
-            for token in NormalizeNameProjection.token_set(raw_name)
+            for token in token_set(raw_name)
             if token not in weak_tokens
         )
 
@@ -1892,7 +1886,8 @@ class SemanticAuthorityMatch(DataclassJsonReport):
 
 @dataclass(frozen=True)
 class SemanticAuthorityProjectionRelation(
-    SemanticAuthorityProjectionReference,
+    SemanticAuthorityReference,
+    SemanticProjectionReference,
 ):
     """Nominal classification of one authority-projection relationship."""
 
@@ -2170,10 +2165,6 @@ class SemanticAuthorityMirrorPolicy(ABC, metaclass=AutoRegisterMeta):
         authority_kind: SemanticAuthorityKind,
     ) -> SemanticAuthorityMirrorPolicy:
         return cls.__registry__[authority_kind]()
-
-    @classmethod
-    def registered_authority_kinds(cls) -> frozenset[SemanticAuthorityKind]:
-        return frozenset(cls.__registry__)
 
     @abstractmethod
     def semantic_mirror_metrics(
@@ -3631,7 +3622,7 @@ class FindingBackedSemanticDescent:
             )
         )
         return (
-            FindingAuthorityNamePolicy.first_specific_name(*authority_candidates)
+            first_specific_name(*authority_candidates)
             or location.symbol
         )
 
@@ -3744,44 +3735,40 @@ def build_finding_backed_semantic_descent_graph(
     return FindingBackedSemanticDescentGraphRequest(findings).graph
 
 
-class FindingAuthorityNamePolicy:
-    """Select metric-derived authority names only when they carry identity."""
+bag_delimiters: frozenset[str] = frozenset((",", "/", "|"))
 
-    bag_delimiters: ClassVar[frozenset[str]] = frozenset((",", "/", "|"))
-    generic_tokens: ClassVar[frozenset[str]] = (
-        SemanticRoleIdentityToken.identity_axis_values()
-        | frozenset(
-            (
-                "authority",
-                "candidate",
-                "generic",
-                "level",
-                "local",
-                "logic",
-                "mapping",
-                "projection",
-                "semantic",
-                "unknown",
-            )
+generic_tokens: frozenset[str] = (
+    SemanticRoleIdentityToken.identity_axis_values()
+    | frozenset(
+        (
+            "authority",
+            "candidate",
+            "generic",
+            "level",
+            "local",
+            "logic",
+            "mapping",
+            "projection",
+            "semantic",
+            "unknown",
         )
     )
+)
 
-    @classmethod
-    def first_specific_name(cls, *names: str | None) -> str | None:
-        for name in names:
-            if name is not None and cls.is_specific_name(name):
-                return name
-        return None
+def first_specific_name(*names: str | None) -> str | None:
+    for name in names:
+        if name is not None and is_specific_name(name):
+            return name
+    return None
 
-    @classmethod
-    def is_specific_name(cls, name: str) -> bool:
-        tokens = NormalizeNameProjection.token_set(name)
-        return bool(
-            name
-            and not any(delimiter in name for delimiter in cls.bag_delimiters)
-            and tokens
-            and tokens - cls.generic_tokens
-        )
+def is_specific_name(name: str) -> bool:
+    tokens = token_set(name)
+    return bool(
+        name
+        and not any(delimiter in name for delimiter in bag_delimiters)
+        and tokens
+        and tokens - generic_tokens
+    )
 
 
 class SemanticDescentGraphCacheLookup:
@@ -4341,7 +4328,7 @@ def build_semantic_descent_graph(
     resolved_cache_dir = (
         cache_dir
         if cache_dir is not None
-        else SemanticDescentGraphCacheDirAuthority(request.modules).cache_dir()
+        else semantic_descent_graph_cache_dir_authority_cache_dir(request.modules)
     )
     if use_cache and resolved_cache_dir is not None:
         identity = SemanticDescentGraphCacheIdentity.from_modules(request.modules)
@@ -4389,16 +4376,10 @@ def load_latest_semantic_descent_graph_for_roots(
     return SemanticDescentGraphCache(cache_dir).load_latest(family_identity).graph
 
 
-@dataclass(frozen=True)
-class SemanticDescentGraphCacheDirAuthority:
-    """Resolve the default persistent graph-cache directory for parsed modules."""
-
-    modules: ParsedModuleSet
-
-    def cache_dir(self) -> Path | None:
-        if not self.modules:
-            return None
-        return default_semantic_descent_cache_dir()
+def semantic_descent_graph_cache_dir_authority_cache_dir(modules: ParsedModuleSet) -> Path | None:
+    if not modules:
+        return None
+    return default_semantic_descent_cache_dir()
 
 
 @dataclass(frozen=True)
@@ -6789,11 +6770,11 @@ class _ProjectionVisitor(ClassFunctionStackNodeVisitor):
     def visit_Call(self, node: ast.Call) -> None:
         if self.active_class_method_frames:
             self._record_class_construction_type_names(
-                PresentationAuthorityConstructionCollector.construction_type_names(node)
+                construction_type_names(node)
             )
         if self.include_presentations:
             self._record_owner_constructions(
-                PresentationAuthorityConstructionCollector.constructions_for_call(node)
+                constructions_for_call(node)
             )
         self.generic_visit(node)
 
@@ -6811,7 +6792,7 @@ class _ProjectionVisitor(ClassFunctionStackNodeVisitor):
         for child in ast.walk(node):
             if isinstance(child, ast.Call):
                 self._record_class_construction_type_names(
-                    PresentationAuthorityConstructionCollector.construction_type_names(
+                    construction_type_names(
                         child
                     )
                 )
@@ -7053,7 +7034,7 @@ class _ProjectionVisitor(ClassFunctionStackNodeVisitor):
     def _projection_constructions(
         value: ast.AST,
     ) -> tuple[PresentationAuthorityConstruction, ...]:
-        return PresentationAuthorityConstructionCollector.constructions_for_projection(
+        return constructions_for_projection(
             value
         )
 
@@ -7197,8 +7178,8 @@ class ProjectionSemanticAuthority:
         projection: PresentationProjection,
         authority: SemanticAuthority,
     ) -> bool:
-        authority_tokens = NormalizeNameProjection.token_set(authority.name)
-        projection_tokens = NormalizeNameProjection.token_set(
+        authority_tokens = token_set(authority.name)
+        projection_tokens = token_set(
             f"{projection.label} {projection.owner_symbol} {projection.location.symbol}"
         )
         return len(authority_tokens & projection_tokens) >= 2
@@ -7209,7 +7190,7 @@ class ProjectionSemanticAuthority:
         authority: SemanticAuthority,
     ) -> bool:
         projection_names = tuple(
-            NormalizeNameProjection.normalize(name)
+            normalize(name)
             for name in (
                 projection.label,
                 projection.owner_symbol,
@@ -7595,7 +7576,7 @@ class ConstructionAuthorityResolver:
             for child in ast.walk(statement):
                 if isinstance(child, ast.Call):
                     constructed_type_names.update(
-                        PresentationAuthorityConstructionCollector.construction_type_names(
+                        construction_type_names(
                             child
                         )
                     )
@@ -7745,7 +7726,7 @@ class DataclassProjectionDescentAuthority:
         if not co_located:
             return False
         normalized_matched = frozenset(
-            NormalizeNameProjection.normalize(token) for token in matched_tokens
+            normalize(token) for token in matched_tokens
         )
         return any(
             normalized_matched <= self.fact_tokens_for_authority(dc_authority.authority_id)
@@ -8469,40 +8450,34 @@ class SemanticMirrorResolver(SemanticDescentGraphSpace):
         return policy.classify(self.resolution_context, candidate)
 
 
-class NormalizeNameProjection:
-    """Normalize source names and literal keys into semantic comparison tokens."""
+@lru_cache(maxsize=8_192)
+def normalize_name_projection_variants(raw_name: str) -> tuple[str, ...]:
+    normalized = normalize(raw_name)
+    variants = {normalized} if normalized else set()
+    for suffix in _CLASS_SUFFIXES:
+        if raw_name.endswith(suffix) and len(raw_name) > len(suffix):
+            suffix_trimmed = normalize(raw_name[: -len(suffix)])
+            if suffix_trimmed:
+                variants.add(suffix_trimmed)
+    return sorted_tuple(variants)
 
-    @classmethod
-    @lru_cache(maxsize=8_192)
-    def variants(cls, raw_name: str) -> tuple[str, ...]:
-        normalized = cls.normalize(raw_name)
-        variants = {normalized} if normalized else set()
-        for suffix in _CLASS_SUFFIXES:
-            if raw_name.endswith(suffix) and len(raw_name) > len(suffix):
-                suffix_trimmed = cls.normalize(raw_name[: -len(suffix)])
-                if suffix_trimmed:
-                    variants.add(suffix_trimmed)
-        return sorted_tuple(variants)
+@lru_cache(maxsize=4_096)
+def token_set(raw_name: str) -> frozenset[str]:
+    return frozenset(
+        token
+        for variant in normalize_name_projection_variants(raw_name)
+        for token in variant.split("_")
+        if token
+    )
 
-    @classmethod
-    @lru_cache(maxsize=4_096)
-    def token_set(cls, raw_name: str) -> frozenset[str]:
-        return frozenset(
-            token
-            for variant in cls.variants(raw_name)
-            for token in variant.split("_")
-            if token
-        )
-
-    @staticmethod
-    def normalize(raw_name: str) -> str:
-        return "_".join(SemanticIdentifierTokenProjection.project(raw_name))
+def normalize(raw_name: str) -> str:
+    return "_".join(semantic_identifier_token_projection_project(raw_name))
 
 
 def normalized_name_variants(raw_name: str) -> tuple[str, ...]:
     """Return conservative normalized variants for names and semantic keys."""
 
-    return NormalizeNameProjection.variants(raw_name)
+    return normalize_name_projection_variants(raw_name)
 
 
 def _class_reference_normalized_tokens(
@@ -8871,119 +8846,101 @@ class MatchOrPresentationTokenProjector(
     node_type = ast.MatchOr
 
 
-class PresentationAuthorityConstructionCollector:
-    """Collect nominal authority construction evidence inside one owner function."""
+def constructions_for_function(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> tuple[PresentationAuthorityConstruction, ...]:
+    return constructions_for_node(node)
 
-    @classmethod
-    def constructions_for_function(
-        cls,
-        node: ast.FunctionDef | ast.AsyncFunctionDef,
-    ) -> tuple[PresentationAuthorityConstruction, ...]:
-        return cls.constructions_for_node(node)
+def constructions_for_node(
+    node: ast.AST,
+) -> tuple[PresentationAuthorityConstruction, ...]:
+    return _constructions_for_node(node, minimum_field_count=2)
 
-    @classmethod
-    def constructions_for_node(
-        cls,
-        node: ast.AST,
-    ) -> tuple[PresentationAuthorityConstruction, ...]:
-        return cls._constructions_for_node(node, minimum_field_count=2)
+def constructions_for_projection(
+    node: ast.AST,
+) -> tuple[PresentationAuthorityConstruction, ...]:
+    return _constructions_for_node(node, minimum_field_count=1)
 
-    @classmethod
-    def constructions_for_projection(
-        cls,
-        node: ast.AST,
-    ) -> tuple[PresentationAuthorityConstruction, ...]:
-        return cls._constructions_for_node(node, minimum_field_count=1)
-
-    @classmethod
-    def _constructions_for_node(
-        cls,
-        node: ast.AST,
-        *,
-        minimum_field_count: int,
-    ) -> tuple[PresentationAuthorityConstruction, ...]:
-        constructions: list[PresentationAuthorityConstruction] = []
-        for child in ast.walk(node):
-            if not isinstance(child, ast.Call):
-                continue
-            constructions.extend(
-                cls._constructions_for_call(
-                    child,
-                    minimum_field_count=minimum_field_count,
-                )
+def _constructions_for_node(
+    node: ast.AST,
+    *,
+    minimum_field_count: int,
+) -> tuple[PresentationAuthorityConstruction, ...]:
+    constructions: list[PresentationAuthorityConstruction] = []
+    for child in ast.walk(node):
+        if not isinstance(child, ast.Call):
+            continue
+        constructions.extend(
+            _constructions_for_call(
+                child,
+                minimum_field_count=minimum_field_count,
             )
-        return sorted_tuple(
-            frozenset(constructions),
-            key=lambda item: (item.type_name, item.field_tokens),
         )
+    return sorted_tuple(
+        frozenset(constructions),
+        key=lambda item: (item.type_name, item.field_tokens),
+    )
 
-    @classmethod
-    def constructions_for_call(
-        cls,
-        node: ast.Call,
-    ) -> tuple[PresentationAuthorityConstruction, ...]:
-        return cls._constructions_for_call(node, minimum_field_count=2)
+def constructions_for_call(
+    node: ast.Call,
+) -> tuple[PresentationAuthorityConstruction, ...]:
+    return _constructions_for_call(node, minimum_field_count=2)
 
-    @classmethod
-    def _constructions_for_call(
-        cls,
-        node: ast.Call,
-        *,
-        minimum_field_count: int,
-    ) -> tuple[PresentationAuthorityConstruction, ...]:
-        field_tokens = cls.constructor_field_tokens(node)
-        if len(field_tokens) < minimum_field_count:
-            return ()
-        type_names = cls.construction_type_names(node)
-        return tuple(
-            PresentationAuthorityConstruction(
-                type_name=type_name,
-                field_tokens=field_tokens,
-                call_target_parts=(
-                    ExpressionReference.decoded(node.func).attribute_chain or ()
-                ),
-            )
-            for type_name in type_names
+def _constructions_for_call(
+    node: ast.Call,
+    *,
+    minimum_field_count: int,
+) -> tuple[PresentationAuthorityConstruction, ...]:
+    field_tokens = constructor_field_tokens(node)
+    if len(field_tokens) < minimum_field_count:
+        return ()
+    type_names = construction_type_names(node)
+    return tuple(
+        PresentationAuthorityConstruction(
+            type_name=type_name,
+            field_tokens=field_tokens,
+            call_target_parts=(
+                ExpressionReference.decoded(node.func).attribute_chain or ()
+            ),
         )
+        for type_name in type_names
+    )
 
-    @classmethod
-    def construction_type_names(cls, node: ast.Call) -> tuple[str, ...]:
+def construction_type_names(node: ast.Call) -> tuple[str, ...]:
+    chain = ExpressionReference.decoded(node.func).attribute_chain
+    if not chain:
+        return ()
+    type_names = {chain[-1]}
+    if len(chain) >= 2:
+        type_names.add(chain[-2])
+    return sorted_tuple(type_names)
+
+def constructor_field_tokens(node: ast.Call) -> tuple[str, ...]:
+    field_names = list(CallKeywords.of(node.keywords).names)
+    field_names.extend(argument_field_name(argument) for argument in node.args)
+    return sorted_tuple(
+        variant
+        for field_name in field_names
+        if field_name is not None
+        for variant in normalized_name_variants(field_name)
+    )
+
+def argument_field_name(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    if isinstance(node, ast.Call):
         chain = ExpressionReference.decoded(node.func).attribute_chain
-        if not chain:
-            return ()
-        type_names = {chain[-1]}
-        if len(chain) >= 2:
-            type_names.add(chain[-2])
-        return sorted_tuple(type_names)
-
-    @classmethod
-    def constructor_field_tokens(cls, node: ast.Call) -> tuple[str, ...]:
-        field_names = list(CallKeywords.of(node.keywords).names)
-        field_names.extend(cls.argument_field_name(argument) for argument in node.args)
-        return sorted_tuple(
-            variant
-            for field_name in field_names
-            if field_name is not None
-            for variant in normalized_name_variants(field_name)
-        )
-
-    @staticmethod
-    def argument_field_name(node: ast.AST) -> str | None:
-        if isinstance(node, ast.Name):
-            return node.id
-        if isinstance(node, ast.Attribute):
-            return node.attr
-        if isinstance(node, ast.Call):
-            chain = ExpressionReference.decoded(node.func).attribute_chain
-            if chain:
-                return chain[-1]
-        if (
-            isinstance(node, ast.Constant)
-            and isinstance(node.value, str)
-            and PresentationTokenProjection.looks_like_semantic_literal(node.value)
-        ):
-            return node.value
-        return None
+        if chain:
+            return chain[-1]
+    if (
+        isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and PresentationTokenProjection.looks_like_semantic_literal(node.value)
+    ):
+        return node.value
+    return None
 
 
 def _source_file_hash(path: Path) -> str:
