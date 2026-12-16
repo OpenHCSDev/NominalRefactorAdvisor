@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import ast
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from functools import cached_property
 import gc
@@ -882,9 +883,12 @@ def run_codemod(
     budget_exhausted = False
     remaining_step_count = 0
     try:
-        with InstalledModule.cached_if_unset(
-            None, scanned=None if first is None else first.path.resolve()
-        ):
+        repo_ctx = (
+            nullcontext()
+            if first is None
+            else InstalledModule.in_repo(first.path.resolve())
+        )
+        with repo_ctx:
             if not skip_unproved:
                 simulation = sequence.simulate(resolved_snapshot)
             else:
@@ -3813,11 +3817,14 @@ class ChainCodemodVerb(CodemodCliVerb):
             return index.with_parsed_modules(changed_mods, deleted_paths=scoped_deleted)
 
         first = next(iter(snapshot.parsed_modules), None)
+        repo_ctx = (
+            nullcontext()
+            if first is None
+            else InstalledModule.in_repo(first.path.resolve())
+        )
         with (
             ScanCache.scope(),
-            InstalledModule.cached_if_unset(
-                None, scanned=None if first is None else first.path.resolve()
-            ),
+            repo_ctx,
         ):
             has_explicit_steps = args.plan is not None or bool(args.step)
             if has_explicit_steps:

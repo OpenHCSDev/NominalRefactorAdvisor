@@ -11,8 +11,12 @@ from pathlib import Path
 from typing import ClassVar
 
 from nominal_refactor_advisor.analysis_scope import AnalysisContextRootResolver
-from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.ast_tools import (
+    CollectedFamilyCacheContext,
+    ParsedModule,
+)
 from nominal_refactor_advisor.declared_family import DeclaredFamily
+from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.registration_facets import PackageWalkRoot
 from nominal_refactor_advisor.refactors.collapse_mixin import (
     _REGISTERING_FAMILY_BASE_NAMES,
@@ -1554,20 +1558,30 @@ def _module_is_entry_or_test(
 def _candidate_path_needles(
     candidates: Sequence[QueryModuleRecord],
     root: Path,
-) -> tuple[str, ...]:
+) -> tuple[tuple[str, ...], tuple[tuple[str, str, str, str], ...]]:
     """Cheap substring markers for `.py` file or directory paths referencing `candidates`."""
-    needles: set[str] = set()
+    file_needles: set[str] = set()
+    dir_needles: dict[str, tuple[str, str, str]] = {}
     for mod in candidates:
         path = Path(mod.source_path)
         if path.name:
-            needles.add(path.name)
+            file_needles.add(path.name)
         for parent in path.parents:
             if parent == root or not parent.is_relative_to(root):
                 break
             if parent.name:
-                needles.add(f"{parent.name}/")
-                needles.add(f"/{parent.name}")
-    return tuple(sorted(needles))
+                parent_str = str(parent)
+                if parent_str not in dir_needles:
+                    dir_needles[parent_str] = (
+                        f"{parent_str}/",
+                        f"{parent.name}/",
+                        f"/{parent.name}",
+                    )
+    ordered_dirs = tuple(
+        (parent_str, parent_slash, slash_after, slash_before)
+        for parent_str, (parent_slash, slash_after, slash_before) in sorted(dir_needles.items())
+    )
+    return tuple(sorted(file_needles)), ordered_dirs
 
 
 def _all_consumer_modules(
@@ -1670,7 +1684,8 @@ def _find_dead_and_thin_modules(
             *dead_pre_candidates,
             *(mod for mod, _dest in thin_pre_candidates),
         )
-        path_needles = _candidate_path_needles(all_candidates, index.root)
+        file_needles, dir_needles = _candidate_path_needles(all_candidates, index.root)
+        family_cache_dir = InstalledModule.current_family_cache_dir()
         consumer_modules = _all_consumer_modules(index, siblings)
         for other in consumer_modules:
             try:
@@ -1690,20 +1705,41 @@ def _find_dead_and_thin_modules(
                 or "iter_modules" in other_text
             )
             has_dynamic_marker = ModuleReferenceFamily.has_dynamic_import_marker(other_text)
-            has_path_marker = any(needle in other_text for needle in path_needles)
+            has_path_marker = ".py" in other_text and any(
+                name in other_text for name in file_needles
+            )
+            if not has_path_marker and "/" in other_text:
+                other_dir_str = other.source_path.rpartition("/")[0]
+                has_path_marker = any(
+                    other_dir_str != parent_str
+                    and not other_dir_str.startswith(parent_slash)
+                    and (slash_after in other_text or slash_before in other_text)
+                    for parent_str, parent_slash, slash_after, slash_before in dir_needles
+                )
             needs_reference_parse = has_walk_marker or has_dynamic_marker or has_path_marker
             if needs_reference_parse:
-                try:
-                    other_tree = ast.parse(other_text)
-                except SyntaxError:
-                    continue
-                parsed_other = ParsedModule(
-                    path=Path(other.source_path),
+                other_path = Path(other.source_path)
+                cache_context = CollectedFamilyCacheContext.from_source(
+                    path=other_path,
                     module_name=other.import_name,
-                    module=other_tree,
                     source=other_text,
+                    family_cache_dir=family_cache_dir,
                 )
-                for facts in ModuleReferenceFamily.collect(parsed_other):
+                ref_facts = cache_context.load_items(ModuleReferenceFamily)
+                if ref_facts is None:
+                    try:
+                        other_tree = ast.parse(other_text)
+                    except SyntaxError:
+                        continue
+                    parsed_other = ParsedModule(
+                        path=other_path,
+                        module_name=other.import_name,
+                        module=other_tree,
+                        source=other_text,
+                    )
+                    ref_facts = tuple(ModuleReferenceFamily.collect(parsed_other))
+                    cache_context.store_items(ModuleReferenceFamily, ref_facts)
+                for facts in ref_facts:
                     if has_dynamic_marker:
                         for named_mod in facts.named:
                             if named_mod != other.import_name:

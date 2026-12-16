@@ -25,6 +25,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
+from contextlib import nullcontext
 from dataclasses import MISSING, Field, dataclass, field, fields, replace
 from enum import StrEnum
 from functools import (
@@ -2156,7 +2157,12 @@ class CompactModuleClassHeader(CompactModuleIdentity):
     ) -> tuple[CompactModuleClassHeader, ...]:
         """Join original declarations with the repository's namespace proof."""
         cache_dir = ParsedModule.first_family_cache_dir(modules)
-        with suspend_cyclic_gc(), InstalledModule.cached_if_unset(cache_dir):
+        cache_ctx = (
+            nullcontext()
+            if cache_dir is None
+            else InstalledModule.cached_if_unset(cache_dir)
+        )
+        with suspend_cyclic_gc(), cache_ctx:
             CollectedFamilyCacheContext.preload_family_batches(
                 modules, CompactModuleClassHeaderFamily
             )
@@ -6777,8 +6783,16 @@ class CompactModuleClassProjectionFamily(AstFreeCollectedFamily[CompactModuleCla
     ) -> tuple[CompactModuleClassProjection, ...]:
         """Collect the single module projection declared by this family."""
 
+        modules = tuple(parsed_modules)
+        uncached = tuple(
+            module
+            for module in modules
+            if module.cached_family_batch(cls) is None
+        )
+        if uncached:
+            CollectedFamilyCacheContext.preload_family_batches(uncached, cls)
         return repository_settled_projections(
-            tuple(cls._required_module_projection(module) for module in parsed_modules)
+            tuple(cls._required_module_projection(module) for module in modules)
         )
 
     @classmethod
@@ -10296,7 +10310,12 @@ def _compact_class_family_index_from_modules(
     modules: tuple[ParsedModule, ...],
 ) -> CompactClassFamilyIndex:
     cache_dir = ParsedModule.first_family_cache_dir(modules)
-    with suspend_cyclic_gc(), InstalledModule.cached_if_unset(cache_dir):
+    cache_ctx = (
+        nullcontext()
+        if cache_dir is None
+        else InstalledModule.cached_if_unset(cache_dir)
+    )
+    with suspend_cyclic_gc(), cache_ctx:
         return build_compact_class_family_index(
             CompactModuleClassHeader.from_modules(modules)
         )

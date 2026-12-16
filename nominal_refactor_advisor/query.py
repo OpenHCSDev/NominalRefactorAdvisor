@@ -141,7 +141,7 @@ def execute_query_with_index(
         return empty_scope
     record_ghost_hit(f"nra:query:{verb_cls.verb_name}", repo="NominalRefactorAdvisor")
     # Bases outside the scan are read through the target repository's venv, for CLI and MCP alike.
-    with InstalledModule.cached_if_unset(None, scanned=index.root.resolve()):
+    with InstalledModule.in_repo(index.root.resolve()):
         direct = verb_cls.execute_for_siblings(index, args, siblings) if siblings else None
         result = (
             direct
