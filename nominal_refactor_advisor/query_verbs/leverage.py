@@ -20,8 +20,12 @@ from nominal_refactor_advisor.refactors.horizontal_collapse import (
     normalize_type_annotation_text,
 )
 from nominal_refactor_advisor.refactors.module_collapse import (
+    CLASS_MODULE_IDENTITY_HOOKS,
+    MODULE_IDENTITY_BOUND_BASES,
     _TopLevelStatementClassifier,
     _is_type_checking_guard,
+    class_def_module_identity_hook,
+    declarations_module_global_dependency,
     is_package_entry_path,
 )
 from nominal_refactor_advisor.restated_fact_observations import (
@@ -1617,12 +1621,47 @@ def _find_dead_and_thin_modules(
     dead_rows.sort(key=lambda row: (row.estimated_net_loc, row.net_classes, row.module_name))
 
     thin_rows: list[ThinModuleInlineRow] = []
+    module_identity_hook_fqns: set[str] = set()
+    if thin_pre_candidates:
+        hook_ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
+        for cls_rec in index.classes_by_fqn.values():
+            if not any(
+                m[0] in CLASS_MODULE_IDENTITY_HOOKS and m[5]
+                for m in cls_rec.members
+            ):
+                continue
+            cls_path = index.module_source_path(cls_rec.owner_module)
+            _src_text, by_line = _load_class_nodes_by_line(cls_path, hook_ast_cache)
+            cls_node = by_line.get(cls_rec.start_line)
+            if cls_node is not None and class_def_module_identity_hook(cls_node) is not None:
+                module_identity_hook_fqns.add(cls_rec.fqn)
+
     dest_ast_cache: dict[str, tuple[str, ast.Module, _TopLevelStatementClassifier] | None] = {}
     for mod, dest_mod in thin_pre_candidates:
         if walk_roots and any(
             walk_root.leaving_reason(mod.import_name, dest_mod.import_name) is not None
             for walk_root in walk_roots
         ):
+            continue
+        has_module_bound_class = False
+        for cls_rec in mod.classes:
+            for anc_fqn in index.c3_mro(cls_rec.fqn):
+                if (
+                    anc_fqn.rsplit(".", 1)[-1] in MODULE_IDENTITY_BOUND_BASES
+                    or anc_fqn in module_identity_hook_fqns
+                ):
+                    has_module_bound_class = True
+                    break
+                anc_rec = index.classes_by_fqn.get(anc_fqn)
+                if anc_rec is not None and any(
+                    raw_base.split("[", 1)[0].rsplit(".", 1)[-1] in MODULE_IDENTITY_BOUND_BASES
+                    for raw_base in anc_rec.raw_bases
+                ):
+                    has_module_bound_class = True
+                    break
+            if has_module_bound_class:
+                break
+        if has_module_bound_class:
             continue
         parsed_src = _parse_module_source_safe(mod.source_path)
         if parsed_src is None:
@@ -1634,6 +1673,16 @@ def _find_dead_and_thin_modules(
             continue
         src_cls = _classify_module_tree(src_tree)
         if src_cls.side_effect_lines or not src_cls.declarations:
+            continue
+        same_package = (
+            mod.import_name.rpartition(".")[0] == dest_mod.import_name.rpartition(".")[0]
+        )
+        if (
+            declarations_module_global_dependency(
+                src_cls.declarations, same_package=same_package
+            )
+            is not None
+        ):
             continue
         if dest_mod.import_name in mod.internal_imports:
             continue

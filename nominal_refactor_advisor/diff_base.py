@@ -3935,7 +3935,11 @@ def _newly_written_index_findings(
         source_path = absolute(path)
         return head_lines[source_path][line - 1] not in base_lines.get(source_path, frozenset())
 
-    reads = tuple(read for read in stale.reads(within) if written_here(read.path, read.line_number))
+    reads = tuple(
+        read
+        for read in (stale.reads(within) if within else ())
+        if written_here(read.path, read.line_number)
+    )
     skipped = tuple(
         SkippedSetupCall(protocol, site)
         for protocol in construction_protocols(index)
