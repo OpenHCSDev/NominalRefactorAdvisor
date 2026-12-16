@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+import fnmatch
 from functools import cached_property
 from pathlib import Path
+import tomllib
 
 from nominal_refactor_advisor.ast_tools import PythonModuleInputs
 from nominal_refactor_advisor.cache_checkout import (
@@ -279,6 +281,84 @@ class SubmittedAnalysisPathScope(AnalysisPathScope, InvocationScope):
         return self
 
 
+_IGNORED_SIBLING_PACKAGE_DIRS: frozenset[str] = frozenset(
+    {
+        "__pycache__",
+        "build",
+        "dist",
+        "docs",
+        "evidence",
+        "examples",
+        "node_modules",
+        "scratch",
+        "test",
+        "tests",
+        "venv",
+    }
+)
+
+
+def _string_tuple(value: object) -> tuple[str, ...]:
+    if isinstance(value, str):
+        return (value,)
+    if isinstance(value, Sequence):
+        return tuple(str(item) for item in value)
+    return ()
+
+
+def _is_ignored_sibling_dir(name: str) -> bool:
+    if name in _IGNORED_SIBLING_PACKAGE_DIRS:
+        return True
+    return name.startswith(".") or name.endswith(".egg-info")
+
+
+@dataclass(frozen=True)
+class _SetuptoolsFindConfig:
+    """Declared `[tool.setuptools.packages.find]` package discovery patterns for one container."""
+
+    where: tuple[str, ...] = (".",)
+    include: tuple[str, ...] = ()
+    exclude: tuple[str, ...] = ()
+
+    @classmethod
+    def for_container(cls, repo_root: Path, container: Path) -> _SetuptoolsFindConfig:
+        pyproject = repo_root / "pyproject.toml"
+        if not pyproject.is_file():
+            return cls()
+        try:
+            data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError):
+            return cls()
+        find_cfg = data.get("tool", {}).get("setuptools", {}).get("packages", {}).get("find")
+        if not isinstance(find_cfg, Mapping):
+            return cls()
+        parsed = cls(
+            where=_string_tuple(find_cfg.get("where", (".",))) or (".",),
+            include=_string_tuple(find_cfg.get("include", ())),
+            exclude=_string_tuple(find_cfg.get("exclude", ())),
+        )
+        resolved_container = lexical_absolute_path(container)
+        if any(
+            lexical_absolute_path(repo_root / entry) == resolved_container
+            for entry in parsed.where
+        ):
+            return parsed
+        return cls()
+
+    def excludes(self, name: str) -> bool:
+        return bool(self.exclude) and _matches_any_pattern(name, self.exclude)
+
+    def includes(self, name: str) -> bool:
+        return bool(self.include) and _matches_any_pattern(name, self.include)
+
+
+def _matches_any_pattern(name: str, patterns: tuple[str, ...]) -> bool:
+    return any(
+        fnmatch.fnmatchcase(name, pattern) or fnmatch.fnmatchcase(f"{name}.", pattern)
+        for pattern in patterns
+    )
+
+
 @dataclass(frozen=True)
 class AnalysisContextRootResolver:
     """Infer global context roots for focused file or subpackage scans."""
@@ -287,7 +367,9 @@ class AnalysisContextRootResolver:
 
     def context_roots(self) -> tuple[Path, ...]:
         return self._dedupe(
-            self.context_root_for_path(root) for root in self.requested_roots
+            resolved
+            for root in self.requested_roots
+            for resolved in self.context_roots_for_path(root)
         )
 
     @classmethod
@@ -304,6 +386,43 @@ class AnalysisContextRootResolver:
             context_root = cursor
             cursor = cursor.parent
         return context_root
+
+    @classmethod
+    def context_roots_for_path(cls, target: Path) -> tuple[Path, ...]:
+        context_root = cls.context_root_for_path(target)
+        return (context_root, *cls._sibling_package_roots(context_root))
+
+    @staticmethod
+    def _sibling_package_roots(context_root: Path) -> tuple[Path, ...]:
+        container = context_root.parent
+        if container == context_root or not container.is_dir():
+            return ()
+        repo_root: Path | None = None
+        if container.name == "src" and (
+            (container.parent / ".git").exists()
+            or (container.parent / "pyproject.toml").is_file()
+        ):
+            repo_root = container.parent
+        elif (container / ".git").exists() or (container / "pyproject.toml").is_file():
+            repo_root = container
+        if repo_root is None:
+            return ()
+        find_cfg = _SetuptoolsFindConfig.for_container(repo_root, container)
+        siblings: list[Path] = []
+        try:
+            entries = sorted(container.iterdir(), key=lambda p: p.name)
+        except OSError:
+            return ()
+        for child in entries:
+            if child == context_root or not child.is_dir():
+                continue
+            name = child.name
+            if _is_ignored_sibling_dir(name) or find_cfg.excludes(name):
+                continue
+            is_regular_pkg = (child / PACKAGE_INIT_FILE_NAME).is_file()
+            if is_regular_pkg or find_cfg.includes(name):
+                siblings.append(child)
+        return tuple(siblings)
 
     @staticmethod
     def _dedupe(roots: Iterable[Path]) -> tuple[Path, ...]:

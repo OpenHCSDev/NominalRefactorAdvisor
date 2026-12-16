@@ -23,10 +23,154 @@ from nominal_refactor_advisor.query_verbs.analysis import (
 from nominal_refactor_advisor.query_verbs.audit import AdoptionMatrixQueryVerb
 from nominal_refactor_advisor.query_verbs.base import SubtreeScoped, _RootOnlyQueryVerb
 from nominal_refactor_advisor.query_verbs.mro import MroQueryVerb
+from nominal_refactor_advisor.query_verbs.shared_members import MemberKind, SharedDeclarations
 from nominal_refactor_advisor.query_verbs.slice import (
     ModuleDeclarationGraph,
     SliceQueryVerb,
 )
+from nominal_refactor_advisor.query_verbs.state_shapes import (
+    find_converter_chains,
+    find_dto_overlap_clusters,
+)
+
+
+_OPEN_COLLAPSE_EXCLUSION_MARKERS: tuple[str, ...] = (
+    "Protocol",
+    "Interface",
+    "Plugin",
+    "Hook",
+    "Extension",
+    "Contract",
+    "API",
+)
+_WRAPPER_COLLAPSE_MARKERS: tuple[str, ...] = (
+    "Mixin",
+    "Wrapper",
+    "Helper",
+    "Bridge",
+    "Adapter",
+    "Shim",
+    "Facade",
+)
+_NON_COLLAPSIBLE_BASE_NAMES: frozenset[str] = frozenset(
+    {"Protocol", "Enum", "IntEnum", "StrEnum", "Flag", "IntFlag", "ReprEnum", "TypedDict", "NamedTuple"}
+)
+
+
+@dataclass(frozen=True)
+class CollapseImpactRow(QueryPayload):
+    """Shared location and net LOC / class-count delta for net-negative collapse candidates."""
+
+    location: str
+    estimated_net_loc: int
+    net_classes: int
+
+
+@dataclass(frozen=True)
+class SingleConsumerCollapseRow(CollapseImpactRow):
+    """Uninstantiated base/mixin/wrapper with one concrete owner (`-1` class when collapsed)."""
+
+    cls_fqn: str
+    sole_child_fqn: str
+    class_loc: int
+    command: str
+
+
+@dataclass(frozen=True)
+class NetNegativeCollapseItem(CollapseImpactRow):
+    """One ranked net-negative collapse target (`classes < 0` or `LOC << 0`)."""
+
+    kind: str
+    title: str
+    detail: str
+    next_command: str
+
+    def rank_key(self) -> tuple[int, int, int, str]:
+        impact = max(-self.estimated_net_loc, 0) + 25 * max(-self.net_classes, 0)
+        return (-impact, self.estimated_net_loc, self.net_classes, self.title)
+
+
+def _find_single_consumer_collapses(
+    index: RepositoryQueryIndex,
+    subtrees: Sequence[str],
+    siblings: Sequence[RepositoryQueryIndex],
+) -> list[SingleConsumerCollapseRow]:
+    """Find single-consumer mixin/wrapper bases whose collapse deletes a class (`-1` class)."""
+    all_indexes = (index, *siblings)
+    constructed_fqns: set[str] = set()
+    sibling_subclasses: dict[str, int] = {}
+    external_ref_scopes: dict[str, set[str]] = {}
+    for idx in all_indexes:
+        for mod in idx.modules:
+            for constructed_fqn, *_rest in mod.constructions:
+                constructed_fqns.add(constructed_fqn)
+            for _scope, _line, enclosing_fqn in mod.receiver_constructions:
+                constructed_fqns.add(enclosing_fqn)
+            constructed_fqns.update(mod.runtime_class_bases)
+        for _path, refs in idx.references_by_path.items():
+            for sym_name, _line, scope, _kind, _ctx in refs:
+                external_ref_scopes.setdefault(sym_name, set()).add(scope)
+        if idx is not index:
+            for sib_cls in idx.classes_by_fqn.values():
+                for base in sib_cls.resolved_bases:
+                    sibling_subclasses[base] = sibling_subclasses.get(base, 0) + 1
+
+    rows: list[SingleConsumerCollapseRow] = []
+    for cls_rec in index.classes_by_fqn.values():
+        if cls_rec.is_nominal_family or cls_rec.fqn in constructed_fqns:
+            continue
+        if any(marker in cls_rec.short_name for marker in _OPEN_COLLAPSE_EXCLUSION_MARKERS):
+            continue
+        if any(
+            base.rsplit(".", 1)[-1] in _NON_COLLAPSIBLE_BASE_NAMES
+            for base in (*cls_rec.resolved_bases, *cls_rec.raw_bases)
+        ):
+            continue
+        if sibling_subclasses.get(cls_rec.fqn, 0) > 0:
+            continue
+        rel = index.relpath(index.module_source_path(cls_rec.owner_module))
+        if subtrees and not matches_subtrees(rel, subtrees):
+            continue
+        concrete_descendants = [
+            sub
+            for sub in index.all_subclasses(cls_rec.fqn)
+            if not sub.is_abstract
+        ]
+        if len(concrete_descendants) != 1:
+            continue
+        sole_child = concrete_descendants[0]
+        if cls_rec.is_abstract and cls_rec.fqn not in sole_child.resolved_bases:
+            continue
+        own_prefixes = (cls_rec.fqn, sole_child.fqn, cls_rec.owner_module)
+        external_refs = sum(
+            1
+            for scope in external_ref_scopes.get(cls_rec.short_name, ())
+            if not any(scope == prefix or scope.startswith(f"{prefix}.") for prefix in own_prefixes)
+        )
+        if external_refs >= 3:
+            continue
+        is_collapsible_shape = (
+            len(sole_child.raw_bases) >= 2
+            or any(base in index.classes_by_fqn for base in cls_rec.resolved_bases)
+            or any(marker in cls_rec.short_name for marker in _WRAPPER_COLLAPSE_MARKERS)
+        )
+        if not is_collapsible_shape:
+            continue
+        class_loc = max(cls_rec.stop_line - cls_rec.start_line + 1, 1)
+        est_deleted_loc = min(class_loc, max(4, class_loc // 5))
+        rows.append(
+            SingleConsumerCollapseRow(
+                location=f"{rel}:{cls_rec.start_line}",
+                estimated_net_loc=-est_deleted_loc,
+                net_classes=-1,
+                cls_fqn=cls_rec.fqn,
+                sole_child_fqn=sole_child.fqn,
+                class_loc=class_loc,
+                command=f"nra codemod collapse-mixin --root {index.root} {rel} {cls_rec.short_name}",
+            )
+        )
+    rows.sort(key=lambda row: (row.estimated_net_loc, -row.class_loc, row.cls_fqn))
+    return rows
 
 
 @dataclass(frozen=True)
@@ -174,8 +318,9 @@ def _find_top_monoliths(
 class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
     verb_name = "leverage"
     help_text = (
-        "First-contact sub-second meta-query ranking highest blast-radius levers: "
-        "adoption-matrix suitcases/by-hand wiring, parallel-paths, IMPL-13 bypasses, and monoliths"
+        "First-contact sub-second meta-query ranking net-negative code/class deletion levers "
+        "first (single-consumer collapses, duplicated bodies, shared members, DTO/converter "
+        "collapses, suitcases) and separating pure file-carves (~0 net LOC)"
     )
 
     @classmethod
@@ -273,13 +418,130 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
             key=lambda mrow: (-mrow.estimated_removable_loc, -mrow.score, mrow.location),
         )
         suppressed_motif_count = len(all_motif_clusters) - len(motif_clusters)
+        single_consumer_collapses = _find_single_consumer_collapses(index, subtrees, siblings)
+        scoped_classes = [
+            record
+            for record in index.classes_by_fqn.values()
+            if not subtrees
+            or matches_subtrees(
+                index.relpath(index.module_source_path(record.owner_module)), subtrees
+            )
+        ]
+        shared_member_hoists = [
+            block
+            for block in SharedDeclarations(index, MemberKind, scoped_classes).blocks(2)
+            if block.estimated_net_loc <= -10
+        ]
+        dto_overlaps = find_dto_overlap_clusters(index, subtrees, target_filter="")
+        converter_chains = find_converter_chains(index, subtrees, target_filter="")
         bypasses = _find_impl13_mro_bypasses(index, subtrees)
         monoliths = _find_top_monoliths(index, subtrees, min_lines=min_lines)
+
+        parallel_paths_cmd = ParallelPathsQueryVerb.example_command(
+            root_override=str(index.root), in_subtrees=tuple(args.in_subtrees),
+        )
+        adoption_cmd = AdoptionMatrixQueryVerb.example_command(
+            root_override=str(index.root),
+            consumer_subtrees=",".join(subtrees) if subtrees else (),
+        )
+        collapse_items: list[NetNegativeCollapseItem] = []
+
+        def _add_collapse(
+            kind: str,
+            title: str,
+            location: str,
+            estimated_net_loc: int,
+            net_classes: int,
+            detail: str,
+            next_command: str,
+        ) -> None:
+            collapse_items.append(
+                NetNegativeCollapseItem(
+                    location, estimated_net_loc, net_classes, kind, title, detail, next_command
+                )
+            )
+
+        for mrow in motif_clusters:
+            members_preview = ", ".join(m[0].rsplit(".", 1)[-1] for m in mrow.members[:4])
+            tag = "HIGH-LOC " if mrow.estimated_removable_loc >= 100 else ""
+            _add_collapse(
+                "motif",
+                members_preview,
+                mrow.location,
+                -mrow.estimated_removable_loc,
+                0,
+                f"{tag}score={mrow.score:.2f} {mrow.relation}, {mrow.file_count} files, ops=[{', '.join(mrow.shared_ops[:5])}]",
+                parallel_paths_cmd,
+            )
+        for block in shared_member_hoists:
+            names_preview = ", ".join(decl.name for decl in block.declarations[:4])
+            _add_collapse(
+                "shared_members",
+                f"{len(block.classes)} classes x ({names_preview})",
+                block.location,
+                block.estimated_net_loc,
+                1,
+                f"{block.copies} duplicated declarations ({block.method_count} methods)",
+                block.command,
+            )
+        for dto in dto_overlaps:
+            if dto.estimated_removable_loc <= 0:
+                continue
+            short_types = ", ".join(c.rsplit(".", 1)[-1] for c in dto.classes[:4])
+            _add_collapse(
+                "dto_overlap",
+                short_types,
+                dto.location,
+                -dto.estimated_removable_loc,
+                -(len(dto.classes) - 1),
+                f"jaccard={dto.jaccard:.2f}, {len(dto.shared_fields)} shared fields",
+                parallel_paths_cmd,
+            )
+        for conv in converter_chains:
+            if conv.estimated_removable_loc <= 0:
+                continue
+            _add_collapse(
+                "converter_chain",
+                conv.converter.rsplit(".", 1)[-1],
+                conv.location,
+                -conv.estimated_removable_loc,
+                0,
+                f"{conv.source_type} -> {conv.target_type.rsplit('.', 1)[-1]} ({len(conv.copied_fields)} copied fields)",
+                parallel_paths_cmd,
+            )
+        for sc in single_consumer_collapses:
+            _add_collapse(
+                "collapse_mixin",
+                f"{sc.cls_fqn.rsplit('.', 1)[-1]} -> {sc.sole_child_fqn.rsplit('.', 1)[-1]}",
+                sc.location,
+                sc.estimated_net_loc,
+                sc.net_classes,
+                f"single-consumer base/wrapper ({sc.class_loc}L folded into sole owner)",
+                sc.command,
+            )
+        for zero_row in zero_caller_list:
+            _add_collapse(
+                "suitcase",
+                f"{zero_row.capability}.{zero_row.method}",
+                zero_row.location,
+                -8,
+                0,
+                f"zero-caller suitcase (subclasses={zero_row.subclass_count})",
+                adoption_cmd,
+            )
+        collapse_items.sort(key=NetNegativeCollapseItem.rank_key)
 
         zoom_out_root = _suggest_zoom_out_root(index.root, subtrees)
         max_motif_loc = max((mrow.estimated_removable_loc for mrow in motif_clusters), default=0)
         no_capability_debt = not hand_wired_list and not zero_caller_list
-        low_track_ab_debt = len(method_clusters) <= 2 and max_motif_loc < 50
+        low_track_ab_debt = (
+            len(method_clusters) <= 2
+            and max_motif_loc < 50
+            and not single_consumer_collapses
+            and not shared_member_hoists
+            and not dto_overlaps
+            and not converter_chains
+        )
         subtree_depleted = zoom_out_root is not None and no_capability_debt and low_track_ab_debt
 
         scope_note = f" in {', '.join(subtrees)}" if subtrees else ""
@@ -297,26 +559,31 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
         lines = [
             f"LEVERAGE REPORT root={index.root}{scope_note} ({len(index.modules)} modules){siblings_note}",
             (
-                f"  summary: by_hand_capabilities={len(hand_wired_list)} | "
+                f"  summary: net_negative_targets={len(collapse_items)} | "
+                f"single_consumer_collapses={len(single_consumer_collapses)} | "
+                f"shared_member_hoists={len(shared_member_hoists)} | "
+                f"dto_converter_clusters={len(dto_overlaps) + len(converter_chains)} | "
+                f"by_hand_capabilities={len(hand_wired_list)} | "
                 f"zero_caller_suitcases={len(zero_caller_list)} | "
                 f"unrooted_contracts={len(method_clusters)} | "
                 f"convergent_motifs={len(motif_clusters)} | "
                 f"impl13_roots={len(bypasses)} | impl13_leaf_pairs={sum(len(root.leaves) for root in bypasses)} | "
-                f"monoliths(>={min_lines}L)={len(monoliths)}{suppressed_note}{ext_abc_note}"
+                f"pure_carve_monoliths(>={min_lines}L,~0_LOC)={len(monoliths)}{suppressed_note}{ext_abc_note}"
             ),
         ]
         if subtree_depleted and zoom_out_root is not None:
             lines.extend(
                 [
                     (
-                        "  SUBTREE DEPLETED: few high-leverage structural clusters remain in this "
-                        "scope — zoom out instead of nibbling tiny local helpers:"
+                        "  SUBTREE DEPLETED: few net-negative deletion targets remain in this "
+                        "scope — zoom out instead of nibbling tiny local helpers or adding wrapper classes:"
                     ),
                     f"    nra query leverage {zoom_out_root}",
                     (
-                        f"    nra query shared-members {zoom_out_root} --kind base --emit-chain "
+                        f"    nra query shared-members {zoom_out_root} --kind member --emit-chain "
                         f"| nra codemod chain --root {zoom_out_root} --skip-unproved --plan -"
                     ),
+                    f"    nra query parallel-paths {zoom_out_root}",
                     f"    nra fix --frontier {zoom_out_root}",
                 ]
             )
@@ -324,7 +591,19 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
         shown = limit.or_first(1000)
         lines.append("")
         lines.append(
-            f"1. CAPABILITY BY-HAND WIRING & SUITCASES "
+            f"1. NET-NEGATIVE COLLAPSE TARGETS — DO THESE FIRST "
+            f"(classes < 0 / LOC << 0; {len(collapse_items)} total):"
+        )
+        for item in shown.take(collapse_items):
+            cls_tag = f"{item.net_classes:+d} cls, " if item.net_classes < 0 else ""
+            lines.append(
+                f"  [{item.kind}] {cls_tag}~{item.estimated_net_loc:+d} net LOC  "
+                f"{item.title} ({item.location}) — {item.detail}"
+            )
+            lines.append(f"      Next: {item.next_command}")
+        lines.append("")
+        lines.append(
+            f"2. CAPABILITY BY-HAND WIRING & SUITCASES "
             f"(by_hand={len(hand_wired_list)}, zero_callers={len(zero_caller_list)}):"
         )
         for cell_row in shown.take(hand_wired_list):
@@ -350,7 +629,7 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
 
         lines.append("")
         lines.append(
-            f"2. PARALLEL UNROOTED CONTRACTS & CONVERGENT MOTIFS "
+            f"3. PARALLEL UNROOTED CONTRACTS & CONVERGENT MOTIFS "
             f"(contracts={len(method_clusters)}, motifs={len(motif_clusters)}):"
         )
         for row in shown.take(method_clusters):
@@ -372,7 +651,7 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
 
         lines.append("")
         leaf_pairs = sum(len(root.leaves) for root in bypasses)
-        lines.append(f"3. IMPL-13 MRO SPECIALIZATION BYPASSES ({len(bypasses)} roots, {leaf_pairs} leaf pairs):")
+        lines.append(f"4. IMPL-13 MRO SPECIALIZATION BYPASSES ({len(bypasses)} roots, {leaf_pairs} leaf pairs):")
         for root in shown.take(bypasses):
             examples = ", ".join(leaf.leaf for leaf in root.leaves[:3])
             lines.append(f"  {root.base}: {len(root.leaves)} leaf pairs; examples=[{examples}]")
@@ -385,7 +664,10 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
         for monolith in monoliths:
             module_groups.setdefault(type(monolith), []).append(monolith)
         lines.append("")
-        lines.append(f"4. LARGE MODULES >= {min_lines}L ({len(monoliths)}):")
+        lines.append(
+            f"5. LARGE MODULES >= {min_lines}L — PURE FILE CARVES (~0 net LOC; "
+            f"organization only, deletes 0 code) ({len(monoliths)}):"
+        )
         for shape, members in module_groups.items():
             lines.append(f"  {shape.heading} ({len(members)}):")
             for monolith in shown.take(members):
@@ -393,7 +675,7 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
             lines.append(f"    Next: {members[0].next_command(index.root)}")
         lines.append("")
         lines.append(
-            "5. FULL AUTOMATED ACTION FRONTIER: use the synthesis-plan mode in the main CLI help."
+            "6. FULL AUTOMATED ACTION FRONTIER: use the synthesis-plan mode in the main CLI help."
         )
 
         return QueryResult.from_lines(
@@ -408,6 +690,15 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
                 "suppressed_low_value_motifs": suppressed_motif_count,
                 "subtree_depleted": subtree_depleted,
                 "suggested_parent_root": str(zoom_out_root) if zoom_out_root is not None else "",
+                "collapse_targets": [item.to_payload() for item in shown.take(collapse_items)],
+                "single_consumer_collapses": [
+                    row.to_payload() for row in shown.take(single_consumer_collapses)
+                ],
+                "shared_member_hoists": [
+                    block.to_payload() for block in shown.take(shared_member_hoists)
+                ],
+                "dto_overlaps": [dto.to_payload() for dto in shown.take(dto_overlaps)],
+                "converter_chains": [conv.to_payload() for conv in shown.take(converter_chains)],
                 "hand_wired_capabilities": [r.to_payload() for r in shown.take(hand_wired_list)],
                 "zero_caller_suitcases": [r.to_payload() for r in shown.take(zero_caller_list)],
                 "unrooted_contracts": [r.to_payload() for r in shown.take(method_clusters)],
