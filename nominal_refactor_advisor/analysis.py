@@ -128,7 +128,10 @@ from nominal_refactor_advisor.declared_receivers import (
     DeclaredReceiverTyping,
     ModuleReceiverTypingSummaryFamily,
 )
-from nominal_refactor_advisor.resident_store import ResidentRepoStore
+from nominal_refactor_advisor.resident_store import (
+    ExecutionCancelToken,
+    ResidentRepoStore,
+)
 from nominal_refactor_advisor.deadline import scan_deadline_checkpoint
 from nominal_refactor_advisor.dependency_invalidation import (
     FamilyProjectionSignatureCache,
@@ -318,9 +321,11 @@ def _prewarm_compact_families(
     total_tasks = len(tasks)
     last_progress = time.monotonic()
     for chunk_start in range(0, total_tasks, _PREWARM_TRIM_INTERVAL):
+        ExecutionCancelToken.check("prewarm_compact_families")
         chunk = tasks[chunk_start : chunk_start + _PREWARM_TRIM_INTERVAL]
         with suspend_cyclic_gc():
             for offset, (module_index, missing) in enumerate(chunk, start=1):
+                ExecutionCancelToken.check("prewarm_compact_families")
                 completed = chunk_start + offset
                 module = modules[module_index]
                 for family in missing:
@@ -5844,6 +5849,13 @@ class IncrementalAnalysisCacheResolver:
             if scope.includes_report_path(module.path)
         )
 
+    def _detector_worker_plan(self, work_item_count: int) -> DetectorAnalysisWorkerPlan:
+        return DetectorAnalysisWorkerPlan(
+            requested_worker_count=self._analysis_workers,
+            work_item_count=work_item_count,
+            minimum_auto_work_items=2,
+        )
+
     def _global_findings(self) -> IncrementalAnalysisResult:
         detector_types = self._detector_partition.detector_types_for(
             DetectorCacheGranularity.GLOBAL
@@ -6031,11 +6043,7 @@ class IncrementalAnalysisCacheResolver:
                 for item in focused_missing
                 if item[0].prefers_in_process_execution()
             ]
-            focused_worker_plan = DetectorAnalysisWorkerPlan(
-                requested_worker_count=self._analysis_workers,
-                work_item_count=len(parallel_focused),
-                minimum_auto_work_items=2,
-            )
+            focused_worker_plan = self._detector_worker_plan(len(parallel_focused))
             can_fork_focused = (
                 len(parallel_focused) >= 2
                 and focused_worker_plan.uses_process_pool
@@ -6061,6 +6069,7 @@ class IncrementalAnalysisCacheResolver:
 
             def _run_serial_focused() -> None:
                 for detector_type, identity, projection_identity in serial_focused:
+                    ExecutionCancelToken.check("focused_serial")
                     serial_results.append(
                         (
                             detector_type,
@@ -6087,6 +6096,9 @@ class IncrementalAnalysisCacheResolver:
                         self._analysis_workers,
                     )
                     DeclaredReceiverTyping.from_modules(self._modules)
+                focused_worker_plan = self._detector_worker_plan(len(parallel_focused))
+                can_fork_focused = focused_worker_plan.uses_process_pool
+            if can_fork_focused:
                 module_context = self._modules
                 config = self._config
                 StructuralProgress(
@@ -6109,6 +6121,7 @@ class IncrementalAnalysisCacheResolver:
                             )
                             for detector_type, identity, projection_identity in batch
                         ],
+                        memory_cost=focused_worker_plan.memory_cost,
                         parent_task=_run_serial_focused if serial_focused else None,
                         progress_label="Running focused global detectors",
                         item_label=lambda item: item[0].detector_id or item[0].__name__,
@@ -6124,6 +6137,7 @@ class IncrementalAnalysisCacheResolver:
                 for idx, (detector_type, identity, projection_identity) in enumerate(
                     parallel_focused
                 ):
+                    ExecutionCancelToken.check("focused_serial")
                     now = time.monotonic()
                     if now - last_progress_at >= 5.0:
                         label = detector_type.detector_id or detector_type.__name__
@@ -6248,6 +6262,7 @@ class IncrementalAnalysisCacheResolver:
         unplanned_detectors: list[type[IssueDetector]] = []
         full_context_users_by_family: dict[type[CollectedFamily], int] = {}
         for detector_type in detector_types:
+            ExecutionCancelToken.check("focused_prewarm")
             prewarm_plan = detector_type.focused_prewarm_plan(
                 module_context,
                 includes_report_path,
@@ -6303,6 +6318,7 @@ class IncrementalAnalysisCacheResolver:
             )
             bucket[1].append(family)
         for plan_modules_tuple, grouped_families in grouped_plans.values():
+            ExecutionCancelToken.check("focused_prewarm")
             _prewarm_compact_families(
                 plan_modules_tuple,
                 tuple(grouped_families),
@@ -6558,11 +6574,7 @@ class IncrementalAnalysisCacheResolver:
                 bool,
             ]
         ] = []
-        worker_plan = DetectorAnalysisWorkerPlan(
-            requested_worker_count=self._analysis_workers,
-            work_item_count=len(parallel_entries),
-            minimum_auto_work_items=2,
-        )
+        worker_plan = self._detector_worker_plan(len(parallel_entries))
         can_fork = (
             len(parallel_entries) >= 2
             and worker_plan.uses_process_pool
@@ -6574,6 +6586,9 @@ class IncrementalAnalysisCacheResolver:
                 and any(entry.focused_scope_detector for entry in parallel_entries)
             ):
                 CompactClassFamilyIndex.from_modules(self._modules.modules)
+            worker_plan = self._detector_worker_plan(len(parallel_entries))
+            can_fork = worker_plan.uses_process_pool
+        if can_fork:
             # Place focused-scope detectors first so round-robin batching puts
             # the heaviest overlap/conveyor/descent detectors on separate cores.
             ordered_parallel = sorted(
@@ -6601,6 +6616,7 @@ class IncrementalAnalysisCacheResolver:
                         )
                         for entry in batch
                     ],
+                    memory_cost=worker_plan.memory_cost,
                     progress_label="Running contextual global detectors",
                     item_label=lambda entry: entry.detector_type.detector_id or entry.detector_type.__name__,
                 )
@@ -6613,6 +6629,7 @@ class IncrementalAnalysisCacheResolver:
             last_progress_at = time.monotonic()
             total_ctx = len(parallel_entries)
             for idx, entry in enumerate(parallel_entries):
+                ExecutionCancelToken.check("contextual_global_serial")
                 now = time.monotonic()
                 if now - last_progress_at >= 5.0:
                     label = entry.detector_type.detector_id or entry.detector_type.__name__
@@ -6623,6 +6640,7 @@ class IncrementalAnalysisCacheResolver:
                 evaluated.append(self._run_serial_contextual_global_entry(entry))
 
         for entry in serial_entries:
+            ExecutionCancelToken.check("contextual_global_serial")
             evaluated.append(self._run_serial_contextual_global_entry(entry))
 
         self._family_projection_signatures.clear_misses()

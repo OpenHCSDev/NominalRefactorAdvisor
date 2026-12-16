@@ -30,7 +30,11 @@ from nominal_refactor_advisor.ast_tools import flush_family_sqlite_stores
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.heavy_run_progress import StructuralProgress
 from nominal_refactor_advisor.heavy_run_reservations import HeavyAuditLane, HostMemory
-from nominal_refactor_advisor.resident_store import ExecutionCancelToken, ResidentRepoStore
+from nominal_refactor_advisor.resident_store import (
+    ExecutionCancelToken,
+    ExecutionWorkingDirectory,
+    ResidentRepoStore,
+)
 from nominal_refactor_advisor.scan_cache import ScanCache
 
 WorkItemT = TypeVar("WorkItemT")
@@ -79,18 +83,25 @@ def _claim_work_chunk(work_r: int) -> int | None:
     return cast(int, struct.unpack("<I", raw)[0])
 
 
+def _pid_private_kib(pid: int | str) -> int:
+    """Read `Private_Clean + Private_Dirty` in KiB from `/proc/{pid}/smaps_rollup`."""
+
+    private_kib = 0
+    try:
+        rollup = Path(f"/proc/{pid}/smaps_rollup").read_text(encoding="ascii")
+    except OSError:
+        return 0
+    for line in rollup.splitlines():
+        if line.startswith(("Private_Clean:", "Private_Dirty:")):
+            private_kib += int(line.split()[1])
+    return private_kib
+
+
 def _child_private_kib(parent_rss_kib: int) -> int:
     """Measure this forked worker's incremental physical RAM in KiB, excluding
     read-only COW pages shared with the parent and unrelated subprocesses."""
 
-    private_kib = 0
-    try:
-        rollup = Path("/proc/self/smaps_rollup").read_text(encoding="ascii")
-    except OSError:
-        rollup = ""
-    for line in rollup.splitlines():
-        if line.startswith(("Private_Clean:", "Private_Dirty:")):
-            private_kib += int(line.split()[1])
+    private_kib = _pid_private_kib("self")
     self_hwm_kib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     hwm_delta_kib = max(0, self_hwm_kib - parent_rss_kib)
     return max(private_kib, hwm_delta_kib)
@@ -110,9 +121,7 @@ def _fork_map_batches(
     """Distribute work dynamically between the parent and its admitted forked children."""
 
     w = min(worker_count, len(items))
-    inline_only = threading.current_thread() is not threading.main_thread() or w <= 0
-    if not inline_only and w <= 1:
-        inline_only = parent_task is None
+    inline_only = threading.current_thread() is not threading.main_thread() or w <= 1
     if inline_only:
         single_results = run_batch(tuple(items)) if items else []
         if parent_task is not None:
@@ -120,6 +129,7 @@ def _fork_map_batches(
         flush_family_sqlite_stores()
         return single_results
     effective_parent_batch_count = 0 if parent_task is not None else parent_batch_count
+    first_child_offset = max(1, parent_batch_count) if parent_task is not None else effective_parent_batch_count
     chunks: tuple[tuple[WorkItemT, ...], ...]
     if len(items) <= w:
         chunks = tuple((item,) for item in items)
@@ -188,6 +198,9 @@ def _fork_map_batches(
 
     froze_here = gc.isenabled() and gc.get_freeze_count() == 0
     if froze_here:
+        _, gen1, gen2 = gc.get_count()
+        if gen1 > 0 or gen2 > 0:
+            gc.collect()
         gc.freeze()
     parent_rss_kib = NraHostProcesses._resident_kib(os.getpid()) or 0
     children: dict[int, tuple[int, int, bytearray]] = {}
@@ -196,7 +209,7 @@ def _fork_map_batches(
     try:
         sys.stdout.flush()
         sys.stderr.flush()
-        for offset in range(effective_parent_batch_count, w):
+        for offset in range(first_child_offset, w):
             reader, writer = os.pipe()
             pid = os.fork()
             if pid == 0:
@@ -271,6 +284,9 @@ def _fork_map_batches(
     except BaseException:
         child_pids: list[int] = []
         for fd, (_offset, pid, _buf) in list(children.items()):
+            live_child_kib = _pid_private_kib(pid)
+            if live_child_kib > max_child_kib:
+                max_child_kib = live_child_kib
             child_pids.append(pid)
             try:
                 os.close(fd)
@@ -280,7 +296,30 @@ def _fork_map_batches(
                 os.kill(pid, signal.SIGTERM)
             except ProcessLookupError:
                 pass
-        for pid in child_pids:
+        if max_child_kib > 0:
+            (
+                memory_cost if memory_cost is not None else WorkerMemoryCost.here()
+            ).remember_peak(max_child_kib)
+        remaining = list(child_pids)
+        reap_deadline = time.monotonic() + 1.0
+        while remaining and time.monotonic() < reap_deadline:
+            still_alive: list[int] = []
+            for pid in remaining:
+                try:
+                    waited_pid, _ = os.waitpid(pid, os.WNOHANG)
+                except ChildProcessError:
+                    continue
+                if waited_pid == 0:
+                    still_alive.append(pid)
+            remaining = still_alive
+            if remaining:
+                time.sleep(0.02)
+        for pid in remaining:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        for pid in remaining:
             try:
                 os.waitpid(pid, 0)
             except ChildProcessError:
@@ -339,12 +378,13 @@ class NraHostProcesses:
 
     _ENTRY_POINT_PREFIX = "nra"
     _PACKAGE = "nominal_refactor_advisor"
+    _SERVER_MODULE = "nominal_refactor_advisor.heavy_run_server"
 
     @classmethod
     def read(cls) -> NraHostProcesses:
         own_pid = os.getpid()
-        parents: dict[int, int] = {}
-        resident: dict[int, int] = {own_pid: cls._resident_kib(own_pid) or 0}
+        server_pids: set[int] = set()
+        candidates: list[tuple[int, int, bool]] = []
         for entry in Path("/proc").iterdir():
             if not entry.name.isdigit():
                 continue
@@ -354,13 +394,23 @@ class NraHostProcesses:
                 stat = (entry / "stat").read_text(encoding="ascii")
             except OSError:
                 continue
+            if cls._is_server_coordinator(argv):
+                server_pids.add(pid)
+                continue
             if not cls._runs_nra(argv):
                 continue
-            parents[pid] = int(stat.rsplit(")", 1)[1].split()[1])
+            ppid = int(stat.rsplit(")", 1)[1].split()[1])
+            candidates.append((pid, ppid, cls._is_zygote_worker(argv)))
+        parents: dict[int, int] = {}
+        resident: dict[int, int] = {own_pid: cls._resident_kib(own_pid) or 0}
+        for pid, ppid, is_zygote in candidates:
             if pid != own_pid:
+                if is_zygote and ppid in server_pids:
+                    continue
                 kib = cls._resident_kib(pid)
                 if kib is not None:
                     resident[pid] = kib
+            parents[pid] = ppid
         return cls(
             {
                 pid: kib
@@ -369,20 +419,67 @@ class NraHostProcesses:
             }
         )
 
+    @staticmethod
+    def _is_python_executable(word: str) -> bool:
+        return word.rsplit("/", 1)[-1].startswith("python")
+
+    @classmethod
+    def _inline_python_code(cls, argv: list[bytes]) -> str:
+        """Return the `-c` source snippet for a Python invocation, or empty string."""
+
+        words = [word.decode(errors="replace") for word in argv if word]
+        if len(words) < 3 or not cls._is_python_executable(words[0]):
+            return ""
+        idx = 1
+        while idx < len(words):
+            word = words[idx]
+            if word == "-c":
+                return words[idx + 1] if idx + 1 < len(words) else ""
+            if word == "-m" or not word.startswith("-"):
+                return ""
+            idx += 1
+        return ""
+
+    @classmethod
+    def _is_server_coordinator(cls, argv: list[bytes]) -> bool:
+        code = cls._inline_python_code(argv)
+        return cls._SERVER_MODULE in code and "import main" in code
+
+    @classmethod
+    def _is_zygote_worker(cls, argv: list[bytes]) -> bool:
+        code = cls._inline_python_code(argv)
+        return cls._SERVER_MODULE in code and "_serve_zygote_fd" in code
+
     @classmethod
     def _runs_nra(cls, argv: list[bytes]) -> bool:
         """An `nra*` entry point (`bin/nra`, `nra-mcp`, run directly or by its
-        interpreter) or `python -m nominal_refactor_advisor`; never a shell whose
-        script merely mentions one."""
+        interpreter with flags like `-I`), `python -m nominal_refactor_advisor`,
+        or a resident/zygote worker launched via `python -I -c ... nominal_refactor_advisor...`;
+        never a shell whose script merely mentions one."""
 
-        words = [word.decode(errors="replace") for word in argv[:3]]
-        return any(
-            word.rsplit("/", 1)[-1].startswith(cls._ENTRY_POINT_PREFIX)
-            for word in words[:2]
-        ) or any(
-            flag == "-m" and module.split(".", 1)[0] == cls._PACKAGE
-            for flag, module in zip(words, words[1:])
-        )
+        words = [word.decode(errors="replace") for word in argv if word]
+        if not words:
+            return False
+        if words[0].rsplit("/", 1)[-1].startswith(cls._ENTRY_POINT_PREFIX):
+            return True
+        if not cls._is_python_executable(words[0]):
+            return False
+        idx = 1
+        while idx < len(words):
+            word = words[idx]
+            if word == "-m":
+                return (
+                    idx + 1 < len(words)
+                    and words[idx + 1].split(".", 1)[0] == cls._PACKAGE
+                )
+            if word == "-c":
+                code = words[idx + 1] if idx + 1 < len(words) else ""
+                return cls._PACKAGE in code and not cls._is_server_coordinator(argv)
+            if word.startswith("-"):
+                idx += 1
+                continue
+            return word.rsplit("/", 1)[-1].startswith(cls._ENTRY_POINT_PREFIX)
+        return False
 
     @staticmethod
     def _resident_kib(pid: int) -> int | None:
@@ -457,11 +554,14 @@ class WorkerMemoryCost:
 
     _RECORD_DIRECTORY: ClassVar[str] = "worker-private-peak"
     _MIN_WORKER_KIB: ClassVar[int] = 64_000
+    _COW_LARGE_PARENT_KIB: ClassVar[int] = 524_288
+    _COW_FLOOR_NUMERATOR: ClassVar[int] = 3
+    _COW_FLOOR_DENOMINATOR: ClassVar[int] = 4
     _session_peaks: ClassVar[dict[Path, int]] = {}
 
     @classmethod
     def here(cls) -> Self:
-        return cls.at(os.getcwd())
+        return cls.at(str(ExecutionWorkingDirectory.current()))
 
     @classmethod
     def at(cls, directory: str) -> Self:
@@ -478,9 +578,14 @@ class WorkerMemoryCost:
 
     def kib(self, parent_resident_kib: int) -> int:
         measured = max(self._session_peaks.get(self.record, 0), self._remembered_kib())
+        cow_floor = (
+            parent_resident_kib * self._COW_FLOOR_NUMERATOR // self._COW_FLOOR_DENOMINATOR
+            if parent_resident_kib >= self._COW_LARGE_PARENT_KIB
+            else 0
+        )
         if measured > 0:
-            return max(self._MIN_WORKER_KIB, measured)
-        return max(self._MIN_WORKER_KIB, parent_resident_kib // 2)
+            return max(self._MIN_WORKER_KIB, measured, cow_floor)
+        return max(self._MIN_WORKER_KIB, parent_resident_kib // 2, cow_floor)
 
     def remember_peak(self, peak: int) -> None:
         """Keep `peak` KiB as this directory's measurement; a non-positive one says nothing."""
