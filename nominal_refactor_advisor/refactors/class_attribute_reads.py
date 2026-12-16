@@ -7,7 +7,7 @@ import ast
 import builtins
 import dataclasses
 from abc import ABC, abstractmethod
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache
 
@@ -673,12 +673,107 @@ class ClassAttributeReaders:
                     return None
         return families.pop() if len(families) == 1 else None
 
+    def _iterable_type_family(
+        self, module: ParsedModule, annotation: ast.expr | None
+    ) -> str | None:
+        """The scanned class `C` when `annotation` is an iterable of `type[C]`
+        (such as `list[type[C]]`, `tuple[type[C], ...]`, or `Sequence[type[C]]`)."""
+
+        match annotation:
+            case ast.Subscript(
+                value=ast.Name(id=head) | ast.Attribute(attr=head),
+                slice=inner,
+            ) if head in _ITERABLE_ANNOTATION_HEADS:
+                match inner:
+                    case ast.Tuple(elts=[elem, ast.Constant(value=Ellipsis)]):
+                        element = elem
+                    case ast.Tuple():
+                        return None
+                    case _:
+                        element = inner
+                match element:
+                    case ast.Subscript(
+                        value=ast.Name(id="type" | "Type")
+                        | ast.Attribute(attr="type" | "Type"),
+                        slice=held,
+                    ):
+                        family = self.named(module, held)
+                        if (
+                            family is None
+                            or self.snapshot.class_overlap_verdicts.class_index.class_for(
+                                family
+                            )
+                            is None
+                        ):
+                            return None
+                        return family
+        return None
+
+    @staticmethod
+    def _declared_return_annotation(
+        body: Sequence[ast.stmt], function_name: str
+    ) -> ast.expr | None:
+        for stmt in body:
+            match stmt:
+                case ast.FunctionDef(name=found, returns=ret) | ast.AsyncFunctionDef(
+                    name=found, returns=ret
+                ) if found == function_name:
+                    return ret
+        return None
+
+    def _call_return_iterable_type_family(
+        self,
+        module: ParsedModule,
+        scope: ast.FunctionDef | ast.AsyncFunctionDef,
+        call: ast.Call,
+    ) -> str | None:
+        """The scanned class `C` when `call` invokes a scanned function or classmethod
+        whose return annotation is an iterable of `type[C]` (such as `cls.declared_engines()`)."""
+
+        verdicts = self.snapshot.class_overlap_verdicts
+        class_index = verdicts.class_index
+        match call.func:
+            case ast.Attribute(value=recv_expr, attr=method_name):
+                owner_sym: str | None = None
+                if isinstance(recv_expr, ast.Name):
+                    owner_sym = self._classmethod_owner_family(module, scope, recv_expr)
+                if owner_sym is None:
+                    named = self.named(module, recv_expr)
+                    if named is not None and class_index.class_for(named) is not None:
+                        owner_sym = named
+                if owner_sym is None:
+                    return None
+                search_order = (owner_sym, *class_index.ancestor_symbols(owner_sym))
+                for candidate_sym in search_order:
+                    indexed = class_index.class_for(candidate_sym)
+                    if indexed is None:
+                        continue
+                    candidate_mod = self.snapshot.parsed_module_for_source_path(
+                        indexed.file_path
+                    )
+                    cls_node = ResolvedClassTarget.from_rewrite_target(
+                        self.snapshot,
+                        SourceRewriteTarget.for_symbol(
+                            indexed.file_path, indexed.qualname
+                        ),
+                    ).node
+                    ret_ann = self._declared_return_annotation(cls_node.body, method_name)
+                    if ret_ann is not None:
+                        return self._iterable_type_family(candidate_mod, ret_ann)
+                return None
+            case ast.Name(id=func_name):
+                ret_ann = self._declared_return_annotation(module.module.body, func_name)
+                if ret_ann is not None:
+                    return self._iterable_type_family(module, ret_ann)
+                return None
+        return None
+
     def annotated_iterable_family(
         self, module: ParsedModule, read: ast.expr, receiver: ast.expr
     ) -> str | None:
-        """The scanned class `C` when `receiver` iterates over a parameter or local
-        whose every annotation is an iterable of `type[C]` (such as
-        `tuple[type[C], ...]` or `Sequence[type[C]]`)."""
+        """The scanned class `C` when `receiver` iterates over a parameter, local, or
+        scanned function/classmethod call whose annotation is an iterable of `type[C]`
+        (such as `list[type[C]]`, `tuple[type[C], ...]`, or `Sequence[type[C]]`)."""
 
         if not isinstance(receiver, ast.Name):
             return None
@@ -686,6 +781,8 @@ class ClassAttributeReaders:
         if scope is None:
             return None
         walked = self._loop_iterable_for(module, read, receiver.id, scope)
+        if isinstance(walked, ast.Call):
+            return self._call_return_iterable_type_family(module, scope, walked)
         if not isinstance(walked, ast.Name):
             return None
         annotations = [
@@ -707,38 +804,10 @@ class ClassAttributeReaders:
             return None
         families: set[str] = set()
         for annotation in annotations:
-            match annotation:
-                case ast.Subscript(
-                    value=ast.Name(id=head) | ast.Attribute(attr=head),
-                    slice=inner,
-                ) if head in _ITERABLE_ANNOTATION_HEADS:
-                    match inner:
-                        case ast.Tuple(elts=[elem, ast.Constant(value=Ellipsis)]):
-                            element = elem
-                        case ast.Tuple():
-                            return None
-                        case _:
-                            element = inner
-                    match element:
-                        case ast.Subscript(
-                            value=ast.Name(id="type" | "Type")
-                            | ast.Attribute(attr="type" | "Type"),
-                            slice=held,
-                        ):
-                            family = self.named(module, held)
-                            if (
-                                family is None
-                                or self.snapshot.class_overlap_verdicts.class_index.class_for(
-                                    family
-                                )
-                                is None
-                            ):
-                                return None
-                            families.add(family)
-                        case _:
-                            return None
-                case _:
-                    return None
+            family = self._iterable_type_family(module, annotation)
+            if family is None:
+                return None
+            families.add(family)
         return families.pop() if len(families) == 1 else None
 
     def _is_non_type_annotation(
@@ -2200,10 +2269,72 @@ class BasesReaders(ClassAttributeReaders):
             case ast.comprehension(
                 iter=iterated, target=ast.Name(id=element), ifs=tests
             ) if iterated is read:
-                return any(
+                if any(
                     self.excludes(module, test, element, orders) for test in tests
+                ):
+                    return True
+                parents = module.syntax_index.parent_index
+                gen = parents.get(parent)
+                call = parents.get(gen) if isinstance(gen, ast.GeneratorExp) else None
+                return (
+                    isinstance(gen, ast.GeneratorExp)
+                    and len(gen.generators) == 1
+                    and isinstance(call, ast.Call)
+                    and isinstance(call.func, ast.Name)
+                    and call.func.id == "any"
+                    and call.args == [gen]
+                    and not call.keywords
+                    and self.excludes(module, gen.elt, element, orders)
                 )
+            case ast.For(
+                iter=iterated, target=ast.Name(id=element), body=body
+            ) if iterated is read:
+                return self._for_loop_skips_all_dropped(module, element, body, orders)
         return False
+
+    def _for_loop_skips_all_dropped(
+        self,
+        module: ParsedModule,
+        element: str,
+        body: Sequence[ast.stmt],
+        orders: dict[str, tuple[str, ...]],
+    ) -> bool:
+        """Whether leading `if <cond>: continue` guards in a `for <element> in x.__bases__:`
+        loop skip every changed base before any side effect runs."""
+
+        for stmt in body:
+            match stmt:
+                case ast.If(test=test, body=[ast.Continue()], orelse=[]):
+                    match test:
+                        case ast.UnaryOp(op=ast.Not(), operand=inner) if self.excludes(
+                            module, inner, element, orders
+                        ):
+                            return True
+                        case ast.Compare(
+                            left=ast.Attribute(value=ast.Name(id=subject), attr="__name__"),
+                            ops=[ast.Eq()],
+                            comparators=[ast.Constant(value=str())],
+                        ) if subject == element:
+                            continue
+                case _:
+                    return False
+        return False
+
+    def _orders_contain_no_dataclass(self, orders: dict[str, tuple[str, ...]]) -> bool:
+        verdicts = self.snapshot.class_overlap_verdicts
+        for order in orders.values():
+            for anc in order:
+                if (native := native_root_type(anc)) is not None:
+                    if hasattr(native, "__dataclass_fields__"):
+                        return False
+                    continue
+                indexed = verdicts.ancestor(anc)
+                if indexed is None:
+                    return False
+                facet = indexed.dataclass_declaration
+                if facet.generates_construction or facet.failures:
+                    return False
+        return True
 
     def excludes(
         self,
@@ -2213,8 +2344,9 @@ class BasesReaders(ClassAttributeReaders):
         orders: dict[str, tuple[str, ...]],
     ) -> bool:
         """Whether `test` is false for each dropped base: a conjunct that keeps only
-        subclasses of a named class no dropped base subclasses, or only generic
-        aliases, which a plain base never is."""
+        subclasses of a named class no dropped base subclasses, only dataclasses when
+        no dropped base is a dataclass, only generic aliases, or a specific `__name__`
+        no dropped base carries."""
 
         conjuncts = (
             test.values
@@ -2223,6 +2355,13 @@ class BasesReaders(ClassAttributeReaders):
         )
         for conjunct in conjuncts:
             match conjunct:
+                case ast.Call(
+                    func=func_expr,
+                    args=[ast.Name(id=subject)],
+                    keywords=[],
+                ) if subject == element and self.named(module, func_expr) == "dataclasses.is_dataclass":
+                    if self._orders_contain_no_dataclass(orders):
+                        return True
                 case ast.Call(
                     func=ast.Name(id="issubclass"),
                     args=[ast.Name(id=subject), owner],
@@ -2249,6 +2388,20 @@ class BasesReaders(ClassAttributeReaders):
                     and self.named(module, origin) == "typing.get_origin"
                 ):
                     return True
+                case ast.Compare(
+                    left=ast.Attribute(value=ast.Name(id=subject), attr="__name__"),
+                    ops=[ast.Eq()],
+                    comparators=[ast.Constant(value=str(expected_name))],
+                ) | ast.Compare(
+                    left=ast.Constant(value=str(expected_name)),
+                    ops=[ast.Eq()],
+                    comparators=[ast.Attribute(value=ast.Name(id=subject), attr="__name__")],
+                ) if subject == element:
+                    if all(
+                        symbol.rsplit(".", 1)[-1] != expected_name
+                        for symbol in orders
+                    ):
+                        return True
         return False
 
 

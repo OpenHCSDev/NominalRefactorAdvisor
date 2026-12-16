@@ -68,6 +68,7 @@ from nominal_refactor_advisor.class_creation_store import (
     AUTO_REGISTER_PROTOCOL_NAMES,
     MODELLED_METACLASSES,
     REGISTRY_NAMES,
+    module_callees,
     unwrap_cast,
 )
 from nominal_refactor_advisor.class_mro import NativeMroBase, native_root_type
@@ -537,6 +538,8 @@ ORDER_READERS = frozenset(
         "builtins.dir",
         "inspect.get_annotations",
         "annotationlib.get_annotations",
+        "_abc._abc_init",
+        "abc._abc_init",
     )
 )
 """Functions of a class that read the classes of its order and their own bodies,
@@ -1985,9 +1988,11 @@ class ClassCreationProof:
 
         classes: list[CompactIndexedClass] = []
         models: set[str] = set()
-        pending, seen = list(roots), set()
+        pending: list[tuple[str, str | None]] = [(root, None) for root in roots]
+        seen: set[str] = set()
         while pending:
-            current = self.canonical(pending.pop())
+            raw_current, origin_module = pending.pop()
+            current = self.canonical(raw_current)
             if current in seen:
                 continue
             seen.add(current)
@@ -1996,13 +2001,22 @@ class ClassCreationProof:
                 continue
             indexed = self.snapshot.class_overlap_verdicts.ancestor(current)
             if indexed is None:
+                alias_mod = origin_module or (current.rpartition(".")[0] or None)
+                alias_name = current.rpartition(".")[2]
+                if alias_mod is not None and InstalledModule.is_stub_c_extension_metaclass_alias(
+                    alias_name, alias_mod
+                ):
+                    continue
                 raise NeedsInput(
                     f"`{self.composer.qualname}`'s metaclass `{current}` has no source NRA can read "
                     "and is none of its creation models: NRA needs a proof of what it reads",
                     NeededInput.PROOF,
                 )
             classes.append(indexed)
-            pending.extend(".".join(reference.resolved_parts) for reference in indexed.base_references)
+            pending.extend(
+                (".".join(reference.resolved_parts), indexed.module_name)
+                for reference in indexed.base_references
+            )
         return tuple(classes), frozenset(models)
 
     def metaclass_ancestry(self, symbol: str) -> Iterator[CompactIndexedClass]:
@@ -2501,6 +2515,13 @@ class CreationReads:
         parent = self.parents.get(node)
         if isinstance(parent, ast.Call) and node in parent.args and self.is_super_call(parent):
             return
+        match parent:
+            case ast.Call(func=ast.Name(id="super"), args=args) if node in args:
+                grandparent = self.parents.get(parent)
+                if isinstance(grandparent, ast.Attribute) and self.is_super_call(
+                    self.parents.get(grandparent)
+                ):
+                    return
         if isinstance(parent, _ITERATING_LOOP_NODES) and parent.iter is node:
             return
         role.require(self, node, parent)
@@ -3753,6 +3774,22 @@ class CreationReads:
                             return None
         return found
 
+    @staticmethod
+    def _creation_code(
+        node: ast.FunctionDef | ast.AsyncFunctionDef,
+        parsed: ParsedModule,
+        owner: CompactIndexedClass | None,
+        *,
+        is_method: bool,
+    ) -> CreationCode:
+        return CreationCode(
+            node,
+            f"{parsed.file_path}:{node.lineno}",
+            owner,
+            is_method=is_method,
+            parsed_module=parsed,
+        )
+
     def callee(self, func: ast.expr) -> CreationCode | bool | None:
         """The function a call reaches, in the scan or an installed module's source,
         or True for a modelled one."""
@@ -3789,12 +3826,13 @@ class CreationReads:
                     return None
                 same_mod_fn = self._single_module_function(parsed, func_name)
                 if same_mod_fn is not None:
-                    return CreationCode(
-                        same_mod_fn,
-                        f"{parsed.file_path}:{same_mod_fn.lineno}",
-                        self.code.owner,
-                        is_method=False,
-                        parsed_module=parsed,
+                    return self._creation_code(
+                        same_mod_fn, parsed, self.code.owner, is_method=False
+                    )
+                same_mod_ctor = module_callees(parsed.module.body).get(func_name)
+                if same_mod_ctor is not None and same_mod_ctor.binds_receiver:
+                    return self._creation_code(
+                        same_mod_ctor.function, parsed, self.code.owner, is_method=True
                     )
                 end_line = (
                     parsed.module.body[-1].end_lineno
@@ -3823,12 +3861,11 @@ class CreationReads:
                 target_fn = self._single_module_function(target_parsed, attr)
                 if target_fn is None:
                     return None
-                return CreationCode(
+                return self._creation_code(
                     target_fn,
-                    f"{target_parsed.file_path}:{target_fn.lineno}",
+                    target_parsed,
                     self.code.owner if target_parsed.file_path == parsed.file_path else None,
                     is_method=False,
-                    parsed_module=target_parsed,
                 )
             case ast.Attribute(value=ast.Name(id=receiver), attr=attr):
                 if (
@@ -4618,22 +4655,105 @@ class BaseDropReads(OrderPreservingReads):
                             )
         return frozenset(ancestors)
 
+    def metaclass_mro_of(self, symbol: str) -> tuple[str, ...] | None:
+        """Ordered metaclass MRO of `symbol` from its most-derived metaclass to `builtins.type`."""
+
+        if (native := native_root_type(symbol)) is not None:
+            return tuple(
+                f"{ancestor.__module__}.{ancestor.__qualname__}"
+                for ancestor in inspect.getmro(type(native))
+                if ancestor is not object
+            )
+        verdicts = self.proof.snapshot.class_overlap_verdicts
+        try:
+            order = verdicts.linearized(symbol)
+        except NeedsInput:
+            return None
+        meta_mros: list[tuple[str, ...]] = []
+        for current_symbol in order:
+            if (native := native_root_type(current_symbol)) is not None:
+                mro = tuple(
+                    f"{ancestor.__module__}.{ancestor.__qualname__}"
+                    for ancestor in inspect.getmro(type(native))
+                    if ancestor is not object
+                )
+                if mro != ("builtins.type",):
+                    meta_mros.append(mro)
+                continue
+            indexed = verdicts.ancestor(current_symbol)
+            if indexed is None:
+                return None
+            for ref in indexed.registry_facts.metaclass_references:
+                meta_symbol = self.proof.canonical(".".join(ref.resolved_parts))
+                if (native_meta := native_root_type(meta_symbol)) is not None:
+                    meta_mros.append(
+                        tuple(
+                            f"{ancestor.__module__}.{ancestor.__qualname__}"
+                            for ancestor in inspect.getmro(native_meta)
+                            if ancestor is not object
+                        )
+                    )
+                    continue
+                try:
+                    mro = verdicts.linearized(meta_symbol)
+                except NeedsInput:
+                    try:
+                        chain, _ = self.proof._walk_metaclasses((meta_symbol,))
+                    except NeedsInput:
+                        return None
+                    ordered: list[str] = [meta_symbol]
+                    for meta_cls in chain:
+                        if meta_cls.symbol not in ordered:
+                            ordered.append(meta_cls.symbol)
+                        for base_ref in meta_cls.base_references:
+                            base_sym = ".".join(base_ref.resolved_parts)
+                            if (native_base := native_root_type(base_sym)) is not None:
+                                for anc in inspect.getmro(native_base):
+                                    if anc is not object:
+                                        name = f"{anc.__module__}.{anc.__qualname__}"
+                                        if name not in ordered:
+                                            ordered.append(name)
+                            elif base_sym not in ordered:
+                                ordered.append(base_sym)
+                    if "builtins.type" not in ordered:
+                        ordered.append("builtins.type")
+                    mro = tuple(ordered)
+                else:
+                    if "builtins.type" not in mro:
+                        mro = (*mro, "builtins.type")
+                meta_mros.append(mro)
+        if not meta_mros:
+            return ("builtins.type",)
+        most_derived = max(meta_mros, key=len)
+        most_derived_set = frozenset(most_derived)
+        if not all(mro[0] in most_derived_set for mro in meta_mros):
+            return None
+        return most_derived
+
     def dropped_reach_empty_plain_answer(self, table: ast.ClassDef) -> bool:
-        answer = self.plain_answer(table)
-        if answer is None or ast.literal_eval(answer) not in ((), [], None, frozenset(), set()):
+        empty_values: tuple[object, ...] = ((), [], None, frozenset(), set())
+        plain = self.plain_answer(table)
+        if plain is None or ast.literal_eval(plain) not in empty_values:
             return False
-        ancestors: set[str] = set()
+        handler_by_symbol: dict[str, ast.FunctionDef] = {}
+        for names, handler in self.handlers(table):
+            for name in names:
+                handler_by_symbol[self.handled_symbol(name, handler)] = handler
         for symbol in self.proof.dropped:
-            found = self.metaclass_ancestors_of(symbol)
-            if found is None:
+            meta_mro = self.metaclass_mro_of(symbol)
+            if meta_mro is None:
                 return False
-            ancestors.update(found)
-        return not any(
-            self.handled_symbol(name, handler) in ancestors
-            for names, handler in self.handlers(table)
-            if names != ("type",)
-            for name in names
-        )
+            winning_handler: ast.FunctionDef | None = None
+            for meta_sym in meta_mro:
+                if meta_sym in handler_by_symbol:
+                    winning_handler = handler_by_symbol[meta_sym]
+                    break
+            if winning_handler is None:
+                return False
+            answer = self.answer(winning_handler)
+            if answer is None or ast.literal_eval(answer) not in empty_values:
+                return False
+        return True
 
     def handled_symbol(self, name: str, handler: ast.FunctionDef) -> str:
         """The qualified name a handler's `@handles` argument spells in its module."""
