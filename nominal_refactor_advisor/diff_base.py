@@ -561,6 +561,87 @@ class _RelocatedSymbols:
                 return part
         return ""
 
+    def candidate_evidence_keys(
+        self, file_path: str, symbol: str
+    ) -> tuple[tuple[str, str], ...]:
+        candidates: list[tuple[str, str]] = [(file_path, symbol)]
+        rewritten_sym = self._rewrite_fqns(symbol)
+        if rewritten_sym != symbol:
+            candidates.append((file_path, rewritten_sym))
+        for base_rel in sorted(
+            self.contributor_rel_paths_by_head_rel.get(file_path, frozenset())
+        ):
+            candidates.append((base_rel, symbol))
+            if rewritten_sym != symbol:
+                candidates.append((base_rel, rewritten_sym))
+        return tuple(dict.fromkeys(candidates))
+
+
+def _identity_evidence_key(
+    file_path: str, symbol: str
+) -> tuple[tuple[str, str], ...]:
+    return ((file_path, symbol),)
+
+
+def _finding_evidence_counter(finding: RefactorFinding) -> Counter[tuple[str, str]]:
+    return Counter(
+        (loc.file_path, loc.symbol)
+        for loc in finding.evidence
+        if loc.file_path or loc.symbol
+    )
+
+
+def _record_matched_base_evidence(
+    base_remaining_ev: dict[int, Counter[tuple[str, str]]],
+    base_index: int,
+    head_finding: RefactorFinding,
+    resolve_keys: Callable[[str, str], tuple[tuple[str, str], ...]],
+) -> None:
+    rem = base_remaining_ev.get(base_index)
+    if not rem:
+        return
+    for (fp, sym), count in _finding_evidence_counter(head_finding).items():
+        left = count
+        for cand in resolve_keys(fp, sym):
+            avail = rem.get(cand, 0)
+            if avail <= 0:
+                continue
+            take = min(avail, left)
+            rem[cand] -= take
+            if rem[cand] <= 0:
+                del rem[cand]
+            left -= take
+            if left == 0:
+                break
+
+
+def _match_evidence_subset(
+    head_ev: Counter[tuple[str, str]],
+    base_ev: Counter[tuple[str, str]],
+    resolve_keys: Callable[[str, str], tuple[tuple[str, str], ...]],
+) -> Counter[tuple[str, str]] | None:
+    if not head_ev or not base_ev:
+        return None
+    if not all(sym for _fp, sym in head_ev):
+        return None
+    remaining = Counter(base_ev)
+    consumed: Counter[tuple[str, str]] = Counter()
+    for (fp, sym), needed in head_ev.items():
+        left = needed
+        for cand in resolve_keys(fp, sym):
+            avail = remaining.get(cand, 0)
+            if avail <= 0:
+                continue
+            take = min(avail, left)
+            remaining[cand] -= take
+            consumed[cand] += take
+            left -= take
+            if left == 0:
+                break
+        if left > 0:
+            return None
+    return consumed
+
 
 def _diff_normalized_findings(
     head_findings: Sequence[RefactorFinding],
@@ -573,11 +654,22 @@ def _diff_normalized_findings(
     tuple[RefactorFinding, ...],
     tuple[RefactorFinding, ...],
 ]:
+    resolve_evidence_keys: Callable[[str, str], tuple[tuple[str, str], ...]] = (
+        relocated.candidate_evidence_keys
+        if relocated is not None
+        else _identity_evidence_key
+    )
     base_by_key: dict[tuple[str, ...], deque[tuple[int, RefactorFinding]]] = defaultdict(
         deque
     )
+    base_remaining_ev: dict[int, Counter[tuple[str, str]]] = {}
+    base_indices_by_detector: dict[tuple[str, int], list[int]] = defaultdict(list)
     for index, finding in enumerate(base_findings):
         base_by_key[_finding_delta_key(finding)].append((index, finding))
+        base_remaining_ev[index] = _finding_evidence_counter(finding)
+        base_indices_by_detector[(finding.detector_id, finding.pattern_id.value)].append(
+            index
+        )
 
     new_findings: list[RefactorFinding] = []
     unmatched_head: list[RefactorFinding] = []
@@ -588,6 +680,9 @@ def _diff_normalized_findings(
         if bucket:
             base_index, base_finding = bucket.popleft()
             consumed_base_indices.add(base_index)
+            _record_matched_base_evidence(
+                base_remaining_ev, base_index, finding, resolve_evidence_keys
+            )
             regressed, classified = _classify_matched_finding(
                 finding, base_finding, changed_files
             )
@@ -617,6 +712,9 @@ def _diff_normalized_findings(
         if reloc_bucket:
             base_index, base_finding = reloc_bucket.popleft()
             consumed_base_indices.add(base_index)
+            _record_matched_base_evidence(
+                base_remaining_ev, base_index, finding, resolve_evidence_keys
+            )
             regressed, classified = _classify_matched_finding(
                 finding, base_finding, changed_files
             )
@@ -637,6 +735,7 @@ def _diff_normalized_findings(
                     (index, base_finding)
                 )
 
+    unmatched_after_reloc: list[RefactorFinding] = []
     for finding in still_unmatched:
         matched_base: tuple[int, RefactorFinding] | None = None
         if relocated is not None and remaining_base_by_key:
@@ -649,6 +748,9 @@ def _diff_normalized_findings(
         if matched_base is not None:
             base_index, base_finding = matched_base
             consumed_base_indices.add(base_index)
+            _record_matched_base_evidence(
+                base_remaining_ev, base_index, finding, resolve_evidence_keys
+            )
             regressed, classified = _classify_matched_finding(
                 finding, base_finding, changed_files
             )
@@ -657,6 +759,42 @@ def _diff_normalized_findings(
             else:
                 unchanged_findings.append(classified)
         else:
+            unmatched_after_reloc.append(finding)
+
+    # Pass 4: shrinking-evidence subset matching. When deleting or fixing the
+    # primary-anchored member of a multi-evidence finding shifts primary_evidence
+    # onto a surviving untouched member (or splits a bundle into strict subsets),
+    # every surviving `(file_path, symbol)` still traces 1-to-1 to unconsumed
+    # evidence in a same-detector baseline finding and is UNCHANGED, never NEW.
+    for finding in unmatched_after_reloc:
+        head_ev = _finding_evidence_counter(finding)
+        candidate_indices = base_indices_by_detector.get(
+            (finding.detector_id, finding.pattern_id.value), ()
+        )
+        ordered_candidates = (
+            *(idx for idx in candidate_indices if idx not in consumed_base_indices),
+            *(idx for idx in candidate_indices if idx in consumed_base_indices),
+        )
+        subset_matched = False
+        for base_index in ordered_candidates:
+            rem_ev = base_remaining_ev.get(base_index)
+            if not rem_ev:
+                continue
+            base_finding = base_findings[base_index]
+            if finding.metrics.regressed_against(base_finding.metrics):
+                continue
+            consumed_ev = _match_evidence_subset(head_ev, rem_ev, resolve_evidence_keys)
+            if consumed_ev is None:
+                continue
+            for ev_key, count in consumed_ev.items():
+                rem_ev[ev_key] -= count
+                if rem_ev[ev_key] <= 0:
+                    del rem_ev[ev_key]
+            consumed_base_indices.add(base_index)
+            unchanged_findings.append(finding)
+            subset_matched = True
+            break
+        if not subset_matched:
             new_findings.append(
                 finding.metrics.focus_diff_addition(
                     finding,

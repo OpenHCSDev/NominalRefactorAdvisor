@@ -30,6 +30,9 @@ from nominal_refactor_advisor.detectors._base import (
     DetectorConfig,
     finding_spec_template,
 )
+from nominal_refactor_advisor.detectors._non_nominal_and_codec_guards import (
+    FreeFunctionReceiverClusterDetector,
+)
 from nominal_refactor_advisor.detectors._slop_factories import (
     SlopFactoryModuleFamily,
     SlopFactoryModuleProjection,
@@ -1562,13 +1565,17 @@ class PrivateAttrFreeFunctionDumpFindingRecipeSynthesizer(
     PrimaryEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
 ):
-    """Standalone proof-bearing synthesizer for P149 private-attr free-function dumps."""
+    """Standalone proof-bearing synthesizer for P149 & P170 free-function clusters."""
 
     @classmethod
     def target_detector_types(
         cls,
-    ) -> tuple[type[PrivateAttrFreeFunctionDumpDetector], ...]:
-        return (PrivateAttrFreeFunctionDumpDetector,)
+    ) -> tuple[
+        type[PrivateAttrFreeFunctionDumpDetector]
+        | type[FreeFunctionReceiverClusterDetector],
+        ...,
+    ]:
+        return (PrivateAttrFreeFunctionDumpDetector, FreeFunctionReceiverClusterDetector)
 
     def evaluate_recipe_for_finding(
         self,
