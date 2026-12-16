@@ -6278,15 +6278,15 @@ class IncrementalAnalysisCacheResolver:
                         full_context_users_by_family[family] = (
                             full_context_users_by_family.get(family, 0) + 1
                         )
-        resident_prewarm = ResidentRepoStore.is_enabled()
         for detector_type in unplanned_detectors:
             for family in detector_type.compact_projection_families():
                 if family in skip_families:
                     continue
-                user_count = full_context_users_by_family.get(family, 0)
-                needs_full_context = not self._is_focused_report_local_family(family) and (
-                    (resident_prewarm and user_count > 0)
-                    or family.prewarm_full_context_in_focused_scope(user_count)
+                needs_full_context = (
+                    not self._is_focused_report_local_family(family)
+                    and family.prewarm_full_context_in_focused_scope(
+                        full_context_users_by_family.get(family, 0)
+                    )
                 )
                 if needs_full_context:
                     target_modules: Sequence[ParsedModule] = module_context

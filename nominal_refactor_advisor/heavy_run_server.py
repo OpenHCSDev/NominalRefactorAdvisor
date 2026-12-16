@@ -487,16 +487,24 @@ class _ResidentPool(_WorkerTarget):
                 except ProcessLookupError:
                     pass
 
-    def cancel_newest_for_emergency(self) -> None:
+    def cancel_newest_for_emergency(self, memory: HostMemory) -> None:
         busy = [
             slot
             for slot in self._slots
-            if slot.is_busy and not slot.backend.dead
+            if slot.is_busy and not slot.backend.dead and slot.interrupted_at == 0.0
         ]
         if not busy:
             return
         newest = max(busy, key=lambda slot: slot.started_at)
         newest.mark_interrupted()
+        logging.getLogger(__name__).warning(
+            "Emergency memory cancel on %s PID %d job %s: available=%d MiB < floor=%d MiB",
+            newest.backend.name,
+            newest.backend.pid,
+            newest.active_job_id(),
+            memory.available_kib // 1024,
+            memory.emergency_floor_kib() // 1024,
+        )
         try:
             os.kill(newest.backend.pid, signal.SIGUSR1)
         except ProcessLookupError:
@@ -528,6 +536,7 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
     idle_seconds: ClassVar[float] = 180.0
     interrupt_timeout_seconds: ClassVar[float] = 5.0
     wedged_interrupt_grace_seconds: ClassVar[float] = 15.0
+    emergency_shed_grace_seconds: ClassVar[float] = 3.0
     terminated_settle_seconds: ClassVar[float] = 2.0
     kept_reports: ClassVar[int] = 4
     kept_baselines: ClassVar[int] = 8
@@ -569,6 +578,7 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         self._resident_pool = _ResidentPool(self, self._resident_backends)
         self._stopping = False
         self._stop_watchdog = threading.Event()
+        self._emergency_shed_at = 0.0
         super().__init__(config=HeavyRunConfig())
         self._last_finished = time.monotonic()
         self._answers: dict[str, HeavyAnswer] = {}
@@ -638,14 +648,24 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
             except OSError:
                 continue
             if memory.available_kib < memory.critical_floor_kib():
-                self._resident_pool.shed_pressure()
+                with self._sending:
+                    self._resident_pool.shed_pressure()
             if memory.available_kib < memory.emergency_floor_kib():
-                self._resident_pool.cancel_newest_for_emergency()
-            elif (
-                self._resident_pool.has_pending()
-                and memory.available_kib >= _ResidentPool.second_slot_min_available_kib
-            ):
-                self._commands.put(self._dispatch_drain_resident)
+                now = time.monotonic()
+                if self._emergency_shed_at == 0.0:
+                    self._emergency_shed_at = now
+                    with self._sending:
+                        self._resident_pool.shed_pressure()
+                elif now - self._emergency_shed_at >= self.emergency_shed_grace_seconds:
+                    with self._sending:
+                        self._resident_pool.cancel_newest_for_emergency(memory)
+            else:
+                self._emergency_shed_at = 0.0
+                if (
+                    self._resident_pool.has_pending()
+                    and memory.available_kib >= _ResidentPool.second_slot_min_available_kib
+                ):
+                    self._commands.put(self._dispatch_drain_resident)
 
     def _dispatch_commands(self) -> None:
         """Serialize writes to backends off the ZMQ control and queue-worker locks."""

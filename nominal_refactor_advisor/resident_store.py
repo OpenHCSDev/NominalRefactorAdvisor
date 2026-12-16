@@ -280,6 +280,7 @@ class ResidentRepoStore:
     _class_family_indexes: ClassVar[
         _BoundedLRU[tuple[int, ...], tuple[tuple[object, ...], frozenset[int], object]]
     ] = _BoundedLRU(4)
+    _module_class_headers: ClassVar[_BoundedLRU[tuple[str, str], object]] = _BoundedLRU(8)
     _query_shard_digests: ClassVar[_BoundedLRU[tuple[str, str, str], bytes]] = _BoundedLRU(16384)
     _unification_stages: ClassVar[
         _BoundedLRU[tuple[str, str, str, tuple[str, ...], str], object]
@@ -304,6 +305,7 @@ class ResidentRepoStore:
         cls._family_tokens = _BoundedLRU(family_signature_capacity)
         cls._module_family_sigs = _BoundedLRU(query_record_capacity)
         cls._class_family_indexes = _BoundedLRU(4)
+        cls._module_class_headers = _BoundedLRU(8)
         cls._query_shard_digests = _BoundedLRU(query_record_capacity * 2)
         cls._unification_stages = _BoundedLRU(max(unification_capacity * 2, 64))
         cls._type_comparisons = _BoundedLRU(32)
@@ -539,6 +541,22 @@ class ResidentRepoStore:
         cls._class_family_indexes.put(key, entry)
 
     @classmethod
+    def get_module_class_headers[ResultT](
+        cls, tag: str, digest: str
+    ) -> ResultT | None:
+        if not cls._enabled:
+            return None
+        return cls._module_class_headers.get((tag, digest))  # type: ignore[return-value]
+
+    @classmethod
+    def put_module_class_headers(
+        cls, tag: str, digest: str, value: object
+    ) -> None:
+        if not cls._enabled:
+            return
+        cls._module_class_headers.put((tag, digest), value)
+
+    @classmethod
     def get_query_shard_digest(
         cls, tag: str, path_key: str, source_digest: str
     ) -> bytes | None:
@@ -628,6 +646,7 @@ class ResidentRepoStore:
             + cls._family_tokens.clear()
             + cls._module_family_sigs.clear()
             + cls._class_family_indexes.clear()
+            + cls._module_class_headers.clear()
             + cls._query_shard_digests.clear()
             + cls._unification_stages.clear()
             + cls._type_comparisons.clear()

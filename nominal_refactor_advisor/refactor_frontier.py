@@ -28,8 +28,15 @@ from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynt
 from nominal_refactor_advisor.runtime_subclasses import runtime_subclasses
 from nominal_refactor_advisor.finding_fix import FixAnchor
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
+from nominal_refactor_advisor.query_callers import (
+    DirectCallEdge,
+    StaticCallers,
+    SuperCallEdge,
+    TypedReceiverEdge,
+)
 from nominal_refactor_advisor.query_verbs.analysis import (
     _CrossModuleEdgeScope,
+    _extract_scope_motifs,
     _find_parallel_method_contracts,
     _find_parallel_motif_clusters,
 )
@@ -38,8 +45,12 @@ from nominal_refactor_advisor.query_verbs.shared_members import (
     SharedDeclarations,
 )
 from nominal_refactor_advisor.query_verbs.state_shapes import (
-    find_converter_chains, find_dto_overlap_clusters, find_state_shape_clusters,
+    _load_file_ast_facts_batch,
+    find_converter_chains,
+    find_dto_overlap_clusters,
+    find_state_shape_clusters,
 )
+from nominal_refactor_advisor.query_records import matches_subtrees
 from nominal_refactor_advisor.heavy_run_messages import code_identity
 from nominal_refactor_advisor.json_reports import (
     SemanticRecord,
@@ -251,6 +262,51 @@ class HorizontalUnificationCandidate(SemanticRecord):
         )
 
 
+def _callers_digest_for_scopes(
+    index: RepositoryQueryIndex,
+    scopes: frozenset[str],
+) -> str:
+    if not scopes:
+        return "empty"
+    callers = StaticCallers.callers_for_scopes(
+        index,
+        scopes,
+        (DirectCallEdge, TypedReceiverEdge, SuperCallEdge),
+    )
+    payload = tuple(
+        (scope, tuple(sorted(callers.get(scope, ()))))
+        for scope in sorted(scopes)
+    )
+    return hashlib.blake2s(
+        pickle.dumps(payload, protocol=pickle.HIGHEST_PROTOCOL),
+        digest_size=16,
+    ).hexdigest()
+
+
+def _converter_facts_digest(
+    index: RepositoryQueryIndex,
+    subtrees: Sequence[str],
+    dto_digest: str,
+) -> str:
+    scoped = [
+        (mod.source_path, mod.import_name)
+        for mod in index.modules
+        if not subtrees or matches_subtrees(index.relpath(mod.source_path), subtrees)
+    ]
+    facts_by_path = _load_file_ast_facts_batch(scoped)
+    hasher = hashlib.blake2s(digest_size=16)
+    hasher.update(dto_digest.encode("ascii"))
+    for src_path, _import_name in scoped:
+        conv_facts = facts_by_path[src_path][1]
+        if conv_facts:
+            hasher.update(src_path.encode("utf-8"))
+            hasher.update(b"\0")
+            hasher.update(
+                pickle.dumps(conv_facts, protocol=pickle.HIGHEST_PROTOCOL)
+            )
+    return hasher.hexdigest()
+
+
 def _cached_unification_stage(
     stage: str,
     root_text: str,
@@ -292,9 +348,11 @@ def collect_horizontal_unification_candidates(
     code = code_identity() if resident else ""
     subtrees_key = tuple(subtrees)
     if resident:
+        dto_digest = index.dto_digest()
         classes_digest = index.classes_digest()
         structure_digest = index.structure_digest()
     else:
+        dto_digest = ""
         classes_digest = ""
         structure_digest = ""
 
@@ -321,7 +379,9 @@ def collect_horizontal_unification_candidates(
             )
         )
 
-    def _motif_entries() -> tuple[tuple[str, str, int, int, str, str], ...]:
+    def _motif_entries_with_scopes() -> tuple[
+        frozenset[str], tuple[tuple[str, str, int, int, str, str], ...]
+    ]:
         motif_rows = _find_parallel_motif_clusters(
             index,
             subtrees,
@@ -333,7 +393,10 @@ def collect_horizontal_unification_candidates(
             edge_scope=_CrossModuleEdgeScope,
         )
         rows_out: list[tuple[str, str, int, int, str, str]] = []
+        scopes_out: set[str] = set()
         for row in motif_rows:
+            for scope_fqn, _loc, _callers in row.members:
+                scopes_out.add(scope_fqn)
             est_loc = row.estimated_removable_loc
             if row.is_local_only and est_loc < 8:
                 continue
@@ -348,11 +411,58 @@ def collect_horizontal_unification_candidates(
                     f"{row.relation} (sim={row.score:.2f}, {row.file_count} file(s))",
                 )
             )
-        return tuple(rows_out)
+        return frozenset(scopes_out), tuple(rows_out)
 
-    for entry in _cached_unification_stage(
-        "parallel_motif", root_text, code, subtrees_key, structure_digest, _motif_entries
-    ):
+    if resident:
+        motif_profiles = _extract_scope_motifs(index, subtrees, min_ops=3)
+        motif_input_digest = hashlib.blake2s(
+            pickle.dumps(
+                (
+                    index.class_hierarchy_digest(),
+                    tuple(
+                        (
+                            p.scope_fqn,
+                            p.rel_file,
+                            p.line,
+                            p.enclosing_cls,
+                            p.method_name,
+                            p.ordered_ops,
+                            tuple(sorted(p.loop_ops)),
+                        )
+                        for p in motif_profiles
+                    ),
+                ),
+                protocol=pickle.HIGHEST_PROTOCOL,
+            ),
+            digest_size=16,
+        ).hexdigest()
+        cached_motif: tuple[
+            frozenset[str], str, tuple[tuple[str, str, int, int, str, str], ...]
+        ] | None = ResidentRepoStore.get_unification_stage(
+            "parallel_motif_v2", root_text, code, subtrees_key, motif_input_digest
+        )
+        if cached_motif is not None and (
+            _callers_digest_for_scopes(index, cached_motif[0]) == cached_motif[1]
+        ):
+            motif_stage_entries = cached_motif[2]
+        else:
+            clustered_scopes, motif_stage_entries = _motif_entries_with_scopes()
+            ResidentRepoStore.put_unification_stage(
+                "parallel_motif_v2",
+                root_text,
+                code,
+                subtrees_key,
+                motif_input_digest,
+                (
+                    clustered_scopes,
+                    _callers_digest_for_scopes(index, clustered_scopes),
+                    motif_stage_entries,
+                ),
+            )
+    else:
+        _, motif_stage_entries = _motif_entries_with_scopes()
+
+    for entry in motif_stage_entries:
         _record(*entry)
 
     def _method_entries() -> tuple[tuple[str, str, int, int, str, str], ...]:
@@ -394,11 +504,13 @@ def collect_horizontal_unification_candidates(
         )
 
     for entry in _cached_unification_stage(
-        "dto_overlap", root_text, code, subtrees_key, classes_digest, _dto_entries
+        "dto_overlap", root_text, code, subtrees_key, dto_digest, _dto_entries
     ):
         _record(*entry)
 
-    converter_digest = index.converter_digest() if resident else ""
+    converter_digest = (
+        _converter_facts_digest(index, subtrees, dto_digest) if resident else ""
+    )
 
     def _converter_entries() -> tuple[tuple[str, str, int, int, str, str], ...]:
         return tuple(

@@ -701,6 +701,67 @@ class RepositoryQueryIndex(_QueryIndexScope):
             mod_record.super_calls,
         )
 
+    @staticmethod
+    def _dto_module_payload(mod_record: QueryModuleRecord) -> tuple[object, ...]:
+        return (
+            mod_record.import_name,
+            mod_record.source_path,
+            tuple(
+                (
+                    cls.fqn,
+                    cls.line_span,
+                    cls.raw_bases,
+                    cls.resolved_bases,
+                    cls.dataclass_flags,
+                    cls.dataclass_fields,
+                    cls.member_types,
+                    tuple((m[0], m[1]) for m in cls.members),
+                )
+                for cls in mod_record.classes
+            ),
+        )
+
+    @staticmethod
+    def _class_hierarchy_payload(mod_record: QueryModuleRecord) -> tuple[object, ...]:
+        return (
+            mod_record.import_name,
+            mod_record.source_path,
+            tuple(
+                (cls.fqn, cls.raw_bases, cls.resolved_bases)
+                for cls in mod_record.classes
+            ),
+        )
+
+    def dto_digest(self) -> str:
+        """Content digest over DTO class shapes (bases, dataclass fields, member types, lines)."""
+        hasher = hashlib.blake2s(digest_size=16)
+        for mod_record in self.modules:
+            src_digest = self._module_source_digest(mod_record.source_path)
+            hasher.update(
+                self._cached_shard_digest(
+                    "hdto",
+                    mod_record.source_path,
+                    src_digest,
+                    self._dto_module_payload(mod_record),
+                )
+            )
+        return hasher.hexdigest()
+
+    def class_hierarchy_digest(self) -> str:
+        """Content digest over every indexed class's FQN and declared/resolved bases."""
+        hasher = hashlib.blake2s(digest_size=16)
+        for mod_record in self.modules:
+            src_digest = self._module_source_digest(mod_record.source_path)
+            hasher.update(
+                self._cached_shard_digest(
+                    "hhier",
+                    mod_record.source_path,
+                    src_digest,
+                    self._class_hierarchy_payload(mod_record),
+                )
+            )
+        return hasher.hexdigest()
+
     def classes_digest(self) -> str:
         """Content digest over every indexed module's semantic class/symbol record."""
         hasher = hashlib.blake2s(digest_size=16)
@@ -725,7 +786,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
         return hasher.hexdigest()
 
     def state_shape_digest(self) -> str:
-        """Content digest over semantic module records, field accesses, and nonlocal-bearing sources."""
+        """Content digest over class hierarchy, `self.` field accesses, and nonlocal-bearing sources."""
         hasher = hashlib.blake2s(digest_size=16)
         fields_by_path = self.field_accesses_by_path
         summaries = self._summaries
@@ -735,36 +796,22 @@ class RepositoryQueryIndex(_QueryIndexScope):
             src_digest = summary.source_text.digest if summary is not None else ""
             hasher.update(
                 self._cached_shard_digest(
-                    "hmod",
+                    "hhier",
                     path_key,
                     src_digest,
-                    self._semantic_module_payload(mod_record),
+                    self._class_hierarchy_payload(mod_record),
                 )
             )
             field_entries = fields_by_path.get(path_key)
             if field_entries is not None:
-                hasher.update(
-                    self._cached_shard_digest("fields", path_key, src_digest, field_entries)
-                )
-            if summary is not None and "nonlocal" in summary.source_text.text:
+                self_sites = tuple(site for site in field_entries if site[4] == "self")
+                if self_sites:
+                    hasher.update(
+                        self._cached_shard_digest("sfields", path_key, src_digest, self_sites)
+                    )
+            if summary is not None and "nonlocal " in summary.source_text.text:
                 hasher.update(b"nl:")
                 hasher.update(src_digest.encode("utf-8"))
-        return hasher.hexdigest()
-
-    def converter_digest(self) -> str:
-        """Content digest over classes plus sources of modules calling any declared class name."""
-        class_short_names = frozenset(rec.short_name for rec in self.classes_by_fqn.values())
-        hasher = hashlib.blake2s(digest_size=16)
-        hasher.update(self.classes_digest().encode("ascii"))
-        call_sites_by_path = self.call_sites_by_path
-        for mod_record in self.modules:
-            path_key = mod_record.source_path
-            sites = call_sites_by_path.get(path_key)
-            if sites is None or any(site[0] in class_short_names for site in sites):
-                hasher.update(path_key.encode("utf-8"))
-                hasher.update(b"\0")
-                hasher.update(self._module_source_digest(path_key).encode("utf-8"))
-                hasher.update(b"\n")
         return hasher.hexdigest()
 
     @staticmethod
@@ -1383,6 +1430,10 @@ class RepositoryQueryIndex(_QueryIndexScope):
         """Do not build parameter votes until the chain decoder requests a parameter."""
         return self.inferred_param_types.get(parameter, default)
 
+    @cached_property
+    def _container_hops(self) -> dict[str, type[_ContainerHop]]:
+        return dict(_ContainerHop.__registry__)
+
     def _resolve_chain(
         self, chain: str, parameter_type: Callable[[str, str], str],
     ) -> str:
@@ -1408,8 +1459,9 @@ class RepositoryQueryIndex(_QueryIndexScope):
         else:
             return ""
 
+        container_hops = self._container_hops
         for hop in parts[1:]:
-            container_hop = _ContainerHop.__registry__.get(hop)
+            container_hop = container_hops.get(hop)
             if container_hop is not None:
                 cur_val, cur_elem = container_hop.through(cur_elem)
                 continue

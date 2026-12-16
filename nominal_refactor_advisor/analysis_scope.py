@@ -270,10 +270,6 @@ class AnalysisPathScope:
     def _report_path_inclusions_by_file_path(self) -> dict[str, bool]:
         return {}
 
-    @cached_property
-    def _report_path_inclusions_by_path(self) -> dict[Path, bool]:
-        return {}
-
     def includes_report_file_path(self, file_path: str) -> bool:
         cache = self._report_path_inclusions_by_file_path
         cached = cache.get(file_path)

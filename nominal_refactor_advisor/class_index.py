@@ -2127,6 +2127,29 @@ class CompactModuleClassHeader(CompactModuleIdentity):
         )
 
     @staticmethod
+    def headers_content_digest(
+        modules: tuple[ParsedModule, ...],
+        cache_dir: Path | None,
+    ) -> str | None:
+        """Content-addressed digest over every module's `CompactModuleClassHeaderFamily` signature."""
+        hasher = hashlib.blake2s(digest_size=16)
+        hasher.update(str(cache_dir).encode("utf-8"))
+        hasher.update(b"\0")
+        for module in modules:
+            if not module.has_family_batch(CompactModuleClassHeaderFamily):
+                return None
+            sig = module.family_batch(CompactModuleClassHeaderFamily).content_signature
+            if sig is None:
+                return None
+            hasher.update(module.module_name.encode("utf-8"))
+            hasher.update(b"\0")
+            hasher.update(module.resolved_file_path.encode("utf-8"))
+            hasher.update(b"\0")
+            hasher.update(sig.encode("ascii"))
+            hasher.update(b"\n")
+        return hasher.hexdigest()
+
+    @staticmethod
     @ScanCache.cached
     def from_modules(
         modules: tuple[ParsedModule, ...],
@@ -2140,9 +2163,29 @@ class CompactModuleClassHeader(CompactModuleIdentity):
             CollectedFamilyCacheContext.preload_family_batches(
                 modules, CompactModuleClassHeaderFamily
             )
-            return repository_settled_projections(
+            resident = ResidentRepoStore.is_enabled()
+            digest = (
+                CompactModuleClassHeader.headers_content_digest(modules, cache_dir)
+                if resident
+                else None
+            )
+            if digest is not None:
+                cached: tuple[CompactModuleClassHeader, ...] | None = (
+                    ResidentRepoStore.get_module_class_headers("headers", digest)
+                )
+                if cached is not None:
+                    return cached
+            settled = repository_settled_projections(
                 tuple(CompactModuleClassHeader.from_module(module) for module in modules)
             )
+            if resident:
+                if digest is None:
+                    digest = CompactModuleClassHeader.headers_content_digest(
+                        modules, cache_dir
+                    )
+                if digest is not None:
+                    ResidentRepoStore.put_module_class_headers("headers", digest, settled)
+            return settled
 
     @staticmethod
     def from_module(parsed_module: ParsedModule) -> CompactModuleClassHeader:
