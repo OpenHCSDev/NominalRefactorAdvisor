@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import cached_property
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 import hashlib
 from pathlib import Path
 import pickle
@@ -251,6 +251,30 @@ class HorizontalUnificationCandidate(SemanticRecord):
         )
 
 
+def _cached_unification_stage(
+    stage: str,
+    root_text: str,
+    code: str,
+    subtrees_key: tuple[str, ...],
+    input_digest: str,
+    compute: Callable[[], tuple[tuple[str, str, int, int, str, str], ...]],
+) -> tuple[tuple[str, str, int, int, str, str], ...]:
+    if not ResidentRepoStore.is_enabled():
+        return compute()
+    cached: tuple[tuple[str, str, int, int, str, str], ...] | None = (
+        ResidentRepoStore.get_unification_stage(
+            stage, root_text, code, subtrees_key, input_digest
+        )
+    )
+    if cached is not None:
+        return cached
+    computed = compute()
+    ResidentRepoStore.put_unification_stage(
+        stage, root_text, code, subtrees_key, input_digest, computed
+    )
+    return computed
+
+
 def collect_horizontal_unification_candidates(
     index: RepositoryQueryIndex,
     *,
@@ -263,6 +287,16 @@ def collect_horizontal_unification_candidates(
 
     candidates: list[HorizontalUnificationCandidate] = []
     seen: set[tuple[str, str]] = set()
+    resident = ResidentRepoStore.is_enabled()
+    root_text = str(index.root) if resident else ""
+    code = code_identity() if resident else ""
+    subtrees_key = tuple(subtrees)
+    if resident:
+        classes_digest = index.classes_digest()
+        structure_digest = index.structure_digest()
+    else:
+        classes_digest = ""
+        structure_digest = ""
 
     def _record(
         kind: str,
@@ -287,96 +321,149 @@ def collect_horizontal_unification_candidates(
             )
         )
 
-    motif_rows = _find_parallel_motif_clusters(
-        index,
-        subtrees,
-        target_filter="",
-        min_ops=3,
-        min_similarity=0.55,
-        min_cluster=2,
-        convergent_only=False,
-        edge_scope=_CrossModuleEdgeScope,
-    )
-    for row in motif_rows:
-        est_loc = row.estimated_removable_loc
-        if row.is_local_only and est_loc < 8:
-            continue
-        first_member = row.members[0][0] if row.members else "motif"
-        _record(
-            "parallel_motif",
-            first_member,
-            est_loc,
-            row.member_count,
-            "nra query parallel-paths .",
-            f"{row.relation} (sim={row.score:.2f}, {row.file_count} file(s))",
+    def _motif_entries() -> tuple[tuple[str, str, int, int, str, str], ...]:
+        motif_rows = _find_parallel_motif_clusters(
+            index,
+            subtrees,
+            target_filter="",
+            min_ops=3,
+            min_similarity=0.55,
+            min_cluster=2,
+            convergent_only=False,
+            edge_scope=_CrossModuleEdgeScope,
+        )
+        rows_out: list[tuple[str, str, int, int, str, str]] = []
+        for row in motif_rows:
+            est_loc = row.estimated_removable_loc
+            if row.is_local_only and est_loc < 8:
+                continue
+            first_member = row.members[0][0] if row.members else "motif"
+            rows_out.append(
+                (
+                    "parallel_motif",
+                    first_member,
+                    est_loc,
+                    row.member_count,
+                    "nra query parallel-paths .",
+                    f"{row.relation} (sim={row.score:.2f}, {row.file_count} file(s))",
+                )
+            )
+        return tuple(rows_out)
+
+    for entry in _cached_unification_stage(
+        "parallel_motif", root_text, code, subtrees_key, structure_digest, _motif_entries
+    ):
+        _record(*entry)
+
+    def _method_entries() -> tuple[tuple[str, str, int, int, str, str], ...]:
+        method_rows = _find_parallel_method_contracts(
+            index,
+            subtrees,
+            target_filter="",
+            min_cluster=2,
+        )
+        return tuple(
+            (
+                "parallel_methods",
+                f"def {mrow.method}({', '.join(mrow.params)})",
+                mrow.estimated_removable_loc,
+                mrow.member_count,
+                f"nra query parallel-paths {mrow.method} .",
+                f"{mrow.module_count} module(s), avg_sim={mrow.avg_body_similarity:.2f}",
+            )
+            for mrow in method_rows
+            if mrow.avg_body_similarity >= 0.25
         )
 
-    method_rows = _find_parallel_method_contracts(
-        index,
-        subtrees,
-        target_filter="",
-        min_cluster=2,
-    )
-    for mrow in method_rows:
-        if mrow.avg_body_similarity < 0.25:
-            continue
-        _record(
-            "parallel_methods",
-            f"def {mrow.method}({', '.join(mrow.params)})",
-            mrow.estimated_removable_loc,
-            mrow.member_count,
-            f"nra query parallel-paths {mrow.method} .",
-            f"{mrow.module_count} module(s), avg_sim={mrow.avg_body_similarity:.2f}",
+    for entry in _cached_unification_stage(
+        "parallel_methods", root_text, code, subtrees_key, structure_digest, _method_entries
+    ):
+        _record(*entry)
+
+    def _dto_entries() -> tuple[tuple[str, str, int, int, str, str], ...]:
+        return tuple(
+            (
+                "dto_overlap",
+                ", ".join(c.rsplit(".", 1)[-1] for c in dto_row.classes[:3]),
+                dto_row.estimated_removable_loc,
+                len(dto_row.classes),
+                "nra query parallel-paths .",
+                f"jaccard={dto_row.jaccard:.2f}, {len(dto_row.shared_fields)} shared typed field(s)",
+            )
+            for dto_row in find_dto_overlap_clusters(index, subtrees, target_filter="")
         )
 
-    for dto_row in find_dto_overlap_clusters(index, subtrees, target_filter=""):
-        short_names = ", ".join(c.rsplit(".", 1)[-1] for c in dto_row.classes[:3])
-        _record(
-            "dto_overlap",
-            short_names,
-            dto_row.estimated_removable_loc,
-            len(dto_row.classes),
-            "nra query parallel-paths .",
-            f"jaccard={dto_row.jaccard:.2f}, {len(dto_row.shared_fields)} shared typed field(s)",
+    for entry in _cached_unification_stage(
+        "dto_overlap", root_text, code, subtrees_key, classes_digest, _dto_entries
+    ):
+        _record(*entry)
+
+    converter_digest = index.converter_digest() if resident else ""
+
+    def _converter_entries() -> tuple[tuple[str, str, int, int, str, str], ...]:
+        return tuple(
+            (
+                "converter_chain",
+                conv_row.converter.rsplit(".", 1)[-1],
+                conv_row.estimated_removable_loc,
+                len(conv_row.copied_fields),
+                "nra query parallel-paths .",
+                f"{conv_row.source_type} -> {conv_row.target_type.rsplit('.', 1)[-1]} ({len(conv_row.copied_fields)} copied fields)",
+            )
+            for conv_row in find_converter_chains(index, subtrees, target_filter="")
         )
 
-    for conv_row in find_converter_chains(index, subtrees, target_filter=""):
-        short_conv = conv_row.converter.rsplit(".", 1)[-1]
-        _record(
-            "converter_chain",
-            short_conv,
-            conv_row.estimated_removable_loc,
-            len(conv_row.copied_fields),
-            "nra query parallel-paths .",
-            f"{conv_row.source_type} -> {conv_row.target_type.rsplit('.', 1)[-1]} ({len(conv_row.copied_fields)} copied fields)",
+    for entry in _cached_unification_stage(
+        "converter_chain", root_text, code, subtrees_key, converter_digest, _converter_entries
+    ):
+        _record(*entry)
+
+    state_digest = index.state_shape_digest() if resident else ""
+
+    def _state_entries() -> tuple[tuple[str, str, int, int, str, str], ...]:
+        return tuple(
+            (
+                "state_shape",
+                cluster.token,
+                max(cluster.owner_count - 1, 1) * max(len(cluster.shared_words), 2) * 2,
+                cluster.owner_count,
+                "nra query parallel-paths .",
+                f"shared slots: {', '.join(cluster.shared_words[:4])}",
+            )
+            for cluster, _groups in find_state_shape_clusters(index, subtrees, target_filter="")
         )
 
-    state_rows = find_state_shape_clusters(index, subtrees, target_filter="")
-    for cluster, _groups in state_rows:
-        est_loc = max(cluster.owner_count - 1, 1) * max(len(cluster.shared_words), 2) * 2
-        _record(
-            "state_shape",
-            cluster.token,
-            est_loc,
-            cluster.owner_count,
-            "nra query parallel-paths .",
-            f"shared slots: {', '.join(cluster.shared_words[:4])}",
-        )
+    for entry in _cached_unification_stage(
+        "state_shape", root_text, code, subtrees_key, state_digest, _state_entries
+    ):
+        _record(*entry)
 
-    all_classes = list(index.classes_by_fqn.values())
-    if len(all_classes) >= 2:
+    def _shared_entries() -> tuple[tuple[str, str, int, int, str, str], ...]:
+        all_classes = list(index.classes_by_fqn.values())
+        if len(all_classes) < 2:
+            return ()
         blocks = SharedDeclarations(index, MemberKind, all_classes).blocks(2)
-        for block in blocks[:limit]:
-            est_loc = block.weighted_copies * 3
-            decl_names = ", ".join(decl.name for decl in block.declarations[:3])
-            _record(
+        return tuple(
+            (
                 "shared_members",
-                decl_names or "shared_block",
-                est_loc,
+                ", ".join(decl.name for decl in block.declarations[:3]) or "shared_block",
+                block.weighted_copies * 3,
                 len(block.classes),
                 block.command or "nra query shared-members .",
                 f"{len(block.declarations)} shared decl(s) across {len(block.classes)} class(es)",
             )
+            for block in blocks[:limit]
+        )
+
+    for entry in _cached_unification_stage(
+        f"shared_members:{limit}",
+        root_text,
+        code,
+        subtrees_key,
+        classes_digest,
+        _shared_entries,
+    ):
+        _record(*entry)
 
     candidates.sort(
         key=lambda item: (-item.estimated_removable_loc, -item.member_count, item.title)

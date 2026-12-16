@@ -545,6 +545,11 @@ class PythonModuleInputs(ABC):
         )
 
 
+@ScanCache.cached
+def _scan_cached_resolve_path(path_text: str) -> Path:
+    return Path(path_text).resolve()
+
+
 class FilesystemPythonModuleInputs(PythonModuleInputs):
     """Direct invocations use the existing filesystem/discovery authorities."""
 
@@ -562,6 +567,8 @@ class FilesystemPythonModuleInputs(PythonModuleInputs):
         return FileStat(path=str(path.absolute()), mtime_ns=status.st_mtime_ns, size=status.st_size)
 
     def normalized_path(self, path: Path) -> Path:
+        if ScanCache.active() is not None:
+            return _scan_cached_resolve_path(os.fspath(path))
         return path.resolve()
 
     def is_file(self, path: Path) -> bool:
@@ -4454,19 +4461,24 @@ class CollectedFamilyCacheContext(ModulePathRecord):
         ] = {}
         module_caches = [module.collected_family_cache for module in modules]
         module_cache_dirs = [cache.family_cache_dir for cache in module_caches]
-        cached_tokens: dict[tuple[str, str, str, object, str], str] = {}
+        mod_keys: list[tuple[str, str, str] | None] = []
+        mod_sig_buckets: list[dict[object, str] | None] = []
         if resident_enabled:
-            token_keys: list[tuple[str, str, str, object, str]] = []
+            lookup_mod_keys: list[tuple[str, str, str]] = []
+            lookup_indices: list[int] = []
             for idx, cache in enumerate(module_caches):
                 if module_cache_dirs[idx] is None:
+                    mod_keys.append(None)
                     continue
-                id_path = cache.identity_path_text
-                mod_name = cache.module_name
-                src_sig = cache.source_signature
-                for family in unique_families:
-                    token_keys.append((id_path, mod_name, src_sig, family, ""))
-            if token_keys:
-                cached_tokens = ResidentRepoStore.get_family_tokens_many(token_keys)
+                mkey = (cache.identity_path_text, cache.module_name, cache.source_signature)
+                mod_keys.append(mkey)
+                lookup_mod_keys.append(mkey)
+                lookup_indices.append(idx)
+            mod_sig_buckets = [None] * len(module_caches)
+            if lookup_mod_keys:
+                fetched_buckets = ResidentRepoStore.get_module_family_sigs_many(lookup_mod_keys)
+                for idx, bucket in zip(lookup_indices, fetched_buckets, strict=True):
+                    mod_sig_buckets[idx] = bucket
         pending_ram_sigs: list[
             tuple[
                 type[CollectedFamily[object]],
@@ -4479,6 +4491,7 @@ class CollectedFamilyCacheContext(ModulePathRecord):
             ]
         ] = []
         new_tokens: list[tuple[tuple[str, str, str, object, str], str]] = []
+        mod_sigs_to_put: list[tuple[tuple[str, str, str], object, str]] = []
         for family in unique_families:
             if family in sigs_by_family or family in exceeded_families:
                 continue
@@ -4496,6 +4509,13 @@ class CollectedFamilyCacheContext(ModulePathRecord):
             ] = []
             exceeded = False
             for idx, module in enumerate(modules):
+                if resident_enabled:
+                    bucket = mod_sig_buckets[idx]
+                    if bucket is not None:
+                        direct_sig = bucket.get(family)
+                        if direct_sig is not None:
+                            signatures[idx] = direct_sig
+                            continue
                 if module.has_family_batch(family):
                     sig = module.family_batch(family).content_signature
                     signatures[idx] = sig
@@ -4504,6 +4524,10 @@ class CollectedFamilyCacheContext(ModulePathRecord):
                         if len(missing) > compute_missing_max:
                             exceeded = True
                             break
+                    elif resident_enabled:
+                        mod_key = mod_keys[idx]
+                        if mod_key is not None:
+                            mod_sigs_to_put.append((mod_key, family, sig))
                     continue
                 cache_dir = module_cache_dirs[idx]
                 if cache_dir is None:
@@ -4522,7 +4546,9 @@ class CollectedFamilyCacheContext(ModulePathRecord):
                     "",
                 )
                 token: str | None = (
-                    cached_tokens.get(token_key) if resident_enabled else None
+                    ResidentRepoStore.get_family_token(*token_key)
+                    if resident_enabled
+                    else None
                 )
                 if token is None:
                     if schema_by_family is None:
@@ -4568,6 +4594,9 @@ class CollectedFamilyCacheContext(ModulePathRecord):
                 ram_sig = ram_sigs.get(token)
                 if ram_sig is not None:
                     sigs_by_family[family][idx] = ram_sig
+                    mod_key = mod_keys[idx]
+                    if mod_key is not None:
+                        mod_sigs_to_put.append((mod_key, family, ram_sig))
                 else:
                     by_dir.setdefault(cache_dir, []).append(
                         (family, idx, module, cache, identity, token)
@@ -4588,6 +4617,9 @@ class CollectedFamilyCacheContext(ModulePathRecord):
                     sigs_by_family[family][idx] = sig
                     if resident_enabled:
                         ram_sigs_to_put.append((token, sig))
+                        mod_key = mod_keys[idx]
+                        if mod_key is not None:
+                            mod_sigs_to_put.append((mod_key, family, sig))
                     continue
                 if token[:2] in legacy_shards:
                     if identity is None:
@@ -4615,6 +4647,9 @@ class CollectedFamilyCacheContext(ModulePathRecord):
                     backfill.append((token, sig))
                     if resident_enabled:
                         ram_sigs_to_put.append((token, sig))
+                        mod_key = mod_keys[idx]
+                        if mod_key is not None:
+                            mod_sigs_to_put.append((mod_key, family, sig))
                 else:
                     fam_missing = missing_by_family[family]
                     fam_missing.append((idx, module))
@@ -4625,6 +4660,9 @@ class CollectedFamilyCacheContext(ModulePathRecord):
                 _FamilySignatureIndex.record_many(cache_dir, backfill)
             if ram_sigs_to_put:
                 ResidentRepoStore.put_family_signatures_many(ram_sigs_to_put)
+
+        if mod_sigs_to_put:
+            ResidentRepoStore.put_module_family_sigs_many(mod_sigs_to_put)
 
         for family, signatures in sigs_by_family.items():
             if family not in exceeded_families:

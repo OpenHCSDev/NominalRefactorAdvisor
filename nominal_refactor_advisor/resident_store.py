@@ -208,21 +208,28 @@ class _BoundedLRU[K, V]:
 
     def get(self, key: K) -> V | None:
         with self._lock:
-            value = self._entries.get(key)
-            if value is not None:
-                self._entries.move_to_end(key)
+            entries = self._entries
+            value = entries.get(key)
+            if value is not None and len(entries) >= self._capacity:
+                entries.move_to_end(key)
             return value
 
     def get_many(self, keys: Sequence[K]) -> dict[K, V]:
         found: dict[K, V] = {}
         with self._lock:
             entries = self._entries
+            touch = len(entries) >= self._capacity
             for key in keys:
                 value = entries.get(key)
                 if value is not None:
-                    entries.move_to_end(key)
+                    if touch:
+                        entries.move_to_end(key)
                     found[key] = value
         return found
+
+    def values_snapshot(self) -> tuple[V, ...]:
+        with self._lock:
+            return tuple(self._entries.values())
 
     def put(self, key: K, value: V) -> None:
         with self._lock:
@@ -269,6 +276,14 @@ class ResidentRepoStore:
     _family_batches: ClassVar[_BoundedLRU[tuple[str, str], object]] = _BoundedLRU(200_000)
     _family_signatures: ClassVar[_BoundedLRU[str, str]] = _BoundedLRU(200_000)
     _family_tokens: ClassVar[_BoundedLRU[tuple[str, str, str, object, str], str]] = _BoundedLRU(200_000)
+    _module_family_sigs: ClassVar[_BoundedLRU[tuple[str, str, str], dict[object, str]]] = _BoundedLRU(8192)
+    _class_family_indexes: ClassVar[
+        _BoundedLRU[tuple[int, ...], tuple[tuple[object, ...], frozenset[int], object]]
+    ] = _BoundedLRU(4)
+    _query_shard_digests: ClassVar[_BoundedLRU[tuple[str, str, str], bytes]] = _BoundedLRU(16384)
+    _unification_stages: ClassVar[
+        _BoundedLRU[tuple[str, str, str, tuple[str, ...], str], object]
+    ] = _BoundedLRU(64)
     _type_comparisons: ClassVar[_BoundedLRU[tuple[object, str, str, object], tuple[object, object]]] = _BoundedLRU(32)
 
     @classmethod
@@ -287,6 +302,10 @@ class ResidentRepoStore:
         cls._family_batches = _BoundedLRU(family_batch_capacity)
         cls._family_signatures = _BoundedLRU(family_signature_capacity)
         cls._family_tokens = _BoundedLRU(family_signature_capacity)
+        cls._module_family_sigs = _BoundedLRU(query_record_capacity)
+        cls._class_family_indexes = _BoundedLRU(4)
+        cls._query_shard_digests = _BoundedLRU(query_record_capacity * 2)
+        cls._unification_stages = _BoundedLRU(max(unification_capacity * 2, 64))
         cls._type_comparisons = _BoundedLRU(32)
         cls._enabled = True
 
@@ -461,6 +480,112 @@ class ResidentRepoStore:
         cls._family_signatures.put_many(pairs)
 
     @classmethod
+    def get_module_family_sigs_many(
+        cls,
+        mod_keys: Sequence[tuple[str, str, str]],
+    ) -> list[dict[object, str] | None]:
+        if not cls._enabled:
+            return [None] * len(mod_keys)
+        cache = cls._module_family_sigs
+        with cache._lock:
+            entries = cache._entries
+            return [entries.get(key) for key in mod_keys]
+
+    @classmethod
+    def put_module_family_sigs_many(
+        cls,
+        updates: Sequence[tuple[tuple[str, str, str], object, str]],
+    ) -> None:
+        if not cls._enabled or not updates:
+            return
+        cache = cls._module_family_sigs
+        with cache._lock:
+            entries = cache._entries
+            cap = cache._capacity
+            for mod_key, family, sig in updates:
+                bucket = entries.get(mod_key)
+                if bucket is None:
+                    bucket = {}
+                    entries[mod_key] = bucket
+                bucket[family] = sig
+            while len(entries) > cap:
+                entries.popitem(last=False)
+
+    @classmethod
+    def get_class_family_index(
+        cls,
+        key: tuple[int, ...],
+    ) -> tuple[tuple[object, ...], frozenset[int], object] | None:
+        if not cls._enabled:
+            return None
+        return cls._class_family_indexes.get(key)
+
+    @classmethod
+    def iter_class_family_indexes(
+        cls,
+    ) -> tuple[tuple[tuple[object, ...], frozenset[int], object], ...]:
+        if not cls._enabled:
+            return ()
+        return cls._class_family_indexes.values_snapshot()
+
+    @classmethod
+    def put_class_family_index(
+        cls,
+        key: tuple[int, ...],
+        entry: tuple[tuple[object, ...], frozenset[int], object],
+    ) -> None:
+        if not cls._enabled:
+            return
+        cls._class_family_indexes.put(key, entry)
+
+    @classmethod
+    def get_query_shard_digest(
+        cls, tag: str, path_key: str, source_digest: str
+    ) -> bytes | None:
+        if not cls._enabled:
+            return None
+        return cls._query_shard_digests.get((tag, path_key, source_digest))
+
+    @classmethod
+    def put_query_shard_digest(
+        cls, tag: str, path_key: str, source_digest: str, digest: bytes
+    ) -> None:
+        if not cls._enabled:
+            return
+        cls._query_shard_digests.put((tag, path_key, source_digest), digest)
+
+    @classmethod
+    def get_unification_stage[ResultT](
+        cls,
+        stage: str,
+        root_text: str,
+        code: str,
+        subtrees: tuple[str, ...],
+        input_digest: str,
+    ) -> ResultT | None:
+        if not cls._enabled:
+            return None
+        return cls._unification_stages.get(  # type: ignore[return-value]
+            (stage, root_text, code, subtrees, input_digest)
+        )
+
+    @classmethod
+    def put_unification_stage(
+        cls,
+        stage: str,
+        root_text: str,
+        code: str,
+        subtrees: tuple[str, ...],
+        input_digest: str,
+        value: object,
+    ) -> None:
+        if not cls._enabled:
+            return
+        cls._unification_stages.put(
+            (stage, root_text, code, subtrees, input_digest), value
+        )
+
+    @classmethod
     def get_type_comparison[ResultT](
         cls,
         fork_point: object,
@@ -501,6 +626,10 @@ class ResidentRepoStore:
             + cls._family_batches.clear()
             + cls._family_signatures.clear()
             + cls._family_tokens.clear()
+            + cls._module_family_sigs.clear()
+            + cls._class_family_indexes.clear()
+            + cls._query_shard_digests.clear()
+            + cls._unification_stages.clear()
             + cls._type_comparisons.clear()
         )
         if evicted > 0:

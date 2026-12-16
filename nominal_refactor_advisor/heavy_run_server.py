@@ -292,7 +292,7 @@ class _ResidentSlot:
         return self._active_job_id
 
     def caller_is_dead(self) -> bool:
-        return self.caller is not None and not self.caller.is_alive()
+        return self.caller is not None and self.caller.is_alive() is False
 
     def wedged_past(self, now: float, timeout_seconds: float) -> bool:
         return self.interrupted_at > 0.0 and (now - self.interrupted_at) >= timeout_seconds
@@ -389,7 +389,7 @@ class _ResidentPool(_WorkerTarget):
         for idx in range(len(self._pending) - 1, -1, -1):
             pending_job = self._pending[idx]
             caller = pending_job.request.caller
-            if caller is not None and not caller.is_alive():
+            if caller is not None and caller.is_alive() is False:
                 del self._pending[idx]
                 self._last_reported_ahead.pop(pending_job.job_id, None)
                 self._server._resolve_cancelled(pending_job.job_id)
@@ -401,7 +401,7 @@ class _ResidentPool(_WorkerTarget):
             head = self._pending[0]
             caller = head.request.caller
             if self._server._is_cancelled_or_done(head.job_id) or (
-                caller is not None and not caller.is_alive()
+                caller is not None and caller.is_alive() is False
             ):
                 self._pending.popleft()
                 self._last_reported_ahead.pop(head.job_id, None)
@@ -527,6 +527,7 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
     _server_type = "nra-heavy-run"
     idle_seconds: ClassVar[float] = 180.0
     interrupt_timeout_seconds: ClassVar[float] = 5.0
+    wedged_interrupt_grace_seconds: ClassVar[float] = 15.0
     terminated_settle_seconds: ClassVar[float] = 2.0
     kept_reports: ClassVar[int] = 4
     kept_baselines: ClassVar[int] = 8
@@ -628,7 +629,10 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
     def _resident_watchdog_loop(self) -> None:
         """Monitor host memory outside single-threaded resident workers; shed or cancel on pressure."""
         while not self._stop_watchdog.wait(self.resident_watchdog_seconds):
-            self._resident_pool.reap_wedged_and_abandoned(self.interrupt_timeout_seconds)
+            with self._sending:
+                self._resident_pool.reap_wedged_and_abandoned(
+                    self.wedged_interrupt_grace_seconds
+                )
             try:
                 memory = HostMemory.read()
             except OSError:

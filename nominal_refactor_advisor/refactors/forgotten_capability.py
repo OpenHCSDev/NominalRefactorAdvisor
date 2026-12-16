@@ -448,8 +448,45 @@ def _pair_candidates(
             return
     members_cache: dict[str, tuple[str, ...]] = {}
     non_dunder_cache: dict[str, frozenset[str]] = {}
-    base_data: list[tuple[str, tuple[str, ...], frozenset[str]]] = []
-    relevant_mixins: set[str] | None = set() if in_scope_paths is not None else None
+    hoistable_cache: dict[str, bool] = {}
+
+    def _mixin_is_hoistable(sym: str) -> bool:
+        cached = hoistable_cache.get(sym)
+        if cached is not None:
+            return cached
+        mixin_cls = classes.get(sym)
+        val = mixin_cls is not None and _is_hoistable_mixin(mixin_cls)
+        hoistable_cache[sym] = val
+        return val
+
+    def _candidates_for_base(
+        base_symbol: str,
+        members: tuple[str, ...],
+        candidate_mixins: frozenset[str],
+    ) -> list[ForgottenCapabilityCandidate]:
+        if not candidate_mixins:
+            return []
+        holder_counts: dict[str, int] = defaultdict(int)
+        for member in members:
+            for ancestor in class_index.ancestor_symbols(member):
+                holder_counts[ancestor] += 1
+        found: list[ForgottenCapabilityCandidate] = []
+        for mixin_symbol in sorted(candidate_mixins):
+            if (
+                _MIN_HOLDERS <= holder_counts[mixin_symbol] < len(members)
+                and _mixin_is_hoistable(mixin_symbol)
+            ):
+                candidate = ForgottenCapabilityCandidate.for_pair(
+                    class_index,
+                    base_symbol,
+                    mixin_symbol,
+                    members_cache=members_cache,
+                    non_dunder_cache=non_dunder_cache,
+                    is_discriminated=is_discriminated,
+                )
+                if candidate is not None:
+                    found.append(candidate)
+        return found
 
     if in_scope_paths is not None:
         in_scope_syms = {
@@ -462,9 +499,11 @@ def _pair_candidates(
             for anc in class_index.ancestor_symbols(sym):
                 if anc in classes:
                     touching_bases.add(anc)
-        assert relevant_mixins is not None
-        relevant_mixins.update(in_scope_syms)
         seen_bases: set[str] = set()
+        touching_results: list[ForgottenCapabilityCandidate] = []
+        supersession_mixins: set[str] = {
+            sym for sym in in_scope_syms if _mixin_is_hoistable(sym)
+        }
         for base_symbol in sorted(touching_bases):
             seen_bases.add(base_symbol)
             base_cls = classes[base_symbol]
@@ -480,18 +519,21 @@ def _pair_candidates(
                 if symbol in classes
                 for listed_base in classes[symbol].resolved_base_symbols
             )
-            relevant_mixins.update(listed)
-            base_data.append((base_symbol, members, listed))
-        if not relevant_mixins:
+            found = _candidates_for_base(base_symbol, members, listed)
+            if found:
+                touching_results.extend(found)
+                for cand in found:
+                    supersession_mixins.add(cand.mixin.symbol)
+        if not supersession_mixins:
+            yield from touching_results
             return
         extra_bases: set[str] = set()
-        for m_sym in relevant_mixins:
-            if m_sym not in classes or not _is_hoistable_mixin(classes[m_sym]):
-                continue
+        for m_sym in supersession_mixins:
             for desc_sym in class_index.descendant_symbols(m_sym):
                 for anc in class_index.ancestor_symbols(desc_sym):
                     if anc not in seen_bases and anc in classes:
                         extra_bases.add(anc)
+        extra_results: list[ForgottenCapabilityCandidate] = []
         for base_symbol in sorted(extra_bases):
             base_cls = classes[base_symbol]
             descendants = class_index.descendant_symbols(base_symbol)
@@ -506,65 +548,36 @@ def _pair_candidates(
                 if symbol in classes
                 for listed_base in classes[symbol].resolved_base_symbols
             )
-            if not (listed & relevant_mixins):
-                continue
-            base_data.append((base_symbol, members, listed))
-        base_data.sort(key=lambda item: item[0])
-    else:
-        for base_symbol in sorted(classes):
-            base_cls = classes[base_symbol]
-            descendants = class_index.descendant_symbols(base_symbol)
-            if len(descendants) <= _MIN_HOLDERS:
-                continue
-            if not _is_family_base(base_cls):
-                continue
-            members = _family_members(class_index, base_symbol, members_cache)
-            if len(members) <= _MIN_HOLDERS:
-                continue
-            listed = frozenset(
-                listed_base
-                for symbol in descendants
-                if symbol in classes
-                for listed_base in classes[symbol].resolved_base_symbols
-            )
-            base_data.append((base_symbol, members, listed))
-
-    hoistable_cache: dict[str, bool] = {}
-
-    def _mixin_is_hoistable(sym: str) -> bool:
-        cached = hoistable_cache.get(sym)
-        if cached is not None:
-            return cached
-        mixin_cls = classes.get(sym)
-        val = mixin_cls is not None and _is_hoistable_mixin(mixin_cls)
-        hoistable_cache[sym] = val
-        return val
-
-    for base_symbol, members, listed in base_data:
-        candidate_mixins = (
-            listed & relevant_mixins if relevant_mixins is not None else listed
+            candidate_mixins = listed & supersession_mixins
+            if candidate_mixins:
+                extra_results.extend(_candidates_for_base(base_symbol, members, candidate_mixins))
+        if not extra_results:
+            yield from touching_results
+            return
+        combined = sorted(
+            (*touching_results, *extra_results),
+            key=lambda cand: (cand.base.symbol, cand.mixin.symbol),
         )
-        if not candidate_mixins:
+        yield from combined
+        return
+
+    for base_symbol in sorted(classes):
+        base_cls = classes[base_symbol]
+        descendants = class_index.descendant_symbols(base_symbol)
+        if len(descendants) <= _MIN_HOLDERS:
             continue
-        holder_counts: dict[str, int] = defaultdict(int)
-        for member in members:
-            for ancestor in class_index.ancestor_symbols(member):
-                holder_counts[ancestor] += 1
-        for mixin_symbol in sorted(candidate_mixins):
-            if (
-                _MIN_HOLDERS <= holder_counts[mixin_symbol] < len(members)
-                and _mixin_is_hoistable(mixin_symbol)
-            ):
-                candidate = ForgottenCapabilityCandidate.for_pair(
-                    class_index,
-                    base_symbol,
-                    mixin_symbol,
-                    members_cache=members_cache,
-                    non_dunder_cache=non_dunder_cache,
-                    is_discriminated=is_discriminated,
-                )
-                if candidate is not None:
-                    yield candidate
+        if not _is_family_base(base_cls):
+            continue
+        members = _family_members(class_index, base_symbol, members_cache)
+        if len(members) <= _MIN_HOLDERS:
+            continue
+        listed = frozenset(
+            listed_base
+            for symbol in descendants
+            if symbol in classes
+            for listed_base in classes[symbol].resolved_base_symbols
+        )
+        yield from _candidates_for_base(base_symbol, members, listed)
 
 
 def forgotten_capability_candidates(

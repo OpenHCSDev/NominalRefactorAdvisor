@@ -49,6 +49,7 @@ from typing import (
 )
 
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from nominal_refactor_advisor.resident_store import ResidentRepoStore
 from nominal_refactor_advisor.annotation_semantics import (
     NOMINAL_ANNOTATION_SOURCE_AUTHORITY,
 )
@@ -3503,14 +3504,7 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
     ) -> Self:
         """Join complete class declarations without collecting unrelated analyses."""
 
-        cache_dir = next(
-            (m.family_cache_dir for m in modules if m.family_cache_dir is not None),
-            None,
-        )
-        with suspend_cyclic_gc(), InstalledModule.cached_if_unset(cache_dir):
-            return build_compact_class_family_index(
-                CompactModuleClassHeader.from_modules(modules)
-            )
+        return cast(Self, _compact_class_family_index_from_modules(modules))
 
     def projected(
         self,
@@ -10258,6 +10252,20 @@ class CompactClassFamilyIndexBuilder:
 
 
 @ScanCache.cached
+def _compact_class_family_index_from_modules(
+    modules: tuple[ParsedModule, ...],
+) -> CompactClassFamilyIndex:
+    cache_dir = next(
+        (m.family_cache_dir for m in modules if m.family_cache_dir is not None),
+        None,
+    )
+    with suspend_cyclic_gc(), InstalledModule.cached_if_unset(cache_dir):
+        return build_compact_class_family_index(
+            CompactModuleClassHeader.from_modules(modules)
+        )
+
+
+@ScanCache.cached
 def _compact_class_family_index_by_projection_ids() -> dict[
     tuple[int, ...],
     tuple[tuple[CompactModuleClassHeader, ...], frozenset[int], CompactClassFamilyIndex],
@@ -10272,14 +10280,33 @@ def _remember_compact_class_family_index(
     projections: tuple[CompactModuleClassHeader, ...],
     index: CompactClassFamilyIndex,
 ) -> None:
-    if ScanCache.active() is None:
-        return
     key = tuple(id(projection) for projection in projections)
-    _compact_class_family_index_by_projection_ids()[key] = (
-        projections,
-        frozenset(key),
-        index,
-    )
+    entry = (projections, frozenset(key), index)
+    if ScanCache.active() is not None:
+        _compact_class_family_index_by_projection_ids()[key] = entry
+    if ResidentRepoStore.is_enabled():
+        ResidentRepoStore.put_class_family_index(key, entry)
+
+
+def _best_base_class_family_index(
+    key: tuple[int, ...],
+    candidates: Iterable[
+        tuple[tuple[CompactModuleClassHeader, ...], frozenset[int], CompactClassFamilyIndex]
+    ],
+) -> tuple[tuple[CompactModuleClassHeader, ...], CompactClassFamilyIndex] | None:
+    best_diff = 65
+    best_entry: tuple[tuple[CompactModuleClassHeader, ...], CompactClassFamilyIndex] | None = None
+    key_len = len(key)
+    for base_projs, base_ids, base_index in candidates:
+        if abs(key_len - len(base_projs)) > 64:
+            continue
+        diff_count = sum(1 for item_id in key if item_id not in base_ids)
+        if diff_count < best_diff:
+            best_diff = diff_count
+            best_entry = (base_projs, base_index)
+            if diff_count == 0:
+                break
+    return best_entry
 
 
 @ScanCache.scope()
@@ -10287,33 +10314,47 @@ def build_compact_class_family_index(projections: Sequence[CompactModuleClassHea
     """The exact inheritance graph of AST-free per-module facts, built once per
     projection sequence that holds its views."""
 
-    if ScanCache.active() is not None:
-        cache = _compact_class_family_index_by_projection_ids()
+    active_scan = ScanCache.active() is not None
+    resident = ResidentRepoStore.is_enabled()
+    if active_scan or resident:
         key = tuple(id(projection) for projection in projections)
-        cached = cache.get(key)
-        if cached is not None:
-            return cached[2]
-        if cache:
-            best_diff = 65
-            best_entry: tuple[tuple[CompactModuleClassHeader, ...], CompactClassFamilyIndex] | None = None
-            key_len = len(key)
-            for base_projs, base_ids, base_index in cache.values():
-                if abs(key_len - len(base_projs)) > 64:
-                    continue
-                diff_count = sum(1 for item_id in key if item_id not in base_ids)
-                if diff_count < best_diff:
-                    best_diff = diff_count
-                    best_entry = (base_projs, base_index)
-                    if diff_count == 0:
-                        break
-            if best_entry is not None:
-                base_projs, base_index = best_entry
-                proj_tuple = (
-                    projections if isinstance(projections, tuple) else tuple(projections)
+        cache = _compact_class_family_index_by_projection_ids() if active_scan else None
+        if cache is not None:
+            cached = cache.get(key)
+            if cached is not None:
+                return cached[2]
+        if resident:
+            res_hit = ResidentRepoStore.get_class_family_index(key)
+            if res_hit is not None:
+                res_index = cast(CompactClassFamilyIndex, res_hit[2])
+                if cache is not None:
+                    cache[key] = (
+                        cast(tuple[CompactModuleClassHeader, ...], res_hit[0]),
+                        res_hit[1],
+                        res_index,
+                    )
+                return res_index
+        base_candidates: list[
+            tuple[tuple[CompactModuleClassHeader, ...], frozenset[int], CompactClassFamilyIndex]
+        ] = list(cache.values()) if cache else []
+        if resident:
+            for item in ResidentRepoStore.iter_class_family_indexes():
+                base_candidates.append(
+                    (
+                        cast(tuple[CompactModuleClassHeader, ...], item[0]),
+                        item[1],
+                        cast(CompactClassFamilyIndex, item[2]),
+                    )
                 )
-                return base_index.projected(base_projs, proj_tuple)
+        best_entry = _best_base_class_family_index(key, base_candidates) if base_candidates else None
+        if best_entry is not None:
+            base_projs, base_index = best_entry
+            proj_tuple = (
+                projections if isinstance(projections, tuple) else tuple(projections)
+            )
+            return base_index.projected(base_projs, proj_tuple)
     built = SequenceViews.of(projections).view(_built_class_family_index)
-    if ScanCache.active() is not None:
+    if active_scan or resident:
         proj_tuple = projections if isinstance(projections, tuple) else tuple(projections)
         _remember_compact_class_family_index(proj_tuple, built)
     return built
