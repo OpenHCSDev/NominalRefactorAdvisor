@@ -2149,6 +2149,21 @@ class PatternId(IntEnum):
         ),
     )
 
+    REDUNDANT_PROTOCOL = _pattern(
+        stable_id=165,
+        display_name="Dead or Single-Owner Protocol / Thin Contract Class",
+        required_relation=(
+            "Do not keep an unreferenced Protocol or a single-owner Protocol whose sole "
+            "covering concrete/parent owner is already acyclically importable; rewrite type "
+            "annotations directly to the real owner and delete the ceremony class or emptied "
+            "thin contract module (`CollapseProtocolOperation`)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.NOMINAL_IDENTITY,
+            CapabilityTag.TYPE_LINEAGE,
+        ),
+    )
+
     is_micro_split: bool
 
     def __new__(
