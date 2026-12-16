@@ -299,16 +299,61 @@ def _is_pure_abstract_contract_abc(
     return bool(inspector.required_methods or inspector.required_attrs)
 
 
-def _subscript_base_args_source(
+def _base_generic_typevar_items(
     base: ast.expr,
-    header: ClassHeaderSpanSourceAuthority,
-) -> str:
-    """Return generic argument text for `Contract[T, U]` -> `'T, U'`, or `''` if unsubscripted."""
-    return _ProtocolAstChecks.subscript_base_args_source(base, header)
+    typevar_names: frozenset[str],
+) -> tuple[str, ...]:
+    """Return ordered generic type-variable parameter items carried by `base` (e.g. `('T',)` or `('*Ts',)`)."""
+    return _ProtocolAstChecks.subscript_typevar_items(base, typevar_names)
 
 
-def _has_subscripted_base(base: ast.expr) -> bool:
-    return _ProtocolAstChecks.has_subscript(base)
+def _base_is_direct_typevar_passthrough(
+    base: ast.expr,
+    typevar_names: frozenset[str],
+) -> bool:
+    """True when `base` subscripts its contract with distinct bare (or `*`-unpacked) TypeVars 1:1."""
+    return _ProtocolAstChecks.subscript_is_direct_typevar_passthrough(base, typevar_names)
+
+
+def _module_scoped_typevar_names(
+    snapshot: CodemodSourceSnapshot,
+    file_path: str,
+) -> frozenset[str]:
+    """Collect `TypeVar`/`ParamSpec`/`TypeVarTuple` names declared in or imported into `file_path`."""
+    projections = snapshot.compact_class_projections
+    target_proj = next((proj for proj in projections if proj.file_path == file_path), None)
+    if target_proj is None:
+        parsed = snapshot.parsed_module_for_source_path(file_path)
+        return _module_typevar_names(parsed.module)
+    all_tv_symbols = {"typing.AnyStr"} | {
+        f"{proj.module_name}.{tv}"
+        for proj in projections
+        for tv in proj.type_variable_names
+    }
+    in_scope = set(target_proj.type_variable_names)
+    aliases_by_module = {
+        proj.module_name: {
+            **dict(proj.type_checking_import_aliases),
+            **dict(proj.import_aliases),
+        }
+        for proj in projections
+    }
+    for local_name, target in aliases_by_module.get(target_proj.module_name, {}).items():
+        current = target
+        seen: set[str] = set()
+        while current not in seen:
+            if current in all_tv_symbols:
+                in_scope.add(local_name)
+                break
+            seen.add(current)
+            mod_name, dot, sym_name = current.rpartition(".")
+            if not dot:
+                break
+            next_target = aliases_by_module.get(mod_name, {}).get(sym_name)
+            if not next_target:
+                break
+            current = next_target
+    return frozenset(in_scope)
 
 
 def _direct_abstract_method_nodes(
@@ -904,6 +949,7 @@ class _ProtocolAstChecks(ast.NodeVisitor):
         self._type_param_names: set[str] = set()
         self._matched_name_nodes: list[ast.Name] = []
         self._matched_name_ids: set[str] = set()
+        self._starred_name_ids: set[str] = set()
         self._ann_mentioned = False
         self._wrapped_field = ""
         self._self_attr = ""
@@ -949,6 +995,13 @@ class _ProtocolAstChecks(ast.NodeVisitor):
 
     def visit_Tuple(self, node: ast.Tuple) -> None:
         self._tuple_elts = tuple(node.elts)
+        if self._walk_deep:
+            super().generic_visit(node)
+
+    def visit_Starred(self, node: ast.Starred) -> None:
+        starred_id = _CollapseAstProbe().name_id(node.value)
+        if starred_id is not None and starred_id in self._allowed_names:
+            self._starred_name_ids.add(starred_id)
         if self._walk_deep:
             super().generic_visit(node)
 
@@ -1061,13 +1114,6 @@ class _ProtocolAstChecks(ast.NodeVisitor):
             if any((alias.asname or alias.name) == "Any" for alias in node.names):
                 self.has_typing_any = True
 
-    def _render_slice_args(self, header: ClassHeaderSpanSourceAuthority) -> str:
-        if self._slice_node is None:
-            return ""
-        if self._tuple_elts:
-            return ", ".join(header.item_source_in(header.source, elt) for elt in self._tuple_elts)
-        return header.item_source_in(header.source, self._slice_node)
-
     @classmethod
     def self_attr_name(cls, node: ast.AST) -> str:
         probe = cls()
@@ -1075,20 +1121,60 @@ class _ProtocolAstChecks(ast.NodeVisitor):
         return probe._self_attr
 
     @classmethod
-    def subscript_base_args_source(
+    def subscript_typevar_items(
         cls,
         base: ast.expr,
-        header: ClassHeaderSpanSourceAuthority,
-    ) -> str:
-        probe = cls()
-        probe.visit(base)
-        return probe._render_slice_args(header)
+        typevar_names: frozenset[str],
+    ) -> tuple[str, ...]:
+        if not typevar_names:
+            return ()
+        slice_probe = cls()
+        slice_probe.visit(base)
+        slice_node = slice_probe._slice_node
+        if slice_node is None:
+            return ()
+        walk = cls()
+        walk._walk_deep = True
+        walk._allowed_names = typevar_names
+        walk.visit(slice_node)
+        items: list[str] = []
+        seen: set[str] = set()
+        for name_node in walk._matched_name_nodes:
+            if name_node.id in seen:
+                continue
+            seen.add(name_node.id)
+            prefix = "*" if name_node.id in walk._starred_name_ids else ""
+            items.append(f"{prefix}{name_node.id}")
+        return tuple(items)
 
     @classmethod
-    def has_subscript(cls, base: ast.expr) -> bool:
+    def subscript_is_direct_typevar_passthrough(
+        cls,
+        base: ast.expr,
+        typevar_names: frozenset[str],
+    ) -> bool:
+        if not typevar_names:
+            return False
         probe = cls()
         probe.visit(base)
-        return probe._has_slice
+        if probe._slice_node is None:
+            return False
+        elts = probe._tuple_elts or (probe._slice_node,)
+        seen: set[str] = set()
+        for elt in elts:
+            item_probe = cls()
+            item_probe._allowed_names = typevar_names
+            item_probe.visit(elt)
+            if item_probe._starred_name_ids:
+                tv_id = next(iter(item_probe._starred_name_ids))
+            elif len(item_probe._matched_name_nodes) == 1:
+                tv_id = item_probe._matched_name_nodes[0].id
+            else:
+                return False
+            if tv_id in seen:
+                return False
+            seen.add(tv_id)
+        return True
 
     @classmethod
     def direct_abstract_methods(
@@ -1222,6 +1308,7 @@ class _ProtocolRefCollector(_ScopedRefCollectorBase):
         source: str = "",
         unwrap_bare_cast: bool = False,
         collapse_subscript: bool = False,
+        reject_subscript_refs: bool = False,
         typing_module_aliases: frozenset[str] = _TYPING_MODULE_NAMES,
         module_typevars: frozenset[str] = frozenset(),
     ) -> None:
@@ -1240,6 +1327,7 @@ class _ProtocolRefCollector(_ScopedRefCollectorBase):
         )
         self._unwrap_bare_cast = unwrap_bare_cast
         self._collapse_subscript = collapse_subscript
+        self._reject_subscript_refs = reject_subscript_refs
         self._typing_module_aliases = typing_module_aliases
         self._module_typevars = module_typevars
         self._eager_annotation_depth = 0
@@ -1504,6 +1592,16 @@ class _ProtocolRefCollector(_ScopedRefCollectorBase):
         return True
 
     def visit_Subscript(self, node: ast.Subscript) -> None:
+        if (
+            self._reject_subscript_refs
+            and _CollapseAstProbe().name_id(node.value) == self._target
+        ):
+            self.unsafe_ref = True
+            self.unsafe_reason = (
+                f"cannot rewrite subscripted `{self._target}[...]` to partially-specialized "
+                f"`{self._owner_name}` at line {node.lineno}: generic parameter arity differs."
+            )
+            return
         if self._try_collapse_target_subscript(node):
             return
         super().visit_Subscript(node)
@@ -2189,15 +2287,26 @@ def _drop_base_from_subclass_edits(
             new_bases.append("ABC")
             needed_imports.append("from abc import ABC")
 
-    if not _class_is_generic(subclass.node, subclass.facts) and not any(
-        _has_subscripted_base(b) for b in surviving_base_nodes
-    ):
-        for dropped in dropped_base_nodes:
-            generic_args = _subscript_base_args_source(dropped, header)
-            if generic_args:
-                new_bases.append(f"Generic[{generic_args}]")
-                needed_imports.append("from typing import Generic")
-                break
+    if not _class_is_generic(subclass.node, subclass.facts):
+        typevar_names = _module_scoped_typevar_names(snapshot, subclass.file_path)
+        surviving_tvs = tuple(
+            dict.fromkeys(
+                tv
+                for base in surviving_base_nodes
+                for tv in _base_generic_typevar_items(base, typevar_names)
+            )
+        )
+        dropped_tvs = tuple(
+            dict.fromkeys(
+                tv
+                for base in dropped_base_nodes
+                for tv in _base_generic_typevar_items(base, typevar_names)
+            )
+        )
+        if any(tv not in surviving_tvs for tv in dropped_tvs):
+            all_tvs = tuple(dict.fromkeys((*surviving_tvs, *dropped_tvs)))
+            new_bases.append(f"Generic[{', '.join(all_tvs)}]")
+            needed_imports.append("from typing import Generic")
 
     edits: list[NominalSourceEdit] = list(
         header.source_edits(
@@ -2398,6 +2507,10 @@ class _ContractRewritePolicy(ABC):
     @abstractmethod
     def collapse_subscript(self) -> bool: ...
 
+    @property
+    def reject_subscript_refs(self) -> bool:
+        return False
+
     @abstractmethod
     def default_rationale(self, contract: OverlapClass, contract_module: str, module_emptied: bool) -> str: ...
 
@@ -2433,6 +2546,7 @@ class _OwnerRewritePolicy(_ContractRewritePolicy):
     allow_isinstance: bool
     owner_is_generic: bool
     adjacency: dict[str, frozenset[str]]
+    owner_partial_generic_specialization: bool = False
 
     @property
     def replacement_name(self) -> str:
@@ -2449,6 +2563,10 @@ class _OwnerRewritePolicy(_ContractRewritePolicy):
     @property
     def collapse_subscript(self) -> bool:
         return not self.owner_is_generic
+
+    @property
+    def reject_subscript_refs(self) -> bool:
+        return self.owner_partial_generic_specialization
 
     def default_rationale(self, contract: OverlapClass, contract_module: str, module_emptied: bool) -> str:
         suffix = (
@@ -2786,9 +2904,27 @@ class CollapseProtocolOperation(RepositorySourceReprovedOperation):
                     if is_proto
                     else []
                 )
-                owner_inherits_generic_contract = any(
-                    _base_simple_name(base) == contract_name and _has_subscripted_base(base)
-                    for base in owner.node.bases
+                owner_typevar_names = _module_scoped_typevar_names(snapshot, owner.file_path)
+                owner_dropped_bases = tuple(
+                    base for base in owner.node.bases if _base_simple_name(base) == contract_name
+                )
+                owner_carried_tvs = tuple(
+                    dict.fromkeys(
+                        tv
+                        for base in owner.node.bases
+                        for tv in _base_generic_typevar_items(base, owner_typevar_names)
+                    )
+                )
+                owner_dropped_tvs = tuple(
+                    dict.fromkeys(
+                        tv
+                        for base in owner_dropped_bases
+                        for tv in _base_generic_typevar_items(base, owner_typevar_names)
+                    )
+                )
+                owner_partial_generic_specialization = bool(owner_dropped_tvs) and any(
+                    not _base_is_direct_typevar_passthrough(base, owner_typevar_names)
+                    for base in owner_dropped_bases
                 )
                 policy = _OwnerRewritePolicy(
                     owner=owner,
@@ -2797,9 +2933,9 @@ class CollapseProtocolOperation(RepositorySourceReprovedOperation):
                         not _is_protocol_class(owner.facts, index) and not other_satisfiers
                     ),
                     owner_is_generic=(
-                        _class_is_generic(owner.node, owner.facts)
-                        or owner_inherits_generic_contract
+                        _class_is_generic(owner.node, owner.facts) or bool(owner_carried_tvs)
                     ),
+                    owner_partial_generic_specialization=owner_partial_generic_specialization,
                     adjacency=_module_import_adjacency(
                         snapshot,
                         ignored_module=contract_parsed.module_name,
@@ -2945,8 +3081,9 @@ class CollapseProtocolOperation(RepositorySourceReprovedOperation):
                 source=parsed.source,
                 unwrap_bare_cast=policy.unwrap_bare_cast,
                 collapse_subscript=policy.collapse_subscript,
+                reject_subscript_refs=policy.reject_subscript_refs,
                 typing_module_aliases=_typing_module_aliases_from_bindings(bindings),
-                module_typevars=_module_typevar_names(tree_mod),
+                module_typevars=_module_scoped_typevar_names(snapshot, file_path),
             )
             collector.visit(tree_mod)
             if collector.unsafe_ref:
