@@ -38,6 +38,7 @@ from nominal_refactor_advisor.codemod_semantics import CodemodPreflightStatus
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.runtime_dependency_sources import distribution_name
+from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.source_identity import ModuleNameSite
 
 _REQ_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
@@ -1251,18 +1252,30 @@ class _ConsumerAttributeVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-def _scan_consumer_python_file(
+@ScanCache.cached
+def _consumer_files_mentioning_package(
+    source_roots: tuple[Path, ...],
+    top_package: str,
+) -> tuple[tuple[Path, str], ...]:
+    """Scan sibling consumer roots once per scope and retain only files mentioning `top_package`."""
+    matches: list[tuple[Path, str]] = []
+    for file_path in _iter_consumer_python_files(source_roots):
+        try:
+            text = file_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        if top_package in text:
+            matches.append((file_path, text))
+    return tuple(matches)
+
+
+def _scan_consumer_python_text(
     file_path: Path,
+    text: str,
     consumer: SiblingConsumerRepository,
     removed: _RemovedPublicSurface,
     removed_members_by_class: Mapping[tuple[str, str], frozenset[str]],
 ) -> list[CrossRepoConsumerReference]:
-    try:
-        text = file_path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return []
-    if not any(pkg in text for pkg in removed.top_packages):
-        return []
     if not any(token in text for token in removed.prefilter_tokens):
         return []
     try:
@@ -1328,6 +1341,7 @@ def cross_repo_consumer_report(
             )
             references.extend(_check_entry_points(own_consumer, removed))
 
+        ordered_packages = tuple(sorted(removed.top_packages))
         for consumer in discover_sibling_consumer_repositories(removed.repo_root):
             if consumer.is_covered(
                 covered_project_names,
@@ -1336,15 +1350,23 @@ def cross_repo_consumer_report(
             ):
                 continue
             references.extend(_check_entry_points(consumer, removed))
-            for consumer_file in _iter_consumer_python_files(consumer.source_roots):
-                references.extend(
-                    _scan_consumer_python_file(
-                        consumer_file,
-                        consumer,
-                        removed,
-                        frozen_members_by_class,
+            seen_consumer_files: set[Path] = set()
+            for pkg in ordered_packages:
+                for consumer_file, text in _consumer_files_mentioning_package(
+                    consumer.source_roots, pkg
+                ):
+                    if consumer_file in seen_consumer_files:
+                        continue
+                    seen_consumer_files.add(consumer_file)
+                    references.extend(
+                        _scan_consumer_python_text(
+                            consumer_file,
+                            text,
+                            consumer,
+                            removed,
+                            frozen_members_by_class,
+                        )
                     )
-                )
 
     if not references:
         return None

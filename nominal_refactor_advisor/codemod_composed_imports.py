@@ -14,7 +14,11 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from functools import cached_property
 
-from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact
+from nominal_refactor_advisor.ast_tools import (
+    CollectedFamilyCacheContext,
+    ParsedModule,
+    ParsedModuleFact,
+)
 from nominal_refactor_advisor.codemod_module_declarations import SourceTopLevelDeclarationIndex
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from nominal_refactor_advisor.codemod_semantics import CodemodPreflightStatus
@@ -22,6 +26,7 @@ from nominal_refactor_advisor.foreign_family import ImportFromStatement
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.module_node_index import ModuleImportFromTargets
 from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.restated_fact_observations import ModuleReferenceFamily
 from nominal_refactor_advisor.source_identity import ModuleNameSite
 
 
@@ -53,14 +58,23 @@ class ModuleImportableNames(ParsedModuleFact):
 
     @classmethod
     def derive(cls, parsed_module: ParsedModule) -> ModuleImportableNames:
+        had_ast = "module" in parsed_module.__dict__
+        had_decl_index = (
+            parsed_module.existing_fact(SourceTopLevelDeclarationIndex) is not None
+        )
         names = frozenset(
             parsed_module.fact(SourceTopLevelDeclarationIndex).binding_statements_by_name
         )
-        if "__getattr__" in names or any(
+        has_star = "__getattr__" in names or any(
             alias.name == "*"
             for statement in ImportFromStatement.within(parsed_module.module.body)
             for alias in statement.names
-        ):
+        )
+        if not had_ast:
+            if not had_decl_index:
+                parsed_module._facts.pop(SourceTopLevelDeclarationIndex, None)
+            parsed_module.release_transient_ast_caches()
+        if has_star:
             return EveryNameImportable(names)
         return cls(names)
 
@@ -71,6 +85,28 @@ class EveryNameImportable(ModuleImportableNames):
 
     def binds(self, name: str) -> bool:
         return True
+
+
+def _may_import_any_target(
+    module: ParsedModule,
+    stems: tuple[str, ...],
+    prefixes: tuple[str, ...],
+) -> bool:
+    """True when `module` may contain a `from ... import` targeting any module in `targets`.
+
+    Sound necessary condition:
+    - Any absolute (`from a.b.c import ...`) or named relative (`from ..c import ...`)
+      import spells the target's leaf stem in `module.source`.
+    - Any bare relative (`from . import ...` / `from .. import ...`) import resolves to a
+      strict ancestor package prefix of `module.module_name`.
+    """
+    if module.existing_fact(ModuleImportFromTargets) is not None:
+        return True
+    source = module.source
+    if any(stem in source for stem in stems):
+        return True
+    mod_name = module.module_name
+    return any(mod_name.startswith(prefix) for prefix in prefixes)
 
 
 @dataclass(frozen=True)
@@ -98,9 +134,59 @@ class ModuleTree:
         for node, target in module.fact(ModuleImportFromTargets).entries:
             yield from self._unbound(module, node, target)
 
-    def unresolved_reaching(self, module: ParsedModule, targets: frozenset[str]) -> Iterator[UnresolvedImport]:
+    def _cached_refs_may_have_unbound(
+        self,
+        module: ParsedModule,
+        targets: frozenset[str],
+    ) -> bool | None:
+        """Fast AST-free check via cached `ModuleReferenceFamily`; returns None if uncached."""
+        batch = module.cached_family_batch(ModuleReferenceFamily)
+        if batch is None or not batch.items:
+            return None
+        imported = batch.items[0].imported
+        hit_prefixes = tuple(f"{target}." for target in targets if target in imported)
+        if not hit_prefixes:
+            return False
+        for entry in imported:
+            for prefix in hit_prefixes:
+                if not entry.startswith(prefix):
+                    continue
+                name = entry[len(prefix) :]
+                if not name or "." in name:
+                    continue
+                if not self.binds(prefix[:-1], name):
+                    return True
+        return False
+
+    def unresolved_reaching(
+        self,
+        module: ParsedModule,
+        targets: frozenset[str],
+        *,
+        stems: tuple[str, ...] | None = None,
+        prefixes: tuple[str, ...] | None = None,
+    ) -> Iterator[UnresolvedImport]:
         """The imports of `module` naming one of `targets` that this tree leaves unbound."""
 
+        if not targets:
+            return
+        if module.existing_fact(ModuleImportFromTargets) is None:
+            cached_may_fail = self._cached_refs_may_have_unbound(module, targets)
+            if cached_may_fail is False:
+                return
+            if cached_may_fail is None:
+                resolved_stems = (
+                    tuple(dict.fromkeys(target.rsplit(".", 1)[-1] for target in targets))
+                    if stems is None
+                    else stems
+                )
+                resolved_prefixes = (
+                    tuple(f"{target}." for target in targets)
+                    if prefixes is None
+                    else prefixes
+                )
+                if not _may_import_any_target(module, resolved_stems, resolved_prefixes):
+                    return
         for node, target in module.fact(ModuleImportFromTargets).entries:
             if target in targets:
                 yield from self._unbound(module, node, target)
@@ -110,6 +196,9 @@ class ModuleTree:
         module: ParsedModule,
         touched_file_paths: frozenset[str],
         touched_modules: frozenset[str],
+        *,
+        stems: tuple[str, ...] | None = None,
+        prefixes: tuple[str, ...] | None = None,
     ) -> Iterator[UnresolvedImport]:
         """The imports of `module` that a batch touching `touched_file_paths` /
         `touched_modules` must check."""
@@ -117,7 +206,12 @@ class ModuleTree:
         if module.file_path in touched_file_paths:
             yield from self.unresolved(module)
         else:
-            yield from self.unresolved_reaching(module, touched_modules)
+            yield from self.unresolved_reaching(
+                module,
+                touched_modules,
+                stems=stems,
+                prefixes=prefixes,
+            )
 
     def _unbound(
         self, module: ParsedModule, node: ast.ImportFrom, target: str
@@ -135,21 +229,51 @@ def composed_import_report(
 ) -> CodemodOperationPreflightReport | None:
     """A failed report naming every import the batch breaks, or None when it breaks none."""
 
-    before_tree, after_tree = ModuleTree(before), ModuleTree(after)
+    untouched_after = tuple(
+        module for module in after if module.file_path not in touched_file_paths
+    )
+    if untouched_after:
+        CollectedFamilyCacheContext.preload_family_batches(
+            untouched_after, ModuleReferenceFamily
+        )
+    after_tree = ModuleTree(after)
     touched = frozenset(
         module.module_name
         for module in (*before, *after)
         if module.file_path in touched_file_paths
     )
+    stems = tuple(dict.fromkeys(target.rsplit(".", 1)[-1] for target in touched))
+    prefixes = tuple(f"{target}." for target in touched)
+    after_unresolved = tuple(
+        found
+        for module in after
+        for found in after_tree.unresolved_for(
+            module,
+            touched_file_paths,
+            touched,
+            stems=stems,
+            prefixes=prefixes,
+        )
+    )
+    if not after_unresolved:
+        return None
+    before_tree = ModuleTree(before)
+    suspect_paths = frozenset(found.file_path for found in after_unresolved)
     broken_before = {
         (found.file_path, found.module, found.name)
         for module in before
-        for found in before_tree.unresolved_for(module, touched_file_paths, touched)
+        if module.file_path in suspect_paths
+        for found in before_tree.unresolved_for(
+            module,
+            touched_file_paths,
+            touched,
+            stems=stems,
+            prefixes=prefixes,
+        )
     }
     unresolved = tuple(
         found
-        for module in after
-        for found in after_tree.unresolved_for(module, touched_file_paths, touched)
+        for found in after_unresolved
         if (found.file_path, found.module, found.name) not in broken_before
     )
     if not unresolved:

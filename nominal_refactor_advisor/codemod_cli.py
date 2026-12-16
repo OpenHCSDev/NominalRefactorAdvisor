@@ -191,14 +191,28 @@ class SkippedCodemodStep:
 def _release_superseded_snapshot_caches(
     previous: CodemodSourceSnapshot,
     current: CodemodSourceSnapshot,
+    *,
+    anchor_snapshot: CodemodSourceSnapshot | None = None,
+    reclaim_heap: bool = False,
 ) -> None:
     """Detach predecessor snapshot chains and drop superseded transient AST caches."""
+    had_heavy_flow = (
+        previous.has_heavy_product_flow() or current.has_heavy_product_flow()
+    )
     current.release_predecessor_links()
+    current.release_product_flow_repository()
     live_ids = {id(mod) for mod in current.parsed_modules}
     for mod in previous.parsed_modules:
         if id(mod) not in live_ids:
             mod.release_transient_ast_caches()
-    previous.release_transient_caches()
+    previous.release_transient_caches(
+        release_derived_indexes=True,
+        keep_signatures=(previous is anchor_snapshot),
+    )
+    if had_heavy_flow or reclaim_heap:
+        current.release_transient_caches(release_module_caches=True)
+        gc.collect()
+        release_process_heap_pages()
 
 
 @dataclass(frozen=True)
@@ -660,12 +674,21 @@ def _execute_disjoint_waves(
                 changed_files.update(multi_sim.simulation.rewritten_sources)
                 deleted_files.update(multi_sim.simulation.deleted_file_paths)
                 waves_executed += 1
-                _release_superseded_snapshot_caches(active_snapshot, candidate)
+                _release_superseded_snapshot_caches(
+                    active_snapshot,
+                    candidate,
+                    anchor_snapshot=retained_anchor,
+                )
                 active_snapshot = candidate
                 handled_multi_doc = True
                 continue
 
             doc = docs[0]
+            if wave_entries:
+                declared_paths = doc.declared_target_file_paths(active_snapshot)
+                if declared_paths and not declared_paths.isdisjoint(wave_touched):
+                    deferred.append(item)
+                    continue
             try:
                 preflight = doc.preflight(active_snapshot)
                 preflight.report.require_clean()
@@ -767,7 +790,12 @@ def _execute_disjoint_waves(
                 stage_report.document_simulation.simulation.deleted_file_paths
             )
             waves_executed += 1
-            _release_superseded_snapshot_caches(active_snapshot, candidate)
+            _release_superseded_snapshot_caches(
+                active_snapshot,
+                candidate,
+                anchor_snapshot=retained_anchor,
+                reclaim_heap=(waves_executed == 1 or waves_executed % 8 == 0),
+            )
             active_snapshot = candidate
 
         _commit_wave_group(wave_entries, active_snapshot)
