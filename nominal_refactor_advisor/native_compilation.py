@@ -4111,9 +4111,8 @@ class NativeCreationBackend(ABC, metaclass=AutoRegisterMeta):
             cls._current_instances[backend_cls] = instance
         return instance
 
-    @abstractmethod
     def instructions(self, parent: CodeType) -> Iterable[dis.Instruction]:
-        raise NotImplementedError
+        return dis.get_instructions(parent)
 
     @abstractmethod
     def observe(
@@ -4217,9 +4216,6 @@ class SpanOnlyCreationBackend(NativeCreationBackend):
     def builder_load(self, parent: CodeType, instruction: dis.Instruction) -> None:
         return None
 
-    def instructions(self, parent: CodeType) -> Iterable[dis.Instruction]:
-        return dis.get_instructions(parent)
-
     def observe(
         self,
         current: NativeCodeEmission | None,
@@ -4310,75 +4306,6 @@ class OpenNativeAnnotationOrder(NativeAnnotationOrder):
         self, visitor: FunctionAnnotationVisitor, roots: tuple[ast.expr, ...]
     ) -> None:
         visitor.visit_unordered_annotations(roots)
-
-
-class EagerAnnotationOrderBackend(NativeCreationBackend):
-    """Admitted compiler's uniform kind-group emission, checked without execution."""
-
-    @classmethod
-    @lru_cache(maxsize=None)
-    def annotation_order(cls) -> NativeAnnotationOrder:
-        compilation = NativeAnnotationOrder.probe_compilation()
-        try:
-            code = compilation.compile()
-        except SyntaxError:
-            return OpenNativeAnnotationOrder(
-                compilation.identity,
-                NativeAnnotationOrderUnavailable.COMPILATION_REJECTED,
-            )
-        function = LexicalScopeBindingAuthority.single_synchronous_function(
-            ast.parse(compilation.source).body
-        )
-        if function is None:
-            return OpenNativeAnnotationOrder(
-                compilation.identity,
-                NativeAnnotationOrderUnavailable.COMPILATION_REJECTED,
-            )
-        parameters = FunctionArgumentSource.from_arguments(function.args)
-        roots = FunctionArgumentSource.annotation_roots(parameters, function)
-        if len(roots) != len(parameters) + 1:
-            return OpenNativeAnnotationOrder(
-                compilation.identity,
-                NativeAnnotationOrderUnavailable.INCOMPLETE_EMISSION,
-            )
-        offsets = UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle(
-            (
-                instruction
-                for instruction in cls().instructions(code)
-                if None not in instruction.positions
-            ),
-            lambda instruction: SourceByteSpan(
-                instruction.positions.lineno - 1,
-                instruction.positions.end_lineno - 1,
-                instruction.positions.col_offset,
-                instruction.positions.end_col_offset,
-            ),
-        )
-        spans = tuple(SourceByteSpan.require_node(root) for root in roots)
-        if any(span not in offsets for span in spans):
-            return OpenNativeAnnotationOrder(
-                compilation.identity,
-                NativeAnnotationOrderUnavailable.INCOMPLETE_EMISSION,
-            )
-        order = tuple(
-            sorted(range(len(spans)), key=lambda index: offsets[spans[index]].offset)
-        )
-        groups = tuple(
-            dict.fromkeys(
-                parameters[index].kind for index in order if index < len(parameters)
-            )
-        )
-        expected = tuple(
-            index
-            for kind in groups
-            for index, parameter in enumerate(parameters)
-            if parameter.kind is kind
-        ) + (len(parameters),)
-        if order != expected or set(groups) != set(CompactParameterKind):
-            return OpenNativeAnnotationOrder(
-                compilation.identity, NativeAnnotationOrderUnavailable.NONUNIFORM_GROUPS
-            )
-        return ExactNativeAnnotationOrder(compilation.identity, groups)
 
 
 class ContiguousNativeCreationBackend(NativeCreationBackend):
@@ -4534,9 +4461,6 @@ class ContiguousNativeCreationBackend(NativeCreationBackend):
             is not None
             and builder.instruction.offset < body.load.offset < body.creation.offset
         )
-
-    def instructions(self, parent: CodeType) -> Iterable[dis.Instruction]:
-        return _fast_cpython_instructions(parent)
 
     def observe(
         self,
@@ -5217,9 +5141,8 @@ class CPythonTypingConstruction(NativeCreationBackend):
             raise ValueError("Native ClassVar argument binding rejected") from error
 
 
-class CPython311CreationBackend(
+class EagerAnnotationOrderBackend(
     CPythonValueLifetime,
-    EagerAnnotationOrderBackend,
     ContiguousNativeCreationBackend,
     SpanOnlyCreationBackend,
     CPythonClassConstruction,
@@ -5227,11 +5150,85 @@ class CPython311CreationBackend(
     CPythonContainerConstruction,
     CPythonTypingConstruction,
 ):
-    compiler_identity = CompilerIdentity("cpython", PythonVersion(3, 11))
+    """Admitted eager-annotation CPython backend checked without execution."""
+
     attribute_flags = frozenset()
+    application_prelude: tuple[type[NativeCreationOperation], ...] = ()
+    call_operand_order = NativeCallOperandOrder.NULL_CALLEE
+
+    @classmethod
+    @lru_cache(maxsize=None)
+    def annotation_order(cls) -> NativeAnnotationOrder:
+        compilation = NativeAnnotationOrder.probe_compilation()
+        try:
+            code = compilation.compile()
+        except SyntaxError:
+            return OpenNativeAnnotationOrder(
+                compilation.identity,
+                NativeAnnotationOrderUnavailable.COMPILATION_REJECTED,
+            )
+        function = LexicalScopeBindingAuthority.single_synchronous_function(
+            ast.parse(compilation.source).body
+        )
+        if function is None:
+            return OpenNativeAnnotationOrder(
+                compilation.identity,
+                NativeAnnotationOrderUnavailable.COMPILATION_REJECTED,
+            )
+        parameters = FunctionArgumentSource.from_arguments(function.args)
+        roots = FunctionArgumentSource.annotation_roots(parameters, function)
+        if len(roots) != len(parameters) + 1:
+            return OpenNativeAnnotationOrder(
+                compilation.identity,
+                NativeAnnotationOrderUnavailable.INCOMPLETE_EMISSION,
+            )
+        offsets = UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle(
+            (
+                instruction
+                for instruction in cls().instructions(code)
+                if None not in instruction.positions
+            ),
+            lambda instruction: SourceByteSpan(
+                instruction.positions.lineno - 1,
+                instruction.positions.end_lineno - 1,
+                instruction.positions.col_offset,
+                instruction.positions.end_col_offset,
+            ),
+        )
+        spans = tuple(SourceByteSpan.require_node(root) for root in roots)
+        if any(span not in offsets for span in spans):
+            return OpenNativeAnnotationOrder(
+                compilation.identity,
+                NativeAnnotationOrderUnavailable.INCOMPLETE_EMISSION,
+            )
+        order = tuple(
+            sorted(range(len(spans)), key=lambda index: offsets[spans[index]].offset)
+        )
+        groups = tuple(
+            dict.fromkeys(
+                parameters[index].kind for index in order if index < len(parameters)
+            )
+        )
+        expected = tuple(
+            index
+            for kind in groups
+            for index, parameter in enumerate(parameters)
+            if parameter.kind is kind
+        ) + (len(parameters),)
+        if order != expected or set(groups) != set(CompactParameterKind):
+            return OpenNativeAnnotationOrder(
+                compilation.identity, NativeAnnotationOrderUnavailable.NONUNIFORM_GROUPS
+            )
+        return ExactNativeAnnotationOrder(compilation.identity, groups)
+
+
+class CPython311CreationBackend(EagerAnnotationOrderBackend):
+    compiler_identity = CompilerIdentity("cpython", PythonVersion(3, 11))
     application_prelude = (PrepareNativeDefinitionApplication,)
 
-    call_operand_order = NativeCallOperandOrder.NULL_CALLEE
+
+class CPython312CreationBackend(EagerAnnotationOrderBackend):
+    compiler_identity = CompilerIdentity("cpython", PythonVersion(3, 12))
 
 
 class CPythonGeneratedClassBinding(StrEnum):
@@ -5297,6 +5294,9 @@ class CPython314CreationBackend(
     application_prelude = ()
 
     call_operand_order = NativeCallOperandOrder.CALLEE_NULL
+
+    def instructions(self, parent: CodeType) -> Iterable[dis.Instruction]:
+        return _fast_cpython_instructions(parent)
 
     def __init__(self) -> None:
         # Access only after explicit compiler admission; missing capability is
