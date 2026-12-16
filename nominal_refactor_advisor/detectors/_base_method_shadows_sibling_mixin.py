@@ -61,7 +61,7 @@ class ShadowedSiblingMixinSite:
     def describe(self) -> str:
         return (
             f"`{self.subclass_qualname}.{self.method_name}` resolves in C3 MRO to "
-            f"no-op stub `{self.base_qualname}.{self.method_name}` BEFORE sibling mixin "
+            f"base default `{self.base_qualname}.{self.method_name}` BEFORE sibling mixin "
             f"`{self.mixin_qualname}.{self.method_name}`, silently disabling the mixin; "
             f"have `{self.mixin_qualname}` inherit from `{self.base_qualname}` (or place "
             f"it ahead of `{self.base_qualname}` in the base list)."
@@ -106,10 +106,23 @@ class ClassMethodStubSite(RestatingSite):
     is_noop_stub: bool
     is_raise_only: bool
     is_property: bool = False
+    is_default_literal_return: bool = False
 
     def is_concrete_implementation(self) -> bool:
         """Return True when this method supplies a non-abstract, non-refusal body."""
         return not self.is_abstract and not self.is_raise_only
+
+    def is_shadowing_base_default(self) -> bool:
+        """Return True when this method is a no-op, refusal raise, or falsy/empty default return."""
+        if self.is_noop_stub or self.is_raise_only:
+            return True
+        return self.is_default_literal_return
+
+    def is_shadowed_by_base_default(self, winner: ClassMethodStubSite) -> bool:
+        """Return True when base default `winner` silently disables sibling mixin method `self`."""
+        if winner.is_raise_only:
+            return not self.is_raise_only
+        return not self.is_shadowing_base_default()
 
 
 @dataclass(frozen=True)
@@ -128,30 +141,119 @@ def _body_without_docstring(func: FunctionNode) -> tuple[ast.stmt, ...]:
     return tuple(body)
 
 
-def _is_noop_stub_body(func: FunctionNode) -> bool:
-    """Return True when a method body (ignoring docstring) performs no work."""
-
-    body = _body_without_docstring(func)
-    if not body:
-        return True
-    for stmt in body:
-        match stmt:
-            case ast.Pass() | ast.Delete():
-                continue
-            case ast.Expr(value=ast.Constant(value=val)) if val is Ellipsis:
-                continue
-            case ast.Return(value=None):
-                continue
-            case ast.Return(value=ast.Constant(value=None)):
-                continue
-            case _:
-                return False
-    return True
+_EMPTY_CONTAINER_CALL_NAMES = frozenset({"set", "frozenset", "tuple", "list", "dict"})
+_FALSY_DEFAULT_CONSTANTS = frozenset({False, 0, 0.0, "", b""})
 
 
-def _is_raise_only_body(func: FunctionNode) -> bool:
-    body = _body_without_docstring(func)
-    return len(body) == 1 and isinstance(body[0], ast.Raise)
+class _DefaultReturnExprProbe(ast.NodeVisitor):
+    """Classify a `return` expression without AST or builtin type tests."""
+
+    def __init__(self) -> None:
+        self.is_none = False
+        self.is_falsy_default = False
+        self._in_empty_call = False
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        if self._in_empty_call:
+            return
+        val = node.value
+        if val is None:
+            self.is_none = True
+        elif val in _FALSY_DEFAULT_CONSTANTS:
+            self.is_falsy_default = True
+
+    def visit_Tuple(self, node: ast.Tuple) -> None:
+        if not self._in_empty_call:
+            self.is_falsy_default = not node.elts
+
+    def visit_List(self, node: ast.List) -> None:
+        if not self._in_empty_call:
+            self.is_falsy_default = not node.elts
+
+    def visit_Dict(self, node: ast.Dict) -> None:
+        if not self._in_empty_call:
+            self.is_falsy_default = not node.keys
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if self._in_empty_call:
+            return
+        if not node.args and not node.keywords:
+            self._in_empty_call = True
+            self.visit(node.func)
+            self._in_empty_call = False
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if self._in_empty_call:
+            self.is_falsy_default = node.id in _EMPTY_CONTAINER_CALL_NAMES
+
+    def generic_visit(self, node: ast.AST) -> None:
+        return
+
+
+class _MethodBodyDefaultProbe(ast.NodeVisitor):
+    """Classify a method body as noop stub, raise-only refusal, or falsy-default return."""
+
+    def __init__(self) -> None:
+        self._non_delete_count = 0
+        self._all_noop = True
+        self._saw_raise = False
+        self._saw_falsy_return = False
+
+    def classify(self, func: FunctionNode) -> tuple[bool, bool, bool]:
+        for stmt in _body_without_docstring(func):
+            self.visit(stmt)
+        if self._non_delete_count == 0:
+            return (True, False, False)
+        is_noop = self._all_noop
+        is_raise = self._non_delete_count == 1 and self._saw_raise
+        is_falsy = self._non_delete_count == 1 and self._saw_falsy_return
+        return (is_noop, is_raise, is_falsy)
+
+    def visit_Delete(self, node: ast.Delete) -> None:
+        return
+
+    def visit_Pass(self, node: ast.Pass) -> None:
+        self._non_delete_count += 1
+
+    def visit_Expr(self, node: ast.Expr) -> None:
+        self._non_delete_count += 1
+        ellipsis_probe = _EllipsisExprProbe()
+        ellipsis_probe.visit(node.value)
+        if not ellipsis_probe.is_ellipsis:
+            self._all_noop = False
+
+    def visit_Return(self, node: ast.Return) -> None:
+        self._non_delete_count += 1
+        value = node.value
+        if not value:
+            return
+        probe = _DefaultReturnExprProbe()
+        probe.visit(value)
+        if probe.is_none:
+            return
+        self._all_noop = False
+        if probe.is_falsy_default:
+            self._saw_falsy_return = True
+
+    def visit_Raise(self, node: ast.Raise) -> None:
+        self._non_delete_count += 1
+        self._all_noop = False
+        self._saw_raise = True
+
+    def generic_visit(self, node: ast.AST) -> None:
+        self._non_delete_count += 1
+        self._all_noop = False
+
+
+class _EllipsisExprProbe(ast.NodeVisitor):
+    def __init__(self) -> None:
+        self.is_ellipsis = False
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        self.is_ellipsis = node.value is Ellipsis
+
+    def generic_visit(self, node: ast.AST) -> None:
+        return
 
 
 _PROPERTY_DECORATOR_NAMES = frozenset({"property", "cached_property"})
@@ -183,6 +285,9 @@ class _ClassMethodStubCollector(ShallowMethodVisitor):
             return
         qualname = ".".join(self._class_stack)
         class_symbol = f"{self._module.module_name}.{qualname}"
+        is_noop_stub, is_raise_only, is_default_literal_return = (
+            _MethodBodyDefaultProbe().classify(node)
+        )
         self.sites.append(
             ClassMethodStubSite(
                 file_path=self._module.file_path,
@@ -193,9 +298,10 @@ class _ClassMethodStubCollector(ShallowMethodVisitor):
                 class_symbol=class_symbol,
                 method_name=node.name,
                 is_abstract=_is_abstract_method(node),
-                is_noop_stub=_is_noop_stub_body(node),
-                is_raise_only=_is_raise_only_body(node),
+                is_noop_stub=is_noop_stub,
+                is_raise_only=is_raise_only,
                 is_property=_is_property_method(node),
+                is_default_literal_return=is_default_literal_return,
             )
         )
 
@@ -387,6 +493,9 @@ def _find_shadowed_sites_from_compact(
                     break
 
         direct_base_set = frozenset(direct_bases)
+        direct_base_mros = tuple(
+            frozenset(c3_mros.get(base, (base,))) for base in direct_bases
+        )
         for method_name, providers in sorted(providers_by_method.items()):
             if method_name in own_methods or len(providers) < 2:
                 continue
@@ -396,7 +505,7 @@ def _find_shadowed_sites_from_compact(
                 continue
             winner_methods = methods_by_symbol.get(winner, {})
             winner_site = winner_methods[method_name]
-            if not winner_site.is_noop_stub:
+            if not winner_site.is_shadowing_base_default():
                 continue
             winner_is_base = winner_cls.is_abstract or (
                 (winner, method_name) in overridden_in_subclasses
@@ -409,16 +518,22 @@ def _find_shadowed_sites_from_compact(
                 continue
             winner_mro = frozenset(c3_mros.get(winner, (winner,)))
             winner_is_indirect = winner not in direct_base_set
+            winner_is_family_root = "affix" in winner_cls.class_keyword_names
             for shadowed in providers[1:]:
                 if shadowed in winner_mro:
+                    continue
+                if any(winner in base_mro and shadowed in base_mro for base_mro in direct_base_mros):
                     continue
                 shadowed_cls = class_index.classes_by_symbol.get(shadowed)
                 if shadowed_cls is None:
                     continue
-                if not winner_is_indirect or shadowed not in direct_base_set:
+                if shadowed not in direct_base_set:
                     continue
+                if not winner_is_indirect:
+                    if not winner_is_family_root or "affix" in shadowed_cls.class_keyword_names:
+                        continue
                 shadowed_site = methods_by_symbol[shadowed][method_name]
-                if shadowed_site.is_noop_stub or shadowed_site.is_raise_only:
+                if not shadowed_site.is_shadowed_by_base_default(winner_site):
                     continue
                 sites.append(
                     ShadowedSiblingMixinSite(
