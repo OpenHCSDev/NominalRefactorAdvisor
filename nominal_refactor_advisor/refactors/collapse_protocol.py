@@ -285,16 +285,67 @@ def _has_unscanned_external_base(
     return False
 
 
+class _StructuralSatisfierIndex:
+    """One-pass inverted index over non-test non-Protocol classes for fast Protocol satisfaction lookup."""
+
+    def __init__(self, class_index: CompactClassFamilyIndex) -> None:
+        self._members_by_symbol: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
+        self._symbols_by_method: dict[str, set[str]] = {}
+        for sym, cls in class_index.classes_by_symbol.items():
+            if _is_test_path(cls.file_path) or _is_protocol_class(cls, class_index):
+                continue
+            all_members, callable_methods = _mro_member_sets_for_class(class_index, sym)
+            if not callable_methods:
+                continue
+            self._members_by_symbol[sym] = (all_members, callable_methods)
+            for method_name in callable_methods:
+                self._symbols_by_method.setdefault(method_name, set()).add(sym)
+
+    def satisfiers(
+        self,
+        contract_symbol: str,
+        req_methods: frozenset[str],
+        req_attrs: frozenset[str],
+    ) -> tuple[str, ...]:
+        req_all = req_methods | req_attrs
+        if not req_all or not req_methods:
+            return ()
+        method_buckets = [self._symbols_by_method.get(m) for m in req_methods]
+        if any(bucket is None for bucket in method_buckets):
+            return ()
+        non_empty = [b for b in method_buckets if b is not None]
+        non_empty.sort(key=len)
+        candidates = set(non_empty[0])
+        for bucket in non_empty[1:]:
+            candidates.intersection_update(bucket)
+            if not candidates:
+                return ()
+        candidates.discard(contract_symbol)
+        if not req_attrs:
+            return tuple(sorted(candidates))
+        return tuple(
+            sorted(
+                sym
+                for sym in candidates
+                if req_all.issubset(self._members_by_symbol[sym][0])
+            )
+        )
+
+
 def _structural_satisfiers(
     class_index: CompactClassFamilyIndex,
     contract_symbol: str,
     req_methods: frozenset[str],
     req_attrs: frozenset[str],
+    *,
+    satisfier_index: _StructuralSatisfierIndex | None = None,
 ) -> tuple[str, ...]:
     """Return all non-test non-Protocol classes whose MRO supplies the contract."""
     req_all = req_methods | req_attrs
     if not req_all:
         return ()
+    if satisfier_index is not None and req_methods:
+        return satisfier_index.satisfiers(contract_symbol, req_methods, req_attrs)
     satisfiers: list[str] = []
     for sym, cls in class_index.classes_by_symbol.items():
         if sym == contract_symbol or _is_test_path(cls.file_path):
@@ -340,9 +391,12 @@ class _ImportEdgeCollector(ast.NodeVisitor):
     def _match_known(self, candidate: str) -> str:
         if candidate in self._known:
             return candidate
-        for known in self._known:
-            if candidate.endswith(f".{known}"):
-                return known
+        dot = candidate.find(".")
+        while dot != -1:
+            suffix = candidate[dot + 1 :]
+            if suffix in self._known:
+                return suffix
+            dot = candidate.find(".", dot + 1)
         return ""
 
     def visit_Import(self, node: ast.Import) -> None:

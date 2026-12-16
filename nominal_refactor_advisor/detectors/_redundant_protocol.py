@@ -49,9 +49,9 @@ from nominal_refactor_advisor.refactors.collapse_protocol import (
     _AnyReferenceFinder,
     _ContractBodyInspector,
     _ThinModuleStatementProbe,
+    _StructuralSatisfierIndex,
     _TopLevelClassCollector,
     _minimal_inheritance_roots,
-    _module_reaches,
     _structural_satisfiers,
     evaluate_collapse_protocol_finding,
 )
@@ -276,14 +276,26 @@ class RedundantProtocolDetector(CompactClassIndexMultiProjectionDetector):
         projections: Sequence[RedundantProtocolModuleProjection],
         in_scope_paths: frozenset[str],
     ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
+        if not any(not proj.is_test and proj.protocols for proj in projections):
+            return []
         known_modules = frozenset(proj.module_name for proj in projections)
+        match_cache: dict[str, str] = {}
 
         def _match_known_mod(raw: str) -> str:
+            cached = match_cache.get(raw)
+            if cached is not None:
+                return cached
             if raw in known_modules:
+                match_cache[raw] = raw
                 return raw
-            for known in known_modules:
-                if raw.endswith(f".{known}"):
-                    return known
+            dot = raw.find(".")
+            while dot != -1:
+                suffix = raw[dot + 1 :]
+                if suffix in known_modules:
+                    match_cache[raw] = suffix
+                    return suffix
+                dot = raw.find(".", dot + 1)
+            match_cache[raw] = ""
             return ""
 
         adjacency: dict[str, frozenset[str]] = {
@@ -292,6 +304,24 @@ class RedundantProtocolDetector(CompactClassIndexMultiProjectionDetector):
             )
             for proj in projections
         }
+        reach_cache: dict[str, frozenset[str]] = {}
+
+        def _reaches(start: str, target: str) -> bool:
+            if start == target:
+                return True
+            reachable = reach_cache.get(start)
+            if reachable is None:
+                visited: set[str] = set()
+                stack = list(adjacency.get(start, ()))
+                while stack:
+                    cur = stack.pop()
+                    if cur in visited:
+                        continue
+                    visited.add(cur)
+                    stack.extend(adjacency.get(cur, ()))
+                reachable = frozenset(visited)
+                reach_cache[start] = reachable
+            return target in reachable
         # Map (source_module, symbol_name) -> referencing module names (prod and all)
         importers_all: dict[tuple[str, str], set[str]] = {}
         importers_prod: dict[tuple[str, str], set[str]] = {}
@@ -309,6 +339,7 @@ class RedundantProtocolDetector(CompactClassIndexMultiProjectionDetector):
                 bare_importers.setdefault(resolved_bare, set()).add(proj.module_name)
 
         proj_by_module = {proj.module_name: proj for proj in projections}
+        satisfier_index = _StructuralSatisfierIndex(class_index)
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
 
         for proj in projections:
@@ -369,6 +400,7 @@ class RedundantProtocolDetector(CompactClassIndexMultiProjectionDetector):
                     proto_sym,
                     proto,
                     explicit_descendants,
+                    satisfier_index,
                 )
                 if owner_sym is None:
                     continue
@@ -384,7 +416,7 @@ class RedundantProtocolDetector(CompactClassIndexMultiProjectionDetector):
                 if proto.has_same_module_ref:
                     prod_ref_mods.add(proj.module_name)
                 if any(
-                    ref_mod != owner_mod and _module_reaches(adjacency, owner_mod, ref_mod)
+                    ref_mod != owner_mod and _reaches(owner_mod, ref_mod)
                     for ref_mod in prod_ref_mods
                 ):
                     continue
@@ -414,6 +446,7 @@ class RedundantProtocolDetector(CompactClassIndexMultiProjectionDetector):
         proto_sym: str,
         proto: ProtocolDeclRecord,
         explicit_descendants: Sequence[str],
+        satisfier_index: _StructuralSatisfierIndex,
     ) -> str | None:
         if explicit_descendants:
             roots = _minimal_inheritance_roots(class_index, explicit_descendants)
@@ -426,7 +459,11 @@ class RedundantProtocolDetector(CompactClassIndexMultiProjectionDetector):
                 other_sats = [
                     s
                     for s in _structural_satisfiers(
-                        class_index, proto_sym, proto.required_methods, proto.required_attrs
+                        class_index,
+                        proto_sym,
+                        proto.required_methods,
+                        proto.required_attrs,
+                        satisfier_index=satisfier_index,
                     )
                     if s not in owner_lineage
                 ]
@@ -438,7 +475,11 @@ class RedundantProtocolDetector(CompactClassIndexMultiProjectionDetector):
         if len(req_all) < 2 or not proto.required_methods:
             return None
         satisfiers = _structural_satisfiers(
-            class_index, proto_sym, proto.required_methods, proto.required_attrs
+            class_index,
+            proto_sym,
+            proto.required_methods,
+            proto.required_attrs,
+            satisfier_index=satisfier_index,
         )
         roots = _minimal_inheritance_roots(class_index, satisfiers)
         if len(roots) != 1:

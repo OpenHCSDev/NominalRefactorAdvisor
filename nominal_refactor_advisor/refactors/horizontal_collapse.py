@@ -547,6 +547,82 @@ def _extract_constant_getter(
     return None
 
 
+def _extract_hollow_body_members(
+    cls_node: ast.ClassDef,
+    source: str,
+    qualname: str,
+) -> tuple[list[tuple[str, str, ast.expr]], list[_ConstantGetterSpec]]:
+    """Parse and validate a hollow leaf subclass body; raises `NeedsInput` on any non-hollow construct."""
+    if cls_node.keywords:
+        raise NeedsInput(
+            f"`{qualname}` passes class keywords and cannot be collapsed as a hollow subclass.",
+            NeededInput.PROOF,
+        )
+    if cls_node.decorator_list:
+        raise NeedsInput(
+            f"`{qualname}` carries class decorators and cannot be collapsed as a hollow subclass.",
+            NeededInput.PROOF,
+        )
+    attrs: list[tuple[str, str, ast.expr]] = []
+    getters: list[_ConstantGetterSpec] = []
+    for idx, stmt in enumerate(cls_node.body):
+        match stmt:
+            case ast.Pass():
+                continue
+            case ast.Expr(value=ast.Constant(value=str())) if idx == 0:
+                continue
+            case ast.Expr(value=ast.Constant(value=x)) if x is Ellipsis:
+                continue
+            case ast.Assign(targets=[ast.Name(id="__slots__")], value=ast.Tuple(elts=[])):
+                continue
+            case ast.Assign(targets=[ast.Name(id=attr_name)], value=rhs):
+                rhs_src = _source_segment_single_line(source, rhs)
+                if "\n" in rhs_src:
+                    raise NeedsInput(
+                        f"`{qualname}.{attr_name}` has a multiline expression; simplify before collapsing.",
+                        NeededInput.PROOF,
+                    )
+                attrs.append((attr_name, rhs_src, rhs))
+            case ast.AnnAssign(target=ast.Name(id=attr_name), value=rhs) if rhs is not None:
+                rhs_src = _source_segment_single_line(source, rhs)
+                if "\n" in rhs_src:
+                    raise NeedsInput(
+                        f"`{qualname}.{attr_name}` has a multiline expression; simplify before collapsing.",
+                        NeededInput.PROOF,
+                    )
+                attrs.append((attr_name, rhs_src, rhs))
+            case ast.FunctionDef() as fn_stmt:
+                parsed_getter = _extract_constant_getter(fn_stmt, source)
+                if parsed_getter is None or getters:
+                    raise NeedsInput(
+                        f"`{qualname}.{fn_stmt.name}` is non-trivial behavior; only config "
+                        "attributes and at most one constant-returning getter can collapse.",
+                        NeededInput.PROOF,
+                    )
+                getters.append(parsed_getter)
+            case _:
+                raise NeedsInput(
+                    f"`{qualname}` contains unsupported statement at line {stmt.lineno}.",
+                    NeededInput.PROOF,
+                )
+    if not attrs and not getters:
+        raise NeedsInput(
+            f"`{qualname}` declares no config attributes or getter; use `merge-parallel-classes` "
+            "or delete it directly.",
+            NeededInput.PROOF,
+        )
+    return attrs, getters
+
+
+def is_hollow_subclass_ast_compatible(cls_node: ast.ClassDef, source: str) -> bool:
+    """Fast preflight-exact check whether `cls_node` is a collapsible hollow leaf body."""
+    try:
+        _extract_hollow_body_members(cls_node, source, cls_node.name)
+    except NeedsInput:
+        return False
+    return True
+
+
 def _inspect_hollow_subclass(
     snapshot: CodemodSourceSnapshot,
     base: OverlapClass,
@@ -587,54 +663,7 @@ def _inspect_hollow_subclass(
     if str_reason:
         raise NeedsInput(str_reason, NeededInput.PROOF)
 
-    attrs: list[tuple[str, str, ast.expr]] = []
-    getters: list[_ConstantGetterSpec] = []
-    for idx, stmt in enumerate(sub.node.body):
-        match stmt:
-            case ast.Pass():
-                continue
-            case ast.Expr(value=ast.Constant(value=str())) if idx == 0:
-                continue
-            case ast.Expr(value=ast.Constant(value=x)) if x is Ellipsis:
-                continue
-            case ast.Assign(targets=[ast.Name(id="__slots__")], value=ast.Tuple(elts=[])):
-                continue
-            case ast.Assign(targets=[ast.Name(id=attr_name)], value=rhs):
-                rhs_src = _source_segment_single_line(sub_parsed.source, rhs)
-                if "\n" in rhs_src:
-                    raise NeedsInput(
-                        f"`{sub.qualname}.{attr_name}` has a multiline expression; simplify before collapsing.",
-                        NeededInput.PROOF,
-                    )
-                attrs.append((attr_name, rhs_src, rhs))
-            case ast.AnnAssign(target=ast.Name(id=attr_name), value=rhs) if rhs is not None:
-                rhs_src = _source_segment_single_line(sub_parsed.source, rhs)
-                if "\n" in rhs_src:
-                    raise NeedsInput(
-                        f"`{sub.qualname}.{attr_name}` has a multiline expression; simplify before collapsing.",
-                        NeededInput.PROOF,
-                    )
-                attrs.append((attr_name, rhs_src, rhs))
-            case ast.FunctionDef() as fn_stmt:
-                parsed_getter = _extract_constant_getter(fn_stmt, sub_parsed.source)
-                if parsed_getter is None or getters:
-                    raise NeedsInput(
-                        f"`{sub.qualname}.{fn_stmt.name}` is non-trivial behavior; only config "
-                        "attributes and at most one constant-returning getter can collapse.",
-                        NeededInput.PROOF,
-                    )
-                getters.append(parsed_getter)
-            case _:
-                raise NeedsInput(
-                    f"`{sub.qualname}` contains unsupported statement at line {stmt.lineno}.",
-                    NeededInput.PROOF,
-                )
-    if not attrs and not getters:
-        raise NeedsInput(
-            f"`{sub.qualname}` declares no config attributes or getter; use `merge-parallel-classes` "
-            "or delete it directly.",
-            NeededInput.PROOF,
-        )
+    attrs, getters = _extract_hollow_body_members(sub.node, sub_parsed.source, sub.qualname)
     return _HollowSubclassSpec(
         cls_obj=sub,
         module_name=sub_parsed.module_name,
@@ -734,12 +763,21 @@ def _synthesize_base_parameterization_edits(
     existing_param_names = {p.name for p in existing_params}
     missing_params = [name for name in all_param_names if name not in existing_param_names]
 
-    edits: list[SourceSpanEdit] = []
+    raw_spans: list[tuple[int, int, tuple[str, ...]]] = []
     if shared_getter is not None:
-        edits.append(_rewrite_base_getter_method_edit(base, shared_getter, rationale))
+        raw_spans.append(_rewrite_base_getter_method_span(base, shared_getter))
 
     if not missing_params or has_var_kwargs:
-        return edits
+        return [
+            SourceSpanEdit.from_replacement_lines(
+                file_path=base.file_path,
+                start_line=start_ln,
+                end_line=end_ln,
+                replacement_lines=lines,
+                rationale=rationale,
+            )
+            for start_ln, end_ln, lines in raw_spans
+        ]
 
     if _class_init_node(base.node) is not None:
         raise NeedsInput(
@@ -772,15 +810,7 @@ def _synthesize_base_parameterization_edits(
                 c_start = classvar_stmt.lineno
                 c_end = classvar_stmt.end_lineno or classvar_stmt.lineno
                 rhs_suffix = f" = {default_expr}" if default_expr else ""
-                edits.append(
-                    SourceSpanEdit.from_replacement_lines(
-                        file_path=base.file_path,
-                        start_line=c_start,
-                        end_line=c_end,
-                        replacement_lines=(f"{indent}{pname}: {ann}{rhs_suffix}\n",),
-                        rationale=rationale,
-                    )
-                )
+                raw_spans.append((c_start, c_end, (f"{indent}{pname}: {ann}{rhs_suffix}\n",)))
             field_target = pname
 
         if default_expr:
@@ -798,26 +828,37 @@ def _synthesize_base_parameterization_edits(
     )
     base_src_lines = base_source.splitlines(keepends=True)
     end_line = base.node.end_lineno or base.node.lineno
-    tail = base_src_lines[end_line - 1]
-    if not tail.endswith("\n"):
-        tail = f"{tail}\n"
-    edits.append(
+    merged_idx = next(
+        (idx for idx, (s_ln, e_ln, _lines) in enumerate(raw_spans) if s_ln <= end_line <= e_ln),
+        None,
+    )
+    if merged_idx is not None:
+        s_ln, e_ln, prior = raw_spans[merged_idx]
+        prior_list = list(prior)
+        if prior_list and not prior_list[-1].endswith("\n"):
+            prior_list[-1] = f"{prior_list[-1]}\n"
+        raw_spans[merged_idx] = (s_ln, e_ln, (*prior_list, *init_lines))
+    else:
+        tail = base_src_lines[end_line - 1]
+        if not tail.endswith("\n"):
+            tail = f"{tail}\n"
+        raw_spans.append((end_line, end_line, (tail, *init_lines)))
+    return [
         SourceSpanEdit.from_replacement_lines(
             file_path=base.file_path,
-            start_line=end_line,
-            end_line=end_line,
-            replacement_lines=(tail, *init_lines),
+            start_line=start_ln,
+            end_line=end_ln,
+            replacement_lines=lines,
             rationale=rationale,
         )
-    )
-    return edits
+        for start_ln, end_ln, lines in raw_spans
+    ]
 
 
-def _rewrite_base_getter_method_edit(
+def _rewrite_base_getter_method_span(
     base: OverlapClass,
     getter: _ConstantGetterSpec,
-    rationale: str,
-) -> SourceSpanEdit:
+) -> tuple[int, int, tuple[str, ...]]:
     """Turn `base.<getter>` into a concrete method/property returning `self._<getter>`."""
     indent = " " * (base.node.col_offset + 4)
     body_indent = f"{indent}    "
@@ -833,13 +874,7 @@ def _rewrite_base_getter_method_edit(
             case ast.FunctionDef(name=fn_name) if fn_name == getter.name:
                 start_ln = statement_start_line(stmt)
                 end_ln = stmt.end_lineno or stmt.lineno
-                return SourceSpanEdit.from_replacement_lines(
-                    file_path=base.file_path,
-                    start_line=start_ln,
-                    end_line=end_ln,
-                    replacement_lines=tuple(new_lines),
-                    rationale=rationale,
-                )
+                return (start_ln, end_ln, tuple(new_lines))
     raise NeedsInput(
         f"`{base.qualname}` does not declare `{getter.name}`; declare it on `{base.qualname}` "
         "before collapsing constant-getter subclasses.",
