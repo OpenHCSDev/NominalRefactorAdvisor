@@ -128,6 +128,7 @@ from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOpe
 from nominal_refactor_advisor.codemod_runtime import (
     CodemodSourceSnapshot,
     FindingRecipeEvaluation,
+    CodemodPlanDocument,
     RefactorRecipe,
     RefactorRecipeSimulation,
 )
@@ -5706,20 +5707,20 @@ def in_order_edits(
     can coalesce guarded-import removals across recipes without leaving empty
     ``if TYPE_CHECKING:`` blocks."""
 
-    states = [snapshot]
+    current = snapshot
     import_mutations_by_file: dict[str, list[ModuleImportMutation]] = {}
     non_import_files: set[str] = set()
     for step in steps:
-        state = states[-1]
         recipe = RefactorRecipe(recipe_id=recipe_id).with_operation(step)
-        result = recipe.simulate(state)
+        result = CodemodPlanDocument(
+            recipes=(recipe,),
+            guard_suite=recipe.active_guard_suite(None),
+        ).simulate(current)
         result.preflight_report.require_clean()
-        step_edits = state.edit_batch_for_recipes((recipe,)).edits
-        for edit in step_edits:
+        for edit in result.edit_batch.edits:
             edit.classify_edit(import_mutations_by_file, non_import_files)
-        states.append(state.with_virtual_sources(result.simulation.rewritten_sources))
+        current = result.after_snapshot_projection.snapshot
 
-    current = states[-1]
     created = sorted(set(current.sources_by_file_path) - set(snapshot.sources_by_file_path))
     if created:
         raise NeedsInput(

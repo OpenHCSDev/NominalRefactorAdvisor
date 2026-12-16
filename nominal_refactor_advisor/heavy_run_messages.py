@@ -162,6 +162,13 @@ class AnalysisRequest(CapturedSourceRequest):
         domain = self.execution_options.memory_workload_identity()
         if not domain:
             return None
+        if not self.admission_lane.uses_exact_input_cohort:
+            digest = hashlib.sha256(b'nra-memory-workload-v2\0')
+            digest.update(pickle.dumps(
+                (domain, self.admission_lane.lane_name),
+                protocol=pickle.HIGHEST_PROTOCOL,
+            ))
+            return digest.hexdigest()
         return self._captured_memory_identity(domain, inputs())
 
     def _captured_memory_identity(

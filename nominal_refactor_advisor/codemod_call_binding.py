@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from functools import cached_property
 from types import MappingProxyType
 
-from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from nominal_refactor_advisor.codemod_semantics import CodemodPreflightStatus
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
@@ -557,6 +557,179 @@ def _is_unrelated_super_call_on_line(
     return True
 
 
+@dataclass(frozen=True, slots=True)
+class _CallableHeaderEntry:
+    """Raw header slice + AST handle for lazy exact signature/decorator comparison."""
+
+    owner_class_qualname: str | None
+    raw_header: str
+    node: ast.FunctionDef | ast.AsyncFunctionDef
+
+    def structural_key(self) -> tuple[str | None, str, tuple[str, ...], str]:
+        return (
+            self.owner_class_qualname,
+            ast.dump(self.node.args),
+            tuple(ast.dump(decorator) for decorator in self.node.decorator_list),
+            "" if self.node.returns is None else ast.dump(self.node.returns),
+        )
+
+    def matches(self, other: _CallableHeaderEntry) -> bool:
+        if (
+            self.owner_class_qualname == other.owner_class_qualname
+            and self.raw_header == other.raw_header
+        ):
+            return True
+        return self.structural_key() == other.structural_key()
+
+
+def _raw_callable_header(
+    lines: tuple[str, ...],
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> str:
+    start_line = node.decorator_list[0].lineno if node.decorator_list else node.lineno
+    if node.body:
+        first_body = node.body[0]
+        end_line = first_body.lineno
+        if end_line > start_line:
+            prefix = "".join(lines[start_line - 1 : end_line - 1])
+            body_line = lines[end_line - 1][: first_body.col_offset]
+            return prefix + body_line
+        return lines[start_line - 1][node.col_offset : first_body.col_offset]
+    return "".join(lines[start_line - 1 : (node.end_lineno or node.lineno)])
+
+
+class _CallableHeaderVisitor(ast.NodeVisitor):
+    """Collect every function's lightweight header entry without walking expression bodies."""
+
+    def __init__(self, module_name: str, lines: tuple[str, ...]) -> None:
+        self._module_name = module_name
+        self._lines = lines
+        self._scope_names: list[str] = []
+        self._class_depth_flags: list[bool] = []
+        self._class_qualnames: list[str] = []
+        self.headers: dict[str, list[_CallableHeaderEntry]] = {}
+
+    def _visit_statements(self, statements: list[ast.stmt]) -> None:
+        for statement in statements:
+            self.visit(statement)
+
+    def generic_visit(self, node: ast.AST) -> None:
+        del node
+
+    def visit_Module(self, node: ast.Module) -> None:
+        self._visit_statements(node.body)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        qualname = ".".join((*self._scope_names, node.name))
+        self._scope_names.append(node.name)
+        self._class_depth_flags.append(True)
+        self._class_qualnames.append(qualname)
+        self._visit_statements(node.body)
+        self._class_qualnames.pop()
+        self._class_depth_flags.pop()
+        self._scope_names.pop()
+
+    def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        qualname = ".".join((*self._scope_names, node.name))
+        owner_class = (
+            self._class_qualnames[-1]
+            if self._class_depth_flags and self._class_depth_flags[-1]
+            else None
+        )
+        symbol = f"{self._module_name}.{qualname}"
+        entry = _CallableHeaderEntry(
+            owner_class_qualname=owner_class,
+            raw_header=_raw_callable_header(self._lines, node),
+            node=node,
+        )
+        self.headers.setdefault(symbol, []).append(entry)
+        self._scope_names.append(node.name)
+        self._class_depth_flags.append(False)
+        self._visit_statements(node.body)
+        self._class_depth_flags.pop()
+        self._scope_names.pop()
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._visit_function(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._visit_function(node)
+
+    def visit_If(self, node: ast.If) -> None:
+        self._visit_statements(node.body)
+        self._visit_statements(node.orelse)
+
+    def visit_For(self, node: ast.For) -> None:
+        self._visit_statements(node.body)
+        self._visit_statements(node.orelse)
+
+    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
+        self._visit_statements(node.body)
+        self._visit_statements(node.orelse)
+
+    def visit_While(self, node: ast.While) -> None:
+        self._visit_statements(node.body)
+        self._visit_statements(node.orelse)
+
+    def visit_With(self, node: ast.With) -> None:
+        self._visit_statements(node.body)
+
+    def visit_AsyncWith(self, node: ast.AsyncWith) -> None:
+        self._visit_statements(node.body)
+
+    def visit_Try(self, node: ast.Try) -> None:
+        self._visit_statements(node.body)
+        for handler in node.handlers:
+            self._visit_statements(handler.body)
+        self._visit_statements(node.orelse)
+        self._visit_statements(node.finalbody)
+
+    def visit_TryStar(self, node: ast.TryStar) -> None:
+        self._visit_statements(node.body)
+        for handler in node.handlers:
+            self._visit_statements(handler.body)
+        self._visit_statements(node.orelse)
+        self._visit_statements(node.finalbody)
+
+    def visit_Match(self, node: ast.Match) -> None:
+        for case in node.cases:
+            self._visit_statements(case.body)
+
+
+@dataclass(frozen=True)
+class _ModuleCallableHeaders(ParsedModuleFact):
+    """Per-parse cached map from qualified callable symbol to its lightweight header entries."""
+
+    headers: Mapping[str, tuple[_CallableHeaderEntry, ...]]
+
+    @classmethod
+    def derive(cls, module: ParsedModule) -> _ModuleCallableHeaders:
+        visitor = _CallableHeaderVisitor(
+            module.module_name,
+            tuple(module.source.splitlines(keepends=True)),
+        )
+        visitor.visit(module.module)
+        return cls(
+            MappingProxyType(
+                {symbol: tuple(entries) for symbol, entries in visitor.headers.items()}
+            )
+        )
+
+
+def _header_entries_equal(
+    before_entries: list[_CallableHeaderEntry] | None,
+    after_entries: list[_CallableHeaderEntry] | None,
+) -> bool:
+    if before_entries is None or after_entries is None:
+        return False
+    if len(before_entries) != len(after_entries):
+        return False
+    return all(
+        before.matches(after)
+        for before, after in zip(before_entries, after_entries, strict=True)
+    )
+
+
 @dataclass(frozen=True)
 class ChangedCallBindingProof:
     before: SourceProductFlowRepository
@@ -588,25 +761,86 @@ class ChangedCallBindingProof:
             )
         return {identity: tuple(sources) for identity, sources in grouped.items()}
 
-    @cached_property
-    def unchanged_source_modules(self) -> frozenset[tuple[str, str]]:
-        before = self.module_sources(self.before_modules)
-        after = self.module_sources(self.modules)
+    @classmethod
+    def unchanged_source_module_identities(
+        cls,
+        before_modules: tuple[ParsedModule, ...],
+        after_modules: tuple[ParsedModule, ...],
+    ) -> frozenset[tuple[str, str]]:
+        before = cls.module_sources(before_modules)
+        after = cls.module_sources(after_modules)
         return frozenset(
             identity for identity in before.keys() & after.keys()
             if before[identity] == after[identity]
         )
 
+    @classmethod
+    def changed_header_symbols(
+        cls,
+        before_modules: tuple[ParsedModule, ...],
+        after_modules: tuple[ParsedModule, ...],
+    ) -> frozenset[str]:
+        """Return only callable symbols whose header fingerprint or multiplicity changed.
+
+        `CompactFunctionDeclaration`'s `binding_kind`, `signature_decorator_hazard`, and
+        `signature` are pure functions of each `FunctionDef`/`AsyncFunctionDef`'s enclosing
+        class owner, `args`, and `decorator_list`. Checking those AST headers directly avoids
+        running bytecode `source_product_flow_projection` on unchanged-signature modules.
+        """
+        unchanged = cls.unchanged_source_module_identities(before_modules, after_modules)
+        before_headers: dict[str, list[_CallableHeaderEntry]] = {}
+        after_headers: dict[str, list[_CallableHeaderEntry]] = {}
+        unchanged_by_name: dict[str, list[ParsedModule]] = {}
+        for module in before_modules:
+            if (module.file_path, module.module_name) in unchanged:
+                unchanged_by_name.setdefault(module.module_name, []).append(module)
+                continue
+            for symbol, entries in module.fact(_ModuleCallableHeaders).headers.items():
+                before_headers.setdefault(symbol, []).extend(entries)
+        for module in after_modules:
+            if (module.file_path, module.module_name) in unchanged:
+                continue
+            for symbol, entries in module.fact(_ModuleCallableHeaders).headers.items():
+                after_headers.setdefault(symbol, []).extend(entries)
+
+        def _exists_in_unchanged(symbol: str) -> bool:
+            parts = symbol.split(".")
+            for length in range(1, len(parts) + 1):
+                prefix = ".".join(parts[:length])
+                for module in unchanged_by_name.get(prefix, ()):
+                    if symbol in module.fact(_ModuleCallableHeaders).headers:
+                        return True
+            return False
+
+        changed: set[str] = set()
+        for symbol in before_headers.keys() | after_headers.keys():
+            before_entries = before_headers.get(symbol)
+            after_entries = after_headers.get(symbol)
+            if _header_entries_equal(before_entries, after_entries):
+                continue
+            if (
+                before_entries is not None
+                and after_entries is not None
+            ) or _exists_in_unchanged(symbol):
+                changed.add(symbol)
+        return frozenset(changed)
+
+    @classmethod
+    def has_candidate_signature_changes(
+        cls,
+        before_modules: tuple[ParsedModule, ...],
+        after_modules: tuple[ParsedModule, ...],
+    ) -> bool:
+        return bool(cls.changed_header_symbols(before_modules, after_modules))
+
+    @cached_property
+    def unchanged_source_modules(self) -> frozenset[tuple[str, str]]:
+        return self.unchanged_source_module_identities(self.before_modules, self.modules)
+
     @cached_property
     def candidate_symbols(self) -> frozenset[str]:
-        """Demand headers only from changed source owners before selecting full groups."""
-        return frozenset(
-            declaration.identity.symbol
-            for repository in (self.before, self.after)
-            for module in repository.modules
-            if (module.file_path, module.module_name) not in self.unchanged_source_modules
-            for declaration in repository.source_projection(module).compact.function_declarations
-        )
+        """Demand full flow projections only for symbols whose AST callable headers changed."""
+        return self.changed_header_symbols(self.before_modules, self.modules)
 
     @cached_property
     def parameter_changes(self) -> tuple[ChangedSourceSignature, ...]:

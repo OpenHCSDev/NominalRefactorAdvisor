@@ -25,6 +25,7 @@ from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndexBuilder,
     CompactModuleClassProjectionFamily,
     CompactRepositoryPublicExposureIndex,
+    ModuleClassOverlapProjection,
     ModuleNominalBindingAuthority,
     ModuleNominalBindingSnapshot,
     RegisteringMetaclassAuthority,
@@ -296,35 +297,41 @@ class ModuleIndexedClasses(ParsedModuleFact):
         indexed_class_nodes = iter_class_definitions(list(parsed_module.module.body))
         if not indexed_class_nodes:
             return cls(())
-        if parsed_module.has_family_batch(CompactModuleClassProjectionFamily):
-            (projection,) = parsed_module.family_batch(
-                CompactModuleClassProjectionFamily
-            ).items
-            if len(projection.classes) == len(indexed_class_nodes):
-                return cls(
-                    tuple(
-                        IndexedClass(
-                            symbol=compact.symbol,
-                            module_name=compact.module_name,
-                            qualname=compact.qualname,
-                            simple_name=compact.simple_name,
-                            file_path=compact.file_path,
-                            line=compact.line,
-                            node=node,
-                            declared_base_names=compact.declared_base_names,
-                            resolved_base_symbols=compact.resolved_base_symbols,
-                            dataclass_declaration=compact.dataclass_declaration,
-                            class_decorators_are_promotion_safe=(
-                                compact.class_decorators_are_promotion_safe
-                            ),
-                            registry_facts=compact.registry_facts,
-                            declares_autoregister_meta=compact.declares_autoregister_meta,
-                        )
-                        for compact, (_qualname, node) in zip(
-                            projection.classes, indexed_class_nodes, strict=True
-                        )
+        projection = (
+            parsed_module.family_batch(CompactModuleClassProjectionFamily).items[0]
+            if parsed_module.has_family_batch(CompactModuleClassProjectionFamily)
+            else (
+                overlap.projection
+                if (overlap := parsed_module.existing_fact(ModuleClassOverlapProjection))
+                is not None
+                else None
+            )
+        )
+        if projection is not None and len(projection.classes) == len(indexed_class_nodes):
+            return cls(
+                tuple(
+                    IndexedClass(
+                        symbol=compact.symbol,
+                        module_name=compact.module_name,
+                        qualname=compact.qualname,
+                        simple_name=compact.simple_name,
+                        file_path=compact.file_path,
+                        line=compact.line,
+                        node=node,
+                        declared_base_names=compact.declared_base_names,
+                        resolved_base_symbols=compact.resolved_base_symbols,
+                        dataclass_declaration=compact.dataclass_declaration,
+                        class_decorators_are_promotion_safe=(
+                            compact.class_decorators_are_promotion_safe
+                        ),
+                        registry_facts=compact.registry_facts,
+                        declares_autoregister_meta=compact.declares_autoregister_meta,
+                    )
+                    for compact, (_qualname, node) in zip(
+                        projection.classes, indexed_class_nodes, strict=True
                     )
                 )
+            )
         binding_snapshots = parsed_module.fact(ClassLineBindingSnapshots).snapshots
         return cls(
             tuple(
@@ -533,17 +540,34 @@ class ClassFamilyIndexBuilder:
             ):
                 need_metaclass_recheck = False
         if need_metaclass_recheck and metaclass_records:
-            CollectedFamilyCacheContext.preload_family_batches(
-                self.modules,
-                CompactModuleClassProjectionFamily,
+            uncached = tuple(
+                parsed_module
+                for parsed_module in self.modules
+                if not parsed_module.has_family_batch(CompactModuleClassProjectionFamily)
+                and parsed_module.existing_fact(ModuleClassOverlapProjection) is None
+                and parsed_module.existing_fact(ModuleClassHeaderCore) is None
             )
+            if uncached:
+                CollectedFamilyCacheContext.preload_family_batches(
+                    uncached,
+                    CompactModuleClassProjectionFamily,
+                )
             authority = RegisteringMetaclassAuthority(
                 classes_by_symbol,
                 CompactRepositoryPublicExposureIndex(
                     tuple(
                         parsed_module.family_batch(CompactModuleClassProjectionFamily).items[0]
                         if parsed_module.has_family_batch(CompactModuleClassProjectionFamily)
-                        else parsed_module.fact(ModuleClassHeaderCore).projection
+                        else (
+                            overlap.projection
+                            if (
+                                overlap := parsed_module.existing_fact(
+                                    ModuleClassOverlapProjection
+                                )
+                            )
+                            is not None
+                            else parsed_module.fact(ModuleClassHeaderCore).projection
+                        )
                         for parsed_module in self.modules
                     )
                 ),

@@ -15,7 +15,7 @@ back, and exits.
 Admission (`JobAdmission`) decides in this one place, delegating per-lane rules to `AdmissionLane`:
 - `HeavyAuditLane` (default): at most one job per repository across all worktrees, up to 3 concurrent
   heavy jobs, preserving 15% physical RAM after all live reservations;
-- `CodemodFastLane` (bounded AST codemods <= 512 MiB forecast): at most one codemod per worktree
+- `CodemodFastLane` (bounded AST codemods <= 1.25 GiB forecast): at most one codemod per worktree
   directory, up to 2 concurrent fast-lane jobs, preserving max(512 MiB, 5% RAM) after fast-lane
   reservations, prioritized ahead of queued heavy audits (larger codemods demote to `HeavyAuditLane`);
 - waiting jobs are served by lane priority and round-robin by channel within each lane.
@@ -105,34 +105,49 @@ class HeavyJobMemoryCost(WorkerMemoryCost):
 
 @dataclass(frozen=True)
 class WorkloadMemoryCost(HeavyJobMemoryCost):
-    """One supported exact workload, without erasing repository-wide history."""
+    """One supported workload cohort, respecting its lane's repository-peak sharing policy."""
 
     _DOWNWARD_DECAY_NUMERATOR: ClassVar[int] = 1
     _DOWNWARD_DECAY_DENOMINATOR: ClassVar[int] = 2
 
-    _COLD_REPO_FALLBACK_CAP_KIB: ClassVar[int] = 1_572_864
-
     repository_cost: HeavyJobMemoryCost
+    cold_cap_kib: int = HeavyAuditLane.cold_fallback_cap_kib
+    shares_repo_peak: bool = True
 
     @classmethod
-    def for_workload(cls, repository: str, identity: str) -> WorkloadMemoryCost:
+    def for_workload(
+        cls,
+        repository: str,
+        identity: str,
+        *,
+        lane: AdmissionLane = HeavyAuditLane(),
+    ) -> WorkloadMemoryCost:
         repository_cost = HeavyJobMemoryCost.at(repository)
         record = HeavyJobMemoryCost.at(
             f'nra-workload-v1:{repository}:{identity}'
         ).record
-        return cls(record, repository_cost)
+        return cls(
+            record,
+            repository_cost,
+            cold_cap_kib=lane.cold_fallback_cap_kib,
+            shares_repo_peak=lane.shares_repo_peak_history,
+        )
 
     def forecast_kib(self, parent_resident_kib: int) -> int:
-        """Use this workload's remembered peak, or a bounded repository fallback when cold."""
+        """Use this workload's remembered peak, or its lane's bounded cold forecast."""
         measured = max(self._session_peaks.get(self.record, 0), self._remembered_kib())
         if measured > 0:
             return max(parent_resident_kib * 6 // 5, measured)
+        cold_floor = max(parent_resident_kib * 6 // 5, self.cold_cap_kib)
+        if not self.shares_repo_peak:
+            return cold_floor
         repo_peak = self.repository_cost.forecast_kib(parent_resident_kib)
-        return min(repo_peak, max(parent_resident_kib * 6 // 5, self._COLD_REPO_FALLBACK_CAP_KIB))
+        return min(repo_peak, cold_floor)
 
     def remember_peak(self, peak: int) -> None:
         super().remember_peak(peak)
-        self.repository_cost.remember_peak(peak)
+        if self.shares_repo_peak:
+            self.repository_cost.remember_peak(peak)
 
 
 def repository_of(directory: str) -> str:
@@ -187,7 +202,9 @@ class QueuedJob[Request]:
         # The generic zygote never imports a concrete request or reads its corpus.
         if self.memory_workload_identity is not None:
             return WorkloadMemoryCost.for_workload(
-                self.repository, self.memory_workload_identity,
+                self.repository,
+                self.memory_workload_identity,
+                lane=self.admission_lane,
             )
         return HeavyJobMemoryCost.at(self.repository)
 

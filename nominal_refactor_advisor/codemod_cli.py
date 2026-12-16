@@ -80,6 +80,7 @@ from nominal_refactor_advisor.codemod_preflight import (
 )
 from nominal_refactor_advisor.codemod_runtime import (
     CodemodPlanRoot,
+    CodemodPlanDocument,
     CodemodPlanSequence,
     CodemodPlanSequenceSimulation,
     CodemodPlanSequenceStageReport,
@@ -151,6 +152,24 @@ from nominal_refactor_advisor.refactors.parameter_rename import (
 
 
 @dataclass(frozen=True)
+class SkippedCodemodStep:
+    """One codemod stage skipped under `skip_unproved=True` after failing proof."""
+
+    step_index: int
+    verb_name: str
+    error_type: str
+    error: str
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "step_index": self.step_index,
+            "verb": self.verb_name,
+            "error_type": self.error_type,
+            "error": self.error,
+        }
+
+
+@dataclass(frozen=True)
 class CodemodExecutionResult:
     """Result of simulating or applying a native Python codemod plan."""
 
@@ -159,6 +178,7 @@ class CodemodExecutionResult:
     simulation: CodemodPlanSequenceSimulation = field(repr=False)
     applied: bool
     written_paths: tuple[str, ...]
+    skipped_steps: tuple[SkippedCodemodStep, ...] = ()
 
     def __repr__(self) -> str:
         created = self.created_file_paths
@@ -168,11 +188,12 @@ class CodemodExecutionResult:
             1 for path in self.changed_file_paths if path not in created_set
         )
         mode = "APPLIED" if self.applied else "DRY-RUN"
+        skipped = f", skipped={len(self.skipped_steps)}" if self.skipped_steps else ""
         return (
             f"CodemodExecutionResult({mode}, is_clean={self.is_clean}, "
             f"stages={len(self.sequence.documents)}, "
             f"created={len(created)}, modified={modified_count}, deleted={len(deleted)}, "
-            f"written={len(self.written_paths)})"
+            f"written={len(self.written_paths)}{skipped})"
         )
 
     @property
@@ -379,8 +400,15 @@ def run_codemod(
     context_roots: Iterable[str | Path] = (),
     exclude_paths: Iterable[str | Path] = (),
     snapshot: CodemodSourceSnapshot | None = None,
+    skip_unproved: bool = False,
 ) -> CodemodExecutionResult:
-    """Simulate (or apply) typed codemod operations directly in Python with zero JSON."""
+    """Simulate (or apply) typed codemod operations directly in Python with zero JSON.
+
+    When `skip_unproved=True`, each stage is proved sequentially against the accumulated
+    snapshot inside one shared `ScanCache` scope; stages that fail preflight or lexical
+    proof are recorded on `result.skipped_steps` while all remaining proved stages combine
+    into one transaction.
+    """
 
     sequence = _as_sequence(plan_or_operations)
     resolved_snapshot = (
@@ -397,11 +425,62 @@ def run_codemod(
     # The proof reads bases installed outside the scan through the repository's venv, as a
     # scan does; without its root an editable dependency's classes are never found.
     first = next(iter(resolved_snapshot.parsed_modules), None)
+    skipped_steps: list[SkippedCodemodStep] = []
     try:
         with InstalledModule.cached_if_unset(
             None, scanned=None if first is None else first.path.resolve()
         ):
-            simulation = sequence.simulate(resolved_snapshot)
+            if not skip_unproved:
+                simulation = sequence.simulate(resolved_snapshot)
+            else:
+                active_snapshot = resolved_snapshot
+                proved_documents: list[CodemodPlanDocument] = []
+                stage_reports: list[CodemodPlanSequenceStageReport] = []
+                for idx, document in enumerate(sequence.documents, start=1):
+                    stage_name = (
+                        document.recipes[0].recipe_id
+                        if document.recipes
+                        else f"stage-{idx}"
+                    )
+                    try:
+                        step_sim = CodemodPlanSequence(documents=(document,)).simulate(
+                            active_snapshot
+                        )
+                    except (
+                        CodemodOperationPreflightError,
+                        CodemodPlanPreflightError,
+                        CodemodLexicalScopeError,
+                        FileNotFoundError,
+                        ValueError,
+                    ) as exc:
+                        skipped_steps.append(
+                            SkippedCodemodStep(
+                                step_index=idx,
+                                verb_name=stage_name,
+                                error_type=type(exc).__name__,
+                                error=str(exc),
+                            )
+                        )
+                        continue
+                    proved_documents.append(document)
+                    stage_reports.extend(step_sim.stage_reports)
+                    active_snapshot = step_sim.final_snapshot
+                if not proved_documents:
+                    details = "; ".join(
+                        f"stage {step.step_index} ({step.verb_name}): {step.error}"
+                        for step in skipped_steps
+                    )
+                    raise ValueError(
+                        f"run_codemod(skip_unproved=True) proved 0 of "
+                        f"{len(sequence.documents)} stage(s): {details}"
+                    )
+                sequence = CodemodPlanSequence(documents=tuple(proved_documents))
+                simulation = sequence.materialize_proved_stages(
+                    stage_reports=tuple(stage_reports),
+                    base_snapshot=resolved_snapshot,
+                    final_snapshot=active_snapshot,
+                    check_cycles=True,
+                )
     except CodemodLexicalScopeError as error:
         hint = _undefined_name_import_hints(resolved_snapshot, error.undefined_names)
         if hint:
@@ -421,6 +500,7 @@ def run_codemod(
         simulation=simulation,
         applied=applied,
         written_paths=written_paths,
+        skipped_steps=tuple(skipped_steps),
     )
 
 
@@ -1600,26 +1680,10 @@ def _execution_result(
 
 
 @dataclass(frozen=True)
-class _SkippedChainStep:
-    step_index: int
-    verb_name: str
-    error_type: str
-    error: str
-
-    def to_dict(self) -> dict[str, object]:
-        return {
-            "step_index": self.step_index,
-            "verb": self.verb_name,
-            "error_type": self.error_type,
-            "error": self.error,
-        }
-
-
-@dataclass(frozen=True)
 class _CodemodCliExecution:
     operations: tuple[RefactorRecipeOperation, ...]
     result: CodemodExecutionResult
-    skipped_steps: tuple[_SkippedChainStep, ...] = ()
+    skipped_steps: tuple[SkippedCodemodStep, ...] = ()
 
 
 class CodemodCliVerb(CodemodArguments, ABC):
@@ -2880,7 +2944,7 @@ class ChainCodemodVerb(CodemodCliVerb):
         active_snapshot = snapshot
         proved_operations: list[RefactorRecipeOperation] = []
         stage_reports: list[CodemodPlanSequenceStageReport] = []
-        skipped_steps: list[_SkippedChainStep] = []
+        skipped_steps: list[SkippedCodemodStep] = []
         first = next(iter(snapshot.parsed_modules), None)
         with (
             ScanCache.scope(),
@@ -2903,7 +2967,7 @@ class ChainCodemodVerb(CodemodCliVerb):
                     ValueError,
                 ) as exc:
                     skipped_steps.append(
-                        _SkippedChainStep(
+                        SkippedCodemodStep(
                             step_index=idx,
                             verb_name=step_verb.verb_name,
                             error_type=type(exc).__name__,
