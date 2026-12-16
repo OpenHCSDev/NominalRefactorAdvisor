@@ -1541,14 +1541,12 @@ def _module_reaches_without_deleted(
 def _module_is_entry_or_test(
     mod: QueryModuleRecord,
     *,
-    entry_modules: frozenset[str],
+    entry_points: ProjectEntryPoints,
     test_collection: TestCollection,
 ) -> bool:
     if is_package_entry_path(mod.source_path):
         return True
-    if mod.import_name in entry_modules:
-        return True
-    if any(mod.import_name.startswith(f"{entry}.") for entry in entry_modules):
+    if entry_points.protects(mod.import_name):
         return True
     return test_collection.collects(mod.source_path)
 
@@ -1629,7 +1627,6 @@ def _find_dead_and_thin_modules(
                         sibling_imported.add(f"{edge_mod}.{name}")
 
     entry_points = ProjectEntryPoints.declared_for(Path(mod.source_path) for mod in index.modules)
-    entry_modules = frozenset(entry_points.module_names)
     test_collection = TestCollection.declared_for(index.root)
 
     dead_pre_candidates: list[QueryModuleRecord] = []
@@ -1641,7 +1638,7 @@ def _find_dead_and_thin_modules(
         if subtrees and not matches_subtrees(rel, subtrees):
             continue
         if _module_is_entry_or_test(
-            mod, entry_modules=entry_modules, test_collection=test_collection
+            mod, entry_points=entry_points, test_collection=test_collection
         ):
             continue
         importers = importers_by_module.get(mod.import_name, set())
