@@ -118,6 +118,9 @@ from nominal_refactor_advisor.refactors.carrier_member import (
 from nominal_refactor_advisor.refactors.coincident_spelling import (
     RealignCoincidentSpellingOperation as RealignCoincidentSpellingOperation,
 )
+from nominal_refactor_advisor.refactors.collapse_namespace_class import (
+    CollapseNamespaceClassOperation as CollapseNamespaceClassOperation,
+)
 from nominal_refactor_advisor.refactors.collapse_protocol import (
     CollapseProtocolOperation as CollapseProtocolOperation,
 )

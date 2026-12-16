@@ -21,6 +21,12 @@ from nominal_refactor_advisor.registration_facets import PackageWalkRoot
 from nominal_refactor_advisor.refactors.collapse_mixin import (
     _REGISTERING_FAMILY_BASE_NAMES,
 )
+from nominal_refactor_advisor.refactors.collapse_namespace_class import (
+    collect_module_namespace_class_bindings,
+    inspect_namespace_class_node,
+    namespace_class_refs_are_safe,
+    top_level_class_defs_by_line,
+)
 from nominal_refactor_advisor.refactors.horizontal_collapse import (
     _BOILERPLATE_DUNDER_MEMBERS,
     _node_accesses_subclasses_dunder,
@@ -219,6 +225,17 @@ class HollowSubclassCollapseRow(ClassCollapseRow):
             "--targets",
             *self.target_specs,
         )
+
+
+@dataclass(frozen=True)
+class NamespaceClassCollapseRow(ClassCollapseRow):
+    """Stateless namespace-bag class un-nested into module-level functions (`-1` class)."""
+
+    method_count: int
+    constant_count: int
+
+    def chain_step(self) -> tuple[str, ...]:
+        return ("collapse-namespace-class", self.file_path, self.local_qualname)
 
 
 @dataclass(frozen=True)
@@ -795,6 +812,163 @@ def _load_class_nodes_by_line(
     result = (source, by_line)
     cache[key] = result
     return result
+
+
+def _load_parsed_module_with_classes(
+    file_path: Path | str,
+    cache: dict[str, tuple[str, ast.Module, dict[int, ast.ClassDef]] | None],
+) -> tuple[str, ast.Module, dict[int, ast.ClassDef]] | None:
+    key = str(file_path)
+    if key in cache:
+        return cache[key]
+    parsed = _parse_module_source_safe(file_path)
+    if parsed is None:
+        cache[key] = None
+        return None
+    source, tree = parsed
+    by_line = top_level_class_defs_by_line(tree)
+    result = (source, tree, by_line)
+    cache[key] = result
+    return result
+
+
+def _find_namespace_class_collapses(
+    index: RepositoryQueryIndex,
+    subtrees: Sequence[str],
+    siblings: Sequence[RepositoryQueryIndex],
+) -> list[NamespaceClassCollapseRow]:
+    """Find preflight-viable stateless namespace-bag classes collapsible into module functions."""
+    sibling_used_fqns, sibling_used_names = _collect_sibling_referenced_symbols(siblings)
+
+    mod_by_name: dict[str, QueryModuleRecord] = {mod.import_name: mod for mod in index.modules}
+    importers_by_module: dict[str, set[str]] = {}
+    importers_by_symbol_fqn: dict[str, set[str]] = {}
+    for mod in index.modules:
+        for imported_mod in mod.all_internal_imports:
+            importers_by_module.setdefault(imported_mod, set()).add(mod.import_name)
+        for _local_name, target_fqn in mod.top_import_bindings:
+            importers_by_symbol_fqn.setdefault(target_fqn, set()).add(mod.import_name)
+
+    parsed_cache: dict[str, tuple[str, ast.Module, dict[int, ast.ClassDef]] | None] = {}
+    rows: list[NamespaceClassCollapseRow] = []
+
+    for cls_rec in index.classes_by_fqn.values():
+        if "." in cls_rec.local_qualname:
+            continue
+        if cls_rec.resolved_bases or any(base != "object" for base in cls_rec.raw_bases):
+            continue
+        if index.all_subclasses(cls_rec.fqn):
+            continue
+        if cls_rec.fqn in sibling_used_fqns or cls_rec.short_name in sibling_used_names:
+            continue
+        if _class_has_non_collapsible_ancestor(index, cls_rec):
+            continue
+        if cls_rec.is_dataclass_class and cls_rec.dataclass_fields:
+            continue
+        if any(dec.rsplit(".", 1)[-1] != "dataclass" for dec in cls_rec.decorator_names):
+            continue
+        if not any(m[5] for m in cls_rec.members):
+            continue
+        if any(m[0].startswith("__") and m[0].endswith("__") and m[5] for m in cls_rec.members):
+            continue
+
+        abs_path = str(index.module_source_path(cls_rec.owner_module))
+        rel = index.relpath(abs_path)
+        if subtrees and not matches_subtrees(rel, subtrees):
+            continue
+
+        loaded = _load_parsed_module_with_classes(abs_path, parsed_cache)
+        if loaded is None:
+            continue
+        src_text, tree, by_line = loaded
+        cls_node = by_line.get(cls_rec.start_line)
+        if cls_node is None:
+            continue
+
+        inspection = inspect_namespace_class_node(cls_node)
+        if not inspection.ok:
+            continue
+        own_names = frozenset(m.name for m in inspection.members)
+        if not namespace_class_refs_are_safe(
+            tree,
+            src_text,
+            class_name=cls_rec.short_name,
+            local_names=frozenset({cls_rec.short_name}),
+            module_aliases=frozenset(),
+            own_member_names=own_names,
+            excluded_node_ids=frozenset({id(cls_node)}),
+        ):
+            continue
+
+        # Check all in-repo modules that import this class or its defining module.
+        candidate_importers = set(importers_by_symbol_fqn.get(cls_rec.fqn, ())) | set(
+            importers_by_module.get(cls_rec.owner_module, ())
+        )
+        candidate_importers.discard(cls_rec.owner_module)
+        safe = True
+        reexported_by: set[str] = set()
+        for imp_mod_name in candidate_importers:
+            imp_mod = mod_by_name.get(imp_mod_name)
+            if imp_mod is None:
+                continue
+            imp_loaded = _load_parsed_module_with_classes(imp_mod.source_path, parsed_cache)
+            if imp_loaded is None:
+                safe = False
+                break
+            imp_src, imp_tree, _imp_classes = imp_loaded
+            if cls_rec.short_name not in imp_src:
+                continue
+            mod_bindings = collect_module_namespace_class_bindings(
+                imp_tree,
+                module_name=imp_mod.import_name,
+                file_path=imp_mod.source_path,
+                source_module=cls_rec.owner_module,
+                class_name=cls_rec.short_name,
+            )
+            if mod_bindings.refusal:
+                safe = False
+                break
+            if mod_bindings.local_names:
+                reexported_by.add(imp_mod.import_name)
+            if mod_bindings.local_names or mod_bindings.module_aliases:
+                if not namespace_class_refs_are_safe(
+                    imp_tree,
+                    imp_src,
+                    class_name=cls_rec.short_name,
+                    local_names=mod_bindings.local_names,
+                    module_aliases=mod_bindings.module_aliases,
+                    own_member_names=own_names,
+                ):
+                    safe = False
+                    break
+        if not safe:
+            continue
+        if any(
+            importers_by_symbol_fqn.get(f"{reexp_mod}.{cls_rec.short_name}")
+            for reexp_mod in reexported_by
+        ):
+            continue
+
+        stripped_decorators = sum(len(m.strip_decorator_lines) for m in inspection.members)
+        est_deleted_loc = max(2 + stripped_decorators + (1 if inspection.is_dataclass else 0), 3)
+        rows.append(
+            NamespaceClassCollapseRow(
+                location=f"{rel}:{cls_rec.start_line}",
+                estimated_net_loc=-est_deleted_loc,
+                net_classes=-1,
+                cls_fqn=cls_rec.fqn,
+                local_qualname=cls_rec.local_qualname,
+                file_path=abs_path,
+                command=(
+                    f"nra codemod collapse-namespace-class --root {index.root} "
+                    f"{rel} {cls_rec.local_qualname}"
+                ),
+                method_count=inspection.method_count,
+                constant_count=inspection.constant_count,
+            )
+        )
+    rows.sort(key=lambda row: (row.estimated_net_loc, -row.method_count, row.cls_fqn))
+    return rows
 
 
 def _find_hollow_subclass_collapses(
@@ -1933,6 +2107,7 @@ _FAST_CHAIN_VERBS: frozenset[str] = frozenset(
         "dissolve",
         "inline-thin-module",
         "collapse-mixin",
+        "collapse-namespace-class",
         "collapse-hollow-subclasses",
         "merge-parallel-classes",
     }
@@ -2028,7 +2203,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             help=(
                 "Comma-separated subset of chain verbs for --emit-chain "
                 "(delete-dead-module,dissolve,inline-thin-module,collapse-mixin,"
-                "collapse-hollow-subclasses,merge-parallel-classes,"
+                "collapse-namespace-class,collapse-hollow-subclasses,merge-parallel-classes,"
                 "extract-mixin,delete-member,inline-forwarder)"
             ),
         )
@@ -2048,7 +2223,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             help=(
                 "Restrict --emit-chain to fast zero-mypy module/class collapse verbs "
                 "(delete-dead-module, dissolve, inline-thin-module, collapse-mixin, "
-                "collapse-hollow-subclasses, merge-parallel-classes)"
+                "collapse-namespace-class, collapse-hollow-subclasses, merge-parallel-classes)"
             ),
         )
         parser.add_argument(
@@ -2114,6 +2289,11 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         single_consumer_collapses = (
             _find_single_consumer_collapses(index, normalized_subtrees, siblings)
             if "collapse-mixin" in allowed_verbs
+            else []
+        )
+        namespace_class_collapses = (
+            _find_namespace_class_collapses(index, normalized_subtrees, siblings)
+            if "collapse-namespace-class" in allowed_verbs
             else []
         )
         hollow_subclass_collapses = (
@@ -2209,6 +2389,16 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 confidence_bonus=conf_bonus,
             )
             phase1_dropped_specs.add(f"{sc.file_path}:{sc.local_qualname}")
+        for nc in namespace_class_collapses:
+            _add_candidate(
+                1,
+                nc.chain_step(),
+                verb="collapse-namespace-class",
+                net_loc=nc.estimated_net_loc,
+                net_classes=nc.net_classes,
+                confidence_bonus=12,
+            )
+            phase1_dropped_specs.add(f"{nc.file_path}:{nc.local_qualname}")
         for hc in hollow_subclass_collapses:
             _add_candidate(
                 1,
@@ -2294,6 +2484,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             "dissolve": 0,
             "inline-thin-module": 0,
             "collapse-mixin": 0,
+            "collapse-namespace-class": 0,
             "collapse-hollow-subclasses": 0,
             "merge-parallel-classes": 0,
             "delete-member": 0,
@@ -2426,6 +2617,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         )
         pure_forwarders = _find_pure_forwarders(index, subtrees, siblings)
         single_consumer_collapses = _find_single_consumer_collapses(index, subtrees, siblings)
+        namespace_class_collapses = _find_namespace_class_collapses(index, subtrees, siblings)
         scoped_classes = [
             record
             for record in index.classes_by_fqn.values()
@@ -2572,6 +2764,20 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 f"single-consumer base/wrapper ({sc.class_loc}L folded into sole owner)",
                 sc.command,
             )
+        for nc in namespace_class_collapses:
+            _add_collapse(
+                "collapse_namespace_class",
+                nc.local_qualname,
+                nc.location,
+                nc.estimated_net_loc,
+                nc.net_classes,
+                (
+                    f"stateless namespace class ({nc.method_count} method(s)"
+                    + (f", {nc.constant_count} const(s)" if nc.constant_count else "")
+                    + " -> module functions)"
+                ),
+                nc.command,
+            )
         for fwd in pure_forwarders:
             _add_collapse(
                 "inline_forwarder",
@@ -2601,6 +2807,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             len(method_clusters) <= 2
             and max_motif_loc < 50
             and not single_consumer_collapses
+            and not namespace_class_collapses
             and not pure_forwarders
             and not shared_member_hoists
             and not dto_overlaps
@@ -2627,6 +2834,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 f"dead_modules={len(dead_modules)} | "
                 f"thin_module_inlines={len(thin_module_inlines)} | "
                 f"single_consumer_collapses={len(single_consumer_collapses)} | "
+                f"namespace_class_collapses={len(namespace_class_collapses)} | "
                 f"pure_forwarders={len(pure_forwarders)} | "
                 f"shared_member_hoists={len(shared_member_hoists)} | "
                 f"dto_converter_clusters={len(dto_overlaps) + len(converter_chains)} | "
@@ -2767,6 +2975,9 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 "thin_module_inlines": [row.to_payload() for row in shown.take(thin_module_inlines)],
                 "single_consumer_collapses": [
                     row.to_payload() for row in shown.take(single_consumer_collapses)
+                ],
+                "namespace_class_collapses": [
+                    row.to_payload() for row in shown.take(namespace_class_collapses)
                 ],
                 "pure_forwarders": [
                     row.to_payload() for row in shown.take(pure_forwarders)
