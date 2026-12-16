@@ -19,9 +19,16 @@ class HeavyJobMemoryCost(WorkerMemoryCost):
     _DOWNWARD_DECAY_NUMERATOR: ClassVar[int] = 3
     _DOWNWARD_DECAY_DENOMINATOR: ClassVar[int] = 4
 
+    def measured_kib(self) -> int:
+        """The remembered peak for this record, or 0 before any measurement."""
+        return max(self._session_peaks.get(self.record, 0), self._remembered_kib())
+
     def forecast_kib(self, parent_resident_kib: int) -> int:
-        """The measured peak, or a fork grown by a fifth before any."""
-        return max(parent_resident_kib * 6 // 5, self._remembered_kib())
+        """The measured peak, or the default heavy-audit cold floor before any."""
+        measured = self.measured_kib()
+        if measured > 0:
+            return max(parent_resident_kib * 6 // 5, measured)
+        return max(parent_resident_kib * 6 // 5, HeavyAuditLane.cold_fallback_cap_kib)
 
     def _store_peak(self, recorded: int) -> None:
         self._session_peaks[self.record] = recorded
@@ -30,13 +37,16 @@ class HeavyJobMemoryCost(WorkerMemoryCost):
         staged.write_text(str(recorded), encoding="ascii")
         staged.replace(self.record)
 
+    def _propagated_costs(self) -> tuple[HeavyJobMemoryCost, ...]:
+        return ()
+
     def remember_peak(self, peak: int) -> None:
         """Snap upward immediately on a higher clean peak; decay gently downward
         when clean runs stay well below an older spike so a one-off cold-seed run
         cannot pin the scheduler forecast at multiple GiB forever."""
         if peak <= 0:
             return
-        current = max(self._session_peaks.get(self.record, 0), self._remembered_kib())
+        current = self.measured_kib()
         if current <= 0 or peak >= current:
             recorded = peak
         else:
@@ -44,6 +54,15 @@ class HeavyJobMemoryCost(WorkerMemoryCost):
             den = self._DOWNWARD_DECAY_DENOMINATOR
             recorded = max(peak, (current * num + peak * (den - num)) // den)
         self._store_peak(recorded)
+        for peer in self._propagated_costs():
+            peer.remember_peak(peak)
+
+    def remember_lower_bound(self, observed: int) -> None:
+        """Raise the remembered peak floor after a memory-watchdog kill without decaying higher peaks."""
+        if observed > self.measured_kib():
+            self._store_peak(observed)
+        for peer in self._propagated_costs():
+            peer.remember_lower_bound(observed)
 
 
 @dataclass(frozen=True)
@@ -78,19 +97,19 @@ class WorkloadMemoryCost(HeavyJobMemoryCost):
 
     def forecast_kib(self, parent_resident_kib: int) -> int:
         """Use this workload's remembered peak, or its lane's bounded cold forecast."""
-        measured = max(self._session_peaks.get(self.record, 0), self._remembered_kib())
+        measured = self.measured_kib()
         if measured > 0:
             return max(parent_resident_kib * 6 // 5, measured)
         cold_floor = max(parent_resident_kib * 6 // 5, self.cold_cap_kib)
         if not self.shares_repo_peak:
             return cold_floor
-        repo_peak = self.repository_cost.forecast_kib(parent_resident_kib)
-        return min(repo_peak, cold_floor)
+        repo_measured = self.repository_cost.measured_kib()
+        if repo_measured <= 0:
+            return cold_floor
+        return max(parent_resident_kib * 6 // 5, min(repo_measured, cold_floor))
 
-    def remember_peak(self, peak: int) -> None:
-        super().remember_peak(peak)
-        if self.shares_repo_peak:
-            self.repository_cost.remember_peak(peak)
+    def _propagated_costs(self) -> tuple[HeavyJobMemoryCost, ...]:
+        return (self.repository_cost,) if self.shares_repo_peak else ()
 
 
 def repository_of(directory: str) -> str:
