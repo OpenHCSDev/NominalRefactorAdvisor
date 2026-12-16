@@ -211,6 +211,23 @@ class _WorkerBackend:
                 pass
 
     @classmethod
+    def format_exit_status(cls, proc: subprocess.Popen[bytes]) -> str:
+        """Describe how `proc` ended (`killed by SIGKILL (signal 9)` / `exited with status N`)."""
+        returncode = proc.returncode
+        if returncode is None:
+            returncode = proc.poll()
+        if returncode is None:
+            return "exited"
+        if returncode < 0:
+            signum = -returncode
+            try:
+                sig_name = signal.Signals(signum).name
+            except ValueError:
+                return f"killed by signal {signum}"
+            return f"killed by {sig_name} (signal {signum})"
+        return f"exited with status {returncode}"
+
+    @classmethod
     def reap_process(cls, proc: subprocess.Popen[bytes], *, timeout: float = 2.0) -> None:
         if proc.poll() is not None:
             return
@@ -263,10 +280,11 @@ class _WorkerTarget(ABC):
         self._server = server
 
     def _fail_exited_backend(self, backend: _WorkerBackend, execution_id: str) -> None:
-        self._server._fail_waiting(
+        exit_detail = _WorkerBackend.format_exit_status(backend.proc)
+        self._server._resolve_or_fail_exited_job(
             execution_id,
             OtherNraCode(
-                f"Cannot confirm cancellation: {backend.name} {backend.pid} exited"
+                f"Cannot confirm cancellation: {backend.name} (PID {backend.pid}) {exit_detail}"
             ),
         )
 
@@ -603,14 +621,22 @@ class _ResidentPool(_WorkerTarget):
                 except ProcessLookupError:
                     pass
 
-    def cancel_newest_for_emergency(self, memory: HostMemory) -> None:
+    def cancel_newest_for_emergency(self, memory: HostMemory) -> bool:
+        if any(
+            slot.is_busy and not slot.backend.dead and slot.interrupted_at > 0.0
+            for slot in self._slots
+        ):
+            # One victim is already unwinding an interrupt (or about to be terminated at
+            # `wedged_interrupt_grace_seconds`); wait for it to release memory instead of
+            # cascading emergency kills across every remaining slot on the next 1s tick.
+            return False
         busy = [
             slot
             for slot in self._slots
             if slot.is_busy and not slot.backend.dead and slot.interrupted_at == 0.0
         ]
         if not busy:
-            return
+            return False
         pss_by_pid = {
             slot.backend.pid: ProcessTreeMemory.read(slot.backend.pid).proportional_kib
             for slot in busy
@@ -651,6 +677,7 @@ class _ResidentPool(_WorkerTarget):
             os.kill(victim.backend.pid, signal.SIGUSR1)
         except ProcessLookupError:
             pass
+        return True
 
     def stop_all(self) -> None:
         stop_reason = "heavy-run server is stopping (runtime upgrade or shutdown)"
@@ -799,7 +826,8 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
                         self._resident_pool.shed_pressure()
                 elif now - self._emergency_shed_at >= self.emergency_shed_grace_seconds:
                     with self._sending:
-                        self._resident_pool.cancel_newest_for_emergency(memory)
+                        if self._resident_pool.cancel_newest_for_emergency(memory):
+                            self._emergency_shed_at = now
             else:
                 self._emergency_shed_at = 0.0
                 if (
@@ -867,9 +895,10 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
                 with self._cancel_lock:
                     self._in_flight.get(pid, set()).discard(job.job_id)
                     self._job_targets.pop(job.job_id, None)
-                self._fail_waiting(
+                exit_detail = _WorkerBackend.format_exit_status(backend.proc)
+                self._resolve_or_fail_exited_job(
                     job.job_id,
-                    OtherNraCode(f"its {backend.name} (PID {pid}) exited"),
+                    OtherNraCode(f"its {backend.name} (PID {pid}) {exit_detail}"),
                 )
                 return False
         return True
@@ -953,8 +982,23 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         with self._cancel_lock:
             waiting = self._waiting.pop(execution_id, None)
             self._job_targets.pop(execution_id, None)
+            self._cancel_reasons.pop(execution_id, None)
         if waiting is not None and not waiting.done():
             waiting.set_exception(exc)
+
+    def _resolve_or_fail_exited_job(
+        self, execution_id: str, fallback_exc: BaseException
+    ) -> None:
+        with self._cancel_lock:
+            waiting = self._waiting.pop(execution_id, None)
+            self._job_targets.pop(execution_id, None)
+            cancel_reason = self._cancel_reasons.pop(execution_id, "")
+        if waiting is None or waiting.done():
+            return
+        if cancel_reason:
+            waiting.set_result(HeavyAnswer.failed(cancel_reason))
+        else:
+            waiting.set_exception(fallback_exc)
 
     def _terminate_wedged_backend(self, execution_id: str) -> None:
         """Kill an unresponsive worker backend so `_receive_answers` unblocks waiters cleanly."""
@@ -1073,28 +1117,33 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
                     raise TypeError(f'Expected a zygote reply, got {type(reply).__name__}')
                 reply.deliver(self)
         except (EOFError, OSError):
-            gone = OtherNraCode(
-                "heavy-run server is stopping (runtime upgrade or shutdown)"
-                if self._stopping
-                else f"its {backend.name} (PID {backend_pid}) exited"
-            )
-            to_fail: list[Future[HeavyAnswer]] = []
             with self._sending:
                 if backend.conn is conn:
                     backend.dead = True
+            _WorkerBackend.reap_process(proc)
+            exit_detail = _WorkerBackend.format_exit_status(proc)
+            gone = OtherNraCode(
+                "heavy-run server is stopping (runtime upgrade or shutdown)"
+                if self._stopping
+                else f"its {backend.name} (PID {backend_pid}) {exit_detail}"
+            )
+            to_resolve: list[tuple[Future[HeavyAnswer], str]] = []
             with self._cancel_lock:
                 dead_ids = self._in_flight.pop(backend_pid, set())
                 for job_id in dead_ids:
                     self._job_targets.pop(job_id, None)
-                    self._cancel_reasons.pop(job_id, None)
+                    cancel_reason = self._cancel_reasons.pop(job_id, "")
                     waiting = self._waiting.pop(job_id, None)
                     if waiting is not None:
-                        to_fail.append(waiting)
-            for waiting in to_fail:
-                if not waiting.done():
+                        to_resolve.append((waiting, cancel_reason))
+            for waiting, cancel_reason in to_resolve:
+                if waiting.done():
+                    continue
+                if cancel_reason:
+                    waiting.set_result(HeavyAnswer.failed(cancel_reason))
+                else:
                     waiting.set_exception(gone)
             self._commands.put(partial(self._dispatch_backend_died, target, backend, proc))
-            _WorkerBackend.reap_process(proc)
 
     def job_completed(self, job_id: str, answer: HeavyAnswer) -> None:
         with self._cancel_lock:

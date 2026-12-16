@@ -64,7 +64,10 @@ from nominal_refactor_advisor.cache_paths import (
     ParseCacheDirectory,
     default_parse_cache_dir,
 )
-from nominal_refactor_advisor.resident_store import ResidentRepoStore
+from nominal_refactor_advisor.resident_store import (
+    ExecutionCancelToken,
+    ResidentRepoStore,
+)
 from nominal_refactor_advisor.case_root import Case
 from nominal_refactor_advisor.collection_algebra import (
     UniqueIdentityIndexAuthority,
@@ -4072,6 +4075,7 @@ class CollectedFamilyCacheContext(ModulePathRecord):
             for cache_dir, entries in by_dir.items():
                 if not entries:
                     continue
+                ExecutionCancelToken.check("preload_family_batches")
                 hits = _FamilyEntryStore.lookup_many(
                     cache_dir, [token for _m, _c, _f, _id, token in entries]
                 )
@@ -4080,7 +4084,11 @@ class CollectedFamilyCacheContext(ModulePathRecord):
                 ram_batches_to_put: list[tuple[tuple[str, str], object]] = []
                 ram_sigs_to_put: list[tuple[str, str]] = []
                 disk_mod_sigs_to_put: list[tuple[tuple[str, str, str], object, str]] = []
-                for module, cache, family, identity, token in entries:
+                for entry_idx, (module, cache, family, identity, token) in enumerate(
+                    entries
+                ):
+                    if (entry_idx & 31) == 0:
+                        ExecutionCancelToken.check("preload_family_batches")
                     raw_bytes = hits.get(token)
                     from_legacy = False
                     if raw_bytes is None:
@@ -4121,6 +4129,7 @@ class CollectedFamilyCacheContext(ModulePathRecord):
                         )
                     if from_legacy:
                         backfill.append((token, raw_bytes))
+                del hits
                 if backfill:
                     _FamilyEntryStore.record_many(cache_dir, backfill)
                 if ram_batches_to_put:
@@ -4286,6 +4295,7 @@ class CollectedFamilyCacheContext(ModulePathRecord):
                     loaded[idx] = batch
                     if from_legacy:
                         backfill.append((token, raw_bytes))
+                del hits
                 if backfill:
                     _FamilyEntryStore.record_many(cache_dir, backfill)
         return loaded
