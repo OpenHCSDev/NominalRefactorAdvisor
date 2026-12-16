@@ -223,6 +223,30 @@ class AnalysisPathScope:
             )
         return cls(analysis_roots=requested_roots)
 
+    @classmethod
+    def writable_roots_for(
+        cls,
+        requested_roots: tuple[Path, ...],
+        context_roots: tuple[Path, ...] = (),
+        *,
+        auto_context: bool = True,
+        mutate_siblings: bool = False,
+    ) -> tuple[Path, ...]:
+        """Normalized primary write roots when `--with` sibling roots are read-only."""
+        if not context_roots or mutate_siblings:
+            return ()
+        inputs = PythonModuleInputs.current()
+        primary_scope = cls.from_requested_roots(
+            requested_roots,
+            auto_context=auto_context,
+        )
+        return tuple(
+            dict.fromkeys(
+                inputs.normalized_path(root)
+                for root in primary_scope.analysis_roots
+            )
+        )
+
     @property
     def primary_analysis_root(self) -> Path:
         return self.analysis_roots[0]
