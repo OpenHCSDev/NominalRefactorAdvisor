@@ -257,8 +257,6 @@ class ForgottenCapabilityCandidate:
             return None
         if _shares_domain_ancestor(class_index, mixin_symbol, base_symbol):
             return None
-        if is_discriminated is not None and is_discriminated(mixin.simple_name):
-            return None
         capability_names = _declared_names(
             class_index, mixin_lineage - base_lineage, non_dunder_cache
         )
@@ -338,6 +336,8 @@ class ForgottenCapabilityCandidate:
                 prepend=False,
             )
         ):
+            return None
+        if is_discriminated is not None and is_discriminated(mixin.simple_name):
             return None
         return candidate
 

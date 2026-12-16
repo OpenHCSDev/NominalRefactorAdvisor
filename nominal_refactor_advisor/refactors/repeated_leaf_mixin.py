@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from nominal_refactor_advisor.ast_tools import (
+    CollectedFamilyCacheContext,
     ParsedModule,
     PythonSourcePathPolicy,
     collect_family_items,
@@ -328,10 +329,28 @@ def _identity_discriminated_names(
     return frozenset(names)
 
 
+def _projection_discriminates_name(
+    projection: CompactModuleClassProjection,
+    name: str,
+) -> bool:
+    for ref in projection.class_references:
+        if not ref.role.distinguishes_identity:
+            continue
+        if ref.reference_parts and ref.reference_parts[-1] == name:
+            return True
+    for guard in projection.exact_type_guards:
+        if guard.type_reference_parts and guard.type_reference_parts[-1] == name:
+            return True
+    return False
+
+
 @ScanCache.cached
 def _identity_discriminated_names_for_modules(
     modules: tuple[ParsedModule, ...],
 ) -> frozenset[str]:
+    CollectedFamilyCacheContext.preload_family_batches(
+        modules, CompactModuleClassProjectionFamily
+    )
     names: set[str] = set()
     for module in modules:
         for proj in collect_family_items(
@@ -346,21 +365,71 @@ def _identity_discriminated_names_for_modules(
     return frozenset(names)
 
 
+@ScanCache.cached
+def _identity_discriminated_name_results(
+    modules: tuple[ParsedModule, ...],
+) -> dict[str, bool]:
+    del modules
+    return {}
+
+
 def identity_discriminated_predicate(
     modules: Iterable[ParsedModule],
 ) -> Callable[[str], bool]:
     """Check whether a class simple name appears in isinstance/issubclass/match/type guards."""
 
     module_tuple = tuple(modules)
-    discriminated_names: frozenset[str] | None = None
+    cached_results = _identity_discriminated_name_results(module_tuple)
+    all_names: frozenset[str] | None = None
 
     def _is_discriminated(name: str) -> bool:
-        nonlocal discriminated_names
-        if discriminated_names is None:
-            discriminated_names = _identity_discriminated_names_for_modules(
-                module_tuple
+        nonlocal all_names
+        hit = cached_results.get(name)
+        if hit is not None:
+            return hit
+        if all_names is not None:
+            result = name in all_names
+            cached_results[name] = result
+            return result
+        if not name.isascii() or all(
+            module.has_family_batch(CompactModuleClassProjectionFamily)
+            for module in module_tuple
+        ):
+            all_names = _identity_discriminated_names_for_modules(module_tuple)
+            result = name in all_names
+            cached_results[name] = result
+            return result
+        candidates = tuple(
+            module for module in module_tuple if name in module.source
+        )
+        unloaded: list[ParsedModule] = []
+        for module in candidates:
+            if module.has_family_batch(CompactModuleClassProjectionFamily):
+                if any(
+                    _projection_discriminates_name(proj, name)
+                    for proj in collect_family_items(
+                        module, CompactModuleClassProjectionFamily
+                    )
+                ):
+                    cached_results[name] = True
+                    return True
+            else:
+                unloaded.append(module)
+        if unloaded:
+            CollectedFamilyCacheContext.preload_family_batches(
+                unloaded, CompactModuleClassProjectionFamily
             )
-        return name in discriminated_names
+            for module in unloaded:
+                if any(
+                    _projection_discriminates_name(proj, name)
+                    for proj in collect_family_items(
+                        module, CompactModuleClassProjectionFamily
+                    )
+                ):
+                    cached_results[name] = True
+                    return True
+        cached_results[name] = False
+        return False
 
     return _is_discriminated
 

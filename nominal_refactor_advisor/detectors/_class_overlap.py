@@ -30,6 +30,7 @@ from nominal_refactor_advisor.refactors.class_overlap import (
     ClassOverlapFindingRecipeSynthesizer,
 )
 from nominal_refactor_advisor.class_overlap import (
+    PART_DECLARATIONS,
     REPORTED,
     ClassOverlapCandidate,
     ClassOverlapMetrics,
@@ -282,18 +283,82 @@ def _focused_reportable_candidates(
             return False
         return True
 
-    surviving_overlaps = tuple(
-        overlap
-        for overlap in overlaps
-        if (
-            overlap.first_is_contained
-            or overlap.second_is_contained
-            or len(overlap.shared) >= floor_declarations
-        )
-        and overlap.second.symbol not in class_index.ancestor_symbols(overlap.first.symbol)
-        and overlap.first.symbol not in class_index.ancestor_symbols(overlap.second.symbol)
-        and _passes_header_ladder_floor(overlap)
-    )
+    part_floor_declarations = min(floor_declarations, PART_DECLARATIONS)
+
+    def _possible_candidate_symbols(overlap: ClassBodyOverlap) -> set[str]:
+        """Exact header-only superset of `(candidate.owner.symbol, *candidate.restating_symbols)`
+        producible by `verdict(overlap)` across the full block and all restricted sub-parts."""
+
+        symbols: set[str] = {overlap.first.symbol, overlap.second.symbol}
+        for shared in overlap.shared:
+            symbols.add(shared.first_owner.symbol)
+            symbols.add(shared.second_owner.symbol)
+
+        def _record_existing(sub_ov: ClassBodyOverlap, min_decl: int) -> None:
+            sub_first = light_verdicts.resolved(sub_ov.first)
+            sub_second = light_verdicts.resolved(sub_ov.second)
+            if (
+                sub_second.symbol in class_index.ancestor_symbols(sub_first.symbol)
+                or sub_first.symbol in class_index.ancestor_symbols(sub_second.symbol)
+            ):
+                return
+            members = frozenset(
+                (*sub_first.direct_enum_member_names, *sub_second.direct_enum_member_names)
+            )
+            axis = light_verdicts.family_axis_names(sub_first, sub_second, sub_ov)
+            extractable = tuple(
+                shared
+                for shared in sub_ov.shared
+                if shared.name not in members and shared.name not in axis
+            )
+            if len(extractable) >= min_decl:
+                existing = light_verdicts.existing_owner(sub_first, sub_second, extractable)
+                if existing is not None:
+                    symbols.add(existing.symbol)
+
+        _record_existing(overlap, floor_declarations)
+        agreeing = overlap.agreeing_names
+        tried: set[frozenset[str]] = {
+            frozenset(shared.name for shared in overlap.shared)
+        }
+        for part in (
+            overlap.matching_names,
+            agreeing,
+            frozenset(
+                shared.name
+                for shared in overlap.shared
+                if shared.name in agreeing and not shared.kind.is_field
+            ),
+        ):
+            if not part or part in tried:
+                continue
+            tried.add(part)
+            sub_ov = light_verdicts.declaring(overlap, part).restricted(part)
+            symbols.add(sub_ov.first.symbol)
+            symbols.add(sub_ov.second.symbol)
+            _record_existing(sub_ov, part_floor_declarations)
+        return symbols
+
+    surviving_overlaps_list: list[ClassBodyOverlap] = []
+    seed_symbols: set[str] = set()
+    for overlap in overlaps:
+        if not (
+            (
+                overlap.first_is_contained
+                or overlap.second_is_contained
+                or len(overlap.shared) >= floor_declarations
+            )
+            and overlap.second.symbol not in class_index.ancestor_symbols(overlap.first.symbol)
+            and overlap.first.symbol not in class_index.ancestor_symbols(overlap.second.symbol)
+            and _passes_header_ladder_floor(overlap)
+        ):
+            continue
+        possible = _possible_candidate_symbols(overlap)
+        if target_symbols.isdisjoint(possible):
+            continue
+        surviving_overlaps_list.append(overlap)
+        seed_symbols.update(possible)
+    surviving_overlaps = tuple(surviving_overlaps_list)
     inheriting_pairs = light_verdicts._inheriting_pairs_of(inheritors)
     surviving_inheriting_pairs: list[tuple[str, str]] = []
     surviving_inheriting_overlaps = []
@@ -347,24 +412,16 @@ def _focused_reportable_candidates(
             and not light_verdicts._restated_through_an_ancestor(inherited_overlap)
             and _passes_header_ladder_floor(inherited_overlap)
         ):
+            possible = _possible_candidate_symbols(inherited_overlap)
+            if target_symbols.isdisjoint(possible):
+                continue
             surviving_inheriting_pairs.append((first, second))
             surviving_inheriting_overlaps.append(inherited_overlap)
+            seed_symbols.update(possible)
 
     if not surviving_overlaps and not surviving_inheriting_overlaps:
         return ()
 
-    seed_symbols: set[str] = set()
-    for overlap in (*surviving_overlaps, *surviving_inheriting_overlaps):
-        seed_symbols.add(overlap.first.symbol)
-        seed_symbols.add(overlap.second.symbol)
-        for shared in overlap.shared:
-            seed_symbols.add(shared.first_owner.symbol)
-            seed_symbols.add(shared.second_owner.symbol)
-        first_cls = light_verdicts.resolved(overlap.first)
-        second_cls = light_verdicts.resolved(overlap.second)
-        existing = light_verdicts.existing_owner(first_cls, second_cls, overlap.shared)
-        if existing is not None:
-            seed_symbols.add(existing.symbol)
     verdicts = _hydrate_overlap_verdicts(modules, frozenset(seed_symbols))
     if "candidates" not in verdicts.__dict__:
         touching = verdicts.__dict__.setdefault("_candidates_touching", {})
