@@ -124,6 +124,9 @@ from nominal_refactor_advisor.refactors.collapse_namespace_class import (
 from nominal_refactor_advisor.refactors.collapse_protocol import (
     CollapseProtocolOperation as CollapseProtocolOperation,
 )
+from nominal_refactor_advisor.refactors.collapse_wrapper import (
+    CollapseSingleCallerWrapperOperation as CollapseSingleCallerWrapperOperation,
+)
 from nominal_refactor_advisor.refactors.horizontal_collapse import (
     CollapseHollowSubclassesOperation as CollapseHollowSubclassesOperation,
     MergeParallelClassesOperation as MergeParallelClassesOperation,
