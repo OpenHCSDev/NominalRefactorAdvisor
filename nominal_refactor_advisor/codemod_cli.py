@@ -111,6 +111,9 @@ from nominal_refactor_advisor.refactors.collapse_namespace_class import (
     CollapseNamespaceClassOperation,
 )
 from nominal_refactor_advisor.refactors.collapse_protocol import CollapseProtocolOperation
+from nominal_refactor_advisor.refactors.collapse_wrapper import (
+    CollapseSingleCallerWrapperOperation,
+)
 from nominal_refactor_advisor.refactors.horizontal_collapse import (
     CollapseHollowSubclassesOperation,
     MergeParallelClassesOperation,
@@ -2890,6 +2893,25 @@ class CollapsePhantomAbcCodemodVerb(SingleOperationCodemodVerb):
             replacement_path=replacement_path,
             replacement_class=replacement_class,
             fallback_type=fallback,
+        )
+
+
+class CollapseSingleCallerWrapperCodemodVerb(SingleOperationCodemodVerb):
+    verb_name = "collapse-single-caller-wrapper"
+    help_text = (
+        "Collapse a single-caller delegate/stage/helper wrapper class onto its sole owning "
+        "class or into top-level module functions and delete the wrapper class (Paper 1 Thm 4.6)"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target_file", help="Python file declaring the single-caller wrapper class")
+        parser.add_argument("target_class", help="Qualname of the single-caller wrapper class to collapse")
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return CollapseSingleCallerWrapperOperation(
+            target=_qualified_rewrite_target(args.target_file, args.target_class)
         )
 
 

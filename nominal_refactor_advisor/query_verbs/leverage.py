@@ -31,6 +31,10 @@ from nominal_refactor_advisor.refactors.collapse_protocol import (
     _ContractBodyInspector,
     _has_dataclass_decorator,
 )
+from nominal_refactor_advisor.refactors.collapse_wrapper import (
+    _ExternalAttrScanner,
+    screen_single_caller_wrapper_candidate,
+)
 from nominal_refactor_advisor.refactors.horizontal_collapse import (
     _BOILERPLATE_DUNDER_MEMBERS,
     _node_accesses_subclasses_dunder,
@@ -214,6 +218,20 @@ class PhantomAbcCollapseRow(ClassCollapseRow):
 
     def chain_step(self) -> tuple[str, ...]:
         return ("collapse-phantom-abc", self.file_path, self.local_qualname)
+
+
+@dataclass(frozen=True)
+class SingleCallerWrapperCollapseRow(ClassCollapseRow):
+    """Single-caller delegate/stage/helper wrapper collapsible into its sole owner or module functions (`-1` class)."""
+
+    caller_scope: str
+    collapse_mode: str
+    class_loc: int
+    confidence_bonus: int
+    same_file: bool = True
+
+    def chain_step(self) -> tuple[str, ...]:
+        return ("collapse-single-caller-wrapper", self.file_path, self.local_qualname)
 
 
 @dataclass(frozen=True)
@@ -2491,6 +2509,189 @@ def _find_dead_and_thin_modules(
     return dead_rows, thin_rows
 
 
+def _find_single_caller_wrapper_collapses(
+    index: RepositoryQueryIndex,
+    subtrees: Sequence[str],
+    siblings: Sequence[RepositoryQueryIndex],
+) -> list[SingleCallerWrapperCollapseRow]:
+    """Find single-caller delegate/stage/helper wrappers collapsible onto their sole owner or functions."""
+    sibling_used_fqns, sibling_used_names = _collect_sibling_referenced_symbols(siblings)
+    mod_by_path: dict[str, str] = {
+        str(index.module_source_path(mod.import_name)): mod.import_name for mod in index.modules
+    }
+    importers_by_fqn: dict[str, set[str]] = {}
+    ctors_by_fqn: dict[str, list[tuple[str, str, int]]] = {}
+    for mod in index.modules:
+        for _local_name, target_fqn in mod.top_import_bindings:
+            importers_by_fqn.setdefault(target_fqn, set()).add(mod.import_name)
+        for row in mod.constructions:
+            ctors_by_fqn.setdefault(row[0], []).append((mod.import_name, row[1], row[2]))
+
+    # Index direct uppercase call sites (`Cls(...)`) across all files so chained calls
+    # (`return CropRequest(...).execute()`) omitted from `mod.constructions` are discovered too.
+    calls_by_short_name: dict[str, list[tuple[str, str, int]]] = {}
+    for path, calls in index.call_sites_by_path.items():
+        path_str = str(path)
+        mod_name = mod_by_path.get(path_str, "")
+        if not mod_name:
+            continue
+        for callee_leaf, _dotted, line, scope, _depth, _expr in calls:
+            if callee_leaf and callee_leaf[0].isupper():
+                calls_by_short_name.setdefault(callee_leaf, []).append((mod_name, scope, line))
+
+    refs_by_fqn: dict[str, list[tuple[str, int, str, str]]] = {}
+    for path, refs in index.references_by_path.items():
+        for sym_fqn, line, scope, kind, _ctx in refs:
+            if kind != "import":
+                refs_by_fqn.setdefault(sym_fqn, []).append((str(path), line, scope, kind))
+
+    parsed_trees: dict[str, tuple[ast.Module, dict[int, ast.ClassDef]]] = {}
+
+    def _parsed_file(path_str: str) -> tuple[ast.Module, dict[int, ast.ClassDef]] | None:
+        cached = parsed_trees.get(path_str)
+        if cached is not None:
+            return cached
+        try:
+            tree = ast.parse(Path(path_str).read_text(encoding="utf-8"))
+        except (OSError, SyntaxError):
+            return None
+        by_line = top_level_class_defs_by_line(tree)
+        parsed_trees[path_str] = (tree, by_line)
+        return tree, by_line
+
+    rows: list[SingleCallerWrapperCollapseRow] = []
+    for cls_rec in index.classes_by_fqn.values():
+        if _class_has_non_collapsible_ancestor(index, cls_rec) or cls_rec.is_abstract:
+            continue
+        if index.all_subclasses(cls_rec.fqn):
+            continue
+        if any(
+            base.split("[", 1)[0].rsplit(".", 1)[-1] not in ("object", "Generic")
+            for base in cls_rec.raw_bases
+        ):
+            continue
+        if cls_rec.fqn in sibling_used_fqns or cls_rec.short_name in sibling_used_names:
+            continue
+        if any(marker in cls_rec.short_name for marker in _OPEN_COLLAPSE_EXCLUSION_MARKERS):
+            continue
+        rel = index.relpath(index.module_source_path(cls_rec.owner_module))
+        if subtrees and not matches_subtrees(rel, subtrees):
+            continue
+        non_init_methods = [
+            m
+            for m in cls_rec.members
+            if m[5] and m[0] not in ("__init__", "__post_init__", "__repr__", "__eq__", "__hash__")
+        ]
+        if not non_init_methods:
+            continue
+
+        importers = importers_by_fqn.get(cls_rec.fqn, set())
+        allowed_caller_mods = importers | {cls_rec.owner_module}
+        ctor_map: dict[tuple[str, str, int], None] = {}
+        for item in ctors_by_fqn.get(cls_rec.fqn, ()):
+            ctor_map[item] = None
+        for mod_name, scope, line in calls_by_short_name.get(cls_rec.short_name, ()):
+            if mod_name in allowed_caller_mods and not (scope == cls_rec.fqn or scope.startswith(f"{cls_rec.fqn}.")):
+                ctor_map[(mod_name, scope, line)] = None
+        ctors = list(ctor_map)
+        if not ctors:
+            continue
+        caller_scopes = {(m, s) for m, s, _l in ctors}
+        if len(caller_scopes) != 1:
+            continue
+        caller_mod, caller_scope = next(iter(caller_scopes))
+        # Reject if any module other than `caller_mod` imports `cls_rec` (e.g. barrel `__init__.py`).
+        if any(imp_mod != caller_mod for imp_mod in importers):
+            continue
+        ext_refs = [
+            r
+            for r in refs_by_fqn.get(cls_rec.fqn, [])
+            if not (r[2] == cls_rec.fqn or r[2].startswith(f"{cls_rec.fqn}."))
+        ]
+        caller_path = str(index.module_source_path(caller_mod))
+        if any(r[0] != caller_path for r in ext_refs):
+            continue
+
+        wrapper_path = str(index.module_source_path(cls_rec.owner_module))
+        wrapper_parsed = _parsed_file(wrapper_path)
+        caller_parsed = _parsed_file(caller_path)
+        if wrapper_parsed is None or caller_parsed is None:
+            continue
+        wrapper_tree, wrapper_classes = wrapper_parsed
+        caller_tree, _caller_classes = caller_parsed
+        wrapper_node = wrapper_classes.get(cls_rec.start_line)
+        if wrapper_node is None:
+            continue
+        call_lines = tuple(sorted({ln for _m, _s, ln in ctors}))
+        screened = screen_single_caller_wrapper_candidate(
+            wrapper_node=wrapper_node,
+            wrapper_module_tree=wrapper_tree,
+            caller_tree=caller_tree,
+            caller_lines_of_calls=call_lines,
+            wrapper_simple=cls_rec.short_name,
+        )
+        if screened is None:
+            continue
+        attr_needle = screened.external_attr_needle()
+        if attr_needle:
+            if any(r[1] not in call_lines for r in ext_refs):
+                continue
+            needle = f".{attr_needle}"
+            has_external_attr = False
+            for mod in index.modules:
+                mp = str(index.module_source_path(mod.import_name))
+                if mp == caller_path:
+                    continue
+                try:
+                    mod_text = Path(mp).read_text(encoding="utf-8")
+                except OSError:
+                    continue
+                if needle not in mod_text:
+                    continue
+                parsed_other = _parsed_file(mp)
+                if parsed_other is None:
+                    continue
+                scanner = _ExternalAttrScanner(attr_needle, ())
+                scanner.visit(parsed_other[0])
+                if scanner.hit_line:
+                    has_external_attr = True
+                    break
+            if has_external_attr:
+                continue
+
+        same_file = cls_rec.owner_module == caller_mod
+        class_loc = max(cls_rec.stop_line - cls_rec.start_line + 1, 1)
+        est_deleted_loc = min(max(class_loc // 6, 4), 18)
+        rows.append(
+            SingleCallerWrapperCollapseRow(
+                location=f"{rel}:{cls_rec.start_line}",
+                estimated_net_loc=-est_deleted_loc,
+                net_classes=-1,
+                cls_fqn=cls_rec.fqn,
+                local_qualname=cls_rec.local_qualname,
+                file_path=wrapper_path,
+                command=(
+                    f"nra codemod collapse-single-caller-wrapper --root {index.root} "
+                    f"{rel} {cls_rec.local_qualname}"
+                ),
+                caller_scope=caller_scope,
+                collapse_mode=screened.mode_name,
+                class_loc=class_loc,
+                confidence_bonus=screened.confidence_bonus(same_file=same_file),
+                same_file=same_file,
+            )
+        )
+    rows.sort(
+        key=lambda row: (
+            0 if row.same_file else 1,
+            row.estimated_net_loc,
+            -row.class_loc,
+            row.cls_fqn,
+        )
+    )
+    return rows
+
+
 _FAST_CHAIN_VERBS: frozenset[str] = frozenset(
     {
         "delete-dead-module",
@@ -2499,6 +2700,7 @@ _FAST_CHAIN_VERBS: frozenset[str] = frozenset(
         "collapse-phantom-abc",
         "collapse-mixin",
         "collapse-namespace-class",
+        "collapse-single-caller-wrapper",
         "collapse-hollow-subclasses",
         "merge-parallel-classes",
     }
@@ -2594,7 +2796,8 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             help=(
                 "Comma-separated subset of chain verbs for --emit-chain "
                 "(delete-dead-module,dissolve,inline-thin-module,collapse-phantom-abc,"
-                "collapse-mixin,collapse-namespace-class,collapse-hollow-subclasses,merge-parallel-classes,"
+                "collapse-mixin,collapse-namespace-class,collapse-single-caller-wrapper,"
+                "collapse-hollow-subclasses,merge-parallel-classes,"
                 "extract-mixin,delete-member,inline-forwarder)"
             ),
         )
@@ -2614,7 +2817,8 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             help=(
                 "Restrict --emit-chain to fast zero-mypy module/class collapse verbs "
                 "(delete-dead-module, dissolve, inline-thin-module, collapse-phantom-abc, "
-                "collapse-mixin, collapse-namespace-class, collapse-hollow-subclasses, merge-parallel-classes)"
+                "collapse-mixin, collapse-namespace-class, collapse-single-caller-wrapper, "
+                "collapse-hollow-subclasses, merge-parallel-classes)"
             ),
         )
         parser.add_argument(
@@ -2690,6 +2894,11 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         namespace_class_collapses = (
             _find_namespace_class_collapses(index, normalized_subtrees, siblings)
             if "collapse-namespace-class" in allowed_verbs
+            else []
+        )
+        single_caller_wrappers = (
+            _find_single_caller_wrapper_collapses(index, normalized_subtrees, siblings)
+            if "collapse-single-caller-wrapper" in allowed_verbs
             else []
         )
         hollow_subclass_collapses = (
@@ -2809,6 +3018,16 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 confidence_bonus=12,
             )
             phase1_dropped_specs.add(f"{nc.file_path}:{nc.local_qualname}")
+        for sw in single_caller_wrappers:
+            _add_candidate(
+                1,
+                sw.chain_step(),
+                verb="collapse-single-caller-wrapper",
+                net_loc=sw.estimated_net_loc,
+                net_classes=sw.net_classes,
+                confidence_bonus=sw.confidence_bonus,
+            )
+            phase1_dropped_specs.add(f"{sw.file_path}:{sw.local_qualname}")
         for hc in hollow_subclass_collapses:
             _add_candidate(
                 1,
@@ -2896,6 +3115,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             "collapse-phantom-abc": 0,
             "collapse-mixin": 0,
             "collapse-namespace-class": 0,
+            "collapse-single-caller-wrapper": 0,
             "collapse-hollow-subclasses": 0,
             "merge-parallel-classes": 0,
             "delete-member": 0,
@@ -3030,6 +3250,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         phantom_abc_collapses = _find_phantom_abc_collapses(index, subtrees, siblings)
         single_consumer_collapses = _find_single_consumer_collapses(index, subtrees, siblings)
         namespace_class_collapses = _find_namespace_class_collapses(index, subtrees, siblings)
+        single_caller_wrappers = _find_single_caller_wrapper_collapses(index, subtrees, siblings)
         scoped_classes = [
             record
             for record in index.classes_by_fqn.values()
@@ -3208,6 +3429,16 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 ),
                 nc.command,
             )
+        for sw in single_caller_wrappers:
+            _add_collapse(
+                "collapse_single_caller_wrapper",
+                f"{sw.cls_fqn.rsplit('.', 1)[-1]} -> {sw.caller_scope.rsplit('.', 1)[-1]}",
+                sw.location,
+                sw.estimated_net_loc,
+                sw.net_classes,
+                f"single-caller wrapper ({sw.collapse_mode}, {sw.class_loc}L)",
+                sw.command,
+            )
         for fwd in pure_forwarders:
             _add_collapse(
                 "inline_forwarder",
@@ -3239,6 +3470,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             and not phantom_abc_collapses
             and not single_consumer_collapses
             and not namespace_class_collapses
+            and not single_caller_wrappers
             and not pure_forwarders
             and not shared_member_hoists
             and not dto_overlaps
@@ -3267,6 +3499,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 f"phantom_abc_collapses={len(phantom_abc_collapses)} | "
                 f"single_consumer_collapses={len(single_consumer_collapses)} | "
                 f"namespace_class_collapses={len(namespace_class_collapses)} | "
+                f"single_caller_wrappers={len(single_caller_wrappers)} | "
                 f"pure_forwarders={len(pure_forwarders)} | "
                 f"shared_member_hoists={len(shared_member_hoists)} | "
                 f"dto_converter_clusters={len(dto_overlaps) + len(converter_chains)} | "
@@ -3413,6 +3646,9 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 ],
                 "namespace_class_collapses": [
                     row.to_payload() for row in shown.take(namespace_class_collapses)
+                ],
+                "single_caller_wrappers": [
+                    row.to_payload() for row in shown.take(single_caller_wrappers)
                 ],
                 "pure_forwarders": [
                     row.to_payload() for row in shown.take(pure_forwarders)
