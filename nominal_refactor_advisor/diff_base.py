@@ -4350,74 +4350,194 @@ def _newly_orphaned_attribute_read_findings(
     )
     external_owner_cache: dict[str, bool] = {}
     repo_external_imports: frozenset[str] | None = None
+    repo_external_symbol_fqns: frozenset[str] | None = None
+    attr_member_types_cache: dict[str, tuple[str, ...]] | None = None
+    source_path_cache: dict[str, Path | None] = {}
+    unreadable_external_mod_cache: dict[str, bool] = {}
+
+    def member_types_for_attr(attr_name: str) -> tuple[str, ...]:
+        nonlocal attr_member_types_cache
+        if attr_member_types_cache is None:
+            by_attr: dict[str, set[str]] = defaultdict(set)
+            for cls_fqn in index.classes_by_fqn:
+                for member_name, (member_type, _elem_type) in index.class_member_types(cls_fqn).items():
+                    if member_type:
+                        by_attr[member_name].add(member_type)
+            attr_member_types_cache = {
+                k: tuple(sorted(v)) for k, v in by_attr.items()
+            }
+        return attr_member_types_cache.get(attr_name, ())
+
+    def cached_external_source_path(mod_name: str) -> Path | None:
+        if mod_name not in source_path_cache:
+            source_path_cache[mod_name] = InstalledModule.source_path(mod_name)
+        return source_path_cache[mod_name]
+
+    def ensure_repo_external_catalog() -> tuple[frozenset[str], frozenset[str]]:
+        nonlocal repo_external_imports, repo_external_symbol_fqns
+        if repo_external_imports is not None and repo_external_symbol_fqns is not None:
+            return repo_external_imports, repo_external_symbol_fqns
+        scanned_roots = {m.module_name.split(".")[0] for m in head_modules}
+        imports: set[str] = set()
+        symbol_fqns: set[str] = set()
+        for mod in index.modules:
+            for target, imported_names, _line, _top_level in mod.import_edges:
+                if not target:
+                    continue
+                top = target.split(".")[0]
+                if top not in scanned_roots:
+                    imports.add(target)
+                    imports.add(top)
+                    for imported_name in imported_names:
+                        if imported_name and imported_name != "*":
+                            symbol_fqns.add(f"{target}.{imported_name}")
+        for cls_fqn in index.classes_by_fqn:
+            for _member_name, (member_type, _elem_type) in index.class_member_types(cls_fqn).items():
+                if member_type and member_type not in index.classes_by_fqn:
+                    top = member_type.split(".")[0]
+                    if top not in scanned_roots:
+                        symbol_fqns.add(member_type)
+        repo_external_imports = frozenset(imports)
+        repo_external_symbol_fqns = frozenset(symbol_fqns)
+        return repo_external_imports, repo_external_symbol_fqns
+
+    def module_class_member_names(ext_mod: str, source_file: Path) -> frozenset[str]:
+        try:
+            st = source_file.stat()
+        except OSError:
+            return frozenset()
+        cached_members = ResidentRepoStore.get_external_members(
+            ext_mod, st.st_mtime_ns, st.st_size
+        )
+        if cached_members is not None:
+            return cached_members
+        parsed = InstalledModule.parsed(ext_mod)
+        if parsed is None:
+            cached_members = frozenset()
+        else:
+            collector = _DeclaredMemberNames(ext_mod)
+            collector.visit(parsed.module)
+            cached_members = frozenset(
+                member_name
+                for class_members in collector.names_by_class.values()
+                for member_name in class_members
+            )
+        ResidentRepoStore.put_external_members(
+            ext_mod, st.st_mtime_ns, st.st_size, cached_members
+        )
+        return cached_members
+
+    reads_by_name = index.accesses_for_names(deleted_names, ReadAccess)
 
     def declared_by_imported_external(name: str) -> bool:
-        """Whether a builtin type or an installed/stdlib module imported by the
-        repository declares a class member named `name` (e.g. `argparse.add_argument`)."""
+        """Whether a builtin type, a typed external receiver, or an installed/stdlib
+        class or module imported by the repository declares a member named `name`
+        (following re-exports, external MROs, dataclass fields, and `self.<name>` writes)."""
 
-        nonlocal repo_external_imports
         cached = external_owner_cache.get(name)
         if cached is not None:
             return cached
         if any(hasattr(builtin_type, name) for builtin_type in builtin_attr_owners):
             external_owner_cache[name] = True
             return True
-        if repo_external_imports is None:
-            scanned_roots = {m.module_name.split(".")[0] for m in head_modules}
-            imports: set[str] = set()
-            for mod in index.modules:
-                for target, _names, _line, top_level in mod.import_edges:
-                    if not top_level or not target:
-                        continue
-                    top = target.split(".")[0]
-                    if top not in scanned_roots:
-                        imports.add(target)
-                        imports.add(top)
-            repo_external_imports = frozenset(imports)
+        for _p, _l, _s, _m, _h, _lp, r_recv in reads_by_name.get(name, ()):
+            if not r_recv or r_recv in index.classes_by_fqn:
+                continue
+            ancestry = installed_external_ancestry(r_recv, unscanned, external_cache)
+            if ancestry is None or name in ancestry.member_names:
+                external_owner_cache[name] = True
+                return True
+        ext_imports, ext_symbol_fqns = ensure_repo_external_catalog()
+        for ext_fqn in ext_symbol_fqns:
+            ancestry = installed_external_ancestry(ext_fqn, unscanned, external_cache)
+            if ancestry is not None and name in ancestry.member_names:
+                external_owner_cache[name] = True
+                return True
         found = False
-        for ext_mod in repo_external_imports:
-            source_file = InstalledModule.source_path(ext_mod)
+        for ext_mod in ext_imports:
+            source_file = cached_external_source_path(ext_mod)
             if source_file is None or not source_file.is_file():
                 continue
-            try:
-                st = source_file.stat()
-            except OSError:
-                continue
-            cached_members = ResidentRepoStore.get_external_members(
-                ext_mod, st.st_mtime_ns, st.st_size
-            )
-            if cached_members is None:
-                parsed = InstalledModule.parsed(ext_mod)
-                if parsed is None:
-                    cached_members = frozenset()
-                else:
-                    member_names: set[str] = set()
-                    for node in ast.walk(parsed.module):
-                        if not isinstance(node, ast.ClassDef):
-                            continue
-                        for stmt in node.body:
-                            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                                member_names.add(stmt.name)
-                            elif isinstance(stmt, ast.AnnAssign) and isinstance(
-                                stmt.target, ast.Name
-                            ):
-                                member_names.add(stmt.target.id)
-                            elif isinstance(stmt, ast.Assign):
-                                for assign_target in stmt.targets:
-                                    if isinstance(assign_target, ast.Name):
-                                        member_names.add(assign_target.id)
-                    cached_members = frozenset(member_names)
-                ResidentRepoStore.put_external_members(
-                    ext_mod, st.st_mtime_ns, st.st_size, cached_members
-                )
-            if name in cached_members:
+            if name in module_class_member_names(ext_mod, source_file):
                 found = True
                 break
         external_owner_cache[name] = found
         return found
 
+    def chained_tail_stranded_owners(hint: str, name: str) -> tuple[str, ...] | None:
+        """When an untyped read is a chained attribute access `x.<attr>.<name>` (e.g.
+        `stream_kwargs.viewer_transport.host`), consult the declared types of `<attr>` across
+        the repository: `()` means served, a non-empty tuple lists stranded owners, and `None`
+        means inconclusive."""
+
+        if "." not in hint:
+            return None
+        tail_attr = hint.rsplit(".", 1)[-1]
+        if not tail_attr.isidentifier() or tail_attr in ("self", "cls"):
+            return None
+        candidate_types = member_types_for_attr(tail_attr)
+        if not candidate_types:
+            return None
+        internal_types = tuple(t for t in candidate_types if t in index.classes_by_fqn)
+        external_types = tuple(t for t in candidate_types if t not in index.classes_by_fqn)
+        for ext_fqn in external_types:
+            ancestry = installed_external_ancestry(ext_fqn, unscanned, external_cache)
+            if ancestry is None or name in ancestry.member_names:
+                return ()
+        if internal_types and not external_types:
+            return tuple(
+                sorted({owner for cls in internal_types for owner in stranded(cls, name)})
+            )
+        return None
+
+    scanned_top_roots = frozenset(m.module_name.split(".")[0] for m in head_modules)
+    modules_by_resolved_path = {
+        str(Path(mod.source_path).resolve()): mod for mod in index.modules
+    }
+    importers_by_mod: dict[str, set[str]] = defaultdict(set)
+    for mod in index.modules:
+        for imported_mod in mod.all_internal_imports:
+            importers_by_mod[imported_mod].add(mod.import_name)
+
+    def untouched_disconnected_external_module(
+        source_path: Path, owners: tuple[str, ...]
+    ) -> bool:
+        """Whether `source_path` is untouched by this diff, imports an unreadable external
+        dependency (e.g. optional `omero.gateway` not installed in the analyzing venv), and
+        has no import or reference coupling to any deleting class's module."""
+
+        resolved_str = str(source_path)
+        if resolved_str in changed_paths:
+            return False
+        read_mod = modules_by_resolved_path.get(resolved_str)
+        if read_mod is None:
+            return False
+        has_unreadable_ext = unreadable_external_mod_cache.get(read_mod.source_path)
+        if has_unreadable_ext is None:
+            has_unreadable_ext = any(
+                cached_external_source_path(target) is None
+                for target, _names, _line, _top in read_mod.import_edges
+                if target and target.split(".")[0] not in scanned_top_roots
+            )
+            unreadable_external_mod_cache[read_mod.source_path] = has_unreadable_ext
+        if not has_unreadable_ext:
+            return False
+        deleting_mods = {owner.rsplit(".", 1)[0] for owner in owners}
+        if read_mod.import_name in deleting_mods:
+            return False
+        if not deleting_mods.isdisjoint(read_mod.all_internal_imports):
+            return False
+        if not deleting_mods.isdisjoint(importers_by_mod.get(read_mod.import_name, ())):
+            return False
+        owner_set = frozenset(owners)
+        if any(
+            ref[3] in owner_set
+            for ref in index.references_by_path.get(read_mod.source_path, ())
+        ):
+            return False
+        return True
+
     findings: list[RefactorFinding] = []
-    reads_by_name = index.accesses_for_names(deleted_names, ReadAccess)
     for name in sorted(deleted_names):
         for path, line, scope, _mode, hint, _loop, receiver in reads_by_name.get(name, ()):
             source_path = Path(path).resolve()
@@ -4429,16 +4549,27 @@ def _newly_orphaned_attribute_read_findings(
                     continue
                 receiver_text = f"a receiver typed `{receiver}`"
                 no_owner_text = "no class in that family declares it any more"
-            elif (
-                not receiver
-                and name not in declared_anywhere
-                and not declared_by_imported_external(name)
-            ):
-                owners = tuple(
-                    owner for owner, names in deleted_by_class.items() if name in names
-                )
-                receiver_text = "an untyped receiver"
-                no_owner_text = "no class in the repository declares or assigns it any more"
+            elif not receiver:
+                chain_owners = chained_tail_stranded_owners(hint, name)
+                if chain_owners is not None:
+                    if not chain_owners:
+                        continue
+                    owners = chain_owners
+                    receiver_text = f"a chained attribute receiver `{hint}`"
+                    no_owner_text = "no class in that family declares it any more"
+                elif (
+                    name not in declared_anywhere
+                    and not declared_by_imported_external(name)
+                ):
+                    owners = tuple(
+                        owner for owner, names in deleted_by_class.items() if name in names
+                    )
+                    if untouched_disconnected_external_module(source_path, owners):
+                        continue
+                    receiver_text = "an untyped receiver"
+                    no_owner_text = "no class in the repository declares or assigns it any more"
+                else:
+                    continue
             else:
                 continue
             rel_path = source_path.relative_to(resolved_root).as_posix()
@@ -5122,24 +5253,59 @@ def run_diff_base_analysis(
                 head_by_path = tuple(
                     (_relative_posix(str(module.path), repo_root), module) for module in head_modules
                 )
+                head_path_set = frozenset(path for path, _ in head_by_path)
+                renamed_sources = frozenset(moved_from.values())
+                deleted_base_paths = tuple(
+                    sorted(
+                        path
+                        for path in submitted.base_sources
+                        if path not in head_path_set and path not in renamed_sources
+                    )
+                )
+                text_gate_base_sources = dict(base_sources_by_path)
+                for path in changed_files:
+                    contrib_rels = (
+                        relocated_symbols.contributor_rel_paths_by_head_rel.get(path, frozenset())
+                        if relocated_symbols is not None
+                        else frozenset()
+                    )
+                    extra_base_paths = tuple(
+                        dict.fromkeys((*sorted(contrib_rels), *deleted_base_paths))
+                    )
+                    if not extra_base_paths:
+                        continue
+                    parts = [base_sources_by_path[path]] if path in base_sources_by_path else []
+                    for base_rel in extra_base_paths:
+                        contrib_src = submitted.base_sources.get(base_rel)
+                        if contrib_src is not None:
+                            parts.append(contrib_src)
+                    if parts:
+                        text_gate_base_sources[path] = "\n".join(parts)
+                base_changed_rel_set = changed_file_set | frozenset(git_changes.restore_from_base)
+                base_changed_by_path = tuple(
+                    (rel, module)
+                    for module in base_modules
+                    if (rel := _relative_posix(str(module.path), repo_root)) in base_changed_rel_set
+                )
                 written_text_findings = tuple(
                     _normalize_finding_paths(written.finding(), repo_root)
                     for written in (
                         *unresolved_names_written(repo_root, changed_files, base_sources_by_path),
                         *string_identity_written(
-                            head_by_path, frozenset(changed_files), base_sources_by_path
+                            head_by_path, frozenset(changed_files), text_gate_base_sources
                         ),
                         *repeated_measurements_written(
-                            head_by_path, frozenset(changed_files), base_sources_by_path
+                            head_by_path, frozenset(changed_files), text_gate_base_sources
                         ),
                         *remembered_facts_written(
-                            head_by_path, frozenset(changed_files), base_sources_by_path
+                            head_by_path, frozenset(changed_files), text_gate_base_sources
                         ),
                         *spelled_locations_written(
                             head_by_path,
                             frozenset(changed_files),
                             base_sources_by_path,
                             DeclaredRoot.project_name(repo_root),
+                            base_changed_modules=base_changed_by_path,
                         ),
                         *type_findings,
                     )
