@@ -54,7 +54,6 @@ from nominal_refactor_advisor.semantic_descent import (
     PresentationProjectionKind,
     SemanticAuthorityKind,
     ResolvedDescentCertificate,
-    SemanticAuthorityMirrorPolicy,
     SemanticDescentGraph,
     SemanticDescentGraphCacheIdentity,
     SemanticFact,
@@ -414,9 +413,7 @@ class SemanticMirrorWithoutDescentDetector(
                 f"{edge.match.tokens} with {authority.kind.value} "
                 f"`{authority.name}`; {certificate.missing_derivation_path}"
             ),
-            metrics=SemanticAuthorityMirrorPolicy.for_authority(
-                authority
-            ).semantic_mirror_metrics(
+            metrics=authority.kind.semantic_mirror_metrics(
                 SemanticMirrorMetricRelation(
                     fact_names=matched_names,
                     projection_name=projection.label,
