@@ -34,6 +34,154 @@ from nominal_refactor_advisor.refactors.restated_bases import (
 )
 
 _TRIVIAL_BASES = frozenset({"object", "ABC"})
+_DATACLASS_GENERATED_DUNDERS = frozenset(
+    {
+        "__init__",
+        "__repr__",
+        "__eq__",
+        "__hash__",
+        "__setattr__",
+        "__delattr__",
+        "__match_args__",
+    }
+)
+
+
+def _is_dataclass_decorator(decorator: ast.expr) -> bool:
+    match decorator:
+        case (
+            ast.Name(id="dataclass")
+            | ast.Attribute(attr="dataclass")
+            | ast.Call(func=ast.Name(id="dataclass") | ast.Attribute(attr="dataclass"))
+        ):
+            return True
+    return False
+
+
+def _dataclass_restricts_instance_writes(decorator: ast.expr) -> bool:
+    match decorator:
+        case ast.Call(keywords=keywords):
+            return any(
+                kw.arg in ("frozen", "slots")
+                and isinstance(kw.value, ast.Constant)
+                and kw.value.value is True
+                for kw in keywords
+            )
+    return False
+
+
+class _SelfAttrWriteFinder(ast.NodeVisitor):
+    """Detect writes or deletes on `self.<attr>` inside a class body."""
+
+    def __init__(self) -> None:
+        self.writes_self_attr = False
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        match node:
+            case ast.Attribute(value=ast.Name(id="self"), ctx=ast.Store() | ast.Del()):
+                self.writes_self_attr = True
+                return
+        self.generic_visit(node)
+
+
+def _has_self_attribute_mutation(node: ast.ClassDef) -> bool:
+    finder = _SelfAttrWriteFinder()
+    for stmt in node.body:
+        finder.visit(stmt)
+        if finder.writes_self_attr:
+            return True
+    return False
+
+
+def _sole_unsubscripted_mixin_base(mixin_node: ast.ClassDef) -> str:
+    nontrivial = [
+        base
+        for base in mixin_node.bases
+        if (name := _base_simple_name(base)) and name not in _TRIVIAL_BASES
+    ]
+    if len(nontrivial) != 1:
+        return ""
+    match nontrivial[0]:
+        case ast.Subscript(value=inner):
+            candidate: ast.expr = inner
+        case other:
+            candidate = other
+    match candidate:
+        case ast.Name() | ast.Attribute():
+            return ast.unparse(candidate)
+    return ""
+
+
+def _decorator_source_lines(
+    decorators: list[ast.expr],
+    source: str,
+    target_indent: str,
+) -> tuple[str, ...]:
+    src_lines = source.splitlines(keepends=True)
+    rendered: list[str] = []
+    for decorator in decorators:
+        start_line = decorator.lineno
+        end_line = decorator.end_lineno or decorator.lineno
+        rendered.extend(_reindent_lines(src_lines[start_line - 1 : end_line], target_indent))
+    return tuple(rendered)
+
+
+def _reconcile_mixin_decorators(
+    mixin: OverlapClass,
+    mixin_source: str,
+    owner: OverlapClass,
+    owner_member_names: frozenset[str],
+) -> tuple[str, ...]:
+    """Verify class decorators on `mixin` and return any `@dataclass` decorator lines to transfer."""
+    if not mixin.node.decorator_list:
+        return ()
+    owner_decorator_texts = {ast.unparse(dec) for dec in owner.node.decorator_list}
+    mixin_dc_decorators: list[ast.expr] = []
+    for dec in mixin.node.decorator_list:
+        if _is_dataclass_decorator(dec):
+            mixin_dc_decorators.append(dec)
+        elif ast.unparse(dec) not in owner_decorator_texts:
+            raise NeedsInput(
+                f"`{mixin.qualname}` carries class decorator `@{ast.unparse(dec)}` "
+                f"that is not present on `{owner.qualname}`.",
+                NeededInput.PROOF,
+            )
+    if not mixin_dc_decorators:
+        return ()
+    owner_dc_decorators = [dec for dec in owner.node.decorator_list if _is_dataclass_decorator(dec)]
+    if owner_dc_decorators:
+        owner_dc_texts = {ast.unparse(dec) for dec in owner_dc_decorators}
+        for dec in mixin_dc_decorators:
+            if ast.unparse(dec) not in owner_dc_texts:
+                raise NeedsInput(
+                    f"`{mixin.qualname}` uses `@{ast.unparse(dec)}` while `{owner.qualname}` "
+                    f"uses incompatible dataclass decorator(s); align dataclass options before collapsing.",
+                    NeededInput.PROOF,
+                )
+        return ()
+    if _has_annassign_fields(owner.node):
+        raise NeedsInput(
+            f"`{mixin.qualname}` is a dataclass while `{owner.qualname}` declares undecorated "
+            "annotated attributes; transferring `@dataclass` would turn them into dataclass fields.",
+            NeededInput.PROOF,
+        )
+    conflicting = sorted(owner_member_names & _DATACLASS_GENERATED_DUNDERS)
+    if conflicting:
+        raise NeedsInput(
+            f"`{mixin.qualname}` is a dataclass while `{owner.qualname}` defines "
+            f"{', '.join(conflicting)}; verify dataclass interaction before collapsing.",
+            NeededInput.PROOF,
+        )
+    if any(_dataclass_restricts_instance_writes(dec) for dec in mixin_dc_decorators) and (
+        _has_self_attribute_mutation(owner.node)
+    ):
+        raise NeedsInput(
+            f"`{mixin.qualname}` uses frozen/slots dataclass semantics while `{owner.qualname}` "
+            "mutates attributes on `self`.",
+            NeededInput.PROOF,
+        )
+    owner_class_indent = " " * owner.node.col_offset
+    return _decorator_source_lines(mixin_dc_decorators, mixin_source, owner_class_indent)
 
 
 def _base_simple_name(base: ast.expr) -> str:
@@ -295,28 +443,97 @@ class _TopLevelBindingsCollector(ast.NodeVisitor):
 class _MixinNameRefCollector(ast.NodeVisitor):
     """Find all references to `target_name` outside excluded AST subtrees."""
 
-    def __init__(self, target_name: str, excluded_ids: frozenset[int]) -> None:
+    def __init__(
+        self,
+        target_name: str,
+        owner_name: str,
+        excluded_ids: frozenset[int],
+        *,
+        owner_members: frozenset[str],
+        mixin_members: frozenset[str],
+        promoted_base: str,
+        can_use_promoted_base: bool,
+    ) -> None:
         self._target = target_name
+        self._owner_name = owner_name
         self._excluded = excluded_ids
-        self.load_spans: list[tuple[int, int, int]] = []
+        self._owner_members = owner_members
+        self._mixin_members = mixin_members
+        self._promoted_base = promoted_base
+        self._can_use_promoted_base = can_use_promoted_base
+        self.span_replacements: list[tuple[int, int, int, str]] = []
         self.unsafe_ref = False
+        self.unsafe_reason = ""
 
     def visit(self, node: ast.AST) -> None:
         if id(node) in self._excluded:
             return
         super().visit(node)
 
+    def visit_Call(self, node: ast.Call) -> None:
+        match node:
+            case ast.Call(func=ast.Name(id="super"), args=[ast.Name(id=arg_id), *_]) if (
+                arg_id == self._target
+            ):
+                self.unsafe_ref = True
+                self.unsafe_reason = (
+                    f"explicit `super({self._target}, ...)` call changes MRO search start."
+                )
+                return
+        self.generic_visit(node)
+
     def visit_Name(self, node: ast.Name) -> None:
         if node.id != self._target:
             return
         if _CollapseAstProbe().is_load_ctx(node.ctx):
-            self.load_spans.append((node.lineno, node.col_offset, node.col_offset + len(node.id)))
+            self.span_replacements.append(
+                (node.lineno, node.col_offset, node.col_offset + len(node.id), self._owner_name)
+            )
         else:
             self.unsafe_ref = True
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
         if node.attr == self._target:
             self.unsafe_ref = True
+            return
+        match node.value:
+            case ast.Name(id=base_id) if base_id == self._target:
+                if node.attr in self._owner_members:
+                    if (
+                        node.attr not in self._mixin_members
+                        and self._promoted_base
+                        and self._can_use_promoted_base
+                    ):
+                        self.span_replacements.append(
+                            (
+                                node.value.lineno,
+                                node.value.col_offset,
+                                node.value.col_offset + len(base_id),
+                                self._promoted_base,
+                            )
+                        )
+                        return
+                    self.unsafe_ref = True
+                    self.unsafe_reason = (
+                        f"`{self._target}.{node.attr}` targets a member overridden by "
+                        f"`{self._owner_name}` and cannot be rewritten to "
+                        f"`{self._owner_name}.{node.attr}`."
+                    )
+                    return
+                if (
+                    node.attr not in self._mixin_members
+                    and self._promoted_base
+                    and self._can_use_promoted_base
+                ):
+                    self.span_replacements.append(
+                        (
+                            node.value.lineno,
+                            node.value.col_offset,
+                            node.value.col_offset + len(base_id),
+                            self._promoted_base,
+                        )
+                    )
+                    return
         self.generic_visit(node)
 
 
@@ -377,25 +594,24 @@ def _append_import_lines_edit(
 def _rewrite_name_spans_edits(
     file_path: str,
     source: str,
-    spans: list[tuple[int, int, int]],
+    replacements: list[tuple[int, int, int, str]],
     old_name: str,
-    new_name: str,
     rationale: str,
 ) -> tuple[SourceSpanEdit, ...]:
-    """Rewrite exact `(lineno, col_offset, end_col_offset)` name spans to `new_name`."""
-    if not spans:
+    """Rewrite exact `(lineno, col_offset, end_col_offset, replacement)` spans."""
+    if not replacements:
         return ()
     src_lines = source.splitlines(keepends=True)
-    by_line: dict[int, list[tuple[int, int]]] = {}
-    for lineno, col, end_col in spans:
-        by_line.setdefault(lineno, []).append((col, end_col))
+    by_line: dict[int, list[tuple[int, int, str]]] = {}
+    for lineno, col, end_col, replacement in replacements:
+        by_line.setdefault(lineno, []).append((col, end_col, replacement))
     edits: list[SourceSpanEdit] = []
     for lineno in sorted(by_line):
         line_text = src_lines[lineno - 1]
         updated = line_text
-        for col, end_col in sorted(by_line[lineno], reverse=True):
+        for col, end_col, replacement in sorted(by_line[lineno], reverse=True):
             if updated[col:end_col] == old_name:
-                updated = f"{updated[:col]}{new_name}{updated[end_col:]}"
+                updated = f"{updated[:col]}{replacement}{updated[end_col:]}"
         if updated != line_text:
             edits.append(
                 SourceSpanEdit.from_replacement_lines(
@@ -422,9 +638,14 @@ def _reconcile_cross_file_imports(
     owner_name: str,
     dropped_import_lines: frozenset[int],
     rationale: str,
+    *,
+    include_decorators: bool = False,
 ) -> list[SourceSpanEdit]:
     """Copy imports needed by `mixin_node` into `owner_file_path`."""
     collector = _MixinFreeNameCollector()
+    if include_decorators:
+        for decorator in mixin_node.decorator_list:
+            collector.visit(decorator)
     for base in mixin_node.bases:
         collector.visit(base)
     for stmt in mixin_node.body:
@@ -478,6 +699,10 @@ def _rewrite_external_mixin_references(
     rationale: str,
 ) -> tuple[SourceSpanEdit, ...]:
     """Rewrite safe external references from `mixin_name` to `owner_name` across the repo."""
+    owner_members = _declared_member_names(owner_node)
+    mixin_members = _declared_member_names(mixin_node)
+    promoted_base = _sole_unsubscripted_mixin_base(mixin_node)
+    promoted_base_root = promoted_base.split(".", 1)[0]
     edits: list[SourceSpanEdit] = []
     for parsed in snapshot.parsed_modules:
         if mixin_name not in parsed.source:
@@ -493,45 +718,60 @@ def _rewrite_external_mixin_references(
         if file_path == owner_file_path:
             for base in owner_node.bases:
                 excluded.add(id(base))
-        collector = _MixinNameRefCollector(mixin_name, frozenset(excluded))
+        in_defining_files = file_path in (mixin_file_path, owner_file_path)
+        bindings = _TopLevelBindingsCollector(parsed.module_name)
+        bindings.collect_module(tree)
+        can_use_promoted_base = bool(promoted_base) and (
+            in_defining_files or promoted_base_root in bindings.all_bound
+        )
+        collector = _MixinNameRefCollector(
+            mixin_name,
+            owner_name,
+            frozenset(excluded),
+            owner_members=owner_members,
+            mixin_members=mixin_members,
+            promoted_base=promoted_base,
+            can_use_promoted_base=can_use_promoted_base,
+        )
         collector.visit(tree_mod)
         if collector.unsafe_ref:
-            raise NeedsInput(
-                f"`{mixin_name}` has non-rewritable external reference in `{file_path}`.",
-                NeededInput.PROOF,
+            detail = (
+                collector.unsafe_reason
+                or f"`{mixin_name}` has non-rewritable external reference in `{file_path}`."
             )
-        if file_path in (mixin_file_path, owner_file_path):
-            if collector.load_spans:
+            raise NeedsInput(detail, NeededInput.PROOF)
+        uses_owner_name = any(repl == owner_name for *_span, repl in collector.span_replacements)
+        if in_defining_files:
+            if collector.span_replacements:
                 edits.extend(
                     _rewrite_name_spans_edits(
                         file_path,
                         parsed.source,
-                        collector.load_spans,
+                        collector.span_replacements,
                         mixin_name,
-                        owner_name,
                         rationale,
                     )
                 )
-                if file_path == mixin_file_path and mixin_file_path != owner_file_path:
-                    bindings = _TopLevelBindingsCollector(parsed.module_name)
-                    bindings.collect_module(tree)
-                    if owner_name not in bindings.all_bound:
-                        edits.append(
-                            _append_import_lines_edit(
-                                file_path,
-                                parsed.source,
-                                tree,
-                                bindings.import_nodes,
-                                (f"from {owner_module_name} import {owner_name}",),
-                                frozenset(),
-                                rationale,
-                            )
+                if (
+                    uses_owner_name
+                    and file_path == mixin_file_path
+                    and mixin_file_path != owner_file_path
+                    and owner_name not in bindings.all_bound
+                ):
+                    edits.append(
+                        _append_import_lines_edit(
+                            file_path,
+                            parsed.source,
+                            tree,
+                            bindings.import_nodes,
+                            (f"from {owner_module_name} import {owner_name}",),
+                            frozenset(),
+                            rationale,
                         )
+                    )
             continue
 
         # Third-party module: check ImportFrom statements importing mixin_name
-        bindings = _TopLevelBindingsCollector(parsed.module_name)
-        bindings.collect_module(tree)
         matching_imports = [
             imp_from
             for imp in bindings.import_nodes
@@ -539,13 +779,10 @@ def _rewrite_external_mixin_references(
             and bindings._resolve_import_from_module(imp_from) == mixin_module_name
             and any(alias.name == mixin_name for alias in imp_from.names)
         ]
-        if not matching_imports and not collector.load_spans:
-            continue
-        if not matching_imports and collector.load_spans:
+        if not matching_imports:
             continue
         # Rewrite matching ImportFrom(s) and Name references
         skip_lines: set[int] = set()
-        src_lines = parsed.source.splitlines(keepends=True)
         for imp in matching_imports:
             if any(alias.name == mixin_name and alias.asname for alias in imp.names):
                 raise NeedsInput(
@@ -580,7 +817,7 @@ def _rewrite_external_mixin_references(
                         rationale=rationale,
                     )
                 )
-        if owner_name not in bindings.all_bound and collector.load_spans:
+        if uses_owner_name and owner_name not in bindings.all_bound:
             edits.append(
                 _append_import_lines_edit(
                     file_path,
@@ -592,14 +829,13 @@ def _rewrite_external_mixin_references(
                     rationale,
                 )
             )
-        if collector.load_spans:
+        if collector.span_replacements:
             edits.extend(
                 _rewrite_name_spans_edits(
                     file_path,
                     parsed.source,
-                    collector.load_spans,
+                    collector.span_replacements,
                     mixin_name,
-                    owner_name,
                     rationale,
                 )
             )
@@ -666,18 +902,30 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
             and name not in _TRIVIAL_BASES
             and name not in existing_base_names
         )
-        kept_base_items = tuple(
-            owner_header.item_source_in(owner_header.source, base)
-            for base in owner.node.bases
-            if _base_simple_name(base) != mixin_simple
+        rebuilt_bases: list[str] = []
+        inserted_promoted = False
+        for base in owner.node.bases:
+            if _base_simple_name(base) == mixin_simple:
+                if not inserted_promoted:
+                    rebuilt_bases.extend(promoted_bases)
+                    inserted_promoted = True
+            else:
+                rebuilt_bases.append(owner_header.item_source_in(owner_header.source, base))
+        new_base_items = tuple(rebuilt_bases)
+
+        owner_member_names = _declared_member_names(owner.node)
+        transferred_decorator_lines = _reconcile_mixin_decorators(
+            mixin,
+            mixin_source,
+            owner,
+            owner_member_names,
         )
-        new_base_items = (*kept_base_items, *promoted_bases)
 
         owner_body_indent = " " * (owner.node.col_offset + 4)
         folded_lines = _extract_mixin_member_lines(
             mixin.node,
             mixin_source,
-            _declared_member_names(owner.node),
+            owner_member_names,
             owner_body_indent,
         )
 
@@ -687,9 +935,28 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
         )
 
         edits: list[NominalSourceEdit] = []
+        owner_header_lines = owner_header.with_base_items(new_base_items)
+        if transferred_decorator_lines:
+            if owner.node.decorator_list:
+                first_dec_line = owner.node.decorator_list[0].lineno
+                owner_src_lines = owner_source.splitlines(keepends=True)
+                edits.append(
+                    SourceSpanEdit.from_replacement_lines(
+                        file_path=owner.file_path,
+                        start_line=first_dec_line,
+                        end_line=first_dec_line,
+                        replacement_lines=(
+                            *transferred_decorator_lines,
+                            owner_src_lines[first_dec_line - 1],
+                        ),
+                        rationale=rationale,
+                    )
+                )
+            else:
+                owner_header_lines = (*transferred_decorator_lines, *owner_header_lines)
         edits.extend(
             owner_header.source_edits(
-                owner_header.with_base_items(new_base_items),
+                owner_header_lines,
                 file_path=owner.file_path,
                 rationale=rationale,
             )
@@ -774,6 +1041,7 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
                         owner_name=owner.facts.simple_name,
                         dropped_import_lines=dropped_import_lines,
                         rationale=rationale,
+                        include_decorators=bool(transferred_decorator_lines),
                     )
                 )
 

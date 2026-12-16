@@ -41,6 +41,7 @@ from nominal_refactor_advisor.codemod_declaration_source import (
 )
 from nominal_refactor_advisor.codemod_payload import (
     BooleanPayloadValueCodec,
+    EmptyDefaultStringPayloadValueCodec,
     PayloadRecordArrayValueCodec,
     PayloadRecordValueCodec,
     RequiredStringPayloadValueCodec,
@@ -118,6 +119,27 @@ class ListedBases:
         kept = self.kept(bundle)
         first = sum(1 for index in kept if index < self.symbols.index(self.bundle_order(bundle)[0]))
         return (first, *(slot for slot in range(len(kept) + 1) if slot != first))
+
+
+def _explicit_metaclass_identity(owner: OverlapClass) -> str:
+    """Resolved metaclass identity when `owner` spells an explicit `metaclass=...` keyword."""
+    meta_kw = next((kw for kw in owner.node.keywords if kw.arg == "metaclass"), None)
+    if meta_kw is None:
+        return ""
+    if owner.facts.metaclass_names:
+        return owner.facts.metaclass_names[0]
+    return ast.unparse(meta_kw.value)
+
+
+def _explicit_metaclass_keyword_text(
+    snapshot: CodemodSourceSnapshot, owner: OverlapClass
+) -> str:
+    """Exact `metaclass=...` keyword text as `owner`'s class header spells it, or `""`."""
+    meta_kw = next((kw for kw in owner.node.keywords if kw.arg == "metaclass"), None)
+    if meta_kw is None:
+        return ""
+    source = snapshot.sources_by_file_path[owner.file_path]
+    return f"metaclass={ClassHeaderSpanSourceAuthority.item_source_in(source, meta_kw.value)}"
 
 
 @dataclass(frozen=True)
@@ -223,6 +245,15 @@ class BaseBundle:
             key=lambda each: each.header_line,
         )
 
+    def shared_metaclass_keyword(self, snapshot: CodemodSourceSnapshot) -> str:
+        """When every source class declares the same explicit `metaclass=...`, return
+        the anchor's exact keyword text so the composite inherits that metaclass."""
+
+        identities = tuple(_explicit_metaclass_identity(each) for each in self.sources)
+        if not identities or not all(identities) or len(set(identities)) != 1:
+            return ""
+        return _explicit_metaclass_keyword_text(snapshot, self.anchor)
+
 
 @dataclass(frozen=True, kw_only=True)
 class _OverlapClassFamilyOperation(RepositorySourceReprovedOperation):
@@ -247,6 +278,9 @@ class DeclareCompositeOperation(_OverlapClassFamilyOperation):
     bases: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec())
     composite_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
     docstring: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    metaclass_keyword: str = codemod_payload_field(
+        EmptyDefaultStringPayloadValueCodec(), default=""
+    )
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot
@@ -269,7 +303,12 @@ class DeclareCompositeOperation(_OverlapClassFamilyOperation):
         verdicts = snapshot.class_overlap_verdicts
         lineage = frozenset(symbol for base in self.bases for symbol in verdicts.linearized(base))
         creation_keywords = _composite_creation_keywords(snapshot, self.bases, lineage)
-        header_items = (*spelled, *(f"{keyword}=None" for keyword in creation_keywords))
+        metaclass_items = (self.metaclass_keyword,) if self.metaclass_keyword else ()
+        header_items = (
+            *spelled,
+            *metaclass_items,
+            *(f"{keyword}=None" for keyword in creation_keywords),
+        )
         return (
             SourceInsertion(
                 file_path=anchor.file_path,
@@ -536,8 +575,23 @@ class RebaseOntoCompositeOperation(_OverlapClassFamilyOperation):
         header = ClassHeaderSpanSourceAuthority.require_rewritable(
             owner.node, snapshot.sources_by_file_path[owner.file_path], owner.qualname
         )
+        owner_meta = _explicit_metaclass_identity(owner)
+        composite_meta = _explicit_metaclass_identity(composite)
+        if owner_meta and owner_meta == composite_meta:
+            dropped_meta = tuple(
+                kw.value for kw in owner.node.keywords if kw.arg == "metaclass"
+            )
+            replaced = (*replaced, *dropped_meta)
+            kept_keywords = tuple(
+                item
+                for kw, item in zip(owner.node.keywords, header.keyword_items)
+                if kw.arg != "metaclass"
+            )
+            header_lines = header.with_items(slot.items, kept_keywords)
+        else:
+            header_lines = header.with_base_items(slot.items)
         header_edits = header.source_edits(
-            header.with_base_items(slot.items), file_path=owner.file_path, rationale=rationale
+            header_lines, file_path=owner.file_path, rationale=rationale
         )
         import_edits = (
             ()
@@ -644,12 +698,14 @@ class ComposeBasesOperation(RelocationStep, RepositorySourceReprovedOperation):
         )
 
     def declaration(self, snapshot: CodemodSourceSnapshot) -> DeclareCompositeOperation:
-        anchor = self.bundle(snapshot).anchor
+        bundle = self.bundle(snapshot)
+        anchor = bundle.anchor
         return DeclareCompositeOperation(
             target=SourceRewriteTarget.for_symbol(anchor.file_path, anchor.qualname),
-            bases=self.bundle(snapshot).order,
+            bases=bundle.order,
             composite_name=self.composite_name,
             docstring=self.docstring,
+            metaclass_keyword=bundle.shared_metaclass_keyword(snapshot),
         )
 
     def placement(self, snapshot: CodemodSourceSnapshot) -> _CompositePlacement:
@@ -1296,6 +1352,46 @@ def _metaclass_inherits_family_meta(
     return False
 
 
+def _metaclass_is_empty_combiner(
+    snapshot: CodemodSourceSnapshot,
+    meta: str,
+    seen: frozenset[str] = frozenset(),
+) -> bool:
+    """Whether `meta` declares no body statements (only `pass`/docstring) and inherits
+    only inert metaclasses or other empty combiners (e.g. `class PyQtWidgetMeta(type(QWidget), ABCMeta): pass`)."""
+
+    if meta in _INERT_COMPOSITE_METACLASSES:
+        return True
+    if meta in seen:
+        return False
+    located = _class_def_and_module(snapshot, meta)
+    if located is None:
+        return False
+    meta_node, _ = located
+    for stmt in meta_node.body:
+        match stmt:
+            case ast.Pass() | ast.Expr(value=ast.Constant(value=str())):
+                continue
+            case _:
+                return False
+    verdicts = snapshot.class_overlap_verdicts
+    indexed = verdicts.ancestor(meta)
+    if indexed is None:
+        return False
+    next_seen = seen | {meta}
+    for ref in indexed.base_references:
+        base_sym = ".".join(ref.resolved_parts)
+        canonical = verdicts.ancestor(base_sym)
+        resolved = canonical.symbol if canonical is not None else base_sym
+        if resolved in _INERT_COMPOSITE_METACLASSES:
+            continue
+        if canonical is not None and not _metaclass_is_empty_combiner(
+            snapshot, resolved, next_seen
+        ):
+            return False
+    return True
+
+
 def _metaclass_inert_for_empty_composite(
     snapshot: CodemodSourceSnapshot,
     meta: str,
@@ -1305,6 +1401,8 @@ def _metaclass_inert_for_empty_composite(
 ) -> bool:
     """Whether metaclass `meta` is proved inert on an empty composite created with `creation_keywords`."""
 
+    if _metaclass_is_empty_combiner(snapshot, meta):
+        return True
     if _metaclass_only_validates_own_namespace_prefix(snapshot, meta):
         return True
     if "declared_name" not in creation_keywords:

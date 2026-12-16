@@ -3402,26 +3402,36 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
         return mro is not None and self.creation.bindings(mro.declarations).may_bind(member_name)
 
     def unscanned_base_may_bind(self, class_symbol: str, spelled: str, member: str) -> bool:
-        """Read through the declared MRO of `class_symbol`: an ancestor outside the scan
-        counts when its installed source binds `member`, when its source cannot be read,
-        or when creating the class may bind it. The MRO does not say which spelled base
-        brought an ancestor in, so every unscanned base of a class that may answers."""
+        """Read only the spelled base's own ancestry outside the scan: an unscanned base
+        counts when its installed source binds `member`, when its own creation hooks may
+        bind it, or when its source cannot be read. Sibling bases never taint it."""
 
-        del spelled
-
-        authority = self.declared_mro_authority
-        mro = authority.resolve(class_symbol).mro_type
-        if mro is None:
+        owner = self.classes_by_symbol.get(class_symbol)
+        if owner is None:
             return True
-        return (
-            self._reaches_opaque_base(class_symbol, authority, member)
-            or self._creation_may_bind(class_symbol, authority, member)
-            or any(
-                declaration.symbol not in self.classes_by_symbol
-                and self._binds_member(declaration, member)
-                for declaration in mro.declarations
-            )
+        bare_spelled = spelled.split("[", 1)[0]
+        matched = tuple(
+            ref
+            for ref in owner.base_references
+            if ".".join(ref.source_parts) == bare_spelled
+            or ref.qualified_name == bare_spelled
         )
+        if len(matched) != 1:
+            return ForeignBase(spelled).may_declare(member)
+        qualified_name = matched[0].builtin_qualified_name
+        authority = self.declared_mro_authority
+        entry = authority.bases.foreign_base(qualified_name)
+        if entry is None:
+            return True
+        if authority.bases.stops_lookup(entry, member):
+            return True
+        if isinstance(entry, DeclarationMroType):
+            return (
+                any(authority.bases.stops_lookup(ancestor, member) for ancestor in entry.__mro__)
+                or self.creation.bindings(entry.declarations).may_bind(member)
+                or any(self._binds_member(decl, member) for decl in entry.declarations)
+            )
+        return False
 
     @staticmethod
     def _reaches_opaque_base(owner_symbol: str, authority: ClassMroAuthority, member_name: str) -> bool:

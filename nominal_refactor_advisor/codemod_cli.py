@@ -82,6 +82,7 @@ from nominal_refactor_advisor.codemod_runtime import (
     CodemodPlanRoot,
     CodemodPlanSequence,
     CodemodPlanSequenceSimulation,
+    CodemodPlanSequenceStageReport,
     CodemodSourceSnapshot,
 )
 from nominal_refactor_advisor.json_reports import json_report_object
@@ -1581,6 +1582,29 @@ def _split_symbol_list(values: Sequence[str] | None) -> tuple[str, ...]:
     return tuple(dict.fromkeys(names))
 
 
+@dataclass(frozen=True)
+class _SkippedChainStep:
+    step_index: int
+    verb_name: str
+    error_type: str
+    error: str
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "step_index": self.step_index,
+            "verb": self.verb_name,
+            "error_type": self.error_type,
+            "error": self.error,
+        }
+
+
+@dataclass(frozen=True)
+class _CodemodCliExecution:
+    operations: tuple[RefactorRecipeOperation, ...]
+    result: CodemodExecutionResult
+    skipped_steps: tuple[_SkippedChainStep, ...] = ()
+
+
 class CodemodCliVerb(CodemodArguments, ABC):
     @classmethod
     def post_execution_string_outcome(
@@ -1612,6 +1636,38 @@ class CodemodCliVerb(CodemodArguments, ABC):
     def enforce_net_negative(cls, args: argparse.Namespace) -> bool:
         del args
         return False
+
+    @classmethod
+    def execute_on_snapshot(
+        cls,
+        args: argparse.Namespace,
+        snapshot: CodemodSourceSnapshot,
+        *,
+        apply: bool,
+    ) -> _CodemodCliExecution:
+        operations = cls.build_operations(args, snapshot)
+        if cls.enforce_net_negative(args):
+            preview = run_codemod(operations, apply=False, snapshot=snapshot)
+            net_delta = _diff_net_loc_delta(preview.unified_diff())
+            if net_delta >= 0:
+                raise ValueError(
+                    f"transaction net LOC delta is {net_delta:+d} "
+                    "(requires < 0 under --verify-net-negative)"
+                )
+            result = (
+                CodemodExecutionResult(
+                    snapshot=preview.snapshot,
+                    sequence=preview.sequence,
+                    simulation=preview.simulation,
+                    applied=True,
+                    written_paths=preview.simulation.apply(),
+                )
+                if apply
+                else preview
+            )
+        else:
+            result = run_codemod(operations, apply=apply, snapshot=snapshot)
+        return _CodemodCliExecution(operations=operations, result=result)
 
     @classmethod
     def materialize_stdin_argv(
@@ -2708,6 +2764,14 @@ class ChainCodemodVerb(CodemodCliVerb):
             action="store_true",
             help="Refuse to apply unless the combined transaction diff is strictly net-negative LOC",
         )
+        parser.add_argument(
+            "--skip-unproved",
+            action="store_true",
+            help=(
+                "Skip chain steps that fail preflight or lexical scope on the current state "
+                "and apply all remaining proved steps in one pass"
+            ),
+        )
 
     @classmethod
     def enforce_net_negative(cls, args: argparse.Namespace) -> bool:
@@ -2771,6 +2835,107 @@ class ChainCodemodVerb(CodemodCliVerb):
             chained.extend(step_verb.build_operations(step_args, snapshot))
         return tuple(chained)
 
+    @classmethod
+    def execute_on_snapshot(
+        cls,
+        args: argparse.Namespace,
+        snapshot: CodemodSourceSnapshot,
+        *,
+        apply: bool,
+    ) -> _CodemodCliExecution:
+        if not args.skip_unproved:
+            return super().execute_on_snapshot(args, snapshot, apply=apply)
+        step_tokens = _load_chain_step_tokens(args)
+        verbs_by_name = {
+            verb.verb_name: verb
+            for verb in CodemodCliVerb.concrete_members()
+            if verb.verb_name != cls.verb_name
+        }
+        parsed_steps: list[tuple[int, type[CodemodCliVerb], argparse.Namespace]] = []
+        for idx, tokens in enumerate(step_tokens, start=1):
+            verb_name, *verb_args = tokens
+            step_verb = verbs_by_name.get(verb_name)
+            if step_verb is None:
+                raise ValueError(
+                    f"chain step {idx} references unknown or non-chainable verb `{verb_name}`"
+                )
+            parsed_steps.append((idx, step_verb, _parse_chain_step_args(step_verb, verb_args, idx)))
+
+        active_snapshot = snapshot
+        proved_operations: list[RefactorRecipeOperation] = []
+        stage_reports: list[CodemodPlanSequenceStageReport] = []
+        skipped_steps: list[_SkippedChainStep] = []
+        first = next(iter(snapshot.parsed_modules), None)
+        with (
+            ScanCache.scope(),
+            InstalledModule.cached_if_unset(
+                None, scanned=None if first is None else first.path.resolve()
+            ),
+        ):
+            for idx, step_verb, step_args in parsed_steps:
+                CodemodProgress.phase(
+                    f"chain step {idx}/{len(parsed_steps)}: `{step_verb.verb_name}`"
+                )
+                try:
+                    step_ops = step_verb.build_operations(step_args, active_snapshot)
+                    step_sim = _as_sequence(step_ops).simulate(active_snapshot)
+                except (
+                    CodemodOperationPreflightError,
+                    CodemodPlanPreflightError,
+                    CodemodLexicalScopeError,
+                    FileNotFoundError,
+                    ValueError,
+                ) as exc:
+                    skipped_steps.append(
+                        _SkippedChainStep(
+                            step_index=idx,
+                            verb_name=step_verb.verb_name,
+                            error_type=type(exc).__name__,
+                            error=str(exc),
+                        )
+                    )
+                    continue
+                proved_operations.extend(step_ops)
+                stage_reports.extend(step_sim.stage_reports)
+                active_snapshot = step_sim.final_snapshot
+
+            if not proved_operations:
+                details = "; ".join(
+                    f"step {s.step_index} ({s.verb_name}): {s.error}" for s in skipped_steps
+                )
+                raise ValueError(
+                    f"chain --skip-unproved proved 0 of {len(parsed_steps)} step(s): {details}"
+                )
+
+            combined_sequence = _as_sequence(proved_operations)
+            combined_sim = combined_sequence.materialize_proved_stages(
+                stage_reports=tuple(stage_reports),
+                base_snapshot=snapshot,
+                final_snapshot=active_snapshot,
+                check_cycles=True,
+            )
+            if cls.enforce_net_negative(args):
+                net_delta = _diff_net_loc_delta(
+                    combined_sim.unified_diff(snapshot.sources_by_file_path)
+                )
+                if net_delta >= 0:
+                    raise ValueError(
+                        f"transaction net LOC delta is {net_delta:+d} "
+                        "(requires < 0 under --verify-net-negative)"
+                    )
+            written_paths = combined_sim.apply() if apply else ()
+        return _CodemodCliExecution(
+            operations=tuple(proved_operations),
+            result=CodemodExecutionResult(
+                snapshot=snapshot,
+                sequence=combined_sequence,
+                simulation=combined_sim,
+                applied=apply,
+                written_paths=written_paths,
+            ),
+            skipped_steps=tuple(skipped_steps),
+        )
+
 
 @heavy_run
 def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
@@ -2789,33 +2954,18 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
                 exclude_paths=options.exclude_paths,
             )
             CodemodProgress.phase(f"parsed {len(snapshot.parsed_modules)} modules; proving `{args.verb}`")
-            operations = verb_cls.build_operations(args, snapshot)
-            if verb_cls.enforce_net_negative(args):
-                preview = run_codemod(
-                    operations,
-                    apply=False,
-                    snapshot=snapshot,
-                )
-                net_delta = _diff_net_loc_delta(preview.unified_diff())
-                if net_delta >= 0:
-                    raise ValueError(
-                        f"transaction net LOC delta is {net_delta:+d} "
-                        "(requires < 0 under --verify-net-negative)"
-                    )
-                result = (
-                    run_codemod(operations, apply=True, snapshot=snapshot)
-                    if options.apply
-                    else preview
-                )
-            else:
-                result = run_codemod(
-                    operations,
-                    apply=options.apply,
-                    snapshot=snapshot,
-                )
+            execution = verb_cls.execute_on_snapshot(
+                args,
+                snapshot,
+                apply=options.apply,
+            )
+            operations = execution.operations
+            result = execution.result
+            skipped_steps = execution.skipped_steps
     except (
         CodemodOperationPreflightError,
         CodemodPlanPreflightError,
+        CodemodLexicalScopeError,
         FileNotFoundError,
         ValueError,
     ) as error:
@@ -2866,6 +3016,9 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
             payload["rewritten_string_count"] = string_outcome.rewritten_count
         if string_refs:
             payload["remaining_string_references"] = [ref.to_dict() for ref in string_refs]
+        if skipped_steps:
+            payload["skipped_step_count"] = len(skipped_steps)
+            payload["skipped_steps"] = [step.to_dict() for step in skipped_steps]
         if options.diff:
             payload["unified_diff"] = result.unified_diff()
         print(json.dumps(payload, indent=2))
@@ -2893,6 +3046,12 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
         print(rewrite_line)
     for audit_line in format_string_audit_lines(string_refs, cwd=cwd):
         print(audit_line)
+    if skipped_steps:
+        print(f"SKIPPED {len(skipped_steps)} unproved step(s):")
+        for step in skipped_steps:
+            print(
+                f"  ! step {step.step_index} ({step.verb_name}) [{step.error_type}]: {step.error}"
+            )
     if not result.applied:
         print("Re-run with --apply to write these edits.")
     if options.diff:
