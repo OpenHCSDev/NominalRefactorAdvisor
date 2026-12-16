@@ -17,6 +17,7 @@ from pathlib import Path
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
+    NonNestedScopeVisitor,
     ParsedModule,
     ParsedModuleSet,
     PythonSourcePathPolicy,
@@ -35,7 +36,6 @@ from nominal_refactor_advisor.detectors._base import (
     DetectorConfig,
     FocusedCompactScopeContext,
     IssueDetector,
-    NonNestedScopeVisitor,
     ShallowMethodVisitor,
     finding_spec_template,
 )

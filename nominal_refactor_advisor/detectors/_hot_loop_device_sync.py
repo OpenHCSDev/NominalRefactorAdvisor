@@ -19,6 +19,7 @@ from nominal_refactor_advisor.ast_projection import (
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
     CollectedFamilyCacheContext,
+    NonNestedScopeVisitor,
     ParsedModule,
     ParsedModuleSet,
     collect_family_items,
@@ -27,7 +28,6 @@ from nominal_refactor_advisor.ast_tools import (
 from nominal_refactor_advisor.detectors._base import (
     DetectorConfig,
     FocusedCompactScopeContext,
-    NonNestedScopeVisitor,
 )
 from nominal_refactor_advisor.detectors._relocation_escapes import (
     FileScopedEscapeDetector,

@@ -16,6 +16,7 @@ from nominal_refactor_advisor.ast_tools import (
     ParsedModule,
     ParsedModuleSet,
     collect_family_items,
+    fast_ast_nodes,
 )
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
@@ -648,6 +649,7 @@ def _caught_exception_names(handler: ast.ExceptHandler) -> tuple[str, ...]:
 
 def _collect_reflection_sites_in_function(
     fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    fn_nodes: Sequence[ast.AST],
     *,
     enclosing_class_name: str | None,
     file_path: str,
@@ -667,7 +669,8 @@ def _collect_reflection_sites_in_function(
         if tname and tname[0].isupper():
             var_types[arg.arg] = tname
 
-    for node in ast.walk(fn):
+    raw_calls: list[tuple[str, str, str, int]] = []
+    for node in fn_nodes:
         if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
             tname = _annotation_simple_name(node.annotation)
             if tname and tname[0].isupper():
@@ -678,44 +681,44 @@ def _collect_reflection_sites_in_function(
                 for target in node.targets:
                     if isinstance(target, ast.Name):
                         var_types[target.id] = cname
+        elif isinstance(node, ast.Call):
+            if not isinstance(node.func, ast.Name) or node.func.id not in _REFLECTION_BUILTINS:
+                continue
+            if len(node.args) < 2:
+                continue
+            target_arg, attr_arg = node.args[0], node.args[1]
+            if not (isinstance(attr_arg, ast.Constant) and isinstance(attr_arg.value, str)):
+                continue
+            attr_literal = attr_arg.value
+            if attr_literal.startswith("__") and attr_literal.endswith("__"):
+                continue
+            if isinstance(target_arg, ast.Name):
+                raw_calls.append((node.func.id, target_arg.id, attr_literal, node.lineno))
 
-    for node in ast.walk(fn):
-        if not isinstance(node, ast.Call):
-            continue
-        if not isinstance(node.func, ast.Name) or node.func.id not in _REFLECTION_BUILTINS:
-            continue
-        if len(node.args) < 2:
-            continue
-        target_arg, attr_arg = node.args[0], node.args[1]
-        if not (isinstance(attr_arg, ast.Constant) and isinstance(attr_arg.value, str)):
-            continue
-        attr_literal = attr_arg.value
-        if attr_literal.startswith("__") and attr_literal.endswith("__"):
-            continue
-        if not isinstance(target_arg, ast.Name):
-            continue
-        target_type = var_types.get(target_arg.id)
+    for builtin_name, target_id, attr_literal, lineno in raw_calls:
+        target_type = var_types.get(target_id)
         if target_type is None:
             continue
         out.append(
             ReflectionEscapeSiteRecord(
-                builtin_name=node.func.id,
+                builtin_name=builtin_name,
                 target_type_name=target_type,
                 attr_literal=attr_literal,
-                location=SourceLocation(file_path, node.lineno, fn.name),
+                location=SourceLocation(file_path, lineno, fn.name),
             )
         )
 
 
 def _collect_silent_excepts_in_function(
     fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    fn_nodes: Sequence[ast.AST],
     *,
     file_path: str,
     out: list[SilentExceptSiteRecord],
 ) -> None:
     if fn.name in _TEARDOWN_METHOD_NAMES:
         return
-    for node in ast.walk(fn):
+    for node in fn_nodes:
         if not isinstance(node, ast.Try):
             continue
         if _body_has_cleanup_call(node.body):
@@ -760,6 +763,10 @@ class AntiCheatSealsModuleFamily(CollectedFamily[AntiCheatSealsModuleProjection]
 
         file_path = parsed_module.file_path
         module_name = parsed_module.module_name
+        source = parsed_module.source
+        has_reflection = any(token in source for token in _REFLECTION_BUILTINS)
+        has_except = "except" in source
+        needs_fn_nodes = has_reflection or has_except
         facades: list[FacadeCandidateRecord] = []
         free_funcs: list[PrivateAttrFreeFuncRecord] = []
         reflections: list[ReflectionEscapeSiteRecord] = []
@@ -769,7 +776,7 @@ class AntiCheatSealsModuleFamily(CollectedFamily[AntiCheatSealsModuleProjection]
         attr_branches: list[AttrBranchSiteRecord] = []
 
         # Collect consumer attribute comparison branches (x.attr == ... / != ... / in ...)
-        for node in ast.walk(parsed_module.module):
+        for node in fast_ast_nodes(parsed_module.module):
             if isinstance(node, ast.Compare) and isinstance(node.left, ast.Attribute):
                 attr_name = node.left.attr
                 if (
@@ -811,8 +818,11 @@ class AntiCheatSealsModuleFamily(CollectedFamily[AntiCheatSealsModuleProjection]
                     if facade is not None:
                         facades.append(facade)
 
+                    nested_classes: list[ast.stmt] = []
                     for item in stmt.body:
-                        if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
+                        if isinstance(item, ast.ClassDef):
+                            nested_classes.append(item)
+                        elif isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
                             attr_name = item.target.id
                             if (
                                 _is_classvar_annotation(item.annotation)
@@ -854,15 +864,23 @@ class AntiCheatSealsModuleFamily(CollectedFamily[AntiCheatSealsModuleProjection]
                                         )
                                     )
                         elif isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                            _collect_reflection_sites_in_function(
-                                item,
-                                enclosing_class_name=stmt.name,
-                                file_path=file_path,
-                                out=reflections,
-                            )
-                            _collect_silent_excepts_in_function(
-                                item, file_path=file_path, out=silent_excepts
-                            )
+                            if needs_fn_nodes:
+                                item_nodes = fast_ast_nodes(item)
+                                if has_reflection:
+                                    _collect_reflection_sites_in_function(
+                                        item,
+                                        item_nodes,
+                                        enclosing_class_name=stmt.name,
+                                        file_path=file_path,
+                                        out=reflections,
+                                    )
+                                if has_except:
+                                    _collect_silent_excepts_in_function(
+                                        item,
+                                        item_nodes,
+                                        file_path=file_path,
+                                        out=silent_excepts,
+                                    )
                             if not (item.name.startswith("__") and item.name.endswith("__")):
                                 class_methods.append(
                                     ClassMethodBodyRecord(
@@ -877,48 +895,65 @@ class AntiCheatSealsModuleFamily(CollectedFamily[AntiCheatSealsModuleProjection]
                                         ),
                                     )
                                 )
-                    visit_body(stmt.body, next_stack)
+                    if nested_classes:
+                        visit_body(nested_classes, next_stack)
 
                 elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    _collect_reflection_sites_in_function(
-                        stmt, enclosing_class_name=None, file_path=file_path, out=reflections
-                    )
-                    _collect_silent_excepts_in_function(
-                        stmt, file_path=file_path, out=silent_excepts
-                    )
+                    p0_arg = ""
+                    tname: str | None = None
                     if not class_stack and not (
                         stmt.name.startswith("__") and stmt.name.endswith("__")
                     ):
                         all_pos = list(stmt.args.posonlyargs) + list(stmt.args.args)
                         if all_pos:
                             p0 = all_pos[0]
-                            tname = _annotation_simple_name(p0.annotation)
-                            if tname and tname[0].isupper():
-                                priv_attrs = sorted(
-                                    {
-                                        node.attr
-                                        for node in ast.walk(stmt)
-                                        if isinstance(node, ast.Attribute)
-                                        and isinstance(node.value, ast.Name)
-                                        and node.value.id == p0.arg
-                                        and node.attr.startswith("_")
-                                        and not (
-                                            node.attr.startswith("__")
-                                            and node.attr.endswith("__")
-                                        )
-                                    }
-                                )
-                                if priv_attrs:
-                                    free_funcs.append(
-                                        PrivateAttrFreeFuncRecord(
-                                            func_name=stmt.name,
-                                            location=SourceLocation(
-                                                file_path, stmt.lineno, stmt.name
-                                            ),
-                                            first_param_type=tname,
-                                            private_attrs=tuple(priv_attrs),
-                                        )
+                            cand = _annotation_simple_name(p0.annotation)
+                            if cand and cand[0].isupper():
+                                p0_arg = p0.arg
+                                tname = cand
+                    if needs_fn_nodes or p0_arg:
+                        stmt_nodes = fast_ast_nodes(stmt)
+                        if has_reflection:
+                            _collect_reflection_sites_in_function(
+                                stmt,
+                                stmt_nodes,
+                                enclosing_class_name=None,
+                                file_path=file_path,
+                                out=reflections,
+                            )
+                        if has_except:
+                            _collect_silent_excepts_in_function(
+                                stmt,
+                                stmt_nodes,
+                                file_path=file_path,
+                                out=silent_excepts,
+                            )
+                        if p0_arg and tname:
+                            priv_attrs = sorted(
+                                {
+                                    node.attr
+                                    for node in stmt_nodes
+                                    if isinstance(node, ast.Attribute)
+                                    and isinstance(node.value, ast.Name)
+                                    and node.value.id == p0_arg
+                                    and node.attr.startswith("_")
+                                    and not (
+                                        node.attr.startswith("__")
+                                        and node.attr.endswith("__")
                                     )
+                                }
+                            )
+                            if priv_attrs:
+                                free_funcs.append(
+                                    PrivateAttrFreeFuncRecord(
+                                        func_name=stmt.name,
+                                        location=SourceLocation(
+                                            file_path, stmt.lineno, stmt.name
+                                        ),
+                                        first_param_type=tname,
+                                        private_attrs=tuple(priv_attrs),
+                                    )
+                                )
 
         visit_body(parsed_module.module.body, ())
         seen_exc: set[tuple[str, int]] = set()
