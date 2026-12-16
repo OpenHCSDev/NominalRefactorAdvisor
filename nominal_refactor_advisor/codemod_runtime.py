@@ -3490,6 +3490,63 @@ class CodemodPlanSequenceSimulation(SourceRewriteSimulationResult):
             and self.transactional_summary.kept_ops == 0
         )
 
+    def project_finding_plan_document(
+        self,
+        plan: FindingRecipePlan,
+    ) -> tuple[FindingRecipePlan, CodemodPlanDocumentSimulation]:
+        """Project one executed sequence back onto the finding plan and document simulation."""
+
+        planned_specs = tuple(
+            (recipe.recipe_id, recipe.operations)
+            for recipe in plan.document.recipes
+        )
+        if self.transactional_summary is None:
+            if len(self.stage_reports) != 1:
+                raise ValueError(
+                    "finding plan execution requires exactly one sequence stage"
+                )
+            simulated_document = self.stage_reports[0].document_simulation.document
+            if (
+                tuple(
+                    (recipe.recipe_id, recipe.operations)
+                    for recipe in simulated_document.recipes
+                )
+                != planned_specs
+            ):
+                raise ValueError("sequence simulation does not execute the finding plan")
+            return plan, self.stage_reports[0].document_simulation
+
+        planned_set = frozenset(planned_specs)
+        simulated_docs = tuple(
+            stage.document_simulation.document
+            for stage in self.stage_reports
+        )
+        for doc in simulated_docs:
+            for recipe in doc.recipes:
+                if (recipe.recipe_id, recipe.operations) not in planned_set:
+                    raise ValueError(
+                        "sequence simulation does not execute the finding plan"
+                    )
+        kept_document = (
+            CodemodPlanDocument.compose(simulated_docs)
+            if simulated_docs
+            else CodemodPlanDocument()
+        )
+        kept_plan = replace(plan, document=kept_document)
+        if len(self.stage_reports) == 1:
+            return kept_plan, self.stage_reports[0].document_simulation
+        return kept_plan, CodemodPlanDocumentSimulation(
+            document=kept_document,
+            edit_batch=NominalEditBatch(self.final_snapshot, ()),
+            preflight_report=self.preflight_report,
+            simulation=self.simulation,
+            architecture_guard_report=self.architecture_guard_report,
+            after_snapshot_projection=CodemodAfterSnapshotProjection(
+                base_snapshot=self.final_snapshot,
+                source_overlay_by_file_path={},
+            ),
+        )
+
 
 @dataclass(frozen=True)
 class CodemodPlanSequenceContinuationReport(DataclassJsonReport):
@@ -4890,10 +4947,11 @@ class FindingRecipePlan(FindingRecipeSynthesisBoundary):
 
     @json_report_property()
     def expected_removed_finding_ids(self) -> tuple[str, ...]:
+        planned_ids = frozenset(recipe.recipe_id for recipe in self.document.recipes)
         return tuple(
             record.finding_id
             for record in self.report.records
-            if record.candidate_recipes
+            if any(recipe.recipe_id in planned_ids for recipe in record.candidate_recipes)
         )
 
     @json_report_property()
@@ -5005,28 +5063,14 @@ class FindingRecipePlanSimulation(
         plan: FindingRecipePlan,
         sequence_simulation: CodemodPlanSequenceSimulation,
     ) -> FindingRecipePlanSimulation:
-        """Recover one finding plan result from its canonical one-stage sequence."""
+        """Recover one finding plan result from its single-stage or transactional sequence."""
 
-        if len(sequence_simulation.stage_reports) != 1:
-            raise ValueError(
-                "finding plan execution requires exactly one sequence stage"
-            )
-        simulated_document = (
-            sequence_simulation.stage_reports[0].document_simulation.document
+        projected_plan, document_simulation = (
+            sequence_simulation.project_finding_plan_document(plan)
         )
-        if tuple(
-            (recipe.recipe_id, recipe.operations)
-            for recipe in simulated_document.recipes
-        ) != tuple(
-            (recipe.recipe_id, recipe.operations)
-            for recipe in plan.document.recipes
-        ):
-            raise ValueError("sequence simulation does not execute the finding plan")
         return cls.from_document_simulation(
-            plan=plan,
-            document_simulation=(
-                sequence_simulation.stage_reports[0].document_simulation
-            ),
+            plan=projected_plan,
+            document_simulation=document_simulation,
         )
 
 

@@ -4710,6 +4710,19 @@ class CodemodSynthesisExecution(
         if not self.execution_request.mode.requested:
             print(json.dumps(self.unexecuted_payload(), indent=2))
             return 0
+        if not self.finding_plan.document.has_recipes:
+            payload = {
+                **self.unexecuted_payload(),
+                "applied": False,
+                "unified_diff": "",
+            }
+            print(json.dumps(payload, indent=2))
+            if self.summary_apply_command is not None:
+                print(
+                    "Nothing applied: 0 executable recipe(s) proved "
+                    "(see synthesis_report refusal reasons above)."
+                )
+            return 1
         exit_code = self.execution_request.execute(self.snapshot, self)
         if exit_code is None:
             raise RuntimeError("requested synthesized execution returned no exit code")
@@ -4737,7 +4750,7 @@ class CodemodSynthesisExecution(
             simulation.simulation,
             source_sequence=sequence_simulation.sequence,
             expected_removed_finding_ids=(
-                self.finding_plan.expected_removed_finding_ids
+                simulation.plan.expected_removed_finding_ids
             ),
         )
         if projected_findings is not None:
@@ -4746,7 +4759,7 @@ class CodemodSynthesisExecution(
         if self.summary_apply_command is not None and applied:
             written = sorted(
                 display_path(path)
-                for path in simulation.simulation.rewritten_sources
+                for path in simulation.simulation.changed_file_paths
             )
             print(f"Applied: wrote {', '.join(written) or 'no files'}.")
         if self.summary_apply_command is not None:
