@@ -419,6 +419,12 @@ class NraHostProcesses:
             return None
         return int(statm.split()[1]) * os.sysconf("SC_PAGE_SIZE") // 1024
 
+    @classmethod
+    def current_rss_kib(cls) -> int:
+        """Current process resident set size in KiB (0 when `/proc` is unavailable)."""
+
+        return cls._resident_kib(os.getpid()) or 0
+
     def resident_kib(self) -> int:
         return sum(self.resident_kib_by_pid.values())
 
@@ -600,7 +606,7 @@ class DetectorAnalysisWorkerPlan(ParentBatchAllocation):
             return 1
         count = max(1, min(self.desired_worker_count, self._worker_capacity))
         if ResidentRepoStore.is_enabled():
-            return min(count, max(1, min(4, (os.cpu_count() or 2) // 2)))
+            return min(count, max(1, min(6, (os.cpu_count() or 2) // 2)))
         return count
 
     @property

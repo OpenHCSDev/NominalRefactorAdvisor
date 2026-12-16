@@ -9,7 +9,7 @@ results inside ONE process without `os.chdir`, `sys.argv`, or `sys.stdout` races
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 import gc
@@ -194,12 +194,35 @@ class _BoundedLRU[K, V]:
                 self._entries.move_to_end(key)
             return value
 
+    def get_many(self, keys: Sequence[K]) -> dict[K, V]:
+        found: dict[K, V] = {}
+        with self._lock:
+            entries = self._entries
+            for key in keys:
+                value = entries.get(key)
+                if value is not None:
+                    entries.move_to_end(key)
+                    found[key] = value
+        return found
+
     def put(self, key: K, value: V) -> None:
         with self._lock:
             self._entries[key] = value
             self._entries.move_to_end(key)
             while len(self._entries) > self._capacity:
                 self._entries.popitem(last=False)
+
+    def put_many(self, pairs: Sequence[tuple[K, V]]) -> None:
+        if not pairs:
+            return
+        with self._lock:
+            entries = self._entries
+            cap = self._capacity
+            for key, value in pairs:
+                entries[key] = value
+                entries.move_to_end(key)
+            while len(entries) > cap:
+                entries.popitem(last=False)
 
     def clear(self) -> int:
         with self._lock:
@@ -221,21 +244,29 @@ class ResidentRepoStore:
 
     _enabled: ClassVar[bool] = False
     _semantic_hashes: ClassVar[_BoundedLRU[tuple[str, str], str]] = _BoundedLRU(8192)
-    _query_records: ClassVar[_BoundedLRU[tuple[str, str, object, str], object]] = _BoundedLRU(1024)
+    _query_records: ClassVar[_BoundedLRU[tuple[str, str, object, str], object]] = _BoundedLRU(8192)
     _unification: ClassVar[_BoundedLRU[tuple[str, str, str, int], object]] = _BoundedLRU(32)
     _external_members: ClassVar[_BoundedLRU[tuple[str, int, int], frozenset[str]]] = _BoundedLRU(512)
+    _family_batches: ClassVar[_BoundedLRU[tuple[str, str], object]] = _BoundedLRU(65_000)
+    _family_signatures: ClassVar[_BoundedLRU[str, str]] = _BoundedLRU(200_000)
+    _family_tokens: ClassVar[_BoundedLRU[tuple[str, str, str, object, str], str]] = _BoundedLRU(200_000)
 
     @classmethod
     def enable(
         cls,
         *,
         semantic_hash_capacity: int = 8192,
-        query_record_capacity: int = 1024,
+        query_record_capacity: int = 8192,
         unification_capacity: int = 32,
+        family_batch_capacity: int = 65_000,
+        family_signature_capacity: int = 200_000,
     ) -> None:
         cls._semantic_hashes = _BoundedLRU(semantic_hash_capacity)
         cls._query_records = _BoundedLRU(query_record_capacity)
         cls._unification = _BoundedLRU(unification_capacity)
+        cls._family_batches = _BoundedLRU(family_batch_capacity)
+        cls._family_signatures = _BoundedLRU(family_signature_capacity)
+        cls._family_tokens = _BoundedLRU(family_signature_capacity)
         cls._enabled = True
 
     @classmethod
@@ -322,6 +353,93 @@ class ResidentRepoStore:
         cls._external_members.put((module_name, mtime_ns, size), members)
 
     @classmethod
+    def get_family_token(
+        cls,
+        identity_path: str,
+        module_name: str,
+        source_signature: str,
+        family: object,
+        demand_signature: str = "",
+    ) -> str | None:
+        if not cls._enabled:
+            return None
+        return cls._family_tokens.get(
+            (identity_path, module_name, source_signature, family, demand_signature)
+        )
+
+    @classmethod
+    def get_family_tokens_many(
+        cls,
+        keys: Sequence[tuple[str, str, str, object, str]],
+    ) -> dict[tuple[str, str, str, object, str], str]:
+        if not cls._enabled:
+            return {}
+        return cls._family_tokens.get_many(keys)
+
+    @classmethod
+    def put_family_tokens(
+        cls,
+        pairs: Sequence[tuple[tuple[str, str, str, object, str], str]],
+    ) -> None:
+        if not cls._enabled:
+            return
+        cls._family_tokens.put_many(pairs)
+
+    @classmethod
+    def get_family_batch(cls, token: str, checkout_key: str) -> object | None:
+        if not cls._enabled:
+            return None
+        return cls._family_batches.get((token, checkout_key))
+
+    @classmethod
+    def get_family_batches_many(
+        cls, keys: Sequence[tuple[str, str]]
+    ) -> dict[tuple[str, str], object]:
+        if not cls._enabled:
+            return {}
+        return cls._family_batches.get_many(keys)
+
+    @classmethod
+    def put_family_batch(cls, token: str, checkout_key: str, batch: object) -> None:
+        if not cls._enabled:
+            return
+        cls._family_batches.put((token, checkout_key), batch)
+
+    @classmethod
+    def put_family_batches_many(
+        cls, pairs: Sequence[tuple[tuple[str, str], object]]
+    ) -> None:
+        if not cls._enabled:
+            return
+        cls._family_batches.put_many(pairs)
+
+    @classmethod
+    def get_family_signature(cls, token: str) -> str | None:
+        if not cls._enabled:
+            return None
+        return cls._family_signatures.get(token)
+
+    @classmethod
+    def get_family_signatures_many(cls, tokens: Sequence[str]) -> dict[str, str]:
+        if not cls._enabled:
+            return {}
+        return cls._family_signatures.get_many(tokens)
+
+    @classmethod
+    def put_family_signature(cls, token: str, signature: str) -> None:
+        if not cls._enabled:
+            return
+        cls._family_signatures.put(token, signature)
+
+    @classmethod
+    def put_family_signatures_many(
+        cls, pairs: Sequence[tuple[str, str]]
+    ) -> None:
+        if not cls._enabled:
+            return
+        cls._family_signatures.put_many(pairs)
+
+    @classmethod
     def shed(cls) -> int:
         """Drop resident cached entries under host memory pressure."""
         evicted = (
@@ -329,6 +447,9 @@ class ResidentRepoStore:
             + cls._query_records.clear()
             + cls._unification.clear()
             + cls._external_members.clear()
+            + cls._family_batches.clear()
+            + cls._family_signatures.clear()
+            + cls._family_tokens.clear()
         )
         if evicted > 0:
             gc.collect()

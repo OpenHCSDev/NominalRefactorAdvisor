@@ -124,7 +124,11 @@ from nominal_refactor_advisor.detectors._base import (
     SourceLocalIssueDetectorMixin,
 )
 from nominal_refactor_advisor.detectors._surface import default_detectors
-from nominal_refactor_advisor.declared_receivers import DeclaredReceiverTyping
+from nominal_refactor_advisor.declared_receivers import (
+    DeclaredReceiverTyping,
+    ModuleReceiverTypingSummaryFamily,
+)
+from nominal_refactor_advisor.resident_store import ResidentRepoStore
 from nominal_refactor_advisor.deadline import scan_deadline_checkpoint
 from nominal_refactor_advisor.dependency_invalidation import (
     FamilyProjectionSignatureCache,
@@ -284,10 +288,26 @@ def _prewarm_compact_families(
                     initializer=_initialize_module_family_prewarm_worker,
                     initargs=(module_tuple,),
                 )
+            resident_enabled = ResidentRepoStore.is_enabled()
+            ram_batches_to_put: list[tuple[tuple[str, str], object]] = []
+            ram_sigs_to_put: list[tuple[str, str]] = []
             for module_index, items_by_family in collected:
                 module = modules[module_index]
+                cache = module.collected_family_cache
                 for family, (items, sig) in items_by_family.items():
                     module.install_family_batch(family, items, sig)
+                    if resident_enabled and sig is not None:
+                        cache.collect_resident_batch_entry(
+                            family,
+                            items,
+                            sig,
+                            ram_batches_to_put,
+                            ram_sigs_to_put,
+                        )
+            if ram_batches_to_put:
+                ResidentRepoStore.put_family_batches_many(ram_batches_to_put)
+            if ram_sigs_to_put:
+                ResidentRepoStore.put_family_signatures_many(ram_sigs_to_put)
         flush_family_sqlite_stores()
         if len(tasks) >= 32:
             release_process_heap_pages()
@@ -6052,6 +6072,11 @@ class IncrementalAnalysisCacheResolver:
             if can_fork_focused:
                 if ScanCache.active() is not None:
                     CompactClassFamilyIndex.from_modules(self._modules.modules)
+                    _prewarm_compact_families(
+                        self._modules,
+                        (ModuleReceiverTypingSummaryFamily,),
+                        self._analysis_workers,
+                    )
                     DeclaredReceiverTyping.from_modules(self._modules)
                 module_context = self._modules
                 config = self._config

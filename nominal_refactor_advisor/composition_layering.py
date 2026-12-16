@@ -23,7 +23,7 @@ import ast
 from abc import ABC, abstractmethod
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 
@@ -542,6 +542,9 @@ class ModuleBindings:
     imported: Mapping[str, Mapping[str, tuple[str, str | None]]]
     lines: Mapping[tuple[str, str], int]
     classes: Mapping[tuple[str, str], CompactServiceClass]
+    _owner_cache: dict[tuple[str, str], tuple[str, str | None]] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
 
     @classmethod
     def from_module_facts(
@@ -579,16 +582,26 @@ class ModuleBindings:
         """The declaration `module.name` names: its declaring module and name,
         or the module itself when `name` is a submodule or unresolved."""
 
+        key = (module, name)
+        cached = self._owner_cache.get(key)
+        if cached is not None:
+            return cached
+        cur_module, cur_name = module, name
         seen: set[tuple[str, str]] = set()
-        while (module, name) not in seen:
-            seen.add((module, name))
-            if name in self.declared.get(module, ()):
-                return (module, name)
-            bound = self.imported.get(module, {}).get(name)
+        result: tuple[str, str | None] | None = None
+        while (cur_module, cur_name) not in seen:
+            seen.add((cur_module, cur_name))
+            if cur_name in self.declared.get(cur_module, ()):
+                result = (cur_module, cur_name)
+                break
+            bound = self.imported.get(cur_module, {}).get(cur_name)
             if bound is None or bound[1] is None:
                 break
-            module, name = bound[0], bound[1]
-        return (module, None)
+            cur_module, cur_name = bound[0], bound[1]
+        if result is None:
+            result = (cur_module, None)
+        self._owner_cache[key] = result
+        return result
 
     def lineno(self, declaration: tuple[str, str]) -> int | None:
         return self.lines.get(declaration)
@@ -662,6 +675,33 @@ class CompositionRoot:
                     return (service.name, higher)
         return None
 
+    @cached_property
+    def services_by_module(self) -> dict[str, tuple[ComposedService, ...]]:
+        grouped: dict[str, list[ComposedService]] = defaultdict(list)
+        for service in self.services:
+            grouped[service.module].append(service)
+        return {mod: tuple(items) for mod, items in grouped.items()}
+
+    @cached_property
+    def co_declared_lowers_by_higher(self) -> dict[str, tuple[ComposedService, ...]]:
+        by_higher: dict[str, tuple[ComposedService, ...]] = {}
+        for higher in self.services:
+            higher_built_on = self.built_on[higher.name]
+            lowers: list[ComposedService] = []
+            for lower in self.layers:
+                if lower.name not in higher_built_on:
+                    continue
+                if self.by_name[lower.name].module == higher.module:
+                    continue
+                if any(
+                    self.by_name[service].module == higher.module
+                    for service in self.built_on[lower.name]
+                ):
+                    continue
+                lowers.append(lower)
+            by_higher[higher.name] = tuple(lowers)
+        return by_higher
+
     def co_declared(self, reader: str, declaration: tuple[str, str | None]) -> tuple[str, str] | None:
         """(lower, higher) when code `reader` belongs to reads a declaration that
         shares its module with the class of a service built on that layer: the
@@ -670,16 +710,16 @@ class CompositionRoot:
         module, name = declaration
         if name is None:
             return None
-        for higher in self.services:
-            if higher.module != module or higher.qualname == name:
+        candidates = self.services_by_module.get(module)
+        if not candidates:
+            return None
+        closures = self.closures
+        lowers_by_higher = self.co_declared_lowers_by_higher
+        for higher in candidates:
+            if higher.qualname == name:
                 continue
-            for lower in self.layers:
-                below = {lower.name, *self.built_on[lower.name]}
-                if (
-                    lower.name in self.built_on[higher.name]
-                    and reader in self.closures[lower.name]
-                    and all(self.by_name[service].module != module for service in below)
-                ):
+            for lower in lowers_by_higher[higher.name]:
+                if reader in closures[lower.name]:
                     return (lower.name, higher.name)
         return None
 

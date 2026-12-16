@@ -1242,7 +1242,7 @@ class FamilyProjectionSignatureCache:
         modules: ParsedModuleSet,
         presentation_roots: tuple[Path | str, ...] = (),
         *,
-        compute_missing_max: int = 32,
+        compute_missing_max: int = 4,
     ) -> None:
         self._modules = modules
         self._effective_roots: tuple[Path | str, ...] = (

@@ -39,10 +39,15 @@ from nominal_refactor_advisor.resident_store import (
     ResidentRepoStore,
 )
 from nominal_refactor_advisor.result_reuse import ResultReuse
+from nominal_refactor_advisor.worker_plan import NraHostProcesses
 
 
 class ResidentAnalyzer[Request, Answer](JobCommandTarget[Request, Answer]):
     """Single-threaded shared resident worker serving one `ResidentDiffLane` job at a time."""
+
+    _SHED_RSS_KIB = 1_800 * 1024
+    _RECYCLE_RSS_KIB = 2_000 * 1024
+    _IDLE_POLL_SECONDS = 2.0
 
     def __init__(
         self,
@@ -55,6 +60,7 @@ class ResidentAnalyzer[Request, Answer](JobCommandTarget[Request, Answer]):
         self._failed = failed
         self._cancel_event = threading.Event()
         self._shed_requested = False
+        self._recycle_requested = False
 
     def handle_cancel_signal(self, _signum: int, _frame: FrameType | None) -> None:
         self._cancel_event.set()
@@ -62,14 +68,25 @@ class ResidentAnalyzer[Request, Answer](JobCommandTarget[Request, Answer]):
     def handle_shed_signal(self, _signum: int, _frame: FrameType | None) -> None:
         self._shed_requested = True
 
-    def _maybe_shed(self) -> None:
-        if not self._shed_requested:
-            return
-        self._shed_requested = False
+    def _shed_caches(self) -> None:
         evicted = ResidentRepoStore.shed() + ResultReuse.clear()
         if evicted > 0:
             gc.collect()
             release_process_heap_pages()
+
+    def _maybe_shed(self) -> None:
+        if not self._shed_requested:
+            return
+        self._shed_requested = False
+        self._shed_caches()
+
+    def _enforce_rss_ceiling(self) -> None:
+        rss_kib = NraHostProcesses.current_rss_kib()
+        if rss_kib <= self._SHED_RSS_KIB:
+            return
+        self._shed_caches()
+        if NraHostProcesses.current_rss_kib() > self._RECYCLE_RSS_KIB:
+            self._recycle_requested = True
 
     def _send_reply(self, reply: object) -> None:
         try:
@@ -104,6 +121,7 @@ class ResidentAnalyzer[Request, Answer](JobCommandTarget[Request, Answer]):
             flush_family_sqlite_stores()
             gc.collect()
             release_process_heap_pages()
+            self._enforce_rss_ceiling()
 
     def interrupt(self, job_id: str) -> None:
         self._cancel_event.set()
@@ -114,9 +132,11 @@ class ResidentAnalyzer[Request, Answer](JobCommandTarget[Request, Answer]):
 
     def serve(self) -> None:
         try:
-            while True:
+            while not self._recycle_requested:
                 self._maybe_shed()
                 try:
+                    if not self._conn.poll(self._IDLE_POLL_SECONDS):
+                        continue
                     command: ZygoteCommand[Request, Answer] = self._conn.recv()
                 except InterruptedError:
                     continue
