@@ -2076,6 +2076,35 @@ class PatternId(IntEnum):
         ),
     )
 
+    MODE_BAG_PARAMETERS = _pattern(
+        stable_id=160,
+        display_name="Boolean Mode Switch Paired With Multiple Optional Branch-Selected Parameters",
+        required_relation=(
+            "Do not thread a `(bool, X | None, Y | None, ...)` mode bag through functions or "
+            "methods, or inline `is not None` branch selection at the leaf to bypass "
+            "`threaded_absence`; replace the parameter bag with a polymorphic policy/mode family."
+        ),
+        witness_capabilities=(
+            CapabilityTag.CLOSED_FAMILY_DISPATCH,
+            CapabilityTag.NOMINAL_IDENTITY,
+        ),
+    )
+
+    REPEATED_SIBLING_PREDICATE = _pattern(
+        stable_id=161,
+        display_name="Repeated Non-Trivial Boolean Predicate Across Sibling Methods on One Class",
+        required_relation=(
+            "Do not duplicate the same non-trivial boolean predicate (comprehension `all`/`any`, "
+            "compound boolean expression, or compound comparison) across three or more sibling "
+            "methods or staticmethods of one class; extract a single named predicate owner on "
+            "the class or shared policy base."
+        ),
+        witness_capabilities=(
+            CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
+            CapabilityTag.NOMINAL_IDENTITY,
+        ),
+    )
+
     is_micro_split: bool
 
     def __new__(
