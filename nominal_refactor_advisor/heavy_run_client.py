@@ -29,10 +29,14 @@ from zmqruntime.execution.responses import ExecutionSubmissionResponse
 from zmqruntime.messages import (
     CancelRequest,
     CancelResponse,
+    ControlErrorResponse,
     EndpointAudience,
     EndpointLaunch,
     EndpointLaunchMismatchError,
     ExecuteRequest,
+    ExecuteResponse,
+    MessageFields,
+    ResponseType,
     TaskProgress,
 )
 
@@ -280,6 +284,34 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
         finally:
             signal.signal(signal.SIGTERM, previous)
 
+    def cancel_execution_reply(
+        self,
+        execution_id: str,
+        *,
+        timeout_ms: int,
+    ) -> CancelResponse:
+        """Send one cancel control request and decode every declared server reply shape."""
+        raw = self._send_control_request(
+            CancelRequest(execution_id=execution_id).to_dict(),
+            timeout_ms=timeout_ms,
+        )
+        if raw.get(MessageFields.TYPE) == ControlErrorResponse.wire_type:
+            error = ControlErrorResponse.from_dict(raw)
+            return CancelResponse(
+                status=error.status,
+                workers_killed=0,
+                error=error.message,
+            )
+        if "execution_id" in raw and "workers_killed" not in raw:
+            reply = ExecuteResponse.from_dict(raw)
+            return CancelResponse(
+                status=reply.status,
+                workers_killed=0,
+                message=reply.message,
+                error=reply.error,
+            )
+        return CancelResponse.from_dict(raw)
+
     @classmethod
     def _cancel_on_interrupt(
         cls,
@@ -302,12 +334,18 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
                 signal.signal(signal.SIGTERM, signal.SIG_IGN)
         try:
             try:
-                CancelResponse.from_dict(
-                    client._send_control_request(
-                        CancelRequest(execution_id=execution_id).to_dict(),
-                        timeout_ms=cls.cancel_timeout_ms,
-                    )
+                response = client.cancel_execution_reply(
+                    execution_id,
+                    timeout_ms=cls.cancel_timeout_ms,
                 )
+                if response.status is not ResponseType.OK:
+                    detail = response.error or response.message or response.status.value
+                    print(
+                        f"nra: cancel request for execution {execution_id} returned "
+                        f"{response.status.value}: {detail}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
             except Exception as error:
                 print(
                     f"nra: cancel request for execution {execution_id} failed: {error}",

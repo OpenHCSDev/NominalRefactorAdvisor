@@ -83,6 +83,7 @@ from nominal_refactor_advisor.module_node_index import (
     ModuleImportStatements,
 )
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from nominal_refactor_advisor.resident_store import ExecutionCancelToken
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.scan_cache import ScanCache
@@ -4564,7 +4565,13 @@ class PendingTypeErrorsChild:
             raise RuntimeError(f"the {self._label} child was already collected")
         self._finished = True
         try:
-            rc = self._proc.wait()
+            while True:
+                ExecutionCancelToken.check(self._label)
+                try:
+                    rc = self._proc.wait(timeout=0.25)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
             self._stdout_file.seek(0)
             stdout = self._stdout_file.read()
             if rc != 0:
@@ -4575,6 +4582,11 @@ class PendingTypeErrorsChild:
                     + stderr.decode(errors="replace")[-2000:]
                 )
             return stdout
+        except BaseException:
+            if self._proc.poll() is None:
+                self._proc.kill()
+                self._proc.wait()
+            raise
         finally:
             self._stdout_file.close()
             self._stderr_file.close()

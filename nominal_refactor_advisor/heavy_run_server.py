@@ -83,6 +83,7 @@ from nominal_refactor_advisor.resident_analyzer import (
 )
 from nominal_refactor_advisor.resident_store import (
     ExecutionArgv,
+    ExecutionCancelled,
     ExecutionWorkingDirectory,
 )
 from nominal_refactor_advisor.result_reuse import ResultReuse
@@ -465,6 +466,7 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
     _server_type = "nra-heavy-run"
     idle_seconds: ClassVar[float] = 180.0
     interrupt_timeout_seconds: ClassVar[float] = 5.0
+    terminated_settle_seconds: ClassVar[float] = 2.0
     kept_reports: ClassVar[int] = 4
     kept_baselines: ClassVar[int] = 8
     resident_kept_reports: ClassVar[int] = 16
@@ -779,10 +781,18 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
                 waiting.result(timeout=self.interrupt_timeout_seconds)
             except TimeoutError as exc:
                 self._terminate_wedged_backend(execution_id)
-                raise OtherNraCode(
-                    f"Cannot confirm cancellation for {execution_id}: worker backend did not "
-                    f"respond within {self.interrupt_timeout_seconds:.1f}s and was terminated"
-                ) from exc
+                try:
+                    waiting.result(timeout=self.terminated_settle_seconds)
+                except TimeoutError as settle_exc:
+                    raise OtherNraCode(
+                        f"Cannot confirm cancellation for {execution_id}: worker backend did not "
+                        f"respond within {self.interrupt_timeout_seconds:.1f}s and did not settle "
+                        f"within {self.terminated_settle_seconds:.1f}s after termination"
+                    ) from settle_exc
+                except (ExecutionCancelled, OtherNraCode):
+                    pass
+            except (ExecutionCancelled, OtherNraCode):
+                pass
         # A not-yet-registered execution cannot register after cancellation:
         # execute_task checks `self._cancelled` and lifecycle under `self._cancel_lock`.
         record = self.active_executions[execution_id]
