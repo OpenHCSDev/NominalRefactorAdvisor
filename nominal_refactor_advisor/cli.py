@@ -458,8 +458,28 @@ _CLI_ARGUMENT_SPECS = (
             action="store_true",
             default=False,
             help=(
-                "With --diff-base, exit 1 when any NEW finding is introduced "
-                "relative to the base ref."
+                "With --diff-base, exit 1 when any NEW finding, omitted changed file, "
+                "partial-class survivor, or blocking ## SIBLING COVERAGE partial sweep is "
+                "introduced relative to the base ref."
+            ),
+        ),
+        CliArgumentSpec(
+            flags=("--fail-on-partial-sweep",),
+            action="store_true",
+            default=False,
+            help=(
+                "With --diff-base, exit 1 on ANY ## SIBLING COVERAGE partial-sweep callout "
+                "(including 1-sibling advisory slices). Can be enabled repo-wide via "
+                "[tool.nominal-refactor-advisor] fail-on-partial-sweep = true."
+            ),
+        ),
+        CliArgumentSpec(
+            flags=("--allow-partial-sweep",),
+            action="store_true",
+            default=False,
+            help=(
+                "With --diff-base --fail-on-new (or --fail-on-partial-sweep), bypass "
+                "## SIBLING COVERAGE partial-sweep gating when a single-slice change is justified."
             ),
         ),
         CliArgumentSpec(
@@ -2733,11 +2753,11 @@ class CliArguments(ParsedAnalysisInvocation):
             spec.add_to_parser(parser)
         args = parser.parse_args(argv)
         if args.scan_budget_seconds is not None and any(
-            (args.fail_on_new, args.expect_zero, args.class_complete)
+            (args.fail_on_new, args.fail_on_partial_sweep, args.expect_zero, args.class_complete)
         ):
             parser.error(
                 "--scan-budget-seconds cannot be combined with "
-                "--fail-on-new, --expect-zero, or --class-complete"
+                "--fail-on-new, --fail-on-partial-sweep, --expect-zero, or --class-complete"
             )
         SearchBudgetArguments.require_search(parser, args)
         invocation = cls(parser=parser, args=args, argv=argv, options=execution_options)
@@ -3105,6 +3125,8 @@ class DiffBaseCliCommand(NativeSourceCliCommand, CliReportCommand):
             min_gone=self.args.min_gone or 0,
             drain_plan=self.args.drain_plan,
             fail_on_new=self.args.fail_on_new,
+            fail_on_partial_sweep=self.args.fail_on_partial_sweep,
+            allow_partial_sweep=self.args.allow_partial_sweep,
         )
 
     @cached_property
@@ -3138,12 +3160,20 @@ class DiffBaseCliCommand(NativeSourceCliCommand, CliReportCommand):
 
     @property
     def exit_code(self) -> int:
-        if self.effective_policy.fail_on_new and any(
+        policy = self.effective_policy
+        if policy.fail_on_new and any(
             (
                 self.report.new_findings,
                 self.report.omitted_changed_files,
                 self.report.partial_class_survivors,
+                () if policy.allow_partial_sweep else self.report.blocking_partial_family_callouts,
             )
+        ):
+            return 1
+        if (
+            policy.fail_on_partial_sweep
+            and not policy.allow_partial_sweep
+            and self.report.partial_family_callouts
         ):
             return 1
         if self.report.class_complete is not None and self.report.class_complete.survivors:

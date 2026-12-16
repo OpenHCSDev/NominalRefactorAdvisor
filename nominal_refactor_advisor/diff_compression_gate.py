@@ -520,6 +520,8 @@ class RepoCompressionDefaults:
     min_gone: int = 0
     drain_plan: bool = False
     fail_on_new: bool = False
+    fail_on_partial_sweep: bool = False
+    allow_partial_sweep: bool = False
 
     @property
     def optional_min_net_reduction(self) -> int | None:
@@ -556,6 +558,7 @@ def load_repo_compression_defaults(start_path: Path) -> RepoCompressionDefaults:
             min_gone = _parse_nonneg_int_setting(nra_cfg.get("min-gone", 0))
             drain_plan = nra_cfg.get("drain-plan", False) is True
             fail_on_new = nra_cfg.get("fail-on-new", False) is True
+            fail_on_partial_sweep = nra_cfg.get("fail-on-partial-sweep", False) is True
         except (OSError, tomllib.TOMLDecodeError, AttributeError, KeyError, TypeError, ValueError):
             return RepoCompressionDefaults()
         return RepoCompressionDefaults(
@@ -564,6 +567,7 @@ def load_repo_compression_defaults(start_path: Path) -> RepoCompressionDefaults:
             min_gone=min_gone,
             drain_plan=drain_plan,
             fail_on_new=fail_on_new,
+            fail_on_partial_sweep=fail_on_partial_sweep,
         )
     return RepoCompressionDefaults()
 
@@ -577,6 +581,8 @@ def resolve_diff_base_policy(
     min_gone: int = 0,
     drain_plan: bool = False,
     fail_on_new: bool = False,
+    fail_on_partial_sweep: bool = False,
+    allow_partial_sweep: bool = False,
 ) -> RepoCompressionDefaults:
     """Combine CLI flags with pyproject.toml [tool.nominal-refactor-advisor] defaults."""
 
@@ -588,6 +594,11 @@ def resolve_diff_base_policy(
         effective_require = require_compression or defaults.require_compression
         effective_min_net = max(min_net_reduction, 0) or defaults.min_net_reduction
     effective_min_gone = max(min_gone, 0) or defaults.min_gone
+    effective_partial_sweep = (
+        False
+        if allow_partial_sweep
+        else (fail_on_partial_sweep or defaults.fail_on_partial_sweep)
+    )
     return replace(
         defaults,
         require_compression=effective_require,
@@ -595,6 +606,8 @@ def resolve_diff_base_policy(
         min_gone=effective_min_gone,
         drain_plan=drain_plan or defaults.drain_plan,
         fail_on_new=fail_on_new or defaults.fail_on_new,
+        fail_on_partial_sweep=effective_partial_sweep,
+        allow_partial_sweep=allow_partial_sweep,
     )
 
 
