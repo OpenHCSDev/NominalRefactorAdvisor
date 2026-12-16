@@ -28,16 +28,20 @@ from __future__ import annotations
 
 import gc
 import os
+import select
 import signal
+import struct
 import traceback
 from threading import RLock
 from abc import ABC, abstractmethod
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from functools import cached_property
-from multiprocessing.connection import Connection, Pipe, wait
+from functools import cached_property, partial
+from multiprocessing.connection import Connection, Pipe
+from multiprocessing.reduction import ForkingPickler
 from pathlib import Path
+from time import monotonic
 from typing import ClassVar
 
 from zmqruntime.messages import ProcessIdentity
@@ -245,13 +249,116 @@ class ReleasedWarmBuildLease(WarmBuildLease):
     """Only memory attribution remains; the pool may evict this baseline."""
 
 
+class NonBlockingConnection:
+    """Non-blocking framed IPC endpoint compatible with `multiprocessing.connection.Connection`.
+
+    Uses the exact 4-byte (or -1 + 8-byte) length-prefixed `_ForkingPickler` wire framing
+    of `Connection`, while setting `O_NONBLOCK` on this endpoint only. Outbound writes queue
+    in memory and flush on `POLLOUT`; inbound reads buffer incrementally on `POLLIN`. The
+    single-threaded zygote therefore never blocks on a full socketpair buffer regardless of
+    payload size or peer read timing.
+    """
+
+    _SMALL_FRAME_LIMIT: ClassVar[int] = 16_384
+    _READ_CHUNK_BYTES: ClassVar[int] = 65_536
+
+    def __init__(self, conn: Connection) -> None:
+        self._conn = conn
+        self._fd = conn.fileno()
+        os.set_blocking(self._fd, False)
+        self._outbox: deque[memoryview] = deque()
+        self._inbox = bytearray()
+        self._closed = False
+
+    @property
+    def raw(self) -> Connection:
+        return self._conn
+
+    def fileno(self) -> int:
+        return self._fd
+
+    def has_pending_write(self) -> bool:
+        return bool(self._outbox)
+
+    def send(self, obj: object) -> None:
+        if self._closed:
+            raise OSError("handle is closed")
+        payload = memoryview(ForkingPickler.dumps(obj))
+        size = len(payload)
+        if size > 0x7FFFFFFF:
+            self._outbox.append(memoryview(struct.pack("!iQ", -1, size)))
+            self._outbox.append(payload)
+        elif size <= self._SMALL_FRAME_LIMIT:
+            self._outbox.append(memoryview(struct.pack("!i", size) + payload.tobytes()))
+        else:
+            self._outbox.append(memoryview(struct.pack("!i", size)))
+            self._outbox.append(payload)
+        self.flush()
+
+    def flush(self) -> None:
+        while self._outbox:
+            chunk = self._outbox[0]
+            try:
+                written = os.write(self._fd, chunk)
+            except BlockingIOError:
+                return
+            if written <= 0:
+                raise BrokenPipeError("zero-byte write on non-blocking IPC channel")
+            if written >= len(chunk):
+                self._outbox.popleft()
+            else:
+                self._outbox[0] = chunk[written:]
+
+    def drain_messages(self) -> tuple[list[object], bool]:
+        eof = False
+        while True:
+            try:
+                chunk = os.read(self._fd, self._READ_CHUNK_BYTES)
+            except BlockingIOError:
+                break
+            if not chunk:
+                eof = True
+                break
+            self._inbox.extend(chunk)
+        messages: list[object] = []
+        offset = 0
+        available = len(self._inbox)
+        while available - offset >= 4:
+            (size,) = struct.unpack_from("!i", self._inbox, offset)
+            header_len = 4
+            if size == -1:
+                if available - offset < 12:
+                    break
+                (size,) = struct.unpack_from("!Q", self._inbox, offset + 4)
+                header_len = 12
+            if size < 0:
+                raise ValueError(f"Corrupt IPC frame length: {size}")
+            frame_end = offset + header_len + size
+            if available < frame_end:
+                break
+            with memoryview(self._inbox)[offset + header_len : frame_end] as frame:
+                messages.append(ForkingPickler.loads(frame))
+            offset = frame_end
+        if offset:
+            del self._inbox[:offset]
+        return messages, eof
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._outbox.clear()
+        self._inbox.clear()
+        self._conn.close()
+
+
 @dataclass
 class RunningJob[Request]:
     """A forked worker running one job, and the peak it was admitted at."""
 
     job: QueuedJob[Request]
     owner: ProcessIdentity
-    answers: Connection
+    answers: NonBlockingConnection
     forecast_kib: int
     lane: AdmissionLane = HeavyAuditLane()
     peak_kib: int = 0
@@ -563,7 +670,7 @@ class LookupWarmBuild[Answer](WorkerEvent[Answer]):
     key: ForkPointKey
 
     def apply[Request](self, zygote: Zygote[Request, Answer], running: RunningJob[Request]) -> None:
-        slot = zygote.warm_builds.lookup(self.key, running.pid, running.answers)
+        slot = zygote.warm_builds.lookup(self.key, running.pid, running.answers.send)
         if slot is None:
             running.answers.send(WarmBuildSeedRequired())
             return
@@ -575,7 +682,7 @@ class RequestedWarmBuild[Answer](WorkerEvent[Answer]):
     seed: ForkPointSeed
 
     def apply[Request](self, zygote: Zygote[Request, Answer], running: RunningJob[Request]) -> None:
-        slot = zygote.warm_builds.request(self.seed, running.pid, running.answers)
+        slot = zygote.warm_builds.request(self.seed, running.pid, running.answers.send)
         zygote._attach_baseline(running, slot)
 
 
@@ -596,7 +703,7 @@ class BrokeredWarmBuild[Answer](ForkPointBuild):
     """Ask the zygote for the keyed baseline before doing any cold compilation."""
 
     channel: Connection
-    _exchange: RLock = field(default_factory=RLock, init=False)
+    _exchange: RLock = field(default_factory=RLock)
 
     def _receive_build(self) -> ForkPointBuild:
         reply: ForkPointBuild = self.channel.recv()
@@ -679,7 +786,7 @@ class BrokeredWarmBuild[Answer](ForkPointBuild):
 class Zygote[Request, Answer]:
     """The single-threaded parent of every job's worker."""
 
-    server: Connection
+    server: NonBlockingConnection
     run: Callable[[Request], Answer]
     """Runs one request in the worker and returns its answer."""
     failed: Callable[[str], Answer]
@@ -691,43 +798,112 @@ class Zygote[Request, Answer]:
 
     poll_seconds: ClassVar[float] = 1.0
     """How often waiting jobs are reconsidered while nothing arrives: memory frees on its own."""
+    observe_interval_seconds: ClassVar[float] = 0.25
+    """Minimum interval between /proc memory observations while draining bursty pipe traffic."""
     low_memory_kill_ticks: ClassVar[int] = 10
     """Consecutive 1 s polls below `HostMemory.critical_floor_kib()` before terminating largest worker."""
 
+    def _handle_server_poll(self, mask: int) -> tuple[bool, bool]:
+        if mask & select.POLLOUT:
+            try:
+                self.server.flush()
+            except (BrokenPipeError, EOFError, OSError):
+                self.stop_all()
+                return False, True
+        if not (mask & (select.POLLIN | select.POLLHUP | select.POLLERR)):
+            return True, False
+        try:
+            messages, eof = self.server.drain_messages()
+        except (BrokenPipeError, EOFError, OSError):
+            self.stop_all()
+            return False, True
+        changed = False
+        for message in messages:
+            if not isinstance(message, ZygoteCommand):
+                raise TypeError(f"Expected a zygote command, got {type(message).__name__}")
+            changed = True
+            if not message.apply(self):
+                return False, True
+        if eof:
+            self.stop_all()
+            return False, True
+        return True, changed
+
+    def _handle_worker_poll(self, running: RunningJob[Request], mask: int) -> tuple[bool, bool]:
+        if running.pid not in self.admission.running:
+            return True, False
+        if mask & select.POLLOUT:
+            try:
+                running.answers.flush()
+            except (BrokenPipeError, EOFError, OSError):
+                self._fail_disconnected_worker(
+                    running, "its worker disconnected before receiving reply"
+                )
+                return True, True
+        if not (mask & (select.POLLIN | select.POLLHUP | select.POLLERR)):
+            return True, False
+        return True, self._drain_worker(running)
+
+    def _handle_seed_poll(self, slot: WarmBuildSlot, mask: int) -> tuple[bool, bool]:
+        del mask
+        slot.advance()
+        self._deliver(slot)
+        return True, True
+
+    def _register_poll_targets(self) -> tuple[select.poll, dict[int, Callable[[int], tuple[bool, bool]]]]:
+        poller = select.poll()
+        targets: dict[int, Callable[[int], tuple[bool, bool]]] = {}
+        server_fd = self.server.fileno()
+        server_mask = select.POLLIN | (select.POLLOUT if self.server.has_pending_write() else 0)
+        poller.register(server_fd, server_mask)
+        targets[server_fd] = self._handle_server_poll
+        for running in self.admission.running.values():
+            fd = running.answers.fileno()
+            mask = select.POLLIN | (select.POLLOUT if running.answers.has_pending_write() else 0)
+            poller.register(fd, mask)
+            targets[fd] = partial(self._handle_worker_poll, running)
+        for seed_pipe, slot in self.warm_builds.waitables().items():
+            fd = seed_pipe.fileno()
+            poller.register(fd, select.POLLIN)
+            targets[fd] = partial(self._handle_seed_poll, slot)
+        return poller, targets
+
+    def _observe_and_enforce(self) -> None:
+        self.admission.observe()
+        for running in self.admission.running.values():
+            self.reservations.observe(
+                running.job.job_id, running.owner, running.remaining_growth_kib(),
+            )
+        self._enforce_memory_budget()
+
     def serve(self) -> None:
+        last_observed = 0.0
+        timeout_ms = int(self.poll_seconds * 1000)
         try:
             while True:
-                by_pipe = {running.answers: running for running in self.admission.running.values()}
-                seed_pipes = self.warm_builds.waitables()
-                for ready in wait([self.server, *by_pipe, *seed_pipes], timeout=self.poll_seconds):
-                    if ready is self.server:
-                        try:
-                            command: ZygoteCommand[Request, Answer] = self.server.recv()
-                        except EOFError:
-                            self.stop_all()
-                            return
-                        if not command.apply(self):
-                            return
-                    elif ready in by_pipe:
-                        running = by_pipe[ready]
-                        if running.pid in self.admission.running:
-                            self._finish(running)
-                    elif ready in seed_pipes:
-                        slot = seed_pipes[ready]
-                        slot.advance()
-                        self._deliver(slot)
-                    else:
+                poller, targets = self._register_poll_targets()
+                events = poller.poll(timeout_ms)
+                state_changed = False
+                for fd, mask in events:
+                    handler = targets.get(fd)
+                    if handler is None:
                         raise RuntimeError('The zygote received readiness from an unregistered channel')
-                self.admission.observe()
-                for running in self.admission.running.values():
-                    self.reservations.observe(
-                        running.job.job_id, running.owner, running.remaining_growth_kib(),
-                    )
-                self._enforce_memory_budget()
-                self._start_seeds()
-                self._start_admitted()
-                while self.warm_builds.evict_idle(expired_only=True, before_drop=self._revoke_baseline):
-                    pass
+                    keep_serving, changed = handler(mask)
+                    if not keep_serving:
+                        return
+                    if changed:
+                        state_changed = True
+                now = monotonic()
+                if not events or (now - last_observed) >= self.observe_interval_seconds:
+                    self._observe_and_enforce()
+                    last_observed = now
+                if state_changed or not events:
+                    self._start_seeds()
+                    self._start_admitted()
+                    while self.warm_builds.evict_idle(expired_only=True, before_drop=self._revoke_baseline):
+                        pass
+        except (BrokenPipeError, EOFError, OSError):
+            pass
         finally:
             self.stop_all()
 
@@ -911,14 +1087,19 @@ class Zygote[Request, Answer]:
                 grant: WorkerAdmission = sender.recv()
                 if not isinstance(grant, WorkerAdmission):
                     raise TypeError(f'Expected worker admission, got {type(grant).__name__}')
-                ForkPointTypes.use(BrokeredWarmBuild[Answer](sender))
-                HeavyRunProgress.publish_through(
-                    lambda progress: sender.send(ReportedProgress[Answer](progress))
-                )
+                channel_lock = RLock()
+                ForkPointTypes.use(BrokeredWarmBuild[Answer](sender, channel_lock))
+
+                def _send_progress(progress: HeavyRunProgress) -> None:
+                    with channel_lock:
+                        sender.send(ReportedProgress[Answer](progress))
+
+                HeavyRunProgress.publish_through(_send_progress)
                 WorkerMemoryBudget.admit(grant.peak_kib)
                 answer = self.run(job.request)
                 flush_family_sqlite_stores()
-                sender.send(CompletedWork(answer, ResultReuse.produced()))
+                with channel_lock:
+                    sender.send(CompletedWork(answer, ResultReuse.produced()))
             except BaseException:
                 traceback.print_exc()
                 os._exit(1)
@@ -936,23 +1117,41 @@ class Zygote[Request, Answer]:
             os.waitpid(pid, 0)
             self.reservations.release(job.job_id, ProcessIdentity.current())
             raise
-        self.admission.running[pid] = RunningJob(job, owner, answers, forecast_kib, lane=lane)
-        answers.send(WorkerAdmission(forecast_kib))
+        answers_channel = NonBlockingConnection(answers)
+        self.admission.running[pid] = RunningJob(job, owner, answers_channel, forecast_kib, lane=lane)
+        answers_channel.send(WorkerAdmission(forecast_kib))
         self.server.send(ProgressedJob[Answer](job.job_id, RunningProgress()))
 
-    def _finish(self, running: RunningJob[Request]) -> None:
+    def _fail_disconnected_worker(self, running: RunningJob[Request], detail: str) -> None:
+        self._kill_and_reap(running)
+        self.server.send(FinishedJob(running.job.job_id, self.failed(detail)))
+
+    def _drain_worker(self, running: RunningJob[Request]) -> bool:
         try:
-            event: WorkerEvent[Answer] = running.answers.recv()
-        except EOFError:
+            messages, eof = running.answers.drain_messages()
+        except (BrokenPipeError, EOFError, OSError):
             status = self._reap(running)
             self.server.send(FinishedJob(
                 running.job.job_id,
                 self.failed(f"its worker exited with status {status} before answering"),
             ))
-            return
-        if not isinstance(event, WorkerEvent):
-            raise TypeError(f'Expected a worker event, got {type(event).__name__}')
-        event.apply(self, running)
+            return True
+        changed = False
+        for event in messages:
+            if running.pid not in self.admission.running:
+                return True
+            if not isinstance(event, WorkerEvent):
+                raise TypeError(f'Expected a worker event, got {type(event).__name__}')
+            changed = True
+            event.apply(self, running)
+        if eof and running.pid in self.admission.running:
+            status = self._reap(running)
+            self.server.send(FinishedJob(
+                running.job.job_id,
+                self.failed(f"its worker exited with status {status} before answering"),
+            ))
+            return True
+        return changed
 
     def _attach_baseline(self, running: RunningJob[Request], slot: WarmBuildSlot) -> None:
         running.borrow_baseline(slot)
@@ -985,8 +1184,8 @@ class Zygote[Request, Answer]:
             # measured by RunningJob.observe. Re-admitting that promised growth here
             # can leave every admitted worker waiting for a baseline nobody starts.
             channels = (
-                self.server,
-                *(job.answers for job in self.admission.running.values()),
+                self.server.raw,
+                *(job.answers.raw for job in self.admission.running.values()),
                 *self.warm_builds.waitables(),
             )
             slot.start(channels)
@@ -1021,7 +1220,7 @@ def start_zygote[Request, Answer](
         server_end.close()
         try:
             warm()
-            Zygote(zygote_end, run, failed).serve()
+            Zygote(NonBlockingConnection(zygote_end), run, failed).serve()
         finally:
             flush_family_sqlite_stores()
             os._exit(0)

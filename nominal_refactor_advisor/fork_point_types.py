@@ -256,6 +256,15 @@ class ForkPointBaselineCache:
         except OSError:
             pass
 
+    @staticmethod
+    def load_errors_from(key: ForkPointKey, errors_path: Path) -> TypeErrors:
+        saved_key, by_file = pickle.loads(errors_path.read_bytes())
+        if not isinstance(saved_key, ForkPointKey) or saved_key.cache_digest != key.cache_digest:
+            raise ValueError(
+                f"Baseline errors cache mismatch at {errors_path}: expected {key.cache_digest}"
+            )
+        return TypeErrors(by_file)
+
     def load(self) -> StoredForkPointBaseline | None:
         if not self.db_path.is_file() or not self.errors_path.is_file():
             return None
@@ -334,8 +343,8 @@ class _SeedOutcome(ABC):
 
 @dataclass(frozen=True)
 class _SeedReady(_SeedOutcome):
-    base_errors: TypeErrors
     baseline_db: Path
+    errors_path: Path
     built_seconds: float
 
     def apply(self, seeding: SeedingWarmBuild) -> ForkPointBuild:
@@ -346,7 +355,12 @@ class _SeedReady(_SeedOutcome):
             self.built_seconds,
             perf_counter() - seeding.started,
         )
-        return ReadyWarmBuild(seeding.key, self.base_errors, self.baseline_db)
+        return ReadyWarmBuild(
+            seeding.key,
+            None,
+            self.baseline_db,
+            self.errors_path,
+        )
 
 
 @dataclass(frozen=True)
@@ -378,9 +392,10 @@ def _serve_warm_child(seed: ForkPointSeed, ready_writer: Connection) -> None:
         os.chdir(seed.key.working_directory)
         started = perf_counter()
         with seed.inputs.activated(), ScanCache.isolated_scope():
-            stored = ForkPointBaselineCache.for_key(seed.key).ensure_in_process(seed.base)
+            cache = ForkPointBaselineCache.for_key(seed.key)
+            stored = cache.ensure_in_process(seed.base)
         ready_writer.send(
-            _SeedReady(stored.base_errors, stored.db_path, perf_counter() - started)
+            _SeedReady(stored.db_path, cache.errors_path, perf_counter() - started)
         )
     except BaseException:  # noqa: BLE001
         ready_writer.send(_SeedFailed(traceback.format_exc()))
@@ -505,7 +520,7 @@ class ForkPointBuild(ABC):
     def memory_kib(self) -> int:
         return 0
 
-    def reply_to(self, channel: Connection) -> bool:
+    def reply_to(self, send: Callable[[object], None]) -> bool:
         """Publish a usable build, or keep the worker's request pending."""
         return False
 
@@ -660,8 +675,8 @@ class FailedWarmBuild(ForkPointBuild):
     def progress(self, key: ForkPointKey) -> HeavyRunProgress:
         return FailedSeedProgress(key.fork_point, self.detail)
 
-    def reply_to(self, channel: Connection) -> bool:
-        channel.send(self)
+    def reply_to(self, send: Callable[[object], None]) -> bool:
+        send(self)
         return True
 
     def compared(
@@ -860,21 +875,44 @@ class ReadyWarmBuild(ForkPointBuild):
     def __init__(
         self,
         key: ForkPointKey,
-        base_errors: TypeErrors,
+        base_errors: TypeErrors | None,
         baseline_db: Path | None = None,
+        errors_path: Path | None = None,
     ) -> None:
         self.key = key
-        self.base_errors = base_errors
-        self.baseline_db = (
-            ForkPointBaselineCache.for_key(key).db_path if baseline_db is None else baseline_db
-        )
+        self._base_errors = base_errors
+        cache = ForkPointBaselineCache.for_key(key)
+        self.baseline_db = cache.db_path if baseline_db is None else baseline_db
+        self.errors_path = cache.errors_path if errors_path is None else errors_path
+
+    @property
+    def base_errors(self) -> TypeErrors:
+        if self._base_errors is None:
+            self._base_errors = ForkPointBaselineCache.load_errors_from(
+                self.key, self.errors_path,
+            )
+        return self._base_errors
+
+    def __getstate__(self) -> tuple[ForkPointKey, Path, Path, TypeErrors | None]:
+        inline_errors = None if self.errors_path.is_file() else self._base_errors
+        return (self.key, self.baseline_db, self.errors_path, inline_errors)
+
+    def __setstate__(
+        self, state: tuple[ForkPointKey, Path, Path, TypeErrors | None],
+    ) -> None:
+        self.key, self.baseline_db, self.errors_path, self._base_errors = state
 
     def progress(self, key: ForkPointKey) -> HeavyRunProgress:
         return ReadySeedProgress(self.key.fork_point)
 
-    def reply_to(self, channel: Connection) -> bool:
-        channel.send(self)
+    def reply_to(self, send: Callable[[object], None]) -> bool:
+        send(self)
         return True
+
+    def _has_persisted_baseline(self) -> bool:
+        return self.baseline_db.is_file() and (
+            self._base_errors is not None or self.errors_path.is_file()
+        )
 
     def start_compared(
         self,
@@ -889,24 +927,25 @@ class ReadyWarmBuild(ForkPointBuild):
             if on_finish is not None:
                 on_finish()
             raise ValueError(f"Baseline key mismatch: requested {key}, held {self.key}")
-        if not self.baseline_db.is_file():
+        if not self._has_persisted_baseline():
             return super().start_compared(
                 key, head, base, baseline_inputs=baseline_inputs, on_finish=on_finish,
             )
+        base_errors = self.base_errors
         started = TypeErrors.start_child_incremental(
             head,
             base,
             self.baseline_db,
             namespace_scope=self.key.lineage_scope,
-            base_errors=self.base_errors,
+            base_errors=base_errors,
         )
         if isinstance(started, TypeErrors):
             if on_finish is not None:
                 on_finish()
-            return ReadyTypeComparison(started, self.base_errors)
+            return ReadyTypeComparison(started, base_errors)
         return PendingIncrementalComparison(
             started,
-            self.base_errors,
+            base_errors,
             on_finish=on_finish,
             say_label=f"incremental head against cached baseline of fork point {key.fork_point[:8]}",
         )
@@ -922,13 +961,24 @@ class ReadyWarmBuild(ForkPointBuild):
         if key != self.key:
             raise ValueError(f"Baseline key mismatch: requested {key}, held {self.key}")
         started = perf_counter()
-        baseline = StoredForkPointBaseline(self.key, self.base_errors, self.baseline_db)
+        if not self._has_persisted_baseline():
+            cache = ForkPointBaselineCache.for_key(self.key)
+            if baseline_inputs is not None:
+                with baseline_inputs.activated():
+                    stored = cache.ensure_in_child(base)
+            else:
+                stored = cache.ensure_in_child(base)
+            self.baseline_db = stored.db_path
+            self.errors_path = cache.errors_path
+            self._base_errors = stored.base_errors
+        base_errors = self.base_errors
+        baseline = StoredForkPointBaseline(self.key, base_errors, self.baseline_db)
         head_errors = baseline.head_errors(head, base, baseline_inputs=baseline_inputs)
         _say(
             f"incremental head against cached baseline of fork point "
             f"{key.fork_point[:8]} in {perf_counter() - started:.2f} s"
         )
-        return head_errors, self.base_errors, None
+        return head_errors, base_errors, None
 
 
 @dataclass
@@ -937,12 +987,12 @@ class WarmBuildSlot:
 
     key: ForkPointKey
     build: ForkPointBuild = field(default_factory=NoWarmBuild)
-    users: dict[int, Connection] = field(default_factory=dict)
+    users: dict[int, Callable[[object], None]] = field(default_factory=dict)
     waiting: set[int] = field(default_factory=set)
     last_used: float = field(default_factory=monotonic)
 
-    def request(self, pid: int, channel: Connection) -> None:
-        self.users[pid] = channel
+    def request(self, pid: int, send: Callable[[object], None]) -> None:
+        self.users[pid] = send
         self.waiting.add(pid)
         self.last_used = monotonic()
 
@@ -978,25 +1028,30 @@ class WarmBuildPool:
     slots: dict[ForkPointKey, WarmBuildSlot] = field(default_factory=dict)
 
     def lookup(
-        self, key: ForkPointKey, pid: int, channel: Connection
+        self, key: ForkPointKey, pid: int, send: Callable[[object], None]
     ) -> WarmBuildSlot | None:
         """Attach to an existing in-memory slot or persisted disk baseline without sending seed bytes."""
         slot = self.slots.get(key)
         if slot is None:
-            stored = ForkPointBaselineCache.for_key(key).load()
+            cache = ForkPointBaselineCache.for_key(key)
+            stored = cache.load()
             if stored is None:
                 return None
-            slot = WarmBuildSlot(key, ReadyWarmBuild(key, stored.base_errors, stored.db_path))
+            slot = WarmBuildSlot(
+                key, ReadyWarmBuild(key, stored.base_errors, stored.db_path, cache.errors_path)
+            )
             self.slots[key] = slot
-        slot.request(pid, channel)
+        slot.request(pid, send)
         return slot
 
-    def request(self, seed: ForkPointSeed, pid: int, channel: Connection) -> WarmBuildSlot:
+    def request(
+        self, seed: ForkPointSeed, pid: int, send: Callable[[object], None]
+    ) -> WarmBuildSlot:
         slot = self.slots.get(seed.key)
         if slot is None:
             slot = WarmBuildSlot(seed.key, PendingWarmBuild(seed))
             self.slots[seed.key] = slot
-        slot.request(pid, channel)
+        slot.request(pid, send)
         return slot
 
     def waitables(self) -> dict[Connection, WarmBuildSlot]:
