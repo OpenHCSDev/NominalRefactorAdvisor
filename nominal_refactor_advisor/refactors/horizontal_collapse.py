@@ -84,6 +84,116 @@ class _ParamSpec:
     name: str
     has_default: bool
     kw_only: bool = False
+    annotation: str = ""
+
+
+_GENERIC_ALIAS_CANONICAL_NAMES: Mapping[str, str] = {
+    "List": "list",
+    "Dict": "dict",
+    "Tuple": "tuple",
+    "Set": "set",
+    "FrozenSet": "frozenset",
+    "Type": "type",
+}
+_BOILERPLATE_DUNDER_MEMBERS: frozenset[str] = frozenset(
+    {
+        "__init__",
+        "__new__",
+        "__post_init__",
+        "__repr__",
+        "__str__",
+        "__eq__",
+        "__ne__",
+        "__hash__",
+        "__lt__",
+        "__le__",
+        "__gt__",
+        "__ge__",
+        "__init_subclass__",
+        "__subclasshook__",
+        "__class_getitem__",
+        "__replace__",
+        "__copy__",
+        "__deepcopy__",
+        "__getstate__",
+        "__setstate__",
+        "__reduce__",
+        "__reduce_ex__",
+        "__match_args__",
+        "__slots__",
+        "__dataclass_fields__",
+        "__dataclass_params__",
+    }
+)
+
+
+def _normalize_type_expr(node: ast.expr) -> str:
+    """Canonicalize equivalent type annotation ASTs (`Optional[T]` == `T | None`, `mod.T` == `T`)."""
+    match node:
+        case ast.Constant(value=str() as inner) if inner.strip():
+            try:
+                return _normalize_type_expr(ast.parse(inner, mode="eval").body)
+            except SyntaxError:
+                return inner.strip()
+        case ast.Constant(value=None):
+            return "None"
+        case ast.Name(id=ident):
+            return _GENERIC_ALIAS_CANONICAL_NAMES.get(ident, ident)
+        case ast.Attribute(attr=tail):
+            return _GENERIC_ALIAS_CANONICAL_NAMES.get(tail, tail)
+        case ast.BinOp(op=ast.BitOr(), left=left, right=right):
+            arms = _flatten_union_arms(left) + _flatten_union_arms(right)
+            return " | ".join(sorted(set(arms)))
+        case ast.Subscript(value=base, slice=slice_node):
+            base_name = _normalize_type_expr(base)
+            if base_name == "Optional":
+                arms = _flatten_union_arms(slice_node) + ["None"]
+                return " | ".join(sorted(set(arms)))
+            if base_name == "Union":
+                elements = (
+                    list(slice_node.elts)
+                    if isinstance(slice_node, ast.Tuple)
+                    else [slice_node]
+                )
+                arms = [arm for elem in elements for arm in _flatten_union_arms(elem)]
+                return " | ".join(sorted(set(arms)))
+            if isinstance(slice_node, ast.Tuple):
+                inner = ", ".join(_normalize_type_expr(e) for e in slice_node.elts)
+            else:
+                inner = _normalize_type_expr(slice_node)
+            return f"{base_name}[{inner}]"
+        case ast.Tuple(elts=elts):
+            return ", ".join(_normalize_type_expr(e) for e in elts)
+    return ast.unparse(node).strip()
+
+
+def _flatten_union_arms(node: ast.expr) -> list[str]:
+    match node:
+        case ast.BinOp(op=ast.BitOr(), left=left, right=right):
+            return _flatten_union_arms(left) + _flatten_union_arms(right)
+        case ast.Subscript(value=base, slice=slice_node):
+            base_name = _normalize_type_expr(base)
+            if base_name == "Optional":
+                return _flatten_union_arms(slice_node) + ["None"]
+            if base_name == "Union":
+                elements = (
+                    list(slice_node.elts)
+                    if isinstance(slice_node, ast.Tuple)
+                    else [slice_node]
+                )
+                return [arm for elem in elements for arm in _flatten_union_arms(elem)]
+    return [_normalize_type_expr(node)]
+
+
+def normalize_type_annotation_text(raw: str) -> str:
+    """Normalize a type annotation string for structural compatibility checks."""
+    text = raw.strip()
+    if not text:
+        return ""
+    try:
+        return _normalize_type_expr(ast.parse(text, mode="eval").body)
+    except SyntaxError:
+        return text
 
 
 @dataclass(frozen=True, slots=True)
@@ -336,9 +446,25 @@ def _init_params_from_def(init_fn: ast.FunctionDef) -> tuple[tuple[_ParamSpec, .
     first_default = num_pos - num_defaults
     params: list[_ParamSpec] = []
     for idx, arg in enumerate(pos_all):
-        params.append(_ParamSpec(name=arg.arg, has_default=(idx >= first_default), kw_only=False))
+        ann = _normalize_type_expr(arg.annotation) if arg.annotation is not None else ""
+        params.append(
+            _ParamSpec(
+                name=arg.arg,
+                has_default=(idx >= first_default),
+                kw_only=False,
+                annotation=ann,
+            )
+        )
     for arg, default in zip(args.kwonlyargs, args.kw_defaults, strict=True):
-        params.append(_ParamSpec(name=arg.arg, has_default=(default is not None), kw_only=True))
+        ann = _normalize_type_expr(arg.annotation) if arg.annotation is not None else ""
+        params.append(
+            _ParamSpec(
+                name=arg.arg,
+                has_default=(default is not None),
+                kw_only=True,
+                annotation=ann,
+            )
+        )
     return tuple(params), (args.kwarg is not None)
 
 
@@ -394,6 +520,7 @@ def _dataclass_params_for_class(
                         name=field_name,
                         has_default=has_default,
                         kw_only=field_kw_only,
+                        annotation=_normalize_type_expr(ann),
                     )
     return tuple(ordered.values())
 
@@ -1318,6 +1445,26 @@ def _all_mro_member_names(
     return frozenset(names)
 
 
+def _all_mro_non_init_method_names(
+    snapshot: CodemodSourceSnapshot,
+    cls_obj: OverlapClass,
+) -> frozenset[str]:
+    """Return every non-boilerplate method name supplied by `cls_obj` or any scanned MRO ancestor."""
+    index = snapshot.overlap_class_index
+    verdicts = snapshot.class_overlap_verdicts
+    names: set[str] = set(_non_init_member_names(cls_obj.node))
+    try:
+        mro = verdicts.linearized(cls_obj.symbol)
+    except (ValueError, NeedsInput):
+        mro = (cls_obj.symbol,)
+    for anc_sym in mro:
+        facts = index.classes_by_symbol.get(anc_sym) or verdicts.ancestor(anc_sym)
+        if facts is None:
+            continue
+        names.update(facts.method_names)
+    return frozenset(names - _BOILERPLATE_DUNDER_MEMBERS)
+
+
 def _validate_parallel_duplicate(
     *,
     snapshot: CodemodSourceSnapshot,
@@ -1353,7 +1500,8 @@ def _validate_parallel_duplicate(
             f"`{dup.qualname}.__init__` accepts `**kwargs` while `{keep.qualname}` does not.",
             NeededInput.PROOF,
         )
-    keep_param_names = {p.name for p in keep_params}
+    keep_params_by_name = {p.name: p for p in keep_params}
+    keep_param_names = set(keep_params_by_name)
     dup_param_names = {p.name for p in dup_params}
     if not keep_has_var_kwargs:
         extra_on_dup = sorted(dup_param_names - keep_param_names)
@@ -1372,13 +1520,27 @@ def _validate_parallel_duplicate(
             f"not supplied by `{dup.qualname}`.",
             NeededInput.PROOF,
         )
+    mismatched_types = [
+        f"{p.name} ({p.annotation} vs {keep_p.annotation})"
+        for p in dup_params
+        if (keep_p := keep_params_by_name.get(p.name)) is not None
+        and p.annotation
+        and keep_p.annotation
+        and p.annotation != keep_p.annotation
+    ]
+    if mismatched_types:
+        raise NeedsInput(
+            f"`{dup.qualname}` and `{keep.qualname}` have incompatible field/parameter "
+            f"type(s): {', '.join(mismatched_types)}.",
+            NeededInput.PROOF,
+        )
 
-    dup_methods = _non_init_member_names(dup.node)
+    dup_methods = _all_mro_non_init_method_names(snapshot, dup)
     missing_methods = sorted(dup_methods - keep_members)
     if missing_methods:
         raise NeedsInput(
-            f"`{dup.qualname}` declares method(s) {', '.join(missing_methods)} absent from "
-            f"`{keep.qualname}`.",
+            f"`{dup.qualname}` supplies method(s) {', '.join(missing_methods)} "
+            f"(directly or via MRO) absent from `{keep.qualname}`.",
             NeededInput.PROOF,
         )
 

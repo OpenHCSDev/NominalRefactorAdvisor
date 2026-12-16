@@ -348,6 +348,9 @@ class SourceTexts(SourceState):
                 AskedFilesRequest(frozenset(span.file_path for span in asked_spans)),
             ).fine_grained_or_none()
             if seeded is not None:
+                if ScanCache.active() is not None:
+                    _incremental_type_checker_slot()[0] = seeded
+                    return seeded.receiver_types(asked_spans)
                 try:
                     return seeded.receiver_types(asked_spans)
                 finally:
@@ -391,6 +394,10 @@ class SourceTexts(SourceState):
                 ),
             ).fine_grained_or_none()
             if seeded is not None:
+                if ScanCache.active() is not None:
+                    _incremental_type_checker_slot()[0] = seeded
+                    yield seeded
+                    return
                 try:
                     yield seeded
                 finally:
