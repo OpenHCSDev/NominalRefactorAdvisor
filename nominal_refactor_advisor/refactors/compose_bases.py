@@ -117,6 +117,40 @@ class ListedBases:
             )
         return tuple(symbol for symbol in self.symbols if symbol in bundle)
 
+    def bundle_type_args(self, bundle: frozenset[str]) -> tuple[tuple[str, str], ...]:
+        """Normalized `(symbol, subscript_ast)` pairs for each base in `bundle`."""
+        pairs: list[tuple[str, str]] = []
+        for node, symbol in zip(self.nodes, self.symbols, strict=True):
+            if symbol not in bundle:
+                continue
+            match node:
+                case ast.Subscript(slice=slice_node):
+                    pairs.append((symbol, ast.unparse(slice_node)))
+                case _:
+                    pairs.append((symbol, ""))
+        return tuple(pairs)
+
+    def bundle_local_type_param_refs(self, bundle: frozenset[str]) -> tuple[str, ...]:
+        """Class-level PEP 695 type parameters referenced inside composed base subscripts."""
+        local_params: set[str] = set()
+        for tp in self.owner.node.type_params:
+            match tp:
+                case ast.TypeVar(name=name) | ast.ParamSpec(name=name) | ast.TypeVarTuple(name=name):
+                    local_params.add(name)
+        if not local_params:
+            return ()
+        used: list[str] = []
+        for node, symbol in zip(self.nodes, self.symbols, strict=True):
+            if symbol not in bundle:
+                continue
+            match node:
+                case ast.Subscript(slice=slice_node):
+                    for child in ast.walk(slice_node):
+                        match child:
+                            case ast.Name(id=ident) if ident in local_params and ident not in used:
+                                used.append(ident)
+        return tuple(used)
+
     def kept(self, bundle: frozenset[str]) -> tuple[int, ...]:
         return tuple(index for index, symbol in enumerate(self.symbols) if symbol not in bundle)
 
@@ -171,7 +205,8 @@ class BaseBundle:
                 NeededInput.OPERATION,
             )
         bundle = frozenset(bases)
-        orders = tuple(ListedBases.of(snapshot, each).bundle_order(bundle) for each in classes)
+        listed_by_class = tuple(ListedBases.of(snapshot, each) for each in classes)
+        orders = tuple(listed.bundle_order(bundle) for listed in listed_by_class)
         NeedsInput.refuse_all(
             [
                 NeedsInput(
@@ -183,6 +218,36 @@ class BaseBundle:
                 if order != orders[0]
             ]
         )
+        type_args_by_class = tuple(listed.bundle_type_args(bundle) for listed in listed_by_class)
+        anchor_args = type_args_by_class[0]
+        generic_refusals: list[NeedsInput] = []
+        for each, args in zip(classes, type_args_by_class):
+            if args != anchor_args:
+                diffs = [
+                    f"{sym.rpartition('.')[2]}[{arg}] vs {sym.rpartition('.')[2]}[{ref_arg}]"
+                    for (sym, arg), (_ref_sym, ref_arg) in zip(args, anchor_args, strict=True)
+                    if arg != ref_arg
+                ]
+                generic_refusals.append(
+                    NeedsInput(
+                        f"`{each.qualname}` parameterizes composed generic base(s) differently "
+                        f"from `{classes[0].qualname}` ({', '.join(diffs)}): composing them into "
+                        "one non-generic composite would clobber generic type arguments",
+                        NeededInput.SOURCE_CHANGE,
+                    )
+                )
+        for each, listed in zip(classes, listed_by_class):
+            local_refs = listed.bundle_local_type_param_refs(bundle)
+            if local_refs:
+                generic_refusals.append(
+                    NeedsInput(
+                        f"`{each.qualname}` uses class type parameter(s) {', '.join(local_refs)} "
+                        "inside composed generic base subscript(s); a non-generic composite cannot "
+                        "capture class-local type parameters",
+                        NeededInput.SOURCE_CHANGE,
+                    )
+                )
+        NeedsInput.refuse_all(generic_refusals)
         return cls(classes, orders[0])
 
     def require_inert_creation(
@@ -350,6 +415,21 @@ class CompositeSlot:
     ) -> Self:
         listed = ListedBases.of(snapshot, owner)
         listed.bundle_order(bundle)
+        composite_listed = ListedBases.of(snapshot, composite)
+        owner_type_args = dict(listed.bundle_type_args(bundle))
+        composite_type_args = dict(composite_listed.bundle_type_args(bundle))
+        mismatched_generics = [
+            f"{sym.rpartition('.')[2]}[{owner_arg}] vs {sym.rpartition('.')[2]}[{composite_arg}]"
+            for sym, owner_arg in owner_type_args.items()
+            if (composite_arg := composite_type_args.get(sym, "")) != owner_arg
+        ]
+        if mismatched_generics:
+            raise NeedsInput(
+                f"`{owner.qualname}` parameterizes generic base(s) differently from composite "
+                f"`{composite.qualname}` ({', '.join(mismatched_generics)}): rebasing onto "
+                f"`{composite.name}` would clobber generic type arguments",
+                NeededInput.SOURCE_CHANGE,
+            )
         verdicts = snapshot.class_overlap_verdicts
         family = (owner.symbol, *sorted(snapshot.required_class_family_index.descendant_symbols(owner.symbol)))
         kept = listed.kept(bundle)
