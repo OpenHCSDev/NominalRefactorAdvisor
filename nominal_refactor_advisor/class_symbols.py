@@ -283,22 +283,30 @@ def followed_reexports(
     A package whose `__init__` says `from .a import X as Y` binds `Y` to
     `pkg.a.X`, so `pkg.Y` names `pkg.a.X`, as Python resolves it. The longest
     dotted prefix a module re-binds is replaced by what it binds, and the walk
-    repeats until no prefix is re-bound or a name comes round again."""
+    repeats until no unused prefix re-binding applies or a name comes round again."""
 
     seen = {target}
+    used_edges: set[tuple[str, str]] = set()
     while True:
         segments = target.split(".")
+        matched_edge: tuple[str, str] | None = None
+        followed = target
         for end in range(len(segments), 1, -1):
-            rebound = import_aliases_by_module_name.get(".".join(segments[: end - 1]), {}).get(
-                segments[end - 1]
-            )
+            module_name = ".".join(segments[: end - 1])
+            alias_name = segments[end - 1]
+            edge = (module_name, alias_name)
+            if edge in used_edges:
+                continue
+            rebound = import_aliases_by_module_name.get(module_name, {}).get(alias_name)
             if rebound is not None:
+                matched_edge = edge
                 followed = ".".join((rebound, *segments[end:]))
                 break
-        else:
+        if matched_edge is None:
             return target
         if followed in seen:
             return target
+        used_edges.add(matched_edge)
         seen.add(followed)
         target = followed
 
