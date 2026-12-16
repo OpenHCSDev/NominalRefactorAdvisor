@@ -2945,6 +2945,8 @@ def _newly_introduced_top_level_cycle_findings(
     *,
     repo_root: Path,
     changed_files: Sequence[str],
+    head_graph: SourceModuleImportGraph | None = None,
+    base_graph: SourceModuleImportGraph | None = None,
 ) -> tuple[RefactorFinding, ...]:
     """Detect newly introduced top-level runtime import cycles on changed modules."""
 
@@ -2988,10 +2990,18 @@ def _newly_introduced_top_level_cycle_findings(
         for name in changed_modules
     ):
         return ()
-    head_graph = SourceModuleImportGraph.of_modules(head_modules)
-    base_graph = SourceModuleImportGraph.of_modules(base_modules)
-    new_cycles = head_graph.newly_introduced_cycles_against(
-        base_graph,
+    resolved_head_graph = (
+        head_graph
+        if head_graph is not None
+        else SourceModuleImportGraph.of_modules(head_modules)
+    )
+    resolved_base_graph = (
+        base_graph
+        if base_graph is not None
+        else SourceModuleImportGraph.of_modules(base_modules)
+    )
+    new_cycles = resolved_head_graph.newly_introduced_cycles_against(
+        resolved_base_graph,
         changed_modules=changed_modules,
     )
     if not new_cycles:
@@ -4451,6 +4461,7 @@ def run_diff_base_analysis(
                     baseline_inputs=baseline_inputs,
                     relocated_symbols=relocated_symbols.head_to_base_fqns,
                 )
+                head_class_index_holder = _HeadClassFamilyIndexHolder(head_modules)
                 try:
                     t_head_analysis = time.perf_counter()
                     head_analysis_cache_dir = ParseCacheDirectory(
@@ -4505,22 +4516,29 @@ def run_diff_base_analysis(
                             and base_scope is not None
                             else {}
                         )
-                        StructuralProgress('Analyzing head detectors').publish()
-                        head_result = analyze_modules_with_cache(
-                            head_scope.analysis_roots,
-                            head_modules,
-                            config,
-                            analysis_cache_dir=head_analysis_cache_dir,
-                            analysis_workers=analysis_workers,
-                            source_policy=source_policy,
-                            report_scope=head_scope,
-                            carried_detector_findings=head_carried,
-                        )
-                        head_findings_raw = tuple(head_result.findings)
-                        head_findings = tuple(
-                            _normalize_finding_paths(finding, repo_root)
-                            for finding in head_findings_raw
-                        )
+                        with ScanCache.isolated_scope():
+                            StructuralProgress('Analyzing head detectors').publish()
+                            head_result = analyze_modules_with_cache(
+                                head_scope.analysis_roots,
+                                head_modules,
+                                config,
+                                analysis_cache_dir=head_analysis_cache_dir,
+                                analysis_workers=analysis_workers,
+                                source_policy=source_policy,
+                                report_scope=head_scope,
+                                carried_detector_findings=head_carried,
+                            )
+                            head_findings_raw = tuple(head_result.findings)
+                            head_findings = tuple(
+                                _normalize_finding_paths(finding, repo_root)
+                                for finding in head_findings_raw
+                            )
+                            head_class_index_holder.index()
+                        for module in head_modules.modules:
+                            if _relative_posix(str(module.path), repo_root) not in changed_file_set:
+                                module.release_transient_ast_caches()
+                        if preloaded_normalized_base is None and base_scope is not None:
+                            release_process_heap_pages()
                     head_seconds = round(
                         head_preparation_seconds + time.perf_counter() - t_head_analysis, 3,
                     )
@@ -4560,18 +4578,23 @@ def run_diff_base_analysis(
                                         config=config,
                                     )
                                 )
-                                StructuralProgress('Running baseline detector analysis').publish()
-                                base_result = analyze_modules_with_cache(
-                                    missing_scope.analysis_roots,
-                                    base_modules,
-                                    config,
-                                    analysis_cache_dir=base_cache_dir,
-                                    analysis_workers=analysis_workers,
-                                    source_policy=source_policy,
-                                    report_scope=missing_scope,
-                                    cache_identity_policy=ModuleSnapshotAnalysisCacheIdentity,
-                                    carried_detector_findings=carried,
-                                )
+                                with ScanCache.isolated_scope():
+                                    StructuralProgress('Running baseline detector analysis').publish()
+                                    base_result = analyze_modules_with_cache(
+                                        missing_scope.analysis_roots,
+                                        base_modules,
+                                        config,
+                                        analysis_cache_dir=base_cache_dir,
+                                        analysis_workers=analysis_workers,
+                                        source_policy=source_policy,
+                                        report_scope=missing_scope,
+                                        cache_identity_policy=ModuleSnapshotAnalysisCacheIdentity,
+                                        carried_detector_findings=carried,
+                                    )
+                                for module in base_modules.modules:
+                                    if _relative_posix(str(module.path), repo_root) not in changed_file_set:
+                                        module.release_transient_ast_caches()
+                                release_process_heap_pages()
                                 if len(missing_labels) == 1:
                                     return {
                                         missing_labels[0]: tuple(
@@ -4676,7 +4699,6 @@ def run_diff_base_analysis(
 
                 StructuralProgress('Inspecting touched symbols and class families').publish()
                 changed_lines_by_file, whole_files = submitted.changed_lines, submitted.whole_files
-                head_class_index_holder = _HeadClassFamilyIndexHolder(head_modules)
                 touched_symbol_existing = _touched_symbol_existing_findings(
                     unchanged_findings,
                     head_modules,
@@ -4735,6 +4757,8 @@ def run_diff_base_analysis(
                     base_modules,
                     repo_root=repo_root,
                     changed_files=changed_files,
+                    head_graph=head_import_graph,
+                    base_graph=base_import_graph,
                 )
                 StructuralProgress('Checking orphaned attribute readers').publish()
                 if eager_head_query_index is None:

@@ -6,7 +6,12 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModuleSet, ScanCache
+from nominal_refactor_advisor.ast_tools import (
+    CollectedFamily,
+    CollectedFamilyCacheContext,
+    ParsedModuleSet,
+    ScanCache,
+)
 from nominal_refactor_advisor.source_identity import ModuleNameSite
 from nominal_refactor_advisor.composition_layering import (
     CompositionLayeringModuleFacts,
@@ -45,6 +50,9 @@ class LayeringViolationCandidate(ModuleNameSite):
 def _layering_projections(
     modules: ParsedModuleSet,
 ) -> tuple[CompositionLayeringModuleFacts, ...]:
+    CollectedFamilyCacheContext.preload_family_batches(
+        modules.modules, CompositionLayeringModuleFamily
+    )
     return tuple(
         fact
         for module in modules
