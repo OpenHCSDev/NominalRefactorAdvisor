@@ -695,13 +695,13 @@ class SharedDeclarations:
             tuple(self._selector(fqn) for fqn in classes),
         )
 
-    def chain_steps(
+    def chain_step_pairs(
         self,
         blocks: Sequence[SharedBlock],
         *,
         limit: ResultLimit,
-    ) -> list[list[str]]:
-        """Emit ready-to-run `nra codemod chain` step arrays for top non-overlapping blocks."""
+    ) -> list[tuple[SharedBlock, list[str]]]:
+        """Emit `(block, step_args)` pairs for top non-overlapping blocks."""
         used_names: set[str] = {
             record.local_qualname.rsplit(".", 1)[-1]
             for record in self.index.classes_by_fqn.values()
@@ -712,9 +712,9 @@ class SharedDeclarations:
                     used_names.add(sym.local_qualname)
         import_cache: dict[str, frozenset[str]] = {}
         claimed_cells: set[tuple[str, Declaration]] = set()
-        steps: list[list[str]] = []
+        pairs: list[tuple[SharedBlock, list[str]]] = []
         for block in blocks:
-            if limit.full(len(steps)):
+            if limit.full(len(pairs)):
                 break
             if not self.kind.admits_chain_block(block):
                 continue
@@ -725,16 +725,28 @@ class SharedDeclarations:
             dest_path, ordered_sources = self._destination_and_ordered_sources(
                 block.classes, target_name, import_cache
             )
-            steps.append(
-                self.kind.chain_step_args(
-                    block.declarations,
-                    ordered_sources,
-                    f"{dest_path}:{target_name}",
-                    partial=len(block.classes) >= 3,
+            pairs.append(
+                (
+                    block,
+                    self.kind.chain_step_args(
+                        block.declarations,
+                        ordered_sources,
+                        f"{dest_path}:{target_name}",
+                        partial=len(block.classes) >= 3,
+                    ),
                 )
             )
             claimed_cells |= cells
-        return steps
+        return pairs
+
+    def chain_steps(
+        self,
+        blocks: Sequence[SharedBlock],
+        *,
+        limit: ResultLimit,
+    ) -> list[list[str]]:
+        """Emit ready-to-run `nra codemod chain` step arrays for top non-overlapping blocks."""
+        return [step for _block, step in self.chain_step_pairs(blocks, limit=limit)]
 
     def _location(self, fqn: str) -> str:
         return SharedMembersQueryVerb.location(self.index, self.index.classes_by_fqn[fqn])

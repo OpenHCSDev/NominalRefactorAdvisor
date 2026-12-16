@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import argparse
 import ast
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
+import gc
 import json
 import shlex
 from pathlib import Path
@@ -50,12 +51,16 @@ from nominal_refactor_advisor.codemod_arguments import (
 )
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
+from nominal_refactor_advisor.query_limit import AllRows, FirstRows, ResultLimit
+from nominal_refactor_advisor.query_verbs.leverage import LeverageQueryVerb
 from nominal_refactor_advisor.scan_cache import ScanCache
+from nominal_refactor_advisor.source_index import AstTargetNodeKind
 from nominal_refactor_advisor.ast_tools import (
     ParsedModuleSet,
     PythonModuleInputs,
     PythonSourcePathPolicy,
     parse_python_module_roots,
+    release_process_heap_pages,
 )
 from nominal_refactor_advisor.heavy_run_messages import NativeExecutionOptions, ParsedAnalysisInvocation
 from nominal_refactor_advisor.heavy_run_reservations import AdmissionLane, CodemodFastLane
@@ -81,6 +86,7 @@ from nominal_refactor_advisor.codemod_preflight import (
 from nominal_refactor_advisor.codemod_runtime import (
     CodemodPlanRoot,
     CodemodPlanDocument,
+    CodemodPlanDocumentPreflight,
     CodemodPlanSequence,
     CodemodPlanSequenceSimulation,
     CodemodPlanSequenceStageReport,
@@ -169,6 +175,19 @@ class SkippedCodemodStep:
         }
 
 
+def _release_superseded_snapshot_caches(
+    previous: CodemodSourceSnapshot,
+    current: CodemodSourceSnapshot,
+) -> None:
+    """Drop transient AST caches on superseded parses and return freed arenas to the OS."""
+    live_ids = {id(mod) for mod in current.parsed_modules}
+    for mod in previous.parsed_modules:
+        if id(mod) not in live_ids:
+            mod.release_transient_ast_caches()
+    gc.collect()
+    release_process_heap_pages()
+
+
 @dataclass(frozen=True)
 class CodemodExecutionResult:
     """Result of simulating or applying a native Python codemod plan."""
@@ -179,6 +198,8 @@ class CodemodExecutionResult:
     applied: bool
     written_paths: tuple[str, ...]
     skipped_steps: tuple[SkippedCodemodStep, ...] = ()
+    waves_executed: int = 0
+    rounds_executed: int = 0
 
     def __repr__(self) -> str:
         created = self.created_file_paths
@@ -189,11 +210,14 @@ class CodemodExecutionResult:
         )
         mode = "APPLIED" if self.applied else "DRY-RUN"
         skipped = f", skipped={len(self.skipped_steps)}" if self.skipped_steps else ""
+        waves = f", waves={self.waves_executed}" if self.waves_executed else ""
+        rounds = f", rounds={self.rounds_executed}" if self.rounds_executed else ""
         return (
             f"CodemodExecutionResult({mode}, is_clean={self.is_clean}, "
-            f"stages={len(self.sequence.documents)}, "
+            f"stages={len(self.sequence.documents)}{waves}{rounds}, "
             f"created={len(created)}, modified={modified_count}, deleted={len(deleted)}, "
-            f"written={len(self.written_paths)}{skipped})"
+            f"written={len(self.written_paths)}{skipped}, "
+            f"classes_delta={self.classes_delta:+d}, net_loc_delta={self.net_loc_delta:+d})"
         )
 
     @property
@@ -217,6 +241,27 @@ class CodemodExecutionResult:
 
     def unified_diff(self) -> str:
         return self.simulation.unified_diff(self.snapshot.sources_by_file_path)
+
+    @cached_property
+    def net_loc_delta(self) -> int:
+        return _diff_net_loc_delta(self.unified_diff())
+
+    @cached_property
+    def classes_delta(self) -> int:
+        touched = frozenset((*self.changed_file_paths, *self.deleted_file_paths))
+        before_count = sum(
+            1
+            for target in self.snapshot.source_index.ast_targets
+            if target.file_path in touched
+            and target.node_kind is AstTargetNodeKind.CLASS
+        )
+        after_count = sum(
+            1
+            for target in self.simulation.final_snapshot.source_index.ast_targets
+            if target.file_path in touched
+            and target.node_kind is AstTargetNodeKind.CLASS
+        )
+        return after_count - before_count
 
 
 def _resolved_posix(path: str | Path) -> str:
@@ -387,6 +432,259 @@ def _undefined_name_import_hints(
     return "\n".join(hints)
 
 
+_WAVE_SKIPPABLE_ERRORS = (
+    CodemodOperationPreflightError,
+    CodemodPlanPreflightError,
+    CodemodLexicalScopeError,
+    FileNotFoundError,
+    ValueError,
+    SyntaxError,
+)
+
+
+_StepDocBuilder = Callable[[CodemodSourceSnapshot], tuple[CodemodPlanDocument, ...]]
+_WaveStepSpec = tuple[int, str, _StepDocBuilder]
+
+
+def _static_step_builder(document: CodemodPlanDocument) -> _StepDocBuilder:
+    def _build(_snapshot: CodemodSourceSnapshot) -> tuple[CodemodPlanDocument, ...]:
+        return (document,)
+
+    return _build
+
+
+def _verb_step_builder(
+    step_verb: type[CodemodCliVerb],
+    step_args: argparse.Namespace,
+) -> _StepDocBuilder:
+    def _build(snapshot: CodemodSourceSnapshot) -> tuple[CodemodPlanDocument, ...]:
+        return _as_sequence(step_verb.build_operations(step_args, snapshot)).documents
+
+    return _build
+
+
+@dataclass(frozen=True)
+class _WaveBatchOutcome:
+    """Cumulative result of running one round of simultaneous disjoint waves."""
+
+    active_snapshot: CodemodSourceSnapshot
+    proved_documents: tuple[CodemodPlanDocument, ...]
+    proved_operations: tuple[RefactorRecipeOperation, ...]
+    stage_reports: tuple[CodemodPlanSequenceStageReport, ...]
+    waves_executed: int
+    changed_file_paths: frozenset[str]
+    deleted_file_paths: frozenset[str]
+
+
+def _execute_disjoint_waves(
+    items: Sequence[_WaveStepSpec],
+    snapshot: CodemodSourceSnapshot,
+    *,
+    round_index: int = 1,
+    skipped_steps: list[SkippedCodemodStep],
+) -> _WaveBatchOutcome:
+    """Pack clean disjoint-file steps into simultaneous waves over one shared snapshot.
+
+    Each wave preflights every pending step against the current snapshot without
+    rebuilding intermediate `after_snapshot`s, greedily admits strictly disjoint
+    touched-file sets into one combined `CodemodPlanDocumentPreflight`, materializes
+    the entire wave in one snapshot rebuild, and releases superseded AST caches +
+    heap pages between waves. Falls back to binary-split bisection only if a combined
+    wave hits a cross-file interaction.
+    """
+    active_snapshot = snapshot
+    proved_documents: list[CodemodPlanDocument] = []
+    proved_operations: list[RefactorRecipeOperation] = []
+    stage_reports: list[CodemodPlanSequenceStageReport] = []
+    changed_files: set[str] = set()
+    deleted_files: set[str] = set()
+    waves_executed = 0
+    pending: list[_WaveStepSpec] = list(items)
+    wave_num = 0
+
+    def _record_skip(item: _WaveStepSpec, exc: Exception) -> None:
+        step_index, verb_name, _builder = item
+        skipped_steps.append(
+            SkippedCodemodStep(
+                step_index=step_index,
+                verb_name=verb_name,
+                error_type=type(exc).__name__,
+                error=str(exc),
+            )
+        )
+
+    def _commit_single_stage(
+        preflight: CodemodPlanDocumentPreflight,
+        before: CodemodSourceSnapshot,
+    ) -> tuple[CodemodSourceSnapshot, CodemodPlanSequenceStageReport]:
+        stage = preflight.simulate()
+        stage.preflight_report.require_clean()
+        if not stage.is_clean:
+            violations = stage.architecture_guard_report.violations
+            raise ValueError(
+                str(violations[0]) if violations else "architecture guard failed"
+            )
+        after = stage.required_after_snapshot
+        after.module_import_graph.require_no_newly_introduced_cycles(
+            before.module_import_graph,
+            changed_file_paths=stage.simulation.rewritten_sources,
+        )
+        return after, CodemodPlanSequence._stage_report(stage, before, after)
+
+    while pending:
+        wave_entries: list[tuple[_WaveStepSpec, CodemodPlanDocumentPreflight]] = []
+        wave_touched: set[str] = set()
+        deferred: list[_WaveStepSpec] = []
+        handled_multi_doc = False
+
+        for item in pending:
+            _step_index, verb_name, build_documents = item
+            try:
+                docs = build_documents(active_snapshot)
+            except _WAVE_SKIPPABLE_ERRORS as exc:
+                _record_skip(item, exc)
+                continue
+            if not docs:
+                continue
+            if len(docs) > 1:
+                if wave_entries:
+                    deferred.append(item)
+                    continue
+                wave_num += 1
+                CodemodProgress.phase(
+                    f"round {round_index} wave {wave_num}: multi-stage `{verb_name}` ({len(docs)} sub-stages)"
+                )
+                try:
+                    multi_sim = CodemodPlanSequence(documents=docs).simulate(active_snapshot)
+                except _WAVE_SKIPPABLE_ERRORS as exc:
+                    _record_skip(item, exc)
+                    continue
+                candidate = multi_sim.final_snapshot
+                proved_documents.extend(docs)
+                proved_operations.extend(
+                    op
+                    for doc in docs
+                    for recipe in doc.recipes
+                    for op in recipe.operations
+                )
+                stage_reports.extend(multi_sim.stage_reports)
+                changed_files.update(multi_sim.simulation.rewritten_sources)
+                deleted_files.update(multi_sim.simulation.deleted_file_paths)
+                waves_executed += 1
+                _release_superseded_snapshot_caches(active_snapshot, candidate)
+                active_snapshot = candidate
+                handled_multi_doc = True
+                continue
+
+            doc = docs[0]
+            try:
+                preflight = doc.preflight(active_snapshot)
+                preflight.report.require_clean()
+                preflight.validate_rewrites()
+                touched = preflight.touched_file_paths
+            except _WAVE_SKIPPABLE_ERRORS as exc:
+                _record_skip(item, exc)
+                continue
+
+            if not wave_entries or touched.isdisjoint(wave_touched):
+                wave_entries.append((item, preflight))
+                wave_touched.update(touched)
+            else:
+                deferred.append(item)
+
+        if not wave_entries:
+            if handled_multi_doc and deferred:
+                pending = deferred
+                continue
+            break
+
+        def _commit_wave_group(
+            entries: Sequence[tuple[_WaveStepSpec, CodemodPlanDocumentPreflight]],
+            group_base: CodemodSourceSnapshot,
+        ) -> None:
+            nonlocal active_snapshot, waves_executed, wave_num
+            if not entries:
+                return
+            if active_snapshot is group_base:
+                live_entries = list(entries)
+            else:
+                live_entries = []
+                for entry_item, _old_preflight in entries:
+                    try:
+                        rebuilt_docs = entry_item[2](active_snapshot)
+                        if not rebuilt_docs:
+                            continue
+                        rebuilt_pf = rebuilt_docs[0].preflight(active_snapshot)
+                        rebuilt_pf.report.require_clean()
+                        rebuilt_pf.validate_rewrites()
+                    except _WAVE_SKIPPABLE_ERRORS as exc:
+                        _record_skip(entry_item, exc)
+                        continue
+                    live_entries.append((entry_item, rebuilt_pf))
+                if not live_entries:
+                    return
+                group_base = active_snapshot
+
+            wave_num += 1
+            group_files = frozenset(
+                path for _it, pf in live_entries for path in pf.touched_file_paths
+            )
+            CodemodProgress.phase(
+                f"round {round_index} wave {wave_num}: materializing {len(live_entries)} "
+                f"disjoint step(s) across {len(group_files)} file(s)"
+            )
+            try:
+                combined_preflight = CodemodPlanDocumentPreflight.compose_disjoint(
+                    [pf for _it, pf in live_entries]
+                )
+                candidate, stage_report = _commit_single_stage(
+                    combined_preflight, active_snapshot
+                )
+            except _WAVE_SKIPPABLE_ERRORS as wave_exc:
+                if len(live_entries) == 1:
+                    _record_skip(live_entries[0][0], wave_exc)
+                    return
+                mid = len(live_entries) // 2
+                CodemodProgress.phase(
+                    f"round {round_index} wave {wave_num}: combined wave conflict "
+                    f"({type(wave_exc).__name__}); bisecting {len(live_entries)} -> {mid}+{len(live_entries) - mid}"
+                )
+                _commit_wave_group(live_entries[:mid], group_base)
+                _commit_wave_group(live_entries[mid:], group_base)
+                return
+
+            proved_documents.extend(pf.document for _it, pf in live_entries)
+            proved_operations.extend(
+                op
+                for _it, pf in live_entries
+                for recipe in pf.document.recipes
+                for op in recipe.operations
+            )
+            stage_reports.append(stage_report)
+            changed_files.update(
+                stage_report.document_simulation.simulation.rewritten_sources
+            )
+            deleted_files.update(
+                stage_report.document_simulation.simulation.deleted_file_paths
+            )
+            waves_executed += 1
+            _release_superseded_snapshot_caches(active_snapshot, candidate)
+            active_snapshot = candidate
+
+        _commit_wave_group(wave_entries, active_snapshot)
+        pending = deferred
+
+    return _WaveBatchOutcome(
+        active_snapshot=active_snapshot,
+        proved_documents=tuple(proved_documents),
+        proved_operations=tuple(proved_operations),
+        stage_reports=tuple(stage_reports),
+        waves_executed=waves_executed,
+        changed_file_paths=frozenset(changed_files),
+        deleted_file_paths=frozenset(deleted_files),
+    )
+
+
 @ScanCache.scope()
 def run_codemod(
     plan_or_operations: (
@@ -404,10 +702,10 @@ def run_codemod(
 ) -> CodemodExecutionResult:
     """Simulate (or apply) typed codemod operations directly in Python with zero JSON.
 
-    When `skip_unproved=True`, each stage is proved sequentially against the accumulated
-    snapshot inside one shared `ScanCache` scope; stages that fail preflight or lexical
-    proof are recorded on `result.skipped_steps` while all remaining proved stages combine
-    into one transaction.
+    When `skip_unproved=True`, pending stages are packed into conflict-free disjoint-file
+    waves over one shared snapshot inside a single `ScanCache` scope; stages that fail
+    preflight or lexical proof are recorded on `result.skipped_steps` while all remaining
+    proved stages materialize into one transaction with inter-wave AST cache eviction.
     """
 
     sequence = _as_sequence(plan_or_operations)
@@ -426,6 +724,8 @@ def run_codemod(
     # scan does; without its root an editable dependency's classes are never found.
     first = next(iter(resolved_snapshot.parsed_modules), None)
     skipped_steps: list[SkippedCodemodStep] = []
+    waves_executed = 0
+    rounds_executed = 1
     try:
         with InstalledModule.cached_if_unset(
             None, scanned=None if first is None else first.path.resolve()
@@ -433,39 +733,25 @@ def run_codemod(
             if not skip_unproved:
                 simulation = sequence.simulate(resolved_snapshot)
             else:
-                active_snapshot = resolved_snapshot
-                proved_documents: list[CodemodPlanDocument] = []
-                stage_reports: list[CodemodPlanSequenceStageReport] = []
-                for idx, document in enumerate(sequence.documents, start=1):
-                    stage_name = (
-                        document.recipes[0].recipe_id
-                        if document.recipes
-                        else f"stage-{idx}"
+                wave_items = tuple(
+                    (
+                        idx,
+                        (
+                            document.recipes[0].recipe_id
+                            if document.recipes
+                            else f"stage-{idx}"
+                        ),
+                        _static_step_builder(document),
                     )
-                    try:
-                        step_sim = CodemodPlanSequence(documents=(document,)).simulate(
-                            active_snapshot
-                        )
-                    except (
-                        CodemodOperationPreflightError,
-                        CodemodPlanPreflightError,
-                        CodemodLexicalScopeError,
-                        FileNotFoundError,
-                        ValueError,
-                    ) as exc:
-                        skipped_steps.append(
-                            SkippedCodemodStep(
-                                step_index=idx,
-                                verb_name=stage_name,
-                                error_type=type(exc).__name__,
-                                error=str(exc),
-                            )
-                        )
-                        continue
-                    proved_documents.append(document)
-                    stage_reports.extend(step_sim.stage_reports)
-                    active_snapshot = step_sim.final_snapshot
-                if not proved_documents:
+                    for idx, document in enumerate(sequence.documents, start=1)
+                )
+                outcome = _execute_disjoint_waves(
+                    wave_items,
+                    resolved_snapshot,
+                    round_index=1,
+                    skipped_steps=skipped_steps,
+                )
+                if not outcome.proved_documents:
                     details = "; ".join(
                         f"stage {step.step_index} ({step.verb_name}): {step.error}"
                         for step in skipped_steps
@@ -474,11 +760,12 @@ def run_codemod(
                         f"run_codemod(skip_unproved=True) proved 0 of "
                         f"{len(sequence.documents)} stage(s): {details}"
                     )
-                sequence = CodemodPlanSequence(documents=tuple(proved_documents))
+                waves_executed = outcome.waves_executed
+                sequence = CodemodPlanSequence(documents=outcome.proved_documents)
                 simulation = sequence.materialize_proved_stages(
-                    stage_reports=tuple(stage_reports),
+                    stage_reports=outcome.stage_reports,
                     base_snapshot=resolved_snapshot,
-                    final_snapshot=active_snapshot,
+                    final_snapshot=outcome.active_snapshot,
                     check_cycles=True,
                 )
     except CodemodLexicalScopeError as error:
@@ -489,18 +776,14 @@ def run_codemod(
                 issues=error.issues,
             ) from error
         raise
-    written_paths: tuple[str, ...] = ()
-    applied = False
-    if apply:
-        written_paths = simulation.apply()
-        applied = True
-    return CodemodExecutionResult(
-        snapshot=resolved_snapshot,
-        sequence=sequence,
-        simulation=simulation,
-        applied=applied,
-        written_paths=written_paths,
+    return _execution_result(
+        resolved_snapshot,
+        sequence,
+        simulation,
+        apply=apply,
         skipped_steps=tuple(skipped_steps),
+        waves_executed=waves_executed,
+        rounds_executed=rounds_executed,
     )
 
 
@@ -1668,6 +1951,9 @@ def _execution_result(
     simulation: CodemodPlanSequenceSimulation,
     *,
     apply: bool,
+    skipped_steps: tuple[SkippedCodemodStep, ...] = (),
+    waves_executed: int = 0,
+    rounds_executed: int = 0,
 ) -> CodemodExecutionResult:
     written_paths = simulation.apply() if apply else ()
     return CodemodExecutionResult(
@@ -1676,6 +1962,9 @@ def _execution_result(
         simulation=simulation,
         applied=apply,
         written_paths=written_paths,
+        skipped_steps=skipped_steps,
+        waves_executed=waves_executed,
+        rounds_executed=rounds_executed,
     )
 
 
@@ -2817,13 +3106,36 @@ def _parse_chain_step_args(
         ) from exc
 
 
+def _parse_chain_step_items(
+    step_tokens: Sequence[Sequence[str]],
+    verbs_by_name: Mapping[str, type[CodemodCliVerb]],
+    *,
+    start_index: int = 1,
+) -> list[_WaveStepSpec]:
+    items: list[_WaveStepSpec] = []
+    for offset, tokens in enumerate(step_tokens):
+        step_index = start_index + offset
+        verb_name, *verb_args = tokens
+        step_verb = verbs_by_name.get(verb_name)
+        if step_verb is None:
+            raise ValueError(
+                f"chain step {step_index} references unknown or non-chainable verb `{verb_name}`"
+            )
+        step_args = _parse_chain_step_args(step_verb, verb_args, step_index)
+        items.append(
+            (step_index, step_verb.verb_name, _verb_step_builder(step_verb, step_args))
+        )
+    return items
+
+
 class ChainCodemodVerb(CodemodCliVerb):
-    """Execute multiple codemod verbs in one atomic transaction over a single parse."""
+    """Execute multiple codemod verbs in simultaneous disjoint waves and optional fixpoint rounds."""
 
     verb_name = "chain"
     help_text = (
-        "Run multiple codemod steps atomically over one parse (`--step '<verb> <args...>'` "
-        "or `--plan file.json`), optionally enforcing net-negative LOC"
+        "Run multiple codemod steps atomically over one parse in simultaneous disjoint waves "
+        "(`--step '<verb> <args...>'`, `--plan file.json`, or `--fixpoint` auto-discovery), "
+        "optionally enforcing net-negative LOC"
     )
 
     @classmethod
@@ -2849,8 +3161,44 @@ class ChainCodemodVerb(CodemodCliVerb):
             action="store_true",
             help=(
                 "Skip chain steps that fail preflight or lexical scope on the current state "
-                "and apply all remaining proved steps in one pass"
+                "and apply all remaining proved steps in simultaneous disjoint waves"
             ),
+        )
+        parser.add_argument(
+            "--rounds",
+            type=int,
+            default=None,
+            help=(
+                "Maximum sequential collapse rounds with in-memory leverage re-discovery "
+                "between rounds (default: 1, or 5 with --fixpoint)"
+            ),
+        )
+        parser.add_argument(
+            "--fixpoint",
+            action="store_true",
+            help=(
+                "Re-discover cascading net-negative collapse targets in-memory after each round "
+                "(up to 5 rounds unless --rounds N is given) before writing once to disk"
+            ),
+        )
+        parser.add_argument(
+            "--min-net-loc",
+            type=int,
+            default=0,
+            help="Minimum estimated LOC reduction for auto-discovered fixpoint rounds (default: 0)",
+        )
+        parser.add_argument(
+            "--limit",
+            type=int,
+            default=60,
+            help="Maximum steps auto-discovered per fixpoint round (default: 60; 0 = all)",
+        )
+        parser.add_argument(
+            "--in",
+            dest="in_subtrees",
+            action="append",
+            default=[],
+            help="Restrict auto-discovered fixpoint rounds to relative subtree prefix (repeatable)",
         )
 
     @classmethod
@@ -2923,28 +3271,74 @@ class ChainCodemodVerb(CodemodCliVerb):
         *,
         apply: bool,
     ) -> _CodemodCliExecution:
-        if not args.skip_unproved:
+        max_rounds = (
+            int(args.rounds)
+            if args.rounds is not None
+            else (5 if args.fixpoint else 1)
+        )
+        if max_rounds < 1:
+            raise ValueError("--rounds must be >= 1")
+        fixpoint_mode = bool(args.fixpoint) or max_rounds > 1
+        if not args.skip_unproved and not fixpoint_mode:
             return super().execute_on_snapshot(args, snapshot, apply=apply)
-        step_tokens = _load_chain_step_tokens(args)
+
         verbs_by_name = {
             verb.verb_name: verb
             for verb in CodemodCliVerb.concrete_members()
             if verb.verb_name != cls.verb_name
         }
-        parsed_steps: list[tuple[int, type[CodemodCliVerb], argparse.Namespace]] = []
-        for idx, tokens in enumerate(step_tokens, start=1):
-            verb_name, *verb_args = tokens
-            step_verb = verbs_by_name.get(verb_name)
-            if step_verb is None:
-                raise ValueError(
-                    f"chain step {idx} references unknown or non-chainable verb `{verb_name}`"
-                )
-            parsed_steps.append((idx, step_verb, _parse_chain_step_args(step_verb, verb_args, idx)))
+        primary_root = (
+            Path(args.root[0]).resolve()
+            if args.root
+            else Path.cwd().resolve()
+        )
+        round_limit: ResultLimit = (
+            FirstRows(int(args.limit)) if int(args.limit) > 0 else AllRows()
+        )
+        subtrees = tuple(args.in_subtrees)
+        min_net_loc = max(int(args.min_net_loc), 0)
+        prod_policy = PythonSourcePathPolicy(include_tests=False)
 
         active_snapshot = snapshot
         proved_operations: list[RefactorRecipeOperation] = []
         stage_reports: list[CodemodPlanSequenceStageReport] = []
         skipped_steps: list[SkippedCodemodStep] = []
+        attempted_step_keys: set[tuple[str, ...]] = set()
+        waves_executed = 0
+        rounds_executed = 0
+        next_step_index = 1
+        query_index: RepositoryQueryIndex | None = None
+
+        def _ensure_query_index() -> RepositoryQueryIndex:
+            nonlocal query_index
+            if query_index is None:
+                query_index = RepositoryQueryIndex.load(primary_root, include_tests=False)
+            return query_index
+
+        def _overlay_query_index(
+            index: RepositoryQueryIndex,
+            current_snapshot: CodemodSourceSnapshot,
+            changed_paths: frozenset[str],
+            deleted_paths: frozenset[str],
+        ) -> RepositoryQueryIndex:
+            if not changed_paths and not deleted_paths:
+                return index
+            changed_mods = tuple(
+                mod
+                for mod in current_snapshot.parsed_modules
+                if mod.file_path in changed_paths
+                and Path(mod.file_path).is_relative_to(primary_root)
+                and prod_policy.allows_file_path(Path(mod.file_path))
+            )
+            scoped_deleted = frozenset(
+                path
+                for path in deleted_paths
+                if Path(path).is_relative_to(primary_root)
+            )
+            if not changed_mods and not scoped_deleted:
+                return index
+            return index.with_parsed_modules(changed_mods, deleted_paths=scoped_deleted)
+
         first = next(iter(snapshot.parsed_modules), None)
         with (
             ScanCache.scope(),
@@ -2952,40 +3346,87 @@ class ChainCodemodVerb(CodemodCliVerb):
                 None, scanned=None if first is None else first.path.resolve()
             ),
         ):
-            for idx, step_verb, step_args in parsed_steps:
-                CodemodProgress.phase(
-                    f"chain step {idx}/{len(parsed_steps)}: `{step_verb.verb_name}`"
+            has_explicit_steps = args.plan is not None or bool(args.step)
+            if has_explicit_steps:
+                initial_tokens: list[list[str]] = _load_chain_step_tokens(args)
+            elif fixpoint_mode:
+                plan = LeverageQueryVerb.collect_chain_plan(
+                    _ensure_query_index(),
+                    subtrees=subtrees,
+                    min_net_loc=min_net_loc,
+                    limit=round_limit,
                 )
-                try:
-                    step_ops = step_verb.build_operations(step_args, active_snapshot)
-                    step_sim = _as_sequence(step_ops).simulate(active_snapshot)
-                except (
-                    CodemodOperationPreflightError,
-                    CodemodPlanPreflightError,
-                    CodemodLexicalScopeError,
-                    FileNotFoundError,
-                    ValueError,
-                ) as exc:
-                    skipped_steps.append(
-                        SkippedCodemodStep(
-                            step_index=idx,
-                            verb_name=step_verb.verb_name,
-                            error_type=type(exc).__name__,
-                            error=str(exc),
-                        )
+                initial_tokens = [list(step) for step in plan.steps]
+                if not initial_tokens:
+                    raise ValueError(
+                        f"chain --fixpoint discovered 0 net-negative steps under {primary_root}"
                     )
-                    continue
-                proved_operations.extend(step_ops)
-                stage_reports.extend(step_sim.stage_reports)
-                active_snapshot = step_sim.final_snapshot
-
-            if not proved_operations:
-                details = "; ".join(
-                    f"step {s.step_index} ({s.verb_name}): {s.error}" for s in skipped_steps
-                )
+            else:
                 raise ValueError(
-                    f"chain --skip-unproved proved 0 of {len(parsed_steps)} step(s): {details}"
+                    "chain requires at least one --step or --plan entry (or pass --fixpoint)"
                 )
+
+            round_tokens: Sequence[Sequence[str]] = initial_tokens
+            for round_idx in range(1, max_rounds + 1):
+                if round_idx > 1:
+                    CodemodProgress.phase(
+                        f"fixpoint round {round_idx}/{max_rounds}: re-discovering cascading targets"
+                    )
+                    plan = LeverageQueryVerb.collect_chain_plan(
+                        _ensure_query_index(),
+                        subtrees=subtrees,
+                        min_net_loc=min_net_loc,
+                        limit=round_limit,
+                        exclude_step_keys=frozenset(attempted_step_keys),
+                    )
+                    if not plan.steps:
+                        CodemodProgress.phase(
+                            f"fixpoint reached after round {rounds_executed}: 0 new targets"
+                        )
+                        break
+                    round_tokens = plan.steps
+
+                attempted_step_keys.update(tuple(tokens) for tokens in round_tokens)
+                items = _parse_chain_step_items(
+                    round_tokens, verbs_by_name, start_index=next_step_index
+                )
+                next_step_index += len(items)
+                outcome = _execute_disjoint_waves(
+                    items,
+                    active_snapshot,
+                    round_index=round_idx,
+                    skipped_steps=skipped_steps,
+                )
+                if not outcome.proved_operations:
+                    if round_idx == 1:
+                        details = "; ".join(
+                            f"step {s.step_index} ({s.verb_name}): {s.error}"
+                            for s in skipped_steps
+                        )
+                        raise ValueError(
+                            f"chain --skip-unproved proved 0 of {len(items)} step(s): {details}"
+                        )
+                    CodemodProgress.phase(
+                        f"fixpoint reached after round {rounds_executed}: "
+                        f"0 of {len(items)} newly discovered step(s) proved"
+                    )
+                    break
+
+                proved_operations.extend(outcome.proved_operations)
+                stage_reports.extend(outcome.stage_reports)
+                waves_executed += outcome.waves_executed
+                rounds_executed += 1
+                active_snapshot = outcome.active_snapshot
+
+                if round_idx < max_rounds:
+                    query_index = _overlay_query_index(
+                        _ensure_query_index(),
+                        active_snapshot,
+                        outcome.changed_file_paths,
+                        outcome.deleted_file_paths,
+                    )
+                    gc.collect()
+                    release_process_heap_pages()
 
             combined_sequence = _as_sequence(proved_operations)
             combined_sim = combined_sequence.materialize_proved_stages(
@@ -3010,6 +3451,9 @@ class ChainCodemodVerb(CodemodCliVerb):
                 combined_sequence,
                 combined_sim,
                 apply=apply,
+                skipped_steps=tuple(skipped_steps),
+                waves_executed=waves_executed,
+                rounds_executed=rounds_executed,
             ),
             skipped_steps=tuple(skipped_steps),
         )
@@ -3084,11 +3528,18 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
                 if len(operations) == 1
                 else [json_report_object(operation) for operation in operations]
             ),
+            "proved_step_count": len(operations),
+            "classes_delta": result.classes_delta,
+            "net_loc_delta": result.net_loc_delta,
             "created_files": list(created),
             "modified_files": list(modified),
             "deleted_files": list(deleted),
             "written_files": list(result.written_paths),
         }
+        if result.waves_executed:
+            payload["waves_executed"] = result.waves_executed
+        if result.rounds_executed:
+            payload["rounds_executed"] = result.rounds_executed
         if string_outcome.rewritten_files:
             payload["rewritten_string_files"] = list(string_outcome.rewritten_files)
             payload["rewritten_string_count"] = string_outcome.rewritten_count
@@ -3103,14 +3554,19 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
         return 0 if result.is_clean else 1
 
     mode_label = "APPLIED" if result.applied else "DRY-RUN"
-    operation_label = (
-        operations[0].operation_key()
-        if len(operations) == 1
-        else f"{verb_cls.verb_name} ({len(operations)} stages)"
-    )
+    if len(operations) == 1:
+        operation_label = operations[0].operation_key()
+    else:
+        wave_parts = [f"{len(operations)} stages"]
+        if result.waves_executed:
+            wave_parts.append(f"{result.waves_executed} waves")
+        if result.rounds_executed:
+            wave_parts.append(f"{result.rounds_executed} rounds")
+        operation_label = f"{verb_cls.verb_name} ({', '.join(wave_parts)})"
     print(
         f"{mode_label} {operation_label}: "
-        f"{len(created)} created, {len(modified)} modified, {len(deleted)} deleted"
+        f"{len(created)} created, {len(modified)} modified, {len(deleted)} deleted | "
+        f"classes {result.classes_delta:+d} | net LOC {result.net_loc_delta:+d}"
     )
     for path in created:
         print(f"  + {_relative_display(path, cwd)}")

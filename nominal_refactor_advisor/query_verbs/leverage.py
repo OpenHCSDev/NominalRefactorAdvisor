@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import argparse
+from abc import abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
+import json
 from pathlib import Path
 from typing import ClassVar
 
+from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
-from nominal_refactor_advisor.query_limit import ResultLimit
+from nominal_refactor_advisor.query_limit import FirstRows, ResultLimit
 from nominal_refactor_advisor.query_records import (
     QueryModuleRecord,
     matches_subtrees,
@@ -21,9 +24,17 @@ from nominal_refactor_advisor.query_verbs.analysis import (
     _find_parallel_motif_clusters,
 )
 from nominal_refactor_advisor.query_verbs.audit import AdoptionMatrixQueryVerb
-from nominal_refactor_advisor.query_verbs.base import SubtreeScoped, _RootOnlyQueryVerb
+from nominal_refactor_advisor.query_verbs.base import (
+    PlanEmittingQueryMixin,
+    SubtreeScoped,
+    _RootOnlyQueryVerb,
+)
 from nominal_refactor_advisor.query_verbs.mro import MroQueryVerb
-from nominal_refactor_advisor.query_verbs.shared_members import MemberKind, SharedDeclarations
+from nominal_refactor_advisor.query_verbs.shared_members import (
+    MemberKind,
+    MethodKind,
+    SharedDeclarations,
+)
 from nominal_refactor_advisor.query_verbs.slice import (
     ModuleDeclarationGraph,
     SliceQueryVerb,
@@ -53,7 +64,20 @@ _WRAPPER_COLLAPSE_MARKERS: tuple[str, ...] = (
     "Facade",
 )
 _NON_COLLAPSIBLE_BASE_NAMES: frozenset[str] = frozenset(
-    {"Protocol", "Enum", "IntEnum", "StrEnum", "Flag", "IntFlag", "ReprEnum", "TypedDict", "NamedTuple"}
+    {
+        "Protocol",
+        "Enum",
+        "IntEnum",
+        "StrEnum",
+        "Flag",
+        "IntFlag",
+        "ReprEnum",
+        "TypedDict",
+        "NamedTuple",
+        DeclaredFamily.__name__,
+        "DeclaredChoice",
+        "LifecycleState",
+    }
 )
 
 
@@ -67,13 +91,61 @@ class CollapseImpactRow(QueryPayload):
 
 
 @dataclass(frozen=True)
-class SingleConsumerCollapseRow(CollapseImpactRow):
-    """Uninstantiated base/mixin/wrapper with one concrete owner (`-1` class when collapsed)."""
+class ClassCollapseRow(CollapseImpactRow):
+    """Executable class-scoped collapse row that emits one `nra codemod chain` step."""
 
     cls_fqn: str
+    local_qualname: str
+    file_path: str
+    command: str
+
+    @abstractmethod
+    def chain_step(self) -> tuple[str, ...]:
+        """Codemod chain argv tuple for this collapse target."""
+
+
+@dataclass(frozen=True)
+class SingleConsumerCollapseRow(ClassCollapseRow):
+    """Uninstantiated base/mixin/wrapper with one concrete owner (`-1` class when collapsed)."""
+
     sole_child_fqn: str
     class_loc: int
-    command: str
+
+    def chain_step(self) -> tuple[str, ...]:
+        return ("collapse-mixin", self.file_path, self.local_qualname)
+
+
+@dataclass(frozen=True)
+class PureForwarderRow(ClassCollapseRow):
+    """Non-overriding alias method whose entire body forwards one call to a sibling method."""
+
+    method_name: str
+    target_method: str
+
+    def chain_step(self) -> tuple[str, ...]:
+        return ("inline-forwarder", self.file_path, self.local_qualname, self.method_name)
+
+
+@dataclass(frozen=True)
+class LeverageChainPlan(QueryPayload):
+    """Unified dependency-ordered net-negative collapse chain plan."""
+
+    root: str
+    in_subtrees: tuple[str, ...]
+    min_net_loc: int
+    steps: tuple[tuple[str, ...], ...]
+    step_breakdown: dict[str, int]
+    estimated_net_loc: int
+    estimated_classes_delta: int
+
+    def to_payload(self) -> dict[str, object]:
+        return super().to_payload() | {
+            "step_count": len(self.steps),
+            "steps": [list(step) for step in self.steps],
+            "chain_command": (
+                f"nra codemod chain --root {self.root} --skip-unproved --fixpoint --plan -"
+            ),
+        }
 
 
 @dataclass(frozen=True)
@@ -98,6 +170,7 @@ def _find_single_consumer_collapses(
     """Find single-consumer mixin/wrapper bases whose collapse deletes a class (`-1` class)."""
     all_indexes = (index, *siblings)
     constructed_fqns: set[str] = set()
+    called_class_names: set[str] = set()
     sibling_subclasses: dict[str, int] = {}
     external_ref_scopes: dict[str, set[str]] = {}
     for idx in all_indexes:
@@ -107,6 +180,10 @@ def _find_single_consumer_collapses(
             for _scope, _line, enclosing_fqn in mod.receiver_constructions:
                 constructed_fqns.add(enclosing_fqn)
             constructed_fqns.update(mod.runtime_class_bases)
+        for calls in idx.call_sites_by_path.values():
+            for callee_leaf, _dotted, _line, _scope, _depth, _expr in calls:
+                if callee_leaf and callee_leaf[0].isupper():
+                    called_class_names.add(callee_leaf)
         for _path, refs in idx.references_by_path.items():
             for sym_name, _line, scope, _kind, _ctx in refs:
                 external_ref_scopes.setdefault(sym_name, set()).add(scope)
@@ -117,13 +194,15 @@ def _find_single_consumer_collapses(
 
     rows: list[SingleConsumerCollapseRow] = []
     for cls_rec in index.classes_by_fqn.values():
-        if cls_rec.is_nominal_family or cls_rec.fqn in constructed_fqns:
+        if cls_rec.is_nominal_family:
+            continue
+        if cls_rec.fqn in constructed_fqns or cls_rec.short_name in called_class_names:
             continue
         if any(marker in cls_rec.short_name for marker in _OPEN_COLLAPSE_EXCLUSION_MARKERS):
             continue
         if any(
             base.rsplit(".", 1)[-1] in _NON_COLLAPSIBLE_BASE_NAMES
-            for base in (*cls_rec.resolved_bases, *cls_rec.raw_bases)
+            for base in (*cls_rec.resolved_bases, *cls_rec.raw_bases, *index.c3_mro(cls_rec.fqn)[1:])
         ):
             continue
         if sibling_subclasses.get(cls_rec.fqn, 0) > 0:
@@ -131,16 +210,14 @@ def _find_single_consumer_collapses(
         rel = index.relpath(index.module_source_path(cls_rec.owner_module))
         if subtrees and not matches_subtrees(rel, subtrees):
             continue
-        concrete_descendants = [
+        direct_subclasses = [
             sub
             for sub in index.all_subclasses(cls_rec.fqn)
-            if not sub.is_abstract
+            if cls_rec.fqn in sub.resolved_bases
         ]
-        if len(concrete_descendants) != 1:
+        if len(direct_subclasses) != 1:
             continue
-        sole_child = concrete_descendants[0]
-        if cls_rec.is_abstract and cls_rec.fqn not in sole_child.resolved_bases:
-            continue
+        sole_child = direct_subclasses[0]
         own_prefixes = (cls_rec.fqn, sole_child.fqn, cls_rec.owner_module)
         external_refs = sum(
             1
@@ -156,20 +233,91 @@ def _find_single_consumer_collapses(
         )
         if not is_collapsible_shape:
             continue
+        abs_path = str(index.module_source_path(cls_rec.owner_module))
         class_loc = max(cls_rec.stop_line - cls_rec.start_line + 1, 1)
-        est_deleted_loc = min(class_loc, max(4, class_loc // 5))
+        est_deleted_loc = min(class_loc, 4)
         rows.append(
             SingleConsumerCollapseRow(
                 location=f"{rel}:{cls_rec.start_line}",
                 estimated_net_loc=-est_deleted_loc,
                 net_classes=-1,
                 cls_fqn=cls_rec.fqn,
+                local_qualname=cls_rec.local_qualname,
+                file_path=abs_path,
+                command=f"nra codemod collapse-mixin --root {index.root} {rel} {cls_rec.local_qualname}",
                 sole_child_fqn=sole_child.fqn,
                 class_loc=class_loc,
-                command=f"nra codemod collapse-mixin --root {index.root} {rel} {cls_rec.short_name}",
             )
         )
     rows.sort(key=lambda row: (row.estimated_net_loc, -row.class_loc, row.cls_fqn))
+    return rows
+
+
+def _find_pure_forwarders(
+    index: RepositoryQueryIndex,
+    subtrees: Sequence[str],
+    siblings: Sequence[RepositoryQueryIndex],
+) -> list[PureForwarderRow]:
+    """Find non-overriding pure alias forwarding methods eligible for `inline-forwarder`."""
+    symbol_loc_by_key: dict[tuple[str, str], tuple[int, int]] = {}
+    for mod in index.modules:
+        for sym in mod.symbols:
+            symbol_loc_by_key[(mod.import_name, sym.local_qualname)] = (
+                sym.start_line,
+                max(sym.stop_line - sym.start_line + 1, 2),
+            )
+    sibling_overridden: dict[tuple[str, str], bool] = {}
+    for sib in siblings:
+        for sib_cls in sib.classes_by_fqn.values():
+            declared = {member[0] for member in sib_cls.members}
+            for base in sib_cls.resolved_bases:
+                for name in declared:
+                    sibling_overridden[(base, name)] = True
+
+    rows: list[PureForwarderRow] = []
+    for func_fqn, (target_method, fallback) in index.answered_from.items():
+        if fallback != "no fallback (an alias)" or "." not in func_fqn:
+            continue
+        cls_fqn, method_name = func_fqn.rsplit(".", 1)
+        if method_name.startswith("__"):
+            continue
+        cls_rec = index.classes_by_fqn.get(cls_fqn)
+        if cls_rec is None:
+            continue
+        if index.method_owner(cls_fqn, method_name, skip_self=True) is not None:
+            continue
+        if sibling_overridden.get((cls_fqn, method_name), False):
+            continue
+        if any(
+            any(member[0] == method_name for member in sub.members)
+            for sub in index.all_subclasses(cls_fqn)
+        ):
+            continue
+        abs_path = str(index.module_source_path(cls_rec.owner_module))
+        rel = index.relpath(abs_path)
+        if subtrees and not matches_subtrees(rel, subtrees):
+            continue
+        method_qual = f"{cls_rec.local_qualname}.{method_name}"
+        start_line, method_loc = symbol_loc_by_key.get(
+            (cls_rec.owner_module, method_qual), (cls_rec.start_line, 3)
+        )
+        rows.append(
+            PureForwarderRow(
+                location=f"{rel}:{start_line}",
+                estimated_net_loc=-method_loc,
+                net_classes=0,
+                cls_fqn=cls_fqn,
+                local_qualname=cls_rec.local_qualname,
+                file_path=abs_path,
+                command=(
+                    f"nra codemod inline-forwarder --root {index.root} "
+                    f"{rel} {cls_rec.local_qualname} {method_name}"
+                ),
+                method_name=method_name,
+                target_method=target_method,
+            )
+        )
+    rows.sort(key=lambda row: (row.estimated_net_loc, row.cls_fqn, row.method_name))
     return rows
 
 
@@ -315,12 +463,12 @@ def _find_top_monoliths(
     return ranked
 
 
-class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
+class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVerb):
     verb_name = "leverage"
     help_text = (
         "First-contact sub-second meta-query ranking net-negative code/class deletion levers "
         "first (single-consumer collapses, duplicated bodies, shared members, DTO/converter "
-        "collapses, suitcases) and separating pure file-carves (~0 net LOC)"
+        "collapses, suitcases, pure forwarders) and emitting unified mega-batch collapse chains"
     )
 
     @classmethod
@@ -339,7 +487,194 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
             default=30,
             help="Minimum estimated removable prod LOC for cross-module motif clusters (default: 30)",
         )
-        ResultLimit.add_argument(parser, default=8, what="Max items per lever section")
+        parser.add_argument(
+            "--min-net-loc",
+            type=int,
+            default=0,
+            help="Minimum estimated LOC reduction for net-negative targets / --emit-chain (default: 0)",
+        )
+        parser.add_argument(
+            "--emit-chain",
+            "--emit-plan",
+            dest="emit_plan",
+            action="store_true",
+            help=(
+                "Emit one unified dependency-ordered JSON plan (`{'steps': [...]}`) combining "
+                "all executable net-negative targets (delete-member, inline-forwarder, "
+                "collapse-mixin, extract-mixin) pipeable into `nra codemod chain --skip-unproved --plan -`"
+            ),
+        )
+        parser.add_argument(
+            "--limit",
+            type=ResultLimit.parse,
+            default=None,
+            metavar="N",
+            help="Max items per lever section (default: 8 for report, 60 for --emit-chain; 0 = all)",
+        )
+
+    @classmethod
+    def collect_chain_plan(
+        cls,
+        index: RepositoryQueryIndex,
+        *,
+        subtrees: Sequence[str] = (),
+        siblings: Sequence[RepositoryQueryIndex] = (),
+        min_net_loc: int = 0,
+        limit: ResultLimit = FirstRows(60),
+        exclude_step_keys: frozenset[tuple[str, ...]] = frozenset(),
+    ) -> LeverageChainPlan:
+        """Collect executable net-negative collapse steps in strict dependency order."""
+        normalized_subtrees = normalize_subtree_prefixes(subtrees)
+        min_loc = max(int(min_net_loc), 0)
+
+        adopt_ns = argparse.Namespace(
+            root=str(index.root),
+            consumer_subtrees=list(normalized_subtrees),
+            capabilities="*Capability,*Policy,*Mixin,*Controller",
+            consumer_bases=[],
+            consumer_entries=[],
+            hops=2,
+            html_path="",
+            limit=FirstRows(200),
+        )
+        adopt_snap = AdoptionMatrixQueryVerb.analyze(index, adopt_ns, siblings=siblings)
+        zero_caller_list = (
+            tuple(
+                row
+                for row in adopt_snap.zero_caller_rows
+                if matches_subtrees(row.location.rsplit(":", 1)[0], normalized_subtrees)
+            )
+            if normalized_subtrees
+            else adopt_snap.zero_caller_rows
+        )
+        pure_forwarders = _find_pure_forwarders(index, normalized_subtrees, siblings)
+        single_consumer_collapses = _find_single_consumer_collapses(
+            index, normalized_subtrees, siblings
+        )
+        scoped_classes = [
+            record
+            for record in index.classes_by_fqn.values()
+            if not normalized_subtrees
+            or matches_subtrees(
+                index.relpath(index.module_source_path(record.owner_module)),
+                normalized_subtrees,
+            )
+        ]
+        shared_grid = SharedDeclarations(index, MemberKind, scoped_classes)
+        hoist_floor = -max(min_loc, 1)
+        shared_member_hoists = [
+            block
+            for block in shared_grid.blocks(2)
+            if block.estimated_net_loc <= hoist_floor
+        ]
+        shared_method_grid = SharedDeclarations(index, MethodKind, scoped_classes)
+        shared_method_hoists = [
+            block
+            for block in shared_method_grid.blocks(1)
+            if block.estimated_net_loc <= hoist_floor
+        ]
+
+        candidates: list[tuple[int, int, int, int, str, tuple[str, ...]]] = []
+        seen: set[tuple[str, ...]] = set(exclude_step_keys)
+
+        def _add_candidate(
+            phase_order: int,
+            step: tuple[str, ...],
+            *,
+            verb: str,
+            net_loc: int,
+            net_classes: int,
+        ) -> None:
+            if -net_loc < min_loc or step in seen:
+                return
+            seen.add(step)
+            impact = max(-net_loc, 0) + 12 * max(-net_classes, 0)
+            candidates.append((phase_order, impact, net_loc, net_classes, verb, step))
+
+        # Phase 1: Dead zero-caller suitcase methods (no unresolved external ABC base).
+        for zero_row in zero_caller_list:
+            if zero_row.unresolved_external_bases:
+                continue
+            cls_rec = index.classes_by_fqn.get(zero_row.capability_fqn)
+            if cls_rec is None:
+                continue
+            abs_path = str(index.module_source_path(cls_rec.owner_module))
+            _add_candidate(
+                1,
+                ("delete-member", abs_path, cls_rec.local_qualname, zero_row.method),
+                verb="delete-member",
+                net_loc=-8,
+                net_classes=0,
+            )
+
+        # Phase 2: Pure alias forwarders (`inline-forwarder`).
+        for fwd in pure_forwarders:
+            _add_candidate(
+                2,
+                fwd.chain_step(),
+                verb="inline-forwarder",
+                net_loc=fwd.estimated_net_loc,
+                net_classes=0,
+            )
+
+        # Phase 3: Single-consumer mixin/wrapper collapses (`collapse-mixin`, -1 class each).
+        for sc in single_consumer_collapses:
+            _add_candidate(
+                3,
+                sc.chain_step(),
+                verb="collapse-mixin",
+                net_loc=sc.estimated_net_loc,
+                net_classes=sc.net_classes,
+            )
+
+        # Phase 4: Net-negative shared-member and shared-method hoists (`extract-mixin`).
+        for grid, hoist_blocks in (
+            (shared_grid, shared_member_hoists),
+            (shared_method_grid, shared_method_hoists),
+        ):
+            if not hoist_blocks:
+                continue
+            for block, raw_step in grid.chain_step_pairs(hoist_blocks, limit=limit):
+                step_tuple = tuple(raw_step)
+                _add_candidate(
+                    4,
+                    step_tuple,
+                    verb=step_tuple[0] if step_tuple else "extract-mixin",
+                    net_loc=block.estimated_net_loc,
+                    net_classes=1,
+                )
+
+        # Pick the highest-leverage candidates across all 4 categories, then order by
+        # strict dependency phase (`delete-member` -> `inline-forwarder` -> `collapse-mixin` -> `extract-mixin`).
+        candidates.sort(key=lambda item: (-item[1], item[2], item[0], item[5]))
+        selected = sorted(
+            limit.take(candidates),
+            key=lambda item: (item[0], -item[1], item[5]),
+        )
+        breakdown: dict[str, int] = {
+            "delete-member": 0,
+            "inline-forwarder": 0,
+            "collapse-mixin": 0,
+            "extract-mixin": 0,
+        }
+        steps: list[tuple[str, ...]] = []
+        est_net_loc = 0
+        est_classes_delta = 0
+        for _phase, _impact, net_loc, net_classes, verb, step in selected:
+            steps.append(step)
+            breakdown[verb] = breakdown.get(verb, 0) + 1
+            est_net_loc += net_loc
+            est_classes_delta += net_classes
+
+        return LeverageChainPlan(
+            root=str(index.root),
+            in_subtrees=normalized_subtrees,
+            min_net_loc=min_loc,
+            steps=tuple(steps),
+            step_breakdown=breakdown,
+            estimated_net_loc=est_net_loc,
+            estimated_classes_delta=est_classes_delta,
+        )
 
     @classmethod
     def execute_for_siblings(
@@ -368,7 +703,25 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
         subtrees = normalize_subtree_prefixes(args.in_subtrees)
         min_lines = max(int(args.min_lines), 100)
         min_motif_loc = max(int(args.min_motif_loc), 0)
-        limit = args.limit
+        min_net_loc = max(int(args.min_net_loc), 0)
+        limit: ResultLimit = (
+            args.limit
+            if args.limit is not None
+            else FirstRows(60 if args.emit_plan else 8)
+        )
+        if args.emit_plan:
+            plan = cls.collect_chain_plan(
+                index,
+                subtrees=subtrees,
+                siblings=siblings,
+                min_net_loc=min_net_loc,
+                limit=limit,
+            )
+            payload = plan.to_payload()
+            return QueryResult.from_lines(
+                [json.dumps(payload, indent=2)],
+                payload,
+            )
 
         adopt_ns = argparse.Namespace(
             root=str(index.root),
@@ -418,6 +771,7 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
             key=lambda mrow: (-mrow.estimated_removable_loc, -mrow.score, mrow.location),
         )
         suppressed_motif_count = len(all_motif_clusters) - len(motif_clusters)
+        pure_forwarders = _find_pure_forwarders(index, subtrees, siblings)
         single_consumer_collapses = _find_single_consumer_collapses(index, subtrees, siblings)
         scoped_classes = [
             record
@@ -455,6 +809,8 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
             detail: str,
             next_command: str,
         ) -> None:
+            if -estimated_net_loc < min_net_loc:
+                return
             collapse_items.append(
                 NetNegativeCollapseItem(
                     location, estimated_net_loc, net_classes, kind, title, detail, next_command
@@ -519,6 +875,16 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
                 f"single-consumer base/wrapper ({sc.class_loc}L folded into sole owner)",
                 sc.command,
             )
+        for fwd in pure_forwarders:
+            _add_collapse(
+                "inline_forwarder",
+                f"{fwd.local_qualname}.{fwd.method_name} -> {fwd.target_method}",
+                fwd.location,
+                fwd.estimated_net_loc,
+                0,
+                "pure alias forwarder (inlines at every caller)",
+                fwd.command,
+            )
         for zero_row in zero_caller_list:
             _add_collapse(
                 "suitcase",
@@ -538,6 +904,7 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
             len(method_clusters) <= 2
             and max_motif_loc < 50
             and not single_consumer_collapses
+            and not pure_forwarders
             and not shared_member_hoists
             and not dto_overlaps
             and not converter_chains
@@ -561,6 +928,7 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
             (
                 f"  summary: net_negative_targets={len(collapse_items)} | "
                 f"single_consumer_collapses={len(single_consumer_collapses)} | "
+                f"pure_forwarders={len(pure_forwarders)} | "
                 f"shared_member_hoists={len(shared_member_hoists)} | "
                 f"dto_converter_clusters={len(dto_overlaps) + len(converter_chains)} | "
                 f"by_hand_capabilities={len(hand_wired_list)} | "
@@ -675,7 +1043,11 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
             lines.append(f"    Next: {members[0].next_command(index.root)}")
         lines.append("")
         lines.append(
-            "6. FULL AUTOMATED ACTION FRONTIER: use the synthesis-plan mode in the main CLI help."
+            "6. MEGA-BATCH COLLAPSE CHAIN (simultaneous waves + sequential fixpoint rounds):"
+        )
+        lines.append(
+            f"  nra query leverage {index.root} --emit-chain "
+            f"| nra codemod chain --root {index.root} --skip-unproved --fixpoint --plan -"
         )
 
         return QueryResult.from_lines(
@@ -687,12 +1059,16 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
                 "external_abc_overrides_excluded": adopt_snap.external_abc_excluded_count,
                 "min_lines": min_lines,
                 "min_motif_loc": min_motif_loc,
+                "min_net_loc": min_net_loc,
                 "suppressed_low_value_motifs": suppressed_motif_count,
                 "subtree_depleted": subtree_depleted,
                 "suggested_parent_root": str(zoom_out_root) if zoom_out_root is not None else "",
                 "collapse_targets": [item.to_payload() for item in shown.take(collapse_items)],
                 "single_consumer_collapses": [
                     row.to_payload() for row in shown.take(single_consumer_collapses)
+                ],
+                "pure_forwarders": [
+                    row.to_payload() for row in shown.take(pure_forwarders)
                 ],
                 "shared_member_hoists": [
                     block.to_payload() for block in shown.take(shared_member_hoists)
