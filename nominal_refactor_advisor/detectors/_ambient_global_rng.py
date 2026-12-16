@@ -16,8 +16,7 @@ from nominal_refactor_advisor.ast_projection import (
     ExpressionReference,
     ShallowAstNodeProbe,
 )
-from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.detectors._base import NonNestedScopeVisitor
+from nominal_refactor_advisor.ast_tools import NonNestedScopeVisitor, ParsedModule
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
 from nominal_refactor_advisor.detectors._restated_facts import (
     RestatedFact,

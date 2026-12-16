@@ -21,6 +21,7 @@ from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
     CollectedFamilyCacheContext,
+    NonNestedScopeVisitor,
     ParsedModule,
     ParsedModuleSet,
     PythonSourcePathPolicy,
@@ -39,7 +40,6 @@ from nominal_refactor_advisor.detectors._base import (
     DetectorConfig,
     FocusedCompactScopeContext,
     IssueDetector,
-    NonNestedScopeVisitor,
     finding_spec_template,
 )
 from nominal_refactor_advisor.models import RefactorFinding

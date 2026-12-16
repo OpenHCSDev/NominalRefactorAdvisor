@@ -5410,7 +5410,37 @@ class LexicalSyntaxScope:
 
 
 _REVERSED_AST_FIELDS: dict[type[ast.AST], tuple[str, ...]] = {}
+_AST_FIELDS_BY_TYPE: dict[type[ast.AST], tuple[str, ...]] = {}
 _FAST_AST_DUMP_MISSING = object()
+
+
+def fast_ast_nodes(root: ast.AST) -> list[ast.AST]:
+    """Return every AST node in `root` in exact `ast.walk(root)` BFS order without `iter_fields`/`deque` overhead."""
+    out: list[ast.AST] = [root]
+    append = out.append
+    fields_map = _AST_FIELDS_BY_TYPE
+    ast_type = ast.AST
+    list_type = list
+    idx = 0
+    while idx < len(out):
+        node = out[idx]
+        idx += 1
+        node_type = type(node)
+        try:
+            field_names = fields_map[node_type]
+        except KeyError:
+            field_names = node_type._fields
+            fields_map[node_type] = field_names
+        node_dict = node.__dict__
+        for field_name in field_names:
+            value = node_dict.get(field_name)
+            if isinstance(value, ast_type):
+                append(value)
+            elif isinstance(value, list_type):
+                for item in value:
+                    if isinstance(item, ast_type):
+                        append(item)
+    return out
 _FAST_AST_DUMP_SPECS: dict[
     type[ast.AST], tuple[str, tuple[tuple[str, str, bool, bool], ...]]
 ] = {}
@@ -6579,3 +6609,16 @@ def _class_name_from_expr(
 ) -> str | None:
     terminal_name = ExpressionReference.decoded(node).terminal_name
     return terminal_name if terminal_name in known_class_family.names else None
+
+
+class NonNestedScopeVisitor(ast.NodeVisitor):
+    """AST visitor that stops at nested function/class definitions inside a body."""
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        return
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        return
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        return

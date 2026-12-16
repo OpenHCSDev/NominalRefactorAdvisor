@@ -9,6 +9,7 @@ from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamilyCacheContext,
+    NonNestedScopeVisitor,
     ParsedModule,
     ParsedModuleSet,
     collect_family_items,
@@ -26,7 +27,6 @@ from nominal_refactor_advisor.detectors._base import (
     CompactProjectionGroups,
     DetectorConfig,
     IssueDetector,
-    NonNestedScopeVisitor,
     ShallowMethodVisitor,
     finding_spec_template,
 )

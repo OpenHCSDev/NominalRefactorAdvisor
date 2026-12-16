@@ -35,6 +35,7 @@ from nominal_refactor_advisor.ast_tools import (
     ParsedModule,
     ParsedModuleSet,
     collect_family_items,
+    fast_ast_nodes,
 )
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
@@ -398,7 +399,7 @@ def _op_label(op: ast.AST) -> str:
 
 
 def _collect_unit_scope_sites(
-    module: ast.Module, file_path: str
+    mod_nodes: Sequence[ast.AST], file_path: str
 ) -> list[UnitScopeConflationSiteRecord]:
     sites: list[UnitScopeConflationSiteRecord] = []
     seen: set[tuple[int, str, str]] = set()
@@ -427,7 +428,7 @@ def _collect_unit_scope_sites(
             )
         )
 
-    for node in ast.walk(module):
+    for node in mod_nodes:
         if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Sub, ast.Div)):
             record(node.left, node.right, node.op, node.lineno)
         elif isinstance(node, ast.Compare):
@@ -447,49 +448,53 @@ def _is_wire_decode_call(expr: ast.expr) -> bool:
 
 
 def _collect_dead_derived_reads(
-    fn: ast.FunctionDef | ast.AsyncFunctionDef, file_path: str
+    fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    fn_nodes: Sequence[ast.AST],
+    file_path: str,
 ) -> list[DeadDerivedCarrierReadRecord]:
     loaded_names: set[str] = set()
-    assigned_from_attrs: list[tuple[str, tuple[str, ...], int]] = []
-    for node in ast.walk(fn):
+    assigned_exprs: list[tuple[str, ast.expr, int]] = []
+    for node in fn_nodes:
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
             loaded_names.add(node.id)
         elif isinstance(node, ast.Assign) and len(node.targets) == 1:
             tgt = node.targets[0]
             if isinstance(tgt, ast.Name) and not tgt.id.startswith("_"):
-                attrs = tuple(
-                    dict.fromkeys(
-                        sub.attr
-                        for sub in ast.walk(node.value)
-                        if isinstance(sub, ast.Attribute)
-                        and isinstance(sub.ctx, ast.Load)
-                        and isinstance(sub.value, ast.Name)
-                        and sub.value.id != "self"
-                    )
-                )
-                if attrs:
-                    assigned_from_attrs.append((tgt.id, attrs, node.lineno))
+                assigned_exprs.append((tgt.id, node.value, node.lineno))
 
     dead: list[DeadDerivedCarrierReadRecord] = []
-    for local_name, attrs, lineno in assigned_from_attrs:
+    for local_name, value_expr, lineno in assigned_exprs:
         if local_name not in loaded_names:
-            dead.append(
-                DeadDerivedCarrierReadRecord(
-                    function_name=fn.name,
-                    local_name=local_name,
-                    source_attrs=attrs,
-                    location=SourceLocation(file_path, lineno, local_name),
+            attrs = tuple(
+                dict.fromkeys(
+                    sub.attr
+                    for sub in fast_ast_nodes(value_expr)
+                    if isinstance(sub, ast.Attribute)
+                    and isinstance(sub.ctx, ast.Load)
+                    and isinstance(sub.value, ast.Name)
+                    and sub.value.id != "self"
                 )
             )
+            if attrs:
+                dead.append(
+                    DeadDerivedCarrierReadRecord(
+                        function_name=fn.name,
+                        local_name=local_name,
+                        source_attrs=attrs,
+                        location=SourceLocation(file_path, lineno, local_name),
+                    )
+                )
     return dead
 
 
 def _collect_emission_calls(
-    fn: ast.FunctionDef | ast.AsyncFunctionDef, file_path: str
+    fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    fn_nodes: Sequence[ast.AST],
+    file_path: str,
 ) -> list[RecordEmissionCallRecord]:
     fn_symbols: set[str] = set()
     raw_calls: list[tuple[str, frozenset[str], int]] = []
-    for node in ast.walk(fn):
+    for node in fn_nodes:
         if isinstance(node, ast.Name):
             fn_symbols.add(node.id)
         elif isinstance(node, ast.Attribute):
@@ -552,6 +557,58 @@ def _stored_name_ids(target: ast.AST) -> set[str]:
     return collector.stored
 
 
+class _DecoderFlowVisitor(ast.NodeVisitor):
+    """Collect intra-function assignment dependencies and class constructor calls."""
+
+    def __init__(self) -> None:
+        self.assignment_deps: list[tuple[set[str], set[str]]] = []
+        self.class_calls: list[tuple[str, set[str]]] = []
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        rhs_names = _loaded_name_ids(node.value)
+        lhs_names: set[str] = set()
+        for target in node.targets:
+            lhs_names.update(_stored_name_ids(target))
+        if lhs_names and rhs_names:
+            self.assignment_deps.append((lhs_names, rhs_names))
+        self.generic_visit(node)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        for value in StatementValues.of((node,)).values:
+            lhs_names = _stored_name_ids(node.target)
+            rhs_names = _loaded_name_ids(value)
+            if lhs_names and rhs_names:
+                self.assignment_deps.append((lhs_names, rhs_names))
+        self.generic_visit(node)
+
+    def visit_comprehension(self, node: ast.comprehension) -> None:
+        lhs_names = _stored_name_ids(node.target)
+        rhs_names = _loaded_name_ids(node.iter)
+        if lhs_names and rhs_names:
+            self.assignment_deps.append((lhs_names, rhs_names))
+        self.generic_visit(node)
+
+    def visit_For(self, node: ast.For) -> None:
+        lhs_names = _stored_name_ids(node.target)
+        rhs_names = _loaded_name_ids(node.iter)
+        if lhs_names and rhs_names:
+            self.assignment_deps.append((lhs_names, rhs_names))
+        self.generic_visit(node)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        called = _base_simple_name(node.func)
+        stripped = called.lstrip("_")
+        if stripped and stripped[0].isupper():
+            arg_names: set[str] = set()
+            for arg in node.args:
+                arg_names.update(_loaded_name_ids(arg))
+            for kw in node.keywords:
+                arg_names.update(_loaded_name_ids(kw.value))
+            if arg_names:
+                self.class_calls.append((called, arg_names))
+        self.generic_visit(node)
+
+
 def _decoded_into_classes_by_receiver(
     fn: ast.FunctionDef | ast.AsyncFunctionDef,
     receivers: Sequence[str],
@@ -560,56 +617,9 @@ def _decoded_into_classes_by_receiver(
 
     if not receivers:
         return {}
-    assignment_deps: list[tuple[set[str], set[str]]] = []
-    class_calls: list[tuple[str, set[str]]] = []
-
-    class _DecoderFlowVisitor(ast.NodeVisitor):
-        def visit_Assign(self, node: ast.Assign) -> None:
-            rhs_names = _loaded_name_ids(node.value)
-            lhs_names: set[str] = set()
-            for target in node.targets:
-                lhs_names.update(_stored_name_ids(target))
-            if lhs_names and rhs_names:
-                assignment_deps.append((lhs_names, rhs_names))
-            self.generic_visit(node)
-
-        def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-            for value in StatementValues.of((node,)).values:
-                lhs_names = _stored_name_ids(node.target)
-                rhs_names = _loaded_name_ids(value)
-                if lhs_names and rhs_names:
-                    assignment_deps.append((lhs_names, rhs_names))
-            self.generic_visit(node)
-
-        def visit_comprehension(self, node: ast.comprehension) -> None:
-            lhs_names = _stored_name_ids(node.target)
-            rhs_names = _loaded_name_ids(node.iter)
-            if lhs_names and rhs_names:
-                assignment_deps.append((lhs_names, rhs_names))
-            self.generic_visit(node)
-
-        def visit_For(self, node: ast.For) -> None:
-            lhs_names = _stored_name_ids(node.target)
-            rhs_names = _loaded_name_ids(node.iter)
-            if lhs_names and rhs_names:
-                assignment_deps.append((lhs_names, rhs_names))
-            self.generic_visit(node)
-
-        def visit_Call(self, node: ast.Call) -> None:
-            called = _base_simple_name(node.func)
-            stripped = called.lstrip("_")
-            if stripped and stripped[0].isupper():
-                arg_names: set[str] = set()
-                for arg in node.args:
-                    arg_names.update(_loaded_name_ids(arg))
-                for kw in node.keywords:
-                    arg_names.update(_loaded_name_ids(kw.value))
-                if arg_names:
-                    class_calls.append((called, arg_names))
-            self.generic_visit(node)
-
-    _DecoderFlowVisitor().visit(fn)
-    if not class_calls:
+    visitor = _DecoderFlowVisitor()
+    visitor.visit(fn)
+    if not visitor.class_calls:
         return {}
 
     result: dict[str, tuple[str, ...]] = {}
@@ -618,12 +628,12 @@ def _decoded_into_classes_by_receiver(
         changed = True
         while changed:
             changed = False
-            for lhs_names, rhs_names in assignment_deps:
+            for lhs_names, rhs_names in visitor.assignment_deps:
                 if rhs_names & tainted and not lhs_names <= tainted:
                     tainted.update(lhs_names)
                     changed = True
         matched = sorted(
-            {called for called, arg_names in class_calls if arg_names & tainted}
+            {called for called, arg_names in visitor.class_calls if arg_names & tainted}
         )
         if matched:
             result[recv] = tuple(matched)
@@ -632,6 +642,7 @@ def _decoded_into_classes_by_receiver(
 
 def _collect_dict_reads_in_function(
     fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    fn_nodes: Sequence[ast.AST],
     file_path: str,
     inside_record_class: bool,
 ) -> list[DictKeyReadGroupRecord]:
@@ -649,7 +660,7 @@ def _collect_dict_reads_in_function(
 
     reads_by_receiver: dict[str, list[tuple[str, int]]] = defaultdict(list)
 
-    for node in ast.walk(fn):
+    for node in fn_nodes:
         if isinstance(node, ast.Assign) and _is_wire_decode_call(node.value):
             for target in node.targets:
                 key = _receiver_key(target)
@@ -673,31 +684,34 @@ def _collect_dict_reads_in_function(
                 if recv and key_str is not None:
                     reads_by_receiver[recv].append((key_str, node.lineno))
 
-    decoded_by_receiver = _decoded_into_classes_by_receiver(
-        fn, tuple(reads_by_receiver)
-    )
-    groups: list[DictKeyReadGroupRecord] = []
+    qualifying: list[tuple[str, bool, tuple[str, ...], int]] = []
     for recv, items in reads_by_receiver.items():
         distinct_keys = tuple(dict.fromkeys(k for k, _ in items))
         is_wire = recv in wire_vars
         if is_wire or len(distinct_keys) >= _MIN_MULTI_KEY_SCHEMA_MATCH:
-            groups.append(
-                DictKeyReadGroupRecord(
-                    function_name=fn.name,
-                    receiver_name=recv,
-                    is_wire_decoded=is_wire,
-                    read_keys=distinct_keys,
-                    location=SourceLocation(file_path, items[0][1], fn.name),
-                    decoded_into_classes=decoded_by_receiver.get(recv, ()),
-                )
-            )
-    return groups
+            qualifying.append((recv, is_wire, distinct_keys, items[0][1]))
+    if not qualifying:
+        return []
+    decoded_by_receiver = _decoded_into_classes_by_receiver(
+        fn, tuple(recv for recv, _, _, _ in qualifying)
+    )
+    return [
+        DictKeyReadGroupRecord(
+            function_name=fn.name,
+            receiver_name=recv,
+            is_wire_decoded=is_wire,
+            read_keys=distinct_keys,
+            location=SourceLocation(file_path, lineno, fn.name),
+            decoded_into_classes=decoded_by_receiver.get(recv, ()),
+        )
+        for recv, is_wire, distinct_keys, lineno in qualifying
+    ]
 
 
 def _extract_branched_attr_names(
     test_expr: ast.expr, file_path: str, out: list[tuple[str, SourceLocation]]
 ) -> None:
-    for node in ast.walk(test_expr):
+    for node in fast_ast_nodes(test_expr):
         if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
             if not (node.attr.startswith("__") and node.attr.endswith("__")):
                 out.append((node.attr, SourceLocation(file_path, node.lineno, node.attr)))
@@ -708,6 +722,7 @@ def _collect_class_info(
     *,
     class_symbol: str,
     file_path: str,
+    has_reflection_token: bool,
     nominal_schemas: list[NominalSchemaRecord],
     carrier_classes: list[CarrierClassRecord],
     class_bool_flags: list[ClassBoolFlagRecord],
@@ -759,7 +774,7 @@ def _collect_class_info(
                         )
                     )
         elif isinstance(item, ast.FunctionDef) and item.name == "__init__":
-            for sub in ast.walk(item):
+            for sub in fast_ast_nodes(item):
                 if isinstance(sub, ast.Assign):
                     for tgt in sub.targets:
                         if not isinstance(tgt, ast.Attribute):
@@ -768,13 +783,14 @@ def _collect_class_info(
                             if tgt.attr not in instance_fields:
                                 instance_fields.append(tgt.attr)
 
-    for node in ast.walk(stmt):
-        if isinstance(node, ast.Call) and _base_simple_name(node.func) in _REFLECTION_CALL_NAMES:
-            uses_reflection = True
-            break
-        if isinstance(node, ast.Attribute) and node.attr == "__dict__":
-            uses_reflection = True
-            break
+    if len(instance_fields) >= 2 and has_reflection_token:
+        for node in fast_ast_nodes(stmt):
+            if isinstance(node, ast.Call) and _base_simple_name(node.func) in _REFLECTION_CALL_NAMES:
+                uses_reflection = True
+                break
+            if isinstance(node, ast.Attribute) and node.attr == "__dict__":
+                uses_reflection = True
+                break
 
     if is_nominal_record and len(instance_fields) >= _MIN_RECORD_SCHEMA_FIELDS:
         nominal_schemas.append(
@@ -812,6 +828,10 @@ class IdenBoundaryModuleFamily(CollectedFamily[IdenBoundaryModuleProjection]):
         if is_test_module_path(parsed_module.file_path):
             return []
 
+        source = parsed_module.source
+        has_reflection_token = "__dict__" in source or any(
+            token in source for token in _REFLECTION_CALL_NAMES
+        )
         nominal_schemas: list[NominalSchemaRecord] = []
         dict_read_groups: list[DictKeyReadGroupRecord] = []
         carrier_classes: list[CarrierClassRecord] = []
@@ -837,28 +857,28 @@ class IdenBoundaryModuleFamily(CollectedFamily[IdenBoundaryModuleProjection]):
                         stmt,
                         class_symbol=class_symbol,
                         file_path=parsed_module.file_path,
+                        has_reflection_token=has_reflection_token,
                         nominal_schemas=nominal_schemas,
                         carrier_classes=carrier_classes,
                         class_bool_flags=class_bool_flags,
                     )
                     visit_body(stmt.body, next_stack, is_rec)
                 elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    stmt_nodes = fast_ast_nodes(stmt)
                     dict_read_groups.extend(
                         _collect_dict_reads_in_function(
-                            stmt, parsed_module.file_path, inside_record_class
+                            stmt, stmt_nodes, parsed_module.file_path, inside_record_class
                         )
                     )
                     dead_derived_reads.extend(
-                        _collect_dead_derived_reads(stmt, parsed_module.file_path)
+                        _collect_dead_derived_reads(stmt, stmt_nodes, parsed_module.file_path)
                     )
                     emission_calls.extend(
-                        _collect_emission_calls(stmt, parsed_module.file_path)
+                        _collect_emission_calls(stmt, stmt_nodes, parsed_module.file_path)
                     )
                     is_init = bool(class_stack) and stmt.name == "__init__"
-                    for sub in ast.walk(stmt):
-                        if isinstance(sub, ast.Attribute) and isinstance(sub.ctx, ast.Load):
-                            attr_load_reads.add(sub.attr)
-                        elif not is_init:
+                    if not is_init:
+                        for sub in stmt_nodes:
                             if isinstance(sub, ast.AugAssign) and isinstance(sub.target, ast.Attribute):
                                 non_init_attr_writes.add(sub.target.attr)
                             elif isinstance(sub, ast.Assign):
@@ -868,7 +888,8 @@ class IdenBoundaryModuleFamily(CollectedFamily[IdenBoundaryModuleProjection]):
 
         visit_body(parsed_module.module.body, (), False)
 
-        for node in ast.walk(parsed_module.module):
+        mod_nodes = fast_ast_nodes(parsed_module.module)
+        for node in mod_nodes:
             if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
                 attr_load_reads.add(node.attr)
             elif isinstance(node, ast.Constant):
@@ -884,7 +905,7 @@ class IdenBoundaryModuleFamily(CollectedFamily[IdenBoundaryModuleProjection]):
                     if arg_name:
                         reflected_class_names.add(arg_name)
 
-        unit_scope_sites = tuple(_collect_unit_scope_sites(parsed_module.module, parsed_module.file_path))
+        unit_scope_sites = tuple(_collect_unit_scope_sites(mod_nodes, parsed_module.file_path))
 
         return [
             IdenBoundaryModuleProjection(

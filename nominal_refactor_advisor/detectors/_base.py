@@ -8173,19 +8173,6 @@ class ShallowMethodVisitor(ast.NodeVisitor):
         self._visit_function(node)
 
 
-class NonNestedScopeVisitor(ast.NodeVisitor):
-    """AST visitor that stops at nested function/class definitions inside a body."""
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        return
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        return
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        return
-
-
 class CallAttributeProbe(ast.NodeVisitor):
     """Extract `(receiver, attr)` from an `ast.Attribute` call target without AST type tests."""
 
