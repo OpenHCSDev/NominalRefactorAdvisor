@@ -10,7 +10,9 @@ import json
 from pathlib import Path
 from typing import ClassVar
 
+from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.declared_family import DeclaredFamily
+from nominal_refactor_advisor.registration_facets import PackageWalkRoot
 from nominal_refactor_advisor.refactors.horizontal_collapse import (
     _BOILERPLATE_DUNDER_MEMBERS,
     _node_accesses_subclasses_dunder,
@@ -1536,28 +1538,56 @@ def _find_dead_and_thin_modules(
             if 1 <= len(top_syms) <= _THIN_MODULE_MAX_SYMBOLS:
                 thin_pre_candidates.append((mod, dest_mod))
 
-    dead_rows: list[DeadModuleCollapseRow] = []
-    if dead_pre_candidates:
-        dead_names = {mod.import_name for mod in dead_pre_candidates}
-        mentioned_or_walked: set[str] = set()
+    walk_roots: set[PackageWalkRoot] = set()
+    dead_names = {mod.import_name for mod in dead_pre_candidates}
+    mentioned_or_walked: set[str] = set()
+    if dead_pre_candidates or thin_pre_candidates:
         for other in index.modules:
             try:
                 other_text = Path(other.source_path).read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError):
                 continue
-            for cand_name in tuple(dead_names - mentioned_or_walked):
-                if other.import_name != cand_name and cand_name in other_text:
-                    mentioned_or_walked.add(cand_name)
+            if dead_names:
+                for cand_name in tuple(dead_names - mentioned_or_walked):
+                    if other.import_name != cand_name and cand_name in other_text:
+                        mentioned_or_walked.add(cand_name)
             has_walk_marker = (
                 "discovery_package" in other_text
                 or "walk_packages" in other_text
                 or "iter_modules" in other_text
             )
             if has_walk_marker:
-                for cand_name in tuple(dead_names - mentioned_or_walked):
-                    pkg_root = cand_name.partition(".")[0]
-                    if f'"{pkg_root}' in other_text or f"'{pkg_root}" in other_text:
-                        mentioned_or_walked.add(cand_name)
+                try:
+                    other_tree = ast.parse(other_text)
+                except SyntaxError:
+                    continue
+                parsed_other = ParsedModule(
+                    path=Path(other.source_path),
+                    module_name=other.import_name,
+                    module=other_tree,
+                    source=other_text,
+                )
+                for facts in ModuleReferenceFamily.collect(parsed_other):
+                    for root in facts.enumerated:
+                        walk_roots.add(root)
+                        stripped = root.package.lstrip(".")
+                        if stripped and stripped != root.package:
+                            walk_roots.add(
+                                PackageWalkRoot(package=stripped, recursive=root.recursive)
+                            )
+        if walk_roots and dead_pre_candidates:
+            for cand in dead_pre_candidates:
+                if cand.import_name in mentioned_or_walked:
+                    continue
+                if any(
+                    walk_root.walks(cand.import_name)
+                    or walk_root.walks_file_path(cand.source_path)
+                    for walk_root in walk_roots
+                ):
+                    mentioned_or_walked.add(cand.import_name)
+
+    dead_rows: list[DeadModuleCollapseRow] = []
+    if dead_pre_candidates:
         for mod in dead_pre_candidates:
             if mod.import_name in mentioned_or_walked:
                 continue
@@ -1589,6 +1619,11 @@ def _find_dead_and_thin_modules(
     thin_rows: list[ThinModuleInlineRow] = []
     dest_ast_cache: dict[str, tuple[str, ast.Module, _TopLevelStatementClassifier] | None] = {}
     for mod, dest_mod in thin_pre_candidates:
+        if walk_roots and any(
+            walk_root.leaving_reason(mod.import_name, dest_mod.import_name) is not None
+            for walk_root in walk_roots
+        ):
+            continue
         parsed_src = _parse_module_source_safe(mod.source_path)
         if parsed_src is None:
             continue
