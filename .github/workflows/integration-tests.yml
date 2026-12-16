@@ -86,6 +86,7 @@ jobs:
           if [ "$state" = success ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; echo "local/nra-diff-gate passed on $SHA"; else echo "skip=false" >> "$GITHUB_OUTPUT"; fi
 
       - name: Diff gate against the base commit
+        id: diff_gate
         if: steps.local.outputs.skip != 'true'
         env:
           BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
@@ -95,15 +96,23 @@ jobs:
           fi
           "$RUNNER_TEMP/nra-mcp/bin/nra" --no-economics nominal_refactor_advisor --diff-base "$BASE_REF" --fail-on-new
 
-      - name: Prune ephemeral server state before saving cache
-        if: "!cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main'"
+      - name: Prune ephemeral server state and verify cache before saving
+        id: cache_check
+        if: "!cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.diff_gate.outcome != 'skipped'"
         run: |
           rm -rf ~/.cache/nominal-refactor-advisor/.heavy-run-server \
             ~/.cache/nominal-refactor-advisor/heavy-run.lock \
             ~/.cache/nominal-refactor-advisor/heavy-run-server.log
+          cache_kib="$(du -sk ~/.cache/nominal-refactor-advisor 2>/dev/null | awk '{s+=$1} END {print s+0}')"
+          if [ "$cache_kib" -ge 4096 ]; then
+            echo "populated=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "populated=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping NRA cache save (cache_kib=$cache_kib KiB)" >&2
+          fi
 
       - name: Save NRA incremental cache on main
-        if: "!cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main'"
+        if: "!cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache_check.outputs.populated == 'true'"
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/nominal-refactor-advisor
@@ -191,6 +200,15 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Restore NRA wheel-smoke incremental cache
+        if: steps.local.outputs.skip != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/nominal-refactor-advisor
+          key: nra-wheel-smoke-cache-${{ runner.os }}-py3.12-${{ github.sha }}
+          restore-keys: |
+            nra-wheel-smoke-cache-${{ runner.os }}-py3.12-
+
       - name: Build docs
         if: steps.local.outputs.skip != 'true'
         run: python -m sphinx -E -b html docs/source docs/_build/html
@@ -223,3 +241,25 @@ jobs:
           assert isinstance(findings, list)
           print(f"wheel_smoke_findings={len(findings)}")
           PY
+
+      - name: Prune ephemeral server state and verify wheel-smoke cache
+        id: cache_check
+        if: "!cancelled() && steps.local.outputs.skip != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'"
+        run: |
+          rm -rf ~/.cache/nominal-refactor-advisor/.heavy-run-server \
+            ~/.cache/nominal-refactor-advisor/heavy-run.lock \
+            ~/.cache/nominal-refactor-advisor/heavy-run-server.log
+          cache_kib="$(du -sk ~/.cache/nominal-refactor-advisor 2>/dev/null | awk '{s+=$1} END {print s+0}')"
+          if [ "$cache_kib" -ge 4096 ]; then
+            echo "populated=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "populated=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping wheel-smoke cache save (cache_kib=$cache_kib KiB)" >&2
+          fi
+
+      - name: Save NRA wheel-smoke incremental cache on main
+        if: "!cancelled() && steps.local.outputs.skip != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache_check.outputs.populated == 'true'"
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/nominal-refactor-advisor
+          key: nra-wheel-smoke-cache-${{ runner.os }}-py3.12-${{ github.sha }}
