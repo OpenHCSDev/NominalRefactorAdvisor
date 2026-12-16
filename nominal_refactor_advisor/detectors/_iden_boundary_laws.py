@@ -28,6 +28,7 @@ from enum import Enum, IntEnum, StrEnum
 from pathlib import Path
 from typing import NamedTuple, Protocol
 
+from nominal_refactor_advisor.ast_projection import StatementValues
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
     CollectedFamilyCacheContext,
@@ -513,20 +514,42 @@ def _collect_emission_calls(
     ]
 
 
+class _NameIdsByContext(ast.NodeVisitor):
+    """Collect loaded and stored `ast.Name` identifiers via NodeVisitor dispatch."""
+
+    def __init__(self) -> None:
+        self.loaded: set[str] = set()
+        self.stored: set[str] = set()
+        self._active_names: list[str] = []
+
+    def visit_Name(self, node: ast.Name) -> None:
+        self._active_names.append(node.id)
+        try:
+            self.visit(node.ctx)
+        finally:
+            self._active_names.pop()
+
+    def visit_Load(self, node: ast.Load) -> None:
+        del node
+        if self._active_names:
+            self.loaded.add(self._active_names[-1])
+
+    def visit_Store(self, node: ast.Store) -> None:
+        del node
+        if self._active_names:
+            self.stored.add(self._active_names[-1])
+
+
 def _loaded_name_ids(expr: ast.AST) -> set[str]:
-    return {
-        node.id
-        for node in ast.walk(expr)
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
-    }
+    collector = _NameIdsByContext()
+    collector.visit(expr)
+    return collector.loaded
 
 
 def _stored_name_ids(target: ast.AST) -> set[str]:
-    return {
-        node.id
-        for node in ast.walk(target)
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
-    }
+    collector = _NameIdsByContext()
+    collector.visit(target)
+    return collector.stored
 
 
 def _decoded_into_classes_by_receiver(
@@ -551,9 +574,9 @@ def _decoded_into_classes_by_receiver(
             self.generic_visit(node)
 
         def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-            if node.value is not None:
+            for value in StatementValues.of((node,)).values:
                 lhs_names = _stored_name_ids(node.target)
-                rhs_names = _loaded_name_ids(node.value)
+                rhs_names = _loaded_name_ids(value)
                 if lhs_names and rhs_names:
                     assignment_deps.append((lhs_names, rhs_names))
             self.generic_visit(node)
