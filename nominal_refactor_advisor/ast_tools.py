@@ -1368,10 +1368,17 @@ class PythonModulePathAuthority:
             return PythonModulePathIdentity.from_path(path, analysis_root)
         return PythonModulePathIdentity.from_path(path, path.parent)
 
-    def source_module(self, path: Path, source: str) -> SourceModule:
+    def source_module(
+        self,
+        path: Path,
+        source: str,
+        *,
+        family_cache_dir: Path | None = None,
+    ) -> SourceModule:
         return SourceModule.from_path_identity(
             self.identity_for_path(path),
             source,
+            family_cache_dir=family_cache_dir,
         )
 
     @staticmethod
@@ -1399,6 +1406,7 @@ class ParsedModuleSourceProjection:
     modules: tuple[ParsedModule, ...]
     source_overlay_by_file_path: Mapping[str, str]
     analysis_roots: tuple[Path, ...] = ()
+    persist_cache: bool = False
 
     @cached_property
     def module_path_authority(self) -> PythonModulePathAuthority:
@@ -1451,12 +1459,23 @@ class ParsedModuleSourceProjection:
         ]
         if source == module.source:
             return module
-        return module.with_source(source, persist_cache=False)
+        return module.with_source(source, persist_cache=self.persist_cache)
 
     @cached_property
     def created_modules(self) -> tuple[ParsedModule, ...]:
+        family_cache_dir: Path | None = None
+        if self.persist_cache:
+            for module in self.modules:
+                candidate = module.family_cache_dir
+                if candidate is not None:
+                    family_cache_dir = candidate
+                    break
         return tuple(
-            self.module_path_authority.source_module(Path(file_path), source).parse()
+            self.module_path_authority.source_module(
+                Path(file_path),
+                source,
+                family_cache_dir=family_cache_dir,
+            ).parse()
             for resolved_file_path, (file_path, source) in sorted(
                 self.source_overlay_by_resolved_file_path.items()
             )
@@ -2544,16 +2563,9 @@ class _FamilySqliteStore[ValueT]:
         conn.execute(cls._SCHEMA_SQL)
         cls._initialized.add(key)
 
-    _CORRUPTION_ERROR_MARKERS: ClassVar[tuple[str, ...]] = (
-        "malformed",
-        "not a database",
-        "corrupt",
-    )
-
     @classmethod
     def _is_corruption_error(cls, exc: sqlite3.Error) -> bool:
-        message = str(exc).lower()
-        return any(marker in message for marker in cls._CORRUPTION_ERROR_MARKERS)
+        return is_sqlite_corruption_error(exc)
 
     @classmethod
     def _quarantine_corrupted_db(cls, cache_dir: Path) -> None:
@@ -2565,13 +2577,37 @@ class _FamilySqliteStore[ValueT]:
                 conn.close()
             except sqlite3.Error:
                 pass
-        db_path = cache_dir / cls.DB_FILENAME
-        for suffix in ("", "-wal", "-shm", "-journal"):
-            candidate = db_path.with_name(db_path.name + suffix)
+        unlink_sqlite_db_files(cache_dir / cls.DB_FILENAME)
+
+    @classmethod
+    def _evict_tokens(cls, cache_dir: Path, tokens: Sequence[str]) -> None:
+        if not tokens:
+            return
+        pending = cls._pending.get(cls._store_key(cache_dir))
+        if pending:
+            for token in tokens:
+                pending.pop(token, None)
+        conn = cls._connect(cache_dir, create=False)
+        if conn is None:
+            return
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            for start in range(0, len(tokens), cls._CHUNK_SIZE):
+                chunk = tokens[start : start + cls._CHUNK_SIZE]
+                placeholders = ",".join("?" * len(chunk))
+                conn.execute(
+                    f"DELETE FROM {cls.TABLE_NAME} "
+                    f"WHERE cache_token IN ({placeholders})",
+                    chunk,
+                )
+            conn.execute("COMMIT")
+        except sqlite3.Error as exc:
             try:
-                candidate.unlink(missing_ok=True)
-            except OSError:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
                 pass
+            if cls._is_corruption_error(exc):
+                cls._quarantine_corrupted_db(cache_dir)
 
     @classmethod
     def _connect(
@@ -2602,7 +2638,7 @@ class _FamilySqliteStore[ValueT]:
                 _ensure_cache_dir(cache_dir)
             conn = sqlite3.connect(str(db_path), timeout=15.0, isolation_level=None)
             conn.execute("PRAGMA busy_timeout=15000")
-            conn.execute("PRAGMA mmap_size=33554432")
+            conn.execute("PRAGMA mmap_size=0")
             conn.execute("PRAGMA cache_size=-16384")
             conn.execute("PRAGMA temp_store=MEMORY")
             if create:
@@ -2785,6 +2821,31 @@ class _FamilySqliteStore[ValueT]:
         cls._write_pairs(cache_dir, pairs)
 
 
+_SQLITE_CORRUPTION_ERROR_MARKERS: tuple[str, ...] = (
+    "malformed",
+    "not a database",
+    "corrupt",
+)
+
+
+def is_sqlite_corruption_error(exc: sqlite3.Error) -> bool:
+    """True when `exc` reports structural SQLite database or WAL corruption."""
+
+    message = str(exc).lower()
+    return any(marker in message for marker in _SQLITE_CORRUPTION_ERROR_MARKERS)
+
+
+def unlink_sqlite_db_files(db_path: Path) -> None:
+    """Remove a disposable SQLite database and its WAL/SHM/journal sidecars."""
+
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        candidate = db_path.with_name(db_path.name + suffix)
+        try:
+            candidate.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def flush_family_sqlite_stores() -> None:
     """Commit all buffered `_FamilySqliteStore` writes for the current thread."""
 
@@ -2797,6 +2858,25 @@ def flush_family_sqlite_stores() -> None:
         store_cls = _FamilySqliteStore._stores_by_filename.get(db_filename)
         if store_cls is not None:
             store_cls.flush_dir(cache_dir)
+
+
+def close_family_sqlite_stores_for_fork() -> None:
+    """Flush pending writes and close parent SQLite connections before `os.fork()`.
+
+    Keeping WAL/SHM file descriptors open across `fork()` lets child finalizers
+    release POSIX locks or tear shared-memory indices.
+    """
+
+    flush_family_sqlite_stores()
+    pid = os.getpid()
+    for key in [k for k in _FamilySqliteStore._conns if k[0] == pid]:
+        conn = _FamilySqliteStore._conns.pop(key, None)
+        _FamilySqliteStore._initialized.discard(key)
+        if conn is not None:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
 
 
 def _discard_inherited_family_sqlite_state() -> None:
@@ -2814,7 +2894,7 @@ def _discard_inherited_family_sqlite_state() -> None:
 atexit.register(flush_family_sqlite_stores)
 if hasattr(os, "register_at_fork"):
     os.register_at_fork(
-        before=flush_family_sqlite_stores,
+        before=close_family_sqlite_stores_for_fork,
         after_in_child=_discard_inherited_family_sqlite_state,
     )
 
@@ -2857,9 +2937,12 @@ class _FamilyEntryStore(_FamilySqliteStore[bytes]):
         return cls._ZLIB_MAGIC + zlib.compress(value, 1)
 
     @classmethod
-    def _decode_value(cls, value: bytes) -> bytes:
+    def _decode_value(cls, value: bytes) -> bytes | None:
         if value.startswith(cls._ZLIB_MAGIC):
-            return zlib.decompress(value[len(cls._ZLIB_MAGIC) :])
+            try:
+                return zlib.decompress(value[len(cls._ZLIB_MAGIC) :])
+            except zlib.error:
+                return None
         return value
 
     @classmethod
@@ -2869,7 +2952,17 @@ class _FamilyEntryStore(_FamilySqliteStore[bytes]):
     @classmethod
     def lookup_many(cls, cache_dir: Path, tokens: Sequence[str]) -> dict[str, bytes]:
         raw = cls.lookup_many_encoded(cache_dir, tokens)
-        return {tok: cls._decode_value(val) for tok, val in raw.items()}
+        decoded: dict[str, bytes] = {}
+        bad_tokens: list[str] = []
+        for tok, val in raw.items():
+            body = cls._decode_value(val)
+            if body is None:
+                bad_tokens.append(tok)
+            else:
+                decoded[tok] = body
+        if bad_tokens:
+            cls._evict_tokens(cache_dir, bad_tokens)
+        return decoded
 
     @classmethod
     def _write_pairs(
@@ -4725,11 +4818,18 @@ class EncodedFamilyBatchEntry:
     from_legacy: bool = False
 
     def decode(self) -> CollectedFamilyBatch[object] | None:
-        raw_bytes = (
+        raw_bytes: bytes | None = (
             self.encoded_bytes
             if self.from_legacy
             else _FamilyEntryStore._decode_value(self.encoded_bytes)
         )
+        if raw_bytes is None:
+            if self.context.family_cache_dir is not None:
+                _FamilyEntryStore._evict_tokens(
+                    self.context.family_cache_dir,
+                    (self.identity.cache_token,),
+                )
+            return None
         batch = self.context._decode_raw_batch(raw_bytes, self.family, self.identity)
         if (
             batch is not None

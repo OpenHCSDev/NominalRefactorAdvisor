@@ -5285,7 +5285,7 @@ class AnalysisCacheResolutionAuthority(
         semantic_descent_source: SemanticDescentGraphAnalysisSource,
         report_scope: AnalysisPathScope | None,
         cache_identity_policy: type[AnalysisModuleCacheIdentityPolicy] = DiskBackedAnalysisCacheIdentity,
-        carried_detector_findings: Mapping[str, tuple[RefactorFinding, ...]] | None = None,
+        carry_forward_findings: Callable[[], Mapping[str, tuple[RefactorFinding, ...]]] | None = None,
         prefetched_identity: AnalysisCacheIdentity | None = None,
     ) -> None:
         self._roots = roots
@@ -5299,9 +5299,7 @@ class AnalysisCacheResolutionAuthority(
         self._semantic_descent_source = semantic_descent_source
         self._report_scope = report_scope
         self._cache_identity_policy = cache_identity_policy
-        self._carried_detector_findings = (
-            {} if carried_detector_findings is None else carried_detector_findings
-        )
+        self._carry_forward_findings = carry_forward_findings
         self._prefetched_identity = prefetched_identity
 
     @property
@@ -5321,6 +5319,11 @@ class AnalysisCacheResolutionAuthority(
         cache_identity: AnalysisCacheIdentity,
         analysis_cache: AnalysisFindingCache,
     ) -> IncrementalAnalysisCacheResolver:
+        carried = (
+            {}
+            if self._carry_forward_findings is None
+            else self._carry_forward_findings()
+        )
         return IncrementalAnalysisCacheResolver(
             cache_identity=cache_identity,
             modules=self._modules,
@@ -5329,7 +5332,7 @@ class AnalysisCacheResolutionAuthority(
             analysis_workers=self._analysis_workers,
             semantic_descent_source=self._semantic_descent_source,
             report_scope=self._report_scope,
-            carried_detector_findings=self._carried_detector_findings,
+            carried_detector_findings=carried,
         )
 
     def analyze_without_persistence(self) -> CachedAnalysisResult:
@@ -6706,7 +6709,7 @@ def analyze_modules_with_cache(
     semantic_descent_source: SemanticDescentGraphAnalysisSource | None = None,
     report_scope: AnalysisPathScope | None = None,
     cache_identity_policy: type[AnalysisModuleCacheIdentityPolicy] = DiskBackedAnalysisCacheIdentity,
-    carried_detector_findings: Mapping[str, tuple[RefactorFinding, ...]] | None = None,
+    carry_forward_findings: Callable[[], Mapping[str, tuple[RefactorFinding, ...]]] | None = None,
 ) -> CachedAnalysisResult:
     """Run detector analysis with a persistent finding cache when configured."""
 
@@ -6751,7 +6754,7 @@ def analyze_modules_with_cache(
         ),
         report_scope=report_scope,
         cache_identity_policy=cache_identity_policy,
-        carried_detector_findings=carried_detector_findings,
+        carry_forward_findings=carry_forward_findings,
         prefetched_identity=prefetched_identity,
     )
     return cache_result.cache_status.resolve(authority)

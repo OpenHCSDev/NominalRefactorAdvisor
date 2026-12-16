@@ -17,7 +17,12 @@ from functools import cached_property
 from pathlib import Path
 from typing import ClassVar
 
-from nominal_refactor_advisor.ast_tools import ParsedModule, SourceModule
+from nominal_refactor_advisor.ast_tools import (
+    ParsedModule,
+    SourceModule,
+    is_sqlite_corruption_error,
+    unlink_sqlite_db_files,
+)
 from nominal_refactor_advisor.cli_progress import CliProgress
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.query_ast import (
@@ -119,10 +124,13 @@ class _QuerySummarySqliteStore:
         return cls._COMPRESSED_MAGIC + zlib.compress(raw, level=1)
 
     @classmethod
-    def _decode_blob(cls, payload: bytes | memoryview) -> bytes:
+    def _decode_blob(cls, payload: bytes | memoryview) -> bytes | None:
         raw = bytes(payload)
         if raw.startswith(cls._COMPRESSED_MAGIC):
-            return zlib.decompress(raw[len(cls._COMPRESSED_MAGIC) :])
+            try:
+                return zlib.decompress(raw[len(cls._COMPRESSED_MAGIC) :])
+            except zlib.error:
+                return None
         return raw
 
     @classmethod
@@ -171,7 +179,55 @@ class _QuerySummarySqliteStore:
                 pass
 
     @classmethod
-    def _connect(cls, directory: Path, *, create: bool) -> sqlite3.Connection | None:
+    def _discard_inherited_state(cls) -> None:
+        """Drop parent-PID handles after `os.fork()`."""
+        pid = os.getpid()
+        for key in [k for k in cls._conns if k[0] != pid]:
+            cls._conns.pop(key, None)
+        for key in [k for k in cls._initialized_dbs if k[0] != pid]:
+            cls._initialized_dbs.discard(key)
+
+    @classmethod
+    def _quarantine_corrupted_db(cls, directory: Path) -> None:
+        pid = os.getpid()
+        for key in [k for k in cls._conns if k[0] == pid and k[2] == directory]:
+            conn = cls._conns.pop(key, None)
+            cls._initialized_dbs.discard(key)
+            if conn is not None:
+                try:
+                    conn.close()
+                except sqlite3.Error:
+                    pass
+        unlink_sqlite_db_files(directory / cls._db_filename())
+
+    @classmethod
+    def _evict_keys(
+        cls, directory: Path, bad_keys: Sequence[tuple[str, str]]
+    ) -> None:
+        if not bad_keys:
+            return
+        conn = cls._connect(directory, create=False)
+        if conn is None:
+            return
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.executemany(
+                "DELETE FROM records WHERE bucket = ? AND cache_key = ?",
+                bad_keys,
+            )
+            conn.execute("COMMIT")
+        except sqlite3.Error as exc:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            if is_sqlite_corruption_error(exc):
+                cls._quarantine_corrupted_db(directory)
+
+    @classmethod
+    def _connect(
+        cls, directory: Path, *, create: bool, _retry_on_corruption: bool = True
+    ) -> sqlite3.Connection | None:
         key = (os.getpid(), threading.get_ident(), directory)
         conn = cls._conns.get(key)
         if conn is not None:
@@ -181,7 +237,12 @@ class _QuerySummarySqliteStore:
                     conn.execute("PRAGMA synchronous=NORMAL")
                     conn.execute(cls._SCHEMA_SQL)
                     cls._initialized_dbs.add(key)
-                except sqlite3.Error:
+                except sqlite3.Error as exc:
+                    if _retry_on_corruption and is_sqlite_corruption_error(exc):
+                        cls._quarantine_corrupted_db(directory)
+                        return cls._connect(
+                            directory, create=create, _retry_on_corruption=False
+                        )
                     return None
             return conn
         db_path = directory / cls._db_filename()
@@ -192,7 +253,7 @@ class _QuerySummarySqliteStore:
                 directory.mkdir(parents=True, exist_ok=True)
             conn = sqlite3.connect(str(db_path), timeout=30.0, isolation_level=None)
             conn.execute("PRAGMA busy_timeout=30000")
-            conn.execute("PRAGMA mmap_size=536870912")
+            conn.execute("PRAGMA mmap_size=0")
             conn.execute("PRAGMA cache_size=-65536")
             conn.execute("PRAGMA temp_store=MEMORY")
             if create:
@@ -202,7 +263,15 @@ class _QuerySummarySqliteStore:
                 cls._initialized_dbs.add(key)
             cls._conns[key] = conn
             return conn
-        except (sqlite3.Error, OSError):
+        except sqlite3.Error as exc:
+            if is_sqlite_corruption_error(exc):
+                cls._quarantine_corrupted_db(directory)
+                if create and _retry_on_corruption:
+                    return cls._connect(
+                        directory, create=create, _retry_on_corruption=False
+                    )
+            return None
+        except OSError:
             return None
 
     @classmethod
@@ -218,6 +287,7 @@ class _QuerySummarySqliteStore:
         for bucket, cache_key in keys:
             by_bucket[bucket].append(cache_key)
         found: dict[tuple[str, str], bytes] = {}
+        bad_keys: list[tuple[str, str]] = []
         try:
             for bucket, bucket_keys in by_bucket.items():
                 for start in range(0, len(bucket_keys), cls._CHUNK_SIZE):
@@ -229,9 +299,18 @@ class _QuerySummarySqliteStore:
                         (bucket, *chunk),
                     )
                     for cache_key, payload in rows:
-                        found[(bucket, cache_key)] = cls._decode_blob(payload)
-        except sqlite3.Error:
+                        decoded = cls._decode_blob(payload)
+                        if decoded is None:
+                            bad_keys.append((bucket, cache_key))
+                        else:
+                            found[(bucket, cache_key)] = decoded
+        except sqlite3.Error as exc:
+            if is_sqlite_corruption_error(exc):
+                cls._quarantine_corrupted_db(directory)
+                return {}
             return found
+        if bad_keys:
+            cls._evict_keys(directory, bad_keys)
         return found
 
     @classmethod
@@ -244,9 +323,17 @@ class _QuerySummarySqliteStore:
                 "SELECT payload FROM records WHERE bucket = ? AND cache_key = ?",
                 (bucket, cache_key),
             ).fetchone()
-        except sqlite3.Error:
+        except sqlite3.Error as exc:
+            if is_sqlite_corruption_error(exc):
+                cls._quarantine_corrupted_db(directory)
             return None
-        return None if row is None else cls._decode_blob(row[0])
+        if row is None:
+            return None
+        decoded = cls._decode_blob(row[0])
+        if decoded is None:
+            cls._evict_keys(directory, ((bucket, cache_key),))
+            return None
+        return decoded
 
     @classmethod
     def store_many(
@@ -277,6 +364,9 @@ class _QuerySummarySqliteStore:
                 except sqlite3.Error:
                     pass
                 if attempt == 0:
+                    if is_sqlite_corruption_error(exc):
+                        cls._quarantine_corrupted_db(directory)
+                        continue
                     # Reopen connection cleanly on transient WAL/lock failure before retrying once.
                     key = (os.getpid(), threading.get_ident(), directory)
                     stale = cls._conns.pop(key, None)
@@ -292,6 +382,13 @@ class _QuerySummarySqliteStore:
                 )
                 return False
         return False
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(
+        before=_QuerySummarySqliteStore.close_all,
+        after_in_child=_QuerySummarySqliteStore._discard_inherited_state,
+    )
 
 
 class _ModuleSummaries:
@@ -456,7 +553,12 @@ class _CachedModuleSummaries(_ModuleSummaries):
     def syntax_for(self, inputs: QuerySyntaxInput) -> bytes:
         blob = _QuerySummarySqliteStore.load_one(self.directory, "syntax-v2", inputs.cache_key)
         if blob is not None:
-            return self._decode_record(blob, bytes, f"sqlite:syntax-v2:{inputs.cache_key}")
+            try:
+                return self._decode_record(blob, bytes, f"sqlite:syntax-v2:{inputs.cache_key}")
+            except (pickle.UnpicklingError, EOFError, ValueError, TypeError, AttributeError):
+                _QuerySummarySqliteStore._evict_keys(
+                    self.directory, (("syntax-v2", inputs.cache_key),)
+                )
         path = self._syntax_path(inputs)
         raw_bytes = path.read_bytes()
         raw = self._decode_record(raw_bytes, bytes, path)
@@ -488,7 +590,10 @@ class _CachedModuleSummaries(_ModuleSummaries):
             if not prefetched:
                 blob = _QuerySummarySqliteStore.load_one(self.directory, bucket, cache_key)
             if blob is not None:
-                return self._decode_record(blob, record_type, f"sqlite:{bucket}:{cache_key}")
+                try:
+                    return self._decode_record(blob, record_type, f"sqlite:{bucket}:{cache_key}")
+                except (pickle.UnpicklingError, EOFError, ValueError, TypeError, AttributeError):
+                    _QuerySummarySqliteStore._evict_keys(self.directory, (key,))
             try:
                 raw_bytes = path.read_bytes()
             except FileNotFoundError:
