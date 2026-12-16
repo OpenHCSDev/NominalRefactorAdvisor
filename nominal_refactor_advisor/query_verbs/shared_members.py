@@ -16,10 +16,15 @@ ranked by the copies its hoist deletes, `(classes - 1) × declarations`.
 from __future__ import annotations
 
 import argparse
+import json
+import keyword
+import os
+import re
 from abc import abstractmethod
-from collections import defaultdict
+from collections import defaultdict, deque
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import ClassVar, cast
 
 from metaclass_registry import AutoRegisterMeta
@@ -29,7 +34,11 @@ from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryInd
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_records import LabelledKind, QueryClassRecord
 from nominal_refactor_advisor.query_report_rows import TextReportRow
-from nominal_refactor_advisor.query_verbs.base import MergedSiblingsQueryVerbMixin, SubtreeScopedQueryVerb
+from nominal_refactor_advisor.query_verbs.base import (
+    MergedSiblingsQueryVerbMixin,
+    PlanEmittingQueryMixin,
+    SubtreeScopedQueryVerb,
+)
 
 
 _ENUM_BASE_NAMES = frozenset({"Enum", "IntEnum", "StrEnum", "Flag", "IntFlag", "ReprEnum"})
@@ -101,14 +110,66 @@ class Declaration:
     is_method: bool = False
 
 
+def _pascal_token(raw_name: str) -> str:
+    cleaned = raw_name.strip("_")
+    if not cleaned:
+        return ""
+    if "_" in cleaned:
+        parts = [seg for seg in cleaned.split("_") if seg]
+        joined = "".join(seg[0].upper() + seg[1:] for seg in parts)
+    else:
+        joined = cleaned[0].upper() + cleaned[1:]
+    return re.sub(r"[^0-9A-Za-z]", "", joined)
+
+
+def _to_snake_module(pascal_name: str) -> str:
+    snake = re.sub(r"(?<!^)(?=[A-Z])", "_", pascal_name).lower()
+    return snake or "shared_bases"
+
+
 class SharedKind(LabelledKind, metaclass=AutoRegisterMeta):
     """Which declarations of a class `shared-members` compares; `--kind` names one by label."""
+
+    target_suffix: ClassVar[str] = "Mixin"
 
     @classmethod
     def next_command(cls, declarations: tuple[Declaration, ...], sources: tuple[str, ...], root: str) -> str:
         return ExtractMixinArguments.example_command(
             members=','.join(item.name for item in declarations), sources=','.join(sources), root=root,
         )
+
+    @classmethod
+    def name_tokens(cls, declarations: tuple[Declaration, ...]) -> tuple[str, ...]:
+        tokens: list[str] = []
+        seen: set[str] = set()
+        for item in declarations:
+            tok = _pascal_token(item.name)
+            if tok and tok not in seen:
+                seen.add(tok)
+                tokens.append(tok)
+        return tuple(tokens)
+
+    @classmethod
+    def chain_step_args(
+        cls,
+        declarations: tuple[Declaration, ...],
+        sources: tuple[str, ...],
+        destination: str,
+        *,
+        partial: bool = False,
+    ) -> list[str]:
+        step = [
+            ExtractMixinArguments.verb_name,
+            "--members",
+            ",".join(item.name for item in declarations),
+            "--from",
+            ",".join(sources),
+            "--to",
+            destination,
+        ]
+        if partial:
+            step.append("--partial")
+        return step
 
     @classmethod
     def layout_bucket(
@@ -245,6 +306,7 @@ class BaseKind(SharedKind):
     """Direct bases: equal when they resolve to the same class."""
 
     label = "base"
+    target_suffix = "Composite"
     _UNCOMPOSABLE_BASES: ClassVar[frozenset[str]] = frozenset(
         {"typing.Generic", "typing_extensions.Generic"}
     )
@@ -254,6 +316,28 @@ class BaseKind(SharedKind):
         return ComposeBasesArguments.example_command(
             bases=','.join(item.text for item in declarations), sources=','.join(sources), root=root,
         )
+
+    @classmethod
+    def chain_step_args(
+        cls,
+        declarations: tuple[Declaration, ...],
+        sources: tuple[str, ...],
+        destination: str,
+        *,
+        partial: bool = False,
+    ) -> list[str]:
+        step = [
+            ComposeBasesArguments.verb_name,
+            "--bases",
+            ",".join(item.text for item in declarations),
+            "--from",
+            ",".join(sources),
+            "--to",
+            destination,
+        ]
+        if partial:
+            step.append("--partial")
+        return step
 
     @classmethod
     def declarations(
@@ -397,6 +481,143 @@ class SharedDeclarations:
         path = self.index.module_source_path(record.owner_module)
         return f'{path}:{record.local_qualname}'
 
+    def _transitive_internal_imports(
+        self,
+        module_name: str,
+        cache: dict[str, frozenset[str]],
+    ) -> frozenset[str]:
+        cached = cache.get(module_name)
+        if cached is not None:
+            return cached
+        seen: set[str] = set()
+        queue: deque[str] = deque()
+        start_mod = self.index.modules_by_name.get(module_name)
+        if start_mod is not None:
+            for dep in start_mod.all_internal_imports:
+                if dep != module_name and dep not in seen:
+                    seen.add(dep)
+                    queue.append(dep)
+        while queue:
+            cur = queue.popleft()
+            mod = self.index.modules_by_name.get(cur)
+            if mod is None:
+                continue
+            for dep in mod.all_internal_imports:
+                if dep != module_name and dep not in seen:
+                    seen.add(dep)
+                    queue.append(dep)
+        result = frozenset(seen)
+        cache[module_name] = result
+        return result
+
+    def _synthesize_target_name(
+        self,
+        declarations: tuple[Declaration, ...],
+        used_names: set[str],
+    ) -> str:
+        tokens = self.kind.name_tokens(declarations)
+        stem_parts: list[str] = []
+        total_len = 0
+        for tok in tokens:
+            if len(stem_parts) >= 2 and total_len + len(tok) > 40:
+                break
+            stem_parts.append(tok)
+            total_len += len(tok)
+        stem = "".join(stem_parts) or "Shared"
+        suffix = self.kind.target_suffix
+        base_name = stem if stem.endswith(suffix) else f"{stem}{suffix}"
+        if not base_name.isidentifier() or keyword.iskeyword(base_name):
+            base_name = f"Shared{suffix}"
+        candidate = base_name
+        counter = 2
+        while candidate in used_names:
+            candidate = f"{base_name}{counter}"
+            counter += 1
+        used_names.add(candidate)
+        return candidate
+
+    def _destination_and_ordered_sources(
+        self,
+        classes: tuple[str, ...],
+        target_name: str,
+        import_cache: dict[str, frozenset[str]],
+    ) -> tuple[Path, tuple[str, ...]]:
+        by_module: dict[str, list[str]] = defaultdict(list)
+        for fqn in classes:
+            by_module[self.index.classes_by_fqn[fqn].owner_module].append(fqn)
+        src_mods = frozenset(by_module)
+        if len(src_mods) == 1:
+            only_mod = next(iter(src_mods))
+            return (
+                Path(self.index.module_source_path(only_mod)),
+                tuple(self._selector(fqn) for fqn in classes),
+            )
+        cycle_free = [
+            mod_name
+            for mod_name in src_mods
+            if not (self._transitive_internal_imports(mod_name, import_cache) & (src_mods - {mod_name}))
+        ]
+        if cycle_free:
+            anchor_mod = min(
+                cycle_free,
+                key=lambda m: (
+                    -len(by_module[m]),
+                    self.index.relpath(self.index.module_source_path(m)),
+                ),
+            )
+            anchor_fqns = by_module[anchor_mod]
+            anchor_set = frozenset(anchor_fqns)
+            ordered_fqns = (*anchor_fqns, *(fqn for fqn in classes if fqn not in anchor_set))
+            return (
+                Path(self.index.module_source_path(anchor_mod)),
+                tuple(self._selector(fqn) for fqn in ordered_fqns),
+            )
+        parent_dirs = [str(Path(self.index.module_source_path(m)).parent) for m in src_mods]
+        common_dir = Path(os.path.commonpath(parent_dirs))
+        return (
+            common_dir / f"{_to_snake_module(target_name)}.py",
+            tuple(self._selector(fqn) for fqn in classes),
+        )
+
+    def chain_steps(
+        self,
+        blocks: Sequence[SharedBlock],
+        *,
+        limit: ResultLimit,
+    ) -> list[list[str]]:
+        """Emit ready-to-run `nra codemod chain` step arrays for top non-overlapping blocks."""
+        used_names: set[str] = {
+            record.local_qualname.rsplit(".", 1)[-1]
+            for record in self.index.classes_by_fqn.values()
+        }
+        for mod in self.index.modules:
+            for sym in mod.symbols:
+                if "." not in sym.local_qualname:
+                    used_names.add(sym.local_qualname)
+        import_cache: dict[str, frozenset[str]] = {}
+        claimed_cells: set[tuple[str, Declaration]] = set()
+        steps: list[list[str]] = []
+        for block in blocks:
+            if limit.full(len(steps)):
+                break
+            cells = {(cls_fqn, decl) for cls_fqn in block.classes for decl in block.declarations}
+            if cells & claimed_cells:
+                continue
+            target_name = self._synthesize_target_name(block.declarations, used_names)
+            dest_path, ordered_sources = self._destination_and_ordered_sources(
+                block.classes, target_name, import_cache
+            )
+            steps.append(
+                self.kind.chain_step_args(
+                    block.declarations,
+                    ordered_sources,
+                    f"{dest_path}:{target_name}",
+                    partial=len(block.classes) >= 3,
+                )
+            )
+            claimed_cells |= cells
+        return steps
+
     def _location(self, fqn: str) -> str:
         return SharedMembersQueryVerb.location(self.index, self.index.classes_by_fqn[fqn])
 
@@ -421,7 +642,9 @@ class SharedDeclarations:
         return tuple(owners), frozenset(covered)
 
 
-class SharedMembersQueryVerb(MergedSiblingsQueryVerbMixin, SubtreeScopedQueryVerb):
+class SharedMembersQueryVerb(
+    PlanEmittingQueryMixin, MergedSiblingsQueryVerbMixin, SubtreeScopedQueryVerb
+):
     verb_name = "shared-members"
     help_text = (
         "Declarations several classes each write (single-repo or --with cross-repo): "
@@ -445,6 +668,16 @@ class SharedMembersQueryVerb(MergedSiblingsQueryVerbMixin, SubtreeScopedQueryVer
             default=2,
             help="Shared declarations a block needs (default: 2)",
         )
+        parser.add_argument(
+            "--emit-chain",
+            "--emit-plan",
+            dest="emit_plan",
+            action="store_true",
+            help=(
+                "Emit a ready-to-run JSON plan (`{'steps': [...]}`) of top non-overlapping "
+                "blocks pipeable straight into `nra codemod chain --skip-unproved --plan -`"
+            ),
+        )
         ResultLimit.add_argument(parser, default=20, what="Blocks")
 
     @staticmethod
@@ -460,6 +693,21 @@ class SharedMembersQueryVerb(MergedSiblingsQueryVerbMixin, SubtreeScopedQueryVer
         ]
         grid = SharedDeclarations(index, args.kind, classes)
         blocks = grid.blocks(args.min_declarations)
+        if args.emit_plan:
+            steps = grid.chain_steps(blocks, limit=args.limit)
+            plan_payload: dict[str, object] = {
+                "root": str(index.root),
+                "kind": args.kind.label,
+                "in_subtrees": list(cls.scoped_subtrees(args)),
+                "steps": steps,
+                "chain_command": (
+                    f"nra codemod chain --root {index.root} --skip-unproved --plan -"
+                ),
+            }
+            return QueryResult.from_lines(
+                [json.dumps({"steps": steps}, indent=2)],
+                plan_payload,
+            )
         lines = [
             cls.heading(index, args),
             (

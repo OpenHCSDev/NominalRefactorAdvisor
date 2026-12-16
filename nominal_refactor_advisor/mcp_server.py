@@ -176,6 +176,7 @@ class _NraQueryToolArgs:
     cross_module: bool
     kind: str
     min_declarations: int | None
+    emit_chain: bool
     unused_days: float | None
     repo: str
     db: str
@@ -262,6 +263,8 @@ class _NraQueryToolArgs:
             argv.extend(("--kind", self.kind))
         if self.min_declarations is not None:
             argv.extend(("--min-declarations", str(self.min_declarations)))
+        if self.emit_chain:
+            argv.append("--emit-chain")
         if self.unused_days is not None:
             argv.extend(("--unused-days", str(self.unused_days)))
         if self.repo:
@@ -365,6 +368,7 @@ def _decode_query_args(
         cross_module=_optional_bool(raw, "cross_module", False),
         kind=_optional_str(raw, "kind", "").strip(),
         min_declarations=_optional_int(raw, "min_declarations"),
+        emit_chain=_optional_bool(raw, "emit_chain", False),
         unused_days=_optional_float(raw, "unused_days"),
         repo=_optional_str(raw, "repo", "").strip(),
         db=_optional_str(raw, "db", "").strip(),
@@ -609,6 +613,14 @@ def _query_item_properties(
         "min_declarations": {
             "type": "integer",
             "description": "Minimum shared declarations per block for `shared-members`.",
+        },
+        "emit_chain": {
+            "type": "boolean",
+            "default": False,
+            "description": (
+                "For `shared-members`: emit a ready-to-run JSON `steps` plan pipeable into "
+                "`nra codemod chain --skip-unproved --plan -`."
+            ),
         },
         "unused_days": {
             "type": "number",

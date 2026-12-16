@@ -752,6 +752,9 @@ def _is_typed_dict_class(raw_bases: Sequence[str], resolved_bases: Sequence[str]
     )
 
 
+_TYPED_DICT_FIELD_KINDS: frozenset[str] = frozenset({"field", "attribute", "class_var"})
+
+
 def _dto_typed_fields(index: RepositoryQueryIndex, fqn: str) -> frozenset[tuple[str, str]]:
     record = index.classes_by_fqn.get(fqn)
     if record is None:
@@ -778,9 +781,43 @@ def _dto_typed_fields(index: RepositoryQueryIndex, fqn: str) -> frozenset[tuple[
             pairs.add((fname, ftype))
         if not pairs:
             for member in record.members:
-                if len(member) >= 2 and member[1] in ("field", "attribute", "class_var"):
+                if len(member) >= 2 and member[1] in _TYPED_DICT_FIELD_KINDS:
                     pairs.add((member[0], "Any"))
     return frozenset(pairs)
+
+
+def _ancestor_declared_field_names(
+    index: RepositoryQueryIndex,
+    fqn: str,
+    cache: dict[str, frozenset[str]],
+) -> frozenset[str]:
+    cached = cache.get(fqn)
+    if cached is not None:
+        return cached
+    rec = index.classes_by_fqn.get(fqn)
+    if rec is None:
+        result: frozenset[str] = frozenset()
+    else:
+        names = {dc_field[0] for dc_field in rec.dataclass_fields}
+        if _is_typed_dict_class(rec.raw_bases, rec.resolved_bases):
+            names.update(index.class_member_types(fqn).keys())
+            for member in rec.members:
+                if len(member) >= 2 and member[1] in _TYPED_DICT_FIELD_KINDS:
+                    names.add(member[0])
+        result = frozenset(names)
+    cache[fqn] = result
+    return result
+
+
+def _common_ancestor_field_names(
+    index: RepositoryQueryIndex,
+    ancestors: Iterable[str],
+    cache: dict[str, frozenset[str]],
+) -> set[str]:
+    inherited: set[str] = set()
+    for anc in ancestors:
+        inherited.update(_ancestor_declared_field_names(index, anc, cache))
+    return inherited
 
 
 def find_dto_overlap_clusters(
@@ -819,6 +856,7 @@ def find_dto_overlap_clusters(
         if len(ids) >= 2:
             pair_shared_names.update(combinations(ids, 2))
     mro_cache: dict[int, frozenset[str]] = {}
+    anc_field_cache: dict[str, frozenset[str]] = {}
     for (idx_a, idx_b), shared_name_count in pair_shared_names.items():
         if shared_name_count < min_shared:
             continue
@@ -836,15 +874,35 @@ def find_dto_overlap_clusters(
             mro_cache[idx_b] = mro_b
         if fqn_a in mro_b:
             continue
-        shared_typed_count = len(fields_a & fields_b)
+        common_ancestors = (mro_a & mro_b) - {fqn_a, fqn_b}
+        inherited_common = (
+            _common_ancestor_field_names(index, common_ancestors, anc_field_cache)
+            if common_ancestors
+            else set()
+        )
+        if inherited_common:
+            pair_fields_a = frozenset((n, t) for n, t in fields_a if n not in inherited_common)
+            pair_fields_b = frozenset((n, t) for n, t in fields_b if n not in inherited_common)
+            pair_names_a = name_sets[idx_a] - inherited_common
+            pair_names_b = name_sets[idx_b] - inherited_common
+            pair_shared_name_count = len(pair_names_a & pair_names_b)
+            if pair_shared_name_count < min_shared:
+                continue
+        else:
+            pair_fields_a = fields_a
+            pair_fields_b = fields_b
+            pair_names_a = name_sets[idx_a]
+            pair_names_b = name_sets[idx_b]
+            pair_shared_name_count = shared_name_count
+        shared_typed_count = len(pair_fields_a & pair_fields_b)
         if shared_typed_count >= min_shared:
-            union_typed_count = len(fields_a) + len(fields_b) - shared_typed_count
+            union_typed_count = len(pair_fields_a) + len(pair_fields_b) - shared_typed_count
             jaccard = shared_typed_count / union_typed_count if union_typed_count else 0.0
             if jaccard < min_jaccard:
                 continue
         else:
-            union_name_count = len(name_sets[idx_a]) + len(name_sets[idx_b]) - shared_name_count
-            name_jacc = shared_name_count / union_name_count if union_name_count else 0.0
+            union_name_count = len(pair_names_a) + len(pair_names_b) - pair_shared_name_count
+            name_jacc = pair_shared_name_count / union_name_count if union_name_count else 0.0
             if name_jacc < min_jaccard:
                 continue
             jaccard = name_jacc
@@ -873,10 +931,19 @@ def find_dto_overlap_clusters(
         comp.sort()
         if target_filter and not any(target_filter in c for c in comp):
             continue
-        field_sets = [fields_by_fqn[c] for c in comp]
+        comp_common_ancestors = set.intersection(*(set(index.c3_mro(c)[1:]) for c in comp))
+        comp_inherited = (
+            _common_ancestor_field_names(index, comp_common_ancestors, anc_field_cache)
+            if comp_common_ancestors
+            else set()
+        )
+        field_sets = [
+            frozenset((n, t) for n, t in fields_by_fqn[c] if n not in comp_inherited)
+            for c in comp
+        ]
         shared = set.intersection(*(set(s) for s in field_sets))
         union = set.union(*(set(s) for s in field_sets))
-        if not shared:
+        if len(shared) < min_shared:
             comp_name_sets: list[set[str]] = [{n for n, _t in s} for s in field_sets]
             shared_names_only = sorted(set.intersection(*comp_name_sets))
             diff_names_only = sorted(set.union(*comp_name_sets) - set(shared_names_only))
