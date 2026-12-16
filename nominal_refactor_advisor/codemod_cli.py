@@ -95,6 +95,9 @@ from nominal_refactor_advisor.refactors.collapse_namespace_class import (
     CollapseNamespaceClassOperation,
 )
 from nominal_refactor_advisor.refactors.collapse_protocol import CollapseProtocolOperation
+from nominal_refactor_advisor.refactors.collapse_shadow_enum import (
+    CollapseShadowEnumStrategyOperation,
+)
 from nominal_refactor_advisor.refactors.collapse_wrapper import (
     CollapseSingleCallerWrapperOperation,
 )
@@ -2903,6 +2906,25 @@ class CollapseSingleCallerWrapperCodemodVerb(SingleOperationCodemodVerb):
     @classmethod
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
         return CollapseSingleCallerWrapperOperation(
+            target=_qualified_rewrite_target(args.target_file, args.target_class)
+        )
+
+
+class CollapseShadowEnumStrategyCodemodVerb(SingleOperationCodemodVerb):
+    verb_name = "collapse-shadow-enum-strategy"
+    help_text = (
+        "Fold a stateless shadow-enum strategy hierarchy directly onto its mirrored Enum, "
+        "rewrite lookup callers, and delete the shadow classes (IMPL-2 / P166)"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target_file", help="Python file declaring the shadow-enum strategy base class")
+        parser.add_argument("target_class", help="Qualname of the shadow-enum strategy base class to collapse")
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return CollapseShadowEnumStrategyOperation(
             target=_qualified_rewrite_target(args.target_file, args.target_class)
         )
 

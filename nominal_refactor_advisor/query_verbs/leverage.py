@@ -31,6 +31,11 @@ from nominal_refactor_advisor.refactors.collapse_protocol import (
     _ContractBodyInspector,
     _has_dataclass_decorator,
 )
+from nominal_refactor_advisor.refactors.collapse_shadow_enum import (
+    _ClassDefCollector,
+    _module_all_exported_names,
+    extract_enum_key_bindings_from_class_node,
+)
 from nominal_refactor_advisor.refactors.collapse_wrapper import (
     _ExternalAttrScanner,
     screen_single_caller_wrapper_candidate,
@@ -232,6 +237,20 @@ class SingleCallerWrapperCollapseRow(ClassCollapseRow):
 
     def chain_step(self) -> tuple[str, ...]:
         return ("collapse-single-caller-wrapper", self.file_path, self.local_qualname)
+
+
+@dataclass(frozen=True)
+class ShadowEnumStrategyCollapseRow(ClassCollapseRow):
+    """Stateless shadow-enum strategy hierarchy collapsible onto its mirrored Enum (`-(N+1)` classes)."""
+
+    enum_qualname: str
+    key_attribute: str
+    leaf_count: int
+    total_enum_members: int
+    deleted_class_specs: tuple[str, ...]
+
+    def chain_step(self) -> tuple[str, ...]:
+        return ("collapse-shadow-enum-strategy", self.file_path, self.local_qualname)
 
 
 @dataclass(frozen=True)
@@ -2692,6 +2711,170 @@ def _find_single_caller_wrapper_collapses(
     return rows
 
 
+_SHADOW_ENUM_BASE_NAMES: frozenset[str] = frozenset(
+    {"Enum", "IntEnum", "StrEnum", "Flag", "IntFlag"}
+)
+_SHADOW_ENUM_ALLOWED_ROOT_BASES: frozenset[str] = frozenset(
+    {"ABC", "Generic", "EnumKeyedStrategyMixin", "KeyedAutoRegistry", "object"}
+)
+
+
+def _find_shadow_enum_strategy_collapses(
+    index: RepositoryQueryIndex,
+    subtrees: Sequence[str],
+    siblings: Sequence[RepositoryQueryIndex],
+) -> list[ShadowEnumStrategyCollapseRow]:
+    """Fast indexed discovery of same-file stateless shadow-enum strategies collapsible onto their Enum."""
+    del siblings
+    enums_by_module: dict[str, dict[str, tuple[QueryClassRecord, frozenset[str]]]] = {}
+    for cls_rec in index.classes_by_fqn.values():
+        if not any(
+            raw_base.split("[", 1)[0].rsplit(".", 1)[-1] in _SHADOW_ENUM_BASE_NAMES
+            for raw_base in cls_rec.raw_bases
+        ):
+            continue
+        member_names = frozenset(
+            m[0] for m in cls_rec.members if m[1] in ("attr", "field") and not m[0].startswith("_")
+        )
+        if len(member_names) < 2:
+            continue
+        enums_by_module.setdefault(cls_rec.owner_module, {})[cls_rec.local_qualname] = (
+            cls_rec,
+            member_names,
+        )
+    if not enums_by_module:
+        return []
+
+    descendants: dict[str, list[QueryClassRecord]] = {}
+    for cls_rec in index.classes_by_fqn.values():
+        for anc_fqn in index.c3_mro(cls_rec.fqn)[1:]:
+            if anc_fqn in index.classes_by_fqn:
+                descendants.setdefault(anc_fqn, []).append(cls_rec)
+
+    parsed_cache: dict[str, tuple[str, ast.Module] | None] = {}
+    candidates: list[tuple[ShadowEnumStrategyCollapseRow, frozenset[str], int]] = []
+
+    for base_fqn, desc_list in descendants.items():
+        base_rec = index.classes_by_fqn[base_fqn]
+        if "." in base_rec.local_qualname:
+            continue
+        mod_enums = enums_by_module.get(base_rec.owner_module)
+        if not mod_enums or base_rec.local_qualname in mod_enums:
+            continue
+        src_path = index.module_source_path(base_rec.owner_module)
+        rel_path = index.relpath(src_path)
+        if subtrees and not matches_subtrees(rel_path, subtrees):
+            continue
+        if any(
+            raw_base.split("[", 1)[0].rsplit(".", 1)[-1] not in _SHADOW_ENUM_ALLOWED_ROOT_BASES
+            for raw_base in base_rec.raw_bases
+        ):
+            continue
+        if any(desc.owner_module != base_rec.owner_module for desc in desc_list):
+            continue
+        leaves = [
+            desc for desc in desc_list
+            if not descendants.get(desc.fqn) and not desc.is_abstract
+        ]
+        if len(leaves) < 2:
+            continue
+        if any(
+            bool(rec.dataclass_fields)
+            or any(m[0] in ("__init__", "__new__", "__post_init__") for m in rec.members)
+            for rec in (base_rec, *desc_list)
+        ):
+            continue
+
+        if src_path not in parsed_cache:
+            parsed_cache[src_path] = _parse_module_source_safe(src_path)
+        parsed = parsed_cache[src_path]
+        if parsed is None:
+            continue
+        _src_text, tree = parsed
+        exported_all = _module_all_exported_names(tree)
+        if exported_all and any(
+            rec.local_qualname in exported_all for rec in (base_rec, *desc_list)
+        ):
+            continue
+        nodes_by_line = {
+            node.lineno: node for node in _ClassDefCollector.collect(tree)
+        }
+        enum_lookup = {q: q for q in mod_enums}
+        for q in list(mod_enums):
+            if "." not in q:
+                enum_lookup[q] = q
+
+        bindings: dict[tuple[str, str], set[str]] = {}
+        for leaf in leaves:
+            leaf_node = nodes_by_line.get(leaf.start_line)
+            if leaf_node is None:
+                continue
+            for attr_name, enum_q, member_name in extract_enum_key_bindings_from_class_node(
+                leaf_node, enum_lookup
+            ):
+                if member_name in mod_enums[enum_q][1]:
+                    bindings.setdefault((attr_name, enum_q), set()).add(member_name)
+
+        leaf_fqn_set = frozenset(leaf.fqn for leaf in leaves)
+        for (attr_name, enum_q), members in bindings.items():
+            if len(members) != len(leaves):
+                continue
+            total_enum_members = len(mod_enums[enum_q][1])
+            if len(leaves) != total_enum_members and not (
+                total_enum_members >= 3 and len(leaves) == total_enum_members - 1
+            ):
+                continue
+            deleted_recs = (base_rec, *desc_list)
+            deleted_count = len(deleted_recs)
+            total_hierarchy_loc = sum(
+                max(rec.line_span[1] - rec.line_span[0] + 1, 3) for rec in deleted_recs
+            )
+            est_saved = max(total_hierarchy_loc // 2, deleted_count * 6)
+            deleted_specs = tuple(f"{src_path}:{rec.local_qualname}" for rec in deleted_recs)
+            row = ShadowEnumStrategyCollapseRow(
+                location=f"{rel_path}:{base_rec.start_line}",
+                estimated_net_loc=-est_saved,
+                net_classes=-deleted_count,
+                cls_fqn=base_rec.fqn,
+                file_path=src_path,
+                local_qualname=base_rec.local_qualname,
+                command=(
+                    f"nra codemod collapse-shadow-enum-strategy --root {index.root} "
+                    f"{rel_path} {base_rec.local_qualname}"
+                ),
+                enum_qualname=enum_q,
+                key_attribute=attr_name,
+                leaf_count=len(leaves),
+                total_enum_members=total_enum_members,
+                deleted_class_specs=deleted_specs,
+            )
+            candidates.append((row, leaf_fqn_set, len(index.c3_mro(base_fqn))))
+
+    if not candidates:
+        return []
+    by_exact: dict[tuple[frozenset[str], str, str], list[tuple[ShadowEnumStrategyCollapseRow, frozenset[str], int]]] = {}
+    for item in candidates:
+        row, leaf_set, _depth = item
+        by_exact.setdefault((leaf_set, row.key_attribute, row.enum_qualname), []).append(item)
+    deduped = [
+        min(group, key=lambda item: (item[2], item[0].cls_fqn))
+        for group in by_exact.values()
+    ]
+    rows = [
+        row
+        for row, leaf_set, _depth in deduped
+        if not any(
+            other_row is not row
+            and other_row.key_attribute == row.key_attribute
+            and other_row.enum_qualname == row.enum_qualname
+            and leaf_set < other_leaf_set
+            for other_row, other_leaf_set, _other_depth in deduped
+        )
+    ]
+    rows.sort(key=lambda r: (r.net_classes, r.estimated_net_loc, r.cls_fqn))
+    return rows
+
+
 _FAST_CHAIN_VERBS: frozenset[str] = frozenset(
     {
         "delete-dead-module",
@@ -2701,6 +2884,7 @@ _FAST_CHAIN_VERBS: frozenset[str] = frozenset(
         "collapse-mixin",
         "collapse-namespace-class",
         "collapse-single-caller-wrapper",
+        "collapse-shadow-enum-strategy",
         "collapse-hollow-subclasses",
         "merge-parallel-classes",
     }
@@ -2797,7 +2981,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 "Comma-separated subset of chain verbs for --emit-chain "
                 "(delete-dead-module,dissolve,inline-thin-module,collapse-phantom-abc,"
                 "collapse-mixin,collapse-namespace-class,collapse-single-caller-wrapper,"
-                "collapse-hollow-subclasses,merge-parallel-classes,"
+                "collapse-shadow-enum-strategy,collapse-hollow-subclasses,merge-parallel-classes,"
                 "extract-mixin,delete-member,inline-forwarder)"
             ),
         )
@@ -2818,7 +3002,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 "Restrict --emit-chain to fast zero-mypy module/class collapse verbs "
                 "(delete-dead-module, dissolve, inline-thin-module, collapse-phantom-abc, "
                 "collapse-mixin, collapse-namespace-class, collapse-single-caller-wrapper, "
-                "collapse-hollow-subclasses, merge-parallel-classes)"
+                "collapse-shadow-enum-strategy, collapse-hollow-subclasses, merge-parallel-classes)"
             ),
         )
         parser.add_argument(
@@ -2899,6 +3083,11 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         single_caller_wrappers = (
             _find_single_caller_wrapper_collapses(index, normalized_subtrees, siblings)
             if "collapse-single-caller-wrapper" in allowed_verbs
+            else []
+        )
+        shadow_enum_strategies = (
+            _find_shadow_enum_strategy_collapses(index, normalized_subtrees, siblings)
+            if "collapse-shadow-enum-strategy" in allowed_verbs
             else []
         )
         hollow_subclass_collapses = (
@@ -3028,6 +3217,16 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 confidence_bonus=sw.confidence_bonus,
             )
             phase1_dropped_specs.add(f"{sw.file_path}:{sw.local_qualname}")
+        for se in shadow_enum_strategies:
+            _add_candidate(
+                1,
+                se.chain_step(),
+                verb="collapse-shadow-enum-strategy",
+                net_loc=se.estimated_net_loc,
+                net_classes=se.net_classes,
+                confidence_bonus=15,
+            )
+            phase1_dropped_specs.update(se.deleted_class_specs)
         for hc in hollow_subclass_collapses:
             _add_candidate(
                 1,
@@ -3116,6 +3315,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             "collapse-mixin": 0,
             "collapse-namespace-class": 0,
             "collapse-single-caller-wrapper": 0,
+            "collapse-shadow-enum-strategy": 0,
             "collapse-hollow-subclasses": 0,
             "merge-parallel-classes": 0,
             "delete-member": 0,
@@ -3251,6 +3451,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         single_consumer_collapses = _find_single_consumer_collapses(index, subtrees, siblings)
         namespace_class_collapses = _find_namespace_class_collapses(index, subtrees, siblings)
         single_caller_wrappers = _find_single_caller_wrapper_collapses(index, subtrees, siblings)
+        shadow_enum_strategies = _find_shadow_enum_strategy_collapses(index, subtrees, siblings)
         scoped_classes = [
             record
             for record in index.classes_by_fqn.values()
@@ -3439,6 +3640,19 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 f"single-caller wrapper ({sw.collapse_mode}, {sw.class_loc}L)",
                 sw.command,
             )
+        for se in shadow_enum_strategies:
+            _add_collapse(
+                "collapse_shadow_enum_strategy",
+                f"{se.local_qualname} -> {se.enum_qualname}",
+                se.location,
+                se.estimated_net_loc,
+                se.net_classes,
+                (
+                    f"stateless shadow-enum strategy ({se.leaf_count}/{se.total_enum_members} "
+                    f"leaves via `{se.key_attribute}` -> fold onto Enum)"
+                ),
+                se.command,
+            )
         for fwd in pure_forwarders:
             _add_collapse(
                 "inline_forwarder",
@@ -3471,6 +3685,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             and not single_consumer_collapses
             and not namespace_class_collapses
             and not single_caller_wrappers
+            and not shadow_enum_strategies
             and not pure_forwarders
             and not shared_member_hoists
             and not dto_overlaps
@@ -3500,6 +3715,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 f"single_consumer_collapses={len(single_consumer_collapses)} | "
                 f"namespace_class_collapses={len(namespace_class_collapses)} | "
                 f"single_caller_wrappers={len(single_caller_wrappers)} | "
+                f"shadow_enum_strategies={len(shadow_enum_strategies)} | "
                 f"pure_forwarders={len(pure_forwarders)} | "
                 f"shared_member_hoists={len(shared_member_hoists)} | "
                 f"dto_converter_clusters={len(dto_overlaps) + len(converter_chains)} | "
@@ -3649,6 +3865,9 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 ],
                 "single_caller_wrappers": [
                     row.to_payload() for row in shown.take(single_caller_wrappers)
+                ],
+                "shadow_enum_strategies": [
+                    row.to_payload() for row in shown.take(shadow_enum_strategies)
                 ],
                 "pure_forwarders": [
                     row.to_payload() for row in shown.take(pure_forwarders)

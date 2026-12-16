@@ -124,6 +124,10 @@ from nominal_refactor_advisor.refactors.collapse_namespace_class import (
 from nominal_refactor_advisor.refactors.collapse_protocol import (
     CollapseProtocolOperation as CollapseProtocolOperation,
 )
+from nominal_refactor_advisor.refactors.collapse_shadow_enum import (
+    CollapseShadowEnumStrategyOperation as CollapseShadowEnumStrategyOperation,
+    collapse_shadow_enum_strategy_operation as collapse_shadow_enum_strategy_operation,
+)
 from nominal_refactor_advisor.refactors.collapse_wrapper import (
     CollapseSingleCallerWrapperOperation as CollapseSingleCallerWrapperOperation,
 )
