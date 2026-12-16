@@ -36,6 +36,7 @@ import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from functools import partial, wraps
 from importlib import import_module
@@ -76,6 +77,7 @@ from nominal_refactor_advisor.heavy_run_zygote import (
     InterruptJob,
     RunJob,
     StopZygote,
+    Zygote,
     ZygoteCommand,
     ZygoteReply,
     ZygoteReplyTarget,
@@ -83,6 +85,14 @@ from nominal_refactor_advisor.heavy_run_zygote import (
 )
 from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.operation_receipts import HeavyOutcome, ReceiptJournal
+from nominal_refactor_advisor.resident_analyzer import (
+    ResidentAnalyzer,
+    start_resident_analyzer,
+)
+from nominal_refactor_advisor.resident_store import (
+    ExecutionArgv,
+    ExecutionWorkingDirectory,
+)
 from nominal_refactor_advisor.result_reuse import ResultReuse
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
 
@@ -99,8 +109,8 @@ class HeavyRun:
     30923, checked every spawn)."""
 
     lock_name: ClassVar[str] = "heavy-run.lock"
-    _depth: ClassVar[int] = 0
-    """Heavy runs this process is inside: a heavy entry point called within one runs inline."""
+    _depth: ClassVar[ContextVar[int]] = ContextVar("nra_heavy_run_depth", default=0)
+    """Heavy runs this thread/process is inside: a heavy entry point called within one runs inline."""
 
     @classmethod
     def lock_path(cls) -> Path:
@@ -110,23 +120,23 @@ class HeavyRun:
 
     @classmethod
     def holding(cls) -> bool:
-        return cls._depth > 0
+        return cls._depth.get() > 0
 
     @classmethod
     @contextmanager
     def entered(cls) -> Iterator[None]:
         """Inside a heavy run already admitted: the server's worker, or the holder of `held`."""
-        cls._depth += 1
+        token = cls._depth.set(cls._depth.get() + 1)
         try:
             yield
         finally:
-            cls._depth -= 1
+            cls._depth.reset(token)
 
     @classmethod
     @contextmanager
     def held(cls) -> Iterator[None]:
         """The host lock, for a heavy run no server admitted (`RunsHere`)."""
-        if cls._depth:
+        if cls._depth.get() > 0:
             with cls.entered():
                 yield
             return
@@ -172,6 +182,75 @@ def _run_in_this_process(request: HeavyRequest) -> HeavyAnswer:
         os.chdir(saved_cwd)
 
 
+def _run_in_resident_process(request: HeavyRequest) -> HeavyAnswer:
+    """Run `request` inside a worker thread of the shared resident analyzer with ContextVar isolation."""
+    with (
+        ExecutionWorkingDirectory.activated(request.cwd),
+        ExecutionArgv.activated(request.argv),
+        HeavyRun.entered(),
+        ReceiptJournal.default().read_inputs(request.operation).activated(),
+    ):
+        return HeavyAnswer.capture(request.invoke)
+
+
+@dataclass
+class _WorkerBackend:
+    """One child worker process (either the fork `Zygote` or the shared `ResidentAnalyzer`)."""
+
+    name: str
+    starter: Callable[[], tuple[int, Connection]]
+    pid: int
+    conn: Connection
+    dead: bool = False
+
+    def send(self, command: ZygoteCommand[HeavyRequest, HeavyAnswer]) -> bool:
+        try:
+            self.conn.send(command)
+        except (BrokenPipeError, EOFError, OSError):
+            return False
+        return True
+
+    def respawn(self) -> None:
+        old_pid, old_conn = self.pid, self.conn
+        try:
+            old_conn.close()
+        except OSError:
+            pass
+        try:
+            os.waitpid(old_pid, os.WNOHANG)
+        except ChildProcessError:
+            pass
+        self.pid, self.conn = self.starter()
+        self.dead = False
+
+    def terminate_wedged(self, execution_id: str, timeout_seconds: float) -> None:
+        logging.getLogger(__name__).error(
+            "%s PID %d did not respond to InterruptJob(%s) within %.1fs; terminating it",
+            self.name,
+            self.pid,
+            execution_id,
+            timeout_seconds,
+        )
+        try:
+            os.kill(self.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            self.conn.close()
+        except OSError:
+            pass
+
+    def reap_and_close(self) -> None:
+        try:
+            os.waitpid(self.pid, 0)
+        except ChildProcessError:
+            pass
+        try:
+            self.conn.close()
+        except OSError:
+            pass
+
+
 @dataclass(frozen=True)
 class HeavyRunConfig(ZMQConfig):
     """The server's address, one per code/environment and cache home, apart from OpenHCS's.
@@ -213,62 +292,77 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
     interrupt_timeout_seconds: ClassVar[float] = 5.0
     kept_reports: ClassVar[int] = 4
     kept_baselines: ClassVar[int] = 8
+    resident_kept_reports: ClassVar[int] = 16
+    resident_kept_baselines: ClassVar[int] = 64
     queue_threads: ClassVar[int] = 8
 
     def __init__(self) -> None:
         self._lifetime = CoordinatorLifetime.running()
         code_identity()
-        self._zygote_pid, self._zygote = start_zygote(
-            _run_in_this_process, HeavyAnswer.failed, self._warm_zygote
+        zygote_starter = partial(
+            start_zygote, _run_in_this_process, HeavyAnswer.failed, self._warm_zygote
         )
-        self._zygote_dead = False
+        resident_starter = partial(
+            start_resident_analyzer,
+            _run_in_resident_process,
+            HeavyAnswer.failed,
+            self._warm_resident,
+        )
+        zygote_pid, zygote_conn = zygote_starter()
+        resident_pid, resident_conn = resident_starter()
+        self._zygote_backend = _WorkerBackend(
+            Zygote.__name__, zygote_starter, zygote_pid, zygote_conn
+        )
+        self._resident_backend = _WorkerBackend(
+            ResidentAnalyzer.__name__, resident_starter, resident_pid, resident_conn
+        )
         self._stopping = False
         super().__init__(config=HeavyRunConfig())
         self._last_finished = time.monotonic()
         self._answers: dict[str, HeavyAnswer] = {}
         self._waiting: dict[str, Future[HeavyAnswer]] = {}
         self._cancelled: set[str] = set()
-        self._in_flight: dict[int, set[str]] = {self._zygote_pid: set()}
+        self._in_flight: dict[int, set[str]] = {
+            self._zygote_backend.pid: set(),
+            self._resident_backend.pid: set(),
+        }
+        self._job_backends: dict[str, _WorkerBackend] = {}
         self._commands: queue.Queue[Callable[[], bool]] = queue.Queue()
         self._sending = threading.RLock()
         self._cancel_lock = threading.RLock()
         self._queue_workers: list[threading.Thread] = []
-        threading.Thread(
-            target=self._receive_answers,
-            args=(self._zygote, self._zygote_pid),
-            daemon=True,
-        ).start()
+        for backend in (self._zygote_backend, self._resident_backend):
+            self._start_receiver_thread(backend)
         self._command_dispatcher = threading.Thread(
             target=self._dispatch_commands,
             daemon=True,
         )
         self._command_dispatcher.start()
 
-    def _respawn_zygote_locked(self) -> None:
-        """Replace a dead zygote with a fresh warm one while holding `self._sending`."""
-        old_pid, old_conn = self._zygote_pid, self._zygote
-        try:
-            old_conn.close()
-        except OSError:
-            pass
-        try:
-            os.waitpid(old_pid, os.WNOHANG)
-        except ChildProcessError:
-            pass
-        self._zygote_pid, self._zygote = start_zygote(
-            _run_in_this_process, HeavyAnswer.failed, self._warm_zygote
-        )
-        self._zygote_dead = False
-        with self._cancel_lock:
-            self._in_flight[self._zygote_pid] = set()
+    @property
+    def zygote_backend(self) -> _WorkerBackend:
+        return self._zygote_backend
+
+    @property
+    def resident_backend(self) -> _WorkerBackend:
+        return self._resident_backend
+
+    def _start_receiver_thread(self, backend: _WorkerBackend) -> None:
         threading.Thread(
             target=self._receive_answers,
-            args=(self._zygote, self._zygote_pid),
+            args=(backend, backend.conn, backend.pid),
             daemon=True,
         ).start()
 
+    def _respawn_backend_locked(self, backend: _WorkerBackend) -> None:
+        """Replace a dead worker backend with a fresh warm one while holding `self._sending`."""
+        backend.respawn()
+        with self._cancel_lock:
+            self._in_flight[backend.pid] = set()
+        self._start_receiver_thread(backend)
+
     def _dispatch_commands(self) -> None:
-        """Serialize writes to the zygote off the ZMQ control and queue-worker locks."""
+        """Serialize writes to backends off the ZMQ control and queue-worker locks."""
         while True:
             action = self._commands.get()
             if not action():
@@ -283,26 +377,32 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
                 self._waiting.pop(job.job_id, None)
                 waiting.set_result(HeavyAnswer.failed("cancelled"))
                 return True
+        backend: _WorkerBackend = job.admission_lane.select_backend(self)
         with self._sending:
             if self._stopping:
                 self._fail_waiting(job.job_id, OtherNraCode("heavy-run server is stopping"))
                 return False
-            if self._zygote_dead:
-                self._respawn_zygote_locked()
-            pid = self._zygote_pid
+            if backend.dead:
+                self._respawn_backend_locked(backend)
+            pid = backend.pid
             with self._cancel_lock:
                 self._in_flight.setdefault(pid, set()).add(job.job_id)
-            if not self._send_to_zygote(job):
+                self._job_backends[job.job_id] = backend
+            if not backend.send(job):
                 with self._cancel_lock:
                     self._in_flight.get(pid, set()).discard(job.job_id)
-                self._respawn_zygote_locked()
-                pid = self._zygote_pid
+                self._respawn_backend_locked(backend)
+                pid = backend.pid
                 with self._cancel_lock:
                     self._in_flight.setdefault(pid, set()).add(job.job_id)
-                if not self._send_to_zygote(job):
+                if not backend.send(job):
                     with self._cancel_lock:
                         self._in_flight.get(pid, set()).discard(job.job_id)
-                    self._fail_waiting(job.job_id, OtherNraCode(f"its zygote (PID {pid}) exited"))
+                        self._job_backends.pop(job.job_id, None)
+                    self._fail_waiting(
+                        job.job_id,
+                        OtherNraCode(f"its {backend.name} (PID {pid}) exited"),
+                    )
         return True
 
     @staticmethod
@@ -315,48 +415,41 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
 
     def _dispatch_interrupt_job(self, execution_id: str) -> bool:
         with self._sending:
-            pid = self._zygote_pid
             with self._cancel_lock:
+                backend = self._job_backends.get(execution_id, self._zygote_backend)
+                pid = backend.pid
                 in_flight = execution_id in self._in_flight.get(pid, set())
                 waiting = self._waiting.get(execution_id)
             if not in_flight:
                 self._resolve_waiting(waiting, HeavyAnswer.failed("cancelled"))
                 return True
-            if self._zygote_dead or not self._send_to_zygote(InterruptJob(execution_id)):
+            if backend.dead or not backend.send(InterruptJob(execution_id)):
                 self._fail_waiting(
                     execution_id,
-                    OtherNraCode(f"Cannot confirm cancellation: zygote {pid} exited"),
+                    OtherNraCode(
+                        f"Cannot confirm cancellation: {backend.name} {pid} exited"
+                    ),
                 )
         return True
 
-    def _dispatch_stop_zygote(self) -> bool:
-        self._send_to_zygote(StopZygote())
+    def _dispatch_stop_backends(self) -> bool:
+        with self._sending:
+            self._zygote_backend.send(StopZygote())
+            self._resident_backend.send(StopZygote())
         return False
 
     def _fail_waiting(self, execution_id: str, exc: BaseException) -> None:
         with self._cancel_lock:
             waiting = self._waiting.pop(execution_id, None)
+            self._job_backends.pop(execution_id, None)
         if waiting is not None and not waiting.done():
             waiting.set_exception(exc)
 
-    def _terminate_wedged_zygote(self, execution_id: str) -> None:
-        """Kill an unresponsive zygote so `_receive_answers` unblocks waiters and respawns cleanly."""
-        pid = self._zygote_pid
-        conn = self._zygote
-        logging.getLogger(__name__).error(
-            "Zygote PID %d did not respond to InterruptJob(%s) within %.1fs; terminating it",
-            pid,
-            execution_id,
-            self.interrupt_timeout_seconds,
-        )
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        try:
-            conn.close()
-        except OSError:
-            pass
+    def _terminate_wedged_backend(self, execution_id: str) -> None:
+        """Kill an unresponsive worker backend so `_receive_answers` unblocks waiters cleanly."""
+        with self._cancel_lock:
+            backend = self._job_backends.get(execution_id, self._zygote_backend)
+        backend.terminate_wedged(execution_id, self.interrupt_timeout_seconds)
 
     @classmethod
     def _warm_zygote(cls) -> None:
@@ -367,6 +460,17 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         gc.collect()
         gc.freeze()
 
+    @classmethod
+    def _warm_resident(cls) -> None:
+        """Warm the CLI imports and expanded result reuse inside the shared resident analyzer."""
+        import_module(".cli", __package__)
+        IssueDetector.registered_detector_types()
+        ResultReuse.keep(
+            reports=cls.resident_kept_reports,
+            baselines=cls.resident_kept_baselines,
+        )
+        gc.collect()
+
     def _start_queue_worker(self) -> None:
         self._queue_workers = [worker for worker in self._queue_workers if worker.is_alive()]
         for _ in range(self.queue_threads - len(self._queue_workers)):
@@ -374,17 +478,9 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
             worker.start()
             self._queue_workers.append(worker)
 
-    def _send_to_zygote(self, command: ZygoteCommand[HeavyRequest, HeavyAnswer]) -> bool:
-        try:
-            with self._sending:
-                self._zygote.send(command)
-        except (BrokenPipeError, EOFError, OSError):
-            return False
-        return True
-
     def _kill_worker_processes(self) -> int:
-        """The zygote owns and reaps every worker; `ExecutionServer.run_execution`'s finally block
-        must not kill the zygote when one job finishes."""
+        """The worker backends own and reap their workers; `ExecutionServer.run_execution`'s
+        finally block must not kill them when one job finishes."""
         return 0
 
     def _handle_cancel(self, message: dict[str, object]) -> dict[str, object]:
@@ -418,10 +514,10 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
             try:
                 waiting.result(timeout=self.interrupt_timeout_seconds)
             except TimeoutError as exc:
-                self._terminate_wedged_zygote(execution_id)
+                self._terminate_wedged_backend(execution_id)
                 raise OtherNraCode(
-                    f"Cannot confirm cancellation for {execution_id}: zygote did not respond "
-                    f"within {self.interrupt_timeout_seconds:.1f}s and was terminated"
+                    f"Cannot confirm cancellation for {execution_id}: worker backend did not "
+                    f"respond within {self.interrupt_timeout_seconds:.1f}s and was terminated"
                 ) from exc
         # A not-yet-registered execution cannot register after cancellation:
         # execute_task checks `self._cancelled` and lifecycle under `self._cancel_lock`.
@@ -433,24 +529,19 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
     def stop(self) -> None:
         self._stopping = True
         super().stop()
-        self._commands.put(self._dispatch_stop_zygote)
+        self._commands.put(self._dispatch_stop_backends)
         self._command_dispatcher.join(timeout=2.0)
-        try:
-            os.waitpid(self._zygote_pid, 0)
-        except ChildProcessError:
-            pass
-        try:
-            self._zygote.close()
-        except OSError:
-            pass
+        self._zygote_backend.reap_and_close()
+        self._resident_backend.reap_and_close()
 
     def _receive_answers(
         self,
+        backend: _WorkerBackend,
         conn: Connection,
-        zygote_pid: int,
+        backend_pid: int,
     ) -> None:
-        """Hand each answer the zygote sends to the thread waiting for it; when the zygote
-        exits unexpectedly, fail only the jobs sent to that dead zygote and mark it for
+        """Hand each answer a backend sends to the thread waiting for it; when a backend
+        exits unexpectedly, fail only the jobs sent to that dead backend and mark it for
         respawn on the next request instead of permanently bricking the server."""
 
         try:
@@ -460,14 +551,15 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
                     raise TypeError(f'Expected a zygote reply, got {type(reply).__name__}')
                 reply.deliver(self)
         except (EOFError, OSError):
-            gone = OtherNraCode(f"its zygote (PID {zygote_pid}) exited")
+            gone = OtherNraCode(f"its {backend.name} (PID {backend_pid}) exited")
             to_fail: list[Future[HeavyAnswer]] = []
             with self._sending:
-                if self._zygote is conn:
-                    self._zygote_dead = True
+                if backend.conn is conn:
+                    backend.dead = True
             with self._cancel_lock:
-                dead_ids = self._in_flight.pop(zygote_pid, set())
+                dead_ids = self._in_flight.pop(backend_pid, set())
                 for job_id in dead_ids:
+                    self._job_backends.pop(job_id, None)
                     waiting = self._waiting.pop(job_id, None)
                     if waiting is not None:
                         to_fail.append(waiting)
@@ -475,13 +567,14 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
                 if not waiting.done():
                     waiting.set_exception(gone)
             try:
-                os.waitpid(zygote_pid, os.WNOHANG)
+                os.waitpid(backend_pid, os.WNOHANG)
             except ChildProcessError:
                 pass
 
     def job_completed(self, job_id: str, answer: HeavyAnswer) -> None:
         with self._cancel_lock:
             waiting = self._waiting.pop(job_id, None)
+            self._job_backends.pop(job_id, None)
             for job_ids in self._in_flight.values():
                 job_ids.discard(job_id)
         self._resolve_waiting(waiting, answer)

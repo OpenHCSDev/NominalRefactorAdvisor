@@ -7,8 +7,10 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property
 import hashlib
+import os
 from pathlib import Path
 import pickle
+from typing import cast
 
 from nominal_refactor_advisor.analysis import (
     DetectorConfig,
@@ -177,6 +179,61 @@ class DiffBaselineStore:
             path, pickle.dumps((key, findings), protocol=pickle.HIGHEST_PROTOCOL)
         )
 
+    @staticmethod
+    def _combine_root_findings(
+        root_keys: tuple[DiffRootBaselineKey, ...],
+        resolved: Mapping[ReuseKey[tuple[RefactorFinding, ...]], tuple[RefactorFinding, ...]],
+    ) -> tuple[RefactorFinding, ...]:
+        if len(root_keys) == 1:
+            return resolved[root_keys[0]]
+        unique_findings: list[RefactorFinding] = []
+        seen: set[RefactorFinding] = set()
+        for key in root_keys:
+            for finding in resolved[key]:
+                unnumbered = (
+                    finding if not finding.occurrence else replace(finding, occurrence=0)
+                )
+                if unnumbered not in seen:
+                    seen.add(unnumbered)
+                    unique_findings.append(unnumbered)
+        return tuple(SortedFindingsAuthority.sort(unique_findings))
+
+    @staticmethod
+    def _root_keys(
+        commit_key: DiffCommitBaselineKey,
+        report_roots: Sequence[str | None],
+    ) -> tuple[DiffRootBaselineKey, ...]:
+        ordered_roots = tuple(dict.fromkeys(report_roots))
+        return tuple(
+            DiffRootBaselineKey(commit=commit_key, report_root=root) for root in ordered_roots
+        )
+
+    def peek_cached_roots(
+        self,
+        commit_key: DiffCommitBaselineKey,
+        report_roots: Sequence[str | None],
+    ) -> tuple[RefactorFinding, ...] | None:
+        """Return cached baseline findings if every requested root is already in RAM or on disk."""
+        root_keys = self._root_keys(commit_key, report_roots)
+        if not root_keys:
+            return ()
+        recalled = ResultReuse.baselines.peek_many(root_keys)
+        resolved: dict[ReuseKey[tuple[RefactorFinding, ...]], tuple[RefactorFinding, ...]] = dict(
+            recalled
+        )
+        disk_hits: list[tuple[ReuseKey[object], object]] = []
+        for key in root_keys:
+            if key in resolved:
+                continue
+            persisted = self.load(key)
+            if persisted is None:
+                return None
+            resolved[key] = persisted
+            disk_hits.append((cast(ReuseKey[object], key), persisted))
+        if disk_hits:
+            ResultReuse.baselines.absorb(disk_hits)
+        return self._combine_root_findings(root_keys, resolved)
+
     def recall_roots(
         self,
         commit_key: DiffCommitBaselineKey,
@@ -185,12 +242,9 @@ class DiffBaselineStore:
             [tuple[str | None, ...]], Mapping[str | None, tuple[RefactorFinding, ...]]
         ],
     ) -> tuple[RefactorFinding, ...]:
-        ordered_roots = tuple(dict.fromkeys(report_roots))
-        if not ordered_roots:
+        root_keys = self._root_keys(commit_key, report_roots)
+        if not root_keys:
             return ()
-        root_keys = tuple(
-            DiffRootBaselineKey(commit=commit_key, report_root=root) for root in ordered_roots
-        )
         root_key_by_reuse: dict[ReuseKey[tuple[RefactorFinding, ...]], DiffRootBaselineKey] = {
             key: key for key in root_keys
         }
@@ -216,19 +270,7 @@ class DiffBaselineStore:
             return resolved
 
         recalled = ResultReuse.baselines.recall_many(root_keys, load_or_compute_missing)
-        if len(root_keys) == 1:
-            return recalled[root_keys[0]]
-        unique_findings: list[RefactorFinding] = []
-        seen: set[RefactorFinding] = set()
-        for key in root_keys:
-            for finding in recalled[key]:
-                unnumbered = (
-                    finding if not finding.occurrence else replace(finding, occurrence=0)
-                )
-                if unnumbered not in seen:
-                    seen.add(unnumbered)
-                    unique_findings.append(unnumbered)
-        return tuple(SortedFindingsAuthority.sort(unique_findings))
+        return self._combine_root_findings(root_keys, recalled)
 
 def _eligible_carry_forward_detectors(
     config: DetectorConfig,
@@ -264,22 +306,29 @@ def _family_items_match_across_diff(
     return True
 
 
-def unchanged_pure_compact_detector_findings(
+def carry_forward_pure_compact_detector_findings(
     *,
-    head_modules: ParsedModuleSet,
-    base_modules: ParsedModuleSet,
-    head_findings_raw: Sequence[RefactorFinding],
-    head_scope: AnalysisPathScope,
-    base_scope: AnalysisPathScope,
+    source_modules: ParsedModuleSet,
+    target_modules: ParsedModuleSet,
+    source_findings_raw: Sequence[RefactorFinding],
+    source_scope: AnalysisPathScope,
+    target_scope: AnalysisPathScope,
     config: DetectorConfig,
+    source_findings_repo_root: Path | None = None,
 ) -> Mapping[str, tuple[RefactorFinding, ...]]:
-    """Carry forward exact `head` findings for pure compact detectors whose input families did not change."""
+    """Carry forward exact findings for pure compact detectors whose input families did not change.
 
-    if head_scope.analysis_roots != base_scope.analysis_roots:
+    Works in both directions (`head -> base` when base is cold, and `base -> head` when
+    base is already cached in `DiffBaselineStore`). When `source_findings_repo_root` is
+    provided, repo-relative stored finding paths are rebased back to `source_findings_repo_root`
+    so `target_scope` filtering and downstream path normalization match raw analysis output.
+    """
+
+    if source_scope.analysis_roots != target_scope.analysis_roots:
         return {}
-    same_report_roots = head_scope.report_roots == base_scope.report_roots
+    same_report_roots = source_scope.report_roots == target_scope.report_roots
     if not same_report_roots and not all(
-        head_scope.includes_report_path(root) for root in base_scope.resolved_report_roots
+        source_scope.includes_report_path(root) for root in target_scope.resolved_report_roots
     ):
         return {}
     eligible = _eligible_carry_forward_detectors(
@@ -287,20 +336,20 @@ def unchanged_pure_compact_detector_findings(
     )
     if not eligible:
         return {}
-    head_by_path = {module.resolved_file_path: module for module in head_modules}
-    base_by_path = {module.resolved_file_path: module for module in base_modules}
+    source_by_path = {module.resolved_file_path: module for module in source_modules}
+    target_by_path = {module.resolved_file_path: module for module in target_modules}
     differing_pairs_list: list[tuple[ParsedModule | None, ParsedModule | None]] = []
-    for path in head_by_path.keys() | base_by_path.keys():
-        head_module = head_by_path.get(path)
-        base_module = base_by_path.get(path)
-        if head_module is base_module:
+    for path in source_by_path.keys() | target_by_path.keys():
+        source_module = source_by_path.get(path)
+        target_module = target_by_path.get(path)
+        if source_module is target_module:
             continue
-        if head_module is None or base_module is None:
-            differing_pairs_list.append((head_module, base_module))
+        if source_module is None or target_module is None:
+            differing_pairs_list.append((source_module, target_module))
             continue
-        if head_module.has_same_source_identity(base_module):
+        if source_module.has_same_source_identity(target_module):
             continue
-        differing_pairs_list.append((head_module, base_module))
+        differing_pairs_list.append((source_module, target_module))
     differing_pairs = tuple(differing_pairs_list)
     if len(differing_pairs) > 64:
         return {}
@@ -333,16 +382,33 @@ def unchanged_pure_compact_detector_findings(
     )
     if not unchanged_ids:
         return {}
+    resolved_root = (
+        source_findings_repo_root.resolve()
+        if source_findings_repo_root is not None
+        else None
+    )
+
+    def _rebase(path_text: str) -> str:
+        assert resolved_root is not None
+        if os.path.isabs(path_text):
+            return path_text
+        return str((resolved_root / path_text).resolve())
+
     grouped: dict[str, list[RefactorFinding]] = defaultdict(list)
-    for finding in head_findings_raw:
+    for finding in source_findings_raw:
         if finding.detector_id not in unchanged_ids:
             continue
+        rebased = (
+            finding.with_normalized_paths(_rebase)
+            if resolved_root is not None
+            else finding
+        )
         if not same_report_roots and not any(
-            base_scope.includes_report_file_path(item.file_path)
-            for item in finding.evidence
+            target_scope.includes_report_file_path(item.file_path)
+            for item in rebased.evidence
         ):
             continue
-        grouped[finding.detector_id].append(finding)
+        grouped[rebased.detector_id].append(rebased)
     return {
         detector_id: tuple(grouped.get(detector_id, ()))
         for detector_id in unchanged_ids

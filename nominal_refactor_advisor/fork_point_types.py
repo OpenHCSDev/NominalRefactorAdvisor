@@ -7,6 +7,7 @@ before its errors are published; no baseline AST server stays resident.
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import importlib
 import logging
@@ -14,9 +15,12 @@ import os
 import pickle
 import signal
 import sys
+import threading
 import traceback
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from multiprocessing import Pipe
 from multiprocessing.connection import Connection
@@ -27,6 +31,7 @@ from typing import ClassVar
 from nominal_refactor_advisor.ast_tools import PythonModuleInputs
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.interpreter import PythonVersion
+from nominal_refactor_advisor.resident_store import ExecutionWorkingDirectory
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.heavy_run_progress import (
@@ -37,16 +42,57 @@ from nominal_refactor_advisor.heavy_run_progress import (
     WaitingOnSeedProgress,
 )
 from nominal_refactor_advisor.type_checker_session import (
+    AnchorBaselineMeta,
     PendingTypeErrorsChild,
     SourceState,
     TextState,
     TypeErrors,
+    _repo_relative_path,
 )
 from nominal_refactor_advisor.worker_plan import ProcessTreeMemory
 
 logger = logging.getLogger(__name__)
 
 _WARM_IDLE_SECONDS = 120.0
+
+
+def repository_common_root(directory: str) -> str:
+    """Shared git common directory across all worktrees of one repository."""
+    for candidate in (Path(directory), *Path(directory).parents):
+        dot_git = candidate / ".git"
+        if dot_git.is_dir():
+            return str(dot_git.resolve())
+        if dot_git.is_file():
+            try:
+                pointer = dot_git.read_text(encoding="utf-8").partition("gitdir:")[2].strip()
+            except OSError:
+                break
+            git_dir = (candidate / pointer).resolve()
+            return str(git_dir.parent.parent if git_dir.parent.name == "worktrees" else git_dir)
+    return str(Path(directory).resolve())
+
+
+def _remap_rel_errors_to_repo(
+    rel_errors: Mapping[str, tuple[str, ...]],
+    repo_root: Path,
+) -> TypeErrors:
+    resolved_root = repo_root.resolve()
+    by_file: dict[str, tuple[str, ...]] = {}
+    for rel, messages in rel_errors.items():
+        mapped = rel if os.path.isabs(rel) else str(resolved_root / rel)
+        by_file[mapped] = messages
+    return TypeErrors(by_file)
+
+
+def _errors_to_rel_map(
+    errors: TypeErrors,
+    repo_root: Path,
+) -> dict[str, tuple[str, ...]]:
+    resolved_root = repo_root.resolve()
+    return {
+        _repo_relative_path(path, resolved_root): tuple(messages)
+        for path, messages in errors.by_file.items()
+    }
 
 
 @dataclass(frozen=True)
@@ -83,22 +129,27 @@ class ForkPointKey(ForkPointIdentity):
         baseline_inputs: PythonModuleInputs | None = None,
     ) -> ForkPointKey:
         TypeErrors.require_available()
+        resolved_root = Path(repo_root).resolve()
         state = base.state
+        relative_state = tuple(
+            (_repo_relative_path(path, resolved_root), module_name, text)
+            for path, module_name, text in state
+        )
         overridden = frozenset(path for path, _name, _text in state)
         active_inputs = PythonModuleInputs.current() if baseline_inputs is None else baseline_inputs
         providers = tuple(
-            (path, content, observed)
+            (_repo_relative_path(str(path), resolved_root), content, observed)
             for path, content, observed in active_inputs.compiler_sources()
             if str(path) not in overridden
         )
-        sources = hashlib.blake2s(pickle.dumps((state, providers)), digest_size=16)
+        sources = hashlib.blake2s(pickle.dumps((relative_state, providers)), digest_size=16)
         options = cls._normalized_mypy_options_snapshot()
         digest = hashlib.blake2s(repr(sorted(options.items())).encode(), digest_size=16)
         return cls(
             repo_root=repo_root,
             fork_point=fork_point,
             code=code,
-            working_directory=Path.cwd(),
+            working_directory=ExecutionWorkingDirectory.current(),
             base_sources=sources.hexdigest(),
             mypy_options=digest.hexdigest(),
         )
@@ -126,11 +177,11 @@ class ForkPointKey(ForkPointIdentity):
 
     @property
     def lineage_scope(self) -> str:
-        """Repo/compiler-scoped virtual namespace shared across fork-point commits and cwds."""
+        """Repo/compiler-scoped virtual namespace shared across fork-point commits and worktrees."""
         mypy_version = importlib.import_module("mypy.version").__version__
         payload = (
-            "fg-lineage-v2",
-            self.repo_root,
+            "fg-lineage-v3",
+            repository_common_root(self.repo_root),
             self.mypy_options,
             PythonVersion.running(),
             mypy_version,
@@ -139,17 +190,16 @@ class ForkPointKey(ForkPointIdentity):
 
     @property
     def cache_digest(self) -> str:
-        """Stable 32-hex identifier for the persisted baseline mypy SQLite cache.
+        """Content-addressed 32-hex identifier for the persisted baseline diagnostics & DB.
 
-        Independent of NRA's own `code` fingerprint so NRA updates never invalidate
-        persisted repository baseline caches whose mypy inputs are unchanged.
+        Independent of NRA's own `code`, worktree checkout path, `working_directory`,
+        and `fork_point` SHA so identical source snapshots share one cached baseline
+        across worktrees and non-Python commits.
         """
         mypy_version = importlib.import_module("mypy.version").__version__
         payload = (
-            "fg-v2",
-            self.repo_root,
-            self.fork_point,
-            str(self.working_directory),
+            "fg-v3",
+            repository_common_root(self.repo_root),
             self.base_sources,
             self.mypy_options,
             PythonVersion.running(),
@@ -159,12 +209,77 @@ class ForkPointKey(ForkPointIdentity):
 
 
 @dataclass(frozen=True)
+class _PersistedBaselineRecord:
+    """Serialized worktree-independent baseline record stored beside a fork-point SQLite DB."""
+
+    digest: str
+    rel_errors: dict[str, tuple[str, ...]]
+    db_path: str
+    anchor_meta: AnchorBaselineMeta | None = None
+
+    def usable_anchor(self) -> AnchorBaselineMeta | None:
+        anchor = self.anchor_meta
+        if anchor is None:
+            return None
+        if not anchor.has_existing_db():
+            return None
+        return anchor
+
+
+@dataclass(frozen=True)
 class StoredForkPointBaseline:
     """An immutable persisted baseline SQLite cache and its exact baseline errors."""
 
     key: ForkPointKey
     base_errors: TypeErrors
     db_path: Path
+    anchor_meta: AnchorBaselineMeta | None = None
+
+    def _usable_anchor(self) -> AnchorBaselineMeta | None:
+        anchor = self.anchor_meta
+        if anchor is None:
+            return None
+        return anchor if anchor.has_existing_db() else None
+
+    def incremental_head(self, head: SourceState, base: SourceState) -> TypeErrors:
+        """Build `head` incrementally in-process from the shared anchor or baseline DB."""
+        anchor = self._usable_anchor()
+        if anchor is not None:
+            return TypeErrors.incremental_from_anchor(
+                head,
+                base,
+                Path(self.key.repo_root),
+                anchor,
+                base_errors=self.base_errors,
+            )
+        return TypeErrors.incremental_from_baseline(
+            head,
+            base,
+            self.db_path,
+            namespace_scope=self.key.lineage_scope,
+            base_errors=self.base_errors,
+        )
+
+    def start_incremental_head(
+        self, head: SourceState, base: SourceState
+    ) -> PendingTypeErrorsChild | TypeErrors:
+        """Start an isolated child build of `head` from the shared anchor or baseline DB."""
+        anchor = self._usable_anchor()
+        if anchor is not None:
+            return TypeErrors.start_child_from_anchor(
+                head,
+                base,
+                Path(self.key.repo_root),
+                anchor,
+                base_errors=self.base_errors,
+            )
+        return TypeErrors.start_child_incremental(
+            head,
+            base,
+            self.db_path,
+            namespace_scope=self.key.lineage_scope,
+            base_errors=self.base_errors,
+        )
 
     def head_errors(
         self,
@@ -173,16 +288,27 @@ class StoredForkPointBaseline:
         *,
         baseline_inputs: PythonModuleInputs | None = None,
     ) -> TypeErrors:
-        """Build `head` incrementally against `db_path`, rebuilding if evicted on disk."""
+        """Build `head` incrementally against `db_path` (or shared anchor), rebuilding if evicted."""
         if head.state == base.state:
             return self.base_errors
         db_path = self.db_path
+        anchor = self._usable_anchor()
         if not db_path.is_file():
             if baseline_inputs is not None:
                 with baseline_inputs.activated():
-                    db_path = ForkPointBaselineCache.for_key(self.key).ensure_in_child(base).db_path
+                    rebuilt = ForkPointBaselineCache.for_key(self.key).ensure_in_child(base)
             else:
-                db_path = ForkPointBaselineCache.for_key(self.key).ensure_in_child(base).db_path
+                rebuilt = ForkPointBaselineCache.for_key(self.key).ensure_in_child(base)
+            db_path = rebuilt.db_path
+            anchor = rebuilt._usable_anchor()
+        if anchor is not None:
+            return TypeErrors.in_child_from_anchor(
+                head,
+                base,
+                Path(self.key.repo_root),
+                anchor,
+                base_errors=self.base_errors,
+            )
         return TypeErrors.in_child_incremental(
             head, base, db_path,
             namespace_scope=self.key.lineage_scope,
@@ -211,11 +337,56 @@ class ForkPointBaselineCache:
 
     @property
     def errors_path(self) -> Path:
-        return self.root / self.digest[:2] / f"{self.digest}.errors.pickle"
+        return self.root / self.digest[:2] / f"{self.digest}.v4.errors.pickle"
 
     @property
     def seed_link_path(self) -> Path:
         return self.root / "seeds" / f"{self.key.lineage_scope}.db"
+
+    @property
+    def anchor_meta_path(self) -> Path:
+        return self.root / "seeds" / f"{self.key.lineage_scope}.anchor.pickle"
+
+    def _load_anchor(self) -> AnchorBaselineMeta | None:
+        return AnchorBaselineMeta.load_for_scope(
+            self.anchor_meta_path, expected_scope=self.key.lineage_scope
+        )
+
+    _lineage_locks_guard: ClassVar[threading.Lock] = threading.Lock()
+    _lineage_locks: ClassVar[dict[str, threading.Lock]] = {}
+
+    @classmethod
+    def _in_process_lineage_lock(cls, lineage_scope: str) -> threading.Lock:
+        with cls._lineage_locks_guard:
+            lock = cls._lineage_locks.get(lineage_scope)
+            if lock is None:
+                lock = threading.Lock()
+                cls._lineage_locks[lineage_scope] = lock
+            return lock
+
+    @contextmanager
+    def _locked_lineage(self) -> Iterator[None]:
+        """Single-flight lock across both resident threads and sibling processes per repo lineage."""
+        lock_path = self.root / "seeds" / f"{self.key.lineage_scope}.lock"
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with self._in_process_lineage_lock(self.key.lineage_scope):
+            with lock_path.open("a+b") as handle:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+                try:
+                    yield
+                finally:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+    def _write_anchor(self, anchor: AnchorBaselineMeta) -> None:
+        path = self.anchor_meta_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            tmp.write_bytes(pickle.dumps(anchor, protocol=pickle.HIGHEST_PROTOCOL))
+            os.replace(tmp, path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
 
     def _resolve_seed_db(self) -> Path | None:
         link = self.seed_link_path
@@ -231,7 +402,7 @@ class ForkPointBaselineCache:
     def _update_seed_link(self) -> None:
         link = self.seed_link_path
         link.parent.mkdir(parents=True, exist_ok=True)
-        tmp = link.with_name(f".{link.name}.{os.getpid()}.tmp")
+        tmp = link.with_name(f".{link.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         try:
             tmp.unlink(missing_ok=True)
             os.symlink(self.db_path, tmp)
@@ -280,66 +451,132 @@ class ForkPointBaselineCache:
 
     @staticmethod
     def load_errors_from(key: ForkPointKey, errors_path: Path) -> TypeErrors:
-        saved_key, by_file = pickle.loads(errors_path.read_bytes())
-        if not isinstance(saved_key, ForkPointKey) or saved_key.cache_digest != key.cache_digest:
+        record: _PersistedBaselineRecord = pickle.loads(errors_path.read_bytes())
+        if record.digest != key.cache_digest:
             raise ValueError(
                 f"Baseline errors cache mismatch at {errors_path}: expected {key.cache_digest}"
             )
-        return TypeErrors(by_file)
+        return _remap_rel_errors_to_repo(record.rel_errors, Path(key.repo_root))
 
     def load(self) -> StoredForkPointBaseline | None:
-        if not self.db_path.is_file() or not self.errors_path.is_file():
+        if not self.errors_path.is_file():
             return None
         try:
-            saved_key, by_file = pickle.loads(self.errors_path.read_bytes())
-        except (OSError, EOFError, ValueError, pickle.UnpicklingError):
+            record: _PersistedBaselineRecord = pickle.loads(self.errors_path.read_bytes())
+        except (OSError, EOFError, ValueError, AttributeError, pickle.UnpicklingError):
             self.errors_path.unlink(missing_ok=True)
             self.db_path.unlink(missing_ok=True)
             return None
-        if not isinstance(saved_key, ForkPointKey) or saved_key.cache_digest != self.digest:
+        if record.digest != self.digest:
+            return None
+        db_path = Path(record.db_path)
+        if not db_path.is_file():
             return None
         try:
-            os.utime(self.db_path)
+            os.utime(db_path)
             os.utime(self.errors_path)
         except OSError:
             pass
-        return StoredForkPointBaseline(self.key, TypeErrors(by_file), self.db_path)
+        remapped = _remap_rel_errors_to_repo(record.rel_errors, Path(self.key.repo_root))
+        return StoredForkPointBaseline(
+            self.key, remapped, db_path, anchor_meta=record.usable_anchor()
+        )
 
     def ensure_in_process(self, base: SourceState) -> StoredForkPointBaseline:
-        """Load the persisted baseline or build it in-process (for dedicated seed children)."""
+        """Load, fine-grained-advance from the lineage anchor, or build the baseline DB."""
         cached = self.load()
         if cached is not None:
             return cached
-        base_errors = TypeErrors.build_baseline_cache(
-            base,
-            self.db_path,
-            namespace_scope=self.key.lineage_scope,
-            seed_db=self._resolve_seed_db(),
-        )
-        self._write_errors(base_errors)
-        self._update_seed_link()
-        return StoredForkPointBaseline(self.key, base_errors, self.db_path)
+        with self._locked_lineage():
+            cached = self.load()
+            if cached is not None:
+                return cached
+            repo_root = Path(self.key.repo_root)
+            anchor = self._load_anchor()
+            if anchor is not None:
+                advanced = TypeErrors.advance_baseline_from_anchor(
+                    base, repo_root, anchor, max_changed=48
+                )
+                if advanced is not None:
+                    anchor_db = Path(anchor.db_path)
+                    self._write_errors(advanced, db_path=anchor_db, anchor_meta=anchor)
+                    return StoredForkPointBaseline(self.key, advanced, anchor_db, anchor_meta=anchor)
+            base_errors = TypeErrors.build_baseline_cache(
+                base,
+                self.db_path,
+                namespace_scope=self.key.lineage_scope,
+                seed_db=self._resolve_seed_db(),
+            )
+            fresh_anchor = AnchorBaselineMeta.from_build(
+                db_path=self.db_path,
+                namespace_scope=self.key.lineage_scope,
+                repo_root=repo_root,
+                base=base,
+                errors=base_errors,
+            )
+            self._write_errors(base_errors, db_path=self.db_path, anchor_meta=fresh_anchor)
+            self._write_anchor(fresh_anchor)
+            self._update_seed_link()
+            return StoredForkPointBaseline(self.key, base_errors, self.db_path, anchor_meta=fresh_anchor)
 
     def ensure_in_child(self, base: SourceState) -> StoredForkPointBaseline:
-        """Load the persisted baseline or build it in an isolated child process."""
+        """Load, fine-grained-advance in a child, or build the baseline DB in an isolated child."""
         cached = self.load()
         if cached is not None:
             return cached
-        base_errors = TypeErrors.in_child_baseline(
-            base,
-            self.db_path,
-            namespace_scope=self.key.lineage_scope,
-            seed_db=self._resolve_seed_db(),
-        )
-        self._write_errors(base_errors)
-        self._update_seed_link()
-        return StoredForkPointBaseline(self.key, base_errors, self.db_path)
+        with self._locked_lineage():
+            cached = self.load()
+            if cached is not None:
+                return cached
+            repo_root = Path(self.key.repo_root)
+            anchor = self._load_anchor()
+            if anchor is not None:
+                advanced = TypeErrors.in_child_advance_from_anchor(
+                    base, repo_root, anchor, max_changed=48
+                )
+                if advanced is not None:
+                    anchor_db = Path(anchor.db_path)
+                    self._write_errors(advanced, db_path=anchor_db, anchor_meta=anchor)
+                    return StoredForkPointBaseline(self.key, advanced, anchor_db, anchor_meta=anchor)
+            base_errors = TypeErrors.in_child_baseline(
+                base,
+                self.db_path,
+                namespace_scope=self.key.lineage_scope,
+                seed_db=self._resolve_seed_db(),
+            )
+            fresh_anchor = AnchorBaselineMeta.from_build(
+                db_path=self.db_path,
+                namespace_scope=self.key.lineage_scope,
+                repo_root=repo_root,
+                base=base,
+                errors=base_errors,
+            )
+            self._write_errors(base_errors, db_path=self.db_path, anchor_meta=fresh_anchor)
+            self._write_anchor(fresh_anchor)
+            self._update_seed_link()
+            return StoredForkPointBaseline(self.key, base_errors, self.db_path, anchor_meta=fresh_anchor)
 
-    def _write_errors(self, base_errors: TypeErrors) -> None:
+    def _write_errors(
+        self,
+        base_errors: TypeErrors,
+        *,
+        db_path: Path | None = None,
+        anchor_meta: AnchorBaselineMeta | None = None,
+    ) -> None:
         self.errors_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.errors_path.with_name(f".{self.errors_path.name}.{os.getpid()}.tmp")
+        resolved_db = self.db_path if db_path is None else db_path
+        rel_errors = _errors_to_rel_map(base_errors, Path(self.key.repo_root))
+        payload = _PersistedBaselineRecord(
+            digest=self.digest,
+            rel_errors=rel_errors,
+            db_path=str(resolved_db),
+            anchor_meta=anchor_meta,
+        )
+        tmp = self.errors_path.with_name(
+            f".{self.errors_path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+        )
         try:
-            tmp.write_bytes(pickle.dumps((self.key, dict(base_errors.by_file))))
+            tmp.write_bytes(pickle.dumps(payload, protocol=pickle.HIGHEST_PROTOCOL))
             os.replace(tmp, self.errors_path)
         except BaseException:
             tmp.unlink(missing_ok=True)
@@ -368,6 +605,7 @@ class _SeedReady(_SeedOutcome):
     baseline_db: Path
     errors_path: Path
     built_seconds: float
+    anchor_meta: AnchorBaselineMeta | None = None
 
     def apply(self, seeding: SeedingWarmBuild) -> ForkPointBuild:
         seeding.finish_child()
@@ -382,6 +620,7 @@ class _SeedReady(_SeedOutcome):
             None,
             self.baseline_db,
             self.errors_path,
+            anchor_meta=self.anchor_meta,
         )
 
 
@@ -417,7 +656,12 @@ def _serve_warm_child(seed: ForkPointSeed, ready_writer: Connection) -> None:
             cache = ForkPointBaselineCache.for_key(seed.key)
             stored = cache.ensure_in_process(seed.base)
         ready_writer.send(
-            _SeedReady(stored.db_path, cache.errors_path, perf_counter() - started)
+            _SeedReady(
+                stored.db_path,
+                cache.errors_path,
+                perf_counter() - started,
+                anchor_meta=stored.anchor_meta,
+            )
         )
     except BaseException:  # noqa: BLE001
         ready_writer.send(_SeedFailed(traceback.format_exc()))
@@ -514,13 +758,7 @@ def _child_fork_point_compared(
             stored = ForkPointBaselineCache.for_key(key).ensure_in_process(base)
     else:
         stored = ForkPointBaselineCache.for_key(key).ensure_in_process(base)
-    head_errors = TypeErrors.incremental_from_baseline(
-        head,
-        base,
-        stored.db_path,
-        namespace_scope=stored.key.lineage_scope,
-        base_errors=stored.base_errors,
-    )
+    head_errors = stored.incremental_head(head, base)
     return dict(head_errors.by_file), dict(stored.base_errors.by_file)
 
 
@@ -639,13 +877,7 @@ class NeverWarm(ForkPointBuild):
     ) -> PendingTypeComparison:
         stored = ForkPointBaselineCache.for_key(key).load()
         if stored is not None:
-            started = TypeErrors.start_child_incremental(
-                head,
-                base,
-                stored.db_path,
-                namespace_scope=stored.key.lineage_scope,
-                base_errors=stored.base_errors,
-            )
+            started = stored.start_incremental_head(head, base)
             if isinstance(started, TypeErrors):
                 if on_finish is not None:
                     on_finish()
@@ -900,12 +1132,15 @@ class ReadyWarmBuild(ForkPointBuild):
         base_errors: TypeErrors | None,
         baseline_db: Path | None = None,
         errors_path: Path | None = None,
+        *,
+        anchor_meta: AnchorBaselineMeta | None = None,
     ) -> None:
         self.key = key
         self._base_errors = base_errors
         cache = ForkPointBaselineCache.for_key(key)
         self.baseline_db = cache.db_path if baseline_db is None else baseline_db
         self.errors_path = cache.errors_path if errors_path is None else errors_path
+        self.anchor_meta = anchor_meta
 
     @property
     def base_errors(self) -> TypeErrors:
@@ -915,14 +1150,17 @@ class ReadyWarmBuild(ForkPointBuild):
             )
         return self._base_errors
 
-    def __getstate__(self) -> tuple[ForkPointKey, Path, Path, TypeErrors | None]:
+    def __getstate__(
+        self,
+    ) -> tuple[ForkPointKey, Path, Path, TypeErrors | None, AnchorBaselineMeta | None]:
         inline_errors = None if self.errors_path.is_file() else self._base_errors
-        return (self.key, self.baseline_db, self.errors_path, inline_errors)
+        return (self.key, self.baseline_db, self.errors_path, inline_errors, self.anchor_meta)
 
     def __setstate__(
-        self, state: tuple[ForkPointKey, Path, Path, TypeErrors | None],
+        self,
+        state: tuple[ForkPointKey, Path, Path, TypeErrors | None, AnchorBaselineMeta | None],
     ) -> None:
-        self.key, self.baseline_db, self.errors_path, self._base_errors = state
+        self.key, self.baseline_db, self.errors_path, self._base_errors, self.anchor_meta = state
 
     def progress(self, key: ForkPointKey) -> HeavyRunProgress:
         return ReadySeedProgress(self.key.fork_point)
@@ -945,7 +1183,7 @@ class ReadyWarmBuild(ForkPointBuild):
         baseline_inputs: PythonModuleInputs | None = None,
         on_finish: Callable[[], None] | None = None,
     ) -> PendingTypeComparison:
-        if key != self.key:
+        if key.cache_digest != self.key.cache_digest:
             if on_finish is not None:
                 on_finish()
             raise ValueError(f"Baseline key mismatch: requested {key}, held {self.key}")
@@ -953,14 +1191,27 @@ class ReadyWarmBuild(ForkPointBuild):
             return super().start_compared(
                 key, head, base, baseline_inputs=baseline_inputs, on_finish=on_finish,
             )
-        base_errors = self.base_errors
-        started = TypeErrors.start_child_incremental(
-            head,
-            base,
-            self.baseline_db,
-            namespace_scope=self.key.lineage_scope,
-            base_errors=base_errors,
+        base_errors = (
+            ForkPointBaselineCache.load_errors_from(key, self.errors_path)
+            if key.repo_root != self.key.repo_root and self.errors_path.is_file()
+            else self.base_errors
         )
+        if self.anchor_meta is not None and Path(self.anchor_meta.db_path).is_file():
+            started = TypeErrors.start_child_from_anchor(
+                head,
+                base,
+                Path(key.repo_root),
+                self.anchor_meta,
+                base_errors=base_errors,
+            )
+        else:
+            started = TypeErrors.start_child_incremental(
+                head,
+                base,
+                self.baseline_db,
+                namespace_scope=key.lineage_scope,
+                base_errors=base_errors,
+            )
         if isinstance(started, TypeErrors):
             if on_finish is not None:
                 on_finish()
@@ -980,11 +1231,11 @@ class ReadyWarmBuild(ForkPointBuild):
         *,
         baseline_inputs: PythonModuleInputs | None = None,
     ) -> tuple[TypeErrors, TypeErrors, ForkPointSeed | None]:
-        if key != self.key:
+        if key.cache_digest != self.key.cache_digest:
             raise ValueError(f"Baseline key mismatch: requested {key}, held {self.key}")
         started = perf_counter()
         if not self._has_persisted_baseline():
-            cache = ForkPointBaselineCache.for_key(self.key)
+            cache = ForkPointBaselineCache.for_key(key)
             if baseline_inputs is not None:
                 with baseline_inputs.activated():
                     stored = cache.ensure_in_child(base)
@@ -993,8 +1244,15 @@ class ReadyWarmBuild(ForkPointBuild):
             self.baseline_db = stored.db_path
             self.errors_path = cache.errors_path
             self._base_errors = stored.base_errors
-        base_errors = self.base_errors
-        baseline = StoredForkPointBaseline(self.key, base_errors, self.baseline_db)
+            self.anchor_meta = stored.anchor_meta
+        base_errors = (
+            ForkPointBaselineCache.load_errors_from(key, self.errors_path)
+            if key.repo_root != self.key.repo_root and self.errors_path.is_file()
+            else self.base_errors
+        )
+        baseline = StoredForkPointBaseline(
+            key, base_errors, self.baseline_db, anchor_meta=self.anchor_meta
+        )
         head_errors = baseline.head_errors(head, base, baseline_inputs=baseline_inputs)
         _say(
             f"incremental head against cached baseline of fork point "
@@ -1060,7 +1318,14 @@ class WarmBuildPool:
             if stored is None:
                 return None
             slot = WarmBuildSlot(
-                key, ReadyWarmBuild(key, stored.base_errors, stored.db_path, cache.errors_path)
+                key,
+                ReadyWarmBuild(
+                    key,
+                    stored.base_errors,
+                    stored.db_path,
+                    cache.errors_path,
+                    anchor_meta=stored.anchor_meta,
+                ),
             )
             self.slots[key] = slot
         slot.request(pid, send)
@@ -1108,10 +1373,27 @@ class ForkPointTypes:
     """The comparison provider selected before the worker executes its request."""
 
     _build: ClassVar[ForkPointBuild] = NeverWarm()
+    _scoped_build: ClassVar[ContextVar[ForkPointBuild | None]] = ContextVar(
+        "nra_fork_point_build", default=None
+    )
 
     @classmethod
     def use(cls, build: ForkPointBuild) -> None:
         cls._build = build
+
+    @classmethod
+    @contextmanager
+    def scoped(cls, build: ForkPointBuild) -> Iterator[None]:
+        token = cls._scoped_build.set(build)
+        try:
+            yield
+        finally:
+            cls._scoped_build.reset(token)
+
+    @classmethod
+    def _active(cls) -> ForkPointBuild:
+        scoped = cls._scoped_build.get()
+        return scoped if scoped is not None else cls._build
 
     @classmethod
     def compared(
@@ -1122,7 +1404,7 @@ class ForkPointTypes:
         *,
         baseline_inputs: PythonModuleInputs | None = None,
     ) -> tuple[TypeErrors, TypeErrors]:
-        head_errors, base_errors, _ = cls._build.compared(
+        head_errors, base_errors, _ = cls._active().compared(
             key, head, base, baseline_inputs=baseline_inputs
         )
         return head_errors, base_errors
@@ -1136,6 +1418,6 @@ class ForkPointTypes:
         *,
         baseline_inputs: PythonModuleInputs | None = None,
     ) -> PendingTypeComparison:
-        return cls._build.start_compared(
+        return cls._active().start_compared(
             key, head, base, baseline_inputs=baseline_inputs
         )

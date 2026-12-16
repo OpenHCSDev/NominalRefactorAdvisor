@@ -10,6 +10,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from time import monotonic
 
+from nominal_refactor_advisor.resident_store import ExecutionCancelToken
+
 
 class ScanDeadlineExceeded(Exception):
     """Raised when a scan crosses its declared absolute wall-clock budget.
@@ -61,8 +63,9 @@ _ACTIVE_SCAN_DEADLINE: ContextVar[ScanDeadline | None] = ContextVar(
 
 
 def scan_deadline_checkpoint(stage: str) -> None:
-    """Check the active deadline, if any, and publish the current phase."""
+    """Check the active deadline and cooperative cancel token, if any."""
 
+    ExecutionCancelToken.check(stage)
     deadline = _ACTIVE_SCAN_DEADLINE.get()
     if deadline is not None:
         deadline.checkpoint(stage)

@@ -15,7 +15,7 @@ import hashlib
 import os
 from pathlib import Path
 import pickle
-from typing import ClassVar
+from typing import ClassVar, Protocol, TypeVar
 
 from zmqruntime.messages import ProcessIdentity
 
@@ -74,6 +74,19 @@ class HostMemory:
         return self.spare_kib_with_reserve(self.reserve_share, HeavyAuditLane.min_reserve_kib)
 
 
+_BackendT_co = TypeVar("_BackendT_co", covariant=True)
+
+
+class LaneBackends(Protocol[_BackendT_co]):
+    """Worker backends owned by `HeavyRunServer` for lane dispatch."""
+
+    @property
+    def zygote_backend(self) -> _BackendT_co: ...
+
+    @property
+    def resident_backend(self) -> _BackendT_co: ...
+
+
 @dataclass(frozen=True)
 class AdmissionLane(ABC):
     """Scheduling lane owning slot pool, channel isolation, RAM reserve, and queue priority."""
@@ -92,6 +105,10 @@ class AdmissionLane(ABC):
     """Whether cold forecasts read and completed runs update the shared repository peak."""
     uses_exact_input_cohort: ClassVar[bool] = True
     """Whether memory forecasts isolate each exact (argv, input-corpus) fingerprint."""
+
+    def select_backend(self, backends: LaneBackends[_BackendT_co]) -> _BackendT_co:
+        """Select which worker backend serves jobs admitted in this lane."""
+        return backends.zygote_backend
 
     @classmethod
     def slot_limit(cls) -> int:
@@ -172,7 +189,23 @@ class HeavyAuditLane(AdmissionLane):
 
 
 @dataclass(frozen=True)
-class CodemodFastLane(AdmissionLane):
+class IsolatedWorktreeLane(AdmissionLane):
+    """Per-worktree admission lane with its own slot pool and isolated memory cohort."""
+
+    priority: ClassVar[int] = 0
+    shares_repo_peak_history: ClassVar[bool] = False
+    uses_exact_input_cohort: ClassVar[bool] = False
+    channel_prefix: ClassVar[str]
+
+    def channel_for(self, repository: str, directory: str) -> str:
+        return f"{self.channel_prefix}:{Path(directory).resolve()}"
+
+    def counts_growth_of(self, other: AdmissionLane) -> bool:
+        return self.shares_slot_pool_with(other)
+
+
+@dataclass(frozen=True)
+class CodemodFastLane(IsolatedWorktreeLane):
     """Bounded fast lane for AST codemods: 1 per worktree, 5% (min 512 MiB) reserve.
 
     Codemods share one per-repo fast-lane memory cohort (never inheriting heavy `--diff-base`
@@ -181,25 +214,38 @@ class CodemodFastLane(AdmissionLane):
     """
 
     lane_name: ClassVar[str] = "codemod-fast"
-    priority: ClassVar[int] = 0
+    channel_prefix: ClassVar[str] = "codemod"
     max_jobs: ClassVar[int] = 2
     reserve_share: ClassVar[float] = 0.05
     min_reserve_kib: ClassVar[int] = 524_288
     max_forecast_kib: ClassVar[int] = 1_310_720
     cold_fallback_cap_kib: ClassVar[int] = 524_288
-    shares_repo_peak_history: ClassVar[bool] = False
-    uses_exact_input_cohort: ClassVar[bool] = False
 
     def effective_for(self, forecast_kib: int) -> AdmissionLane:
         if forecast_kib > self.max_forecast_kib:
             return HeavyAuditLane()
         return self
 
-    def channel_for(self, repository: str, directory: str) -> str:
-        return f"codemod:{Path(directory).resolve()}"
 
-    def counts_growth_of(self, other: AdmissionLane) -> bool:
-        return self.shares_slot_pool_with(other)
+@dataclass(frozen=True)
+class ResidentDiffLane(IsolatedWorktreeLane):
+    """Shared resident-process lane for read-only `--diff-base` runs.
+
+    Concurrent callers run in worker threads inside one shared `ResidentAnalyzer` process
+    sharing immutable content-addressed `ParsedModule` hashes, `ModuleSummary` records,
+    and horizontal unification frontiers instead of forking a fresh 1.57 GiB worker per caller.
+    """
+
+    lane_name: ClassVar[str] = "resident-diff"
+    channel_prefix: ClassVar[str] = "resident"
+    max_jobs: ClassVar[int] = 4
+    reserve_share: ClassVar[float] = 0.10
+    min_reserve_kib: ClassVar[int] = 1_572_864
+    idle_admit_cap_kib: ClassVar[int] = 524_288
+    cold_fallback_cap_kib: ClassVar[int] = 262_144
+
+    def select_backend(self, backends: LaneBackends[_BackendT_co]) -> _BackendT_co:
+        return backends.resident_backend
 
 
 @dataclass(frozen=True)

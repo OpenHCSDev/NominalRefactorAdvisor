@@ -3,10 +3,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import cached_property
 from collections.abc import Sequence
+import hashlib
 from pathlib import Path
+import pickle
 from typing import Self
 
 from nominal_refactor_advisor.amortization import IntrospectionSource, NoTrace
+from nominal_refactor_advisor.ast_tools import _replace_atomically
+from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.codemod_runtime import (
     CodemodSourceSnapshot,
     FindingRecipePlan,
@@ -32,6 +36,7 @@ from nominal_refactor_advisor.query_verbs.shared_members import (
 from nominal_refactor_advisor.query_verbs.state_shapes import (
     find_converter_chains, find_dto_overlap_clusters, find_state_shape_clusters,
 )
+from nominal_refactor_advisor.heavy_run_messages import code_identity
 from nominal_refactor_advisor.json_reports import (
     SemanticRecord,
     json_report_field,
@@ -44,6 +49,7 @@ from nominal_refactor_advisor.refactor_search import (
     SearchBudget,
     SearchTurn,
 )
+from nominal_refactor_advisor.resident_store import ResidentRepoStore
 from nominal_refactor_advisor.scan_cache import ScanCache
 
 
@@ -353,16 +359,74 @@ def collect_horizontal_unification_candidates(
     return tuple(candidates[:limit])
 
 
+def _unification_cache_path(
+    cache_dir: Path,
+    root_text: str,
+    prod_digest: str,
+    code: str,
+    limit: int,
+) -> Path:
+    token = hashlib.blake2s(
+        f"unification-v1\0{root_text}\0{prod_digest}\0{code}\0{limit}".encode("utf-8"),
+        digest_size=16,
+    ).hexdigest()
+    return cache_dir / "unification-frontier" / token[:2] / f"{token}.pkl"
+
+
 def collect_horizontal_unification_candidates_for_root(
     root: Path,
     *,
     limit: int = 5,
+    query_index: RepositoryQueryIndex | None = None,
+    analysis_cache_dir: Path | None = None,
 ) -> tuple[HorizontalUnificationCandidate, ...]:
-    """Load the cached query index for `root` and collect horizontal unification candidates."""
+    """Load or reuse the prod query index for `root` and collect horizontal unification candidates."""
     if not root.is_dir():
         return ()
-    index = RepositoryQueryIndex.load(root, include_tests=False)
-    return collect_horizontal_unification_candidates(index, limit=limit)
+    prod_index = (
+        query_index.without_tests()
+        if query_index is not None and query_index.root == root.resolve()
+        else RepositoryQueryIndex.load(root, include_tests=False)
+    )
+    root_text = str(root.resolve())
+    prod_digest = prod_index.sources_digest()
+    code = code_identity()
+    cached: tuple[HorizontalUnificationCandidate, ...] | None = (
+        ResidentRepoStore.get_unification(root_text, prod_digest, code, limit)
+    )
+    if cached is not None:
+        return cached
+    cache_root = (
+        analysis_cache_dir
+        if analysis_cache_dir is not None
+        else advisor_cache_layout.analysis_cache_dir()
+    )
+    disk_path = _unification_cache_path(cache_root, root_text, prod_digest, code, limit)
+    if disk_path.is_file():
+        try:
+            saved_key, saved_candidates = pickle.loads(disk_path.read_bytes())
+            if saved_key == (root_text, prod_digest, code, limit):
+                candidates = tuple(saved_candidates)
+                ResidentRepoStore.put_unification(
+                    root_text, prod_digest, code, limit, candidates
+                )
+                return candidates
+        except (OSError, EOFError, pickle.UnpicklingError, AttributeError, TypeError, ValueError):
+            pass
+    computed = collect_horizontal_unification_candidates(prod_index, limit=limit)
+    ResidentRepoStore.put_unification(root_text, prod_digest, code, limit, computed)
+    try:
+        disk_path.parent.mkdir(parents=True, exist_ok=True)
+        _replace_atomically(
+            disk_path,
+            pickle.dumps(
+                ((root_text, prod_digest, code, limit), computed),
+                protocol=pickle.HIGHEST_PROTOCOL,
+            ),
+        )
+    except OSError:
+        pass
+    return computed
 
 @dataclass(frozen=True)
 class RefactorPlanFrontier(SemanticRecord):

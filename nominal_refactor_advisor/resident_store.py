@@ -1,0 +1,335 @@
+"""Thread-safe shared resident caches and per-request ContextVar isolation.
+
+Used by the shared resident analysis daemon (`ResidentAnalyzer`) so concurrent
+read-only `--diff-base` requests share immutable, content-addressed `ParsedModule`
+projections, `QueryModuleRecord` summaries, and horizontal-unification frontier
+results inside ONE process without `os.chdir`, `sys.argv`, or `sys.stdout` races.
+"""
+
+from __future__ import annotations
+
+from collections import OrderedDict
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+import gc
+import io
+from pathlib import Path
+import sys
+import threading
+from typing import ClassVar, TextIO
+
+
+class ExecutionCancelled(Exception):
+    """Raised cooperatively inside a resident worker thread when a client cancels."""
+
+
+class ExecutionWorkingDirectory:
+    """ContextVar-backed working directory replacing process-global `os.chdir`."""
+
+    _current: ClassVar[ContextVar[Path | None]] = ContextVar(
+        "nra_execution_cwd", default=None
+    )
+
+    @classmethod
+    def current(cls) -> Path:
+        active = cls._current.get()
+        return active if active is not None else Path.cwd()
+
+    @classmethod
+    def resolve(cls, path: Path | str) -> Path:
+        candidate = Path(path)
+        if candidate.is_absolute():
+            return candidate
+        return cls.current() / candidate
+
+    @classmethod
+    @contextmanager
+    def activated(cls, directory: Path | str) -> Iterator[None]:
+        token = cls._current.set(Path(directory))
+        try:
+            yield
+        finally:
+            cls._current.reset(token)
+
+
+class ExecutionArgv:
+    """ContextVar-backed argument vector replacing process-global `sys.argv` mutation."""
+
+    _current: ClassVar[ContextVar[tuple[str, ...] | None]] = ContextVar(
+        "nra_execution_argv", default=None
+    )
+
+    @classmethod
+    def current(cls) -> tuple[str, ...]:
+        active = cls._current.get()
+        return active if active is not None else tuple(sys.argv[1:])
+
+    @classmethod
+    def subcommand_tail(cls, command: str) -> tuple[str, ...] | None:
+        argv = cls.current()
+        if argv and argv[0] == command:
+            return argv[1:]
+        return None
+
+    @classmethod
+    @contextmanager
+    def activated(cls, argv: tuple[str, ...]) -> Iterator[None]:
+        token = cls._current.set(argv)
+        try:
+            yield
+        finally:
+            cls._current.reset(token)
+
+
+class ExecutionCancelToken:
+    """Per-request cooperative cancellation signal checked across long phases."""
+
+    _current: ClassVar[ContextVar[threading.Event | None]] = ContextVar(
+        "nra_execution_cancel_event", default=None
+    )
+
+    @classmethod
+    def check(cls, stage: str = "") -> None:
+        event = cls._current.get()
+        if event is not None and event.is_set():
+            detail = f" during {stage}" if stage else ""
+            raise ExecutionCancelled(f"execution cancelled{detail}")
+
+    @classmethod
+    def is_cancelled(cls) -> bool:
+        event = cls._current.get()
+        return event is not None and event.is_set()
+
+    @classmethod
+    @contextmanager
+    def activated(cls, event: threading.Event) -> Iterator[None]:
+        token = cls._current.set(event)
+        try:
+            yield
+        finally:
+            cls._current.reset(token)
+
+
+class _ContextTextStream(io.TextIOBase):
+    """Thread-safe stdout/stderr proxy routing writes to the active ContextVar buffer."""
+
+    def __init__(self, fallback: TextIO, target: ContextVar[io.StringIO | None]) -> None:
+        self._fallback = fallback
+        self._target = target
+
+    def _active(self) -> TextIO:
+        buf = self._target.get()
+        return buf if buf is not None else self._fallback
+
+    def write(self, data: str) -> int:
+        return self._active().write(data)
+
+    def writelines(self, lines: object) -> None:
+        self._active().writelines(lines)  # type: ignore[arg-type]
+
+    def flush(self) -> None:
+        self._active().flush()
+
+    def isatty(self) -> bool:
+        return False
+
+    def writable(self) -> bool:
+        return True
+
+    encoding: str = "utf-8"
+
+
+class ContextStreamCapture:
+    """Install once in a multi-threaded resident process to capture per-thread stdio."""
+
+    _stdout_var: ClassVar[ContextVar[io.StringIO | None]] = ContextVar(
+        "nra_context_stdout", default=None
+    )
+    _stderr_var: ClassVar[ContextVar[io.StringIO | None]] = ContextVar(
+        "nra_context_stderr", default=None
+    )
+    _installed: ClassVar[bool] = False
+    _install_lock: ClassVar[threading.Lock] = threading.Lock()
+
+    @classmethod
+    def install(cls) -> None:
+        with cls._install_lock:
+            if cls._installed:
+                return
+            sys.stdout = _ContextTextStream(sys.stdout, cls._stdout_var)  # type: ignore[assignment]
+            sys.stderr = _ContextTextStream(sys.stderr, cls._stderr_var)  # type: ignore[assignment]
+            cls._installed = True
+
+    @classmethod
+    def is_installed(cls) -> bool:
+        return cls._installed
+
+    @classmethod
+    @contextmanager
+    def capture(cls) -> Iterator[tuple[io.StringIO, io.StringIO]]:
+        cls.install()
+        out, err = io.StringIO(), io.StringIO()
+        out_token = cls._stdout_var.set(out)
+        err_token = cls._stderr_var.set(err)
+        try:
+            yield out, err
+        finally:
+            cls._stdout_var.reset(out_token)
+            cls._stderr_var.reset(err_token)
+
+
+class _BoundedLRU[K, V]:
+    """Thread-safe bounded LRU cache."""
+
+    def __init__(self, capacity: int) -> None:
+        self._capacity = capacity
+        self._lock = threading.Lock()
+        self._entries: OrderedDict[K, V] = OrderedDict()
+
+    def get(self, key: K) -> V | None:
+        with self._lock:
+            value = self._entries.get(key)
+            if value is not None:
+                self._entries.move_to_end(key)
+            return value
+
+    def put(self, key: K, value: V) -> None:
+        with self._lock:
+            self._entries[key] = value
+            self._entries.move_to_end(key)
+            while len(self._entries) > self._capacity:
+                self._entries.popitem(last=False)
+
+    def clear(self) -> int:
+        with self._lock:
+            count = len(self._entries)
+            self._entries.clear()
+            return count
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._entries)
+
+
+class ResidentRepoStore:
+    """Process-resident immutable content-addressed cache shared across concurrent requests.
+
+    Disabled by default for one-shot CLI processes (`_enabled = False`) so one-shot
+    commands pay zero extra retention; enabled once by `ResidentAnalyzer` at startup.
+    """
+
+    _enabled: ClassVar[bool] = False
+    _semantic_hashes: ClassVar[_BoundedLRU[tuple[str, str], str]] = _BoundedLRU(8192)
+    _query_records: ClassVar[_BoundedLRU[tuple[str, str, object, str], object]] = _BoundedLRU(1024)
+    _unification: ClassVar[_BoundedLRU[tuple[str, str, str, int], object]] = _BoundedLRU(32)
+    _external_members: ClassVar[_BoundedLRU[tuple[str, int, int], frozenset[str]]] = _BoundedLRU(512)
+
+    @classmethod
+    def enable(
+        cls,
+        *,
+        semantic_hash_capacity: int = 8192,
+        query_record_capacity: int = 1024,
+        unification_capacity: int = 32,
+    ) -> None:
+        cls._semantic_hashes = _BoundedLRU(semantic_hash_capacity)
+        cls._query_records = _BoundedLRU(query_record_capacity)
+        cls._unification = _BoundedLRU(unification_capacity)
+        cls._enabled = True
+
+    @classmethod
+    def disable(cls) -> None:
+        cls._enabled = False
+        cls.shed()
+
+    @classmethod
+    def is_enabled(cls) -> bool:
+        return cls._enabled
+
+    @classmethod
+    def get_semantic_hash(cls, module_name: str, source_signature: str) -> str | None:
+        if not cls._enabled:
+            return None
+        return cls._semantic_hashes.get((module_name, source_signature))
+
+    @classmethod
+    def put_semantic_hash(
+        cls,
+        module_name: str,
+        source_signature: str,
+        semantic_hash: str,
+    ) -> None:
+        if not cls._enabled:
+            return
+        cls._semantic_hashes.put((module_name, source_signature), semantic_hash)
+
+    @classmethod
+    def get_query_record[RecordT](
+        cls,
+        bucket_name: str,
+        cache_key: str,
+        inputs: object,
+        source_digest: str,
+    ) -> RecordT | None:
+        if not cls._enabled:
+            return None
+        return cls._query_records.get(  # type: ignore[return-value]
+            (bucket_name, cache_key, inputs, source_digest)
+        )
+
+    @classmethod
+    def put_query_record(
+        cls,
+        bucket_name: str,
+        cache_key: str,
+        inputs: object,
+        source_digest: str,
+        record: object,
+    ) -> None:
+        if not cls._enabled:
+            return
+        cls._query_records.put((bucket_name, cache_key, inputs, source_digest), record)
+
+    @classmethod
+    def get_unification[ResultT](
+        cls, root_text: str, prod_digest: str, code: str, limit: int
+    ) -> ResultT | None:
+        if not cls._enabled:
+            return None
+        return cls._unification.get(  # type: ignore[return-value]
+            (root_text, prod_digest, code, limit)
+        )
+
+    @classmethod
+    def put_unification(
+        cls, root_text: str, prod_digest: str, code: str, limit: int, value: object
+    ) -> None:
+        if not cls._enabled:
+            return
+        cls._unification.put((root_text, prod_digest, code, limit), value)
+
+    @classmethod
+    def get_external_members(
+        cls, module_name: str, mtime_ns: int, size: int
+    ) -> frozenset[str] | None:
+        return cls._external_members.get((module_name, mtime_ns, size))
+
+    @classmethod
+    def put_external_members(
+        cls, module_name: str, mtime_ns: int, size: int, members: frozenset[str]
+    ) -> None:
+        cls._external_members.put((module_name, mtime_ns, size), members)
+
+    @classmethod
+    def shed(cls) -> int:
+        """Drop resident cached entries under host memory pressure."""
+        evicted = (
+            cls._semantic_hashes.clear()
+            + cls._query_records.clear()
+            + cls._unification.clear()
+            + cls._external_members.clear()
+        )
+        if evicted > 0:
+            gc.collect()
+        return evicted

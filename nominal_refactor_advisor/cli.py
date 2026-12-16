@@ -35,6 +35,10 @@ from nominal_refactor_advisor.type_checker_session import TypeCheckerTimingLedge
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet, flush_family_sqlite_stores
 from nominal_refactor_advisor.ghost_telemetry import record_ghost_hit
 from nominal_refactor_advisor.heavy_run_progress import StructuralProgress
+from nominal_refactor_advisor.resident_store import (
+    ExecutionArgv,
+    ExecutionWorkingDirectory,
+)
 from nominal_refactor_advisor.scan_cache import ScanCache
 
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, InvocationScope, SubmittedAnalysisPathScope
@@ -2811,10 +2815,13 @@ class CliArguments(ParsedAnalysisInvocation):
     @cached_property
     def requested_paths(self) -> tuple[Path, ...]:
         if self.args.paths:
-            return tuple(Path(path) for path in self.args.paths)
-        if self.args.diff_base is None and Path("nominal_refactor_advisor").is_dir():
-            return (Path("nominal_refactor_advisor"),)
-        return (Path.cwd(),)
+            return tuple(ExecutionWorkingDirectory.resolve(path) for path in self.args.paths)
+        if (
+            self.args.diff_base is None
+            and ExecutionWorkingDirectory.resolve("nominal_refactor_advisor").is_dir()
+        ):
+            return (ExecutionWorkingDirectory.resolve("nominal_refactor_advisor"),)
+        return (ExecutionWorkingDirectory.current(),)
 
     @cached_property
     def path_scope(self) -> AnalysisPathScope:
@@ -2826,7 +2833,7 @@ class CliArguments(ParsedAnalysisInvocation):
             self.parser.error(f"scan paths do not exist: {', '.join(missing)}")
         return AnalysisPathScope.from_requested_roots(
             self.requested_paths,
-            tuple(self.args.context_roots),
+            tuple(ExecutionWorkingDirectory.resolve(path) for path in self.args.context_roots),
             auto_context=True,
         )
 
@@ -3090,7 +3097,7 @@ class DiffBaseCliCommand(NativeSourceCliCommand, CliReportCommand):
         cache_dir = self.configured_parse_cache_dir
         return DiffInvocation(
             requested_paths=tuple(str(path) for path in self.requested_paths),
-            working_directory=str(Path.cwd()),
+            working_directory=str(ExecutionWorkingDirectory.current()),
             context_roots=tuple(str(path) for path in self.args.context_roots),
             auto_context_root=True,
             class_complete=self.args.class_complete,
@@ -3119,7 +3126,7 @@ class DiffBaseCliCommand(NativeSourceCliCommand, CliReportCommand):
     def effective_policy(self) -> RepoCompressionDefaults:
         requested_paths = self.requested_paths
         return resolve_diff_base_policy(
-            start_path=requested_paths[0] if requested_paths else Path.cwd(),
+            start_path=requested_paths[0] if requested_paths else ExecutionWorkingDirectory.current(),
             require_compression=self.args.require_compression,
             min_net_reduction=self.args.min_net_reduction or 0,
             allow_zero_compression=self.args.allow_zero_compression,
@@ -4313,7 +4320,7 @@ class CodemodSynthesisExecutionCliCommand(
     def apply_command(self) -> str:
         """This invocation as typed, with the flag that applies it."""
 
-        return shlex.join(("nra", *sys.argv[1:], self.apply_flag))
+        return shlex.join(("nra", *ExecutionArgv.current(), self.apply_flag))
 
     def run(self) -> int:
         snapshot = self.required_source_snapshot()
@@ -5517,7 +5524,7 @@ def _scan_main(
         fast_codemod_source_snapshot = CodemodRecipePlanFastSourceSnapshot(
             sequence=codemod_execution_request.sequence,
             roots=roots,
-            cwd=Path.cwd(),
+            cwd=ExecutionWorkingDirectory.current(),
         ).optional_snapshot()
     if fast_codemod_source_snapshot is not None:
         fast_codemod_execution_result = CodemodCliExecution(
@@ -6002,13 +6009,15 @@ def main(
     execution_options: CliExecutionOptions = ParsedCliExecutionOptions(),
 ) -> int:
     """Parse once, then apply the selected declaration's scan budget policy."""
-    if len(sys.argv) >= 2 and sys.argv[1] == "query":
-        return run_query_argv(tuple(sys.argv[2:]))
-    if len(sys.argv) >= 2 and sys.argv[1] == "codemod":
-        sub = sys.argv[2] if len(sys.argv) >= 3 and not sys.argv[2].startswith("-") else "help"
+    if (query_argv := ExecutionArgv.subcommand_tail("query")) is not None:
+        return run_query_argv(query_argv)
+    if (codemod_argv := ExecutionArgv.subcommand_tail("codemod")) is not None:
+        sub = codemod_argv[0] if codemod_argv and not codemod_argv[0].startswith("-") else "help"
         record_ghost_hit(f"nra:codemod:{sub}", repo="NominalRefactorAdvisor")
-        return run_codemod_argv(tuple(sys.argv[2:]))
-    invocation = CliArguments.from_argv(tuple(sys.argv[1:]), execution_options=execution_options)
+        return run_codemod_argv(codemod_argv)
+    invocation = CliArguments.from_argv(
+        ExecutionArgv.current(), execution_options=execution_options
+    )
     cmd_cls = invocation.selected_command_type
     cmd_label = cmd_cls.__name__ if cmd_cls else "scan"
     record_ghost_hit(f"nra:cli:{cmd_label}", repo="NominalRefactorAdvisor")

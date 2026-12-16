@@ -19,6 +19,7 @@ import selectors
 import signal
 import struct
 import sys
+import threading
 import traceback
 from typing import ClassVar, Self, TypeVar, cast
 
@@ -77,6 +78,8 @@ def _analysis_process_pool_mp_context() -> multiprocessing.context.BaseContext |
     start method.
     """
 
+    if threading.current_thread() is not threading.main_thread():
+        return None
     return (
         multiprocessing.get_context("fork")
         if sys.platform.startswith("linux")
@@ -136,7 +139,10 @@ def _fork_map_batches(
     """Distribute work dynamically between the parent and its admitted forked children."""
 
     w = min(worker_count, len(items))
-    if w <= 0 or (w <= 1 and parent_task is None):
+    inline_only = threading.current_thread() is not threading.main_thread() or w <= 0
+    if not inline_only and w <= 1:
+        inline_only = parent_task is None
+    if inline_only:
         single_results = run_batch(tuple(items)) if items else []
         if parent_task is not None:
             parent_task()
@@ -579,6 +585,8 @@ class DetectorAnalysisWorkerPlan(ParentBatchAllocation):
 
     @property
     def effective_worker_count(self) -> int:
+        if threading.current_thread() is not threading.main_thread():
+            return 1
         return max(1, min(self.desired_worker_count, self._worker_capacity))
 
     @property

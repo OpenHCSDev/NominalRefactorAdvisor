@@ -588,6 +588,45 @@ class RepositoryQueryIndex(_QueryIndexScope):
     _summary_authority: _ModuleSummaries
     _source_bases: tuple[Path, ...] = ()
 
+    def without_tests(self) -> RepositoryQueryIndex:
+        """Return a production-only view of this index without reloading summaries."""
+        if not self.include_tests:
+            return self
+        prod_modules = tuple(
+            mod
+            for mod in self.modules
+            if not PythonSourcePathPolicy.is_test_path(Path(mod.source_path))
+        )
+        prod_paths = frozenset(mod.source_path for mod in prod_modules)
+        prod_summaries = {
+            path: summary
+            for path, summary in self._summaries.items()
+            if path in prod_paths
+        }
+        return RepositoryQueryIndex(
+            root=self.root,
+            include_tests=False,
+            modules=prod_modules,
+            cache_hit_count=self.cache_hit_count,
+            parsed_count=self.parsed_count,
+            load_seconds=0.0,
+            _summaries=prod_summaries,
+            _summary_authority=self._summary_authority,
+            _source_bases=self._source_bases,
+        )
+
+    def sources_digest(self) -> str:
+        """Content digest over every indexed module's path and source digest."""
+        hasher = hashlib.blake2s(digest_size=16)
+        for mod in self.modules:
+            summary = self._summaries.get(mod.source_path)
+            digest_text = summary.source_text.digest if summary is not None else ""
+            hasher.update(mod.source_path.encode("utf-8"))
+            hasher.update(b"\0")
+            hasher.update(digest_text.encode("utf-8"))
+            hasher.update(b"\n")
+        return hasher.hexdigest()
+
     def captured_identity(self) -> QueryIndexIdentity:
         """Digest recorded module records and all reader shards without pinning them in memory."""
         modules_hasher = hashlib.blake2s(digest_size=16)
@@ -1287,6 +1326,41 @@ class RepositoryQueryIndex(_QueryIndexScope):
         if kinds not in memo:
             memo[kinds] = _ModeMemberAccessMap(self, kinds)
         return memo[kinds]
+
+    def accesses_for_names(
+        self,
+        names: frozenset[str],
+        *kinds: type[AccessMode],
+    ) -> dict[str, tuple[ResolvedFieldAccessTuple, ...]]:
+        """Resolved recorded accesses of `kinds` restricted to attribute `names`."""
+        if not names:
+            return {}
+        if "_recorded_accesses_by_name" in self.__dict__:
+            by_name = self.accesses_by_name(*kinds)
+            return {name: sites for name in names if (sites := by_name.get(name))}
+        allowed = _admitted_access_labels(kinds)
+        grouped: dict[str, list[ResolvedFieldAccessTuple]] = defaultdict(list)
+        fields_by_path = self.field_accesses_by_path
+        for mod in self.modules:
+            src_path = mod.source_path
+            for site in fields_by_path.get(src_path, ()):
+                attr_name = site[0]
+                if attr_name not in names or site[3] not in allowed:
+                    continue
+                (
+                    _fname, lineno, scope, mode, owner_hint, loop_depth,
+                    _receiver_type, _receiver_chain,
+                ) = site
+                grouped[attr_name].append((
+                    src_path,
+                    lineno,
+                    scope,
+                    mode,
+                    owner_hint,
+                    loop_depth,
+                    self.resolve_access_receiver(site),
+                ))
+        return {name: tuple(sites) for name, sites in grouped.items()}
 
     def accesses_by_path(
         self, *kinds: type[AccessMode]
