@@ -1982,6 +1982,46 @@ class ModuleReferenceFacts:
 class ModuleReferenceFamily(ShapeFamily[ModuleReferenceFacts]):
     item_type = ModuleReferenceFacts
     DOTTED_NAME = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+")
+    RELATIVE_DOTTED_NAME = re.compile(r"\.+[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*")
+    DYNAMIC_IMPORT_NAMES = frozenset({"import_module", "__import__"})
+    DYNAMIC_IMPORT_MARKERS = ("import_module", "__import__", "def __getattr__")
+
+    @classmethod
+    def has_dynamic_import_marker(cls, source: str) -> bool:
+        """Cheap source prefilter for modules using dynamic imports or lazy `__getattr__`."""
+        return any(marker in source for marker in cls.DYNAMIC_IMPORT_MARKERS)
+
+    @classmethod
+    def _module_uses_dynamic_import(
+        cls,
+        parsed_module: ParsedModule,
+        referenced: Mapping[str, int],
+    ) -> bool:
+        if any(name in referenced for name in cls.DYNAMIC_IMPORT_NAMES):
+            return True
+        return any(
+            func.name == "__getattr__" and func.col_offset == 0
+            for _i, func in parsed_module.syntax_index.indexed_nodes_of_type(
+                ast.FunctionDef
+            )
+        )
+
+    @classmethod
+    def _resolve_relative_module_names(
+        cls,
+        identity: PythonModulePathIdentity,
+        texts: tuple[str, ...],
+    ) -> Iterator[str]:
+        for text in texts:
+            if not cls.RELATIVE_DOTTED_NAME.fullmatch(text):
+                continue
+            stripped = text.lstrip(".")
+            resolved = identity.resolve_import_from_module(
+                imported_module=stripped,
+                level=len(text) - len(stripped),
+            )
+            if resolved is not None:
+                yield resolved
 
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[ModuleReferenceFacts]:
@@ -2030,6 +2070,8 @@ class ModuleReferenceFamily(ShapeFamily[ModuleReferenceFacts]):
         )
         named = {text for text in texts if cls.DOTTED_NAME.fullmatch(text)}
         named.update(name for text in texts for name in cls.code_imports(text))
+        if cls._module_uses_dynamic_import(parsed_module, referenced):
+            named.update(cls._resolve_relative_module_names(identity, texts))
         bound = cls.bound_modules(parsed_module)
         enumerated: set[PackageWalkRoot] = set()
         for _i, call in index.indexed_nodes_of_type(ast.Call):
