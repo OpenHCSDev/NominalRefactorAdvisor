@@ -8,6 +8,7 @@ from functools import (
     lru_cache,
 )
 from pathlib import Path
+from typing import Self
 
 from nominal_refactor_advisor.source_identity import (
     resolved_source_path_text,
@@ -137,7 +138,7 @@ class SourcePathCandidateAuthority:
         cls,
         requested_path: str,
         source_index: SourceIndex,
-    ) -> SourcePathResolutionAuthority:
+    ) -> Self:
         return cls(
             requested_path=requested_path,
             candidate_set=SourcePathCandidateSet.from_paths(

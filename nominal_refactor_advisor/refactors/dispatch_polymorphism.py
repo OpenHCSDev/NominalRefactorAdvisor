@@ -82,7 +82,6 @@ from nominal_refactor_advisor.quoted_reference import (
     DeclaredInterpreter,
     ModuleReferenceScope,
 )
-from nominal_refactor_advisor.refactor_concepts import AutoRegisterStrategyFamilyConcept
 from nominal_refactor_advisor.semantic_descent import (
     AuthorityClaim,
     SemanticAuthorityKind,
@@ -92,6 +91,7 @@ from nominal_refactor_advisor.source_index import (
     AstTargetNode,
     AstTargetNodeKind,
 )
+from nominal_refactor_advisor.refactor_concepts import AutoRegisterConcept
 
 
 def _unparsed_lines(statements: Iterable[ast.stmt]) -> tuple[str, ...]:
@@ -3848,7 +3848,7 @@ class DispatchToPolymorphismOperation(SourceReprovedOperation):
 
 class LiteralDispatchFindingRecipeSynthesizer(
     FindingRecipeSynthesizer,
-    AutoRegisterStrategyFamilyConcept,
+    AutoRegisterConcept,
 ):
     """Build strategy-family recipes for simple literal dispatch findings."""
 

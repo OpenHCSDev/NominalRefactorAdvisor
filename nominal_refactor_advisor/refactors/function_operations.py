@@ -192,19 +192,14 @@ class ReplaceFunctionSignatureOperation(FunctionMutationOperationABC):
     replacement_source = AliasProperty[str]("signature_suffix")
 
 
+
+
 @dataclass(frozen=True, kw_only=True)
-class FunctionBodySourcePayload:
-    """Authored statements shared by function-suite mutation operations."""
+class FunctionBodyMutationOperationABC(FunctionMutationOperationABC):
+    """Function-suite mutation family carrying authored body statements."""
 
     body_source: str = codemod_payload_field(RequiredStringPayloadValueCodec())
     replacement_source = AliasProperty[str]("body_source")
-
-
-@dataclass(frozen=True, kw_only=True)
-class FunctionBodyMutationOperationABC(
-    FunctionBodySourcePayload, FunctionMutationOperationABC
-):
-    """Function-suite mutation family carrying authored body statements."""
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -268,19 +263,14 @@ class ReplaceDeclaredCallArgumentsOperation(DeclaredCallMutationOperationABC):
     replacement_source = AliasProperty[str]("arguments_source")
 
 
+
+
 @dataclass(frozen=True, kw_only=True)
-class CallExpressionSourcePayload:
-    """Authored expression shared by whole-call and callable-only edits."""
+class DeclaredCallExpressionMutationOperationABC(DeclaredCallMutationOperationABC):
+    """Declared-call mutation family carrying an authored replacement expression."""
 
     expression_source: str = codemod_payload_field(RequiredStringPayloadValueCodec())
     replacement_source = AliasProperty[str]("expression_source")
-
-
-@dataclass(frozen=True, kw_only=True)
-class DeclaredCallExpressionMutationOperationABC(
-    CallExpressionSourcePayload, DeclaredCallMutationOperationABC
-):
-    """Declared-call mutation family carrying an authored replacement expression."""
 
 
 @dataclass(frozen=True, kw_only=True)

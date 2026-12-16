@@ -2079,7 +2079,7 @@ def _concrete_type_union_contract_candidates_for_function(
         )
         yield ConcreteTypeUnionContractCandidate(
             file_path=module.file_path,
-            line=argument.lineno,
+            line=argument.node.lineno,
             function_name=function_name,
             parameter_name=argument.arg,
             member_type_names=member_type_names,

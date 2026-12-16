@@ -593,11 +593,6 @@ class ClassMemberSetSpec:
     statement_type: type[ClassMemberPromotionStatement]
 
 
-@dataclass(frozen=True)
-class ClassMemberPromotionSpec(ClassMemberSetSpec):
-    """Shared member-promotion identity used by plans and generated bases."""
-
-    base_name: str
 
 
 @dataclass(frozen=True)
@@ -668,9 +663,10 @@ class ClassBaseAdditionReplacementPlan:
 
 
 @dataclass(frozen=True)
-class ClassMemberPromotionReplacementPlanABC(ClassMemberPromotionSpec, ABC):
+class ClassMemberPromotionReplacementPlanABC(ClassMemberSetSpec, ABC):
     """Shared rewrites for promoting class members into one nominal base."""
 
+    base_name: str
     rationale: str
 
     def promoted_base_source(self, targets: ClassMemberPromotionTargets) -> str:

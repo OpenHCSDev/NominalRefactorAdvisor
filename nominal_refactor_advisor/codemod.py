@@ -85,7 +85,6 @@ from nominal_refactor_advisor.refactors.class_member_authority import (
     ClassMemberMoveProofContext as ClassMemberMoveProofContext,
     ClassMemberMoveSelection as ClassMemberMoveSelection,
     ClassMemberPromotionReplacementPlanABC as ClassMemberPromotionReplacementPlanABC,
-    ClassMemberPromotionSpec as ClassMemberPromotionSpec,
     ClassMemberPromotionStatement as ClassMemberPromotionStatement,
     ClassMemberPromotionTargets as ClassMemberPromotionTargets,
     ClassMemberSetSpec as ClassMemberSetSpec,
@@ -140,10 +139,8 @@ from nominal_refactor_advisor.refactors.erased_decode_record import (
 )
 from nominal_refactor_advisor.refactors.function_operations import (
     AliasFunctionOperation as AliasFunctionOperation,
-    CallExpressionSourcePayload as CallExpressionSourcePayload,
     DeclaredCallMutationOperationABC as DeclaredCallMutationOperationABC,
     FunctionBindingProjectionOperationABC as FunctionBindingProjectionOperationABC,
-    FunctionBodySourcePayload as FunctionBodySourcePayload,
     FunctionMutationOperationABC as FunctionMutationOperationABC,
     InlineForwarderOperation as InlineForwarderOperation,
     PrependFunctionBodyOperation as PrependFunctionBodyOperation,
@@ -744,10 +741,7 @@ from nominal_refactor_advisor.refactor_concepts import (
     ForeignAdapterBindChainConcept as ForeignAdapterBindChainConcept,
     ForeignFamilyRoutingConcept as ForeignFamilyRoutingConcept,
     LegacyPathErasureConcept as LegacyPathErasureConcept,
-    DeclarationReferenceConcept as DeclarationReferenceConcept,
     StaticProjectionAdapterConcept as StaticProjectionAdapterConcept,
-    AutoRegisterStrategyFamilyConcept as AutoRegisterStrategyFamilyConcept,
-    CallMappingAuthorityConcept as CallMappingAuthorityConcept,
     ClassBodyCompositionConcept as ClassBodyCompositionConcept,
     ClassFamilyAuthorityConcept as ClassFamilyAuthorityConcept,
     ConstructorKwargCarrierProjectionConcept as ConstructorKwargCarrierProjectionConcept,
@@ -757,7 +751,6 @@ from nominal_refactor_advisor.refactor_concepts import (
     NominalBoundaryConcept as NominalBoundaryConcept,
     RefactorConcept as RefactorConcept,
     SemanticCarrierConcept as SemanticCarrierConcept,
-    TupleDictReturnNominalizationConcept as TupleDictReturnNominalizationConcept,
 )
 from nominal_refactor_advisor.codemod_selector_models import (
     CallSiteDigest as CallSiteDigest,

@@ -15,25 +15,38 @@ import os
 import shlex
 import sys
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import Field, dataclass, field, fields, replace
 from enum import Enum, StrEnum
 from functools import cached_property
 from pathlib import Path
 from time import perf_counter
-from typing import ClassVar, Self, TypeAlias, cast
+from typing import ClassVar, Iterable, Self, TypeAlias, cast
 
 from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.agent_tasks import CHANGE, GATE, UNDERSTAND, render_sections
+from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex
+from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
+from nominal_refactor_advisor.collection_algebra import sorted_tuple
+from nominal_refactor_advisor.git_changes import changed_python_paths
 from nominal_refactor_advisor.refactor_frontier import (
     RefactorPlanFrontier,
     build_refactor_search,
     fast_local_codemod_detector_ids,
 )
-from nominal_refactor_advisor.type_checker_session import TypeCheckerTimingLedger
-from nominal_refactor_advisor.ast_tools import ParsedModuleSet, flush_family_sqlite_stores
+from nominal_refactor_advisor.type_checker_session import (
+    TypeCheckerTiming,
+    TypeCheckerTimingLedger,
+)
+from nominal_refactor_advisor.ast_tools import (
+    ParsedModuleSet,
+    SourceModule,
+    flush_family_sqlite_stores,
+    parse_python_modules,
+    suspend_cyclic_gc,
+)
 from nominal_refactor_advisor.ghost_telemetry import record_ghost_hit
 from nominal_refactor_advisor.heavy_run_progress import StructuralProgress
 from nominal_refactor_advisor.resident_store import (
@@ -44,6 +57,8 @@ from nominal_refactor_advisor.scan_cache import ScanCache
 
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, InvocationScope
 from nominal_refactor_advisor.analysis import (
+    NO_GRAPH_DEMAND,
+    NO_HELD_GRAPH,
     AnalysisResultQuestion,
     CachedGraphDemand,
     CachedPathAnalysisRequest,
@@ -51,12 +66,10 @@ from nominal_refactor_advisor.analysis import (
     DetectorTypePartition,
     EvidenceLocalPartialDetectorSelection,
     ExactCacheHit,
-    FastCacheQuestion,
     FastCachedPathAnalysisAuthority,
+    FastCacheQuestion,
     FastCacheReusePolicy,
     HeldSemanticDescentGraph,
-    NO_GRAPH_DEMAND,
-    NO_HELD_GRAPH,
     PartialCacheReuse,
     PersistedAnalysisResult,
     ReusedCacheResult,
@@ -69,6 +82,7 @@ from nominal_refactor_advisor.analysis import (
     analyze_compact_roots_with_cache,
     analyze_lean_export,
     analyze_module_detector_types_with_cache,
+    analyze_modules,
     analyze_modules_with_cache,
     analyze_path,
     analyze_paths,
@@ -159,13 +173,12 @@ from nominal_refactor_advisor.codemod_runtime import (
     FindingRecipePlanPreflight,
     FindingRecipePlanSimulation,
     FindingRecipeSynthesisReport,
+    RefactorRecipe,
 )
-from nominal_refactor_advisor.codemod_source_cache import CodemodSourceContext
 from nominal_refactor_advisor.codemod_target_selectors import CodemodTargetSelector
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.owner_picks import OwnerPicks
 from nominal_refactor_advisor.finding_fix import FixAnchor, display_path
-from nominal_refactor_advisor.plan_summary import FindingRecipePlanSummary
 from nominal_refactor_advisor.codemod_workflow import (
     CodemodProjectedFindingReport,
     CodemodRefactorGoalReport,
@@ -191,6 +204,7 @@ from nominal_refactor_advisor.economics import (
     RefactorEvidenceEconomics,
     RepositoryChangeBudget,
     ScanEconomicsProof,
+    TimedScan,
     build_economics_proof_report,
 )
 from nominal_refactor_advisor.finding_counts import (
@@ -203,6 +217,7 @@ from nominal_refactor_advisor.json_reports import (
     JsonObject,
     JsonReport,
     JsonValue,
+    SemanticRecord,
     json_report_field,
     json_report_object,
     json_report_property,
@@ -220,11 +235,6 @@ from nominal_refactor_advisor.planner import (
     build_refactor_execution_plan,
     build_refactor_plans,
 )
-from nominal_refactor_advisor.scan_prediction import (
-    ScanPredictionReport,
-    ScanTiming,
-    build_scan_prediction_report,
-)
 from nominal_refactor_advisor.semantic_descent import (
     SemanticDescentGraph,
     SemanticDescentGraphPayloadReport,
@@ -234,7 +244,12 @@ from nominal_refactor_advisor.semantic_refactor_gate import (
     SemanticRefactorGateReport,
     ssot_authority_findings,
 )
-from nominal_refactor_advisor.source_index import build_source_index
+from nominal_refactor_advisor.source_index import (
+    AstTargetNodeIndex,
+    IndexedSourceAuthority,
+    build_lazy_source_index_artifacts,
+    build_source_index,
+)
 from nominal_refactor_advisor.structural_overlap import (
     StructuralOverlapReport,
     StructuralOverlapReportLimits,
@@ -252,10 +267,455 @@ from nominal_refactor_advisor.refactor_search import (
 )
 from nominal_refactor_advisor.refactor_concepts import RefactorConcept
 from nominal_refactor_advisor.analysis_cache import AnalysisCacheStorage
-from nominal_refactor_advisor.codemod_source_cache import CodemodSourceContextCacheEntry
-from nominal_refactor_advisor.codemod_source_cache import CodemodSourceContextCacheLookup
 from nominal_refactor_advisor.analysis_cache import Disabled
 from nominal_refactor_advisor.analysis_cache import Miss
+
+def finding_recipe_plan_summary_recipe_line(recipe: RefactorRecipe) -> str:
+    """One recipe as the files and declarations it targets, then its reason."""
+
+    targets: dict[str, list[str]] = {}
+    for operation in recipe.operations:
+        for target in operation.referenced_source_targets():
+            names = targets.setdefault(target.file_path or "", [])
+            if target.qualname and target.qualname not in names:
+                names.append(target.qualname)
+    where = "; ".join(
+        f"{display_path(path)} ({', '.join(names)})" if names else display_path(path)
+        for path, names in targets.items()
+        if path
+    )
+    reason = recipe.reason or next(
+        (operation.rationale for operation in recipe.operations if operation.rationale),
+        recipe.recipe_id,
+    )
+    return f"  {where or recipe.recipe_id}: {reason}"
+
+
+def finding_recipe_plan_summary_capped(lines: Iterable[str], count: int, limit: int, noun: str) -> tuple[str, ...]:
+    shown = tuple(lines)
+    if count <= limit:
+        return shown
+    return (*shown, f"  ... and {count - limit} more {noun} (see the JSON)")
+
+
+def finding_recipe_plan_summary_lines(plan: FindingRecipePlan, apply_command: str, applying: bool, record_limit: int) -> tuple[str, ...]:
+    report = plan.report
+    recipes = plan.document.recipes
+    prompts = tuple(
+        prompt for record in report.records if (prompt := record.need_prompt)
+    )
+    header = (
+        f"Plan: {report.candidate_count} ready, {report.rejected_count} need "
+        f"input, {report.unsupported_count} need NRA, of {len(report.records)} "
+        "finding(s)."
+    )
+    changes = (
+        (
+            "Would change:" if not applying else "Changing:",
+            *finding_recipe_plan_summary_capped(
+                (finding_recipe_plan_summary_recipe_line(recipe) for recipe in recipes[: record_limit]),
+                len(recipes),
+                record_limit,
+                "recipe(s)",
+            ),
+        )
+        if recipes
+        else ("Would change: nothing yet; every finding below still needs input.",)
+    )
+    needs = (
+        (
+            "Needs from you:",
+            *finding_recipe_plan_summary_capped(
+                (
+                    line
+                    for prompt in prompts[: record_limit]
+                    for line in prompt.lines()
+                ),
+                len(prompts),
+                record_limit,
+                "finding(s)",
+            ),
+        )
+        if prompts
+        else ("Needs from you: nothing.",)
+    )
+    if applying:
+        apply_line = "Applying now."
+    elif plan.application_blocked:
+        apply_line = f"Cannot apply yet: {plan.application_block_reason}."
+    elif recipes:
+        apply_line = f"Apply: {apply_command}"
+    else:
+        apply_line = "Apply: nothing to apply until the needs above are met."
+    histogram = plan.report.refusal_histogram
+    refusals: tuple[str, ...] = ()
+    if histogram:
+        refusals = (
+            "Top refusal buckets (by lost LOC):",
+            *finding_recipe_plan_summary_capped(
+                (
+                    f"  - [~{bucket.lost_loc} LOC | {bucket.count} finding(s) | "
+                    f"{', '.join(bucket.detectors)}] {bucket.reason_pattern}"
+                    for bucket in histogram[:8]
+                ),
+                len(histogram),
+                8,
+                "refusal bucket(s)",
+            ),
+        )
+    return (header, *changes, *needs, *refusals, apply_line)
+
+
+def finding_recipe_plan_summary_render(plan: FindingRecipePlan, apply_command: str, applying: bool, record_limit: int) -> str:
+    return "\n".join(
+        (*finding_recipe_plan_summary_lines(plan, apply_command, applying, record_limit), "--- plan JSON follows (pass --json for the JSON alone) ---")
+    )
+
+
+@dataclass(frozen=True)
+class CodemodSourceContext(IndexedSourceAuthority):
+    """Cached global semantic source context for focused codemod planning."""
+
+    class_family_index: ClassFamilyIndex
+    imported_modules_by_module: Mapping[str, frozenset[str]]
+
+    @classmethod
+    def from_modules(
+        cls,
+        modules: ParsedModuleSet,
+        findings: Iterable[RefactorFinding] = (),
+    ) -> CodemodSourceContext:
+        module_tuple = modules.modules
+        source_index_artifacts = build_lazy_source_index_artifacts(
+            module_tuple,
+            tuple(findings),
+        )
+        import_graph = SourceModuleImportGraph.of_modules(module_tuple)
+        return cls(
+            source_index=source_index_artifacts.source_index,
+            sources_by_file_path={
+                module.file_path: module.source for module in module_tuple
+            },
+            class_family_index=modules.fact(ClassFamilyIndex),
+            imported_modules_by_module=import_graph.import_edges_by_module,
+        )
+
+    @property
+    def module_import_graph(self) -> SourceModuleImportGraph:
+        return SourceModuleImportGraph(
+            source_index=self.source_index,
+            imported_modules_by_module=self.imported_modules_by_module,
+        )
+
+    def snapshot_for_findings(
+        self,
+        findings: Iterable[RefactorFinding],
+        *,
+        preloaded_modules: Sequence[ParsedModule] = (),
+        collected_family_cache_dir: Path | None = None,
+    ) -> CodemodSourceSnapshot:
+        preloaded_by_path = {
+            module.file_path: module
+            for module in preloaded_modules
+            if module.file_path in self.sources_by_file_path
+        }
+        effective_cache_dir = collected_family_cache_dir
+        finding_paths = self.source_paths_for_findings(findings)
+        missing_paths = tuple(
+            file_path
+            for file_path in finding_paths
+            if file_path not in preloaded_by_path
+        )
+        if missing_paths:
+            parsed_missing = {
+                module.file_path: module
+                for module in self._parsed_modules_for_paths(
+                    missing_paths,
+                    collected_family_cache_dir=effective_cache_dir,
+                )
+            }
+        else:
+            parsed_missing = {}
+        module_tuple = tuple(
+            preloaded_by_path[file_path]
+            if file_path in preloaded_by_path
+            else parsed_missing[file_path]
+            for file_path in finding_paths
+        )
+        node_cache = {
+            file_path: module.module
+            for file_path, module in preloaded_by_path.items()
+        }
+        for module in module_tuple:
+            node_cache.setdefault(module.file_path, module.module)
+        snapshot = CodemodSourceSnapshot(
+            source_index=self.source_index,
+            sources_by_file_path=dict(self.sources_by_file_path),
+            class_family_index=self.class_family_index,
+            module_node_cache=node_cache,
+            ast_target_node_cache=(
+                AstTargetNodeIndex.from_modules(
+                    self.source_index,
+                    module_tuple,
+                ).nodes_by_target_id
+            ),
+            module_import_graph_cache=self.module_import_graph,
+            collected_family_cache_dir=effective_cache_dir,
+            ast_target_node_cache_is_partial=(
+                len(module_tuple) < len(self.sources_by_file_path)
+            ),
+        )
+        if preloaded_by_path:
+            snapshot._parsed_modules_by_file_path.update(preloaded_by_path)
+        for module in module_tuple:
+            snapshot._parsed_modules_by_file_path.setdefault(module.file_path, module)
+        return snapshot
+
+    def parsed_modules_for_findings(
+        self,
+        findings: tuple[RefactorFinding, ...],
+        *,
+        collected_family_cache_dir: Path | None = None,
+    ) -> tuple[ParsedModule, ...]:
+        return self._parsed_modules_for_paths(
+            self.source_paths_for_findings(findings),
+            collected_family_cache_dir=collected_family_cache_dir,
+        )
+
+    def _parsed_modules_for_paths(
+        self,
+        file_paths: Sequence[str],
+        *,
+        collected_family_cache_dir: Path | None = None,
+    ) -> tuple[ParsedModule, ...]:
+        return source_module_batch_parser_parsed_modules(tuple(
+                SourceModule.from_path_identity(
+                    self.source_index.module_path_authority.identity_for_path(
+                        Path(file_path)
+                    ),
+                    self.sources_by_file_path[file_path],
+                    family_cache_dir=collected_family_cache_dir,
+                )
+                for file_path in file_paths
+            ))
+
+    def source_paths_for_findings(
+        self,
+        findings: Iterable[RefactorFinding],
+    ) -> tuple[str, ...]:
+        source_paths: set[str] = set()
+        finding_ids: list[str] = []
+        for finding in findings:
+            finding_ids.append(finding.stable_id)
+            source_paths.update(
+                evidence.file_path
+                for evidence in finding.evidence
+                if evidence.file_path in self.sources_by_file_path
+            )
+        source_paths.update(
+            self.source_index.target_by_id[target_id].file_path
+            for target_id in self.source_index.target_ids_for_finding_ids(finding_ids)
+            if target_id in self.source_index.target_by_id
+        )
+        return tuple(sorted(source_paths))
+
+
+    def covers_identity(
+        self,
+        identity: AnalysisCacheIdentity,
+    ) -> bool:
+        """Whether this source context retains sources when ``identity`` names source files."""
+        return not identity.source_files or bool(self.sources_by_file_path)
+
+
+@dataclass(frozen=True)
+class CodemodSourceContextCacheSchema:
+    """Nominal schema identity for persisted codemod source context."""
+
+    version: int = 2
+
+
+codemod_source_context_cache_schema = CodemodSourceContextCacheSchema()
+
+
+@dataclass(frozen=True)
+class CodemodSourceContextCacheEntry:
+    """One complete persisted source-context cache entry."""
+
+    identity: AnalysisCacheIdentity
+    schema: CodemodSourceContextCacheSchema
+    context: CodemodSourceContext
+
+    @classmethod
+    def current(
+        cls,
+        identity: AnalysisCacheIdentity,
+        context: CodemodSourceContext,
+    ) -> CodemodSourceContextCacheEntry:
+        return cls(identity, codemod_source_context_cache_schema, context)
+
+    def context_for(
+        self,
+        identity: AnalysisCacheIdentity,
+    ) -> CodemodSourceContext | None:
+        if (
+            self.identity == identity
+            and self.schema == codemod_source_context_cache_schema
+            and self.context.covers_identity(identity)
+        ):
+            return self.context
+        return None
+
+
+@dataclass(frozen=True)
+class CodemodSourceContextCacheLookup:
+    """Result of consulting the codemod source-context cache."""
+
+    status: type[AnalysisCacheStatus]
+    context: CodemodSourceContext | None = None
+
+
+def source_module_batch_parser_parsed_modules(source_modules: tuple[SourceModule, ...]) -> tuple[ParsedModule, ...]:
+    with suspend_cyclic_gc():
+        return tuple(module.parse() for module in source_modules)
+
+
+@dataclass(frozen=True)
+class ScanTiming(DataclassJsonReport):
+    """Wall-clock timings for the public scan stages."""
+
+    parse_seconds: float = 0.0
+    analysis_seconds: float = 0.0
+    planning_seconds: float = 0.0
+    source_index_seconds: float = 0.0
+    analysis_cache_status: type[AnalysisCacheStatus] | None = None
+    type_checker: TypeCheckerTiming = TypeCheckerTiming()
+    """Part of analysis: the mypy daemon a probe detector starts for unannotated receivers."""
+
+    @json_report_property()
+    def total_seconds(self) -> float:
+        return round(
+            self.parse_seconds
+            + self.analysis_seconds
+            + self.planning_seconds
+            + self.source_index_seconds,
+            3,
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class ScanBranchPrediction(TimedScan, SemanticRecord):
+    """One changed-source branch of a scan prediction."""
+
+    module_count: int
+    estimated_repository_seconds: float
+    source_file_count: int
+    ast_target_count: int
+    evidence_count: int
+
+
+@dataclass(frozen=True)
+class ScanPredictionReport(SemanticRecord):
+    """Prediction report for the currently changed Python surface."""
+
+    compare_ref: str
+    changed_python_paths: tuple[str, ...]
+    total_module_count: int
+    branches: tuple[ScanBranchPrediction, ...]
+
+
+def modules_paths_authority_changed_absolute_paths(root: Path, paths: Iterable[str]) -> frozenset[Path]:
+    return frozenset(
+        (root / path).resolve() for path in paths if path.endswith(".py")
+    )
+
+
+def modules_paths_authority_modules_for_paths(modules: Iterable[ParsedModule], root: Path, paths: Iterable[str]) -> tuple[ParsedModule, ...]:
+    changed_absolute_paths = modules_paths_authority_changed_absolute_paths(root, paths)
+    return tuple(
+        module
+        for module in modules
+        if module.path.resolve() in changed_absolute_paths
+    )
+
+
+def prediction_branch_authority_branch(label: str, modules: tuple[ParsedModule, ...], total_module_count: int, config: DetectorConfig) -> ScanBranchPrediction:
+    started = perf_counter()
+    findings = prediction_branch_authority_findings(modules, config)
+    elapsed = round(perf_counter() - started, 3)
+    source_index = build_source_index(modules, findings)
+    estimated_repository_seconds = _project_repository_seconds(
+        elapsed, len(modules), total_module_count
+    )
+    return ScanBranchPrediction(
+        label=label,
+        module_count=len(modules),
+        finding_count=len(findings),
+        elapsed_seconds=elapsed,
+        estimated_repository_seconds=estimated_repository_seconds,
+        source_file_count=len(source_index.files),
+        ast_target_count=len(source_index.ast_targets),
+        evidence_count=len(source_index.evidence),
+    )
+
+
+def prediction_branch_authority_findings(modules: tuple[ParsedModule, ...], config: DetectorConfig) -> list[RefactorFinding]:
+    if not modules:
+        return []
+    return analyze_modules(ParsedModuleSet(tuple(modules)), config)
+
+
+def _project_repository_seconds(
+    elapsed_seconds: float, module_count: int, total_module_count: int
+) -> float:
+    if not module_count or not total_module_count:
+        return 0.0
+    return round(elapsed_seconds * (total_module_count / module_count), 3)
+
+
+def build_scan_prediction_report(
+    root: Path,
+    *,
+    config: DetectorConfig | None = None,
+    compare_ref: str = "HEAD",
+    changed_paths: Iterable[str] | None = None,
+    cache_dir: Path | None = None,
+    use_parse_cache: bool = True,
+) -> ScanPredictionReport:
+    """Predict scan cost and finding shape for the changed Python module slice."""
+
+    config = config or DetectorConfig()
+    module_tuple = tuple(
+        parse_python_modules(
+            root,
+            cache_dir=cache_dir,
+            use_parse_cache=use_parse_cache,
+        )
+    )
+    changed_path_tuple = sorted_tuple(
+        changed_paths
+        if changed_paths is not None
+        else changed_python_paths(root, compare_ref)
+    )
+    changed_modules = modules_paths_authority_modules_for_paths(module_tuple, root, changed_path_tuple)
+    changed_branch = prediction_branch_authority_branch("changed_only", changed_modules, len(module_tuple), config)
+    repository_projection = ScanBranchPrediction(
+        label="repository_projection",
+        module_count=len(module_tuple),
+        finding_count=changed_branch.finding_count,
+        elapsed_seconds=changed_branch.estimated_repository_seconds,
+        estimated_repository_seconds=changed_branch.estimated_repository_seconds,
+        source_file_count=len(module_tuple),
+        ast_target_count=0,
+        evidence_count=changed_branch.evidence_count,
+    )
+    return ScanPredictionReport(
+        compare_ref=compare_ref,
+        changed_python_paths=changed_path_tuple,
+        total_module_count=len(module_tuple),
+        branches=(changed_branch, repository_projection),
+    )
+
 
 MEMBER_AWARENESS_LISTING_LIMIT = 20
 MEMBER_AWARENESS_BYPASS_LIMIT = 3
@@ -4209,11 +4669,7 @@ class CodemodSynthesisExecution(
         synthesis_report = self.finding_plan.report
         if self.summary_apply_command is not None:
             print(
-                FindingRecipePlanSummary(
-                    plan=self.finding_plan,
-                    apply_command=self.summary_apply_command,
-                    applying=self.execution_request.mode.applies_changes,
-                ).render()
+                finding_recipe_plan_summary_render(self.finding_plan, self.summary_apply_command, self.execution_request.mode.applies_changes, 20)
             )
         if self.owner_picks_template_out is not None:
             owner_pick_reasons = {

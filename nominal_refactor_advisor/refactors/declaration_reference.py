@@ -47,7 +47,7 @@ from nominal_refactor_advisor.quoted_reference import (
     QuotedTypeName,
     SpelledModules,
 )
-from nominal_refactor_advisor.refactor_concepts import DeclarationReferenceConcept
+from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 
 
 @dataclass(frozen=True)
@@ -547,7 +547,7 @@ class ReferenceMemberSpellingOperation(ReferenceNamedClassOperation):
 
 class DeclarationReferenceFindingRecipeSynthesizer(
     FindingRecipeSynthesizer,
-    DeclarationReferenceConcept,
+    NominalBoundaryConcept,
 ):
     """One recipe per scan-wide rewrite, offered on the finding the detector names as its carrier.
 

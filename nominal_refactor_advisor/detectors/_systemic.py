@@ -14,7 +14,13 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Generic, TypeVar
 
-from nominal_refactor_advisor.ast_projection import ExpressionReference
+from nominal_refactor_advisor.ast_projection import (
+    CallKeywords,
+    ExpressionReference,
+    NamedKeyword,
+    StatementValues,
+    single_name_targets,
+)
 from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.class_syntax_facets import (
     CompactClosedAxisBranchFunction,
@@ -78,29 +84,9 @@ from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.semantic_match import as_ast, Maybe, name_id
 from nominal_refactor_advisor.semantic_shape_algebra import InjectiveTypeRegistryProof
 from nominal_refactor_advisor.detectors._base import (
-    _attribute_family_subject_expression,
-    _compact_keyed_family_axis_specs_from_index,
-    _compact_keyed_table_axis_specs,
-    _compact_manual_selector_axis_specs,
-    _cross_module_axis_shadow_family_candidates_from_specs,
-    _derived_wrapper_spec_shadow_candidates,
-    _implicit_self_contract_mixin_candidates,
-    _keyed_record_infrastructure_candidates,
-    _KeyedFamilyAxisSpec,
-    _manual_fiber_tag_candidates,
-    _manual_structural_record_mechanics_group_candidates,
-    _module_union_type_aliases,
-    _parallel_keyed_axis_family_candidates_from_specs,
-    _parallel_keyed_table_and_family_candidates_from_specs,
-    _registry_maturity_missing_signals,
     _REGISTRY_PROJECTION_SURFACE_ANALYZER,
-    _repeated_concrete_type_case_analysis_candidates,
-    _residual_closed_axis_branching_candidates_from_compact_specs,
-    _residual_closed_axis_indirection_candidates,
-    _self_cast_alias_names,
-    _structural_confusability_candidates,
-    _top_level_attribute_aliases,
-    _witness_carrier_family_candidates,
+    DISPATCH_ALGEBRA_AUTHORITY,
+    SYNTAX_PROJECTION_AUTHORITY,
     CandidateCollectorBoilerplateCandidate,
     ClassLineWitnessCandidate,
     ClassMethodLineWitnessCandidate,
@@ -117,15 +103,15 @@ from nominal_refactor_advisor.detectors._base import (
     CrossModuleAxisShadowFamilyCandidate,
     DataclassNamespaceCliMirrorCandidate,
     DeclarativeDetectorClassCandidate,
-    declare_candidate_rule_detector,
     DerivedWrapperSpecShadowCandidate,
     DetectorConfig,
     DirectBuildFindingRendererCandidate,
-    DISPATCH_ALGEBRA_AUTHORITY,
     EnumMetadataTableCandidate,
     FindingSpecConstructionCandidate,
-    high_confidence_certified_spec,
-    high_confidence_spec,
+    FindingSpecFactory,
+    FindingSpecSemanticDefaults,
+    FindingSpecSemanticField,
+    FindingSpecSemanticValue,
     ImplicitSelfContractMixinCandidate,
     InjectiveTypeRegistryCandidate,
     IssueDetector,
@@ -141,10 +127,10 @@ from nominal_refactor_advisor.detectors._base import (
     RegistryProjectionSurfaceCandidate,
     RegistryProjectionSurfaceEvidence,
     RegistryProjectionSurfaceKind,
-    RequireAnyTargetProjectionMixin,
     RepeatedConcreteTypeCaseAnalysisCandidate,
     RepeatedKeyedFamilyCandidate,
     RepeatedResultAssemblyPipelineCandidate,
+    RequireAnyTargetProjectionMixin,
     ResidualClosedAxisBranchingCandidate,
     ResidualClosedAxisIndirectionCandidate,
     SchemaAccessorFamilyCandidate,
@@ -152,10 +138,36 @@ from nominal_refactor_advisor.detectors._base import (
     SourceModuleCollectorCandidateDetector,
     StaticTypedObservationDetectorCandidate,
     StructuralConfusabilityCandidate,
-    SYNTAX_PROJECTION_AUTHORITY,
     TupleIndexSemanticOpacityCandidate,
     TypedCandidateCastBoilerplateCandidate,
     WitnessCarrierFamilyCandidate,
+    _attribute_family_subject_expression,
+    _compact_keyed_family_axis_specs_from_index,
+    _compact_keyed_table_axis_specs,
+    _compact_manual_selector_axis_specs,
+    _cross_module_axis_shadow_family_candidates_from_specs,
+    _derived_wrapper_spec_shadow_candidates,
+    _implicit_self_contract_mixin_candidates,
+    _keyed_record_infrastructure_candidates,
+    _KeyedFamilyAxisSpec,
+    _manual_fiber_tag_candidates,
+    _manual_structural_record_mechanics_group_candidates,
+    _module_union_type_aliases,
+    _parallel_keyed_axis_family_candidates_from_specs,
+    _parallel_keyed_table_and_family_candidates_from_specs,
+    _registry_maturity_missing_signals,
+    _repeated_concrete_type_case_analysis_candidates,
+    _residual_closed_axis_branching_candidates_from_compact_specs,
+    _residual_closed_axis_indirection_candidates,
+    _self_cast_alias_names,
+    _structural_confusability_candidates,
+    _top_level_attribute_aliases,
+    _witness_carrier_family_candidates,
+    declare_candidate_rule_detector,
+    finding_spec_factory_for_constructor_name,
+    finding_spec_factory_for_defaults,
+    high_confidence_certified_spec,
+    high_confidence_spec,
 )
 from nominal_refactor_advisor.detectors._helpers import (
     _cli_argument_spec_fields,
@@ -174,9 +186,6 @@ from nominal_refactor_advisor.detectors._substrate_support import (
     _camel_case,
     _is_abstract_method,
     CLASS_NODE_AUTHORITY,
-)
-from nominal_refactor_advisor.detectors._finding_spec_defaults import (
-    finding_spec_construction_candidate_collector_collect,
 )
 from nominal_refactor_advisor.refactor_concepts import AutoRegisterMroOrderingConcept
 from nominal_refactor_advisor.refactors.autoregister import AutoRegisterMroOrderingDerivation
@@ -203,6 +212,177 @@ from nominal_refactor_advisor.refactors.candidate_collector import DeriveCandida
 from nominal_refactor_advisor.refactors.candidate_collector import SourceReprovedLineWitnessFindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.candidate_collector import DeclareDetectorClassOperation
 from nominal_refactor_advisor.refactors.candidate_collector import DeclareCandidateFindingRendererOperation
+
+
+@dataclass(frozen=True)
+class FindingSpecSemanticKeyword:
+    """One recognized semantic field and value in a ``FindingSpec`` call."""
+
+    field: FindingSpecSemanticField
+    value_name: str | None
+    semantic_value: FindingSpecSemanticValue | None
+
+    @classmethod
+    def from_named_keyword(
+        cls,
+        keyword: NamedKeyword,
+    ) -> FindingSpecSemanticKeyword | None:
+        field = FindingSpecSemanticField.from_keyword_name(keyword.name)
+        if field is None:
+            return None
+        value_name = ExpressionReference.decoded(keyword.value).terminal_name
+        return cls(
+            field=field,
+            value_name=value_name,
+            semantic_value=(
+                None
+                if value_name is None
+                else field.semantic_value_from_import_name(value_name)
+            ),
+        )
+
+    def apply_override(
+        self, defaults: FindingSpecSemanticDefaults
+    ) -> FindingSpecSemanticDefaults:
+        if self.semantic_value is None:
+            return defaults
+        return replace(defaults, **{self.field.value: self.semantic_value})
+
+    def is_redundant_against(self, defaults: FindingSpecSemanticDefaults) -> bool:
+        return (
+            self.semantic_value is not None
+            and self.value_name is not None
+            and self.semantic_value == defaults.value_for_field(self.field)
+        )
+
+    @property
+    def redundant_value_name(self) -> str:
+        assert self.value_name is not None
+        return self.value_name
+
+
+@dataclass(frozen=True)
+class FindingSpecSemanticKeywords:
+    """Typed semantic keyword projection for one ``FindingSpec`` call."""
+
+    items: tuple[FindingSpecSemanticKeyword, ...]
+
+    @classmethod
+    def from_keywords(
+        cls,
+        keywords: tuple[ast.keyword, ...] | list[ast.keyword],
+    ) -> FindingSpecSemanticKeywords:
+        return cls(
+            tuple(
+                semantic_keyword
+                for keyword in CallKeywords.of(keywords).named
+                if (
+                    semantic_keyword := FindingSpecSemanticKeyword.from_named_keyword(
+                        keyword
+                    )
+                )
+                is not None
+            )
+        )
+
+    def defaults_over(
+        self,
+        defaults: FindingSpecSemanticDefaults,
+    ) -> FindingSpecSemanticDefaults:
+        resolved = defaults
+        for semantic_keyword in self.items:
+            resolved = semantic_keyword.apply_override(resolved)
+        return resolved
+
+    def redundant_against(
+        self,
+        defaults: FindingSpecSemanticDefaults,
+    ) -> tuple[FindingSpecSemanticKeyword, ...]:
+        return tuple(
+            keyword for keyword in self.items if keyword.is_redundant_against(defaults)
+        )
+
+
+@dataclass(frozen=True)
+class FindingSpecCallSemantics:
+    """Nominal interpretation of one recognized ``FindingSpec`` constructor call."""
+
+    constructor_name: str
+    factory: FindingSpecFactory
+    keywords: FindingSpecSemanticKeywords
+
+    @classmethod
+    def from_call(cls, node: ast.Call) -> FindingSpecCallSemantics | None:
+        constructor_name = ExpressionReference.decoded(node.func).terminal_name
+        factory = (
+            None
+            if constructor_name is None
+            else finding_spec_factory_for_constructor_name(constructor_name)
+        )
+        if factory is None:
+            return None
+        keywords = FindingSpecSemanticKeywords.from_keywords(node.keywords)
+        return cls(constructor_name, factory, keywords)
+
+    @property
+    def recommended_factory(self) -> FindingSpecFactory | None:
+        return finding_spec_factory_for_defaults(
+            self.keywords.defaults_over(self.factory.semantic_defaults)
+        )
+
+    def candidate(
+        self,
+        module: ParsedModule,
+        node: ast.Call,
+    ) -> FindingSpecConstructionCandidate | None:
+        recommended_factory = self.recommended_factory
+        if recommended_factory is None:
+            return None
+        redundant_keywords = self.keywords.redundant_against(
+            recommended_factory.semantic_defaults
+        )
+        return FindingSpecConstructionCandidate(
+            file_path=module.file_path,
+            line=node.lineno,
+            constructor_name=self.constructor_name,
+            recommended_builder_name=recommended_factory.builder_name,
+            redundant_keyword_names=tuple(
+                keyword.field.value for keyword in redundant_keywords
+            ),
+            redundant_keyword_values=tuple(
+                keyword.redundant_value_name for keyword in redundant_keywords
+            ),
+        )
+
+
+def finding_spec_construction_candidate_collector_candidate(
+    module: ParsedModule,
+    node: ast.Call,
+) -> tuple[FindingSpecConstructionCandidate, ...]:
+    semantics = FindingSpecCallSemantics.from_call(node)
+    if semantics is None:
+        return ()
+    candidate = semantics.candidate(module, node)
+    return () if candidate is None else (candidate,)
+
+
+def finding_spec_construction_candidate_collector_collect(
+    module: ParsedModule,
+) -> tuple[FindingSpecConstructionCandidate, ...]:
+    return tuple(
+        candidate
+        for node in module.module.body
+        if isinstance(node, ast.ClassDef)
+        for _target, assigned in StatementValues.keyed(
+            (target, statement)
+            for statement in node.body
+            if isinstance(statement, ast.Assign | ast.AnnAssign)
+            for target in single_name_targets(statement)
+            if target.id == "finding_spec"
+        ).supplied
+        if isinstance(assigned.value, ast.Call)
+        for candidate in finding_spec_construction_candidate_collector_candidate(module, assigned.value)
+    )
 
 
 @dataclass(frozen=True)
