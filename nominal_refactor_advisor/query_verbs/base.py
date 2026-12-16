@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import argparse
 from abc import abstractmethod
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
 
@@ -301,6 +302,98 @@ class PlanEmittingQueryMixin:
     @classmethod
     def suppresses_read_footer(cls, args: argparse.Namespace) -> bool:
         return bool(args.emit_plan)
+
+
+@dataclass(frozen=True, slots=True)
+class IndexRepoMap:
+    """Resolve locations, class FQNs, and git roots across a primary + `--with` merged index."""
+
+    primary_root: Path
+    roots: tuple[Path, ...]
+    source_by_rel: Mapping[str, Path]
+    source_by_class_fqn: Mapping[str, Path]
+
+    @classmethod
+    def from_index(cls, index: RepositoryQueryIndex) -> IndexRepoMap:
+        roots = (index.root, *index._source_bases)
+        source_by_rel = {
+            index.relpath(mod.source_path): Path(mod.source_path) for mod in index.modules
+        }
+        source_by_class_fqn: dict[str, Path] = {}
+        for fqn, rec in index.classes_by_fqn.items():
+            src = index.module_source_path(rec.owner_module)
+            if src:
+                source_by_class_fqn[fqn] = Path(src)
+        return cls(
+            primary_root=index.root,
+            roots=roots,
+            source_by_rel=source_by_rel,
+            source_by_class_fqn=source_by_class_fqn,
+        )
+
+    @property
+    def is_multi_repo(self) -> bool:
+        return len(self.roots) >= 2
+
+    def source_for_location(self, location: str) -> Path:
+        rel = location.partition(":")[0]
+        cached = self.source_by_rel.get(rel)
+        if cached is not None:
+            return cached
+        candidate = Path(rel)
+        if candidate.is_absolute():
+            return candidate
+        return (self.primary_root / rel).resolve()
+
+    def repo_of_source(self, source_path: Path) -> Path:
+        for root in self.roots:
+            if source_path.is_relative_to(root):
+                return root
+        return self.primary_root
+
+    def repo_of_location(self, location: str) -> Path:
+        return self.repo_of_source(self.source_for_location(location))
+
+    def repo_of_class(self, class_fqn: str) -> Path | None:
+        src = self.source_by_class_fqn.get(class_fqn)
+        if src is None:
+            return None
+        return self.repo_of_source(src)
+
+    def spans_multiple_repos(self, locations: Iterable[str]) -> bool:
+        if not self.is_multi_repo:
+            return False
+        seen: set[Path] = set()
+        for loc in locations:
+            seen.add(self.repo_of_location(loc))
+            if len(seen) >= 2:
+                return True
+        return False
+
+    def classes_span_multiple_repos(self, class_fqns: Iterable[str]) -> bool:
+        if not self.is_multi_repo:
+            return False
+        seen: set[Path] = set()
+        for fqn in class_fqns:
+            repo = self.repo_of_class(fqn)
+            if repo is not None:
+                seen.add(repo)
+                if len(seen) >= 2:
+                    return True
+        return False
+
+    def git_root_and_relpath(self, location: str) -> tuple[Path, str] | None:
+        source_path = self.source_for_location(location)
+        cur = source_path.parent
+        while True:
+            if (cur / ".git").exists():
+                try:
+                    return cur, source_path.relative_to(cur).as_posix()
+                except ValueError:
+                    return None
+            if cur.parent == cur:
+                return None
+            cur = cur.parent
 
 
 class MergedSiblingsQueryVerbMixin(QueryVerb):

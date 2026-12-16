@@ -294,6 +294,7 @@ class _CollapseAstProbe(ast.NodeVisitor):
     def __init__(self) -> None:
         self._is_load = False
         self._name_id: str | None = None
+        self._subscript_name_id: str | None = None
         self._module: ast.Module | None = None
         self._import_from: ast.ImportFrom | None = None
 
@@ -306,6 +307,13 @@ class _CollapseAstProbe(ast.NodeVisitor):
         self._name_id = None
         self.visit(node)
         return self._name_id
+
+    def direct_call_target_name(self, node: ast.AST) -> str | None:
+        """Name of `Foo(...)` or `Foo[T](...)`; None for attribute/other callables."""
+        self._name_id = None
+        self._subscript_name_id = None
+        self.visit(node)
+        return self._name_id or self._subscript_name_id
 
     def as_module(self, node: ast.AST) -> ast.Module | None:
         self._module = None
@@ -322,6 +330,9 @@ class _CollapseAstProbe(ast.NodeVisitor):
 
     def visit_Name(self, node: ast.Name) -> None:
         self._name_id = node.id
+
+    def visit_Subscript(self, node: ast.Subscript) -> None:
+        self._subscript_name_id = _CollapseAstProbe().name_id(node.value)
 
     def visit_Module(self, node: ast.Module) -> None:
         self._module = node
@@ -471,6 +482,14 @@ class _MixinNameRefCollector(ast.NodeVisitor):
         super().visit(node)
 
     def visit_Call(self, node: ast.Call) -> None:
+        target_func = _CollapseAstProbe().direct_call_target_name(node.func)
+        if target_func == self._target:
+            self.unsafe_ref = True
+            self.unsafe_reason = (
+                f"`{self._target}` is directly instantiated at line {node.lineno}; "
+                "a concrete instantiated class cannot be collapsed into its subclass."
+            )
+            return
         match node:
             case ast.Call(func=ast.Name(id="super"), args=[ast.Name(id=arg_id), *_]) if (
                 arg_id == self._target
@@ -500,6 +519,10 @@ class _MixinNameRefCollector(ast.NodeVisitor):
     def visit_Attribute(self, node: ast.Attribute) -> None:
         if node.attr == self._target:
             self.unsafe_ref = True
+            self.unsafe_reason = (
+                f"attribute reference `.{self._target}` at line {node.lineno} "
+                "cannot be safely rewritten."
+            )
             return
         match node.value:
             case ast.Name(id=base_id) if base_id == self._target:
@@ -825,6 +848,140 @@ def _rewrite_external_mixin_references(
     return tuple(edits)
 
 
+_REGISTERING_FAMILY_BASE_NAMES: frozenset[str] = frozenset(
+    {
+        "DeclaredFamily",
+        "DeclaredChoice",
+        "TitledChoice",
+        "AutoRegisterMeta",
+    }
+)
+
+
+class _NoneConstantProbe(ast.NodeVisitor):
+    """True when visited node is the literal `None` constant."""
+
+    def __init__(self) -> None:
+        self.is_none = False
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        self.is_none = node.value is None
+
+    def generic_visit(self, node: ast.AST) -> None:
+        return
+
+    @classmethod
+    def matches(cls, node: ast.AST) -> bool:
+        probe = cls()
+        probe.visit(node)
+        return probe.is_none
+
+
+class _ClassBodyDeclaredNameNoneProbe(ast.NodeVisitor):
+    """Collect top-level attribute assignments in a class body."""
+
+    def __init__(self) -> None:
+        self.assigned_values: dict[str, ast.AST] = {}
+        self.assigned_names: set[str] = set()
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        for target in node.targets:
+            name = _CollapseAstProbe().name_id(target)
+            if name is not None:
+                self.assigned_names.add(name)
+                self.assigned_values[name] = node.value
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        name = _CollapseAstProbe().name_id(node.target)
+        if name is not None:
+            self.assigned_names.add(name)
+            if node.value is not None:
+                self.assigned_values[name] = node.value
+
+    def generic_visit(self, node: ast.AST) -> None:
+        return
+
+    def declares_family_root(self, mixin: OverlapClass) -> bool:
+        if mixin.facts.declares_autoregister_meta or "__registry__" in self.assigned_names:
+            return True
+        return any(kw.arg == "affix" for kw in mixin.node.keywords)
+
+    def is_unregistered_member(self, mixin: OverlapClass) -> bool:
+        if mixin.facts.is_abstract:
+            return True
+        if "declared_name" in self.assigned_values and _NoneConstantProbe.matches(
+            self.assigned_values["declared_name"]
+        ):
+            return True
+        return any(
+            kw.arg == "declared_name" and _NoneConstantProbe.matches(kw.value)
+            for kw in mixin.node.keywords
+        )
+
+
+def _registered_family_refusal_reason(
+    snapshot: CodemodSourceSnapshot,
+    mixin: OverlapClass,
+) -> str:
+    """Return a refusal reason if collapsing `mixin` would delete a registered family member/root."""
+    body_probe = _ClassBodyDeclaredNameNoneProbe()
+    for stmt in mixin.node.body:
+        body_probe.visit(stmt)
+    if body_probe.declares_family_root(mixin):
+        return (
+            f"`{mixin.qualname}` declares a family / registry root and cannot be collapsed."
+        )
+    if body_probe.is_unregistered_member(mixin):
+        return ""
+
+    verdicts = snapshot.class_overlap_verdicts
+    ancestor_symbols: list[str] = []
+    try:
+        ancestor_symbols.extend(
+            sym for sym in verdicts.linearized(mixin.symbol) if sym != mixin.symbol
+        )
+    except (ValueError, NeedsInput):
+        seen: set[str] = {mixin.symbol}
+        queue: list[str] = list(mixin.facts.resolved_base_symbols)
+        while queue:
+            cur = queue.pop(0)
+            if cur in seen:
+                continue
+            seen.add(cur)
+            ancestor_symbols.append(cur)
+            anc_cls = verdicts.ancestor(cur)
+            if anc_cls is not None:
+                queue.extend(anc_cls.resolved_base_symbols)
+
+    candidate_names: list[str] = list(ancestor_symbols)
+    candidate_names.extend(mixin.facts.declared_base_names)
+    for anc_sym in ancestor_symbols:
+        anc_cls = verdicts.ancestor(anc_sym)
+        if anc_cls is not None:
+            if anc_cls.is_registration_authority or anc_cls.declares_autoregister_meta:
+                return (
+                    f"`{mixin.qualname}` is a concrete registered `{anc_cls.simple_name}` "
+                    "member (no `declared_name=None` opt-out); collapsing it would delete "
+                    "a registered family member."
+                )
+            candidate_names.extend(anc_cls.declared_base_names)
+    for name in candidate_names:
+        leaf = name.rsplit(".", 1)[-1]
+        if leaf in _REGISTERING_FAMILY_BASE_NAMES:
+            return (
+                f"`{mixin.qualname}` is a concrete registered `{leaf}` member "
+                "(no `declared_name=None` opt-out); collapsing it would delete "
+                "a registered family member."
+            )
+    if mixin.facts.is_registration_authority:
+        return (
+            f"`{mixin.qualname}` is a concrete registered family member "
+            "(no `declared_name=None` opt-out); collapsing it would delete "
+            "a registered family member."
+        )
+    return ""
+
+
 def _has_annassign_fields(node: ast.ClassDef) -> bool:
     return any(isinstance(stmt, ast.AnnAssign) for stmt in node.body)
 
@@ -837,6 +994,9 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
         self, snapshot: CodemodSourceSnapshot
     ) -> tuple[NominalSourceEdit, ...]:
         mixin = OverlapClass.require(snapshot, self.target)
+        registration_reason = _registered_family_refusal_reason(snapshot, mixin)
+        if registration_reason:
+            raise NeedsInput(registration_reason, NeededInput.PROOF)
         index = snapshot.overlap_class_index
         concrete_descendants = [
             desc_cls

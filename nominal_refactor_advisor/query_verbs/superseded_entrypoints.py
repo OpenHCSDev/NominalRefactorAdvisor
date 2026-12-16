@@ -21,7 +21,11 @@ from nominal_refactor_advisor.query_records import (
     matches_subtrees,
     normalize_subtree_prefixes,
 )
-from nominal_refactor_advisor.query_verbs.base import SubtreeScopedQueryVerb
+from nominal_refactor_advisor.query_verbs.base import (
+    IndexRepoMap,
+    MergedSiblingsQueryVerbMixin,
+    SubtreeScopedQueryVerb,
+)
 from nominal_refactor_advisor.query_verbs.reachers import _EntryPointKind
 from nominal_refactor_advisor.query_verbs.sinks import _InterproceduralCallResolver
 
@@ -112,6 +116,7 @@ class _SupersededPair:
     older_size: int
     newer_size: int
     superseded_signal: bool
+    cross_repo: bool = False
 
 
 def _extract_attr_literal(cls_rec: QueryClassRecord, attr_names: Sequence[str]) -> str:
@@ -292,12 +297,13 @@ def _downstream_callees(
 
 
 def _git_touch_profile(
-    repo_root: Path,
-    rel_path: str,
+    repo_map: IndexRepoMap,
+    location: str,
     *,
     max_commits: int,
     cache: dict[str, _FileGitTouchProfile],
 ) -> _FileGitTouchProfile:
+    rel_path = location.partition(":")[0]
     cached = cache.get(rel_path)
     if cached is not None:
         return cached
@@ -312,23 +318,25 @@ def _git_touch_profile(
         first_commit_ts=0,
         last_feature_subject="",
     )
-    if not rel_path or not (repo_root / ".git").exists():
+    resolved_git = repo_map.git_root_and_relpath(location) if rel_path else None
+    if resolved_git is None:
         cache[rel_path] = empty
         return empty
+    git_root, git_rel_path = resolved_git
 
     try:
         proc = subprocess.run(
             [
                 "git",
                 "-C",
-                str(repo_root),
+                str(git_root),
                 "log",
                 "--follow",
                 f"-n{max_commits}",
                 "--format=__COMMIT__%x1f%H%x1f%ct%x1f%s",
                 "--shortstat",
                 "--",
-                rel_path,
+                git_rel_path,
             ],
             capture_output=True,
             text=True,
@@ -405,11 +413,12 @@ def _format_ts(ts: int) -> str:
     return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
 
 
-class SupersededEntrypointsQueryVerb(SubtreeScopedQueryVerb):
+class SupersededEntrypointsQueryVerb(MergedSiblingsQueryVerbMixin, SubtreeScopedQueryVerb):
     verb_name = "superseded-entrypoints"
     help_text = (
-        "Flag sibling CLI subcommands or entry points whose downstream static call "
-        "subgraphs heavily overlap, ranked by git feature vs mechanical-sweep history"
+        "Flag sibling CLI subcommands or entry points (single-repo or --with cross-repo) "
+        "whose downstream static call subgraphs heavily overlap, ranked by git feature vs "
+        "mechanical-sweep history"
     )
 
     @classmethod
@@ -439,6 +448,11 @@ class SupersededEntrypointsQueryVerb(SubtreeScopedQueryVerb):
             default=_DEFAULT_GIT_COMMITS,
             help=f"Recent git commits inspected per entry-point file (default {_DEFAULT_GIT_COMMITS})",
         )
+        parser.add_argument(
+            "--cross-repo-only",
+            action="store_true",
+            help="When --with sibling repos are provided, report only entry-point pairs spanning different repos",
+        )
         ResultLimit.add_argument(parser, default=40, what="Max superseded entry-point pairs")
 
     @classmethod
@@ -452,7 +466,9 @@ class SupersededEntrypointsQueryVerb(SubtreeScopedQueryVerb):
         min_shared = int(args.min_shared)
         max_depth = int(args.max_depth)
         git_commits = int(args.git_commits)
+        cross_repo_only = bool(args.cross_repo_only)
         limit: ResultLimit = args.limit
+        repo_map = IndexRepoMap.from_index(index)
 
         all_candidates = discover_entrypoint_candidates(index)
         by_group: dict[str, list[EntryPointCandidate]] = defaultdict(list)
@@ -470,7 +486,7 @@ class SupersededEntrypointsQueryVerb(SubtreeScopedQueryVerb):
                 cand.entry_id: _downstream_callees(resolver, cand.scopes, max_depth=max_depth)
                 for cand in group_cands
             }
-            # Filter out ubiquitous boilerplate callees hit by > 45% of siblings in the group
+            # Filter out ubiquitous boilerplate callees hit by > 25% of siblings in the group
             callee_freq: dict[str, int] = defaultdict(int)
             for callees in raw_subgraphs.values():
                 for callee in callees:
@@ -493,6 +509,9 @@ class SupersededEntrypointsQueryVerb(SubtreeScopedQueryVerb):
                             continue
                     if left.scopes == right.scopes:
                         continue
+                    is_cross_repo = repo_map.spans_multiple_repos((left.location, right.location))
+                    if cross_repo_only and not is_cross_repo:
+                        continue
                     right_set = filtered[right.entry_id]
                     if len(right_set) < min_shared:
                         continue
@@ -505,10 +524,10 @@ class SupersededEntrypointsQueryVerb(SubtreeScopedQueryVerb):
                         continue
 
                     left_git = _git_touch_profile(
-                        index.root, left.rel_path, max_commits=git_commits, cache=git_cache
+                        repo_map, left.location, max_commits=git_commits, cache=git_cache
                     )
                     right_git = _git_touch_profile(
-                        index.root, right.rel_path, max_commits=git_commits, cache=git_cache
+                        repo_map, right.location, max_commits=git_commits, cache=git_cache
                     )
                     if left_git.activity_ts <= right_git.activity_ts:
                         older, newer = left, right
@@ -539,11 +558,13 @@ class SupersededEntrypointsQueryVerb(SubtreeScopedQueryVerb):
                             older_size=older_size,
                             newer_size=newer_size,
                             superseded_signal=signal,
+                            cross_repo=is_cross_repo,
                         )
                     )
 
         pairs.sort(
             key=lambda p: (
+                not p.cross_repo,
                 not p.superseded_signal,
                 not p.older_git.only_mechanical_recently,
                 -p.overlap_containment,
@@ -572,11 +593,12 @@ class SupersededEntrypointsQueryVerb(SubtreeScopedQueryVerb):
                 if pair.superseded_signal
                 else "OVERLAP"
             )
+            cross_prefix = "[CROSS-REPO] " if pair.cross_repo else ""
             shared_preview = ", ".join(
                 ".".join(c.rsplit(".", 2)[-2:]) for c in pair.shared_callees[:5]
             )
             lines.append(
-                f"  [{tag}] {pair.older.entry_id} -> {pair.newer.entry_id} "
+                f"  {cross_prefix}[{tag}] {pair.older.entry_id} -> {pair.newer.entry_id} "
                 f"(containment={pair.overlap_containment:.0%}, jaccard={pair.jaccard:.0%}, "
                 f"shared={len(pair.shared_callees)}/{pair.older_size}v{pair.newer_size})"
             )
@@ -594,9 +616,11 @@ class SupersededEntrypointsQueryVerb(SubtreeScopedQueryVerb):
             "root": str(index.root),
             "entrypoints_discovered": len(all_candidates),
             "pair_count": len(pairs),
+            "cross_repo_only": cross_repo_only,
             "pairs": [
                 {
                     "group": p.group_id,
+                    "cross_repo": p.cross_repo,
                     "older_id": p.older.entry_id,
                     "older_location": p.older.location,
                     "newer_id": p.newer.entry_id,
