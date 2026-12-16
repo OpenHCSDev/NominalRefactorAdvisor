@@ -17,8 +17,13 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Generic, TypeVar
 
-from nominal_refactor_advisor.ast_field_decoders import statement_start_line
-from nominal_refactor_advisor.ast_projection import CallKeywords
+from nominal_refactor_advisor.ast_field_decoders import (
+    end_column_offsets,
+    end_line_numbers,
+    statement_start_line,
+    variadic_parameters,
+)
+from nominal_refactor_advisor.ast_projection import CallKeywords, ShallowAstNodeProbe
 from nominal_refactor_advisor.class_index import CompactIndexedClass
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import (
@@ -141,39 +146,139 @@ def _decorator_source_lines(
     return tuple(rendered)
 
 
+_DATACLASS_DEFAULTS: Mapping[str, bool] = {
+    "init": True,
+    "repr": True,
+    "eq": True,
+    "order": False,
+    "unsafe_hash": False,
+    "frozen": False,
+    "match_args": True,
+    "kw_only": False,
+    "slots": False,
+    "weakref_slot": False,
+}
+_TRANSFERABLE_CLASS_DECORATORS: frozenset[str] = frozenset({"total_ordering"})
+
+
+def _parse_dataclass_options(decorator: ast.expr) -> dict[str, bool] | None:
+    """Parse `@dataclass` / `@dataclass(...)` keyword flags structurally; None if non-constant/unknown."""
+    probe = _CollapseAstProbe()
+    if probe.name_id(decorator) == "dataclass":
+        return dict(_DATACLASS_DEFAULTS)
+    call_node = probe.as_call(decorator)
+    if call_node is None:
+        if _decorator_leaf_name(decorator) == "dataclass":
+            return dict(_DATACLASS_DEFAULTS)
+        return None
+    if _decorator_leaf_name(decorator) != "dataclass" or call_node.args:
+        return None
+    kw_split = CallKeywords.of(call_node.keywords)
+    if kw_split.splats:
+        return None
+    opts = dict(_DATACLASS_DEFAULTS)
+    for kw in kw_split.named:
+        if kw.name not in opts:
+            return None
+        flag = probe.constant_bool(kw.value)
+        if flag is None:
+            return None
+        opts[kw.name] = flag
+    return opts
+
+
+def _is_classvar_or_kw_only_annotation(annotation: ast.expr) -> bool:
+    probe = _CollapseAstProbe()
+    if probe.leaf_name(annotation) == "KW_ONLY":
+        return True
+    sub_val = probe.subscript_value(annotation)
+    return sub_val is not None and probe.leaf_name(sub_val) == "ClassVar"
+
+
+def _has_dataclass_fields(node: ast.ClassDef) -> bool:
+    probe = _CollapseAstProbe()
+    for stmt in node.body:
+        ann_stmt = probe.as_ann_assign(stmt)
+        if ann_stmt is not None and not _is_classvar_or_kw_only_annotation(ann_stmt.annotation):
+            return True
+    return False
+
+
 def _reconcile_mixin_decorators(
     mixin: OverlapClass,
     mixin_source: str,
     owner: OverlapClass,
     owner_member_names: frozenset[str],
-) -> tuple[str, ...]:
-    """Verify class decorators on `mixin` and return any `@dataclass` decorator lines to transfer."""
+) -> tuple[tuple[str, ...], bool]:
+    """Verify class decorators on `mixin` and return `(decorator_lines_to_transfer, transfers_dataclass)`."""
     if not mixin.node.decorator_list:
-        return ()
+        return (), False
     owner_decorator_texts = {ast.unparse(dec) for dec in owner.node.decorator_list}
+    owner_decorator_leaves = {_decorator_leaf_name(dec) for dec in owner.node.decorator_list}
     mixin_dc_decorators: list[ast.expr] = []
+    extra_transfer_decorators: list[ast.expr] = []
     for dec in mixin.node.decorator_list:
         if _is_dataclass_decorator(dec):
             mixin_dc_decorators.append(dec)
-        elif ast.unparse(dec) not in owner_decorator_texts:
+        elif ast.unparse(dec) in owner_decorator_texts:
+            continue
+        elif _decorator_leaf_name(dec) in _TRANSFERABLE_CLASS_DECORATORS:
+            if _decorator_leaf_name(dec) not in owner_decorator_leaves:
+                extra_transfer_decorators.append(dec)
+        else:
             raise NeedsInput(
                 f"`{mixin.qualname}` carries class decorator `@{ast.unparse(dec)}` "
                 f"that is not present on `{owner.qualname}`.",
                 NeededInput.PROOF,
             )
+
+    owner_class_indent = " " * owner.node.col_offset
+    extra_lines = _decorator_source_lines(extra_transfer_decorators, mixin_source, owner_class_indent)
     if not mixin_dc_decorators:
-        return ()
+        return extra_lines, False
+
     owner_dc_decorators = [dec for dec in owner.node.decorator_list if _is_dataclass_decorator(dec)]
     if owner_dc_decorators:
         owner_dc_texts = {ast.unparse(dec) for dec in owner_dc_decorators}
+        owner_opts = _parse_dataclass_options(owner_dc_decorators[-1])
+        mixin_has_fields = _has_dataclass_fields(mixin.node)
         for dec in mixin_dc_decorators:
-            if ast.unparse(dec) not in owner_dc_texts:
+            if ast.unparse(dec) in owner_dc_texts:
+                continue
+            mixin_opts = _parse_dataclass_options(dec)
+            if owner_opts is None or mixin_opts is None:
                 raise NeedsInput(
                     f"`{mixin.qualname}` uses `@{ast.unparse(dec)}` while `{owner.qualname}` "
                     f"uses incompatible dataclass decorator(s); align dataclass options before collapsing.",
                     NeededInput.PROOF,
                 )
-        return ()
+            strict_keys = (
+                "frozen",
+                "eq",
+                "order",
+                "repr",
+                "init",
+                "match_args",
+                "unsafe_hash",
+                "weakref_slot",
+            )
+            mismatched = [k for k in strict_keys if mixin_opts[k] != owner_opts[k]]
+            if mixin_opts["slots"] and not owner_opts["slots"]:
+                mismatched.append("slots")
+            elif owner_opts["slots"] and not mixin_opts["slots"]:
+                if _has_self_attribute_mutation(mixin.node):
+                    mismatched.append("slots")
+            if mixin_opts["kw_only"] != owner_opts["kw_only"] and mixin_has_fields:
+                mismatched.append("kw_only")
+            if mismatched:
+                raise NeedsInput(
+                    f"`{mixin.qualname}` uses `@{ast.unparse(dec)}` while `{owner.qualname}` "
+                    f"uses incompatible dataclass option(s) ({', '.join(mismatched)}); "
+                    "align dataclass options before collapsing.",
+                    NeededInput.PROOF,
+                )
+        return extra_lines, False
+
     if _has_annassign_fields(owner.node):
         raise NeedsInput(
             f"`{mixin.qualname}` is a dataclass while `{owner.qualname}` declares undecorated "
@@ -195,8 +300,8 @@ def _reconcile_mixin_decorators(
             "mutates attributes on `self`.",
             NeededInput.PROOF,
         )
-    owner_class_indent = " " * owner.node.col_offset
-    return _decorator_source_lines(mixin_dc_decorators, mixin_source, owner_class_indent)
+    dc_lines = _decorator_source_lines(mixin_dc_decorators, mixin_source, owner_class_indent)
+    return (*extra_lines, *dc_lines), True
 
 
 def _base_simple_name(base: ast.expr) -> str:
@@ -509,31 +614,370 @@ def _overlapping_nonstandard_decorator_refusal(
     return ""
 
 
-def _cooperative_super_override_refusal(
+def _node_exact_source(lines: Sequence[str], node: ast.expr) -> str:
+    start_ln = node.lineno
+    start_col = node.col_offset
+    end_lns = end_line_numbers(node)
+    end_cols = end_column_offsets(node)
+    if not end_lns or not end_cols:
+        return ast.unparse(node)
+    end_ln = end_lns[0]
+    end_col = end_cols[0]
+    if start_ln == end_ln:
+        return lines[start_ln - 1].encode("utf-8")[start_col:end_col].decode("utf-8")
+    parts = [lines[start_ln - 1].encode("utf-8")[start_col:].decode("utf-8")]
+    parts.extend(lines[start_ln : end_ln - 1])
+    parts.append(lines[end_ln - 1].encode("utf-8")[:end_col].decode("utf-8"))
+    return "".join(parts)
+
+
+def _is_async_fn_node(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    return _CollapseAstProbe().is_async_fn(node)
+
+
+def _match_standalone_super_stmt(
+    stmt: ast.stmt,
+    *,
+    method_name: str,
+    expect_async: bool,
+) -> ast.Call | None:
+    """Match a bare `super().<method_name>(...)` (or `await super().<method_name>(...)`) stmt."""
+    probe = _CollapseAstProbe()
+    target = probe.expr_value(stmt)
+    if target is None:
+        return None
+    if expect_async:
+        target = probe.await_value(target)
+        if target is None:
+            return None
+    call = probe.as_call(target)
+    if call is None:
+        return None
+    attr = probe.as_attribute(call.func)
+    if attr is None or attr.attr != method_name:
+        return None
+    inner = probe.as_call(attr.value)
+    if inner is None:
+        return None
+    if inner.args or inner.keywords:
+        return None
+    if probe.name_id(inner.func) != "super":
+        return None
+    return call
+
+
+def _count_super_calls_in_fn(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
+    probe = _CollapseAstProbe()
+    count = 0
+    stack: list[ast.AST] = list(fn.body)
+    while stack:
+        cur = stack.pop()
+        if probe.nested_scope_name(cur) is not None:
+            continue
+        call = probe.as_call(cur)
+        if call is not None and probe.name_id(call.func) == "super":
+            count += 1
+        stack.extend(ast.iter_child_nodes(cur))
+    return count
+
+
+def _fn_bound_and_all_names(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> tuple[set[str], set[str]]:
+    probe = _CollapseAstProbe()
+    all_names: set[str] = {
+        arg.arg
+        for arg in (
+            *fn.args.posonlyargs,
+            *fn.args.args,
+            *fn.args.kwonlyargs,
+            *variadic_parameters(fn.args),
+        )
+    }
+    written_names: set[str] = set()
+    stack: list[ast.AST] = list(fn.body)
+    while stack:
+        cur = stack.pop()
+        nested = probe.nested_scope_name(cur)
+        if nested is not None:
+            all_names.add(nested)
+            written_names.add(nested)
+            continue
+        name_node = probe.as_name(cur)
+        if name_node is not None:
+            all_names.add(name_node.id)
+            if probe.is_store_or_del_ctx(name_node.ctx):
+                written_names.add(name_node.id)
+        stack.extend(ast.iter_child_nodes(cur))
+    return all_names, written_names
+
+
+def _mixin_body_is_void_inlinable(
+    mixin_fn: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> tuple[bool, set[str]]:
+    """Verify `mixin_fn` has no return/yield/nonlocal/global and return its written local names."""
+    probe = _CollapseAstProbe()
+    written: set[str] = set()
+    stack: list[ast.AST] = list(mixin_fn.body)
+    while stack:
+        cur = stack.pop()
+        nested = probe.nested_scope_name(cur)
+        if nested is not None:
+            written.add(nested)
+            continue
+        if probe.is_non_void_inline_stmt(cur):
+            return False, written
+        name_node = probe.as_name(cur)
+        if name_node is not None and probe.is_store_or_del_ctx(name_node.ctx):
+            written.add(name_node.id)
+        stack.extend(ast.iter_child_nodes(cur))
+    return True, written
+
+
+def _is_simple_inline_arg_expr(expr: ast.expr) -> bool:
+    probe = _CollapseAstProbe()
+    if probe.as_name(expr) is not None or probe.is_constant(expr):
+        return True
+    attr = probe.as_attribute(expr)
+    return attr is not None and probe.as_name(attr.value) is not None
+
+
+def _bind_super_call_to_mixin_fn(
+    super_call: ast.Call,
+    mixin_fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    owner_lines: Sequence[str],
+    mixin_lines: Sequence[str],
+) -> tuple[str, dict[str, tuple[ast.expr, str]]] | None:
+    """Bind `super().method(...)` args to `mixin_fn`'s params; None if variadic or mismatched."""
+    probe = _CollapseAstProbe()
+    args = mixin_fn.args
+    if variadic_parameters(args):
+        return None
+    all_pos = [*args.posonlyargs, *args.args]
+    if not all_pos:
+        return None
+    mixin_self = all_pos[0].arg
+    params_pos = all_pos[1:]
+    posonly_names = {a.arg for a in args.posonlyargs[1:]}
+    if any(probe.is_starred(arg) for arg in super_call.args):
+        return None
+    kw_split = CallKeywords.of(super_call.keywords)
+    if kw_split.splats:
+        return None
+    if len(super_call.args) > len(params_pos):
+        return None
+    pos_defaults: dict[str, ast.expr] = {}
+    if args.defaults:
+        for param, default_expr in zip(params_pos[-len(args.defaults) :], args.defaults):
+            pos_defaults[param.arg] = default_expr
+    kw_defaults: dict[str, ast.expr] = {}
+    for param, kw_def in zip(args.kwonlyargs, args.kw_defaults):
+        if kw_def is not None:
+            kw_defaults[param.arg] = kw_def
+    all_params = [*params_pos, *args.kwonlyargs]
+    kw_allowed = {p.arg for p in all_params if p.arg not in posonly_names}
+    bound: dict[str, tuple[ast.expr, str]] = {}
+    for param, call_arg in zip(params_pos, super_call.args):
+        bound[param.arg] = (call_arg, _node_exact_source(owner_lines, call_arg))
+    for kw in kw_split.named:
+        if kw.name not in kw_allowed or kw.name in bound:
+            return None
+        bound[kw.name] = (kw.value, _node_exact_source(owner_lines, kw.value))
+    for param in all_params:
+        if param.arg in bound:
+            continue
+        default_node = pos_defaults.get(param.arg) or kw_defaults.get(param.arg)
+        if default_node is None:
+            return None
+        bound[param.arg] = (default_node, _node_exact_source(mixin_lines, default_node))
+    return mixin_self, bound
+
+
+def _replace_names_in_stmt_lines(
+    stmts: Sequence[ast.stmt],
+    src_lines: Sequence[str],
+    name_subst: Mapping[str, str],
+) -> list[str]:
+    """Apply AST-span identifier replacements to `stmts` (preserving comments and formatting)."""
+    if not stmts:
+        return []
+    start_ln = statement_start_line(stmts[0])
+    end_ln = stmts[-1].end_lineno or stmts[-1].lineno
+    block = list(src_lines[start_ln - 1 : end_ln])
+    if not name_subst:
+        return block
+    probe = _CollapseAstProbe()
+    spans_by_line: dict[int, list[tuple[int, int, str]]] = {}
+    stack: list[ast.AST] = list(stmts)
+    while stack:
+        cur = stack.pop()
+        if probe.nested_scope_name(cur) is not None:
+            continue
+        name_node = probe.as_name(cur)
+        if name_node is not None and name_node.id in name_subst:
+            if probe.is_load_ctx(name_node.ctx):
+                ecols = end_column_offsets(name_node)
+                if ecols:
+                    spans_by_line.setdefault(name_node.lineno, []).append(
+                        (name_node.col_offset, ecols[0], name_subst[name_node.id])
+                    )
+            continue
+        stack.extend(ast.iter_child_nodes(cur))
+    for lineno, reps in spans_by_line.items():
+        idx = lineno - start_ln
+        raw_bytes = block[idx].encode("utf-8")
+        for s_col, e_col, text in sorted(reps, key=lambda item: item[0], reverse=True):
+            raw_bytes = raw_bytes[:s_col] + text.encode("utf-8") + raw_bytes[e_col:]
+        block[idx] = raw_bytes.decode("utf-8")
+    return block
+
+
+def _plan_cooperative_super_inlines(
     mixin: OverlapClass,
+    mixin_source: str,
     owner: OverlapClass,
-) -> str:
-    """Refuse when `owner` overrides a method from `mixin` and calls `super()` into it."""
-    mixin_methods = frozenset(stmt.name for stmt in FunctionDefinition.within(mixin.node.body))
+    owner_source: str,
+    *,
+    type_param_subs: dict[str, str],
+    self_ref_replacements: Sequence[tuple[int, int, int, str]],
+    mixin_name: str,
+) -> tuple[tuple[tuple[int, int, tuple[str, ...]], ...], tuple[ast.stmt, ...]]:
+    """Inline safe cooperative `super().<method>(...)` calls from `owner` into `mixin` (e.g. `__init__`/`__post_init__`).
+
+    Raises `NeedsInput` when `owner` cooperatively calls `super()` into `mixin` in a shape
+    that cannot be spliced losslessly.
+    """
+    fn_probe = _CollapseAstProbe()
+    mixin_methods: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
+    for stmt in mixin.node.body:
+        fn_node = fn_probe.as_function_def(stmt)
+        if fn_node is not None:
+            mixin_methods[fn_node.name] = fn_node
     if not mixin_methods:
-        return ""
-    for stmt in FunctionDefinition.within(owner.node.body):
+        return (), ()
+
+    owner_lines = owner_source.splitlines(keepends=True)
+    mixin_lines = mixin_source.splitlines(keepends=True)
+    if self_ref_replacements and mixin_name:
+        rewritten = _apply_span_replacements_to_lines(mixin_lines, self_ref_replacements, mixin_name)
+        for lineno, updated in rewritten.items():
+            mixin_lines[lineno - 1] = updated
+
+    inline_spans: list[tuple[int, int, tuple[str, ...]]] = []
+    inlined_stmts: list[ast.stmt] = []
+
+    for body_node in owner.node.body:
+        owner_fn = fn_probe.as_function_def(body_node)
+        if owner_fn is None:
+            continue
         finder = _SuperCallFinder()
-        for body_stmt in stmt.body:
+        for body_stmt in owner_fn.body:
             finder.visit(body_stmt)
-        if stmt.name in mixin_methods and finder.has_super:
-            return (
-                f"`{owner.qualname}.{stmt.name}` cooperatively calls `super()` into "
-                f"`{mixin.qualname}.{stmt.name}`; collapsing `{mixin.qualname}` would drop "
-                f"`{mixin.qualname}.{stmt.name}` from the `super()` chain."
+        if not finder.has_super:
+            continue
+        other_chained = sorted((finder.super_attrs - {owner_fn.name}) & set(mixin_methods))
+        if other_chained:
+            raise NeedsInput(
+                f"`{owner.qualname}.{owner_fn.name}` calls `super().{other_chained[0]}` provided by "
+                f"`{mixin.qualname}`; collapsing `{mixin.qualname}` would drop that method.",
+                NeededInput.PROOF,
             )
-        chained = sorted(finder.super_attrs & mixin_methods)
-        if chained:
-            return (
-                f"`{owner.qualname}.{stmt.name}` calls `super().{chained[0]}` provided by "
-                f"`{mixin.qualname}`; collapsing `{mixin.qualname}` would drop that method."
+        if owner_fn.name not in mixin_methods:
+            continue
+
+        mixin_fn = mixin_methods[owner_fn.name]
+        refusal = (
+            f"`{owner.qualname}.{owner_fn.name}` cooperatively calls `super()` into "
+            f"`{mixin.qualname}.{owner_fn.name}`; collapsing `{mixin.qualname}` would drop "
+            f"`{mixin.qualname}.{owner_fn.name}` from the `super()` chain."
+        )
+        owner_is_async = _is_async_fn_node(owner_fn)
+        if owner_is_async != _is_async_fn_node(mixin_fn) or mixin_fn.decorator_list:
+            raise NeedsInput(refusal, NeededInput.PROOF)
+        if _count_super_calls_in_fn(owner_fn) != 1:
+            raise NeedsInput(refusal, NeededInput.PROOF)
+
+        matched_stmt: ast.stmt | None = None
+        matched_call: ast.Call | None = None
+        for b_stmt in owner_fn.body:
+            call = _match_standalone_super_stmt(
+                b_stmt, method_name=owner_fn.name, expect_async=owner_is_async
             )
-    return ""
+            if call is not None:
+                matched_stmt = b_stmt
+                matched_call = call
+                break
+        if matched_stmt is None or matched_call is None:
+            raise NeedsInput(refusal, NeededInput.PROOF)
+
+        inlinable, mixin_written = _mixin_body_is_void_inlinable(mixin_fn)
+        if not inlinable:
+            raise NeedsInput(refusal, NeededInput.PROOF)
+
+        bound_info = _bind_super_call_to_mixin_fn(matched_call, mixin_fn, owner_lines, mixin_lines)
+        if bound_info is None:
+            raise NeedsInput(refusal, NeededInput.PROOF)
+        mixin_self, bound_params = bound_info
+
+        owner_pos = [*owner_fn.args.posonlyargs, *owner_fn.args.args]
+        owner_self = owner_pos[0].arg if owner_pos else "self"
+        owner_all_names, _owner_written = _fn_bound_and_all_names(owner_fn)
+        if mixin_written & owner_all_names:
+            raise NeedsInput(refusal, NeededInput.PROOF)
+
+        body_stmts = [
+            st for idx_s, st in enumerate(mixin_fn.body) if not _is_docstring_or_pass(st, idx_s)
+        ]
+        probe = _CollapseAstProbe()
+        param_read_counts: dict[str, int] = {}
+        stack: list[ast.AST] = list(body_stmts)
+        while stack:
+            cur = stack.pop()
+            if probe.nested_scope_name(cur) is not None:
+                continue
+            name_node = probe.as_name(cur)
+            if name_node is not None and name_node.id in bound_params:
+                if probe.is_load_ctx(name_node.ctx):
+                    param_read_counts[name_node.id] = param_read_counts.get(name_node.id, 0) + 1
+            stack.extend(ast.iter_child_nodes(cur))
+
+        stmt_indent = " " * matched_stmt.col_offset
+        temp_lines: list[str] = []
+        name_subst: dict[str, str] = {}
+        if mixin_self != owner_self:
+            name_subst[mixin_self] = owner_self
+        taken_locals = set(owner_all_names) | mixin_written
+        for pname, (pexpr, ptext) in bound_params.items():
+            if ptext == pname:
+                continue
+            if _is_simple_inline_arg_expr(pexpr) or param_read_counts.get(pname, 0) <= 1:
+                name_subst[pname] = ptext
+            else:
+                tmp_name = f"_{mixin.facts.simple_name.lower()}_{pname}"
+                if tmp_name in taken_locals:
+                    raise NeedsInput(refusal, NeededInput.PROOF)
+                taken_locals.add(tmp_name)
+                temp_lines.append(f"{stmt_indent}{tmp_name} = {ptext}\n")
+                name_subst[pname] = tmp_name
+
+        spliced_lines: list[str] = list(temp_lines)
+        if body_stmts:
+            raw_body = _replace_names_in_stmt_lines(body_stmts, mixin_lines, name_subst)
+            reindented = reindent_source_lines(raw_body, stmt_indent)
+            spliced_lines.extend(_apply_type_param_substitutions(reindented, type_param_subs))
+        elif len(owner_fn.body) == 1:
+            spliced_lines.append(f"{stmt_indent}pass\n")
+
+        inline_spans.append(
+            (
+                statement_start_line(matched_stmt),
+                matched_stmt.end_lineno or matched_stmt.lineno,
+                tuple(spliced_lines),
+            )
+        )
+        inlined_stmts.extend(body_stmts)
+
+    return tuple(inline_spans), tuple(inlined_stmts)
 
 
 def _class_line_bounds(node: ast.ClassDef) -> tuple[int, int]:
@@ -544,16 +988,112 @@ def _class_line_bounds(node: ast.ClassDef) -> tuple[int, int]:
     return start_line, end_line
 
 
-class _CollapseAstProbe(ast.NodeVisitor):
+class _CollapseAstProbe(ShallowAstNodeProbe):
     """Single-dispatch AST probe avoiding type()/isinstance() checks."""
 
     def __init__(self) -> None:
         self._is_load = False
+        self._is_store_or_del = False
+        self._is_async_fn = False
+        self._is_constant = False
+        self._is_starred = False
+        self._is_non_void_inline = False
         self._name_id: str | None = None
+        self._leaf_name: str | None = None
+        self._name_node: ast.Name | None = None
+        self._attribute_node: ast.Attribute | None = None
+        self._ann_assign: ast.AnnAssign | None = None
+        self._expr_value: ast.expr | None = None
+        self._await_value: ast.expr | None = None
         self._subscript_name_id: str | None = None
+        self._subscript_value: ast.expr | None = None
         self._module: ast.Module | None = None
         self._import_from: ast.ImportFrom | None = None
+        self._call: ast.Call | None = None
+        self._const_bool: bool | None = None
         self._class_def_name: str = ""
+        self._nested_scope_name: str | None = None
+        self._fn_def: ast.FunctionDef | ast.AsyncFunctionDef | None = None
+
+    def as_function_def(self, node: ast.AST) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+        self._fn_def = None
+        self.visit(node)
+        return self._fn_def
+
+    def as_call(self, node: ast.AST) -> ast.Call | None:
+        self._call = None
+        self.visit(node)
+        return self._call
+
+    def as_name(self, node: ast.AST) -> ast.Name | None:
+        self._name_node = None
+        self.visit(node)
+        return self._name_node
+
+    def as_attribute(self, node: ast.AST) -> ast.Attribute | None:
+        self._attribute_node = None
+        self.visit(node)
+        return self._attribute_node
+
+    def as_ann_assign(self, node: ast.AST) -> ast.AnnAssign | None:
+        self._ann_assign = None
+        self.visit(node)
+        return self._ann_assign
+
+    def expr_value(self, node: ast.AST) -> ast.expr | None:
+        self._expr_value = None
+        self.visit(node)
+        return self._expr_value
+
+    def await_value(self, node: ast.AST) -> ast.expr | None:
+        self._await_value = None
+        self.visit(node)
+        return self._await_value
+
+    def subscript_value(self, node: ast.AST) -> ast.expr | None:
+        self._subscript_value = None
+        self.visit(node)
+        return self._subscript_value
+
+    def leaf_name(self, node: ast.AST) -> str | None:
+        self._leaf_name = None
+        self.visit(node)
+        return self._leaf_name
+
+    def nested_scope_name(self, node: ast.AST) -> str | None:
+        self._nested_scope_name = None
+        self.visit(node)
+        return self._nested_scope_name
+
+    def is_async_fn(self, node: ast.AST) -> bool:
+        self._is_async_fn = False
+        self.visit(node)
+        return self._is_async_fn
+
+    def is_constant(self, node: ast.AST) -> bool:
+        self._is_constant = False
+        self.visit(node)
+        return self._is_constant
+
+    def is_starred(self, node: ast.AST) -> bool:
+        self._is_starred = False
+        self.visit(node)
+        return self._is_starred
+
+    def is_non_void_inline_stmt(self, node: ast.AST) -> bool:
+        self._is_non_void_inline = False
+        self.visit(node)
+        return self._is_non_void_inline
+
+    def is_store_or_del_ctx(self, node: ast.AST) -> bool:
+        self._is_store_or_del = False
+        self.visit(node)
+        return self._is_store_or_del
+
+    def constant_bool(self, node: ast.AST) -> bool | None:
+        self._const_bool = None
+        self.visit(node)
+        return self._const_bool
 
     def is_load_ctx(self, node: ast.AST) -> bool:
         self._is_load = False
@@ -590,10 +1130,35 @@ class _CollapseAstProbe(ast.NodeVisitor):
     def visit_Load(self, node: ast.Load) -> None:
         self._is_load = True
 
+    def visit_Store(self, node: ast.Store) -> None:
+        self._is_store_or_del = True
+
+    def visit_Del(self, node: ast.Del) -> None:
+        self._is_store_or_del = True
+
     def visit_Name(self, node: ast.Name) -> None:
         self._name_id = node.id
+        self._leaf_name = node.id
+        self._name_node = node
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        self._leaf_name = node.attr
+        self._attribute_node = node
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        self._ann_assign = node
+
+    def visit_Expr(self, node: ast.Expr) -> None:
+        self._expr_value = node.value
+
+    def visit_Await(self, node: ast.Await) -> None:
+        self._await_value = node.value
+
+    def visit_Starred(self, node: ast.Starred) -> None:
+        self._is_starred = True
 
     def visit_Subscript(self, node: ast.Subscript) -> None:
+        self._subscript_value = node.value
         self._subscript_name_id = _CollapseAstProbe().name_id(node.value)
 
     def visit_Module(self, node: ast.Module) -> None:
@@ -604,9 +1169,39 @@ class _CollapseAstProbe(ast.NodeVisitor):
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self._class_def_name = node.name
+        self._nested_scope_name = node.name
 
-    def generic_visit(self, node: ast.AST) -> None:
-        return
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._nested_scope_name = node.name
+        self._fn_def = node
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._is_async_fn = True
+        self._nested_scope_name = node.name
+        self._fn_def = node
+
+    def visit_Return(self, node: ast.Return) -> None:
+        self._is_non_void_inline = True
+
+    def visit_Yield(self, node: ast.Yield) -> None:
+        self._is_non_void_inline = True
+
+    def visit_YieldFrom(self, node: ast.YieldFrom) -> None:
+        self._is_non_void_inline = True
+
+    def visit_Nonlocal(self, node: ast.Nonlocal) -> None:
+        self._is_non_void_inline = True
+
+    def visit_Global(self, node: ast.Global) -> None:
+        self._is_non_void_inline = True
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self._call = node
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        self._is_constant = True
+        if node.value is True or node.value is False:
+            self._const_bool = node.value
 
 
 class _MixinFreeNameCollector(ast.NodeVisitor):
@@ -2155,10 +2750,16 @@ def _direct_base_symbols_best_effort(
     cls_facts = index.classes_by_symbol.get(symbol) or verdicts.ancestor(symbol)
     if cls_facts is None:
         return ()
-    raw_candidates = (
+    raw_candidates = [
         *(".".join(ref.resolved_parts) for ref in cls_facts.base_references),
         *cls_facts.resolved_base_symbols,
-    )
+    ]
+    covered_simple = {cand.rsplit(".", 1)[-1] for cand in raw_candidates if cand}
+    excluded_base_leaves = _KNOWN_EMPTY_BASE_NAMES | covered_simple
+    for declared_base in cls_facts.declared_base_names:
+        base_leaf = declared_base.rsplit(".", 1)[-1]
+        if base_leaf and base_leaf not in excluded_base_leaves:
+            raw_candidates.append(declared_base)
     out: list[str] = []
     seen: set[str] = set()
     for candidate in raw_candidates:
@@ -2418,6 +3019,7 @@ def _intervening_mro_refusal(
     mixin_pos: int,
     owner_base_syms: dict[int, str],
     kept_stmts: Sequence[ast.stmt],
+    extra_super_stmts: Sequence[ast.stmt] = (),
 ) -> str:
     """Refuse when folding `mixin` onto `owner` inverts MRO precedence or breaks `super()` chains."""
     index = snapshot.overlap_class_index
@@ -2435,7 +3037,7 @@ def _intervening_mro_refusal(
     mixin_declared_names = _declared_member_names(mixin.node)
 
     mixin_super_finder = _SuperCallFinder()
-    for stmt in kept_stmts:
+    for stmt in (*kept_stmts, *extra_super_stmts):
         mixin_super_finder.visit(stmt)
     mixin_folded_has_super = mixin_super_finder.has_super
     mixin_folded_super_attrs = frozenset(mixin_super_finder.super_attrs)
@@ -2485,11 +3087,14 @@ def _intervening_mro_refusal(
     intervening_syms: list[str] = []
     seen_intervening: set[str] = set()
     owner_linearized_ok = False
+    unlinearized_descendants: list[str] = []
     family = (owner.symbol, *sorted(index.descendant_symbols(owner.symbol)))
     for sym in family:
         try:
             before_mro = verdicts.linearized(sym)
         except (ValueError, NeedsInput):
+            if sym != owner.symbol:
+                unlinearized_descendants.append(sym)
             continue
         if sym == owner.symbol:
             owner_linearized_ok = True
@@ -2504,8 +3109,9 @@ def _intervening_mro_refusal(
                 seen_intervening.add(anc_sym)
                 intervening_syms.append(anc_sym)
 
-    # Fallback when an external base (e.g. `QWidget`) prevented full C3 linearization of `owner`:
-    # include ancestors of direct bases left of `mixin_pos` excluding shared ancestors of `mixin`.
+    # Fallback when an external base (e.g. `QWidget`) prevented full C3 linearization of `owner`
+    # or a descendant: collect ancestors of direct left-hand bases excluding shared ancestors of `mixin`.
+    mixin_ancestors: frozenset[str] | None = None
     if not owner_linearized_ok and mixin_pos > 0:
         mixin_ancestors = _ancestor_closure_for_symbols(snapshot, (mixin.symbol,))
         earlier_direct_syms = tuple(
@@ -2521,6 +3127,30 @@ def _intervening_mro_refusal(
             ):
                 seen_intervening.add(anc_sym)
                 intervening_syms.append(anc_sym)
+
+    if unlinearized_descendants:
+        if mixin_ancestors is None:
+            mixin_ancestors = _ancestor_closure_for_symbols(snapshot, (mixin.symbol,))
+        owner_family_set = {owner.symbol, *index.descendant_symbols(owner.symbol)}
+        for desc_sym in unlinearized_descendants:
+            desc_bases = _direct_base_symbols_best_effort(snapshot, desc_sym)
+            owner_branch_idx = next(
+                (
+                    idx
+                    for idx, bsym in enumerate(desc_bases)
+                    if bsym in owner_family_set
+                    or owner.symbol in _ancestor_closure_for_symbols(snapshot, (bsym,))
+                ),
+                -1,
+            )
+            if owner_branch_idx <= 0:
+                continue
+            skip_ancs = {owner.symbol, *mixin_ancestors, *seen_intervening}
+            for anc_sym in _ancestor_closure_for_symbols(snapshot, desc_bases[:owner_branch_idx]):
+                if anc_sym not in skip_ancs:
+                    seen_intervening.add(anc_sym)
+                    skip_ancs.add(anc_sym)
+                    intervening_syms.append(anc_sym)
 
     if not intervening_syms:
         return ""
@@ -3049,9 +3679,6 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
                 f"keyword handling for `{owner.qualname}` itself.",
                 NeededInput.PROOF,
             )
-        super_reason = _cooperative_super_override_refusal(mixin, owner)
-        if super_reason:
-            raise NeedsInput(super_reason, NeededInput.PROOF)
         decorator_overlap_reason = _overlapping_nonstandard_decorator_refusal(mixin, owner)
         if decorator_overlap_reason:
             raise NeedsInput(decorator_overlap_reason, NeededInput.PROOF)
@@ -3155,7 +3782,7 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
                 NeededInput.PROOF,
             )
 
-        transferred_decorator_lines = _reconcile_mixin_decorators(
+        transferred_decorator_lines, transferred_dataclass = _reconcile_mixin_decorators(
             mixin,
             mixin_source,
             owner,
@@ -3192,16 +3819,6 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
             owner_is_generic=owner_is_generic,
             owner_fixed_type_args=owner_fixed_type_args,
         )
-        mro_inversion_reason = _intervening_mro_refusal(
-            snapshot,
-            mixin,
-            owner,
-            mixin_pos=mixin_pos,
-            owner_base_syms=owner_base_syms,
-            kept_stmts=kept_stmts,
-        )
-        if mro_inversion_reason:
-            raise NeedsInput(mro_inversion_reason, NeededInput.PROOF)
         self_ref_replacements = _collect_folded_mixin_self_ref_replacements(
             mixin_node=mixin.node,
             mixin_source=mixin_source,
@@ -3210,6 +3827,30 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
             owner_has_future_annotations=owner_has_future_annotations,
             rewrite_spec=rewrite_spec,
         )
+        rationale = self.rationale_text(
+            f"Folds single-consumer mixin `{mixin.qualname}` back into its sole concrete "
+            f"owner `{owner.qualname}` and deletes `{mixin.qualname}` (no pass-through facade)."
+        )
+        cooperative_super_spans, inlined_super_stmts = _plan_cooperative_super_inlines(
+            mixin,
+            mixin_source,
+            owner,
+            owner_source,
+            type_param_subs=type_param_subs,
+            self_ref_replacements=self_ref_replacements,
+            mixin_name=mixin_simple,
+        )
+        mro_inversion_reason = _intervening_mro_refusal(
+            snapshot,
+            mixin,
+            owner,
+            mixin_pos=mixin_pos,
+            owner_base_syms=owner_base_syms,
+            kept_stmts=kept_stmts,
+            extra_super_stmts=inlined_super_stmts,
+        )
+        if mro_inversion_reason:
+            raise NeedsInput(mro_inversion_reason, NeededInput.PROOF)
         raw_field_lines, raw_other_lines = _extract_mixin_member_lines(
             mixin.node,
             mixin_source,
@@ -3224,7 +3865,7 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
 
         owner_is_dc = (
             owner.facts.dataclass_declaration.generates_construction
-            or bool(transferred_decorator_lines)
+            or transferred_dataclass
         )
         if owner_is_dc and not mixin.facts.dataclass_declaration.generates_construction:
             if _has_annassign_fields(mixin.node):
@@ -3234,7 +3875,7 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
                     NeededInput.PROOF,
                 )
         if field_lines and _is_or_has_dataclass_descendant(
-            snapshot, owner, owner_becomes_dataclass=bool(transferred_decorator_lines)
+            snapshot, owner, owner_becomes_dataclass=transferred_dataclass
         ):
             earlier_syms = tuple(
                 sym
@@ -3249,11 +3890,6 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
                     f"`dataclasses.fields()` relative to `{earlier_dc}`.",
                     NeededInput.PROOF,
                 )
-
-        rationale = self.rationale_text(
-            f"Folds single-consumer mixin `{mixin.qualname}` back into its sole concrete "
-            f"owner `{owner.qualname}` and deletes `{mixin.qualname}` (no pass-through facade)."
-        )
 
         merged_keyword_items, carried_keywords = _reconcile_class_keywords(
             mixin, mixin_source, owner, owner_header
@@ -3302,12 +3938,35 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
             rewrite_spec=rewrite_spec,
         )
 
+        owner_end_line = owner.node.end_lineno or owner.node.lineno
+        remaining_other_lines = other_lines
+        for s_start, s_end, s_lines in cooperative_super_spans:
+            if any(ln in owner_updated_lines for ln in range(s_start, s_end + 1)):
+                raise NeedsInput(
+                    f"`{owner.qualname}` references `{mixin.qualname}` on the same line as a "
+                    "cooperative `super()` call; rewrite that reference before collapsing.",
+                    NeededInput.PROOF,
+                )
+            repl_lines = s_lines
+            if remaining_other_lines and s_end == owner_end_line:
+                repl_lines = (*s_lines, "\n", *remaining_other_lines)
+                remaining_other_lines = []
+            edits.append(
+                SourceSpanEdit.from_replacement_lines(
+                    file_path=owner.file_path,
+                    start_line=s_start,
+                    end_line=s_end,
+                    replacement_lines=repl_lines,
+                    rationale=rationale,
+                )
+            )
+
         _append_folded_member_edits(
             edits,
             owner,
             owner_source,
             field_lines,
-            other_lines,
+            remaining_other_lines,
             rationale,
             owner_updated_lines=owner_updated_lines,
         )

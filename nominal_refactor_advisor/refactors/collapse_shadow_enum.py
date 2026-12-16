@@ -16,7 +16,7 @@ restates the Enum's nominal cases across `N + 1` extra classes and a lookup regi
    referencing `Base`.
 3. Folds all shared base/intermediate methods, read-only per-leaf `ClassVar` data
    attributes (as `@property`), and leaf-dispatched methods directly onto the `Enum`
-   using `if self is type(self).MEMBER:`, rewrites lookup expressions directly to `expr`,
+   using `EnumClass.MEMBER` dispatch tables, rewrites lookup expressions directly to `expr`,
    rewrites `Base` annotations to the `Enum`, cleans up imports of deleted strategy
    classes, and deletes the shadow hierarchy and dead registry map with zero `TIME-3` shims.
 """
@@ -125,6 +125,9 @@ class _ShadowEnumAstProbe(ShallowAstNodeProbe):
         self._is_op: bool = False
         self._precedence_safe: bool = False
         self._needs_parens: bool = False
+        self._impure_expr: bool = False
+        self._yield_node: bool = False
+        self._nested_scope: bool = False
         self._lineno: int | None = None
 
     def visit_Assign(self, node: ast.Assign) -> None:
@@ -149,10 +152,12 @@ class _ShadowEnumAstProbe(ShallowAstNodeProbe):
         self._call = node
         self._precedence_safe = True
         self._needs_parens = True
+        self._impure_expr = True
         self._lineno = node.lineno
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self._cls = node
+        self._nested_scope = True
         self._lineno = node.lineno
 
     def visit_Compare(self, node: ast.Compare) -> None:
@@ -172,6 +177,42 @@ class _ShadowEnumAstProbe(ShallowAstNodeProbe):
     def visit_DictComp(self, node: ast.DictComp) -> None:
         self._dict_comp = node
         self._precedence_safe = True
+        self._impure_expr = True
+        self._lineno = node.lineno
+
+    def visit_Await(self, node: ast.Await) -> None:
+        self._impure_expr = True
+        self._lineno = node.lineno
+
+    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
+        self._impure_expr = True
+        self._lineno = node.lineno
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        self._impure_expr = True
+        self._nested_scope = True
+        self._lineno = node.lineno
+
+    def visit_ListComp(self, node: ast.ListComp) -> None:
+        self._impure_expr = True
+        self._lineno = node.lineno
+
+    def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
+        self._impure_expr = True
+        self._lineno = node.lineno
+
+    def visit_SetComp(self, node: ast.SetComp) -> None:
+        self._impure_expr = True
+        self._lineno = node.lineno
+
+    def visit_Yield(self, node: ast.Yield) -> None:
+        self._impure_expr = True
+        self._yield_node = True
+        self._lineno = node.lineno
+
+    def visit_YieldFrom(self, node: ast.YieldFrom) -> None:
+        self._impure_expr = True
+        self._yield_node = True
         self._lineno = node.lineno
 
     def visit_Expr(self, node: ast.Expr) -> None:
@@ -180,11 +221,13 @@ class _ShadowEnumAstProbe(ShallowAstNodeProbe):
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self._fn = node
+        self._nested_scope = True
         self._lineno = node.lineno
 
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._fn = node
         self._async_fn = True
+        self._nested_scope = True
         self._lineno = node.lineno
 
     def visit_If(self, node: ast.If) -> None:
@@ -287,6 +330,18 @@ class _ShadowEnumAstProbe(ShallowAstNodeProbe):
     @classmethod
     def as_function(cls, node: ast.AST) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
         return cls._scan(node)._fn
+
+    @classmethod
+    def is_impure_expr_node(cls, node: ast.AST) -> bool:
+        return cls._scan(node)._impure_expr
+
+    @classmethod
+    def is_yield_node(cls, node: ast.AST) -> bool:
+        return cls._scan(node)._yield_node
+
+    @classmethod
+    def is_nested_scope(cls, node: ast.AST) -> bool:
+        return cls._scan(node)._nested_scope
 
     @classmethod
     def as_if(cls, node: ast.AST) -> ast.If | None:
@@ -1247,6 +1302,86 @@ def _extract_method_header_source(
     return textwrap.dedent("".join(filtered)).rstrip("\n")
 
 
+def _extract_helper_header_source(
+    fn_node: ast.FunctionDef | ast.AsyncFunctionDef,
+    helper_name: str,
+    source_lines: Sequence[str],
+) -> str:
+    """Extract decorator-free `def <helper_name>(...):` header matching `fn_node`'s signature."""
+    first_body_line = statement_start_line(fn_node.body[0])
+    if first_body_line == fn_node.lineno:
+        raw_lines = [source_lines[fn_node.lineno - 1]]
+        colon_idx = _signature_colon_index(raw_lines[0])
+        raw_lines[0] = raw_lines[0][: colon_idx + 1] + "\n"
+    else:
+        raw_lines = list(source_lines[fn_node.lineno - 1 : first_body_line - 1])
+    header = textwrap.dedent("".join(raw_lines)).rstrip("\n")
+    prefix = "async def " if _ShadowEnumAstProbe.is_async_fn(fn_node) else "def "
+    if header.startswith(f"{prefix}{fn_node.name}"):
+        return f"{prefix}{helper_name}{header[len(prefix) + len(fn_node.name) :]}"
+    return header.replace(f"def {fn_node.name}", f"def {helper_name}", 1)
+
+
+def _forward_call_args(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
+    """Build exact forwarding argument list (`self, x, *args, k=k, **kwargs`) for `fn_node`."""
+    args = fn_node.args
+    all_pos = [*args.posonlyargs, *args.args]
+    self_name = all_pos[0].arg if all_pos else "self"
+    rest_pos = [arg.arg for arg in all_pos[1:]]
+    varargs = [f"*{arg.arg}" for arg in vararg_parameters(args)]
+    kwonly = [f"{arg.arg}={arg.arg}" for arg in args.kwonlyargs]
+    kwargs = [f"**{arg.arg}" for arg in kwarg_parameters(args)]
+    return ", ".join((self_name, *rest_pos, *varargs, *kwonly, *kwargs))
+
+
+def _param_names_of(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> frozenset[str]:
+    args = fn_node.args
+    return frozenset(
+        arg.arg
+        for arg in (
+            *args.posonlyargs,
+            *args.args,
+            *args.kwonlyargs,
+            *vararg_parameters(args),
+            *kwarg_parameters(args),
+        )
+    )
+
+
+def _returns_none_annotation(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    rets = declared_annotations(fn_node)
+    if not rets:
+        return False
+    const = _ShadowEnumAstProbe.as_constant(rets[0])
+    return const is not None and const.value is None
+
+
+def _expr_is_pure(expr: ast.expr) -> bool:
+    return not any(_ShadowEnumAstProbe.is_impure_expr_node(node) for node in ast.walk(expr))
+
+
+def _fn_has_direct_yield(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    stack: list[ast.AST] = list(fn_node.body)
+    while stack:
+        cur = stack.pop()
+        if _ShadowEnumAstProbe.is_yield_node(cur):
+            return True
+        if _ShadowEnumAstProbe.is_nested_scope(cur):
+            continue
+        stack.extend(ast.iter_child_nodes(cur))
+    return False
+
+
+def _allocate_unique_name(base_name: str, taken: set[str]) -> str:
+    candidate = base_name
+    suffix = 2
+    while candidate in taken:
+        candidate = f"{base_name}_{suffix}"
+        suffix += 1
+    taken.add(candidate)
+    return candidate
+
+
 def _signature_shape(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[object, ...]:
     args = fn.args
     varargs = vararg_parameters(args)
@@ -1748,6 +1883,10 @@ def _build_folded_methods(
 
     blocks: list[str] = []
     ordered_members_all = [m for m in enum_members if m in leaf_order_by_member]
+    enum_ref = enum_record.owner_qualname
+    used_member_names = set(enum_existing) | set(ordered_names) | set(extra_attr_order)
+    if reg_key_attr is not None:
+        used_member_names.add(reg_key_attr)
 
     if reg_key_read and reg_key_attr is not None:
         if reg_key_attr not in enum_existing:
@@ -1792,24 +1931,75 @@ def _build_folded_methods(
             blocks.append(textwrap.indent(prop_text, method_indent))
             continue
 
-        prop_lines: list[str] = ["@property", f"def {attr_name}(self){ret_ann}:"]
         base_default_expr = _effective_attr_expr_for(base_record, attr_name)
-        for arm_idx, (arm_members, arm_expr) in enumerate(grouped_exprs):
-            kw = "if" if arm_idx == 0 else "elif"
-            if len(arm_members) == 1:
-                cond = f"self is type(self).{arm_members[0]}"
+        has_default = base_default_expr is not None and len(ordered_members_all) < len(enum_members)
+        all_covered = len(concrete_exprs) == len(enum_members)
+        exprs_to_check = [expr for _, expr in grouped_exprs]
+        if has_default and base_default_expr is not None:
+            exprs_to_check.append(base_default_expr)
+        pure_values = all(_expr_is_pure(expr) for expr in exprs_to_check)
+
+        prop_lines: list[str] = ["@property", f"def {attr_name}(self){ret_ann}:"]
+        if pure_values:
+            if all_covered:
+                prop_lines.append("    return {")
+                for member in ordered_members_all:
+                    member_expr = expr_by_member[member]
+                    if member_expr is not None:
+                        prop_lines.append(f"        {enum_ref}.{member}: {_expr_source(member_expr)},")
+                prop_lines.append("    }[self]")
+            elif has_default and base_default_expr is not None:
+                prop_lines.append("    return {")
+                for member in ordered_members_all:
+                    member_expr = expr_by_member[member]
+                    if member_expr is not None:
+                        prop_lines.append(f"        {enum_ref}.{member}: {_expr_source(member_expr)},")
+                prop_lines.append(f"    }}.get(self, {_expr_source(base_default_expr)})")
             else:
-                joined = ", ".join(f"type(self).{m}" for m in arm_members)
-                cond = f"self in ({joined})"
-            prop_lines.append(f"    {kw} {cond}:")
-            prop_lines.append(f"        return {_expr_source(arm_expr)}")
-        if base_default_expr is not None and len(ordered_members_all) < len(enum_members):
-            prop_lines.append("    else:")
-            prop_lines.append(f"        return {_expr_source(base_default_expr)}")
+                prop_lines.append("    values = {")
+                for member in ordered_members_all:
+                    member_expr = expr_by_member[member]
+                    if member_expr is not None:
+                        prop_lines.append(f"        {enum_ref}.{member}: {_expr_source(member_expr)},")
+                prop_lines.append("    }")
+                prop_lines.append("    if self not in values:")
+                prop_lines.append(
+                    '        raise NotImplementedError(f"Unsupported {type(self).__name__}: {self!r}")'
+                )
+                prop_lines.append("    return values[self]")
         else:
-            prop_lines.append(
-                '    raise NotImplementedError(f"Unsupported {type(self).__name__}: {self!r}")'
-            )
+            if all_covered:
+                prop_lines.append("    return {")
+                for member in ordered_members_all:
+                    member_expr = expr_by_member[member]
+                    if member_expr is not None:
+                        prop_lines.append(
+                            f"        {enum_ref}.{member}: lambda: {_expr_source(member_expr)},"
+                        )
+                prop_lines.append("    }[self]()")
+            elif has_default and base_default_expr is not None:
+                prop_lines.append("    return {")
+                for member in ordered_members_all:
+                    member_expr = expr_by_member[member]
+                    if member_expr is not None:
+                        prop_lines.append(
+                            f"        {enum_ref}.{member}: lambda: {_expr_source(member_expr)},"
+                        )
+                prop_lines.append(f"    }}.get(self, lambda: {_expr_source(base_default_expr)})()")
+            else:
+                prop_lines.append("    factory = {")
+                for member in ordered_members_all:
+                    member_expr = expr_by_member[member]
+                    if member_expr is not None:
+                        prop_lines.append(
+                            f"        {enum_ref}.{member}: lambda: {_expr_source(member_expr)},"
+                        )
+                prop_lines.append("    }.get(self)")
+                prop_lines.append("    if factory is None:")
+                prop_lines.append(
+                    '        raise NotImplementedError(f"Unsupported {type(self).__name__}: {self!r}")'
+                )
+                prop_lines.append("    return factory()")
         blocks.append(textwrap.indent("\n".join(prop_lines), method_indent))
 
     for method_name in ordered_names:
@@ -1860,6 +2050,10 @@ def _build_folded_methods(
 
         header = _extract_method_header_source(sig_fn, source_lines)
         doc = _extract_docstring(sig_fn)
+        is_async = _ShadowEnumAstProbe.is_async_fn(sig_fn)
+        returns_none = _returns_none_annotation(sig_fn)
+        forward_args = _forward_call_args(sig_fn)
+        param_names = _param_names_of(sig_fn)
 
         grouped_arms: list[tuple[list[str], ast.FunctionDef | ast.AsyncFunctionDef]] = []
         key_to_group_idx: dict[str, int] = {}
@@ -1876,18 +2070,19 @@ def _build_folded_methods(
                 grouped_arms.append(([member], member_fn))
 
         base_default_fn = _effective_method_for(base_record, method_name)
+        has_default = base_default_fn is not None and len(ordered_members_all) < len(enum_members)
+        all_fns_for_yield = [arm_fn for _, arm_fn in grouped_arms]
+        if has_default and base_default_fn is not None:
+            all_fns_for_yield.append(base_default_fn)
+        has_yield = any(_fn_has_direct_yield(fn) for fn in all_fns_for_yield)
 
-        body_lines: list[str] = []
-        if doc is not None:
-            body_lines.append(f'    """{doc}"""')
-        for arm_idx, (arm_members, arm_fn) in enumerate(grouped_arms):
-            kw = "if" if arm_idx == 0 else "elif"
-            if len(arm_members) == 1:
-                cond = f"self is type(self).{arm_members[0]}"
-            else:
-                joined = ", ".join(f"type(self).{m}" for m in arm_members)
-                cond = f"self in ({joined})"
-            body_lines.append(f"    {kw} {cond}:")
+        helper_by_member: dict[str, str] = {}
+        for arm_members, arm_fn in grouped_arms:
+            helper_name = _allocate_unique_name(
+                f"_{method_name.lstrip('_')}_{arm_members[0].lower()}",
+                used_member_names,
+            )
+            helper_header = _extract_helper_header_source(sig_fn, helper_name, source_lines)
             arm_body = _extract_method_body_source(
                 arm_fn,
                 key_attr=key_attribute,
@@ -1895,10 +2090,18 @@ def _build_folded_methods(
                 source_lines=source_lines,
                 line_offsets=line_offsets,
             )
-            body_lines.append(textwrap.indent(arm_body, "        "))
+            helper_text = f"{helper_header}\n{textwrap.indent(arm_body, '    ')}"
+            blocks.append(textwrap.indent(helper_text, method_indent))
+            for m in arm_members:
+                helper_by_member[m] = helper_name
 
-        if base_default_fn is not None and len(ordered_members_all) < len(enum_members):
-            body_lines.append("    else:")
+        default_helper_name = ""
+        if has_default and base_default_fn is not None:
+            default_helper_name = _allocate_unique_name(
+                f"_{method_name.lstrip('_')}_default",
+                used_member_names,
+            )
+            default_header = _extract_helper_header_source(sig_fn, default_helper_name, source_lines)
             default_body = _extract_method_body_source(
                 base_default_fn,
                 key_attr=key_attribute,
@@ -1906,11 +2109,52 @@ def _build_folded_methods(
                 source_lines=source_lines,
                 line_offsets=line_offsets,
             )
-            body_lines.append(textwrap.indent(default_body, "        "))
-        else:
-            body_lines.append(
-                '    raise NotImplementedError(f"Unsupported {type(self).__name__}: {self!r}")'
+            default_text = f"{default_header}\n{textwrap.indent(default_body, '    ')}"
+            blocks.append(textwrap.indent(default_text, method_indent))
+
+        def _invoke_lines(call_expr: str) -> list[str]:
+            if is_async and has_yield:
+                item_var = _allocate_unique_name("_item", set(param_names))
+                return [f"    async for {item_var} in {call_expr}:", f"        yield {item_var}"]
+            if has_yield:
+                return [f"    yield from {call_expr}"]
+            if is_async and returns_none:
+                return [f"    await {call_expr}"]
+            if is_async:
+                return [f"    return await {call_expr}"]
+            if returns_none:
+                return [f"    {call_expr}"]
+            return [f"    return {call_expr}"]
+
+        body_lines: list[str] = []
+        if doc is not None:
+            body_lines.append(f'    """{doc}"""')
+        all_covered = len(helper_by_member) == len(enum_members)
+        dict_entries = [
+            f"        {enum_ref}.{member}: {enum_ref}.{helper_by_member[member]},"
+            for member in ordered_members_all
+            if member in helper_by_member
+        ]
+        if all_covered:
+            dispatch_expr = "{\n" + "\n".join(dict_entries) + f"\n    }}[self]({forward_args})"
+            body_lines.extend(_invoke_lines(dispatch_expr))
+        elif default_helper_name:
+            dispatch_expr = (
+                "{\n"
+                + "\n".join(dict_entries)
+                + f"\n    }}.get(self, {enum_ref}.{default_helper_name})({forward_args})"
             )
+            body_lines.extend(_invoke_lines(dispatch_expr))
+        else:
+            handler_var = _allocate_unique_name("_handler", set(param_names))
+            body_lines.append(f"    {handler_var} = {{")
+            body_lines.extend(dict_entries)
+            body_lines.append("    }.get(self)")
+            body_lines.append(f"    if {handler_var} is None:")
+            body_lines.append(
+                '        raise NotImplementedError(f"Unsupported {type(self).__name__}: {self!r}")'
+            )
+            body_lines.extend(_invoke_lines(f"{handler_var}({forward_args})"))
 
         method_text = f"{header}\n" + "\n".join(body_lines)
         blocks.append(textwrap.indent(method_text, method_indent))

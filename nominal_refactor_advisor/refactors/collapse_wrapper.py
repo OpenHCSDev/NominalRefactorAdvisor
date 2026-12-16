@@ -35,7 +35,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
     vararg_parameters,
     variadic_parameters,
 )
-from nominal_refactor_advisor.ast_projection import CallKeywords, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import CallKeywords
 from nominal_refactor_advisor.class_index import PROPERTY_DECORATOR
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -46,11 +46,15 @@ from nominal_refactor_advisor.codemod_source_edits import (
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_overlap import OverlapClass
 from nominal_refactor_advisor.refactors.collapse_mixin import (
+    _KNOWN_EMPTY_BASE_NAMES,
+    _KNOWN_EMPTY_EXTERNAL_SYMBOLS,
     _CollapseAstProbe,
     _TopLevelBindingsCollector,
+    _ancestor_closure_for_symbols,
     _append_folded_member_edits,
     _apply_cross_file_import_edits,
     _base_simple_name,
+    _class_declared_member_names_from_facts,
     _class_line_bounds,
     _collect_cross_file_imports,
     _dataclass_restricts_instance_writes,
@@ -225,25 +229,14 @@ class EphemeralHelperCollapseMode(WrapperCollapseMode):
         return f"ephemeral helper `{self.binding_label}` in `{caller_scope}`"
 
 
-class _WrapperAstProbe(ShallowAstNodeProbe):
+class _WrapperAstProbe(_CollapseAstProbe):
     """Single reusable AST shape probe for wrapper collapse (zero type checks, zero getattr)."""
 
     def __init__(self) -> None:
-        self._name_id = ""
-        self._is_async = False
+        super().__init__()
         self._is_func = False
-        self._func_node: ast.FunctionDef | ast.AsyncFunctionDef | None = None
         self._sync_func: ast.FunctionDef | None = None
-        self._is_const = False
-        self._const_bool: bool | None = None
-        self._is_starred = False
-        self._is_write = False
-        self._is_load = False
-        self._call: ast.Call | None = None
-        self._attr: ast.Attribute | None = None
-        self._ann_assign: ast.AnnAssign | None = None
         self._assign: ast.Assign | None = None
-        self._imp_from: ast.ImportFrom | None = None
         self._subscript_slice: ast.expr | None = None
         self._simple_attr: tuple[str, str] | None = None
         self._dec_name = ""
@@ -254,9 +247,7 @@ class _WrapperAstProbe(ShallowAstNodeProbe):
         self._collect_blocks = False
 
     def name_id(self, node: ast.AST) -> str:
-        self._name_id = ""
-        self.visit(node)
-        return self._name_id
+        return super().name_id(node) or ""
 
     def is_name(self, node: ast.AST) -> bool:
         return bool(self.name_id(node))
@@ -267,9 +258,7 @@ class _WrapperAstProbe(ShallowAstNodeProbe):
         return self._is_func
 
     def as_function(self, node: ast.AST) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
-        self._func_node = None
-        self.visit(node)
-        return self._func_node
+        return self.as_function_def(node)
 
     def as_sync_function(self, node: ast.AST) -> ast.FunctionDef | None:
         self._sync_func = None
@@ -277,60 +266,19 @@ class _WrapperAstProbe(ShallowAstNodeProbe):
         return self._sync_func
 
     def is_async_function(self, node: ast.AST) -> bool:
-        self._is_async = False
-        self.visit(node)
-        return self._is_async
-
-    def is_constant(self, node: ast.AST) -> bool:
-        self._is_const = False
-        self.visit(node)
-        return self._is_const
-
-    def constant_bool(self, node: ast.AST) -> bool | None:
-        self._const_bool = None
-        self.visit(node)
-        return self._const_bool
-
-    def is_starred(self, node: ast.AST) -> bool:
-        self._is_starred = False
-        self.visit(node)
-        return self._is_starred
+        return self.is_async_fn(node)
 
     def is_write_ctx(self, ctx: ast.expr_context) -> bool:
-        self._is_write = False
-        self.visit(ctx)
-        return self._is_write
-
-    def is_load_ctx(self, ctx: ast.expr_context) -> bool:
-        self._is_load = False
-        self.visit(ctx)
-        return self._is_load
+        return self.is_store_or_del_ctx(ctx)
 
     def as_call(self, node: ast.AST) -> ast.Call | None:
-        self._call = None
         self._follow_call = False
-        self.visit(node)
-        return self._call
-
-    def as_attribute(self, node: ast.AST) -> ast.Attribute | None:
-        self._attr = None
-        self.visit(node)
-        return self._attr
-
-    def as_ann_assign(self, node: ast.AST) -> ast.AnnAssign | None:
-        self._ann_assign = None
-        self.visit(node)
-        return self._ann_assign
+        return super().as_call(node)
 
     def as_assign(self, node: ast.AST) -> ast.Assign | None:
         self._assign = None
         self.visit(node)
         return self._assign
-
-    def as_import_from(self, node: ast.AST) -> ast.ImportFrom | None:
-        self._imp_from = None
-        self.visit(node)
-        return self._imp_from
 
     def simple_attr(self, node: ast.AST) -> tuple[str, str] | None:
         self._simple_attr = None
@@ -367,12 +315,12 @@ class _WrapperAstProbe(ShallowAstNodeProbe):
         return self._blocks
 
     def visit_Name(self, node: ast.Name) -> None:
-        self._name_id = node.id
+        super().visit_Name(node)
         self._dec_name = node.id
         self._ann_tag = node.id
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        self._attr = node
+        super().visit_Attribute(node)
         self._dec_name = node.attr
         self._ann_tag = node.attr
         base_id = _WrapperAstProbe().name_id(node.value)
@@ -380,55 +328,36 @@ class _WrapperAstProbe(ShallowAstNodeProbe):
             self._simple_attr = (base_id, node.attr)
 
     def visit_Subscript(self, node: ast.Subscript) -> None:
+        super().visit_Subscript(node)
         self._ann_tag = _WrapperAstProbe().annotation_tag(node.value)
         self._subscript_slice = node.slice
 
     def visit_Constant(self, node: ast.Constant) -> None:
-        self._is_const = True
-        if node.value is True:
-            self._const_bool = True
-        elif node.value is False:
-            self._const_bool = False
+        super().visit_Constant(node)
         raw = _string_constant(node)
         if raw is not None:
             self._ann_tag = raw.split("[", 1)[0].strip()
 
-    def visit_Starred(self, node: ast.Starred) -> None:
-        del node
-        self._is_starred = True
-
-    def visit_Store(self, node: ast.Store) -> None:
-        del node
-        self._is_write = True
-
-    def visit_Del(self, node: ast.Del) -> None:
-        del node
-        self._is_write = True
-
-    def visit_Load(self, node: ast.Load) -> None:
-        del node
-        self._is_load = True
-
     def visit_Call(self, node: ast.Call) -> None:
-        self._call = node
+        super().visit_Call(node)
         if self._follow_call:
             self.visit(node.func)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        super().visit_FunctionDef(node)
         self._is_func = True
-        self._func_node = node
         self._sync_func = node
         if self._collect_blocks:
             self._blocks = (node.body,)
 
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        super().visit_AsyncFunctionDef(node)
         self._is_func = True
-        self._is_async = True
-        self._func_node = node
         if self._collect_blocks:
             self._blocks = (node.body,)
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        super().visit_ClassDef(node)
         if self._collect_blocks:
             self._blocks = (node.body,)
 
@@ -472,14 +401,8 @@ class _WrapperAstProbe(ShallowAstNodeProbe):
         if self._collect_blocks:
             self._blocks = (node.body,)
 
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        self._ann_assign = node
-
     def visit_Assign(self, node: ast.Assign) -> None:
         self._assign = node
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        self._imp_from = node
 
     def visit_List(self, node: ast.List) -> None:
         self._seq_elts = tuple(node.elts)
@@ -1438,34 +1361,72 @@ class _InitBodyValidator(ast.NodeVisitor):
             self.local_writes.add(node.id)
 
 
+_OBJECT_MEMBER_NAMES: frozenset[str] = frozenset(dir(object))
+
+
 def _owner_family_attrs_and_members(
     snapshot: CodemodSourceSnapshot,
     owner: OverlapClass,
-) -> tuple[frozenset[str], frozenset[str]]:
-    """Return `(taken_member_names, taken_instance_attr_names)` across `owner`'s MRO and subclasses."""
+) -> tuple[frozenset[str], frozenset[str], tuple[str, ...]]:
+    """Return `(taken_member_names, taken_instance_attr_names, unresolved_external_bases)` across `owner`'s full MRO and subclasses."""
     index = snapshot.overlap_class_index
-    taken_members: set[str] = set()
+    verdicts = snapshot.class_overlap_verdicts
+    taken_members: set[str] = set(_OBJECT_MEMBER_NAMES)
     taken_attrs: set[str] = set()
-    related_symbols = {
-        owner.symbol,
-        *index.ancestor_symbols(owner.symbol),
-        *index.descendant_symbols(owner.symbol),
-    }
-    for sym in related_symbols:
+    unresolved_bases: list[str] = []
+    seen_unresolved: set[str] = set()
+
+    def _record_unresolved(label: str) -> None:
+        if not label or label in seen_unresolved:
+            return
+        if label in _KNOWN_EMPTY_EXTERNAL_SYMBOLS:
+            return
+        if label.rsplit(".", 1)[-1] in _KNOWN_EMPTY_BASE_NAMES:
+            return
+        seen_unresolved.add(label)
+        unresolved_bases.append(label)
+
+    family_symbols = (owner.symbol, *index.descendant_symbols(owner.symbol))
+    related_symbols = set(family_symbols)
+    related_symbols.update(index.ancestor_symbols(owner.symbol))
+    related_symbols.update(_ancestor_closure_for_symbols(snapshot, family_symbols))
+
+    for sym in sorted(related_symbols):
         cls_info = index.classes_by_symbol.get(sym)
-        if cls_info is None:
+        if cls_info is not None:
+            taken_members.update(cls_info.direct_declared_member_names)
+            taken_attrs.update(cls_info.direct_declared_member_names)
+            try:
+                rel_cls = OverlapClass.for_symbol(snapshot, sym)
+            except NeedsInput:
+                continue
+            taken_members.update(_declared_member_names(rel_cls.node))
+            inspector = _WrapperBodyInspector(rel_cls.facts.simple_name)
+            inspector.inspect_class(rel_cls.node)
+            taken_attrs.update(inspector.all_self_attrs)
+            resolved_leaves = {
+                b.rsplit(".", 1)[-1]
+                for b in cls_info.resolved_base_symbols
+                if b and (b in index.classes_by_symbol or verdicts.ancestor(b) is not None or b in _KNOWN_EMPTY_EXTERNAL_SYMBOLS)
+            }
+            ignored_leaves = _KNOWN_EMPTY_BASE_NAMES | resolved_leaves
+            for base_expr in rel_cls.node.bases:
+                leaf = _base_simple_name(base_expr)
+                if leaf and leaf not in ignored_leaves:
+                    _record_unresolved(leaf)
             continue
-        taken_members.update(cls_info.direct_declared_member_names)
-        taken_attrs.update(cls_info.direct_declared_member_names)
-        try:
-            rel_cls = OverlapClass.for_symbol(snapshot, sym)
-        except NeedsInput:
+
+        if sym in _KNOWN_EMPTY_EXTERNAL_SYMBOLS:
             continue
-        taken_members.update(_declared_member_names(rel_cls.node))
-        inspector = _WrapperBodyInspector(rel_cls.facts.simple_name)
-        inspector.inspect_class(rel_cls.node)
-        taken_attrs.update(inspector.all_self_attrs)
-    return frozenset(taken_members), frozenset(taken_attrs)
+        ext_facts = verdicts.ancestor(sym)
+        if ext_facts is not None:
+            ext_members = _class_declared_member_names_from_facts(ext_facts)
+            taken_members.update(ext_members)
+            taken_attrs.update(ext_members)
+        else:
+            _record_unresolved(sym)
+
+    return frozenset(taken_members), frozenset(taken_attrs), tuple(unresolved_bases)
 
 
 class _ExternalAttrScanner(ast.NodeVisitor):
@@ -1906,6 +1867,13 @@ class _OwnerFoldedStmtRewriter(ast.NodeVisitor):
         self.generic_visit(node)
 
 
+def _renamed_member_name(name: str, member_rename_map: Mapping[str, str]) -> str:
+    if not name:
+        return ""
+    mapped = member_rename_map.get(name, name)
+    return mapped if mapped != name else ""
+
+
 def _collect_owner_folded_stmt_replacements(
     stmt: ast.stmt,
     *,
@@ -1918,8 +1886,8 @@ def _collect_owner_folded_stmt_replacements(
     probe = _WrapperAstProbe()
     fn = probe.as_function(stmt)
     if fn is not None:
-        new_name = member_rename_map.get(fn.name, fn.name)
-        if new_name != fn.name:
+        new_name = _renamed_member_name(fn.name, member_rename_map)
+        if new_name:
             prefix_len = len("async def ") if probe.is_async_function(fn) else len("def ")
             name_start = fn.col_offset + prefix_len
             reps.append(
@@ -1931,6 +1899,26 @@ def _collect_owner_folded_stmt_replacements(
                     text=new_name,
                 )
             )
+        for dec in fn.decorator_list:
+            dec_attr = probe.as_attribute(dec)
+            if dec_attr is not None:
+                renamed_dec = _renamed_member_name(probe.name_id(dec_attr.value), member_rename_map)
+                if renamed_dec:
+                    reps.append(_SpanReplacement.for_node(dec_attr.value, renamed_dec))
+    else:
+        ann_stmt = probe.as_ann_assign(stmt)
+        if ann_stmt is not None:
+            renamed_ann = _renamed_member_name(probe.name_id(ann_stmt.target), member_rename_map)
+            if renamed_ann:
+                reps.append(_SpanReplacement.for_node(ann_stmt.target, renamed_ann))
+        else:
+            assign_stmt = probe.as_assign(stmt)
+            if assign_stmt is not None and len(assign_stmt.targets) == 1:
+                renamed_assign = _renamed_member_name(
+                    probe.name_id(assign_stmt.targets[0]), member_rename_map
+                )
+                if renamed_assign:
+                    reps.append(_SpanReplacement.for_node(assign_stmt.targets[0], renamed_assign))
     rewriter = _OwnerFoldedStmtRewriter(
         wrapper_simple=wrapper_simple,
         owner_simple=owner_simple,
@@ -2620,15 +2608,30 @@ class _InitStmtInlineRewriter(ast.NodeVisitor):
         init_self_name: str,
         owner_passthrough_map: Mapping[str, str],
         param_subst: Mapping[str, str],
+        member_rename_map: Mapping[str, str] | None = None,
+        wrapper_simple: str = "",
+        owner_simple: str = "",
     ) -> None:
         self.init_self_name = init_self_name
         self.owner_passthrough_map = owner_passthrough_map
         self.param_subst = param_subst
+        self.member_rename_map = dict(member_rename_map or {})
+        self.wrapper_simple = wrapper_simple
+        self.owner_simple = owner_simple
         self.reps: list[_SpanReplacement] = []
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        if _WrapperAstProbe().name_id(node.value) == self.init_self_name and node.attr in self.owner_passthrough_map:
-            self.reps.append(_SpanReplacement.for_node(node, self.owner_passthrough_map[node.attr]))
+        base_id = _WrapperAstProbe().name_id(node.value)
+        if base_id == self.init_self_name:
+            if node.attr in self.owner_passthrough_map:
+                self.reps.append(_SpanReplacement.for_node(node, self.owner_passthrough_map[node.attr]))
+                return
+            if node.attr in self.member_rename_map and self.member_rename_map[node.attr] != node.attr:
+                self.reps.append(_SpanReplacement.for_node(node, f"self.{self.member_rename_map[node.attr]}"))
+                return
+        elif self.wrapper_simple and base_id == self.wrapper_simple:
+            mapped = self.member_rename_map.get(node.attr, node.attr)
+            self.reps.append(_SpanReplacement.for_node(node, f"{self.owner_simple}.{mapped}"))
             return
         self.generic_visit(node)
 
@@ -2712,6 +2715,41 @@ def _build_owner_delegate_plan(
             NeededInput.SOURCE_CHANGE,
         )
 
+    taken_members, taken_attrs, unresolved_external_bases = _owner_family_attrs_and_members(
+        snapshot, owner
+    )
+    member_rename_map: dict[str, str] = {}
+    all_wrapper_member_names = set(catalog.methods) | set(catalog.classvar_names)
+    reserved_member_names = set(taken_members) | all_wrapper_member_names
+    attr_prefix = f"_{attr_name.lstrip('_')}_"
+    for mname in sorted(all_wrapper_member_names):
+        needs_disambiguation = mname in taken_members or (
+            bool(unresolved_external_bases) and not mname.startswith(attr_prefix)
+        )
+        if not needs_disambiguation:
+            member_rename_map[mname] = mname
+        elif attr_name.startswith("_") and not mname.startswith("__"):
+            prefixed = f"{attr_prefix}{mname.lstrip('_')}"
+            if prefixed in reserved_member_names:
+                raise NeedsInput(
+                    f"folded member `{mname}` from `{wrapper.qualname}` collides on `{owner.qualname}` "
+                    f"(even after prefixing to `{prefixed}`).",
+                    NeededInput.PROOF,
+                )
+            reserved_member_names.add(prefixed)
+            member_rename_map[mname] = prefixed
+        elif unresolved_external_bases and mname not in taken_members:
+            raise NeedsInput(
+                f"folding `{wrapper.qualname}`'s `{mname}` onto `{owner.qualname}` could shadow an "
+                f"inherited member of unresolved external base(s) {', '.join(unresolved_external_bases)}.",
+                NeededInput.PROOF,
+            )
+        else:
+            raise NeedsInput(
+                f"folding `{wrapper.qualname}` into `{owner.qualname}` collides on member `{mname}`.",
+                NeededInput.PROOF,
+            )
+
     is_dc = _class_is_dataclass(wrapper.node)
     init_fn, post_init_fn = _find_init_lifecycle_methods(wrapper.node, wrapper.qualname)
 
@@ -2764,7 +2802,7 @@ def _build_owner_delegate_plan(
                     wrapper_simple=wrapper_simple,
                     owner_simple=owner.facts.simple_name,
                     owner_passthrough_map=owner_passthrough_map,
-                    member_rename_map={},
+                    member_rename_map=member_rename_map,
                 )
                 rewritten = _apply_span_replacements_to_block(wrapper_lines[s_ln - 1 : e_ln], s_ln, post_reps)
                 init_replacement_lines.extend(reindent_source_lines(rewritten, stmt_indent))
@@ -2829,6 +2867,9 @@ def _build_owner_delegate_plan(
                 init_self_name=init_self_name,
                 owner_passthrough_map=owner_passthrough_map,
                 param_subst=param_subst,
+                member_rename_map=member_rename_map,
+                wrapper_simple=wrapper_simple,
+                owner_simple=owner.facts.simple_name,
             )
             rewriter.visit(i_stmt)
             rewritten = _apply_span_replacements_to_block(wrapper_lines[s_ln - 1 : e_ln], s_ln, rewriter.reps)
@@ -2849,7 +2890,6 @@ def _build_owner_delegate_plan(
             NeededInput.PROOF,
         )
 
-    taken_members, taken_attrs = _owner_family_attrs_and_members(snapshot, owner)
     attr_collisions = sorted(new_instance_attrs & taken_attrs)
     if attr_collisions:
         raise NeedsInput(
@@ -2857,26 +2897,13 @@ def _build_owner_delegate_plan(
             f"{', '.join(attr_collisions)}.",
             NeededInput.PROOF,
         )
-
-    member_rename_map: dict[str, str] = {}
-    all_wrapper_member_names = set(catalog.methods) | set(catalog.classvar_names)
-    reserved_member_names = set(taken_members) | all_wrapper_member_names
-    for mname in sorted(all_wrapper_member_names):
-        if mname not in taken_members:
-            member_rename_map[mname] = mname
-        elif attr_name.startswith("_") and not mname.startswith("__"):
-            prefixed = f"_{attr_name.lstrip('_')}_{mname.lstrip('_')}"
-            if prefixed in reserved_member_names:
-                raise NeedsInput(
-                    f"folded member `{mname}` from `{wrapper.qualname}` collides on `{owner.qualname}` "
-                    f"(even after prefixing to `{prefixed}`).",
-                    NeededInput.PROOF,
-                )
-            reserved_member_names.add(prefixed)
-            member_rename_map[mname] = prefixed
-        else:
+    if unresolved_external_bases:
+        public_new_attrs = sorted(a for a in new_instance_attrs if not a.startswith("_"))
+        if public_new_attrs:
             raise NeedsInput(
-                f"folding `{wrapper.qualname}` into `{owner.qualname}` collides on member `{mname}`.",
+                f"folding `{wrapper.qualname}` into `{owner.qualname}` adds public instance attribute(s) "
+                f"{', '.join(public_new_attrs)} which could collide with unresolved external base(s) "
+                f"{', '.join(unresolved_external_bases)}.",
                 NeededInput.PROOF,
             )
 
