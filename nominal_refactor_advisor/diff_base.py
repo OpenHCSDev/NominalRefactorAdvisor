@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 import ast
 from collections import Counter, defaultdict, deque
 from collections.abc import Iterable, Mapping, Sequence
@@ -53,6 +54,10 @@ from nominal_refactor_advisor.ast_tools import (
     PythonModuleInputs,
     ScanCache,
     _replace_atomically,
+    collect_family_items,
+)
+from nominal_refactor_advisor.detectors._near_duplicate_sibling_template import (
+    NearDuplicateTemplateModuleFamily,
 )
 from nominal_refactor_advisor.cache_paths import ParseCacheDirectory
 from nominal_refactor_advisor.class_overlap import top_subpackage
@@ -787,8 +792,23 @@ class TouchedClassFamilyContext(DataclassJsonReport):
         return "- " + " | ".join(parts)
 
 
+def _format_callout_preview(items: Sequence[str], *, limit: int = 8) -> str:
+    preview = ", ".join(items[:limit])
+    if len(items) > limit:
+        return f"{preview} (+{len(items) - limit} more)"
+    return preview
+
+
 @dataclass(frozen=True)
-class PartialFamilySweepCallout(DataclassJsonReport):
+class SiblingSweepCallout(DataclassJsonReport, ABC):
+    """Concrete untouched-sibling sweep callout emitted by `--diff-base`."""
+
+    @abstractmethod
+    def render_callout_lines(self) -> tuple[str, ...]: ...
+
+
+@dataclass(frozen=True)
+class PartialFamilySweepCallout(SiblingSweepCallout):
     """Untouched-sibling coverage callout when `--diff-base` edits only a slice of a class family."""
 
     base_name: str
@@ -807,26 +827,52 @@ class PartialFamilySweepCallout(DataclassJsonReport):
             f"on [{methods_text}]"
         ]
         if self.untouched_defining:
-            preview = ", ".join(self.untouched_defining[:8])
-            more = (
-                f" (+{len(self.untouched_defining) - 8} more)"
-                if len(self.untouched_defining) > 8
-                else ""
-            )
             lines.append(
-                f"  - untouched siblings still defining same method(s): {preview}{more}"
+                "  - untouched siblings still defining same method(s): "
+                + _format_callout_preview(self.untouched_defining)
             )
         if self.untouched_missing:
-            preview = ", ".join(self.untouched_missing[:8])
-            more = (
-                f" (+{len(self.untouched_missing) - 8} more)"
-                if len(self.untouched_missing) > 8
-                else ""
-            )
             lines.append(
-                f"  - untouched siblings missing touched/hoisted method(s): {preview}{more}"
+                "  - untouched siblings missing touched/hoisted method(s): "
+                + _format_callout_preview(self.untouched_missing)
             )
         return tuple(lines)
+
+
+@dataclass(frozen=True)
+class PartialBaseClusterCallout(SiblingSweepCallout):
+    """Untouched-peer callout when `--diff-base` edits a slice of a repeated multi-base cluster."""
+
+    shared_bases: tuple[str, ...]
+    touched_count: int
+    total_count: int
+    untouched_peers: tuple[str, ...]
+
+    def render_callout_lines(self) -> tuple[str, ...]:
+        bases_text = ", ".join(self.shared_bases)
+        return (
+            f"- Base cluster `[{bases_text}]`: touched {self.touched_count}/{self.total_count} "
+            "concrete class(es)",
+            f"  - untouched cluster peers: {_format_callout_preview(self.untouched_peers)}",
+        )
+
+
+@dataclass(frozen=True)
+class PartialTemplateHelperSweepCallout(SiblingSweepCallout):
+    """Untouched-sibling callout when a diff adds a template helper but leaves inline copies in the package."""
+
+    package_name: str
+    added_helpers: tuple[str, ...]
+    untouched_template_sites: tuple[str, ...]
+
+    def render_callout_lines(self) -> tuple[str, ...]:
+        helpers_text = ", ".join(f"`{h}`" for h in self.added_helpers[:4])
+        return (
+            f"- Package `{self.package_name}` added template helper(s) [{helpers_text}] "
+            f"while {len(self.untouched_template_sites)} untouched sibling site(s) still hold inline templates",
+            "  - untouched inline template sites: "
+            + _format_callout_preview(self.untouched_template_sites),
+        )
 
 
 def _concrete_non_test_descendants(
@@ -1061,22 +1107,155 @@ def _class_overlaps_diff(
     return overlaps, changed_lines, is_whole
 
 
+def _build_partial_base_cluster_callouts(
+    class_index: CompactClassFamilyIndex,
+    *,
+    repo_root: Path,
+    rel_by_file_path: dict[str, str],
+    changed_lines_by_file: dict[str, frozenset[int]],
+    whole_files: frozenset[str],
+) -> tuple[PartialBaseClusterCallout, ...]:
+    """Surface untouched concrete peers when a diff edits a slice of a repeated multi-base cluster."""
+    by_base_key: dict[tuple[str, ...], list[CompactIndexedClass]] = defaultdict(list)
+    for decl in class_index.classes_by_symbol.values():
+        if decl.is_abstract or len(decl.resolved_base_symbols) < 2:
+            continue
+        if PythonSourcePathPolicy.is_test_path(Path(decl.file_path)):
+            continue
+        base_key = tuple(sorted(set(decl.resolved_base_symbols)))
+        if len(base_key) >= 2:
+            by_base_key[base_key].append(decl)
+
+    callouts: list[PartialBaseClusterCallout] = []
+    for base_key, cluster in sorted(by_base_key.items()):
+        if len(cluster) < 3:
+            continue
+        cluster.sort(key=lambda item: (item.file_path, item.line, item.symbol))
+        touched_count = 0
+        untouched: list[str] = []
+        for decl in cluster:
+            overlaps, _, _ = _class_overlaps_diff(
+                decl, rel_by_file_path, changed_lines_by_file, whole_files
+            )
+            if overlaps:
+                touched_count += 1
+            else:
+                rel = _relative_posix(decl.file_path, repo_root)
+                untouched.append(f"`{rel}:{decl.line}` `{decl.simple_name}`")
+        if touched_count == 0 or not untouched:
+            continue
+        base_labels = tuple(
+            class_index.classes_by_symbol[sym].simple_name
+            if sym in class_index.classes_by_symbol
+            else sym.rsplit(".", 1)[-1]
+            for sym in base_key
+        )
+        callouts.append(
+            PartialBaseClusterCallout(
+                shared_bases=base_labels,
+                touched_count=touched_count,
+                total_count=len(cluster),
+                untouched_peers=tuple(untouched),
+            )
+        )
+    return tuple(callouts)
+
+
+def _build_partial_template_helper_callouts(
+    head_modules: ParsedModuleSet,
+    base_modules: ParsedModuleSet,
+    *,
+    repo_root: Path,
+    changed_file_set: frozenset[str],
+) -> tuple[PartialTemplateHelperSweepCallout, ...]:
+    """Surface untouched inline-template sibling modules when a diff adds a new template helper."""
+    if not changed_file_set or not head_modules:
+        return ()
+    changed_head = [
+        mod
+        for mod in head_modules.modules
+        if _relative_posix(mod.file_path, repo_root) in changed_file_set
+        and not PythonSourcePathPolicy.is_test_path(Path(mod.file_path))
+    ]
+    if not changed_head:
+        return ()
+    base_by_rel = {
+        _relative_posix(mod.file_path, repo_root): mod for mod in base_modules.modules
+    }
+    added_helpers_by_pkg: dict[str, list[str]] = defaultdict(list)
+    for mod in changed_head:
+        if "." not in mod.module_name:
+            continue
+        rel = _relative_posix(mod.file_path, repo_root)
+        head_projs = collect_family_items(mod, NearDuplicateTemplateModuleFamily)
+        if not head_projs:
+            continue
+        base_mod = base_by_rel.get(rel)
+        base_syms: set[str] = set()
+        if base_mod is not None:
+            for bp in collect_family_items(base_mod, NearDuplicateTemplateModuleFamily):
+                base_syms.update(b.location.symbol for b in bp.template_blocks)
+        pkg = mod.module_name.rsplit(".", 1)[0]
+        for proj in head_projs:
+            for block in proj.template_blocks:
+                if block.location.symbol not in base_syms:
+                    short_sym = block.location.symbol.removeprefix(f"{mod.module_name}.")
+                    added_helpers_by_pkg[pkg].append(short_sym)
+    if not added_helpers_by_pkg:
+        return ()
+
+    callouts: list[PartialTemplateHelperSweepCallout] = []
+    for pkg, helpers in sorted(added_helpers_by_pkg.items()):
+        untouched_sites: list[str] = []
+        for mod in sorted(head_modules.modules, key=lambda item: item.file_path):
+            if "." not in mod.module_name or mod.module_name.rsplit(".", 1)[0] != pkg:
+                continue
+            rel = _relative_posix(mod.file_path, repo_root)
+            if rel in changed_file_set or PythonSourcePathPolicy.is_test_path(Path(mod.file_path)):
+                continue
+            for proj in collect_family_items(mod, NearDuplicateTemplateModuleFamily):
+                seen_syms: set[str] = set()
+                for block in proj.template_blocks:
+                    if block.location.symbol in seen_syms:
+                        continue
+                    seen_syms.add(block.location.symbol)
+                    short_sym = block.location.symbol.removeprefix(f"{mod.module_name}.")
+                    untouched_sites.append(f"`{rel}:{block.location.line}` `{short_sym}`")
+        if untouched_sites:
+            callouts.append(
+                PartialTemplateHelperSweepCallout(
+                    package_name=pkg,
+                    added_helpers=tuple(dict.fromkeys(helpers)),
+                    untouched_template_sites=tuple(untouched_sites),
+                )
+            )
+    return tuple(callouts)
+
+
 def _build_partial_family_sweep_callouts(
     head_modules: ParsedModuleSet,
+    base_modules: ParsedModuleSet,
     *,
     repo_root: Path,
     changed_lines_by_file: dict[str, frozenset[int]],
     whole_files: frozenset[str],
+    changed_file_set: frozenset[str],
     class_index_holder: _HeadClassFamilyIndexHolder,
-) -> tuple[PartialFamilySweepCallout, ...]:
-    """Surface untouched concrete siblings when a diff edits a partial slice of a class family."""
+) -> tuple[SiblingSweepCallout, ...]:
+    """Surface untouched concrete siblings, base clusters, and inline-template peers on partial sweeps."""
+    template_callouts = _build_partial_template_helper_callouts(
+        head_modules,
+        base_modules,
+        repo_root=repo_root,
+        changed_file_set=changed_file_set,
+    )
     if not head_modules or not _has_touched_non_test_class(
         head_modules,
         repo_root=repo_root,
         changed_lines_by_file=changed_lines_by_file,
         whole_files=whole_files,
     ):
-        return ()
+        return template_callouts
     class_index = class_index_holder.index()
     changed_abs = {
         str((repo_root / rel_path).resolve()): rel_path
@@ -1107,7 +1286,7 @@ def _build_partial_family_sweep_callouts(
         if _concrete_descendant_count(sym, class_index) >= 3:
             candidate_bases[sym] = decl
 
-    callouts: list[PartialFamilySweepCallout] = []
+    callouts: list[SiblingSweepCallout] = []
     for base_sym, base_cls in sorted(
         candidate_bases.items(), key=lambda item: (item[1].file_path, item[1].line, item[0])
     ):
@@ -1182,6 +1361,16 @@ def _build_partial_family_sweep_callouts(
                 untouched_missing=tuple(untouched_missing),
             )
         )
+    callouts.extend(
+        _build_partial_base_cluster_callouts(
+            class_index,
+            repo_root=repo_root,
+            rel_by_file_path=rel_by_file_path,
+            changed_lines_by_file=changed_lines_by_file,
+            whole_files=whole_files,
+        )
+    )
+    callouts.extend(template_callouts)
     return tuple(callouts)
 
 
@@ -1439,7 +1628,7 @@ class DiffBaseReport(DataclassJsonReport):
     )
     touched_symbol_existing: tuple[RefactorFinding, ...] = ()
     touched_family_contexts: tuple[TouchedClassFamilyContext, ...] = ()
-    partial_family_callouts: tuple[PartialFamilySweepCallout, ...] = ()
+    partial_family_callouts: tuple[SiblingSweepCallout, ...] = ()
     omitted_changed_files: tuple[str, ...] = ()
     partial_class_survivors: tuple[RefactorFinding, ...] = ()
     unlocked_cascade_findings: tuple[RefactorFinding, ...] = ()
@@ -3953,9 +4142,11 @@ def run_diff_base_analysis(
                 )
                 partial_family_callouts = _build_partial_family_sweep_callouts(
                     head_modules,
+                    base_modules,
                     repo_root=repo_root,
                     changed_lines_by_file=changed_lines_by_file,
                     whole_files=whole_files,
+                    changed_file_set=changed_file_set,
                     class_index_holder=head_class_index_holder,
                 )
                 StructuralProgress('Comparing structure and checking dependency cycles').publish()
