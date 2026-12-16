@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from abc import abstractmethod
 from collections.abc import (
@@ -63,6 +64,10 @@ class SourceRewriteTarget(
         default=None,
     )
 
+    def __post_init__(self) -> None:
+        if self.file_path is not None:
+            object.__setattr__(self, "file_path", os.fspath(self.file_path))
+
     @classmethod
     def from_semantic_target(cls, target: AstTargetDigest) -> Self:
         """Address a declaration by stable source path and nominal identity."""
@@ -70,10 +75,10 @@ class SourceRewriteTarget(
         return cls(file_path=target.file_path, qualname=target.qualname)
 
     @classmethod
-    def for_symbol(cls, file_path: str, qualname: str) -> Self:
+    def for_symbol(cls, file_path: str | os.PathLike[str], qualname: str) -> Self:
         """Address a declaration by resolved source path and qualified name."""
 
-        return cls(file_path=file_path, qualname=qualname)
+        return cls(file_path=os.fspath(file_path), qualname=qualname)
 
     def optional_file_path(self, source_index: SourceIndex) -> str | None:
         if self.file_path is None:

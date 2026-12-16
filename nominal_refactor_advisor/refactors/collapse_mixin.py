@@ -10,6 +10,8 @@ Never replaces a mixin with a 1-caller pass-through facade.
 from __future__ import annotations
 
 import ast
+import re
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
@@ -451,8 +453,59 @@ class _TopLevelBindingsCollector(ast.NodeVisitor):
         return
 
 
+class _SubscriptArgsProbe(ast.NodeVisitor):
+    """Extract subscript argument expressions from `Base[A, B]` (or empty tuple)."""
+
+    def __init__(self) -> None:
+        self.args: tuple[ast.expr, ...] = ()
+
+    def visit_Subscript(self, node: ast.Subscript) -> None:
+        tuple_probe = _TupleEltsProbe()
+        tuple_probe.visit(node.slice)
+        self.args = tuple_probe.elts if tuple_probe.is_tuple else (node.slice,)
+
+    def generic_visit(self, node: ast.AST) -> None:
+        return
+
+    @classmethod
+    def of(cls, node: ast.AST) -> tuple[ast.expr, ...]:
+        probe = cls()
+        probe.visit(node)
+        return probe.args
+
+
+class _TupleEltsProbe(ast.NodeVisitor):
+    """Extract elements from an `ast.Tuple` without an `isinstance` check."""
+
+    def __init__(self) -> None:
+        self.is_tuple = False
+        self.elts: tuple[ast.expr, ...] = ()
+
+    def visit_Tuple(self, node: ast.Tuple) -> None:
+        self.is_tuple = True
+        self.elts = tuple(node.elts)
+
+    def generic_visit(self, node: ast.AST) -> None:
+        return
+
+
+def _module_has_future_annotations(tree: ast.Module) -> bool:
+    for stmt in tree.body:
+        imp_from = _CollapseAstProbe().as_import_from(stmt)
+        if imp_from is not None and imp_from.module == "__future__":
+            if any(alias.name == "annotations" for alias in imp_from.names):
+                return True
+    return False
+
+
 class _MixinNameRefCollector(ast.NodeVisitor):
-    """Find all references to `target_name` outside excluded AST subtrees."""
+    """Find all references to `target_name` outside excluded AST subtrees.
+
+    Permits safe rewrites in type annotations, `isinstance`/`issubclass` type
+    arguments, and non-overridden `Mixin.attr` accesses (provided no import-time
+    forward reference precedes `owner_lineno` in `owner_file_path`). Refuses
+    direct calls, `super(Mixin, ...)`, and runtime value bindings/arguments.
+    """
 
     def __init__(
         self,
@@ -464,6 +517,9 @@ class _MixinNameRefCollector(ast.NodeVisitor):
         mixin_members: frozenset[str],
         promoted_base: str,
         can_use_promoted_base: bool,
+        in_owner_file: bool,
+        owner_lineno: int,
+        has_future_annotations: bool,
     ) -> None:
         self._target = target_name
         self._owner_name = owner_name
@@ -472,14 +528,112 @@ class _MixinNameRefCollector(ast.NodeVisitor):
         self._mixin_members = mixin_members
         self._promoted_base = promoted_base
         self._can_use_promoted_base = can_use_promoted_base
+        self._in_owner_file = in_owner_file
+        self._owner_lineno = owner_lineno
+        self._has_future_annotations = has_future_annotations
+        self._annotation_depth = 0
+        self._isinstance_type_depth = 0
+        self._deferred_scope_depth = 0
         self.span_replacements: list[tuple[int, int, int, str]] = []
         self.unsafe_ref = False
         self.unsafe_reason = ""
+
+    def _precedes_owner_at_import_time(self, lineno: int) -> bool:
+        if not self._in_owner_file or self._deferred_scope_depth > 0:
+            return False
+        return lineno < self._owner_lineno
+
+    def _visit_annotation(self, node: ast.AST) -> None:
+        self._annotation_depth += 1
+        try:
+            self.visit(node)
+        finally:
+            self._annotation_depth -= 1
+
+    def _visit_optional_annotations(self, nodes: Iterable[ast.AST | None]) -> None:
+        for node in nodes:
+            if node is not None:
+                self._visit_annotation(node)
+
+    def _visit_deferred_body(self, stmts: Sequence[ast.AST]) -> None:
+        self._deferred_scope_depth += 1
+        try:
+            for stmt in stmts:
+                self.visit(stmt)
+        finally:
+            self._deferred_scope_depth -= 1
+
+    def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        for dec in node.decorator_list:
+            self.visit(dec)
+        for tp in node.type_params:
+            self._visit_annotation(tp)
+        args = node.args
+        all_args = [
+            *args.posonlyargs,
+            *args.args,
+            *args.kwonlyargs,
+            *(a for a in (args.vararg, args.kwarg) if a is not None),
+        ]
+        self._visit_optional_annotations((*(a.annotation for a in all_args), node.returns))
+        for default in (*args.defaults, *(d for d in args.kw_defaults if d is not None)):
+            self.visit(default)
+        self._visit_deferred_body(node.body)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._visit_function(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._visit_function(node)
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        args = node.args
+        for default in (*args.defaults, *(d for d in args.kw_defaults if d is not None)):
+            self.visit(default)
+        self._visit_deferred_body((node.body,))
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        self.visit(node.target)
+        self._visit_annotation(node.annotation)
+        if node.value is not None:
+            self.visit(node.value)
+
+    def visit_TypeAlias(self, node: ast.TypeAlias) -> None:
+        self.visit(node.name)
+        for tp in node.type_params:
+            self._visit_annotation(tp)
+        self._visit_annotation(node.value)
 
     def visit(self, node: ast.AST) -> None:
         if id(node) in self._excluded:
             return
         super().visit(node)
+
+    def _visit_type_check_call(self, node: ast.Call) -> None:
+        self.visit(node.func)
+        self.visit(node.args[0])
+        self._isinstance_type_depth += 1
+        try:
+            self.visit(node.args[1])
+        finally:
+            self._isinstance_type_depth -= 1
+        for extra in node.args[2:]:
+            self.visit(extra)
+        for kw in node.keywords:
+            self.visit(kw)
+
+    def _visit_cast_call(self, node: ast.Call) -> None:
+        self.visit(node.func)
+        self._visit_annotation(node.args[0])
+        for extra in node.args[1:]:
+            self.visit(extra)
+        for kw in node.keywords:
+            self.visit(kw)
+
+    def _is_explicit_super_on_target(self, node: ast.Call) -> bool:
+        if not node.args:
+            return False
+        return _CollapseAstProbe().name_id(node.args[0]) == self._target
 
     def visit_Call(self, node: ast.Call) -> None:
         target_func = _CollapseAstProbe().direct_call_target_name(node.func)
@@ -490,10 +644,16 @@ class _MixinNameRefCollector(ast.NodeVisitor):
                 "a concrete instantiated class cannot be collapsed into its subclass."
             )
             return
-        match node:
-            case ast.Call(func=ast.Name(id="super"), args=[ast.Name(id=arg_id), *_]) if (
-                arg_id == self._target
-            ):
+        if target_func is not None:
+            special_handlers = {
+                "isinstance": self._visit_type_check_call,
+                "issubclass": self._visit_type_check_call,
+                "cast": self._visit_cast_call,
+            }
+            if target_func in special_handlers and len(node.args) >= 2:
+                special_handlers[target_func](node)
+                return
+            if target_func == "super" and self._is_explicit_super_on_target(node):
                 self.unsafe_ref = True
                 self.unsafe_reason = (
                     f"explicit `super({self._target}, ...)` call changes MRO search start."
@@ -504,12 +664,39 @@ class _MixinNameRefCollector(ast.NodeVisitor):
     def visit_Name(self, node: ast.Name) -> None:
         if node.id != self._target:
             return
-        if _CollapseAstProbe().is_load_ctx(node.ctx):
+        if not _CollapseAstProbe().is_load_ctx(node.ctx):
+            self.unsafe_ref = True
+            return
+        if self._annotation_depth > 0:
+            if not self._has_future_annotations and self._precedes_owner_at_import_time(node.lineno):
+                self.unsafe_ref = True
+                self.unsafe_reason = (
+                    f"import-time annotation referencing `{self._target}` at line {node.lineno} "
+                    f"precedes `{self._owner_name}` (line {self._owner_lineno})."
+                )
+                return
             self.span_replacements.append(
                 (node.lineno, node.col_offset, node.col_offset + len(node.id), self._owner_name)
             )
-        else:
-            self.unsafe_ref = True
+            return
+        if self._isinstance_type_depth > 0:
+            if self._precedes_owner_at_import_time(node.lineno):
+                self.unsafe_ref = True
+                self.unsafe_reason = (
+                    f"import-time type check referencing `{self._target}` at line {node.lineno} "
+                    f"precedes `{self._owner_name}` (line {self._owner_lineno})."
+                )
+                return
+            self.span_replacements.append(
+                (node.lineno, node.col_offset, node.col_offset + len(node.id), self._owner_name)
+            )
+            return
+        self.unsafe_ref = True
+        self.unsafe_reason = (
+            f"`{self._target}` is referenced as a runtime value at line {node.lineno}; "
+            f"collapsing it into `{self._owner_name}` would change runtime class identity "
+            "or break import-time evaluation."
+        )
 
     def _can_rewrite_to_promoted_base(self, attr_name: str) -> bool:
         if not (self._promoted_base and self._can_use_promoted_base):
@@ -524,26 +711,41 @@ class _MixinNameRefCollector(ast.NodeVisitor):
                 "cannot be safely rewritten."
             )
             return
-        match node.value:
-            case ast.Name(id=base_id) if base_id == self._target:
-                if self._can_rewrite_to_promoted_base(node.attr):
-                    self.span_replacements.append(
-                        (
-                            node.value.lineno,
-                            node.value.col_offset,
-                            node.value.col_offset + len(base_id),
-                            self._promoted_base,
-                        )
+        if _CollapseAstProbe().name_id(node.value) == self._target:
+            if self._can_rewrite_to_promoted_base(node.attr):
+                self.span_replacements.append(
+                    (
+                        node.value.lineno,
+                        node.value.col_offset,
+                        node.value.col_offset + len(self._target),
+                        self._promoted_base,
                     )
-                    return
-                if node.attr in self._owner_members:
-                    self.unsafe_ref = True
-                    self.unsafe_reason = (
-                        f"`{self._target}.{node.attr}` targets a member overridden by "
-                        f"`{self._owner_name}` and cannot be rewritten to "
-                        f"`{self._owner_name}.{node.attr}`."
-                    )
-                    return
+                )
+                return
+            if node.attr in self._owner_members:
+                self.unsafe_ref = True
+                self.unsafe_reason = (
+                    f"`{self._target}.{node.attr}` targets a member overridden by "
+                    f"`{self._owner_name}` and cannot be rewritten to "
+                    f"`{self._owner_name}.{node.attr}`."
+                )
+                return
+            if self._precedes_owner_at_import_time(node.lineno):
+                self.unsafe_ref = True
+                self.unsafe_reason = (
+                    f"import-time attribute access `{self._target}.{node.attr}` at line {node.lineno} "
+                    f"precedes `{self._owner_name}` (line {self._owner_lineno})."
+                )
+                return
+            self.span_replacements.append(
+                (
+                    node.value.lineno,
+                    node.value.col_offset,
+                    node.value.col_offset + len(self._target),
+                    self._owner_name,
+                )
+            )
+            return
         self.generic_visit(node)
 
 
@@ -742,6 +944,9 @@ def _rewrite_external_mixin_references(
             mixin_members=mixin_members,
             promoted_base=promoted_base,
             can_use_promoted_base=can_use_promoted_base,
+            in_owner_file=(file_path == owner_file_path),
+            owner_lineno=owner_node.lineno,
+            has_future_annotations=_module_has_future_annotations(tree_mod),
         )
         collector.visit(tree_mod)
         if collector.unsafe_ref:
@@ -982,13 +1187,186 @@ def _registered_family_refusal_reason(
     return ""
 
 
+def _ancestor_closure_for_symbols(
+    snapshot: CodemodSourceSnapshot,
+    symbols: Iterable[str],
+) -> frozenset[str]:
+    """All symbols in `symbols` plus every resolved scanned/external ancestor."""
+    verdicts = snapshot.class_overlap_verdicts
+    closure: set[str] = set()
+    for sym in symbols:
+        if sym in closure:
+            continue
+        closure.add(sym)
+        try:
+            closure.update(verdicts.linearized(sym))
+        except (ValueError, NeedsInput):
+            queue: list[str] = [sym]
+            while queue:
+                cur = queue.pop(0)
+                anc_cls = verdicts.ancestor(cur)
+                if anc_cls is None:
+                    continue
+                for base_sym in anc_cls.resolved_base_symbols:
+                    if base_sym not in closure:
+                        closure.add(base_sym)
+                        queue.append(base_sym)
+    return frozenset(closure)
+
+
+def _c3_merge(sequences: list[list[str]]) -> tuple[str, ...] | None:
+    """Python's C3 linearization merge; returns None if bases have no consistent MRO."""
+    result: list[str] = []
+    active = [list(seq) for seq in sequences if seq]
+    while active:
+        candidate: str | None = None
+        for seq in active:
+            head = seq[0]
+            if not any(head in other[1:] for other in active):
+                candidate = head
+                break
+        if candidate is None:
+            return None
+        result.append(candidate)
+        next_active: list[list[str]] = []
+        for seq in active:
+            if seq[0] == candidate:
+                rest = seq[1:]
+                if rest:
+                    next_active.append(rest)
+            else:
+                next_active.append(seq)
+        active = next_active
+    return tuple(result)
+
+
+def _c3_bases_are_consistent(
+    snapshot: CodemodSourceSnapshot,
+    base_symbols: Sequence[str],
+) -> bool:
+    """True when `base_symbols` admit a valid C3 linearization under known parent MROs."""
+    if len(base_symbols) <= 1:
+        return True
+    verdicts = snapshot.class_overlap_verdicts
+    parent_seqs: list[list[str]] = []
+    for sym in base_symbols:
+        try:
+            lin = list(verdicts.linearized(sym))
+        except (ValueError, NeedsInput):
+            lin = [sym]
+        parent_seqs.append(lin if lin else [sym])
+    parent_seqs.append(list(base_symbols))
+    return _c3_merge(parent_seqs) is not None
+
+
+def _base_symbol_map(
+    resolved_base_symbols: Sequence[str],
+    bases: Sequence[ast.expr],
+) -> dict[int, str]:
+    """Map each index of `node.bases` to its resolved symbol when available."""
+    mapping: dict[int, str] = {}
+    used: set[int] = set()
+    for idx, base in enumerate(bases):
+        simple = _base_simple_name(base)
+        if not simple:
+            continue
+        for r_idx, sym in enumerate(resolved_base_symbols):
+            if r_idx in used:
+                continue
+            if sym.rsplit(".", 1)[-1] == simple:
+                mapping[idx] = sym
+                used.add(r_idx)
+                break
+    return mapping
+
+
+def _dataclass_annassign_conflict(mixin: OverlapClass, owner: OverlapClass) -> bool:
+    involves_dataclass = (
+        mixin.facts.dataclass_declaration.generates_construction
+        or owner.facts.dataclass_declaration.generates_construction
+    )
+    if not involves_dataclass:
+        return False
+    return _has_annassign_fields(mixin.node) and _has_annassign_fields(owner.node)
+
+
+def _skip_promoted_base_name(name: str, existing_base_names: frozenset[str]) -> bool:
+    if not name:
+        return True
+    return name in _TRIVIAL_BASES or name in existing_base_names
+
+
+class _TypeParamNameProbe(ast.NodeVisitor):
+    """Extract declared name from an `ast.TypeVar`, `ast.ParamSpec`, or `ast.TypeVarTuple`."""
+
+    def __init__(self) -> None:
+        self.name = ""
+
+    def visit_TypeVar(self, node: ast.TypeVar) -> None:
+        self.name = node.name
+
+    def visit_ParamSpec(self, node: ast.ParamSpec) -> None:
+        self.name = node.name
+
+    def visit_TypeVarTuple(self, node: ast.TypeVarTuple) -> None:
+        self.name = node.name
+
+    def generic_visit(self, node: ast.AST) -> None:
+        return
+
+    @classmethod
+    def of(cls, node: ast.type_param) -> str:
+        probe = cls()
+        probe.visit(node)
+        return probe.name
+
+
+def _type_param_substitutions(
+    mixin_node: ast.ClassDef,
+    owner_node: ast.ClassDef,
+    dropped_base: ast.expr,
+) -> dict[str, str]:
+    """Map PEP 695 type parameters on `mixin_node` to `owner_node`'s subscripted arguments."""
+    mixin_params = tuple(name for tp in mixin_node.type_params if (name := _TypeParamNameProbe.of(tp)))
+    if not mixin_params:
+        return {}
+    owner_params = frozenset(name for tp in owner_node.type_params if (name := _TypeParamNameProbe.of(tp)))
+    sub_args = _SubscriptArgsProbe.of(dropped_base)
+    if len(sub_args) == len(mixin_params):
+        return {
+            param: ast.unparse(arg)
+            for param, arg in zip(mixin_params, sub_args, strict=True)
+            if ast.unparse(arg) != param
+        }
+    unbound = [p for p in mixin_params if p not in owner_params]
+    if unbound:
+        raise NeedsInput(
+            f"`{mixin_node.name}` declares type parameter(s) {', '.join(unbound)} not bound "
+            f"on `{owner_node.name}`.",
+            NeededInput.PROOF,
+        )
+    return {}
+
+
+def _apply_type_param_substitutions(
+    lines: list[str],
+    substitutions: dict[str, str],
+) -> list[str]:
+    if not substitutions or not lines:
+        return lines
+    pattern = re.compile(
+        r"\b(" + "|".join(re.escape(k) for k in sorted(substitutions, key=len, reverse=True)) + r")\b"
+    )
+    return [pattern.sub(lambda m: substitutions[m.group(1)], line) for line in lines]
+
+
 def _has_annassign_fields(node: ast.ClassDef) -> bool:
     return any(isinstance(stmt, ast.AnnAssign) for stmt in node.body)
 
 
 @dataclass(frozen=True, kw_only=True)
 class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
-    """Fold a single-consumer mixin back into its sole concrete owner and delete the mixin."""
+    """Fold a single-consumer mixin back into its sole direct owner and delete the mixin."""
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot
@@ -998,25 +1376,28 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
         if registration_reason:
             raise NeedsInput(registration_reason, NeededInput.PROOF)
         index = snapshot.overlap_class_index
-        concrete_descendants = [
+        direct_subclasses = [
             desc_cls
             for desc_sym in index.descendant_symbols(mixin.symbol)
             if (desc_cls := index.classes_by_symbol.get(desc_sym)) is not None
-            and not desc_cls.is_abstract
+            and mixin.symbol in desc_cls.resolved_base_symbols
         ]
-        if len(concrete_descendants) != 1:
+        if len(direct_subclasses) != 1:
             raise NeedsInput(
-                f"`{mixin.qualname}` has {len(concrete_descendants)} concrete subclass(es); "
-                "collapse-mixin requires exactly 1 concrete owner.",
+                f"`{mixin.qualname}` has {len(direct_subclasses)} direct subclass(es); "
+                "collapse-mixin requires exactly 1 direct owner.",
                 NeededInput.SOURCE_CHANGE,
             )
-        owner = OverlapClass.for_symbol(snapshot, concrete_descendants[0].symbol)
+        owner = OverlapClass.for_symbol(snapshot, direct_subclasses[0].symbol)
 
-        if _has_annassign_fields(mixin.node) and _has_annassign_fields(owner.node):
+        if _dataclass_annassign_conflict(mixin, owner):
             raise NeedsInput(
-                f"both `{mixin.qualname}` and `{owner.qualname}` declare annotated fields; check dataclass field ordering before collapsing.",
+                f"both `{mixin.qualname}` and `{owner.qualname}` declare annotated fields; "
+                "check dataclass field ordering before collapsing.",
                 NeededInput.PROOF,
             )
+        owner_member_names = _declared_member_names(owner.node)
+
         owner_source = snapshot.sources_by_file_path[owner.file_path]
         mixin_source = snapshot.sources_by_file_path[mixin.file_path]
         owner_header = ClassHeaderSpanSourceAuthority(owner.node, owner_source)
@@ -1036,27 +1417,53 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
                 "collapse intermediate single-consumer mixins first.",
                 NeededInput.SOURCE_CHANGE,
             )
+        type_param_subs = _type_param_substitutions(mixin.node, owner.node, dropped_bases[0])
 
-        existing_base_names = {_base_simple_name(base) for base in owner.node.bases}
-        promoted_bases = tuple(
-            ast.unparse(base)
-            for base in mixin.node.bases
-            if (name := _base_simple_name(base))
-            and name not in _TRIVIAL_BASES
-            and name not in existing_base_names
+        owner_base_syms = _base_symbol_map(owner.facts.resolved_base_symbols, owner.node.bases)
+        mixin_base_syms = _base_symbol_map(mixin.facts.resolved_base_symbols, mixin.node.bases)
+        remaining_owner_syms = tuple(
+            sym
+            for idx, base in enumerate(owner.node.bases)
+            if _base_simple_name(base) != mixin_simple
+            and (sym := owner_base_syms.get(idx)) is not None
         )
+        remaining_ancestors = _ancestor_closure_for_symbols(snapshot, remaining_owner_syms)
+
+        existing_base_names = frozenset(_base_simple_name(base) for base in owner.node.bases)
+        promoted_entries: list[tuple[str, str | None]] = []
+        for idx, base in enumerate(mixin.node.bases):
+            name = _base_simple_name(base)
+            if _skip_promoted_base_name(name, existing_base_names):
+                continue
+            resolved_sym = mixin_base_syms.get(idx)
+            if resolved_sym is not None and resolved_sym in remaining_ancestors:
+                continue
+            promoted_entries.append((ast.unparse(base), resolved_sym))
+
         rebuilt_bases: list[str] = []
+        rebuilt_base_symbols: list[str] = []
         inserted_promoted = False
-        for base in owner.node.bases:
+        for idx, base in enumerate(owner.node.bases):
             if _base_simple_name(base) == mixin_simple:
                 if not inserted_promoted:
-                    rebuilt_bases.extend(promoted_bases)
+                    for src_text, sym in promoted_entries:
+                        rebuilt_bases.append(src_text)
+                        if sym is not None:
+                            rebuilt_base_symbols.append(sym)
                     inserted_promoted = True
             else:
                 rebuilt_bases.append(owner_header.item_source_in(owner_header.source, base))
+                if (sym := owner_base_syms.get(idx)) is not None:
+                    rebuilt_base_symbols.append(sym)
         new_base_items = tuple(rebuilt_bases)
 
-        owner_member_names = _declared_member_names(owner.node)
+        if not _c3_bases_are_consistent(snapshot, rebuilt_base_symbols):
+            raise NeedsInput(
+                f"collapsing `{mixin.qualname}` into `{owner.qualname}` produces an inconsistent "
+                f"C3 MRO for bases ({', '.join(new_base_items)}).",
+                NeededInput.PROOF,
+            )
+
         transferred_decorator_lines = _reconcile_mixin_decorators(
             mixin,
             mixin_source,
@@ -1065,11 +1472,14 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
         )
 
         owner_body_indent = " " * (owner.node.col_offset + 4)
-        folded_lines = _extract_mixin_member_lines(
-            mixin.node,
-            mixin_source,
-            owner_member_names,
-            owner_body_indent,
+        folded_lines = _apply_type_param_substitutions(
+            _extract_mixin_member_lines(
+                mixin.node,
+                mixin_source,
+                owner_member_names,
+                owner_body_indent,
+            ),
+            type_param_subs,
         )
 
         rationale = self.rationale_text(
