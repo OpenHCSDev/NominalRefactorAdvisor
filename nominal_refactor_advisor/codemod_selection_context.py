@@ -344,16 +344,23 @@ class CodemodSelectorContext(IndexedSourceAuthority, ABC):
         cache = self._parsed_modules_by_file_path
         if source_file.file_path in cache:
             return cache[source_file.file_path]
-        module = self.module_nodes_by_file_path.get(source_file.file_path)
         source = self.sources_by_file_path.get(source_file.file_path)
-        if module is None or source is None:
+        if source is None:
             raise ValueError(f"Source module {source_path!r} is unavailable")
-        cache[source_file.file_path] = SourceModule.from_path_identity(
+        source_module = SourceModule.from_path_identity(
             source_file.module_path_identity,
             source,
             family_cache_dir=self.collected_family_cache_dir,
-        ).parsed_module(
-            module,
+        )
+        cached_node = (
+            None
+            if self.module_node_cache is None
+            else self.module_node_cache.get(source_file.file_path)
+        )
+        cache[source_file.file_path] = (
+            source_module.parse()
+            if cached_node is None
+            else source_module.parsed_module(cached_node)
         )
         return cache[source_file.file_path]
 

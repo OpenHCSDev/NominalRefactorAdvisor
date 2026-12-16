@@ -913,6 +913,8 @@ class _MovedFunctionScopeRewriter(ast.NodeVisitor):
         excluded_func_ids: frozenset[int] = frozenset(),
         rename_param: str = "",
         check_strings: frozenset[str] = frozenset(),
+        owner_qualname: str = "",
+        owner_end_lineno: int = 0,
     ) -> None:
         self._file_path = file_path
         src_lines_bytes = tuple(
@@ -927,6 +929,10 @@ class _MovedFunctionScopeRewriter(ast.NodeVisitor):
         self._excluded_func_ids = excluded_func_ids
         self._rename_param = rename_param
         self._check_strings = check_strings
+        self._owner_qualname = owner_qualname
+        self._owner_root = owner_qualname.split(".", 1)[0] if owner_qualname else ""
+        self._owner_end_lineno = owner_end_lineno
+        self._deferred_depth = 0
         self._scope_stack: list[set[str]] = []
         self._active_range_stack: list[list[tuple[int, int, int, int, str]]] = [[]]
         self._shape = _ExprShapeProbe()
@@ -1037,12 +1043,32 @@ class _MovedFunctionScopeRewriter(ast.NodeVisitor):
                     )
                     return
         if node.id in self._direct_aliases and not self._is_shadowed(node.id):
+            if self._try_rewrite_first_class_name(node):
+                return
             self.refusal = (
                 f"`{node.id}` is used as a first-class value at `{self._file_path}:{node.lineno}`."
             )
             return
         if node.id in self._module_aliases and not self._is_shadowed(node.id):
             self.module_alias_other_refs.add(node.id)
+
+    def _try_rewrite_first_class_name(self, node: ast.Name) -> bool:
+        """Rewrite a same-module first-class `Load` ref `fn` -> `Owner.fn` when `Owner` is bound."""
+        if not self._owner_qualname or self._is_shadowed(self._owner_root):
+            return False
+        if not _CollapseAstProbe().is_load_ctx(node.ctx):
+            return False
+        if self._deferred_depth <= 0 and node.lineno <= self._owner_end_lineno:
+            return False
+        end_ln = node.end_lineno
+        end_col = node.end_col_offset
+        if end_ln is None or end_col is None:
+            return False
+        method_name = self._direct_aliases[node.id]
+        self._active_range_stack[-1].append(
+            (node.lineno, node.col_offset, end_ln, end_col, f"{self._owner_qualname}.{method_name}")
+        )
+        return True
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
         if self.refusal:
@@ -1201,10 +1227,12 @@ class _MovedFunctionScopeRewriter(ast.NodeVisitor):
         local_scope = _all_parameter_names(node.args)
         local_scope.update(self._scope_bindings.bindings_of(node.body))
         self._scope_stack.append(local_scope)
+        self._deferred_depth += 1
         for stmt in node.body:
             self.visit(stmt)
             if self.refusal:
                 break
+        self._deferred_depth -= 1
         self._scope_stack.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
@@ -1222,7 +1250,9 @@ class _MovedFunctionScopeRewriter(ast.NodeVisitor):
             if kw_default is not None:
                 self.visit(kw_default)
         self._scope_stack.append(_all_parameter_names(node.args))
+        self._deferred_depth += 1
         self.visit(node.body)
+        self._deferred_depth -= 1
         self._scope_stack.pop()
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
@@ -1328,6 +1358,8 @@ class _MovedFunctionScopeRewriter(ast.NodeVisitor):
         first_params_by_method: dict[str, str],
         excluded_func_ids: frozenset[int] = frozenset(),
         check_strings: frozenset[str] = frozenset(),
+        owner_qualname: str = "",
+        owner_end_lineno: int = 0,
     ) -> _MovedFunctionScopeRewriter:
         rewriter = cls(
             file_path=file_path,
@@ -1338,6 +1370,8 @@ class _MovedFunctionScopeRewriter(ast.NodeVisitor):
             first_params_by_method=first_params_by_method,
             excluded_func_ids=excluded_func_ids,
             check_strings=check_strings,
+            owner_qualname=owner_qualname,
+            owner_end_lineno=owner_end_lineno,
         )
         rewriter.visit(tree)
         return rewriter
@@ -1372,10 +1406,13 @@ class _MovedFunctionScopeRewriter(ast.NodeVisitor):
                 self.visit(kw_default)
         if self.refusal:
             raise NeedsInput(self.refusal, NeededInput.PROOF)
+        self._deferred_depth += 1
         for stmt in fn.body:
             self.visit(stmt)
             if self.refusal:
+                self._deferred_depth -= 1
                 raise NeedsInput(self.refusal, NeededInput.PROOF)
+        self._deferred_depth -= 1
         f_start, f_end = _node_line_bounds(fn)
         span_start = self._starts[f_start - 1]
         span_end = self._starts[f_end]
@@ -1398,6 +1435,8 @@ def _rewrite_free_func_to_method(
     direct_aliases: dict[str, str],
     first_params_by_method: dict[str, str],
     check_strings: frozenset[str],
+    owner_qualname: str = "",
+    owner_end_lineno: int = 0,
 ) -> list[str]:
     """Rewrite top-level `def fn(obj: Owner, ...)` into `def fn(self, ...)` with AST spans."""
     rewriter = _MovedFunctionScopeRewriter(
@@ -1409,6 +1448,8 @@ def _rewrite_free_func_to_method(
         first_params_by_method=first_params_by_method,
         rename_param=first_arg.arg,
         check_strings=check_strings,
+        owner_qualname=owner_qualname,
+        owner_end_lineno=owner_end_lineno,
     )
     return rewriter.rewrite_moved_function_lines(fn, first_arg, owner_indent)
 
@@ -1546,6 +1587,7 @@ class MoveFreeFunctionsToOwnerOperation(RepositorySourceReprovedOperation):
         # Rewrite each moved function body (including intra-cluster calls to moved functions).
         direct_in_owner = {name: name for name in wanted}
         owner_indent = " " * (owner.node.col_offset + 4)
+        owner_end_lineno = owner.node.end_lineno or owner.node.lineno
         folded_blocks: list[list[str]] = []
         for fn in funcs:
             folded_blocks.append(
@@ -1558,6 +1600,8 @@ class MoveFreeFunctionsToOwnerOperation(RepositorySourceReprovedOperation):
                     direct_in_owner,
                     first_params_by_method,
                     wanted,
+                    owner_qualname=owner.qualname,
+                    owner_end_lineno=owner_end_lineno,
                 )
             )
         folded_lines: list[str] = []
@@ -1577,6 +1621,8 @@ class MoveFreeFunctionsToOwnerOperation(RepositorySourceReprovedOperation):
             first_params_by_method=first_params_by_method,
             excluded_func_ids=frozenset(id(fn) for fn in funcs),
             check_strings=wanted,
+            owner_qualname=owner.qualname,
+            owner_end_lineno=owner_end_lineno,
         )
         if owner_outer.refusal:
             raise NeedsInput(owner_outer.refusal, NeededInput.PROOF)
