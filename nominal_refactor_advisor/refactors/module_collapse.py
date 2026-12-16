@@ -574,8 +574,42 @@ def module_is_declaration_empty(module: ast.Module) -> bool:
 class _ReferencedIdentifierCollector(ast.NodeVisitor):
     """Collect every identifier name read by AST `Name` nodes or string annotations."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        defer_function_bodies: bool = False,
+        defer_annotations: bool = False,
+    ) -> None:
         self.names: set[str] = set()
+        self._defer_function_bodies = defer_function_bodies
+        self._defer_annotations = defer_annotations
+
+    def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        if not self._defer_function_bodies:
+            self.generic_visit(node)
+            return
+        skip_ids = {id(stmt) for stmt in node.body}
+        if self._defer_annotations:
+            skip_ids.add(id(node.returns))
+        for child in ast.iter_child_nodes(node):
+            if id(child) not in skip_ids:
+                self.visit(child)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._visit_function(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._visit_function(node)
+
+    def visit_arg(self, node: ast.arg) -> None:
+        if not self._defer_annotations:
+            self.generic_visit(node)
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        if not self._defer_function_bodies:
+            self.generic_visit(node)
+            return
+        self.visit(node.args)
 
     def visit_Name(self, node: ast.Name) -> None:
         self.names.add(node.id)
@@ -587,10 +621,18 @@ class _ReferencedIdentifierCollector(ast.NodeVisitor):
             pass
 
 
-def _referenced_names_in_nodes(nodes: Iterable[ast.AST]) -> frozenset[str]:
+def _referenced_names_in_nodes(
+    nodes: Iterable[ast.AST],
+    *,
+    defer_function_bodies: bool = False,
+    defer_annotations: bool = False,
+) -> frozenset[str]:
     """All identifier names read by AST `Name` nodes or string forward annotations."""
 
-    collector = _ReferencedIdentifierCollector()
+    collector = _ReferencedIdentifierCollector(
+        defer_function_bodies=defer_function_bodies,
+        defer_annotations=defer_annotations,
+    )
     for root in nodes:
         collector.visit(root)
     return frozenset(collector.names)
@@ -858,18 +900,96 @@ def _would_introduce_import_cycle_without_source(
     return None
 
 
-def _declaration_insertion_line(dest_module: ast.Module, dest_source: str) -> int:
-    """Line right after `dest_module`'s top-level docstring and import block."""
+def _is_pure_top_level_import_stmt(stmt: ast.stmt) -> bool:
+    collector = _NonImportTopLevelCollector()
+    collector.visit(stmt)
+    return not collector.nodes
+
+
+def _top_level_import_stmt_matches(
+    dest_parsed: ParsedModule,
+    stmt: ast.stmt,
+    *,
+    source_module: str,
+    referenced_by_decls: frozenset[str],
+    carried_from_modules: frozenset[str],
+) -> bool:
+    """Whether top-level import statement/guard `stmt` must precede inlined declarations."""
+
+    classifier = _TopLevelStatementClassifier(allow_docstring=False)
+    classifier.classify(stmt, is_first=False)
+    if classifier.declarations or classifier.side_effect_lines:
+        return False
+    plain_imports, from_imports = _partition_import_statements(
+        (*classifier.runtime_imports, *classifier.type_checking_imports)
+    )
+    for plain_stmt in plain_imports:
+        projection = ImportBoundNameProjection(plain_stmt)
+        if any(projection.alias_bound_name(alias) in referenced_by_decls for alias in plain_stmt.names):
+            return True
+    identity = dest_parsed.module_path_identity
+    for from_stmt in from_imports:
+        resolved = (
+            identity.resolve_import_from_module(
+                imported_module=from_stmt.module,
+                level=from_stmt.level,
+            )
+            or (from_stmt.module or "")
+        )
+        if resolved == source_module or resolved in carried_from_modules:
+            return True
+        projection = ImportBoundNameProjection(from_stmt)
+        if any(projection.alias_bound_name(alias) in referenced_by_decls for alias in from_stmt.names):
+            return True
+    return False
+
+
+def _eager_referenced_names(
+    stmt: ast.stmt,
+    *,
+    future_annotations: bool,
+) -> frozenset[str]:
+    """Identifier names evaluated eagerly when `stmt` executes at module import time."""
+
+    return _referenced_names_in_nodes(
+        (stmt,),
+        defer_function_bodies=True,
+        defer_annotations=future_annotations,
+    )
+
+
+def _declaration_insertion_index_and_line(
+    dest_parsed: ParsedModule,
+    dest_source: str,
+    *,
+    source_module: str,
+    referenced_by_decls: frozenset[str],
+    carried_from_modules: frozenset[str],
+) -> tuple[int, int]:
+    """Return `(body_index, line)` after `dest_module`'s header and any later required imports."""
 
     geometry = SourceTextGeometry(dest_source)
-    body_collector = _NonImportTopLevelCollector()
-    for idx, stmt in enumerate(dest_module.body):
+    body = dest_parsed.module.body
+    last_required_import_idx = -1
+    for idx, stmt in enumerate(body):
         if idx == 0 and _is_module_docstring(stmt):
             continue
-        body_collector.visit(stmt)
-        if body_collector.nodes:
-            return geometry.node_start_line(SourceNodeSpan(stmt, Include))
-    return len(dest_source.splitlines()) + 1
+        if _is_pure_top_level_import_stmt(stmt) and _top_level_import_stmt_matches(
+            dest_parsed,
+            stmt,
+            source_module=source_module,
+            referenced_by_decls=referenced_by_decls,
+            carried_from_modules=carried_from_modules,
+        ):
+            last_required_import_idx = idx
+    search_start = last_required_import_idx + 1 if last_required_import_idx >= 0 else 0
+    for idx in range(search_start, len(body)):
+        stmt = body[idx]
+        if idx == 0 and _is_module_docstring(stmt):
+            continue
+        if not _is_pure_top_level_import_stmt(stmt):
+            return idx, geometry.node_start_line(SourceNodeSpan(stmt, Include))
+    return len(body), len(dest_source.splitlines()) + 1
 
 
 def _extract_statement_block_source(
@@ -1187,15 +1307,17 @@ class InlineThinModuleOperation(_ModuleDeletionOperation):
             )
 
         referenced_by_decls = _referenced_names_in_nodes(source_classifier.declarations)
-        carried_import_edits, carried_runtime_targets = self._build_carried_import_edits(
-            snapshot=snapshot,
-            source_parsed=source_parsed,
-            dest_parsed=dest_parsed,
-            source_classifier=source_classifier,
-            referenced_by_decls=referenced_by_decls,
-            dest_declared_set=dest_declared_set,
-            dest_import_sigs=dest_import_sigs,
-            dest_imported_from_source=dest_imported_from_source,
+        carried_import_edits, carried_runtime_targets, carried_from_modules = (
+            self._build_carried_import_edits(
+                snapshot=snapshot,
+                source_parsed=source_parsed,
+                dest_parsed=dest_parsed,
+                source_classifier=source_classifier,
+                referenced_by_decls=referenced_by_decls,
+                dest_declared_set=dest_declared_set,
+                dest_import_sigs=dest_import_sigs,
+                dest_imported_from_source=dest_imported_from_source,
+            )
         )
 
         cycle = _would_introduce_import_cycle_without_source(
@@ -1219,7 +1341,29 @@ class InlineThinModuleOperation(_ModuleDeletionOperation):
         )
 
         dest_source = snapshot.sources_by_file_path[dest_path]
-        insertion_line = _declaration_insertion_line(dest_parsed.module, dest_source)
+        insertion_idx, insertion_line = _declaration_insertion_index_and_line(
+            dest_parsed,
+            dest_source,
+            source_module=source_module,
+            referenced_by_decls=referenced_by_decls,
+            carried_from_modules=carried_from_modules,
+        )
+        dest_has_future_annotations = "annotations" in dest_classifier.future_names
+        for idx, stmt in enumerate(dest_parsed.module.body[:insertion_idx]):
+            if idx == 0 and _is_module_docstring(stmt):
+                continue
+            if _is_pure_top_level_import_stmt(stmt):
+                continue
+            eager_refs = _eager_referenced_names(
+                stmt, future_annotations=dest_has_future_annotations
+            )
+            early_moved = sorted(eager_refs & moved_name_set)
+            if early_moved:
+                raise ValueError(
+                    f"cannot inline {source_module!r} into {dest_module!r}: "
+                    f"statement at line {stmt.lineno} evaluates {', '.join(early_moved)} "
+                    "before required carried imports"
+                )
         inserted_lines = _extract_statement_block_source(
             snapshot.sources_by_file_path[source_path],
             tuple(source_classifier.declarations),
@@ -1324,12 +1468,13 @@ class InlineThinModuleOperation(_ModuleDeletionOperation):
         dest_declared_set: frozenset[str],
         dest_import_sigs: Mapping[str, tuple[tuple[str, str, str], ModuleImportScope]],
         dest_imported_from_source: frozenset[str],
-    ) -> tuple[tuple[ModuleImportMutation, ...], tuple[str, ...]]:
+    ) -> tuple[tuple[ModuleImportMutation, ...], tuple[str, ...], frozenset[str]]:
         source_module = source_parsed.module_name
         dest_module = dest_parsed.module_name
         dest_path = dest_parsed.file_path
         edits: list[ModuleImportMutation] = []
         runtime_targets: list[str] = []
+        carried_from_modules: set[str] = set()
         scoped_lists = (
             (ModuleImportScope.RUNTIME, source_classifier.runtime_imports),
             (ModuleImportScope.TYPE_CHECKING, source_classifier.type_checking_imports),
@@ -1395,6 +1540,8 @@ class InlineThinModuleOperation(_ModuleDeletionOperation):
                     )
                     if scope is ModuleImportScope.RUNTIME:
                         runtime_targets.extend(targets)
+                    if sig[2]:
+                        carried_from_modules.add(sig[1])
                     edits.append(
                         ModuleImportMutation.from_source(
                             file_path=dest_path,
@@ -1405,7 +1552,11 @@ class InlineThinModuleOperation(_ModuleDeletionOperation):
                             ),
                         )
                     )
-        return tuple(edits), tuple(dict.fromkeys(runtime_targets))
+        return (
+            tuple(edits),
+            tuple(dict.fromkeys(runtime_targets)),
+            frozenset(carried_from_modules),
+        )
 
     def _redirect_other_consumers(
         self,
