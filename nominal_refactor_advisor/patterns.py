@@ -2105,6 +2105,36 @@ class PatternId(IntEnum):
         ),
     )
 
+    READER_WITHOUT_WRITER = _pattern(
+        stable_id=162,
+        display_name="Reader or Variant Branch Handles a Key/Tag With Zero Production Writers",
+        required_relation=(
+            "Do not keep compatibility reader keys or variant branches (`d.get(old_key)`, "
+            "`if kind == old_tag`) on first-party records once zero production writers emit "
+            "them across the repository and `--with` sibling repos; delete the dead migration "
+            "branch and its test-only fixtures."
+        ),
+        witness_capabilities=(
+            CapabilityTag.PROVENANCE,
+            CapabilityTag.CLOSED_FAMILY_DISPATCH,
+        ),
+    )
+
+    FIRST_PARTY_DEFENSIVE_SHIM = _pattern(
+        stable_id=163,
+        display_name="First-Party Defensive Compatibility Shim (Import Fallback, Chained Lookup, Dead Union Type, or Re-Export Stub)",
+        required_relation=(
+            "Do not keep first-party compatibility glue (`try: from pkg.new ... except ImportError: "
+            "from pkg.old ...`, chained `getattr`/`dict.get` key fallbacks, `isinstance(x, New | Old)` "
+            "where `Old` has zero production producers, or pure re-export stub modules); migrate "
+            "remaining callers and delete the shim."
+        ),
+        witness_capabilities=(
+            CapabilityTag.PROVENANCE,
+            CapabilityTag.NOMINAL_IDENTITY,
+        ),
+    )
+
     is_micro_split: bool
 
     def __new__(
