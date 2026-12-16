@@ -331,6 +331,10 @@ class ResidentRepoStore:
         _BoundedLRU._fork_readonly = False
 
     @classmethod
+    def can_write(cls) -> bool:
+        return cls._enabled and cls._writable
+
+    @classmethod
     def freeze_for_forked_child(cls) -> None:
         """Keep inherited parent cache entries readable in forked children while
         dropping writes and LRU mutations that would dirty parent COW pages."""
@@ -527,7 +531,7 @@ class ResidentRepoStore:
         cls,
         updates: Sequence[tuple[tuple[str, str, str], object, str]],
     ) -> None:
-        if not cls._enabled or not cls._writable or not updates:
+        if not cls.can_write() or not updates:
             return
         cache = cls._module_family_sigs
         with cache._lock:

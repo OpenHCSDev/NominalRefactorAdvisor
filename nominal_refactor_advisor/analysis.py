@@ -5849,6 +5849,13 @@ class IncrementalAnalysisCacheResolver:
             if scope.includes_report_path(module.path)
         )
 
+    def _detector_worker_plan(self, work_item_count: int) -> DetectorAnalysisWorkerPlan:
+        return DetectorAnalysisWorkerPlan(
+            requested_worker_count=self._analysis_workers,
+            work_item_count=work_item_count,
+            minimum_auto_work_items=2,
+        )
+
     def _global_findings(self) -> IncrementalAnalysisResult:
         detector_types = self._detector_partition.detector_types_for(
             DetectorCacheGranularity.GLOBAL
@@ -6036,11 +6043,7 @@ class IncrementalAnalysisCacheResolver:
                 for item in focused_missing
                 if item[0].prefers_in_process_execution()
             ]
-            focused_worker_plan = DetectorAnalysisWorkerPlan(
-                requested_worker_count=self._analysis_workers,
-                work_item_count=len(parallel_focused),
-                minimum_auto_work_items=2,
-            )
+            focused_worker_plan = self._detector_worker_plan(len(parallel_focused))
             can_fork_focused = (
                 len(parallel_focused) >= 2
                 and focused_worker_plan.uses_process_pool
@@ -6093,11 +6096,7 @@ class IncrementalAnalysisCacheResolver:
                         self._analysis_workers,
                     )
                     DeclaredReceiverTyping.from_modules(self._modules)
-                focused_worker_plan = DetectorAnalysisWorkerPlan(
-                    requested_worker_count=self._analysis_workers,
-                    work_item_count=len(parallel_focused),
-                    minimum_auto_work_items=2,
-                )
+                focused_worker_plan = self._detector_worker_plan(len(parallel_focused))
                 can_fork_focused = focused_worker_plan.uses_process_pool
             if can_fork_focused:
                 module_context = self._modules
@@ -6575,11 +6574,7 @@ class IncrementalAnalysisCacheResolver:
                 bool,
             ]
         ] = []
-        worker_plan = DetectorAnalysisWorkerPlan(
-            requested_worker_count=self._analysis_workers,
-            work_item_count=len(parallel_entries),
-            minimum_auto_work_items=2,
-        )
+        worker_plan = self._detector_worker_plan(len(parallel_entries))
         can_fork = (
             len(parallel_entries) >= 2
             and worker_plan.uses_process_pool
@@ -6591,11 +6586,7 @@ class IncrementalAnalysisCacheResolver:
                 and any(entry.focused_scope_detector for entry in parallel_entries)
             ):
                 CompactClassFamilyIndex.from_modules(self._modules.modules)
-            worker_plan = DetectorAnalysisWorkerPlan(
-                requested_worker_count=self._analysis_workers,
-                work_item_count=len(parallel_entries),
-                minimum_auto_work_items=2,
-            )
+            worker_plan = self._detector_worker_plan(len(parallel_entries))
             can_fork = worker_plan.uses_process_pool
         if can_fork:
             # Place focused-scope detectors first so round-robin batching puts

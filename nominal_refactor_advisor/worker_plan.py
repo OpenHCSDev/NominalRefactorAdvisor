@@ -404,13 +404,13 @@ class NraHostProcesses:
         parents: dict[int, int] = {}
         resident: dict[int, int] = {own_pid: cls._resident_kib(own_pid) or 0}
         for pid, ppid, is_zygote in candidates:
-            if is_zygote and ppid in server_pids and pid != own_pid:
-                continue
-            parents[pid] = ppid
             if pid != own_pid:
+                if is_zygote and ppid in server_pids:
+                    continue
                 kib = cls._resident_kib(pid)
                 if kib is not None:
                     resident[pid] = kib
+            parents[pid] = ppid
         return cls(
             {
                 pid: kib
