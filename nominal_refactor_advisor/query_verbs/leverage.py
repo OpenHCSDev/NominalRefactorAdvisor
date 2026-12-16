@@ -12,6 +12,7 @@ from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import FirstRows, ResultLimit
 from nominal_refactor_advisor.query_records import (
+    QueryClassRecord,
     QueryModuleRecord,
     matches_subtrees,
     normalize_subtree_prefixes,
@@ -40,6 +41,8 @@ from nominal_refactor_advisor.query_verbs.slice import (
     SliceQueryVerb,
 )
 from nominal_refactor_advisor.query_verbs.state_shapes import (
+    ConverterChainRow,
+    DtoOverlapCluster,
     find_converter_chains,
     find_dto_overlap_clusters,
 )
@@ -104,12 +107,27 @@ class ClassCollapseRow(CollapseImpactRow):
         """Codemod chain argv tuple for this collapse target."""
 
 
+_DATACLASS_GENERATED_DUNDERS: frozenset[str] = frozenset(
+    {
+        "__init__",
+        "__repr__",
+        "__eq__",
+        "__hash__",
+        "__setattr__",
+        "__delattr__",
+        "__match_args__",
+    }
+)
+
+
 @dataclass(frozen=True)
 class SingleConsumerCollapseRow(ClassCollapseRow):
     """Uninstantiated base/mixin/wrapper with one concrete owner (`-1` class when collapsed)."""
 
     sole_child_fqn: str
     class_loc: int
+    same_file: bool = True
+    external_ref_count: int = 0
 
     def chain_step(self) -> tuple[str, ...]:
         return ("collapse-mixin", self.file_path, self.local_qualname)
@@ -124,6 +142,41 @@ class PureForwarderRow(ClassCollapseRow):
 
     def chain_step(self) -> tuple[str, ...]:
         return ("inline-forwarder", self.file_path, self.local_qualname, self.method_name)
+
+
+@dataclass(frozen=True)
+class HollowSubclassCollapseRow(ClassCollapseRow):
+    """Base class with >= 2 hollow leaf subclasses collapsible into parameterized `Base(...)` calls."""
+
+    target_specs: tuple[str, ...]
+    subclass_count: int
+
+    def chain_step(self) -> tuple[str, ...]:
+        return (
+            "collapse-hollow-subclasses",
+            self.file_path,
+            self.local_qualname,
+            "--targets",
+            *self.target_specs,
+        )
+
+
+@dataclass(frozen=True)
+class ParallelClassMergeRow(ClassCollapseRow):
+    """Canonical owner class absorbing >= 1 structurally duplicate twin classes."""
+
+    drop_specs: tuple[str, ...]
+    drop_short_names: tuple[str, ...]
+    jaccard: float
+
+    def chain_step(self) -> tuple[str, ...]:
+        return (
+            "merge-parallel-classes",
+            "--keep",
+            f"{self.file_path}:{self.local_qualname}",
+            "--drop",
+            *self.drop_specs,
+        )
 
 
 @dataclass(frozen=True)
@@ -162,6 +215,60 @@ class NetNegativeCollapseItem(CollapseImpactRow):
         return (-impact, self.estimated_net_loc, self.net_classes, self.title)
 
 
+def _single_consumer_preflight_incompatible(
+    cls_rec: QueryClassRecord,
+    sole_child: QueryClassRecord,
+    *,
+    super_methods_by_class: dict[str, set[str]],
+    imports_by_module: dict[str, frozenset[str]],
+) -> bool:
+    """Fast indexed mirror of `CollapseSingleConsumerMixinOperation` preflight blockers."""
+    mixin_members = cls_rec.members
+    child_members = sole_child.members
+    mixin_has_init = any(member[0] == "__init__" and member[5] for member in mixin_members)
+    child_has_init = any(member[0] == "__init__" and member[5] for member in child_members)
+    if mixin_has_init and child_has_init:
+        return True
+    mixin_method_names = {member[0] for member in mixin_members if member[5]}
+    child_method_names = {member[0] for member in child_members if member[5]}
+    child_super_attrs = super_methods_by_class.get(sole_child.fqn, ())
+    if child_super_attrs and (mixin_method_names & set(child_super_attrs)):
+        return True
+    if any(
+        member[0] in child_method_names and member[1] not in ("method", "classmethod", "staticmethod", "property")
+        for member in mixin_members
+        if member[5]
+    ):
+        return True
+
+    mixin_is_dc = bool(cls_rec.dataclass_flags and cls_rec.dataclass_flags[0])
+    child_is_dc = bool(sole_child.dataclass_flags and sole_child.dataclass_flags[0])
+    if mixin_is_dc and child_is_dc and cls_rec.dataclass_flags != sole_child.dataclass_flags:
+        return True
+    if child_is_dc and not mixin_is_dc:
+        if any(member[1] in ("field", "classvar") for member in mixin_members):
+            return True
+    if mixin_is_dc and not child_is_dc:
+        if any(member[1] in ("field", "classvar") for member in child_members):
+            return True
+        if any(member[0] in _DATACLASS_GENERATED_DUNDERS for member in child_members):
+            return True
+
+    child_decs = frozenset(sole_child.decorator_names)
+    for dec in cls_rec.decorator_names:
+        dec_leaf = dec.rsplit(".", 1)[-1]
+        if dec_leaf == "dataclass":
+            continue
+        if dec not in child_decs:
+            return True
+
+    if cls_rec.owner_module != sole_child.owner_module:
+        mixin_imports = imports_by_module.get(cls_rec.owner_module, frozenset())
+        if sole_child.owner_module in mixin_imports:
+            return True
+    return False
+
+
 def _find_single_consumer_collapses(
     index: RepositoryQueryIndex,
     subtrees: Sequence[str],
@@ -171,8 +278,12 @@ def _find_single_consumer_collapses(
     all_indexes = (index, *siblings)
     constructed_fqns: set[str] = set()
     called_class_names: set[str] = set()
-    sibling_subclasses: dict[str, int] = {}
+    sibling_used_fqns: set[str] = set()
+    sibling_used_names: set[str] = set()
     external_ref_scopes: dict[str, set[str]] = {}
+    super_methods_by_class: dict[str, set[str]] = {}
+    imports_by_module: dict[str, frozenset[str]] = {}
+
     for idx in all_indexes:
         for mod in idx.modules:
             for constructed_fqn, *_rest in mod.constructions:
@@ -180,6 +291,15 @@ def _find_single_consumer_collapses(
             for _scope, _line, enclosing_fqn in mod.receiver_constructions:
                 constructed_fqns.add(enclosing_fqn)
             constructed_fqns.update(mod.runtime_class_bases)
+            if idx is index:
+                imports_by_module[mod.import_name] = frozenset(mod.all_internal_imports)
+                for _method_scope, _line, cls_fqn, attr_name in mod.super_calls:
+                    super_methods_by_class.setdefault(cls_fqn, set()).add(attr_name)
+            else:
+                for local_name, target_fqn in mod.top_import_bindings:
+                    sibling_used_names.add(local_name)
+                    sibling_used_fqns.add(target_fqn)
+                    sibling_used_names.add(target_fqn.rsplit(".", 1)[-1])
         for calls in idx.call_sites_by_path.values():
             for callee_leaf, _dotted, _line, _scope, _depth, _expr in calls:
                 if callee_leaf and callee_leaf[0].isupper():
@@ -187,14 +307,22 @@ def _find_single_consumer_collapses(
         for _path, refs in idx.references_by_path.items():
             for sym_name, _line, scope, _kind, _ctx in refs:
                 external_ref_scopes.setdefault(sym_name, set()).add(scope)
+                if idx is not index:
+                    sibling_used_names.add(sym_name)
+                    sibling_used_names.add(sym_name.rsplit(".", 1)[-1])
         if idx is not index:
             for sib_cls in idx.classes_by_fqn.values():
                 for base in sib_cls.resolved_bases:
-                    sibling_subclasses[base] = sibling_subclasses.get(base, 0) + 1
+                    sibling_used_fqns.add(base)
+                    sibling_used_names.add(base.rsplit(".", 1)[-1])
+                for raw_base in sib_cls.raw_bases:
+                    sibling_used_names.add(raw_base.rsplit(".", 1)[-1])
 
     rows: list[SingleConsumerCollapseRow] = []
     for cls_rec in index.classes_by_fqn.values():
         if cls_rec.is_nominal_family:
+            continue
+        if any(member[0] == "__init_subclass__" for member in cls_rec.members):
             continue
         if cls_rec.fqn in constructed_fqns or cls_rec.short_name in called_class_names:
             continue
@@ -205,7 +333,7 @@ def _find_single_consumer_collapses(
             for base in (*cls_rec.resolved_bases, *cls_rec.raw_bases, *index.c3_mro(cls_rec.fqn)[1:])
         ):
             continue
-        if sibling_subclasses.get(cls_rec.fqn, 0) > 0:
+        if cls_rec.fqn in sibling_used_fqns or cls_rec.short_name in sibling_used_names:
             continue
         rel = index.relpath(index.module_source_path(cls_rec.owner_module))
         if subtrees and not matches_subtrees(rel, subtrees):
@@ -218,13 +346,20 @@ def _find_single_consumer_collapses(
         if len(direct_subclasses) != 1:
             continue
         sole_child = direct_subclasses[0]
+        if _single_consumer_preflight_incompatible(
+            cls_rec,
+            sole_child,
+            super_methods_by_class=super_methods_by_class,
+            imports_by_module=imports_by_module,
+        ):
+            continue
         own_prefixes = (cls_rec.fqn, sole_child.fqn, cls_rec.owner_module)
         external_refs = sum(
             1
             for scope in external_ref_scopes.get(cls_rec.short_name, ())
             if not any(scope == prefix or scope.startswith(f"{prefix}.") for prefix in own_prefixes)
         )
-        if external_refs >= 3:
+        if external_refs >= 2:
             continue
         is_collapsible_shape = (
             len(sole_child.raw_bases) >= 2
@@ -233,9 +368,10 @@ def _find_single_consumer_collapses(
         )
         if not is_collapsible_shape:
             continue
+        same_file = cls_rec.owner_module == sole_child.owner_module
         abs_path = str(index.module_source_path(cls_rec.owner_module))
         class_loc = max(cls_rec.stop_line - cls_rec.start_line + 1, 1)
-        est_deleted_loc = min(class_loc, 4)
+        est_deleted_loc = min(max(class_loc, 2), 12)
         rows.append(
             SingleConsumerCollapseRow(
                 location=f"{rel}:{cls_rec.start_line}",
@@ -247,9 +383,291 @@ def _find_single_consumer_collapses(
                 command=f"nra codemod collapse-mixin --root {index.root} {rel} {cls_rec.local_qualname}",
                 sole_child_fqn=sole_child.fqn,
                 class_loc=class_loc,
+                same_file=same_file,
+                external_ref_count=external_refs,
             )
         )
-    rows.sort(key=lambda row: (row.estimated_net_loc, -row.class_loc, row.cls_fqn))
+    rows.sort(
+        key=lambda row: (
+            0 if row.same_file else 1,
+            row.external_ref_count,
+            row.estimated_net_loc,
+            -row.class_loc,
+            row.cls_fqn,
+        )
+    )
+    return rows
+
+
+def _class_has_non_collapsible_ancestor(
+    index: RepositoryQueryIndex,
+    cls_rec: QueryClassRecord,
+) -> bool:
+    if cls_rec.is_nominal_family:
+        return True
+    for base in (*cls_rec.resolved_bases, *cls_rec.raw_bases, *index.c3_mro(cls_rec.fqn)[1:]):
+        tail = base.rsplit(".", 1)[-1]
+        if tail in _NON_COLLAPSIBLE_BASE_NAMES or tail in ("Exception", "BaseException"):
+            return True
+    return False
+
+
+def _mro_dataclass_field_map(
+    index: RepositoryQueryIndex,
+    fqn: str,
+) -> dict[str, bool]:
+    """Return `{field_name: has_default}` along `fqn`'s MRO."""
+    fields_map: dict[str, bool] = {}
+    for anc_fqn in reversed(index.c3_mro(fqn)):
+        anc = index.classes_by_fqn.get(anc_fqn)
+        if anc is None:
+            continue
+        for fname, _ftype, default_text in anc.dataclass_fields:
+            fields_map[fname] = bool(default_text)
+    return fields_map
+
+
+def _mro_member_names(index: RepositoryQueryIndex, fqn: str) -> frozenset[str]:
+    names: set[str] = set()
+    for anc_fqn in index.c3_mro(fqn):
+        anc = index.classes_by_fqn.get(anc_fqn)
+        if anc is None:
+            continue
+        for member in anc.members:
+            names.add(member[0])
+    return frozenset(names)
+
+
+def _hollow_subclass_config_signature(
+    sub_rec: QueryClassRecord,
+) -> tuple[str, ...] | None:
+    """Return sorted config-override names when `sub_rec` is a hollow config-only leaf, else None."""
+    if sub_rec.is_dataclass_class or sub_rec.is_abstract or sub_rec.decorator_names:
+        return None
+    if not sub_rec.members:
+        return None
+    keys: list[str] = []
+    method_count = 0
+    for name, kind, _line, decl_text, is_abs, is_callable in sub_rec.members:
+        if is_abs:
+            return None
+        if is_callable:
+            if kind not in ("property", "method") or name.startswith("__"):
+                return None
+            method_count += 1
+            if method_count > 1:
+                return None
+            keys.append(name)
+        else:
+            if kind not in ("attr", "classvar") or "=" not in decl_text:
+                return None
+            keys.append(name)
+    if not keys:
+        return None
+    return tuple(sorted(keys))
+
+
+def _find_hollow_subclass_collapses(
+    index: RepositoryQueryIndex,
+    subtrees: Sequence[str],
+    siblings: Sequence[RepositoryQueryIndex],
+) -> list[HollowSubclassCollapseRow]:
+    """Find non-family, non-dataclass bases with >= 2 preflight-viable hollow leaf subclasses."""
+    sibling_used_fqns: set[str] = set()
+    sibling_used_names: set[str] = set()
+    for sib in siblings:
+        for sib_cls in sib.classes_by_fqn.values():
+            sibling_used_fqns.update(sib_cls.resolved_bases)
+            sibling_used_names.update(b.rsplit(".", 1)[-1] for b in (*sib_cls.resolved_bases, *sib_cls.raw_bases))
+        for _path, refs in sib.references_by_path.items():
+            for sym_name, _line, _scope, _kind, _ctx in refs:
+                sibling_used_names.add(sym_name)
+
+    # Track short names appearing in non-call contexts (type annotations / bare refs)
+    non_call_ref_names: set[str] = set()
+    for _path, refs in index.references_by_path.items():
+        for sym_name, _line, _scope, kind, _ctx in refs:
+            if kind != "call":
+                non_call_ref_names.add(sym_name)
+
+    rows: list[HollowSubclassCollapseRow] = []
+    for base_rec in index.classes_by_fqn.values():
+        if base_rec.is_dataclass_class or _class_has_non_collapsible_ancestor(index, base_rec):
+            continue
+        if any(member[0] in ("__init__", "__init_subclass__") and member[5] for member in base_rec.members):
+            continue
+        base_rel = index.relpath(index.module_source_path(base_rec.owner_module))
+        if subtrees and not matches_subtrees(base_rel, subtrees):
+            continue
+        by_signature: dict[tuple[str, ...], list[QueryClassRecord]] = {}
+        for sub_rec in index.all_subclasses(base_rec.fqn):
+            if (
+                len(sub_rec.raw_bases) != 1
+                or len(sub_rec.resolved_bases) != 1
+                or sub_rec.resolved_bases[0] != base_rec.fqn
+            ):
+                continue
+            if (
+                index.all_subclasses(sub_rec.fqn)
+                or sub_rec.fqn in sibling_used_fqns
+                or sub_rec.short_name in sibling_used_names
+            ):
+                continue
+            if _class_has_non_collapsible_ancestor(index, sub_rec):
+                continue
+            if sub_rec.short_name in non_call_ref_names:
+                continue
+            sig = _hollow_subclass_config_signature(sub_rec)
+            if sig is None:
+                continue
+            by_signature.setdefault(sig, []).append(sub_rec)
+        for _sig, hollow_subs in by_signature.items():
+            if len(hollow_subs) < 2:
+                continue
+            hollow_subs.sort(key=lambda r: r.fqn)
+            base_abs = str(index.module_source_path(base_rec.owner_module))
+            target_specs = tuple(
+                f"{index.module_source_path(sub.owner_module)}:{sub.local_qualname}"
+                for sub in hollow_subs
+            )
+            est_deleted_loc = sum(max(sub.stop_line - sub.start_line + 1, 2) for sub in hollow_subs)
+            rel_targets = " ".join(
+                f"{index.relpath(index.module_source_path(sub.owner_module))}:{sub.local_qualname}"
+                for sub in hollow_subs[:4]
+            )
+            rows.append(
+                HollowSubclassCollapseRow(
+                    location=f"{base_rel}:{base_rec.start_line}",
+                    estimated_net_loc=-max(est_deleted_loc - 3, 2),
+                    net_classes=-len(hollow_subs),
+                    cls_fqn=base_rec.fqn,
+                    local_qualname=base_rec.local_qualname,
+                    file_path=base_abs,
+                    command=(
+                        f"nra codemod collapse-hollow-subclasses --root {index.root} "
+                        f"{base_rel} {base_rec.local_qualname} --targets {rel_targets}"
+                    ),
+                    target_specs=target_specs,
+                    subclass_count=len(hollow_subs),
+                )
+            )
+    rows.sort(key=lambda row: (row.net_classes, row.estimated_net_loc, row.cls_fqn))
+    return rows
+
+
+def _is_parallel_merge_subsumed(
+    index: RepositoryQueryIndex,
+    keep_rec: QueryClassRecord,
+    dup_rec: QueryClassRecord,
+    sibling_subclasses: frozenset[str],
+) -> bool:
+    if dup_rec.fqn == keep_rec.fqn:
+        return False
+    if index.all_subclasses(dup_rec.fqn) or dup_rec.fqn in sibling_subclasses:
+        return False
+    if _class_has_non_collapsible_ancestor(index, dup_rec):
+        return False
+    if keep_rec.is_dataclass_class != dup_rec.is_dataclass_class:
+        return False
+    keep_fields = _mro_dataclass_field_map(index, keep_rec.fqn)
+    dup_fields = _mro_dataclass_field_map(index, dup_rec.fqn)
+    if not keep_fields or not dup_fields:
+        return False
+    if not set(dup_fields).issubset(set(keep_fields)):
+        return False
+    if any(not has_def and fname not in dup_fields for fname, has_def in keep_fields.items()):
+        return False
+    keep_members = _mro_member_names(index, keep_rec.fqn)
+    dup_methods = {m[0] for m in dup_rec.members if m[5] and m[0] != "__init__"}
+    return dup_methods.issubset(keep_members)
+
+
+def _find_parallel_class_merges(
+    index: RepositoryQueryIndex,
+    subtrees: Sequence[str],
+    siblings: Sequence[RepositoryQueryIndex],
+    dto_overlaps: Sequence[DtoOverlapCluster],
+    converter_chains: Sequence[ConverterChainRow],
+) -> list[ParallelClassMergeRow]:
+    """Find preflight-viable twin DTO / converter-chain parallel classes to merge."""
+    sibling_subclasses_set: set[str] = set()
+    for sib in siblings:
+        for sib_cls in sib.classes_by_fqn.values():
+            sibling_subclasses_set.update(sib_cls.resolved_bases)
+    sibling_subclasses = frozenset(sibling_subclasses_set)
+
+    ref_counts: dict[str, int] = {}
+    for _path, refs in index.references_by_path.items():
+        for sym_name, *_rest in refs:
+            ref_counts[sym_name] = ref_counts.get(sym_name, 0) + 1
+
+    candidate_groups: list[tuple[float, tuple[str, ...]]] = []
+    for dto in dto_overlaps:
+        if dto.jaccard >= 0.75 and len(dto.classes) >= 2:
+            candidate_groups.append((dto.jaccard, dto.classes))
+    for conv in converter_chains:
+        if conv.source_type in index.classes_by_fqn and conv.target_type in index.classes_by_fqn:
+            candidate_groups.append((0.90, (conv.target_type, conv.source_type)))
+
+    rows: list[ParallelClassMergeRow] = []
+    claimed_drops: set[str] = set()
+    for jaccard, group_fqns in candidate_groups:
+        recs = [
+            rec
+            for fqn in group_fqns
+            if (rec := index.classes_by_fqn.get(fqn)) is not None
+        ]
+        if len(recs) < 2:
+            continue
+        # Rank potential canonical owners: most fields, then most references, then deterministic FQN
+        recs.sort(
+            key=lambda r: (
+                -len(_mro_dataclass_field_map(index, r.fqn)),
+                -ref_counts.get(r.short_name, 0),
+                r.fqn,
+            )
+        )
+        keep_rec = recs[0]
+        keep_rel = index.relpath(index.module_source_path(keep_rec.owner_module))
+        if subtrees and not matches_subtrees(keep_rel, subtrees):
+            continue
+        drops = [
+            dup_rec
+            for dup_rec in recs[1:]
+            if dup_rec.fqn not in claimed_drops
+            and _is_parallel_merge_subsumed(index, keep_rec, dup_rec, sibling_subclasses)
+        ]
+        if not drops:
+            continue
+        for dup_rec in drops:
+            claimed_drops.add(dup_rec.fqn)
+        keep_abs = str(index.module_source_path(keep_rec.owner_module))
+        drop_specs = tuple(
+            f"{index.module_source_path(d.owner_module)}:{d.local_qualname}" for d in drops
+        )
+        rel_drops = " ".join(
+            f"{index.relpath(index.module_source_path(d.owner_module))}:{d.local_qualname}"
+            for d in drops
+        )
+        est_deleted_loc = sum(max(d.stop_line - d.start_line + 1, 3) for d in drops)
+        rows.append(
+            ParallelClassMergeRow(
+                location=f"{keep_rel}:{keep_rec.start_line}",
+                estimated_net_loc=-est_deleted_loc,
+                net_classes=-len(drops),
+                cls_fqn=keep_rec.fqn,
+                local_qualname=keep_rec.local_qualname,
+                file_path=keep_abs,
+                command=(
+                    f"nra codemod merge-parallel-classes --root {index.root} "
+                    f"--keep {keep_rel}:{keep_rec.local_qualname} --drop {rel_drops}"
+                ),
+                drop_specs=drop_specs,
+                drop_short_names=tuple(d.short_name for d in drops),
+                jaccard=jaccard,
+            )
+        )
+    rows.sort(key=lambda row: (row.estimated_net_loc, row.net_classes, row.cls_fqn))
     return rows
 
 
@@ -551,6 +969,14 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         single_consumer_collapses = _find_single_consumer_collapses(
             index, normalized_subtrees, siblings
         )
+        hollow_subclass_collapses = _find_hollow_subclass_collapses(
+            index, normalized_subtrees, siblings
+        )
+        dto_overlaps = find_dto_overlap_clusters(index, normalized_subtrees, target_filter="")
+        converter_chains = find_converter_chains(index, normalized_subtrees, target_filter="")
+        parallel_class_merges = _find_parallel_class_merges(
+            index, normalized_subtrees, siblings, dto_overlaps, converter_chains
+        )
         scoped_classes = [
             record
             for record in index.classes_by_fqn.values()
@@ -584,11 +1010,12 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             verb: str,
             net_loc: int,
             net_classes: int,
+            confidence_bonus: int = 0,
         ) -> None:
             if -net_loc < min_loc or step in seen:
                 return
             seen.add(step)
-            impact = max(-net_loc, 0) + 12 * max(-net_classes, 0)
+            impact = max(-net_loc, 0) + 12 * max(-net_classes, 0) + confidence_bonus
             candidates.append((phase_order, impact, net_loc, net_classes, verb, step))
 
         # Phase 1: Dead zero-caller suitcase methods (no unresolved external ABC base).
@@ -617,15 +1044,40 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 net_classes=0,
             )
 
-        # Phase 3: Single-consumer mixin/wrapper collapses (`collapse-mixin`, -1 class each).
+        # Phase 3: Single-consumer mixin/wrapper collapses (`collapse-mixin`, -1 class each)
+        # + horizontal hollow-subclass collapses + parallel twin-class merges.
+        phase3_dropped_specs: set[str] = set()
         for sc in single_consumer_collapses:
+            conf_bonus = (10 if sc.same_file else 0) + (6 if sc.external_ref_count == 0 else 0)
             _add_candidate(
                 3,
                 sc.chain_step(),
                 verb="collapse-mixin",
                 net_loc=sc.estimated_net_loc,
                 net_classes=sc.net_classes,
+                confidence_bonus=conf_bonus,
             )
+            phase3_dropped_specs.add(f"{sc.file_path}:{sc.local_qualname}")
+        for hc in hollow_subclass_collapses:
+            _add_candidate(
+                3,
+                hc.chain_step(),
+                verb="collapse-hollow-subclasses",
+                net_loc=hc.estimated_net_loc,
+                net_classes=hc.net_classes,
+                confidence_bonus=12,
+            )
+            phase3_dropped_specs.update(hc.target_specs)
+        for pm in parallel_class_merges:
+            _add_candidate(
+                3,
+                pm.chain_step(),
+                verb="merge-parallel-classes",
+                net_loc=pm.estimated_net_loc,
+                net_classes=pm.net_classes,
+                confidence_bonus=12,
+            )
+            phase3_dropped_specs.update(pm.drop_specs)
 
         # Phase 4: Net-negative shared-member and shared-method hoists (`extract-mixin`).
         for grid, hoist_blocks in (
@@ -636,6 +1088,13 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 continue
             for block, raw_step in grid.chain_step_pairs(hoist_blocks, limit=limit):
                 step_tuple = tuple(raw_step)
+                from_specs = (
+                    step_tuple[step_tuple.index("--from") + 1].split(",")
+                    if "--from" in step_tuple and step_tuple.index("--from") + 1 < len(step_tuple)
+                    else ()
+                )
+                if from_specs and sum(1 for spec in from_specs if spec not in phase3_dropped_specs) < 2:
+                    continue
                 _add_candidate(
                     4,
                     step_tuple,
@@ -655,6 +1114,8 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             "delete-member": 0,
             "inline-forwarder": 0,
             "collapse-mixin": 0,
+            "collapse-hollow-subclasses": 0,
+            "merge-parallel-classes": 0,
             "extract-mixin": 0,
         }
         steps: list[tuple[str, ...]] = []
@@ -788,6 +1249,10 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         ]
         dto_overlaps = find_dto_overlap_clusters(index, subtrees, target_filter="")
         converter_chains = find_converter_chains(index, subtrees, target_filter="")
+        hollow_subclass_collapses = _find_hollow_subclass_collapses(index, subtrees, siblings)
+        parallel_class_merges = _find_parallel_class_merges(
+            index, subtrees, siblings, dto_overlaps, converter_chains
+        )
         bypasses = _find_impl13_mro_bypasses(index, subtrees)
         monoliths = _find_top_monoliths(index, subtrees, min_lines=min_lines)
 
@@ -839,6 +1304,26 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 1,
                 f"{block.copies} duplicated declarations ({block.method_count} methods)",
                 block.command,
+            )
+        for hc in hollow_subclass_collapses:
+            _add_collapse(
+                "collapse_hollow_subclasses",
+                f"{hc.local_qualname} ({hc.subclass_count} hollow subclasses)",
+                hc.location,
+                hc.estimated_net_loc,
+                hc.net_classes,
+                f"executable codemod: collapses {hc.subclass_count} hollow leaf subclasses",
+                hc.command,
+            )
+        for pm in parallel_class_merges:
+            _add_collapse(
+                "merge_parallel_classes",
+                f"{pm.local_qualname} <- {', '.join(pm.drop_short_names[:4])}",
+                pm.location,
+                pm.estimated_net_loc,
+                pm.net_classes,
+                f"executable codemod: jaccard={pm.jaccard:.2f}, merges {len(pm.drop_specs)} twin class(es)",
+                pm.command,
             )
         for dto in dto_overlaps:
             if dto.estimated_removable_loc <= 0:

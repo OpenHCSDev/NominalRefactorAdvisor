@@ -121,6 +121,10 @@ from nominal_refactor_advisor.refactors.coincident_spelling import (
 from nominal_refactor_advisor.refactors.collapse_protocol import (
     CollapseProtocolOperation as CollapseProtocolOperation,
 )
+from nominal_refactor_advisor.refactors.horizontal_collapse import (
+    CollapseHollowSubclassesOperation as CollapseHollowSubclassesOperation,
+    MergeParallelClassesOperation as MergeParallelClassesOperation,
+)
 from nominal_refactor_advisor.refactors.erased_decode_record import (
     TypeErasedDecodeRecordOperation as TypeErasedDecodeRecordOperation,
 )

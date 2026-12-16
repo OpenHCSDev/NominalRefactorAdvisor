@@ -409,6 +409,57 @@ class _SuperCallFinder(ast.NodeVisitor):
         return
 
 
+_STANDARD_OVERRIDABLE_MEMBER_DECORATORS: frozenset[str] = frozenset(
+    {
+        "abstractmethod",
+        "cached_property",
+        "classmethod",
+        "deleter",
+        "final",
+        "overload",
+        "override",
+        "property",
+        "setter",
+        "staticmethod",
+    }
+)
+
+
+def _decorator_leaf_name(decorator: ast.expr) -> str:
+    match decorator:
+        case ast.Name(id=name):
+            return name
+        case ast.Attribute(attr=attr):
+            return attr
+        case ast.Call(func=ast.Name(id=name)):
+            return name
+        case ast.Call(func=ast.Attribute(attr=attr)):
+            return attr
+    return ""
+
+
+def _overlapping_nonstandard_decorator_refusal(
+    mixin: OverlapClass,
+    owner: OverlapClass,
+) -> str:
+    """Refuse when `mixin` and `owner` share a member name decorated with a cumulative/custom descriptor."""
+    owner_names = _declared_member_names(owner.node)
+    if not owner_names:
+        return ""
+    for stmt in FunctionDefinition.within(mixin.node.body):
+        if stmt.name not in owner_names:
+            continue
+        for dec in stmt.decorator_list:
+            leaf = _decorator_leaf_name(dec)
+            if leaf and leaf not in _STANDARD_OVERRIDABLE_MEMBER_DECORATORS:
+                return (
+                    f"`{mixin.qualname}.{stmt.name}` carries non-standard decorator `@{leaf}` "
+                    f"while `{owner.qualname}` also defines `{stmt.name}`; collapsing "
+                    f"`{mixin.qualname}` would silently drop cumulative/descriptor behavior."
+                )
+    return ""
+
+
 def _cooperative_super_override_refusal(
     mixin: OverlapClass,
     owner: OverlapClass,
@@ -979,6 +1030,14 @@ class _MixinNameRefCollector(_ScopedRefCollectorBase):
                     f"`{self._target}.{node.attr}` is accessed as a runtime class attribute from "
                     f"an external module at line {node.lineno}; collapsing `{self._target}` into "
                     f"`{self._owner_name}` would change runtime class identity or callers."
+                )
+                return
+            if self._mixin_members and node.attr not in self._mixin_members:
+                self.unsafe_ref = True
+                self.unsafe_reason = (
+                    f"`{self._target}.{node.attr}` accesses an inherited member on "
+                    f"`{self._target}` (which declares own members); rewriting to "
+                    f"`{self._promoted_base or self._owner_name}` would change `cls` and drop or alter fields."
                 )
                 return
             if self._can_rewrite_to_promoted_base(node.attr):
@@ -2159,9 +2218,19 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
             )
         owner = OverlapClass.for_symbol(snapshot, direct_subclasses[0].symbol)
 
+        if "__init_subclass__" in _declared_member_names(mixin.node):
+            raise NeedsInput(
+                f"`{mixin.qualname}` defines `__init_subclass__`; collapsing it into "
+                f"`{owner.qualname}` would drop `__init_subclass__` execution and class-header "
+                f"keyword handling for `{owner.qualname}` itself.",
+                NeededInput.PROOF,
+            )
         super_reason = _cooperative_super_override_refusal(mixin, owner)
         if super_reason:
             raise NeedsInput(super_reason, NeededInput.PROOF)
+        decorator_overlap_reason = _overlapping_nonstandard_decorator_refusal(mixin, owner)
+        if decorator_overlap_reason:
+            raise NeedsInput(decorator_overlap_reason, NeededInput.PROOF)
         owner_member_names = _declared_member_names(owner.node)
         if _declares_nonempty_slots(mixin.node) and (
             _dataclass_declares_slots(owner.node) or "__slots__" in owner_member_names

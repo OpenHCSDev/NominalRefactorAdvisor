@@ -106,6 +106,10 @@ from nominal_refactor_advisor.refactors.compose_bases import ComposeBasesOperati
 from nominal_refactor_advisor.refactors.rebase_class import RebaseClassOperation
 from nominal_refactor_advisor.refactors.bind_leading_arg import BindLeadingArgOperation
 from nominal_refactor_advisor.refactors.collapse_mixin import CollapseSingleConsumerMixinOperation
+from nominal_refactor_advisor.refactors.horizontal_collapse import (
+    CollapseHollowSubclassesOperation,
+    MergeParallelClassesOperation,
+)
 from nominal_refactor_advisor.refactors.function_operations import InlineForwarderOperation
 from nominal_refactor_advisor.refactors.merge_fact_pair import MergeFactPairOperation
 from nominal_refactor_advisor.refactors.twin_classes import MergeTwinClassesOperation
@@ -2640,6 +2644,70 @@ class CollapseMixinCodemodVerb(SingleOperationCodemodVerb):
     @classmethod
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
         return CollapseSingleConsumerMixinOperation(target=_qualified_rewrite_target(args.target_file, args.target_class))
+
+
+class CollapseHollowSubclassesCodemodVerb(SingleOperationCodemodVerb):
+    verb_name = "collapse-hollow-subclasses"
+    help_text = (
+        "Collapse hollow config-only (or single constant-getter) leaf subclasses into "
+        "parameterized Base(...) calls and delete the hollow subclasses (P158)"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target_file", help="Python file declaring the base class")
+        parser.add_argument("target_class", help="Qualname of the base class")
+        parser.add_argument(
+            "--targets",
+            nargs="+",
+            default=(),
+            help="Optional FILE:Class pairs to collapse (omit to auto-discover all hollow leaf subclasses)",
+        )
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        sub_targets = tuple(
+            _qualified_rewrite_target(spec.rsplit(":", 1)[0], spec.rsplit(":", 1)[1])
+            for spec in args.targets
+        )
+        return CollapseHollowSubclassesOperation(
+            target=_qualified_rewrite_target(args.target_file, args.target_class),
+            subclasses=sub_targets,
+        )
+
+
+class MergeParallelClassesCodemodVerb(SingleOperationCodemodVerb):
+    verb_name = "merge-parallel-classes"
+    help_text = (
+        "Merge one or more structurally parallel/duplicate sibling classes (same or cross-file) "
+        "onto one canonical owner class, rewriting all call sites, annotations, and imports"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument(
+            "--keep",
+            required=True,
+            help="Canonical class to keep, as FILE:Class",
+        )
+        parser.add_argument(
+            "--drop",
+            nargs="+",
+            required=True,
+            help="One or more duplicate classes to drop and merge into --keep, as FILE:Class",
+        )
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        keep_file, keep_cls = args.keep.rsplit(":", 1)
+        dup_targets = tuple(
+            _qualified_rewrite_target(spec.rsplit(":", 1)[0], spec.rsplit(":", 1)[1])
+            for spec in args.drop
+        )
+        return MergeParallelClassesOperation(
+            target=_qualified_rewrite_target(keep_file, keep_cls),
+            duplicates=dup_targets,
+        )
 
 
 class PromoteGuardedImportCodemodVerb(CodemodCliVerb):

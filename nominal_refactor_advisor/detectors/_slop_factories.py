@@ -765,8 +765,9 @@ class HorizontalSubclassExplosionDetector(_SlopFactoryDetector):
                 f"Base class `{cls.simple_name}` has horizontal subclass explosion: "
                 f"{len(hollow)}/{len(direct_concrete)} direct concrete subclasses are tiny hollow "
                 f"wrappers (<= {_CLASSITIS_MAX_HOLLOW_METHODS} method, <= {_CLASSITIS_MAX_HOLLOW_ATTRS} "
-                f"attrs), e.g. {sample_names}. Collapse hollow subclasses into a parameterized "
-                "instance, mixin, or declarative registration on the authority."
+                f"attrs), e.g. {sample_names}. Collapse hollow subclasses via "
+                f"`nra codemod collapse-hollow-subclasses {cls.file_path} {cls.qualname}` "
+                "(or into a parameterized instance, mixin, or declarative registration on the authority)."
             )
             evidence = (
                 SourceLocation(cls.file_path, cls.line, cls.qualname),
