@@ -1818,7 +1818,7 @@ def collapse_phantom_abc_operation(
     *,
     replacement_path: str | Path | None = None,
     replacement_class: str | None = None,
-    fallback_type: str | None = "Any",
+    fallback_type: str | None = None,
     rationale: str = "",
 ) -> CollapseProtocolOperation:
     """Build an atomic operation collapsing a dead, single-owner, or 0-subclass phantom ABC/Protocol."""
@@ -2870,9 +2870,9 @@ class CollapsePhantomAbcCodemodVerb(SingleOperationCodemodVerb):
         )
         parser.add_argument(
             "--fallback",
-            choices=("Any", "object", "none"),
-            default="Any",
-            help="Replacement type for 0-subclass typing-only phantom handles (default: Any; 'none' requires dead or concrete owner)",
+            choices=("none", "object", "Any"),
+            default="none",
+            help="Replacement type for 0-subclass typing-only handles (default: none — dead or concrete owner only; never silently emit Any)",
         )
 
     @classmethod

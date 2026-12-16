@@ -861,6 +861,53 @@ class _HollowRefCollector(_ModuleRefRewriteVisitor):
             )
 
 
+_DATACLASS_DECORATOR_NAMES: frozenset[str] = frozenset(
+    {"dataclass", "define", "frozen", "mutable", "attrs", "s"}
+)
+
+
+def _has_dataclass_decorator(node: ast.ClassDef) -> bool:
+    for dec in node.decorator_list:
+        head = ast.unparse(dec).split("(", 1)[0].rsplit(".", 1)[-1].strip()
+        if head in _DATACLASS_DECORATOR_NAMES:
+            return True
+    return False
+
+
+def _surviving_init_inheriting_subclasses(
+    snapshot: CodemodSourceSnapshot,
+    base: OverlapClass,
+    collapsed_symbols: frozenset[str],
+) -> tuple[str, ...]:
+    """Return qualnames of non-collapsed descendants that inherit `base.__init__`."""
+    index = snapshot.overlap_class_index
+    inheritors: list[str] = []
+    for sym in sorted(index.descendant_symbols(base.symbol)):
+        if sym in collapsed_symbols:
+            continue
+        sub_cls = OverlapClass.for_symbol(snapshot, sym)
+        if _class_init_node(sub_cls.node) is not None:
+            continue
+        if _has_dataclass_decorator(sub_cls.node):
+            continue
+        has_own_ancestor_init = False
+        for anc_sym in index.ancestor_symbols(sym):
+            if anc_sym == base.symbol or anc_sym not in index.classes_by_symbol:
+                continue
+            if base.symbol not in index.ancestor_symbols(anc_sym):
+                continue
+            anc_cls = OverlapClass.for_symbol(snapshot, anc_sym)
+            if (
+                _class_init_node(anc_cls.node) is not None
+                or _has_dataclass_decorator(anc_cls.node)
+            ):
+                has_own_ancestor_init = True
+                break
+        if not has_own_ancestor_init:
+            inheritors.append(sub_cls.qualname)
+    return tuple(inheritors)
+
+
 def _synthesize_base_parameterization_edits(
     *,
     snapshot: CodemodSourceSnapshot,
@@ -922,6 +969,11 @@ def _synthesize_base_parameterization_edits(
             NeededInput.SOURCE_CHANGE,
         )
 
+    collapsed_symbols = frozenset(spec.cls_obj.symbol for spec in specs)
+    surviving_inheritors = _surviving_init_inheriting_subclasses(
+        snapshot, base, collapsed_symbols
+    )
+
     indent = " " * (base.node.col_offset + 4)
     body_indent = f"{indent}    "
     param_chunks: list[str] = []
@@ -929,6 +981,13 @@ def _synthesize_base_parameterization_edits(
     for pname in all_param_names:
         supplied_by_all = all(pname in spec.supplied_param_names() for spec in specs)
         if shared_getter is not None and pname == shared_getter.name:
+            if surviving_inheritors:
+                raise NeedsInput(
+                    f"cannot synthesize required `__init__` parameter `{pname}` on `{base.qualname}`: "
+                    f"surviving non-collapsed subclass(es) {', '.join(surviving_inheritors)} "
+                    f"inherit `{base.qualname}.__init__` and would fail 0-arg construction.",
+                    NeededInput.PROOF,
+                )
             ann = shared_getter.return_annotation or "object"
             default_expr = ""
             field_target = f"_{pname}"
@@ -945,7 +1004,7 @@ def _synthesize_base_parameterization_edits(
 
         if default_expr:
             param_chunks.append(f"{pname}: {ann} = {default_expr}")
-        elif supplied_by_all:
+        elif supplied_by_all and not surviving_inheritors:
             param_chunks.append(f"{pname}: {ann}")
         else:
             param_chunks.append(f"{pname}: {ann} | None = None")

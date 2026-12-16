@@ -244,6 +244,7 @@ class _WrapperAstProbe(ShallowAstNodeProbe):
         self._ann_assign: ast.AnnAssign | None = None
         self._assign: ast.Assign | None = None
         self._imp_from: ast.ImportFrom | None = None
+        self._subscript_slice: ast.expr | None = None
         self._simple_attr: tuple[str, str] | None = None
         self._dec_name = ""
         self._follow_call = False
@@ -348,6 +349,11 @@ class _WrapperAstProbe(ShallowAstNodeProbe):
         self.visit(annotation)
         return self._ann_tag
 
+    def subscript_slice(self, node: ast.expr) -> ast.expr | None:
+        self._subscript_slice = None
+        self.visit(node)
+        return self._subscript_slice
+
     def sequence_elts(self, node: ast.AST) -> tuple[ast.expr, ...]:
         self._seq_elts = ()
         self.visit(node)
@@ -375,6 +381,7 @@ class _WrapperAstProbe(ShallowAstNodeProbe):
 
     def visit_Subscript(self, node: ast.Subscript) -> None:
         self._ann_tag = _WrapperAstProbe().annotation_tag(node.value)
+        self._subscript_slice = node.slice
 
     def visit_Constant(self, node: ast.Constant) -> None:
         self._is_const = True
@@ -2045,6 +2052,61 @@ class _ChainedEphemeralSite:
     caller_field_expr: Mapping[str, str]
 
 
+def _render_lifted_classvar_stmt(
+    const_stmt: ast.stmt,
+    *,
+    orig_const: str,
+    new_const: str,
+    wrapper_lines: Sequence[str],
+) -> list[str]:
+    """Lift a class-level constant to module scope, unwrapping any `ClassVar[...]` wrapper."""
+    s_ln = statement_start_line(const_stmt)
+    e_ln = _node_end_line(const_stmt)
+    raw_slice = list(wrapper_lines[s_ln - 1 : e_ln])
+    ann_stmt = _WrapperAstProbe().as_ann_assign(const_stmt)
+    if ann_stmt is not None and _is_classvar_annotation(ann_stmt.annotation):
+        inner_slice = _WrapperAstProbe().subscript_slice(ann_stmt.annotation)
+        if inner_slice is not None:
+            inner_text = _node_source_text(wrapper_lines, inner_slice)
+            raw_slice = _apply_span_replacements_to_block(
+                raw_slice,
+                s_ln,
+                (_SpanReplacement.for_node(ann_stmt.annotation, inner_text),),
+            )
+        else:
+            drop_span = _SpanReplacement(
+                start_line=_node_end_line(ann_stmt.target),
+                start_col=_node_end_col(ann_stmt.target),
+                end_line=_node_end_line(ann_stmt.annotation),
+                end_col=_node_end_col(ann_stmt.annotation),
+                text="",
+            )
+            raw_slice = _apply_span_replacements_to_block(raw_slice, s_ln, (drop_span,))
+    reindented = reindent_source_lines(raw_slice, "")
+    if new_const != orig_const:
+        reindented[0] = reindented[0].replace(orig_const, new_const, 1)
+    return reindented
+
+
+def _extract_class_body_attr_annotations(
+    cls_node: ast.ClassDef,
+    source_lines: Sequence[str],
+) -> dict[str, str]:
+    """Map non-ClassVar annotated class attributes to their annotation text."""
+    probe = _WrapperAstProbe()
+    anns: dict[str, str] = {}
+    for stmt in cls_node.body:
+        ann_stmt = probe.as_ann_assign(stmt)
+        if ann_stmt is None or _is_classvar_annotation(ann_stmt.annotation):
+            continue
+        if _is_initvar_annotation(ann_stmt.annotation) or _is_kw_only_sentinel(ann_stmt.annotation):
+            continue
+        fname = probe.name_id(ann_stmt.target)
+        if fname:
+            anns[fname] = _node_source_text(source_lines, ann_stmt.annotation)
+    return anns
+
+
 @dataclass(frozen=True)
 class _EphemeralHelperCollapsePlan(_WrapperCollapsePlan):
     """Mode 2: lift ephemeral single-caller wrapper methods into top-level functions."""
@@ -2077,13 +2139,14 @@ class _EphemeralHelperCollapsePlan(_WrapperCollapsePlan):
 
         rendered_blocks: list[list[str]] = []
         for orig_const, const_stmt in self.classvar_stmts:
-            new_const = self.const_name_map[orig_const]
-            s_ln = statement_start_line(const_stmt)
-            e_ln = _node_end_line(const_stmt)
-            raw_const_lines = reindent_source_lines(wrapper_lines[s_ln - 1 : e_ln], "")
-            if new_const != orig_const:
-                raw_const_lines[0] = raw_const_lines[0].replace(orig_const, new_const, 1)
-            rendered_blocks.append(raw_const_lines)
+            rendered_blocks.append(
+                _render_lifted_classvar_stmt(
+                    const_stmt,
+                    orig_const=orig_const,
+                    new_const=self.const_name_map[orig_const],
+                    wrapper_lines=wrapper_lines,
+                )
+            )
 
         for method in self.catalog.methods.values():
             fn_lines = _render_lifted_ephemeral_function(
@@ -2134,10 +2197,12 @@ class _EphemeralHelperCollapsePlan(_WrapperCollapsePlan):
             ctor_start = statement_start_line(lsite.ctor_stmt)
             ctor_end = _node_end_line(lsite.ctor_stmt)
             stmt_indent = " " * lsite.ctor_stmt.col_offset
-            ctor_replacements: list[str] = [
-                f"{stmt_indent}{local_var} = {expr_text}\n"
-                for _fname, local_var, expr_text in lsite.temp_local_bindings
-            ]
+            same_file_caller = self.caller_file_path == self.wrapper.file_path
+            ctor_replacements: list[str] = []
+            for fname, local_var, expr_text in lsite.temp_local_bindings:
+                ann_text = self.field_specs[fname].annotation_text if same_file_caller else ""
+                ann_suffix = f": {ann_text}" if ann_text else ""
+                ctor_replacements.append(f"{stmt_indent}{local_var}{ann_suffix} = {expr_text}\n")
             if not ctor_replacements and _removing_stmt_empties_block(self.caller_fn, lsite.ctor_stmt):
                 ctor_replacements = [f"{stmt_indent}pass\n"]
             edits.append(
@@ -2665,7 +2730,11 @@ def _build_owner_delegate_plan(
                 owner_passthrough_map[bf.spec.name] = passthrough
                 continue
             new_instance_attrs.add(bf.spec.name)
-            init_replacement_lines.append(f"{stmt_indent}self.{bf.spec.name} = {bf.expr_text}\n")
+            ann_text = bf.spec.annotation_text if owner.file_path == wrapper.file_path else ""
+            ann_suffix = f": {ann_text}" if ann_text else ""
+            init_replacement_lines.append(
+                f"{stmt_indent}self.{bf.spec.name}{ann_suffix} = {bf.expr_text}\n"
+            )
         if post_init_fn is not None:
             if len([*post_init_fn.args.posonlyargs, *post_init_fn.args.args]) != 1:
                 raise NeedsInput(
@@ -2887,8 +2956,10 @@ def _extract_readonly_init_fields(
     caller_lines: Sequence[str],
     wrapper_lines: Sequence[str],
     wrapper_name: str,
+    class_body_anns: Mapping[str, str] | None = None,
 ) -> tuple[_BoundFieldValue, ...]:
     """Extract read-only `self.<f> = <expr>` fields from a simple custom `__init__`."""
+    class_anns = class_body_anns or {}
     init_self_name, bound_params = _bind_init_call(
         init_fn, ctor_call, caller_lines, wrapper_lines, wrapper_name
     )
@@ -2918,7 +2989,11 @@ def _extract_readonly_init_fields(
                 f"`{wrapper_name}.__init__` reads `self` while computing `self.{fname}`.",
                 NeededInput.PROOF,
             )
-        ann_text = _node_source_text(wrapper_lines, st_ann) if st_ann is not None else ""
+        ann_text = (
+            _node_source_text(wrapper_lines, st_ann)
+            if st_ann is not None
+            else class_anns.get(fname, "")
+        )
         rhs_name = probe.name_id(rhs)
         if rhs_name and rhs_name in bound_params:
             pexpr, ptext, pann = bound_params[rhs_name]
@@ -3131,13 +3206,21 @@ def _build_ephemeral_helper_plan(
     dc_fields: tuple[_WrapperFieldSpec, ...] = (
         _extract_dataclass_fields(wrapper.node, wrapper_lines) if is_dc else ()
     )
+    class_body_anns = (
+        {} if is_dc else _extract_class_body_attr_annotations(wrapper.node, wrapper_lines)
+    )
 
     def _bind_site_call(ctor_call: ast.Call) -> tuple[_BoundFieldValue, ...]:
         if is_dc:
             return _bind_dataclass_call(dc_fields, ctor_call, caller_lines, wrapper_lines, wrapper_simple)
         if init_fn is not None:
             return _extract_readonly_init_fields(
-                init_fn, ctor_call, caller_lines, wrapper_lines, wrapper_simple
+                init_fn,
+                ctor_call,
+                caller_lines,
+                wrapper_lines,
+                wrapper_simple,
+                class_body_anns=class_body_anns,
             )
         if ctor_call.args or ctor_call.keywords:
             raise NeedsInput(

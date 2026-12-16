@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 import json
 from pathlib import Path
+import re
 from typing import ClassVar
 
 from nominal_refactor_advisor.analysis_scope import AnalysisContextRootResolver
@@ -832,6 +833,29 @@ def _module_reaches_ignoring_edge(
     return False
 
 
+def _owner_wraps_protocol(
+    index: RepositoryQueryIndex,
+    owner_fqn: str,
+    proto_short_name: str,
+) -> bool:
+    """True when `owner_fqn` (or an ancestor) holds a field or `__init__` parameter typed with `proto_short_name`."""
+    word_re = re.compile(rf"\b{re.escape(proto_short_name)}\b")
+    for anc_fqn in index.c3_mro(owner_fqn):
+        anc = index.classes_by_fqn.get(anc_fqn)
+        if anc is None:
+            continue
+        for _mname, type_expr, _resolved in anc.member_types:
+            if type_expr and word_re.search(type_expr):
+                return True
+        for _fname, ftype, _default in anc.dataclass_fields:
+            if ftype and word_re.search(ftype):
+                return True
+        for sig in anc.member_signatures("__init__"):
+            if word_re.search(sig):
+                return True
+    return False
+
+
 def _find_phantom_abc_collapses(
     index: RepositoryQueryIndex,
     subtrees: Sequence[str],
@@ -1032,6 +1056,8 @@ def _find_phantom_abc_collapses(
             if len(roots) != 1:
                 continue
             owner_rec = roots[0]
+            if is_proto and _owner_wraps_protocol(index, owner_rec.fqn, cls_rec.short_name):
+                continue
             # Skip abstract-only phantom trees so leaf phantoms collapse first in Round 1.
             subtree_recs = (owner_rec, *index.all_subclasses(owner_rec.fqn))
             if all(_inspect_contract(sub)[0] for sub in subtree_recs):
@@ -1101,6 +1127,8 @@ def _find_phantom_abc_collapses(
             continue
         if len(structural_roots) == 1:
             owner_rec = structural_roots[0]
+            if is_proto and _owner_wraps_protocol(index, owner_rec.fqn, cls_rec.short_name):
+                continue
             owner_mod = owner_rec.owner_module
             contract_mod = cls_rec.owner_module
             drop_owner_edge = (
@@ -1133,11 +1161,10 @@ def _find_phantom_abc_collapses(
             continue
 
         # 0-subclass, 0-satisfier typing-only phantom handle -> `Any` + `cast()` unwrap.
-        if "type_test" in ref_kinds or cls_rec.fqn in init_reexported_fqns:
-            continue
-        if not is_proto and not req_all:
-            continue
-        _append_phantom_row("phantom_handle", "", same_file=True)
+        # Never emit 0-subclass referenced Protocol/ABC handles that lack a concrete
+        # covering owner: those include foreign-boundary Protocols (torch/vLLM/HF), and
+        # collapsing them would erase nominal contracts into `typing.Any` (76951).
+        continue
 
     rows.sort(
         key=lambda row: (
