@@ -299,7 +299,9 @@ def _fork_map_batches(
                         max_child_kib = child_kib
                     chunk_results.extend(value)
     except BaseException:
+        child_pids: list[int] = []
         for fd, (_offset, pid, _buf) in list(children.items()):
+            child_pids.append(pid)
             try:
                 os.close(fd)
             except OSError:
@@ -308,6 +310,7 @@ def _fork_map_batches(
                 os.kill(pid, signal.SIGTERM)
             except ProcessLookupError:
                 pass
+        for pid in child_pids:
             try:
                 os.waitpid(pid, 0)
             except ChildProcessError:

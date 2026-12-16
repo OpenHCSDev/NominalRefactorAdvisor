@@ -26,6 +26,8 @@ import logging
 import os
 import queue
 import signal
+import socket
+import subprocess
 import sys
 import threading
 import time
@@ -53,6 +55,7 @@ from zmqruntime.messages import (
 )
 from zmqruntime.runner import serve_forever
 
+from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.detectors._base import IssueDetector
 from nominal_refactor_advisor.heavy_run_client import HeavyRun, HeavyRunConfig
 from nominal_refactor_advisor.heavy_run_messages import (
@@ -74,13 +77,13 @@ from nominal_refactor_advisor.heavy_run_zygote import (
     ZygoteCommand,
     ZygoteReply,
     ZygoteReplyTarget,
-    start_zygote,
+    run_zygote,
 )
 from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.operation_receipts import ReceiptJournal
 from nominal_refactor_advisor.resident_analyzer import (
     ResidentAnalyzer,
-    start_resident_analyzer,
+    run_resident_analyzer,
 )
 from nominal_refactor_advisor.resident_store import (
     ExecutionArgv,
@@ -123,15 +126,70 @@ def _run_in_resident_process(request: HeavyRequest) -> HeavyAnswer:
         return HeavyAnswer.capture(request.invoke)
 
 
+def _serve_zygote_fd(fd: int) -> None:
+    """Entry point for a spawned single-threaded `Zygote` worker process."""
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    run_zygote(
+        Connection(fd),
+        _run_in_this_process,
+        HeavyAnswer.failed,
+        HeavyRunServer._warm_zygote,
+    )
+
+
+def _serve_resident_fd(fd: int) -> None:
+    """Entry point for a spawned single-threaded `ResidentAnalyzer` worker process."""
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    run_resident_analyzer(
+        Connection(fd),
+        _run_in_resident_process,
+        HeavyAnswer.failed,
+        HeavyRunServer._warm_resident,
+    )
+
+
+def _spawn_worker_process(
+    entrypoint: str,
+) -> tuple[subprocess.Popen[bytes], Connection]:
+    """Spawn a clean single-threaded worker over a socketpair without forking live threads."""
+    server_sock, worker_sock = socket.socketpair()
+    server_fd = server_sock.detach()
+    worker_fd = worker_sock.detach()
+    worker_signals = {signal.SIGUSR1, signal.SIGUSR2}
+    previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, worker_signals)
+    try:
+        proc = subprocess.Popen(
+            ChildSearchPath.this_package().isolated_argv(
+                f"from nominal_refactor_advisor.heavy_run_server import {entrypoint}; {entrypoint}({worker_fd})",
+            ),
+            stdin=subprocess.DEVNULL,
+            pass_fds=(worker_fd,),
+            close_fds=True,
+            env=ChildSearchPath.this_package().environment(),
+            start_new_session=True,
+        )
+    except BaseException:
+        os.close(server_fd)
+        raise
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+        os.close(worker_fd)
+    return proc, Connection(server_fd)
+
+
 @dataclass
 class _WorkerBackend:
-    """One child worker process (either the fork `Zygote` or the shared `ResidentAnalyzer`)."""
+    """One spawned child worker process (either the fork `Zygote` or a `ResidentAnalyzer`)."""
 
     name: str
-    starter: Callable[[], tuple[int, Connection]]
-    pid: int
+    starter: Callable[[], tuple[subprocess.Popen[bytes], Connection]]
+    proc: subprocess.Popen[bytes]
     conn: Connection
     dead: bool = False
+
+    @property
+    def pid(self) -> int:
+        return self.proc.pid
 
     def send(self, command: ZygoteCommand[HeavyRequest, HeavyAnswer]) -> bool:
         try:
@@ -140,20 +198,41 @@ class _WorkerBackend:
             return False
         return True
 
+    @staticmethod
+    def _kill_process_group(pid: int) -> None:
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    @classmethod
+    def reap_process(cls, proc: subprocess.Popen[bytes], *, timeout: float = 2.0) -> None:
+        if proc.poll() is not None:
+            return
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            cls._kill_process_group(proc.pid)
+            try:
+                proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                pass
+
     def respawn(self) -> None:
-        old_pid, old_conn = self.pid, self.conn
+        old_proc, old_conn = self.proc, self.conn
         try:
             old_conn.close()
         except OSError:
             pass
-        try:
-            os.waitpid(old_pid, os.WNOHANG)
-        except ChildProcessError:
-            pass
-        self.pid, self.conn = self.starter()
+        self.reap_process(old_proc)
+        self.proc, self.conn = self.starter()
         self.dead = False
 
     def terminate_wedged(self, execution_id: str, timeout_seconds: float) -> None:
+        self.dead = True
         logging.getLogger(__name__).error(
             "%s PID %d did not respond to InterruptJob(%s) within %.1fs; terminating it",
             self.name,
@@ -161,23 +240,14 @@ class _WorkerBackend:
             execution_id,
             timeout_seconds,
         )
-        try:
-            os.killpg(self.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            try:
-                os.kill(self.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+        self._kill_process_group(self.pid)
         try:
             self.conn.close()
         except OSError:
             pass
 
     def reap_and_close(self) -> None:
-        try:
-            os.waitpid(self.pid, 0)
-        except ChildProcessError:
-            pass
+        self.reap_process(self.proc)
         try:
             self.conn.close()
         except OSError:
@@ -207,8 +277,13 @@ class _WorkerTarget(ABC):
     @abstractmethod
     def on_job_completed(self, execution_id: str) -> None: ...
 
+    def on_worker_ready(self, execution_id: str) -> None:
+        del execution_id
+
     @abstractmethod
-    def on_backend_died(self, backend: _WorkerBackend) -> None: ...
+    def on_backend_died(
+        self, backend: _WorkerBackend, dead_proc: subprocess.Popen[bytes]
+    ) -> None: ...
 
     @abstractmethod
     def terminate_wedged(self, execution_id: str, timeout_seconds: float) -> None: ...
@@ -241,7 +316,10 @@ class _ZygoteTarget(_WorkerTarget):
     def on_job_completed(self, execution_id: str) -> None:
         return None
 
-    def on_backend_died(self, backend: _WorkerBackend) -> None:
+    def on_backend_died(
+        self, backend: _WorkerBackend, dead_proc: subprocess.Popen[bytes]
+    ) -> None:
+        del backend, dead_proc
         return None
 
     def terminate_wedged(self, execution_id: str, timeout_seconds: float) -> None:
@@ -256,10 +334,11 @@ class _ZygoteTarget(_WorkerTarget):
 
 @dataclass
 class _ResidentSlot:
-    """One pre-forked single-threaded `ResidentAnalyzer` worker slot."""
+    """One spawned single-threaded `ResidentAnalyzer` worker slot."""
 
     backend: _WorkerBackend
     _active_job_id: str = ""
+    _reclaiming_job_id: str = ""
     started_at: float = 0.0
     last_repository: str = ""
     caller: ProcessIdentity | None = None
@@ -270,11 +349,18 @@ class _ResidentSlot:
         return bool(self._active_job_id)
 
     @property
+    def is_occupied(self) -> bool:
+        return bool(self._active_job_id or self._reclaiming_job_id)
+
+    @property
     def is_idle(self) -> bool:
-        return not self._active_job_id
+        return not self.is_occupied
 
     def owns(self, execution_id: str) -> bool:
         return self._active_job_id == execution_id
+
+    def owns_reclaim(self, execution_id: str) -> bool:
+        return self._reclaiming_job_id == execution_id or self._active_job_id == execution_id
 
     def assign(
         self,
@@ -283,6 +369,7 @@ class _ResidentSlot:
         caller: ProcessIdentity | None = None,
     ) -> None:
         self._active_job_id = execution_id
+        self._reclaiming_job_id = ""
         self.started_at = time.monotonic()
         self.last_repository = repository
         self.caller = caller
@@ -301,8 +388,15 @@ class _ResidentSlot:
         if self.interrupted_at == 0.0:
             self.interrupted_at = time.monotonic()
 
+    def begin_reclaim(self) -> None:
+        self._reclaiming_job_id = self._active_job_id
+        self._active_job_id = ""
+        self.caller = None
+        self.interrupted_at = 0.0
+
     def release(self) -> None:
         self._active_job_id = ""
+        self._reclaiming_job_id = ""
         self.caller = None
         self.interrupted_at = 0.0
 
@@ -328,7 +422,7 @@ class _ResidentPool(_WorkerTarget):
         return bool(self._pending)
 
     def _active_count(self) -> int:
-        return sum(1 for slot in self._slots if slot.is_busy)
+        return sum(1 for slot in self._slots if slot.is_occupied)
 
     def _memory_permits_additional_worker(self) -> bool:
         try:
@@ -417,12 +511,23 @@ class _ResidentPool(_WorkerTarget):
     def on_job_completed(self, execution_id: str) -> None:
         for slot in self._slots:
             if slot.owns(execution_id):
-                slot.release()
+                slot.begin_reclaim()
                 break
         self._last_reported_ahead.pop(execution_id, None)
         self.drain()
 
-    def on_backend_died(self, backend: _WorkerBackend) -> None:
+    def on_worker_ready(self, execution_id: str) -> None:
+        for slot in self._slots:
+            if slot.owns_reclaim(execution_id):
+                slot.release()
+                break
+        self.drain()
+
+    def on_backend_died(
+        self, backend: _WorkerBackend, dead_proc: subprocess.Popen[bytes]
+    ) -> None:
+        if backend.proc is not dead_proc:
+            return
         for slot in self._slots:
             if slot.backend is backend:
                 slot.release()
@@ -549,27 +654,20 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
     def __init__(self) -> None:
         self._lifetime = CoordinatorLifetime.running()
         code_identity()
-        zygote_starter = partial(
-            start_zygote, _run_in_this_process, HeavyAnswer.failed, self._warm_zygote
-        )
-        resident_starter = partial(
-            start_resident_analyzer,
-            _run_in_resident_process,
-            HeavyAnswer.failed,
-            self._warm_resident,
-        )
-        zygote_pid, zygote_conn = zygote_starter()
+        zygote_starter = partial(_spawn_worker_process, _serve_zygote_fd.__name__)
+        resident_starter = partial(_spawn_worker_process, _serve_resident_fd.__name__)
+        zygote_proc, zygote_conn = zygote_starter()
         self._zygote_backend = _WorkerBackend(
-            Zygote.__name__, zygote_starter, zygote_pid, zygote_conn
+            Zygote.__name__, zygote_starter, zygote_proc, zygote_conn
         )
         resident_backends: list[_WorkerBackend] = []
         for idx in range(self.resident_worker_count):
-            r_pid, r_conn = resident_starter()
+            r_proc, r_conn = resident_starter()
             resident_backends.append(
                 _WorkerBackend(
                     f"{ResidentAnalyzer.__name__}-{idx}",
                     resident_starter,
-                    r_pid,
+                    r_proc,
                     r_conn,
                 )
             )
@@ -623,7 +721,7 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
     ) -> None:
         threading.Thread(
             target=self._receive_answers,
-            args=(backend, target, backend.conn, backend.pid),
+            args=(backend, target, backend.proc, backend.conn),
             daemon=True,
         ).start()
 
@@ -757,13 +855,23 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
             target.on_job_completed(execution_id)
         return True
 
+    def _dispatch_worker_ready(self, execution_id: str) -> bool:
+        with self._sending:
+            if self._stopping:
+                return False
+            self._resident_pool.on_worker_ready(execution_id)
+        return True
+
     def _dispatch_backend_died(
-        self, target: _WorkerTarget, backend: _WorkerBackend
+        self,
+        target: _WorkerTarget,
+        backend: _WorkerBackend,
+        dead_proc: subprocess.Popen[bytes],
     ) -> bool:
         with self._sending:
             if self._stopping:
                 return False
-            target.on_backend_died(backend)
+            target.on_backend_died(backend, dead_proc)
         return True
 
     @staticmethod
@@ -899,13 +1007,14 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         self,
         backend: _WorkerBackend,
         target: _WorkerTarget,
+        proc: subprocess.Popen[bytes],
         conn: Connection,
-        backend_pid: int,
     ) -> None:
         """Hand each answer a backend sends to the thread waiting for it; when a backend
         exits unexpectedly, fail only the jobs sent to that dead backend and mark it for
         respawn on the next request instead of permanently bricking the server."""
 
+        backend_pid = proc.pid
         try:
             while True:
                 reply: ZygoteReply[HeavyAnswer] = conn.recv()
@@ -928,11 +1037,8 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
             for waiting in to_fail:
                 if not waiting.done():
                     waiting.set_exception(gone)
-            self._commands.put(partial(self._dispatch_backend_died, target, backend))
-            try:
-                os.waitpid(backend_pid, os.WNOHANG)
-            except ChildProcessError:
-                pass
+            self._commands.put(partial(self._dispatch_backend_died, target, backend, proc))
+            _WorkerBackend.reap_process(proc)
 
     def job_completed(self, job_id: str, answer: HeavyAnswer) -> None:
         with self._cancel_lock:
@@ -943,6 +1049,9 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         self._resolve_waiting(waiting, answer)
         if target is not None:
             self._commands.put(partial(self._dispatch_job_completed, target, job_id))
+
+    def worker_ready(self, job_id: str) -> None:
+        self._commands.put(partial(self._dispatch_worker_ready, job_id))
 
     def job_progressed(self, job_id: str, progress: HeavyRunProgress) -> None:
         record = self.active_executions.get(job_id)

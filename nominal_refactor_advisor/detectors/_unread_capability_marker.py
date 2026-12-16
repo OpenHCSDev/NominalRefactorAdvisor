@@ -18,7 +18,7 @@ from nominal_refactor_advisor.ast_tools import (
 from nominal_refactor_advisor.class_index import CompactModuleClassHeader
 from nominal_refactor_advisor.detectors._base import DetectorConfig
 from nominal_refactor_advisor.detectors._relocation_escapes import (
-    FileScopedEscapeDetector,
+    ScanJoinedEscapeDetector,
 )
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, _listed
 from nominal_refactor_advisor.models import RefactorFinding
@@ -91,7 +91,7 @@ class ClassNameUses:
 
 
 class UnreadCapabilityMarkerDetector(
-    FileScopedEscapeDetector[RestatingSite, ModuleNameUses, ClassNameUses],
+    ScanJoinedEscapeDetector[RestatingSite, ModuleNameUses, ClassNameUses],
     PrimaryEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
     ClassFamilyAuthorityConcept,
