@@ -32,24 +32,51 @@ from nominal_refactor_advisor.query_verbs.sinks import _InterproceduralCallResol
 _COMMAND_KEY_ATTRS: tuple[str, ...] = (
     "verb_name",
     "command_name",
+    "command_id",
     "subcommand",
     "cli_name",
     "tool_name",
     "action_name",
-    "declared_name",
+)
+_ALLOWED_REGISTRY_KEYS: frozenset[str] = frozenset(
+    (*_COMMAND_KEY_ATTRS, "name", "method_name")
 )
 _COMMAND_HOOK_METHODS: tuple[str, ...] = (
     "execute",
     "execute_one",
     "execute_for_siblings",
+    "execute_on_snapshot",
+    "build_operation",
+    "build_operations",
     "run",
     "handle",
     "dispatch",
     "invoke",
     "apply",
+    "called",
+    "posted",
+)
+_COMMAND_SURFACE_METHODS: frozenset[str] = frozenset(
+    {
+        "add_parser",
+        "add_arguments",
+        "from_arguments",
+        "invocation",
+        "context_bindings",
+        "descriptor",
+        "configure_parser",
+    }
 )
 _SETUP_METHOD_NAMES: frozenset[str] = frozenset(
-    {"configure_parser", "configure_example_parser", "add_arguments", "build_mcp_argv"}
+    {
+        "configure_parser",
+        "configure_example_parser",
+        "add_arguments",
+        "add_parser",
+        "build_mcp_argv",
+        "descriptor",
+        "schema",
+    }
 )
 _QUOTED_STR_RE = re.compile(r"""['"]([^'"]+)['"]""")
 _ASSIGN_STR_RE = re.compile(r"""=\s*['"]([^'"]+)['"]""")
@@ -119,6 +146,17 @@ class _SupersededPair:
     cross_repo: bool = False
 
 
+def _mro_records(
+    index: RepositoryQueryIndex,
+    class_fqn: str,
+) -> tuple[QueryClassRecord, ...]:
+    return tuple(
+        rec
+        for fqn in index.c3_mro(class_fqn)
+        if (rec := index.classes_by_fqn.get(fqn)) is not None
+    )
+
+
 def _extract_attr_literal(cls_rec: QueryClassRecord, attr_names: Sequence[str]) -> str:
     for attr in attr_names:
         member = cls_rec.member_named(attr)
@@ -130,12 +168,26 @@ def _extract_attr_literal(cls_rec: QueryClassRecord, attr_names: Sequence[str]) 
     return ""
 
 
-def _extract_command_prefix(cls_rec: QueryClassRecord) -> str:
-    member = cls_rec.member_named("command_prefix")
-    if member is None:
-        return ""
-    tokens = _QUOTED_STR_RE.findall(member[3])
-    return ":".join(tokens)
+def _extract_mro_attr_literal(
+    mro_recs: Sequence[QueryClassRecord],
+    attr_names: Sequence[str],
+) -> str:
+    for rec in mro_recs:
+        val = _extract_attr_literal(rec, attr_names)
+        if val:
+            return val
+    return ""
+
+
+def _extract_mro_command_prefix(mro_recs: Sequence[QueryClassRecord]) -> str:
+    for rec in mro_recs:
+        member = rec.member_named("command_prefix")
+        if member is None:
+            continue
+        tokens = _QUOTED_STR_RE.findall(member[3])
+        if tokens:
+            return ":".join(tokens)
+    return ""
 
 
 def _concrete_hook_scopes(cls_rec: QueryClassRecord) -> tuple[str, ...]:
@@ -158,13 +210,53 @@ def _concrete_hook_scopes(cls_rec: QueryClassRecord) -> tuple[str, ...]:
     return tuple(preferred or fallback)
 
 
-def _family_has_command_surface(cls_rec: QueryClassRecord) -> bool:
-    if not cls_rec.is_nominal_family:
+def _concrete_hook_scopes_for_member(
+    index: RepositoryQueryIndex,
+    sub_rec: QueryClassRecord,
+    root_fqn: str,
+) -> tuple[str, ...]:
+    """Resolve concrete execution hook scopes on `sub_rec` or its nearest base below `root_fqn`."""
+    direct = _concrete_hook_scopes(sub_rec)
+    if direct:
+        return direct
+    for ancestor_fqn in index.c3_mro(sub_rec.fqn)[1:]:
+        if ancestor_fqn == root_fqn:
+            break
+        ancestor = index.classes_by_fqn.get(ancestor_fqn)
+        if ancestor is None:
+            continue
+        inherited = _concrete_hook_scopes(ancestor)
+        if inherited:
+            return inherited
+    return ()
+
+
+def _command_family_key_attrs(mro_recs: Sequence[QueryClassRecord]) -> tuple[str, ...]:
+    """Return explicit command key attribute names declared across `mro_recs`, if any."""
+    member_names = {member[0] for rec in mro_recs for member in rec.members}
+    if not any(hook in member_names for hook in _COMMAND_HOOK_METHODS):
+        return ()
+    reg_key = _extract_mro_attr_literal(mro_recs, ("__registry_key__",))
+    if reg_key in _ALLOWED_REGISTRY_KEYS and reg_key in member_names:
+        return (reg_key, *_COMMAND_KEY_ATTRS)
+    matched = tuple(key for key in _COMMAND_KEY_ATTRS if key in member_names)
+    return matched
+
+
+def _is_declared_command_family(
+    index: RepositoryQueryIndex,
+    base_rec: QueryClassRecord,
+    mro_recs: Sequence[QueryClassRecord],
+) -> bool:
+    """True when a `DeclaredFamily` root exposes both a CLI/tool surface and an execution hook."""
+    if not base_rec.is_nominal_family:
         return False
-    member_names = {member[0] for member in cls_rec.members}
-    has_key = any(key in member_names for key in _COMMAND_KEY_ATTRS)
-    has_hook = any(hook in member_names for hook in _COMMAND_HOOK_METHODS)
-    return has_key and has_hook
+    member_names = {member[0] for rec in mro_recs for member in rec.members}
+    if not any(hook in member_names for hook in _COMMAND_HOOK_METHODS):
+        return False
+    if not any(surface in member_names for surface in _COMMAND_SURFACE_METHODS):
+        return False
+    return bool(index.family_member_names(base_rec))
 
 
 def _make_candidate(
@@ -214,19 +306,46 @@ def discover_entrypoint_candidates(
                 )
             )
 
-    # 2. Nominal command-family concrete subclasses (e.g. `QueryVerb`, `CliCommand`, `ToolRequest`)
-    for base_fqn, base_rec in sorted(index.classes_by_fqn.items()):
-        if not _family_has_command_surface(base_rec):
+    # 2. Nominal command-family concrete subclasses (QueryVerb, CodemodCliVerb, _FastSubcommand,
+    #    _McpToolHandler, DeclaredFamily CliCommand / ToolRequest, etc.), root-most first.
+    accepted_family_roots: set[str] = set()
+    ordered_classes = sorted(
+        index.classes_by_fqn.items(),
+        key=lambda item: (len(index.c3_mro(item[0])), item[0]),
+    )
+    for base_fqn, base_rec in ordered_classes:
+        mro_fqns = index.c3_mro(base_fqn)
+        if any(ancestor in accepted_family_roots for ancestor in mro_fqns[1:]):
             continue
-        prefix = _extract_command_prefix(base_rec) or base_rec.short_name
-        subs = index.all_subclasses(base_fqn)
-        for sub in sorted(subs, key=lambda rec: rec.fqn):
-            if sub.is_abstract:
-                continue
-            key_val = _extract_attr_literal(sub, _COMMAND_KEY_ATTRS)
-            if not key_val:
-                continue
-            scopes = _concrete_hook_scopes(sub)
+        mro_recs = _mro_records(index, base_fqn)
+        key_attrs = _command_family_key_attrs(mro_recs)
+        is_declared = False if key_attrs else _is_declared_command_family(index, base_rec, mro_recs)
+        if not key_attrs and not is_declared:
+            continue
+
+        prefix = _extract_mro_command_prefix(mro_recs) or base_rec.short_name
+        family_members: list[tuple[str, QueryClassRecord]] = []
+        if is_declared:
+            for wire_name, member_fqn in sorted(index.family_member_names(base_rec).items()):
+                sub = index.classes_by_fqn.get(member_fqn)
+                if sub is None:
+                    continue
+                if sub.is_abstract or sub.fqn == base_fqn:
+                    continue
+                family_members.append((wire_name, sub))
+        else:
+            for sub in sorted(index.all_subclasses(base_fqn), key=lambda rec: rec.fqn):
+                if sub.is_abstract:
+                    continue
+                key_val = _extract_mro_attr_literal(_mro_records(index, sub.fqn), key_attrs)
+                if key_val:
+                    family_members.append((key_val, sub))
+
+        if not family_members:
+            continue
+        accepted_family_roots.add(base_fqn)
+        for key_val, sub in family_members:
+            scopes = _concrete_hook_scopes_for_member(index, sub, base_fqn)
             if not scopes:
                 continue
             src_path = index.module_source_path(sub.owner_module)

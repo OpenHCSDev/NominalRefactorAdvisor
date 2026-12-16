@@ -18,7 +18,7 @@ from typing import ClassVar, Protocol, cast
 from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.ghost_telemetry import record_ghost_hit
-from nominal_refactor_advisor.runtime_layout import RuntimeRef
+from nominal_refactor_advisor.runtime_layout import RuntimeLayout, RuntimeRef
 
 
 class _CliQueryModule(Protocol):
@@ -64,7 +64,12 @@ class _FastSubcommand(ABC, metaclass=AutoRegisterMeta):
     __registry__: ClassVar[dict[str, type[_FastSubcommand]]]
     __registry_key__ = "name"
     __skip_if_no_key__ = True
+    command_prefix: ClassVar[tuple[str, ...]] = ("nra", "cli")
     name: ClassVar[str]
+
+    @classmethod
+    def delegate_unmanaged_runtime(cls, running: RuntimeRef, argv: Sequence[str]) -> None:
+        _exec_published_runtime_if_installed(running, argv)
 
     @staticmethod
     @abstractmethod
@@ -91,6 +96,11 @@ class _VerifySubcommand(_FastSubcommand):
 
 class _RuntimeInstallSubcommand(_FastSubcommand):
     """Commands sharing the runtime publication payload."""
+
+    @classmethod
+    def delegate_unmanaged_runtime(cls, running: RuntimeRef, argv: Sequence[str]) -> None:
+        del running, argv
+        return
 
     @staticmethod
     def module() -> _CliInstallModule:
@@ -249,17 +259,42 @@ def _run_full_cli_in_process() -> int:
         cli_module.flush_family_sqlite_stores()
 
 
+def _exec_published_runtime_if_installed(
+    running: RuntimeRef,
+    argv: Sequence[str],
+) -> None:
+    """Delegate bare `nra` from another app's venv (missing `nra-runtime.json`) to the
+    host's published NRA runtime when one is installed.
+    """
+    if running.manifest_path.is_file():
+        return
+    if not Path(__file__).resolve().is_relative_to(running.root):
+        return
+    layout = RuntimeLayout.default()
+    if not layout.current.exists():
+        return
+    published = layout.current_ref()
+    if published.root == running.root:
+        return
+    launcher = published.script("nra")
+    if launcher.is_file():
+        os.execv(str(launcher), [str(launcher), *argv])
+
+
 def process_main() -> int:
     """Run a fast subcommand, submit standard `--diff-base` via the thin client, or delegate to the full NRA CLI."""
-
-    subcommand = _FastSubcommand.__registry__.get(sys.argv[1]) if len(sys.argv) >= 2 else None
+    raw_argv = tuple(sys.argv[1:])
+    running = RuntimeRef.running()
+    subcommand = _FastSubcommand.__registry__.get(raw_argv[0]) if raw_argv else None
     if subcommand is not None:
-        code = subcommand.run(sys.argv[2:])
+        subcommand.delegate_unmanaged_runtime(running, raw_argv)
+        record_ghost_hit(f"nra:cli:{subcommand.name}", repo="NominalRefactorAdvisor")
+        code = subcommand.run(raw_argv[1:])
         sys.stdout.flush()
         sys.stderr.flush()
         raise SystemExit(code)
 
-    raw_argv = tuple(sys.argv[1:])
+    _exec_published_runtime_if_installed(running, raw_argv)
     if (
         not _HELP_FLAGS.intersection(raw_argv)
         and any(token == "--diff-base" or token.startswith("--diff-base=") for token in raw_argv)
@@ -271,6 +306,7 @@ def process_main() -> int:
             fallback=_run_full_cli_in_process,
         )
         if thin_code is not None:
+            record_ghost_hit("nra:cli:diff_base", repo="NominalRefactorAdvisor")
             sys.stdout.flush()
             sys.stderr.flush()
             os._exit(thin_code)

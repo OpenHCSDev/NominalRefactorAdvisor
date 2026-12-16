@@ -29,6 +29,7 @@ from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.heavy_run_reservations import HeavyAuditLane, HostMemory
+from nominal_refactor_advisor.ghost_telemetry import record_ghost_hit
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
 from nominal_refactor_advisor.cli import main as run_nra_cli_main
 from nominal_refactor_advisor.codemod_cli import (
@@ -702,6 +703,7 @@ class _McpToolHandler(ABC, metaclass=AutoRegisterMeta):
 
     __registry__: ClassVar[dict[str, type[_McpToolHandler]]]
     __registry_key__: ClassVar[str] = "tool_name"
+    command_prefix: ClassVar[tuple[str, ...]] = ("nra", "mcp")
     tool_name: ClassVar[str]
 
     @classmethod
@@ -1157,6 +1159,7 @@ class _ToolsCallMethodHandler(_McpMethodHandler):
         arg_map = _JsonValueAdapter.decode(params.get("arguments")).as_optional_mapping(
             "Tool 'arguments'"
         )
+        record_ghost_hit(f"nra:mcp:{handler_cls.tool_name}", repo="NominalRefactorAdvisor")
         return handler_cls.execute(arg_map, server)
 
 
