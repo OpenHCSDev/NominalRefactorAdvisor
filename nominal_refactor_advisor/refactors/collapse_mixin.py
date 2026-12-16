@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Generic, TypeVar
 
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
+from nominal_refactor_advisor.ast_projection import CallKeywords
 from nominal_refactor_advisor.class_index import CompactIndexedClass
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import (
@@ -1461,6 +1462,7 @@ def _collect_cross_file_imports(
     owner_name: str,
     *,
     include_decorators: bool = False,
+    carried_keywords: tuple[ast.keyword, ...] | None = None,
 ) -> tuple[str, ...]:
     """Return import lines needed by `mixin_node` that are not yet bound in `owner`."""
     collector = _MixinFreeNameCollector()
@@ -1469,9 +1471,13 @@ def _collect_cross_file_imports(
             collector.visit(decorator)
     for base in mixin_node.bases:
         collector.visit(base)
-    for kw in mixin_node.keywords:
-        if kw.arg == "metaclass":
-            collector.visit(kw.value)
+    keywords_to_scan = (
+        tuple(kw for kw in mixin_node.keywords if kw.arg == "metaclass")
+        if carried_keywords is None
+        else carried_keywords
+    )
+    for kw in keywords_to_scan:
+        collector.visit(kw.value)
     for stmt in mixin_node.body:
         collector.visit(stmt)
     needed_names = sorted(
@@ -2934,22 +2940,47 @@ def _apply_type_param_substitutions(
     return [pattern.sub(lambda m: substitutions[m.group(1)], line) for line in lines]
 
 
-def _reconcile_metaclass_keywords(
+def _carried_mixin_keywords(
+    mixin_node: ast.ClassDef,
+    owner_node: ast.ClassDef,
+) -> tuple[ast.keyword, ...]:
+    """Return class-header keywords from `mixin_node` that must transfer onto `owner_node`.
+
+    Drops `declared_name=None` (the intermediate `DeclaredFamily` opt-out applies only
+    to the deleted mixin, never to its concrete owner) and any keyword that `owner_node`
+    already declares explicitly.
+    """
+    owner_kw_args = frozenset(CallKeywords.of(owner_node.keywords).names)
+    return tuple(
+        kw.node
+        for kw in CallKeywords.of(mixin_node.keywords).named
+        if not (kw.name == "declared_name" and _NoneConstantProbe.matches(kw.value))
+        and kw.name not in owner_kw_args
+    )
+
+
+def _reconcile_class_keywords(
     mixin: OverlapClass,
+    mixin_source: str,
     owner: OverlapClass,
     owner_header: ClassHeaderSpanSourceAuthority,
-) -> tuple[str, ...]:
-    """Merge `metaclass=` from `mixin` onto `owner` when `owner` does not declare one."""
-    mixin_meta = next((kw for kw in mixin.node.keywords if kw.arg == "metaclass"), None)
+) -> tuple[tuple[str, ...], tuple[ast.keyword, ...]]:
+    """Merge class-header keywords from `mixin` onto `owner` while preserving `owner` overrides."""
+    mixin_keywords = CallKeywords.of(mixin.node.keywords)
+    if mixin_keywords.splats:
+        raise NeedsInput(
+            f"`{mixin.qualname}` unpacks `**` class-header keywords; "
+            "expand them explicitly before collapsing.",
+            NeededInput.PROOF,
+        )
     owner_keywords = tuple(
         owner_header.item_source_in(owner_header.source, kw) for kw in owner.node.keywords
     )
-    if mixin_meta is None:
-        return owner_keywords
-    mixin_meta_src = ast.unparse(mixin_meta.value)
-    owner_meta = next((kw for kw in owner.node.keywords if kw.arg == "metaclass"), None)
-    if owner_meta is not None:
-        owner_meta_src = ast.unparse(owner_meta.value)
+    mixin_by_name = mixin_keywords.by_name
+    owner_by_name = CallKeywords.of(owner.node.keywords).by_name
+    if "metaclass" in mixin_by_name and "metaclass" in owner_by_name:
+        mixin_meta_src = ast.unparse(mixin_by_name["metaclass"])
+        owner_meta_src = ast.unparse(owner_by_name["metaclass"])
         if owner_meta_src != mixin_meta_src:
             raise NeedsInput(
                 f"`{mixin.qualname}` declares `metaclass={mixin_meta_src}` while "
@@ -2957,8 +2988,11 @@ def _reconcile_metaclass_keywords(
                 "reconcile metaclasses before collapsing.",
                 NeededInput.PROOF,
             )
-        return owner_keywords
-    return (*owner_keywords, f"metaclass={mixin_meta_src}")
+    carried = _carried_mixin_keywords(mixin.node, owner.node)
+    carried_items = tuple(
+        ClassHeaderSpanSourceAuthority.item_source_in(mixin_source, kw) for kw in carried
+    )
+    return (*owner_keywords, *carried_items), carried
 
 
 def _has_annassign_fields(node: ast.ClassDef) -> bool:
@@ -3221,7 +3255,9 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
             f"owner `{owner.qualname}` and deletes `{mixin.qualname}` (no pass-through facade)."
         )
 
-        merged_keyword_items = _reconcile_metaclass_keywords(mixin, owner, owner_header)
+        merged_keyword_items, carried_keywords = _reconcile_class_keywords(
+            mixin, mixin_source, owner, owner_header
+        )
         edits: list[NominalSourceEdit] = []
         owner_header_lines = (
             owner_header.with_items(new_base_items, merged_keyword_items)
@@ -3313,6 +3349,7 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
                     mixin_name=mixin_simple,
                     owner_name=owner.facts.simple_name,
                     include_decorators=bool(transferred_decorator_lines),
+                    carried_keywords=carried_keywords,
                 )
                 _apply_cross_file_import_edits(
                     edits=edits,

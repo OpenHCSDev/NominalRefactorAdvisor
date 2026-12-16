@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import re
 from collections.abc import Callable, Iterable, Mapping
 
 from nominal_refactor_advisor.ast_projection import LoadContextProbe
@@ -9,6 +10,8 @@ from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTab
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit
 from nominal_refactor_advisor.public_exports import ModulePublicExportSourceAuthority
+
+_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 class _RemainingNameReferenceCollector(ast.NodeVisitor):
@@ -48,8 +51,11 @@ class _RemainingNameReferenceCollector(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Constant(self, node: ast.Constant) -> None:
-        if node.value in self._target_names:
-            self.remaining.add(str(node.value))
+        try:
+            tokens = _IDENT_RE.findall(node.value)  # type: ignore[arg-type]
+        except TypeError:
+            return
+        self.remaining.update(self._target_names.intersection(tokens))
 
 
 def prune_unused_imports_for_removed_nodes(
@@ -117,6 +123,13 @@ class _LoadedNameCollector(ast.NodeVisitor):
     def visit_Name(self, node: ast.Name) -> None:
         if LoadContextProbe.is_load_context(node.ctx):
             self.names.add(node.id)
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        try:
+            tokens = _IDENT_RE.findall(node.value)  # type: ignore[arg-type]
+        except TypeError:
+            return
+        self.names.update(tokens)
 
 
 def prune_imports_for_removed_statements(
