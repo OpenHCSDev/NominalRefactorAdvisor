@@ -9,7 +9,7 @@ results inside ONE process without `os.chdir`, `sys.argv`, or `sys.stdout` races
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 import gc
@@ -21,7 +21,26 @@ from typing import ClassVar, TextIO
 
 
 class ExecutionCancelled(Exception):
-    """Raised cooperatively inside a resident worker thread when a client cancels."""
+    """Raised cooperatively inside a worker when a client cancels or exits."""
+
+    _caller_liveness: ClassVar[ContextVar[Callable[[], bool | None] | None]] = ContextVar(
+        "nra_active_caller_liveness", default=None
+    )
+
+    @classmethod
+    @contextmanager
+    def guard_caller(cls, is_alive: Callable[[], bool | None]) -> Iterator[None]:
+        token = cls._caller_liveness.set(is_alive)
+        try:
+            yield
+        finally:
+            cls._caller_liveness.reset(token)
+
+    @classmethod
+    def require_live_caller(cls, *, action: str = "writeback") -> None:
+        probe = cls._caller_liveness.get()
+        if probe is not None and probe() is False:
+            raise cls(f"submitting client exited before {action}")
 
 
 class ExecutionWorkingDirectory:

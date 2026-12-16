@@ -57,6 +57,7 @@ from nominal_refactor_advisor.codemod_cross_repo_safety import (
 from nominal_refactor_advisor.worker_plan import DetectorAnalysisWorkerPlan
 from nominal_refactor_advisor.codemod_progress import CodemodProgress
 from nominal_refactor_advisor.heavy_run_progress import StructuralProgress
+from nominal_refactor_advisor.resident_store import ExecutionCancelled
 from nominal_refactor_advisor.type_checker_session import DeferredTypeChecker, SourceTexts, TypeErrors
 from nominal_refactor_advisor.implementation_identity import AnswerFreeDeclaration
 from nominal_refactor_advisor.module_node_index import (
@@ -6537,10 +6538,12 @@ class CodemodSimulationWriter:
     encoding: str = "utf-8"
 
     def apply(self) -> tuple[str, ...]:
+        ExecutionCancelled.require_live_caller(action="codemod writeback")
         self.simulation.require_current_sources(encoding=self.encoding)
         staged_paths = self.stage_sources()
         committed_sources: list[CommittedCodemodSource] = []
         try:
+            ExecutionCancelled.require_live_caller(action="codemod writeback")
             self.simulation.require_current_sources(encoding=self.encoding)
             for file_path in self.simulation.changed_file_paths:
                 revision = self.simulation.base_revision_by_file_path[file_path]

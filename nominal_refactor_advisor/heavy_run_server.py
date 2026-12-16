@@ -901,12 +901,20 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         memory_identity = heavy.memory_workload_identity(
             lambda: admitted_receipt.inputs,
         )
+        if heavy.cancels_on_caller_exit and heavy.caller_exited():
+            with self._cancel_lock:
+                self._cancelled.add(execution_id)
+                self._answers[execution_id] = HeavyAnswer.failed(
+                    "cancelled: submitting client exited"
+                )
+            return {}
         job: RunJob[HeavyRequest, HeavyAnswer] = RunJob(
             execution_id,
             heavy.resource_directory,
             heavy,
             memory_identity,
             heavy.admission_lane,
+            heavy.caller if heavy.cancels_on_caller_exit else None,
         )
         with self._cancel_lock:
             if (
