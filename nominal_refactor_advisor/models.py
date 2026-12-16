@@ -1142,7 +1142,7 @@ class ConstructorOwnedMappingMetrics(AggregateDiffDeltaMixin, MappingMetrics):
 
     def aggregate_identity_key(self) -> str:
         fields_key = ",".join(self.field_names)
-        return f"{self.mapping_name or ''}|{fields_key}|{self.source_name or ''}"
+        return f"{self.mapping_name or ''}|{fields_key}"
 
     def aggregate_site_count(self) -> int | None:
         return self.mapping_site_count
