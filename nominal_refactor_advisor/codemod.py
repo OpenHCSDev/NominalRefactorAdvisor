@@ -270,6 +270,7 @@ from nominal_refactor_advisor.codemod_cli import (
     SkippedCodemodStep as SkippedCodemodStep,
     adopt_mixin as adopt_mixin,
     adopt_mixin_operation as adopt_mixin_operation,
+    collapse_phantom_abc_operation as collapse_phantom_abc_operation,
     rebase_class as rebase_class,
     bind_leading_arg_operation as bind_leading_arg_operation,
     inline_forwarder_operation as inline_forwarder_operation,

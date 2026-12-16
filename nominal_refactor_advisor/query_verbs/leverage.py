@@ -27,6 +27,10 @@ from nominal_refactor_advisor.refactors.collapse_namespace_class import (
     namespace_class_refs_are_safe,
     top_level_class_defs_by_line,
 )
+from nominal_refactor_advisor.refactors.collapse_protocol import (
+    _ContractBodyInspector,
+    _has_dataclass_decorator,
+)
 from nominal_refactor_advisor.refactors.horizontal_collapse import (
     _BOILERPLATE_DUNDER_MEMBERS,
     _node_accesses_subclasses_dunder,
@@ -197,6 +201,19 @@ class SingleConsumerCollapseRow(ClassCollapseRow):
 
     def chain_step(self) -> tuple[str, ...]:
         return ("collapse-mixin", self.file_path, self.local_qualname)
+
+
+@dataclass(frozen=True)
+class PhantomAbcCollapseRow(ClassCollapseRow):
+    """Dead, single-implementer, or 0-subclass typing-only ABC/Protocol husk (`-1` class)."""
+
+    resolution_kind: str
+    owner_fqn: str
+    class_loc: int
+    same_file: bool = True
+
+    def chain_step(self) -> tuple[str, ...]:
+        return ("collapse-phantom-abc", self.file_path, self.local_qualname)
 
 
 @dataclass(frozen=True)
@@ -688,6 +705,8 @@ def _with_same_repo_sibling_indexes(
 def _class_has_non_collapsible_ancestor(
     index: RepositoryQueryIndex,
     cls_rec: QueryClassRecord,
+    *,
+    allow_protocol: bool = False,
 ) -> bool:
     if cls_rec.is_nominal_family:
         return True
@@ -715,11 +734,382 @@ def _class_has_non_collapsible_ancestor(
             return True
         base_names.extend(anc_rec.raw_bases)
         base_names.extend(anc_rec.resolved_bases)
+    blocked = (
+        _NON_COLLAPSIBLE_BASE_NAMES - {"Protocol"}
+        if allow_protocol
+        else _NON_COLLAPSIBLE_BASE_NAMES
+    )
     for base in base_names:
         tail = base.split("[", 1)[0].rsplit(".", 1)[-1]
-        if tail in _NON_COLLAPSIBLE_BASE_NAMES:
+        if tail in blocked:
             return True
     return False
+
+
+def _is_protocol_or_abc_candidate(
+    index: RepositoryQueryIndex,
+    cls_rec: QueryClassRecord,
+) -> tuple[bool, bool]:
+    """Return `(is_protocol, is_abc_like)` matching `CompactIndexedClass.is_abstract`."""
+    del index
+    direct_tails = tuple(
+        raw.split("[", 1)[0].rsplit(".", 1)[-1] for raw in cls_rec.raw_bases
+    )
+    if "Protocol" in direct_tails:
+        return True, False
+    if "ABC" in direct_tails or "ABCMeta" in direct_tails:
+        return False, True
+    if any(member[4] for member in cls_rec.members):
+        return False, True
+    return False, False
+
+
+def _module_reaches_ignoring_edge(
+    imports_by_module: dict[str, frozenset[str]],
+    start: str,
+    target: str,
+    *,
+    ignored_source: str,
+    ignored_dest: str,
+) -> bool:
+    if start == target:
+        return True
+    visited: set[str] = {start}
+    stack: list[str] = [
+        nxt
+        for nxt in imports_by_module.get(start, ())
+        if not (start == ignored_source and nxt == ignored_dest)
+    ]
+    while stack:
+        cur = stack.pop()
+        if cur == target:
+            return True
+        if cur in visited:
+            continue
+        visited.add(cur)
+        for nxt in imports_by_module.get(cur, ()):
+            if cur == ignored_source and nxt == ignored_dest:
+                continue
+            if nxt not in visited:
+                stack.append(nxt)
+    return False
+
+
+def _find_phantom_abc_collapses(
+    index: RepositoryQueryIndex,
+    subtrees: Sequence[str],
+    siblings: Sequence[RepositoryQueryIndex],
+) -> list[PhantomAbcCollapseRow]:
+    """Find dead, single-implementer, or 0-subclass typing-only ABC/Protocol husks (`-1` class)."""
+    sibling_used_fqns, sibling_used_names = _collect_sibling_referenced_symbols(siblings)
+    entry_points = ProjectEntryPoints.declared_for(
+        Path(mod.source_path) for mod in index.modules
+    )
+
+    constructed_fqns: set[str] = set()
+    called_class_names: set[str] = set()
+    importers_by_fqn: dict[str, set[str]] = {}
+    init_reexported_fqns: set[str] = set()
+    imported_module_counts: dict[tuple[str, str], int] = {}
+    imports_by_module: dict[str, frozenset[str]] = {}
+    bound_names_by_module: dict[str, set[str]] = {}
+    aliased_fqns: set[str] = set()
+
+    for mod in index.modules:
+        for constructed_fqn, *_rest in mod.constructions:
+            constructed_fqns.add(constructed_fqn)
+        for _scope, _line, enclosing_fqn in mod.receiver_constructions:
+            constructed_fqns.add(enclosing_fqn)
+        constructed_fqns.update(mod.runtime_class_bases)
+        imports_by_module[mod.import_name] = frozenset(mod.all_internal_imports)
+        bound = bound_names_by_module.setdefault(mod.import_name, set())
+        for sym in mod.symbols:
+            if "." not in sym.local_qualname:
+                bound.add(sym.local_qualname)
+        is_init_file = Path(mod.source_path).name == "__init__.py"
+        for local_name, target_fqn in mod.top_import_bindings:
+            bound.add(local_name)
+            importers_by_fqn.setdefault(target_fqn, set()).add(mod.import_name)
+            if is_init_file:
+                init_reexported_fqns.add(target_fqn)
+            target_short = target_fqn.rsplit(".", 1)[-1]
+            if local_name != target_short:
+                aliased_fqns.add(target_fqn)
+            target_mod = target_fqn.rsplit(".", 1)[0] if "." in target_fqn else ""
+            if target_mod:
+                key = (mod.import_name, target_mod)
+                imported_module_counts[key] = imported_module_counts.get(key, 0) + 1
+
+    for calls in index.call_sites_by_path.values():
+        for callee_leaf, dotted, _line, _scope, _depth, _expr in calls:
+            if callee_leaf and callee_leaf[0].isupper():
+                called_class_names.add(callee_leaf)
+            if dotted and "." in dotted:
+                head = dotted.split(".", 1)[0]
+                if head and head[0].isupper():
+                    called_class_names.add(head)
+
+    ref_kinds_by_fqn: dict[str, set[str]] = {}
+    non_base_ref_count: dict[str, int] = {}
+    for _path, refs in index.references_by_path.items():
+        for sym_fqn, _line, _scope, kind, _ctx in refs:
+            ref_kinds_by_fqn.setdefault(sym_fqn, set()).add(kind)
+            if kind != "base":
+                non_base_ref_count[sym_fqn] = non_base_ref_count.get(sym_fqn, 0) + 1
+
+    ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
+    contract_cache: dict[str, tuple[bool, bool, frozenset[str], frozenset[str]]] = {}
+
+    def _inspect_contract(
+        rec: QueryClassRecord,
+    ) -> tuple[bool, bool, frozenset[str], frozenset[str]]:
+        """Return `(is_eligible_phantom, is_proto, req_methods, req_attrs)`."""
+        cached = contract_cache.get(rec.fqn)
+        if cached is not None:
+            return cached
+        is_proto, is_abc = _is_protocol_or_abc_candidate(index, rec)
+        if not (is_proto or is_abc):
+            res: tuple[bool, bool, frozenset[str], frozenset[str]] = (
+                False,
+                False,
+                frozenset(),
+                frozenset(),
+            )
+            contract_cache[rec.fqn] = res
+            return res
+        if _class_has_non_collapsible_ancestor(index, rec, allow_protocol=True):
+            res = (False, is_proto, frozenset(), frozenset())
+            contract_cache[rec.fqn] = res
+            return res
+        if any(
+            member[0] in ("__init_subclass__", "__registry__", "__subclasshook__")
+            for member in rec.members
+        ):
+            res = (False, is_proto, frozenset(), frozenset())
+            contract_cache[rec.fqn] = res
+            return res
+        if any(
+            raw.split("[", 1)[0].rsplit(".", 1)[-1] in MODULE_IDENTITY_BOUND_BASES
+            for raw in rec.raw_bases
+        ):
+            res = (False, is_proto, frozenset(), frozenset())
+            contract_cache[rec.fqn] = res
+            return res
+        abs_path = str(index.module_source_path(rec.owner_module))
+        _src_text, by_line = _load_class_nodes_by_line(abs_path, ast_cache)
+        cls_node = by_line.get(rec.start_line)
+        if cls_node is None or _has_dataclass_decorator(cls_node):
+            res = (False, is_proto, frozenset(), frozenset())
+            contract_cache[rec.fqn] = res
+            return res
+        insp = _ContractBodyInspector.inspect(cls_node)
+        if not is_proto and (insp.has_concrete_method or insp.has_concrete_state):
+            res = (False, False, frozenset(), frozenset())
+            contract_cache[rec.fqn] = res
+            return res
+        res = (True, is_proto, frozenset(insp.required_methods), frozenset(insp.required_attrs))
+        contract_cache[rec.fqn] = res
+        return res
+
+    # Build lightweight member-set lookup only when structural matching is needed.
+    mro_members_cache: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
+
+    def _mro_members(fqn: str) -> tuple[frozenset[str], frozenset[str]]:
+        cached = mro_members_cache.get(fqn)
+        if cached is not None:
+            return cached
+        all_m: set[str] = set()
+        methods: set[str] = set()
+        for anc_fqn in index.c3_mro(fqn):
+            anc = index.classes_by_fqn.get(anc_fqn)
+            if anc is None:
+                continue
+            for m_name, m_kind, *_rest in anc.members:
+                all_m.add(m_name)
+                if m_kind in ("method", "classmethod", "staticmethod"):
+                    methods.add(m_name)
+            for dc_field in anc.dataclass_fields:
+                all_m.add(dc_field[0])
+        res = (frozenset(all_m), frozenset(methods))
+        mro_members_cache[fqn] = res
+        return res
+
+    rows: list[PhantomAbcCollapseRow] = []
+    for cls_rec in index.classes_by_fqn.values():
+        if "." in cls_rec.local_qualname:
+            continue
+        rel = index.relpath(index.module_source_path(cls_rec.owner_module))
+        if subtrees and not matches_subtrees(rel, subtrees):
+            continue
+        if entry_points.protects(cls_rec.owner_module):
+            continue
+        if cls_rec.fqn in sibling_used_fqns or cls_rec.short_name in sibling_used_names:
+            continue
+        if cls_rec.fqn in constructed_fqns or cls_rec.short_name in called_class_names:
+            continue
+        if cls_rec.fqn in aliased_fqns:
+            continue
+        eligible, is_proto, req_methods, req_attrs = _inspect_contract(cls_rec)
+        if not eligible:
+            continue
+
+        all_subs = index.all_subclasses(cls_rec.fqn)
+        ref_kinds = ref_kinds_by_fqn.get(cls_rec.fqn, set())
+        if "call" in ref_kinds:
+            continue
+        abs_path = str(index.module_source_path(cls_rec.owner_module))
+        class_loc = max(cls_rec.stop_line - cls_rec.start_line + 1, 1)
+
+        def _append_phantom_row(
+            resolution_kind: str,
+            owner_fqn: str,
+            *,
+            same_file: bool,
+        ) -> None:
+            rows.append(
+                PhantomAbcCollapseRow(
+                    location=f"{rel}:{cls_rec.start_line}",
+                    estimated_net_loc=-class_loc,
+                    net_classes=-1,
+                    cls_fqn=cls_rec.fqn,
+                    local_qualname=cls_rec.local_qualname,
+                    file_path=abs_path,
+                    command=(
+                        f"nra codemod collapse-phantom-abc --root {index.root} "
+                        f"{rel} {cls_rec.local_qualname}"
+                    ),
+                    resolution_kind=resolution_kind,
+                    owner_fqn=owner_fqn,
+                    class_loc=class_loc,
+                    same_file=same_file,
+                )
+            )
+
+        if all_subs:
+            sub_fqns = frozenset(sub.fqn for sub in all_subs)
+            roots = [
+                sub
+                for sub in all_subs
+                if not any(anc in sub_fqns for anc in index.c3_mro(sub.fqn)[1:])
+            ]
+            if len(roots) != 1:
+                continue
+            owner_rec = roots[0]
+            # Skip abstract-only phantom trees so leaf phantoms collapse first in Round 1.
+            subtree_recs = (owner_rec, *index.all_subclasses(owner_rec.fqn))
+            if all(_inspect_contract(sub)[0] for sub in subtree_recs):
+                continue
+            # Check post-edit import cycles and name shadowing at every importing module.
+            owner_mod = owner_rec.owner_module
+            contract_mod = cls_rec.owner_module
+            drop_owner_edge = (
+                owner_mod != contract_mod
+                and imported_module_counts.get((owner_mod, contract_mod), 0) == 1
+                and owner_mod in importers_by_fqn.get(cls_rec.fqn, ())
+            )
+            importers = set(importers_by_fqn.get(cls_rec.fqn, ()))
+            if non_base_ref_count.get(cls_rec.fqn, 0) > 0:
+                importers.add(contract_mod)
+            blocked = False
+            for imp_mod in importers:
+                if imp_mod == owner_mod:
+                    continue
+                if owner_rec.short_name in bound_names_by_module.get(imp_mod, ()):
+                    if imp_mod not in importers_by_fqn.get(owner_rec.fqn, ()):
+                        blocked = True
+                        break
+                elif _module_reaches_ignoring_edge(
+                    imports_by_module,
+                    owner_mod,
+                    imp_mod,
+                    ignored_source=owner_mod if drop_owner_edge else "",
+                    ignored_dest=contract_mod if drop_owner_edge else "",
+                ):
+                    blocked = True
+                    break
+            if blocked:
+                continue
+            _append_phantom_row("single_owner", owner_rec.fqn, same_file=(owner_mod == contract_mod))
+            continue
+
+        # Zero top-level explicit subclasses: skip if subclassed in a nested/local scope.
+        if "base" in ref_kinds:
+            continue
+        # Dead, unique structural owner, or 0-subclass phantom handle.
+        if non_base_ref_count.get(cls_rec.fqn, 0) == 0 and not importers_by_fqn.get(cls_rec.fqn):
+            _append_phantom_row("dead", "", same_file=True)
+            continue
+
+        req_all = req_methods | req_attrs
+        can_structural = (len(req_all) >= 2 and bool(req_methods)) or len(req_attrs) >= 3
+        structural_roots: list[QueryClassRecord] = []
+        if can_structural:
+            sat_recs: list[QueryClassRecord] = []
+            for cand in index.classes_by_fqn.values():
+                if cand.fqn == cls_rec.fqn:
+                    continue
+                if any(raw.split("[", 1)[0].rsplit(".", 1)[-1] == "Protocol" for raw in cand.raw_bases):
+                    continue
+                cand_all, cand_methods = _mro_members(cand.fqn)
+                if req_all.issubset(cand_all) and req_methods.issubset(cand_methods):
+                    sat_recs.append(cand)
+            sat_fqns = frozenset(r.fqn for r in sat_recs)
+            structural_roots = [
+                r
+                for r in sat_recs
+                if not any(anc in sat_fqns for anc in index.c3_mro(r.fqn)[1:])
+            ]
+
+        if len(structural_roots) > 1:
+            continue
+        if len(structural_roots) == 1:
+            owner_rec = structural_roots[0]
+            owner_mod = owner_rec.owner_module
+            contract_mod = cls_rec.owner_module
+            drop_owner_edge = (
+                owner_mod != contract_mod
+                and imported_module_counts.get((owner_mod, contract_mod), 0) == 1
+                and owner_mod in importers_by_fqn.get(cls_rec.fqn, ())
+            )
+            importers = set(importers_by_fqn.get(cls_rec.fqn, ()))
+            importers.add(contract_mod)
+            blocked = False
+            for imp_mod in importers:
+                if imp_mod == owner_mod:
+                    continue
+                if owner_rec.short_name in bound_names_by_module.get(imp_mod, ()):
+                    if imp_mod not in importers_by_fqn.get(owner_rec.fqn, ()):
+                        blocked = True
+                        break
+                elif _module_reaches_ignoring_edge(
+                    imports_by_module,
+                    owner_mod,
+                    imp_mod,
+                    ignored_source=owner_mod if drop_owner_edge else "",
+                    ignored_dest=contract_mod if drop_owner_edge else "",
+                ):
+                    blocked = True
+                    break
+            if blocked:
+                continue
+            _append_phantom_row("single_owner", owner_rec.fqn, same_file=(owner_mod == contract_mod))
+            continue
+
+        # 0-subclass, 0-satisfier typing-only phantom handle -> `Any` + `cast()` unwrap.
+        if "type_test" in ref_kinds or cls_rec.fqn in init_reexported_fqns:
+            continue
+        if not is_proto and not req_all:
+            continue
+        _append_phantom_row("phantom_handle", "", same_file=True)
+
+    rows.sort(
+        key=lambda row: (
+            0 if row.resolution_kind == "dead" else (1 if row.resolution_kind == "single_owner" else 2),
+            row.estimated_net_loc,
+            row.cls_fqn,
+        )
+    )
+    return rows
 
 
 def _mro_dataclass_field_map(
@@ -2106,6 +2496,7 @@ _FAST_CHAIN_VERBS: frozenset[str] = frozenset(
         "delete-dead-module",
         "dissolve",
         "inline-thin-module",
+        "collapse-phantom-abc",
         "collapse-mixin",
         "collapse-namespace-class",
         "collapse-hollow-subclasses",
@@ -2202,8 +2593,8 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             default="",
             help=(
                 "Comma-separated subset of chain verbs for --emit-chain "
-                "(delete-dead-module,dissolve,inline-thin-module,collapse-mixin,"
-                "collapse-namespace-class,collapse-hollow-subclasses,merge-parallel-classes,"
+                "(delete-dead-module,dissolve,inline-thin-module,collapse-phantom-abc,"
+                "collapse-mixin,collapse-namespace-class,collapse-hollow-subclasses,merge-parallel-classes,"
                 "extract-mixin,delete-member,inline-forwarder)"
             ),
         )
@@ -2222,8 +2613,8 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             action="store_true",
             help=(
                 "Restrict --emit-chain to fast zero-mypy module/class collapse verbs "
-                "(delete-dead-module, dissolve, inline-thin-module, collapse-mixin, "
-                "collapse-namespace-class, collapse-hollow-subclasses, merge-parallel-classes)"
+                "(delete-dead-module, dissolve, inline-thin-module, collapse-phantom-abc, "
+                "collapse-mixin, collapse-namespace-class, collapse-hollow-subclasses, merge-parallel-classes)"
             ),
         )
         parser.add_argument(
@@ -2284,6 +2675,11 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         pure_forwarders = (
             _find_pure_forwarders(index, normalized_subtrees, siblings)
             if "inline-forwarder" in allowed_verbs
+            else []
+        )
+        phantom_abc_collapses = (
+            _find_phantom_abc_collapses(index, normalized_subtrees, siblings)
+            if "collapse-phantom-abc" in allowed_verbs
             else []
         )
         single_consumer_collapses = (
@@ -2366,8 +2762,9 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             )
 
         # Phase 1: Fast zero-mypy structural module & class collapses (`inline-thin-module`,
-        # `collapse-mixin`, `collapse-hollow-subclasses`, `merge-parallel-classes`) —
-        # banked first so chains realize all fast wins before any mypy-heavy wave runs.
+        # `collapse-phantom-abc`, `collapse-mixin`, `collapse-hollow-subclasses`,
+        # `merge-parallel-classes`) — banked first so chains realize all fast wins before
+        # any mypy-heavy wave runs.
         phase1_dropped_specs: set[str] = set()
         for thin in thin_module_inlines:
             _add_candidate(
@@ -2378,7 +2775,20 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 net_classes=0,
                 confidence_bonus=14,
             )
+        for ph in phantom_abc_collapses:
+            conf_bonus = 14 if ph.resolution_kind == "dead" else (12 if ph.same_file else 8)
+            _add_candidate(
+                1,
+                ph.chain_step(),
+                verb="collapse-phantom-abc",
+                net_loc=ph.estimated_net_loc,
+                net_classes=ph.net_classes,
+                confidence_bonus=conf_bonus,
+            )
+            phase1_dropped_specs.add(f"{ph.file_path}:{ph.local_qualname}")
         for sc in single_consumer_collapses:
+            if f"{sc.file_path}:{sc.local_qualname}" in phase1_dropped_specs:
+                continue
             conf_bonus = (10 if sc.same_file else 0) + (6 if sc.external_ref_count == 0 else 0)
             _add_candidate(
                 1,
@@ -2483,6 +2893,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             "delete-dead-module": 0,
             "dissolve": 0,
             "inline-thin-module": 0,
+            "collapse-phantom-abc": 0,
             "collapse-mixin": 0,
             "collapse-namespace-class": 0,
             "collapse-hollow-subclasses": 0,
@@ -2616,6 +3027,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             index, subtrees, siblings, want_dead=True, want_thin=True
         )
         pure_forwarders = _find_pure_forwarders(index, subtrees, siblings)
+        phantom_abc_collapses = _find_phantom_abc_collapses(index, subtrees, siblings)
         single_consumer_collapses = _find_single_consumer_collapses(index, subtrees, siblings)
         namespace_class_collapses = _find_namespace_class_collapses(index, subtrees, siblings)
         scoped_classes = [
@@ -2754,7 +3166,25 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 f"{conv.source_type} -> {conv.target_type.rsplit('.', 1)[-1]} ({len(conv.copied_fields)} copied fields)",
                 parallel_paths_cmd,
             )
+        phantom_specs = {f"{ph.file_path}:{ph.local_qualname}" for ph in phantom_abc_collapses}
+        for ph in phantom_abc_collapses:
+            target_label = (
+                f"{ph.local_qualname} -> {ph.owner_fqn.rsplit('.', 1)[-1]}"
+                if ph.owner_fqn
+                else (f"{ph.local_qualname} (dead)" if ph.resolution_kind == "dead" else f"{ph.local_qualname} -> Any")
+            )
+            _add_collapse(
+                "collapse_phantom_abc",
+                target_label,
+                ph.location,
+                ph.estimated_net_loc,
+                ph.net_classes,
+                f"phantom ABC/Protocol husk ({ph.resolution_kind}, {ph.class_loc}L)",
+                ph.command,
+            )
         for sc in single_consumer_collapses:
+            if f"{sc.file_path}:{sc.local_qualname}" in phantom_specs:
+                continue
             _add_collapse(
                 "collapse_mixin",
                 f"{sc.cls_fqn.rsplit('.', 1)[-1]} -> {sc.sole_child_fqn.rsplit('.', 1)[-1]}",
@@ -2806,6 +3236,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         low_track_ab_debt = (
             len(method_clusters) <= 2
             and max_motif_loc < 50
+            and not phantom_abc_collapses
             and not single_consumer_collapses
             and not namespace_class_collapses
             and not pure_forwarders
@@ -2833,6 +3264,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 f"  summary: net_negative_targets={len(collapse_items)} | "
                 f"dead_modules={len(dead_modules)} | "
                 f"thin_module_inlines={len(thin_module_inlines)} | "
+                f"phantom_abc_collapses={len(phantom_abc_collapses)} | "
                 f"single_consumer_collapses={len(single_consumer_collapses)} | "
                 f"namespace_class_collapses={len(namespace_class_collapses)} | "
                 f"pure_forwarders={len(pure_forwarders)} | "
@@ -2973,6 +3405,9 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 "collapse_targets": [item.to_payload() for item in shown.take(collapse_items)],
                 "dead_modules": [row.to_payload() for row in shown.take(dead_modules)],
                 "thin_module_inlines": [row.to_payload() for row in shown.take(thin_module_inlines)],
+                "phantom_abc_collapses": [
+                    row.to_payload() for row in shown.take(phantom_abc_collapses)
+                ],
                 "single_consumer_collapses": [
                     row.to_payload() for row in shown.take(single_consumer_collapses)
                 ],

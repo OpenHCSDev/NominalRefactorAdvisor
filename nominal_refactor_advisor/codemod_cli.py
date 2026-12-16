@@ -110,6 +110,7 @@ from nominal_refactor_advisor.refactors.collapse_mixin import CollapseSingleCons
 from nominal_refactor_advisor.refactors.collapse_namespace_class import (
     CollapseNamespaceClassOperation,
 )
+from nominal_refactor_advisor.refactors.collapse_protocol import CollapseProtocolOperation
 from nominal_refactor_advisor.refactors.horizontal_collapse import (
     CollapseHollowSubclassesOperation,
     MergeParallelClassesOperation,
@@ -1821,6 +1822,30 @@ def merge_fact_pair_operation(
     )
 
 
+def collapse_phantom_abc_operation(
+    target_path: str | Path,
+    target_class: str,
+    *,
+    replacement_path: str | Path | None = None,
+    replacement_class: str | None = None,
+    fallback_type: str | None = "Any",
+    rationale: str = "",
+) -> CollapseProtocolOperation:
+    """Build an atomic operation collapsing a dead, single-owner, or 0-subclass phantom ABC/Protocol."""
+
+    replacement = (
+        _qualified_rewrite_target(replacement_path, replacement_class)
+        if replacement_path is not None and replacement_class is not None
+        else None
+    )
+    return CollapseProtocolOperation.phantom(
+        _qualified_rewrite_target(target_path, target_class),
+        replacement=replacement,
+        fallback_type=fallback_type,
+        rationale=rationale,
+    )
+
+
 def inline_forwarder_operation(
     target_path: str | Path,
     target_class: str,
@@ -2825,6 +2850,46 @@ class CollapseNamespaceClassCodemodVerb(SingleOperationCodemodVerb):
         return CollapseNamespaceClassOperation(
             target=_qualified_rewrite_target(args.target_file, args.target_class),
             prefix=args.prefix,
+        )
+
+
+class CollapsePhantomAbcCodemodVerb(SingleOperationCodemodVerb):
+    verb_name = "collapse-phantom-abc"
+    help_text = (
+        "Collapse a dead, single-implementer, or 0-subclass typing-only ABC/Protocol husk: "
+        "rewrite annotations to the sole implementer (or Any/object), unwrap cast(Husk, x) -> x, "
+        "and delete the husk and any emptied module"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target_file", help="Python file declaring the phantom ABC or Protocol")
+        parser.add_argument("target_class", help="Qualname of the phantom ABC or Protocol to collapse")
+        parser.add_argument(
+            "--into",
+            default=None,
+            help="Optional explicit replacement owner as FILE:Class",
+        )
+        parser.add_argument(
+            "--fallback",
+            choices=("Any", "object", "none"),
+            default="Any",
+            help="Replacement type for 0-subclass typing-only phantom handles (default: Any; 'none' requires dead or concrete owner)",
+        )
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        replacement_path: str | None = None
+        replacement_class: str | None = None
+        if args.into:
+            replacement_path, replacement_class = args.into.rsplit(":", 1)
+        fallback = None if args.fallback == "none" else args.fallback
+        return collapse_phantom_abc_operation(
+            args.target_file,
+            args.target_class,
+            replacement_path=replacement_path,
+            replacement_class=replacement_class,
+            fallback_type=fallback,
         )
 
 
