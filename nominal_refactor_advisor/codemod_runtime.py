@@ -2147,6 +2147,23 @@ class CodemodPlanSequence(SourceRewriteBatchContainer, CodemodPlanRoot):
             after_source_index=after_snapshot.source_index,
         )
 
+    def materialize_proved_stages(
+        self,
+        *,
+        stage_reports: tuple[CodemodPlanSequenceStageReport, ...],
+        base_snapshot: CodemodSourceSnapshot,
+        final_snapshot: CodemodSourceSnapshot,
+        check_cycles: bool = True,
+    ) -> CodemodPlanSequenceSimulation:
+        """Combine already-proved sequential stage reports into one sequence simulation."""
+        return self._materialize_sequence_simulation(
+            stage_reports=stage_reports,
+            base_snapshot=base_snapshot,
+            final_snapshot=final_snapshot,
+            check_cycles=check_cycles,
+            transactional_summary=None,
+        )
+
     def _materialize_sequence_simulation(
         self,
         *,
