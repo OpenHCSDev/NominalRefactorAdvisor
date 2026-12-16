@@ -2196,6 +2196,54 @@ class PatternId(IntEnum):
         ),
     )
 
+    MAPPING_DATACLASS_CODEC_LANDMINE = _pattern(
+        stable_id=168,
+        display_name="Container-Inheriting Dataclass Intercepted by FieldCodec",
+        required_relation=(
+            "A `@dataclass` participating in `FieldCodec` / `TypedTable` / `LockedStore` "
+            "serialization must not inherit a codec-intercepted container base (`Mapping`, "
+            "`MutableMapping`, `dict`, `list`, `tuple`, `frozenset`) without declaring an "
+            "explicit `WireValue`/`FieldRepresentation` wire form; otherwise `FieldCodec` "
+            "dispatches to the container decoder and silently decodes the record back as a "
+            "plain `dict`/`list`/`tuple` (IDEN-2 / BOUND-1)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.NOMINAL_IDENTITY,
+            CapabilityTag.FAIL_LOUD_CONTRACTS,
+            CapabilityTag.MRO_ORDERING,
+        ),
+    )
+
+    NON_NOMINAL_RECORD_DECLARATION = _pattern(
+        stable_id=169,
+        display_name="Non-Nominal Structural Record Declaration (TypedDict / NamedTuple)",
+        required_relation=(
+            "Internal domain records should be declared as nominal `@dataclass` classes "
+            "rather than structural `TypedDict`s (outside PEP 692 `Unpack` / `**kwargs` "
+            "typing) or non-JIT `NamedTuple`s, so they carry runtime nominal identity and "
+            "participate in multiple-inheritance MRO factoring (Paper1 §3 Thm 3.2 / IMPL-3)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.NOMINAL_IDENTITY,
+            CapabilityTag.TYPE_LINEAGE,
+        ),
+    )
+
+    FREE_FUNCTION_RECEIVER_CLUSTER = _pattern(
+        stable_id=170,
+        display_name="Same-Module Free-Function Cluster on Nominal Receiver Class",
+        required_relation=(
+            "Four or more top-level free functions in the same module taking the same "
+            "module-declared nominal class as parameter 1 slice behaviour outside that "
+            "class's MRO; move them onto the owning class as methods so subclasses can "
+            "inherit and override them directly (Paper1 Thm 4.6)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.TYPE_LINEAGE,
+            CapabilityTag.NOMINAL_IDENTITY,
+        ),
+    )
+
     is_micro_split: bool
 
     def __new__(
