@@ -1620,6 +1620,7 @@ def _find_dead_and_thin_modules(
     walk_roots: set[PackageWalkRoot] = set()
     dead_names = {mod.import_name for mod in dead_pre_candidates}
     mentioned_or_walked: set[str] = set()
+    dynamically_named: set[str] = set()
     if dead_pre_candidates or thin_pre_candidates:
         for other in index.modules:
             try:
@@ -1635,7 +1636,8 @@ def _find_dead_and_thin_modules(
                 or "walk_packages" in other_text
                 or "iter_modules" in other_text
             )
-            if has_walk_marker:
+            has_dynamic_marker = ModuleReferenceFamily.has_dynamic_import_marker(other_text)
+            if has_walk_marker or has_dynamic_marker:
                 try:
                     other_tree = ast.parse(other_text)
                 except SyntaxError:
@@ -1647,6 +1649,11 @@ def _find_dead_and_thin_modules(
                     source=other_text,
                 )
                 for facts in ModuleReferenceFamily.collect(parsed_other):
+                    if has_dynamic_marker:
+                        for named_mod in facts.named:
+                            if named_mod != other.import_name:
+                                dynamically_named.add(named_mod)
+                                mentioned_or_walked.add(named_mod)
                     for root in facts.enumerated:
                         walk_roots.add(root)
                         stripped = root.package.lstrip(".")
@@ -1713,6 +1720,8 @@ def _find_dead_and_thin_modules(
 
     dest_ast_cache: dict[str, tuple[str, ast.Module, _TopLevelStatementClassifier] | None] = {}
     for mod, dest_mod in thin_pre_candidates:
+        if mod.import_name in dynamically_named:
+            continue
         if walk_roots and any(
             walk_root.leaving_reason(mod.import_name, dest_mod.import_name) is not None
             for walk_root in walk_roots
