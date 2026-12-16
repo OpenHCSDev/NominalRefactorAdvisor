@@ -16,9 +16,10 @@ mypy is NRA's `types` extra; without it the gate raises, rather than passing.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
+import re
 from typing import ClassVar
 
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet, PythonModuleInputs
@@ -95,11 +96,27 @@ class TypeErrorsReadyProgress(CompletedPhaseProgress):
         ))
 
 
+def _make_message_normalizer(
+    relocated_symbols: Mapping[str, str],
+) -> Callable[[str], str]:
+    if not relocated_symbols:
+        return lambda message: _LINE_IN_MESSAGE.sub("line N", message)
+    alternatives = "|".join(
+        re.escape(symbol) for symbol in sorted(relocated_symbols, key=len, reverse=True)
+    )
+    pattern = re.compile(rf"(?<![A-Za-z0-9_.])(?:{alternatives})(?![A-Za-z0-9_])")
+    return lambda message: pattern.sub(
+        lambda match: relocated_symbols[match.group(0)],
+        _LINE_IN_MESSAGE.sub("line N", message),
+    )
+
+
 def _format_introduced_type_errors(
     head: TypeErrors,
     built: TypeErrors,
     repo_root: Path,
     renamed: Mapping[str, str],
+    relocated_symbols: Mapping[str, str] = {},
 ) -> tuple[TypeErrorsWritten, ...]:
     head_key = {str(Path(path).resolve()): path for path in head.by_file}
     moved = {
@@ -111,15 +128,16 @@ def _format_introduced_type_errors(
     base = TypeErrors(
         {moved.get(str(Path(path).resolve()), path): errors for path, errors in built.by_file.items()}
     )
+    normalize_message = _make_message_normalizer(relocated_symbols)
     gone_messages = Counter(
-        _LINE_IN_MESSAGE.sub("line N", error.message)
+        normalize_message(error.message)
         for error in base.introduced_since(head)
     )
     by_line: defaultdict[tuple[str, int], list[CheckerSite]] = defaultdict(list)
     for error in head.introduced_since(base):
         if any(artifact in error.message for artifact in UNANALYZED_BASE_ARTIFACTS):
             continue
-        norm_message = _LINE_IN_MESSAGE.sub("line N", error.message)
+        norm_message = normalize_message(error.message)
         if gone_messages[norm_message]:
             gone_messages[norm_message] -= 1
             continue
@@ -137,10 +155,13 @@ class PendingTypeErrorsWritten:
     pending: PendingTypeComparison
     repo_root: Path
     renamed: Mapping[str, str]
+    relocated_symbols: Mapping[str, str] = field(default_factory=dict)
 
     def finish(self) -> tuple[TypeErrorsWritten, ...]:
         head, built = self.pending.wait()
-        return _format_introduced_type_errors(head, built, self.repo_root, self.renamed)
+        return _format_introduced_type_errors(
+            head, built, self.repo_root, self.renamed, self.relocated_symbols
+        )
 
     def terminate(self) -> None:
         self.pending.terminate()
@@ -154,6 +175,7 @@ def start_type_errors_written(
     fork_point: ForkPointKey,
     *,
     baseline_inputs: PythonModuleInputs | None = None,
+    relocated_symbols: Mapping[str, str] | None = None,
 ) -> PendingTypeErrorsWritten:
     """Start `type_errors_written` in an isolated child so structural analysis overlaps it."""
 
@@ -163,7 +185,9 @@ def start_type_errors_written(
         SourceTexts(tuple(base_modules)),
         baseline_inputs=baseline_inputs,
     )
-    return PendingTypeErrorsWritten(pending, repo_root, renamed)
+    return PendingTypeErrorsWritten(
+        pending, repo_root, renamed, dict(relocated_symbols or {})
+    )
 
 
 def type_errors_written(
@@ -174,6 +198,7 @@ def type_errors_written(
     fork_point: ForkPointKey,
     *,
     baseline_inputs: PythonModuleInputs | None = None,
+    relocated_symbols: Mapping[str, str] | None = None,
 ) -> tuple[TypeErrorsWritten, ...]:
     """The errors the head tree's build reports that the base tree's lacks, one finding per line.
     Each build covers the whole scanned tree, so an unchanged file a diff breaks reports too; a
@@ -186,4 +211,6 @@ def type_errors_written(
         SourceTexts(tuple(base_modules)),
         baseline_inputs=baseline_inputs,
     )
-    return _format_introduced_type_errors(head, built, repo_root, renamed)
+    return _format_introduced_type_errors(
+        head, built, repo_root, renamed, dict(relocated_symbols or {})
+    )

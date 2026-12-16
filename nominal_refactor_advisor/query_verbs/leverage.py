@@ -16,7 +16,7 @@ from nominal_refactor_advisor.query_records import (
 from nominal_refactor_advisor.query_report_rows import QueryPayload
 from nominal_refactor_advisor.query_verbs.analysis import (
     ParallelPathsQueryVerb,
-    _AnyModuleEdgeScope,
+    _CrossModuleEdgeScope,
     _find_parallel_method_contracts,
     _find_parallel_motif_clusters,
 )
@@ -123,6 +123,35 @@ class NoSliceRootsModule(LargeModuleRow):
     heading = "MODULES WITHOUT LOCAL SLICE ROOTS"
 
 
+def _suggest_zoom_out_root(root: Path, subtrees: Sequence[str]) -> Path | None:
+    """When scoped to a subpackage or `--in` subtree, return the enclosing source root to zoom out to."""
+    resolved = root.resolve()
+    if subtrees:
+        return resolved
+    # Walk up while the parent still looks like a Python source tree inside the same repository.
+    candidate: Path | None = None
+    cur = resolved
+    for _ in range(4):
+        parent = cur.parent
+        if parent == cur:
+            break
+        has_repo_marker = (parent / ".git").exists() or (parent / "pyproject.toml").exists()
+        is_src_dir = parent.name == "src"
+        is_pkg_dir = (parent / "__init__.py").is_file()
+        if is_pkg_dir or is_src_dir:
+            candidate = parent
+        if has_repo_marker:
+            src_dir = parent / "src"
+            if candidate is None and src_dir.is_dir():
+                if src_dir != resolved:
+                    candidate = src_dir
+            break
+        if not (is_pkg_dir or is_src_dir):
+            break
+        cur = parent
+    return candidate
+
+
 def _find_top_monoliths(
     index: RepositoryQueryIndex,
     subtrees: Sequence[str],
@@ -159,6 +188,12 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
             default=400,
             help="Minimum line count for monolith candidates (default: 400)",
         )
+        parser.add_argument(
+            "--min-motif-loc",
+            type=int,
+            default=30,
+            help="Minimum estimated removable prod LOC for cross-module motif clusters (default: 30)",
+        )
         ResultLimit.add_argument(parser, default=8, what="Max items per lever section")
 
     @classmethod
@@ -187,6 +222,7 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
     ) -> QueryResult:
         subtrees = normalize_subtree_prefixes(args.in_subtrees)
         min_lines = max(int(args.min_lines), 100)
+        min_motif_loc = max(int(args.min_motif_loc), 0)
         limit = args.limit
 
         adopt_ns = argparse.Namespace(
@@ -218,7 +254,7 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
             min_cluster=3,
             siblings=siblings,
         )
-        motif_clusters = _find_parallel_motif_clusters(
+        all_motif_clusters = _find_parallel_motif_clusters(
             index,
             subtrees,
             target_filter="",
@@ -226,16 +262,36 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
             min_similarity=0.40,
             min_cluster=2,
             convergent_only=True,
-            edge_scope=_AnyModuleEdgeScope,
+            edge_scope=_CrossModuleEdgeScope,
         )
+        motif_clusters = sorted(
+            (
+                mrow
+                for mrow in all_motif_clusters
+                if mrow.estimated_removable_loc >= min_motif_loc
+            ),
+            key=lambda mrow: (-mrow.estimated_removable_loc, -mrow.score, mrow.location),
+        )
+        suppressed_motif_count = len(all_motif_clusters) - len(motif_clusters)
         bypasses = _find_impl13_mro_bypasses(index, subtrees)
         monoliths = _find_top_monoliths(index, subtrees, min_lines=min_lines)
+
+        zoom_out_root = _suggest_zoom_out_root(index.root, subtrees)
+        max_motif_loc = max((mrow.estimated_removable_loc for mrow in motif_clusters), default=0)
+        no_capability_debt = not hand_wired_list and not zero_caller_list
+        low_track_ab_debt = len(method_clusters) <= 2 and max_motif_loc < 50
+        subtree_depleted = zoom_out_root is not None and no_capability_debt and low_track_ab_debt
 
         scope_note = f" in {', '.join(subtrees)}" if subtrees else ""
         siblings_note = f" | with_siblings={len(siblings)}" if siblings else ""
         ext_abc_note = (
             f" | external_abc_overrides_excluded={adopt_snap.external_abc_excluded_count}"
             if adopt_snap.external_abc_excluded_count
+            else ""
+        )
+        suppressed_note = (
+            f" | suppressed_low_value_motifs(<{min_motif_loc}L)={suppressed_motif_count}"
+            if suppressed_motif_count
             else ""
         )
         lines = [
@@ -246,9 +302,24 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
                 f"unrooted_contracts={len(method_clusters)} | "
                 f"convergent_motifs={len(motif_clusters)} | "
                 f"impl13_roots={len(bypasses)} | impl13_leaf_pairs={sum(len(root.leaves) for root in bypasses)} | "
-                f"monoliths(>={min_lines}L)={len(monoliths)}{ext_abc_note}"
+                f"monoliths(>={min_lines}L)={len(monoliths)}{suppressed_note}{ext_abc_note}"
             ),
         ]
+        if subtree_depleted and zoom_out_root is not None:
+            lines.extend(
+                [
+                    (
+                        "  SUBTREE DEPLETED: few high-leverage structural clusters remain in this "
+                        "scope — zoom out instead of nibbling tiny local helpers:"
+                    ),
+                    f"    nra query leverage {zoom_out_root}",
+                    (
+                        f"    nra query shared-members {zoom_out_root} --kind base --emit-chain "
+                        f"| nra codemod chain --root {zoom_out_root} --skip-unproved --plan -"
+                    ),
+                    f"    nra fix --frontier {zoom_out_root}",
+                ]
+            )
 
         shown = limit.or_first(1000)
         lines.append("")
@@ -291,7 +362,8 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
         for mrow in shown.take(motif_clusters):
             members_preview = ", ".join(m[0].rsplit(".", 1)[-1] for m in mrow.members[:4])
             lines.append(
-                f"  [motif {mrow.score:.2f} {mrow.relation}] {members_preview}  "
+                f"  [motif {mrow.score:.2f} {mrow.relation}] ~-{mrow.estimated_removable_loc} LOC "
+                f"({mrow.file_count} files) {members_preview}  "
                 f"ops=[{', '.join(mrow.shared_ops[:6])}]"
             )
         lines.append("  Next: " + ParallelPathsQueryVerb.example_command(
@@ -332,6 +404,10 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
                 "with_siblings": [str(sibling.root) for sibling in siblings],
                 "external_abc_overrides_excluded": adopt_snap.external_abc_excluded_count,
                 "min_lines": min_lines,
+                "min_motif_loc": min_motif_loc,
+                "suppressed_low_value_motifs": suppressed_motif_count,
+                "subtree_depleted": subtree_depleted,
+                "suggested_parent_root": str(zoom_out_root) if zoom_out_root is not None else "",
                 "hand_wired_capabilities": [r.to_payload() for r in shown.take(hand_wired_list)],
                 "zero_caller_suitcases": [r.to_payload() for r in shown.take(zero_caller_list)],
                 "unrooted_contracts": [r.to_payload() for r in shown.take(method_clusters)],

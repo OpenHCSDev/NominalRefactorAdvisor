@@ -328,7 +328,7 @@ def collect_horizontal_unification_candidates(
             cluster.token,
             est_loc,
             cluster.owner_count,
-            "nra query state-shapes .",
+            "nra query parallel-paths .",
             f"shared slots: {', '.join(cluster.shared_words[:4])}",
         )
 

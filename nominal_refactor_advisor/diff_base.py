@@ -254,11 +254,286 @@ def _import_only_changed_files(
     return frozenset(result)
 
 
+def _ast_node_digest(node: ast.AST) -> str:
+    return hashlib.blake2s(
+        ast.dump(node, include_attributes=False).encode("utf-8"),
+        digest_size=16,
+    ).hexdigest()
+
+
+def _class_header_digest(node: ast.ClassDef) -> str:
+    header = ast.ClassDef(
+        name=node.name,
+        bases=node.bases,
+        keywords=node.keywords,
+        body=[],
+        decorator_list=node.decorator_list,
+        type_params=node.type_params,
+    )
+    return _ast_node_digest(header)
+
+
+class _TopLevelDeclCollector(ast.NodeVisitor):
+    """Collect top-level class and function digests without ast type-switch boilerplate."""
+
+    def __init__(self) -> None:
+        self.classes: dict[str, tuple[str, str, dict[str, str]]] = {}
+        self.functions: dict[str, str] = {}
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        method_collector = _DirectMethodDigestCollector()
+        for stmt in node.body:
+            method_collector.visit(stmt)
+        self.classes[node.name] = (
+            _ast_node_digest(node),
+            _class_header_digest(node),
+            method_collector.digests,
+        )
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self.functions[node.name] = _ast_node_digest(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self.functions[node.name] = _ast_node_digest(node)
+
+
+class _DirectMethodDigestCollector(ast.NodeVisitor):
+    """Collect direct method AST digests of one class body."""
+
+    def __init__(self) -> None:
+        self.digests: dict[str, str] = {}
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        del node
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self.digests[node.name] = _ast_node_digest(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self.digests[node.name] = _ast_node_digest(node)
+
+
+def _collect_top_level_decls(
+    module: ParsedModule,
+) -> tuple[dict[str, tuple[str, str, dict[str, str]]], dict[str, str]]:
+    collector = _TopLevelDeclCollector()
+    for stmt in module.module.body:
+        collector.visit(stmt)
+    return collector.classes, collector.functions
+
+
+@dataclass(frozen=True)
+class _RelocatedSymbols:
+    """Top-level declarations carved or moved across modules in the diff."""
+
+    head_to_base_fqns: Mapping[str, str]
+    relocated_classes: frozenset[str]
+    verbatim_classes: frozenset[str]
+    verbatim_methods: frozenset[tuple[str, str]]
+    verbatim_base_header_classes: frozenset[str]
+    contributor_rel_paths_by_head_rel: Mapping[str, frozenset[str]]
+    contributor_modules_by_head_module: Mapping[str, frozenset[str]]
+
+    @classmethod
+    def empty(cls) -> _RelocatedSymbols:
+        return cls(
+            head_to_base_fqns={},
+            relocated_classes=frozenset(),
+            verbatim_classes=frozenset(),
+            verbatim_methods=frozenset(),
+            verbatim_base_header_classes=frozenset(),
+            contributor_rel_paths_by_head_rel={},
+            contributor_modules_by_head_module={},
+        )
+
+    @classmethod
+    def from_modules(
+        cls,
+        head_modules: ParsedModuleSet,
+        base_modules: ParsedModuleSet,
+        *,
+        repo_root: Path,
+        changed_files: frozenset[str],
+    ) -> _RelocatedSymbols:
+        if not changed_files:
+            return cls.empty()
+        base_classes_by_mod: dict[str, tuple[str, dict[str, tuple[str, str, dict[str, str]]]]] = {}
+        base_funcs_by_mod: dict[str, tuple[str, dict[str, str]]] = {}
+        for mod in base_modules:
+            rel = _relative_posix(mod.file_path, repo_root)
+            if rel in changed_files:
+                classes, funcs = _collect_top_level_decls(mod)
+                base_classes_by_mod[mod.module_name] = (rel, classes)
+                base_funcs_by_mod[mod.module_name] = (rel, funcs)
+        head_classes_by_mod: dict[str, tuple[str, dict[str, tuple[str, str, dict[str, str]]]]] = {}
+        head_funcs_by_mod: dict[str, tuple[str, dict[str, str]]] = {}
+        for mod in head_modules:
+            rel = _relative_posix(mod.file_path, repo_root)
+            if rel in changed_files:
+                classes, funcs = _collect_top_level_decls(mod)
+                head_classes_by_mod[mod.module_name] = (rel, classes)
+                head_funcs_by_mod[mod.module_name] = (rel, funcs)
+
+        removed_classes: dict[
+            str, list[tuple[str, str, str, str, dict[str, str]]]
+        ] = defaultdict(list)
+        for mod_name, (rel, classes) in base_classes_by_mod.items():
+            head_cls = head_classes_by_mod.get(mod_name, ("", {}))[1]
+            for name, (digest, header_digest, methods) in classes.items():
+                if name not in head_cls:
+                    removed_classes[name].append((mod_name, rel, digest, header_digest, methods))
+
+        removed_funcs: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
+        for mod_name, (rel, funcs) in base_funcs_by_mod.items():
+            head_fn = head_funcs_by_mod.get(mod_name, ("", {}))[1]
+            for name, digest in funcs.items():
+                if name not in head_fn:
+                    removed_funcs[name].append((mod_name, rel, digest))
+
+        if not removed_classes and not removed_funcs:
+            return cls.empty()
+
+        head_to_base_fqns: dict[str, str] = {}
+        relocated_classes: set[str] = set()
+        verbatim_classes: set[str] = set()
+        verbatim_methods: set[tuple[str, str]] = set()
+        verbatim_base_header_classes: set[str] = set()
+        contrib_rel: dict[str, set[str]] = defaultdict(set)
+        contrib_mod: dict[str, set[str]] = defaultdict(set)
+
+        for head_mod, (head_rel, classes) in head_classes_by_mod.items():
+            base_cls = base_classes_by_mod.get(head_mod, ("", {}))[1]
+            for name, (head_digest, head_header, head_methods) in classes.items():
+                if name in base_cls:
+                    continue
+                candidates = [
+                    item for item in removed_classes.get(name, ()) if item[0] != head_mod
+                ]
+                if not candidates:
+                    continue
+                exact = [item for item in candidates if item[2] == head_digest]
+                if exact:
+                    matched = exact[0]
+                    is_verbatim = True
+                elif len(candidates) == 1:
+                    matched = candidates[0]
+                    is_verbatim = False
+                else:
+                    continue
+                base_mod, base_rel, _b_digest, base_header, base_methods = matched
+                head_fqn = f"{head_mod}.{name}"
+                head_to_base_fqns[head_fqn] = f"{base_mod}.{name}"
+                contrib_rel[head_rel].add(base_rel)
+                contrib_mod[head_mod].add(base_mod)
+                relocated_classes.add(head_fqn)
+                if is_verbatim:
+                    verbatim_classes.add(head_fqn)
+                    verbatim_base_header_classes.add(head_fqn)
+                else:
+                    if head_header == base_header:
+                        verbatim_base_header_classes.add(head_fqn)
+                    for m_name, m_digest in head_methods.items():
+                        if base_methods.get(m_name) == m_digest:
+                            verbatim_methods.add((head_fqn, m_name))
+
+        for head_mod, (head_rel, funcs) in head_funcs_by_mod.items():
+            base_fn = base_funcs_by_mod.get(head_mod, ("", {}))[1]
+            for name, head_digest in funcs.items():
+                if name in base_fn:
+                    continue
+                fn_candidates = [
+                    item for item in removed_funcs.get(name, ()) if item[0] != head_mod
+                ]
+                if not fn_candidates:
+                    continue
+                fn_exact = [item for item in fn_candidates if item[2] == head_digest]
+                if fn_exact:
+                    base_mod, base_rel, _ = fn_exact[0]
+                elif len(fn_candidates) == 1:
+                    base_mod, base_rel, _ = fn_candidates[0]
+                else:
+                    continue
+                head_to_base_fqns[f"{head_mod}.{name}"] = f"{base_mod}.{name}"
+                contrib_rel[head_rel].add(base_rel)
+                contrib_mod[head_mod].add(base_mod)
+
+        return cls(
+            head_to_base_fqns=head_to_base_fqns,
+            relocated_classes=frozenset(relocated_classes),
+            verbatim_classes=frozenset(verbatim_classes),
+            verbatim_methods=frozenset(verbatim_methods),
+            verbatim_base_header_classes=frozenset(verbatim_base_header_classes),
+            contributor_rel_paths_by_head_rel={
+                k: frozenset(v) for k, v in contrib_rel.items()
+            },
+            contributor_modules_by_head_module={
+                k: frozenset(v) for k, v in contrib_mod.items()
+            },
+        )
+
+    def candidate_base_delta_keys(
+        self,
+        finding: RefactorFinding,
+        head_key: tuple[str, ...],
+    ) -> tuple[tuple[str, ...], ...]:
+        """Rewrite a head finding's delta key back to contributor base symbol/file/module keys."""
+        candidates: list[tuple[str, ...]] = []
+        if self.head_to_base_fqns:
+            rewritten_fqn = tuple(
+                self._rewrite_fqns(part) for part in head_key
+            )
+            if rewritten_fqn != head_key:
+                candidates.append(rewritten_fqn)
+        primary = finding.primary_evidence
+        if primary is not None:
+            contrib_rels = self.contributor_rel_paths_by_head_rel.get(primary.file_path)
+            if contrib_rels:
+                head_mod = self._module_for_key(head_key)
+                contrib_mods = (
+                    self.contributor_modules_by_head_module.get(head_mod, frozenset())
+                    if head_mod
+                    else frozenset()
+                )
+                for base_rel in sorted(contrib_rels):
+                    rel_replaced = tuple(
+                        base_rel if part == primary.file_path else part
+                        for part in head_key
+                    )
+                    if rel_replaced != head_key:
+                        candidates.append(rel_replaced)
+                    for base_mod in sorted(contrib_mods):
+                        both_replaced = tuple(
+                            base_rel
+                            if part == primary.file_path
+                            else (base_mod if part == head_mod else part)
+                            for part in head_key
+                        )
+                        if both_replaced != head_key:
+                            candidates.append(both_replaced)
+        return tuple(dict.fromkeys(candidates))
+
+    def _rewrite_fqns(self, text: str) -> str:
+        updated = text
+        for new_fqn, old_fqn in sorted(
+            self.head_to_base_fqns.items(), key=lambda item: len(item[0]), reverse=True
+        ):
+            if new_fqn in updated:
+                updated = updated.replace(new_fqn, old_fqn)
+        return updated
+
+    def _module_for_key(self, key: tuple[str, ...]) -> str:
+        for part in key:
+            if part in self.contributor_modules_by_head_module:
+                return part
+        return ""
+
+
 def _diff_normalized_findings(
     head_findings: Sequence[RefactorFinding],
     base_findings: Sequence[RefactorFinding],
     *,
     changed_files: frozenset[str] = frozenset(),
+    relocated: _RelocatedSymbols | None = None,
 ) -> tuple[
     tuple[RefactorFinding, ...],
     tuple[RefactorFinding, ...],
@@ -299,6 +574,7 @@ def _diff_normalized_findings(
         if reloc_key is not None:
             remaining_base_by_reloc[reloc_key].append((index, base_finding))
 
+    still_unmatched: list[RefactorFinding] = []
     for finding in unmatched_head:
         reloc_key = finding.metrics.relocated_diff_delta_key(finding)
         reloc_bucket = (
@@ -306,6 +582,38 @@ def _diff_normalized_findings(
         )
         if reloc_bucket:
             base_index, base_finding = reloc_bucket.popleft()
+            consumed_base_indices.add(base_index)
+            regressed, classified = _classify_matched_finding(
+                finding, base_finding, changed_files
+            )
+            if regressed:
+                new_findings.append(classified)
+            else:
+                unchanged_findings.append(classified)
+        else:
+            still_unmatched.append(finding)
+
+    remaining_base_by_key: dict[
+        tuple[str, ...], deque[tuple[int, RefactorFinding]]
+    ] = defaultdict(deque)
+    if relocated is not None and still_unmatched:
+        for index, base_finding in enumerate(base_findings):
+            if index not in consumed_base_indices:
+                remaining_base_by_key[_finding_delta_key(base_finding)].append(
+                    (index, base_finding)
+                )
+
+    for finding in still_unmatched:
+        matched_base: tuple[int, RefactorFinding] | None = None
+        if relocated is not None and remaining_base_by_key:
+            head_key = _finding_delta_key(finding)
+            for candidate_key in relocated.candidate_base_delta_keys(finding, head_key):
+                cand_bucket = remaining_base_by_key.get(candidate_key)
+                if cand_bucket:
+                    matched_base = cand_bucket.popleft()
+                    break
+        if matched_base is not None:
+            base_index, base_finding = matched_base
             consumed_base_indices.add(base_index)
             regressed, classified = _classify_matched_finding(
                 finding, base_finding, changed_files
@@ -1140,6 +1448,7 @@ def _build_partial_base_cluster_callouts(
     rel_by_file_path: dict[str, str],
     changed_lines_by_file: dict[str, frozenset[int]],
     whole_files: frozenset[str],
+    relocated: _RelocatedSymbols | None = None,
 ) -> tuple[PartialBaseClusterCallout, ...]:
     """Surface untouched concrete peers when a diff edits a slice of a repeated multi-base cluster."""
     by_base_key: dict[tuple[str, ...], list[CompactIndexedClass]] = defaultdict(list)
@@ -1152,6 +1461,9 @@ def _build_partial_base_cluster_callouts(
         if len(base_key) >= 2:
             by_base_key[base_key].append(decl)
 
+    verbatim_headers = (
+        relocated.verbatim_base_header_classes if relocated is not None else frozenset()
+    )
     callouts: list[PartialBaseClusterCallout] = []
     for base_key, cluster in sorted(by_base_key.items()):
         if len(cluster) < 3:
@@ -1164,7 +1476,7 @@ def _build_partial_base_cluster_callouts(
             overlaps, changed_lines, is_whole = _class_overlaps_diff(
                 decl, rel_by_file_path, changed_lines_by_file, whole_files
             )
-            if overlaps:
+            if overlaps and decl.symbol not in verbatim_headers:
                 touched_count += 1
                 if is_whole or decl.line in changed_lines:
                     header_touched = True
@@ -1197,6 +1509,7 @@ def _build_partial_template_helper_callouts(
     *,
     repo_root: Path,
     changed_file_set: frozenset[str],
+    relocated: _RelocatedSymbols | None = None,
 ) -> tuple[PartialTemplateHelperSweepCallout, ...]:
     """Surface untouched inline-template sibling modules when a diff adds a new template helper."""
     if not changed_file_set or not head_modules:
@@ -1212,6 +1525,7 @@ def _build_partial_template_helper_callouts(
     base_by_rel = {
         _relative_posix(mod.file_path, repo_root): mod for mod in base_modules.modules
     }
+    reloc_fqns = relocated.head_to_base_fqns if relocated is not None else {}
     added_helpers_by_pkg: dict[str, list[str]] = defaultdict(list)
     for mod in changed_head:
         if "." not in mod.module_name:
@@ -1230,6 +1544,9 @@ def _build_partial_template_helper_callouts(
             for block in proj.template_blocks:
                 if block.location.symbol not in base_syms:
                     short_sym = block.location.symbol.removeprefix(f"{mod.module_name}.")
+                    top_fqn = f"{mod.module_name}.{short_sym.split('.', 1)[0]}"
+                    if block.location.symbol in reloc_fqns or top_fqn in reloc_fqns:
+                        continue
                     added_helpers_by_pkg[pkg].append(short_sym)
     if not added_helpers_by_pkg:
         return ()
@@ -1271,6 +1588,7 @@ def _build_partial_family_sweep_callouts(
     whole_files: frozenset[str],
     changed_file_set: frozenset[str],
     class_index_holder: _HeadClassFamilyIndexHolder,
+    relocated: _RelocatedSymbols | None = None,
 ) -> tuple[SiblingSweepCallout, ...]:
     """Surface untouched concrete siblings, base clusters, and inline-template peers on partial sweeps."""
     template_callouts = _build_partial_template_helper_callouts(
@@ -1278,6 +1596,7 @@ def _build_partial_family_sweep_callouts(
         base_modules,
         repo_root=repo_root,
         changed_file_set=changed_file_set,
+        relocated=relocated,
     )
     if not head_modules or not _has_touched_non_test_class(
         head_modules,
@@ -1297,10 +1616,16 @@ def _build_partial_family_sweep_callouts(
         if module.resolved_file_path in changed_abs
     }
 
+    verbatim_classes = relocated.verbatim_classes if relocated is not None else frozenset()
+    relocated_classes = relocated.relocated_classes if relocated is not None else frozenset()
+    verbatim_methods = relocated.verbatim_methods if relocated is not None else frozenset()
+
     candidate_bases: dict[str, CompactIndexedClass] = {}
     touched_methods_by_class: dict[str, tuple[str, ...]] = {}
     for sym, decl in class_index.classes_by_symbol.items():
         if PythonSourcePathPolicy.is_test_path(Path(decl.file_path)):
+            continue
+        if sym in verbatim_classes:
             continue
         overlaps, changed_lines, is_whole = _class_overlaps_diff(
             decl, rel_by_file_path, changed_lines_by_file, whole_files
@@ -1308,6 +1633,12 @@ def _build_partial_family_sweep_callouts(
         if not overlaps:
             continue
         touched_methods = _touched_non_dunder_methods(decl, changed_lines, is_whole)
+        if sym in relocated_classes:
+            touched_methods = tuple(
+                name for name in touched_methods if (sym, name) not in verbatim_methods
+            )
+            if not touched_methods:
+                continue
         if touched_methods:
             touched_methods_by_class[sym] = touched_methods
         primary_base = _primary_repo_base(decl, class_index)
@@ -1329,7 +1660,7 @@ def _build_partial_family_sweep_callouts(
             sib_overlaps, _, _ = _class_overlaps_diff(
                 sib, rel_by_file_path, changed_lines_by_file, whole_files
             )
-            if sib_overlaps:
+            if sib_overlaps and sib.symbol not in verbatim_classes:
                 touched_siblings.append(sib)
             else:
                 untouched_siblings.append(sib)
@@ -1399,6 +1730,7 @@ def _build_partial_family_sweep_callouts(
             rel_by_file_path=rel_by_file_path,
             changed_lines_by_file=changed_lines_by_file,
             whole_files=whole_files,
+            relocated=relocated,
         )
     )
     callouts.extend(template_callouts)
@@ -3315,6 +3647,7 @@ def _newly_written_index_findings(
     index: RepositoryQueryIndex,
     changed_files: Sequence[str],
     renamed: Mapping[str, str],
+    relocated: _RelocatedSymbols | None = None,
 ) -> tuple[RefactorFinding, ...]:
     """Gate what this diff writes against the whole repository's query index.
 
@@ -3340,6 +3673,16 @@ def _newly_written_index_findings(
         moved = base_sources.get(str((resolved_root / old_path).resolve()))
         if moved is not None:
             base_sources[str((resolved_root / new_path).resolve())] = moved
+    if relocated is not None:
+        for head_rel, contrib_rels in relocated.contributor_rel_paths_by_head_rel.items():
+            head_abs = str((resolved_root / head_rel).resolve())
+            parts = [base_sources[head_abs]] if head_abs in base_sources else []
+            for base_rel in sorted(contrib_rels):
+                contrib_src = base_sources.get(str((resolved_root / base_rel).resolve()))
+                if contrib_src is not None:
+                    parts.append(contrib_src)
+            if parts:
+                base_sources[head_abs] = "\n".join(parts)
     within = {
         path for path in index.field_accesses_by_path if str(Path(path).resolve()) in changed
     }
@@ -3946,6 +4289,13 @@ def run_diff_base_analysis(
                         base_bytes_by_path=base_bytes_by_path,
                         exclude_tests=not source_policy.include_tests,
                     )
+                changed_file_set = frozenset(changed_files)
+                relocated_symbols = _RelocatedSymbols.from_modules(
+                    head_modules,
+                    base_modules,
+                    repo_root=repo_root,
+                    changed_files=changed_file_set,
+                )
                 pending_type_errors = start_type_errors_written(
                     head_modules,
                     base_modules,
@@ -3959,6 +4309,7 @@ def run_diff_base_analysis(
                         baseline_inputs=baseline_inputs,
                     ),
                     baseline_inputs=baseline_inputs,
+                    relocated_symbols=relocated_symbols.head_to_base_fqns,
                 )
                 try:
                     t_head_analysis = time.perf_counter()
@@ -4104,11 +4455,11 @@ def run_diff_base_analysis(
                     pending_type_errors.terminate()
 
                 StructuralProgress('Comparing findings and checking surviving cross-file references').publish()
-                changed_file_set = frozenset(changed_files)
                 new_findings, gone_findings, unchanged_findings = _diff_normalized_findings(
                     head_findings,
                     base_findings,
                     changed_files=changed_file_set,
+                    relocated=relocated_symbols,
                 )
                 gone_findings, surviving_unchanged = (
                     _filter_surviving_cross_file_gone_findings(
@@ -4203,6 +4554,7 @@ def run_diff_base_analysis(
                     whole_files=whole_files,
                     changed_file_set=changed_file_set,
                     class_index_holder=head_class_index_holder,
+                    relocated=relocated_symbols,
                 )
                 StructuralProgress('Comparing structure and checking dependency cycles').publish()
                 structural_delta = StructuralCouplingDelta.from_module_sets(
@@ -4231,6 +4583,7 @@ def run_diff_base_analysis(
                     index=head_query_index,
                     changed_files=changed_files,
                     renamed=git_changes.renamed,
+                    relocated=relocated_symbols,
                 )
                 StructuralProgress('Checking newly written expressions and declarations').publish()
                 existed_at_base = frozenset(submitted.base_sources)
