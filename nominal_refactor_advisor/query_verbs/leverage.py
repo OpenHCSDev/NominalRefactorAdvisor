@@ -335,9 +335,11 @@ class ThinModuleInlineRow(ModuleCollapseRow):
     dest_module: str
     dest_path: str
     symbol_count: int
+    allow_internal: bool = False
 
     def chain_step(self) -> tuple[str, ...]:
-        return ("inline-thin-module", self.file_path, "--into", self.dest_path)
+        base = ("inline-thin-module", self.file_path, "--into", self.dest_path)
+        return (*base, "--allow-internal") if self.allow_internal else base
 
 
 @dataclass(frozen=True)
@@ -351,13 +353,15 @@ class LeverageChainPlan(QueryPayload):
     step_breakdown: dict[str, int]
     estimated_net_loc: int
     estimated_classes_delta: int
+    with_roots: tuple[str, ...] = ()
 
     def to_payload(self) -> dict[str, object]:
+        with_flags = "".join(f" --with {sibling}" for sibling in self.with_roots)
         return super().to_payload() | {
             "step_count": len(self.steps),
             "steps": [list(step) for step in self.steps],
             "chain_command": (
-                f"nra codemod chain --root {self.root} --skip-unproved --fixpoint --plan -"
+                f"nra codemod chain --root {self.root}{with_flags} --skip-unproved --fixpoint --plan -"
             ),
         }
 
@@ -2170,19 +2174,6 @@ def _module_reaches_without_deleted(
     return False
 
 
-def _module_is_entry_or_test(
-    mod: QueryModuleRecord,
-    *,
-    entry_points: ProjectEntryPoints,
-    test_collection: TestCollection,
-) -> bool:
-    if is_package_entry_path(mod.source_path):
-        return True
-    if entry_points.protects(mod.import_name):
-        return True
-    return test_collection.collects(mod.source_path)
-
-
 def _candidate_path_needles(
     candidates: Sequence[QueryModuleRecord],
     root: Path,
@@ -2238,6 +2229,9 @@ def _find_dead_and_thin_modules(
     *,
     want_dead: bool,
     want_thin: bool,
+    max_thin_lines: int = _THIN_MODULE_MAX_LINES,
+    max_thin_symbols: int = _THIN_MODULE_MAX_SYMBOLS,
+    allow_internal: bool = False,
 ) -> tuple[list[DeadModuleCollapseRow], list[ThinModuleInlineRow]]:
     """Fast O(M) indexed discovery of unreached dead modules and single-importer thin modules."""
     if not want_dead and not want_thin:
@@ -2279,20 +2273,27 @@ def _find_dead_and_thin_modules(
         rel = index.relpath(mod.source_path)
         if subtrees and not matches_subtrees(rel, subtrees):
             continue
-        if _module_is_entry_or_test(
-            mod, entry_points=entry_points, test_collection=test_collection
-        ):
+        if is_package_entry_path(mod.source_path) or test_collection.collects(mod.source_path):
             continue
         importers = importers_by_module.get(mod.import_name, set())
         if want_dead and not importers:
-            dead_pre_candidates.append(mod)
+            if not entry_points.protects(mod.import_name):
+                dead_pre_candidates.append(mod)
         elif want_thin and len(importers) == 1:
+            is_protected = (
+                entry_points.protects_entry_point(mod.import_name)
+                if allow_internal
+                else entry_points.protects(mod.import_name)
+            )
+            if is_protected:
+                continue
             dest_name = next(iter(importers))
             dest_mod = modules_by_name.get(dest_name)
             if dest_mod is None or is_package_entry_path(dest_mod.source_path):
                 continue
             top_syms = [s for s in mod.symbols if "." not in s.local_qualname]
-            if 1 <= len(top_syms) <= _THIN_MODULE_MAX_SYMBOLS:
+            within_sym_limit = max_thin_symbols <= 0 or len(top_syms) <= max_thin_symbols
+            if top_syms and within_sym_limit:
                 thin_pre_candidates.append((mod, dest_mod))
 
     walk_roots: set[PackageWalkRoot] = set()
@@ -2390,7 +2391,7 @@ def _find_dead_and_thin_modules(
             for cand in dead_pre_candidates:
                 if cand.import_name in mentioned_or_walked:
                     continue
-                if is_file_path_reached(cand.source_path, reached_paths):
+                if is_file_path_reached(cand.source_path, reached_paths, stop_at=index.root):
                     mentioned_or_walked.add(cand.import_name)
                     continue
                 if any(
@@ -2450,7 +2451,7 @@ def _find_dead_and_thin_modules(
     for mod, dest_mod in thin_pre_candidates:
         if mod.import_name in dynamically_named:
             continue
-        if is_file_path_reached(mod.source_path, reached_paths):
+        if is_file_path_reached(mod.source_path, reached_paths, stop_at=index.root):
             continue
         if walk_roots and any(
             walk_root.leaving_reason(mod.import_name, dest_mod.import_name) is not None
@@ -2481,7 +2482,7 @@ def _find_dead_and_thin_modules(
         if parsed_src is None:
             continue
         src_text, src_tree = parsed_src
-        if len(src_text.splitlines()) > _THIN_MODULE_MAX_LINES:
+        if max_thin_lines > 0 and len(src_text.splitlines()) > max_thin_lines:
             continue
         if any(ModuleReferenceFamily.is_main_guard(stmt) for stmt in src_tree.body):
             continue
@@ -2535,6 +2536,7 @@ def _find_dead_and_thin_modules(
         rel_src = index.relpath(mod.source_path)
         rel_dest = index.relpath(dest_mod.source_path)
         est_saved = max(len(src_cls.runtime_imports) + 3, 4)
+        internal_flag = " --allow-internal" if allow_internal else ""
         thin_rows.append(
             ThinModuleInlineRow(
                 location=f"{rel_src}:1",
@@ -2544,11 +2546,12 @@ def _find_dead_and_thin_modules(
                 file_path=mod.source_path,
                 command=(
                     f"nra codemod inline-thin-module --root {index.root} "
-                    f"{rel_src} --into {rel_dest}"
+                    f"{rel_src} --into {rel_dest}{internal_flag}"
                 ),
                 dest_module=dest_mod.import_name,
                 dest_path=dest_mod.source_path,
                 symbol_count=len(moved_names),
+                allow_internal=allow_internal,
             )
         )
     thin_rows.sort(key=lambda row: (row.estimated_net_loc, row.symbol_count, row.module_name))
@@ -3033,6 +3036,33 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             ),
         )
         parser.add_argument(
+            "--max-thin-lines",
+            type=int,
+            default=_THIN_MODULE_MAX_LINES,
+            help=(
+                f"Maximum line count for inline-thin-module candidates "
+                f"(default: {_THIN_MODULE_MAX_LINES}; 0 = unlimited)"
+            ),
+        )
+        parser.add_argument(
+            "--max-thin-symbols",
+            type=int,
+            default=_THIN_MODULE_MAX_SYMBOLS,
+            help=(
+                f"Maximum top-level declarations for inline-thin-module candidates "
+                f"(default: {_THIN_MODULE_MAX_SYMBOLS}; 0 = unlimited)"
+            ),
+        )
+        parser.add_argument(
+            "--allow-internal",
+            action="store_true",
+            help=(
+                "Allow inline-thin-module to emit modules under [tool.nominal-refactor-advisor] "
+                "public-modules prefixes when verified against --with sibling repos "
+                "(console/gui/manifest entry points stay protected)"
+            ),
+        )
+        parser.add_argument(
             "--limit",
             type=ResultLimit.parse,
             default=None,
@@ -3051,9 +3081,14 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         limit: ResultLimit = FirstRows(60),
         exclude_step_keys: frozenset[tuple[str, ...]] = frozenset(),
         verbs: frozenset[str] | None = None,
+        max_thin_lines: int = _THIN_MODULE_MAX_LINES,
+        max_thin_symbols: int = _THIN_MODULE_MAX_SYMBOLS,
+        allow_internal: bool = False,
+        explicit_with_roots: tuple[str, ...] = (),
     ) -> LeverageChainPlan:
         """Collect executable net-negative collapse steps (fast zero-mypy collapses first)."""
         normalized_subtrees = normalize_subtree_prefixes(subtrees)
+        with_roots = explicit_with_roots or tuple(str(sib.root) for sib in siblings)
         siblings = _with_same_repo_sibling_indexes(index, siblings)
         min_loc = max(int(min_net_loc), 0)
         allowed_verbs = verbs if verbs is not None else _ALL_CHAIN_VERBS
@@ -3064,6 +3099,9 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             siblings,
             want_dead=bool({"delete-dead-module", "dissolve"} & allowed_verbs),
             want_thin="inline-thin-module" in allowed_verbs,
+            max_thin_lines=max_thin_lines,
+            max_thin_symbols=max_thin_symbols,
+            allow_internal=allow_internal,
         )
         zero_caller_list: tuple[ZeroCallerCapabilityMethod, ...] = ()
         if "delete-member" in allowed_verbs:
@@ -3366,6 +3404,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             step_breakdown=breakdown,
             estimated_net_loc=est_net_loc,
             estimated_classes_delta=est_classes_delta,
+            with_roots=with_roots,
         )
 
     @classmethod
@@ -3393,10 +3432,14 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         siblings: Sequence[RepositoryQueryIndex] = (),
     ) -> QueryResult:
         subtrees = normalize_subtree_prefixes(args.in_subtrees)
+        explicit_with_roots = tuple(str(sibling.root) for sibling in siblings)
         siblings = _with_same_repo_sibling_indexes(index, siblings)
         min_lines = max(int(args.min_lines), 100)
         min_motif_loc = max(int(args.min_motif_loc), 0)
         min_net_loc = max(int(args.min_net_loc), 0)
+        max_thin_lines = max(int(args.max_thin_lines), 0)
+        max_thin_symbols = max(int(args.max_thin_symbols), 0)
+        allow_internal = bool(args.allow_internal)
         limit: ResultLimit = (
             args.limit
             if args.limit is not None
@@ -3415,6 +3458,10 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 min_net_loc=min_net_loc,
                 limit=limit,
                 verbs=selected_verbs,
+                max_thin_lines=max_thin_lines,
+                max_thin_symbols=max_thin_symbols,
+                allow_internal=allow_internal,
+                explicit_with_roots=explicit_with_roots,
             )
             payload = plan.to_payload()
             return QueryResult.from_lines(
@@ -3471,7 +3518,14 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         )
         suppressed_motif_count = len(all_motif_clusters) - len(motif_clusters)
         dead_modules, thin_module_inlines = _find_dead_and_thin_modules(
-            index, subtrees, siblings, want_dead=True, want_thin=True
+            index,
+            subtrees,
+            siblings,
+            want_dead=True,
+            want_thin=True,
+            max_thin_lines=max_thin_lines,
+            max_thin_symbols=max_thin_symbols,
+            allow_internal=allow_internal,
         )
         pure_forwarders = _find_pure_forwarders(index, subtrees, siblings)
         phantom_abc_collapses = _find_phantom_abc_collapses(index, subtrees, siblings)
@@ -3857,12 +3911,13 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 lines.append(f"    {monolith.lines:5d}L ({monolith.declarations:3d} decls, {monolith.scc_count} SCCs, {len(monolith.class_names)} classes) {monolith.file}")
             lines.append(f"    Next: {members[0].next_command(index.root)}")
         lines.append("")
+        with_flags = "".join(f" --with {root}" for root in explicit_with_roots)
         lines.append(
             "6. MEGA-BATCH COLLAPSE CHAIN (simultaneous waves + sequential fixpoint rounds):"
         )
         lines.append(
-            f"  nra query leverage {index.root} --emit-chain --fast-only "
-            f"| nra codemod chain --root {index.root} --skip-unproved --plan -"
+            f"  nra query leverage {index.root}{with_flags} --emit-chain --fast-only "
+            f"| nra codemod chain --root {index.root}{with_flags} --skip-unproved --plan -"
         )
 
         return QueryResult.from_lines(

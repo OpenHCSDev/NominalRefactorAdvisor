@@ -2244,6 +2244,36 @@ class PatternId(IntEnum):
         ),
     )
 
+    STATELESS_NAMESPACE_CLASS = _pattern(
+        stable_id=171,
+        display_name="Stateless Namespace-Bag Class",
+        required_relation=(
+            "A top-level class with zero instance state, zero bases, and zero subclasses "
+            "that only groups `@staticmethod`/`@classmethod` methods and constants supplies "
+            "no inheritance edge; un-nest it into module-level functions and constants "
+            "(`nra codemod collapse-namespace-class`, Paper1 Thm 4.6)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.TYPE_LINEAGE,
+            CapabilityTag.NOMINAL_IDENTITY,
+        ),
+    )
+
+    SINGLE_CALLER_WRAPPER = _pattern(
+        stable_id=172,
+        display_name="Single-Caller Wrapper Class",
+        required_relation=(
+            "A zero-base, zero-subclass class instantiated from a single caller scope "
+            "(either an owner-bound delegate attribute or an ephemeral single-caller wrapper) "
+            "boxes fields and methods without shared inheritance; fold it onto its sole owner "
+            "or module functions (`nra codemod collapse-single-caller-wrapper`, Paper1 Thm 4.6)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.TYPE_LINEAGE,
+            CapabilityTag.NOMINAL_IDENTITY,
+        ),
+    )
+
     is_micro_split: bool
 
     def __new__(

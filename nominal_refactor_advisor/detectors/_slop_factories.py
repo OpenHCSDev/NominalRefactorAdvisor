@@ -498,6 +498,8 @@ def _is_single_consumer_mixin_candidate(
         return False
     if _is_indirect_abstract_base(cls, sole_child):
         return False
+    if cls.is_abstract:
+        return True
     if len(sole_child.declared_base_names) >= 2:
         return True
     if any(base in class_index.classes_by_symbol for base in cls.resolved_base_symbols):
