@@ -97,14 +97,9 @@ class SemanticCarrierConcept(NominalBoundaryConcept):
     """Replace structurally repeated data movement with nominal ownership."""
 
 
-class CallMappingAuthorityConcept(NominalBoundaryConcept):
-    """Move repeated call argument mapping behind its nominal owner."""
 
 
-class ConstructorKwargCollapseConcept(
-    SemanticCarrierConcept,
-    CallMappingAuthorityConcept,
-):
+class ConstructorKwargCollapseConcept(SemanticCarrierConcept):
     """Collapse repeated constructor keyword projections behind an authority."""
 
 
@@ -112,11 +107,9 @@ class ConstructorKwargCarrierProjectionConcept(ConstructorKwargCollapseConcept):
     """Derive constructor keywords through a nominal carrier authority."""
 
 
-class TupleDictReturnNominalizationConcept(SemanticCarrierConcept):
-    """Replace anonymous tuple or mapping results with nominal ownership."""
 
 
-class DataclassPayloadProjectionConcept(TupleDictReturnNominalizationConcept):
+class DataclassPayloadProjectionConcept(SemanticCarrierConcept):
     """Derive payload items from a dataclass declaration."""
 
 
@@ -136,8 +129,6 @@ class AutoRegisterClassRegistryConcept(AutoRegisterConcept):
     """Derive a class registry from registered class declarations."""
 
 
-class AutoRegisterStrategyFamilyConcept(AutoRegisterConcept):
-    """Replace closed dispatch with an automatically registered strategy family."""
 
 
 class AutoRegisterMroOrderingConcept(AutoRegisterConcept):
@@ -262,8 +253,6 @@ class FalseDistinctionErasureConcept(NominalBoundaryConcept):
 
 
 
-class DeclarationReferenceConcept(NominalBoundaryConcept):
-    """Write a spelled declaration as the reference it spells."""
 
 
 

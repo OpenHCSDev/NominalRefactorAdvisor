@@ -19,7 +19,7 @@ from nominal_refactor_advisor.codemod_runtime import (
     _normalize_refusal_reason,
 )
 from nominal_refactor_advisor.installed_source import InstalledModule
-from nominal_refactor_advisor.plan_summary import FindingRecipePlanSummary
+from nominal_refactor_advisor.cli import finding_recipe_plan_summary_lines
 
 
 def test_installed_module_prefers_target_repo_venv_and_normalizes_src_root(tmp_path: Path) -> None:
@@ -152,11 +152,12 @@ def test_refusal_histogram_ranks_by_lost_loc_and_renders_in_plan_summary() -> No
         application_blocked=False,
         application_block_reason="",
     )
-    lines = FindingRecipePlanSummary(
+    lines = finding_recipe_plan_summary_lines(
         plan=fake_plan,  # type: ignore[arg-type]
         apply_command="nra --apply",
         applying=False,
-    ).lines()
+        record_limit=20,
+    )
     joined = "\n".join(lines)
     assert "Top refusal buckets (by lost LOC):" in joined
     assert "[~200 LOC | 2 finding(s) | compose_bases]" in joined

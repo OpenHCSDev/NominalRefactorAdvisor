@@ -7,7 +7,7 @@ import pytest
 
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
 from nominal_refactor_advisor.class_namespace import _CompletedScopeGuard
-from nominal_refactor_advisor.codemod_source_cache import CodemodSourceContext
+from nominal_refactor_advisor.cli import CodemodSourceContext
 from nominal_refactor_advisor.lexical_scopes import (
     ClassNamespaceScope,
     LexicalNameResolution,

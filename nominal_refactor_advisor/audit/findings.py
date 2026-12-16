@@ -18,7 +18,6 @@ from typing import ClassVar, Iterator, Self
 from nominal_refactor_advisor.foreign_family import ClassDefinition
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
-from nominal_refactor_advisor.audit.chain_terms import ChainProfile
 from nominal_refactor_advisor.audit.checkers import GodClassExcess
 from nominal_refactor_advisor.audit.dispatch import (
     DispatchMeasure,
@@ -31,6 +30,147 @@ from nominal_refactor_advisor.audit.repository import Repository
 
 
 # ---------------------------------------------------------------- parsed package
+
+def _operand(term: ast.expr) -> ast.expr:
+    match term:
+        case ast.UnaryOp(op=ast.Not(), operand=inner):
+            return inner
+    return term
+
+
+class TermKind(Family, ABC, root=True, affix="Term"):
+    pattern: ClassVar[str | None]
+    clean_form: ClassVar[str]
+
+    @classmethod
+    @abstractmethod
+    def matches(cls, term: ast.expr) -> bool: ...
+
+    @staticmethod
+    def of(term: ast.expr) -> type[TermKind]:
+        target = _operand(term)
+        return next(kind for kind in TermKind.members() if kind.matches(target))
+
+
+class TypeTerm(TermKind):
+    pattern = "BOUND-1"
+    clean_form = "decode once at the boundary into a type; the checks disappear"
+
+    @classmethod
+    def matches(cls, term: ast.expr) -> bool:
+        match term:
+            case ast.Call(func=ast.Name(id="isinstance")) | ast.Compare(left=ast.Call(func=ast.Name(id="type"))):
+                return True
+        return False
+
+
+def _rooted_at_self(node: ast.expr) -> bool:
+    match node:
+        case ast.Name(id="self"):
+            return True
+        case ast.Attribute(value=inner) | ast.Subscript(value=inner) | ast.Call(func=ast.Attribute(value=inner)):
+            return _rooted_at_self(inner)
+    return False
+
+
+class AbsenceTerm(TermKind):
+    """`x is None`, or the truthiness of another object's attribute: absence encoding a state."""
+    pattern = "IDEN-3"
+    clean_form = "the owner answers with one property or state; its optional and empty fields stop being probed"
+
+    @classmethod
+    def matches(cls, term: ast.expr) -> bool:
+        match term:
+            case ast.Compare(ops=[ast.Is() | ast.IsNot()], comparators=[ast.Constant(value=None)]):
+                return True
+            case ast.Attribute() if not _rooted_at_self(term):
+                return True
+        return False
+
+
+class FlagTerm(TermKind):
+    """The truthiness of this object's own attribute: an implicit lifecycle kept as flags."""
+    pattern = "IMPL-10"
+    clean_form = "an explicit lifecycle state that answers the question; the flags go"
+
+    @classmethod
+    def matches(cls, term: ast.expr) -> bool:
+        match term:
+            case ast.Attribute() if _rooted_at_self(term):
+                return True
+        return False
+
+
+class SameValueTerm(TermKind):
+    """Two computed values compared: an identity or a captured snapshot, compared piece by piece."""
+    pattern = "IDEN-1"
+    clean_form = "one identity or snapshot value compared once (a == b); its parts stop being compared by hand"
+
+    @classmethod
+    def matches(cls, term: ast.expr) -> bool:
+        match term:
+            case ast.Compare(ops=[ast.Eq() | ast.NotEq() | ast.Is() | ast.IsNot()], left=left, comparators=[right]):
+                return not isinstance(left, ast.Constant) and not isinstance(right, ast.Constant)
+        return False
+
+
+class PredicateTerm(TermKind):
+    """A predicate call: its declaration, not its spelling, determines ownership."""
+    pattern = None
+    clean_form = "inspect the predicate declarations; existing owner queries may already be correct"
+
+    @classmethod
+    def matches(cls, term: ast.expr) -> bool:
+        match term:
+            case ast.Call():
+                return True
+        return False
+
+
+class LiteralTerm(TermKind):
+    pattern = "IMPL-1"
+    clean_form = "a family whose members own the case; the literals go"
+
+    @classmethod
+    def matches(cls, term: ast.expr) -> bool:
+        match term:
+            case ast.Compare(comparators=[ast.Constant(value=str() | int() | float())]):
+                return True
+            case ast.Compare(ops=[ast.In() | ast.NotIn()], comparators=[ast.Set() | ast.Tuple() | ast.List()]):
+                return True
+        return False
+
+
+class RuleTerm(TermKind):
+    pattern = "IMPL-14"
+    clean_form = "a rule family; the failed rule names itself"
+
+    @classmethod
+    def matches(cls, term: ast.expr) -> bool:
+        return True
+
+
+@dataclass(frozen=True)
+class ChainProfile:
+    kinds: tuple[tuple[str, int], ...]
+
+    @classmethod
+    def of(cls, chain: ast.BoolOp) -> ChainProfile:
+        counts = collections.Counter(TermKind.of(term) for term in chain.values)
+        ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0].declared_position()))
+        return cls(tuple((kind.family_name, count) for kind, count in ordered))
+
+    @property
+    def dominant(self) -> type[TermKind]:
+        return TermKind.decode(self.kinds[0][0])
+
+    @property
+    def lead(self) -> str:
+        return self.dominant.pattern or "OPEN: inspect predicate ownership"
+
+    def render(self) -> str:
+        return ", ".join(f"{name} {count}" for name, count in self.kinds)
+
 
 @dataclass
 class FunctionFacts(ast.NodeVisitor):
@@ -180,23 +320,17 @@ class Baseline:
 
 
 class Origin(ABC):
-    @abstractmethod
-    def tag(self) -> str: ...
-
-
-class Untagged(Origin):
     def tag(self) -> str:
-        return ""
+        return self._tag
+
+    def __init__(self, *, tag: str) -> None:
+        self._tag = tag
 
 
-class Inherited(Origin):
-    def tag(self) -> str:
-        return "up   "
 
 
-class Introduced(Origin):
-    def tag(self) -> str:
-        return "new  "
+
+
 
 
 @dataclass(frozen=True)
@@ -207,9 +341,6 @@ class Grown(Origin):
         return f"(base {self.before:>5}) "
 
 
-class NewObject(Origin):
-    def tag(self) -> str:
-        return "(new)        "
 
 
 # ---------------------------------------------------------------- findings
@@ -236,7 +367,7 @@ class Finding(Family, ABC, root=True):
         return ""
 
     def origin(self, baseline: Baseline) -> Origin:
-        return Inherited() if self.identity() in baseline.identities else Introduced()
+        return Origin(tag="up   ") if self.identity() in baseline.identities else Origin(tag="new  ")
 
     @classmethod
     def summary_note(cls, findings: list[Self]) -> str:
@@ -521,7 +652,7 @@ class GodObject(PerNodeFinding, Listed):
 
     def origin(self, baseline: Baseline) -> Origin:
         before = baseline.sizes.get(self.qualname)
-        return NewObject() if before is None else Grown(before)
+        return Origin(tag="(new)        ") if before is None else Grown(before)
 
 
 @dataclass(frozen=True)
@@ -690,7 +821,7 @@ class Overlay:
             ranked = sorted(self.findings[kind], key=lambda f: -f.rank())[:top]
             if ranked:
                 lines += ["", kind.title]
-                lines += [f"  {(f.origin(baseline) if baseline else Untagged()).tag()}{f.line()}" for f in ranked]
+                lines += [f"  {(f.origin(baseline) if baseline else Origin(tag="")).tag()}{f.line()}" for f in ranked]
         return "\n".join(lines)
 
     def record(self) -> dict[str, list[dict]]:
