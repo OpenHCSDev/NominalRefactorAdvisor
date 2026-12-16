@@ -974,30 +974,6 @@ class SourceLocalIssueDetectorMixin(ABC):
         raise NotImplementedError
 
 
-class SourceSignalGatedIssueDetectorMixin(SourceLocalIssueDetectorMixin):
-    """Skip an AST detector when a cheap source observation proves absence."""
-
-    @classmethod
-    @abstractmethod
-    def source_may_contain_finding(
-        cls,
-        module: SourceModule,
-        syntax_index: NativePythonSyntaxIndex,
-        config: DetectorConfig,
-    ) -> bool:
-        raise NotImplementedError
-
-    def _findings_for_source(
-        self,
-        module: SourceModule,
-        syntax_index: NativePythonSyntaxIndex,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding] | None:
-        if type(self).source_may_contain_finding(module, syntax_index, config):
-            return None
-        return []
-
-
 class PerModuleSemanticMirrorIssueDetector(
     SemanticMirrorIssueDetector,
     PerModuleIssueDetector,

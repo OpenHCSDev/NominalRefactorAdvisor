@@ -764,17 +764,32 @@ def _find_dead_classes(
         mod_name = mod_name_by_path.get(str(path), "")
         bucket = called_names_by_module.setdefault(mod_name, set())
         for callee_leaf, dotted, _line, scope, _depth, _expr in calls:
-            if callee_leaf and callee_leaf[0].isupper():
+            if callee_leaf:
                 bucket.add(callee_leaf)
                 same_module_ref_scopes.setdefault(f"{mod_name}.{callee_leaf}", set()).add(scope)
             if dotted and "." in dotted:
                 head = dotted.split(".", 1)[0]
-                if head and head[0].isupper():
+                if head:
                     bucket.add(head)
                     same_module_ref_scopes.setdefault(f"{mod_name}.{head}", set()).add(scope)
     for _path, refs in index.references_by_path.items():
         for sym_fqn, _line, scope, _kind, _ctx in refs:
             same_module_ref_scopes.setdefault(sym_fqn, set()).add(scope)
+            if "." in sym_fqn:
+                same_module_ref_scopes.setdefault(sym_fqn.rsplit(".", 1)[0], set()).add(scope)
+    dynamic_attr_read_names: set[str] = set()
+    for path, accesses in index.field_accesses_by_path.items():
+        mod_name = mod_name_by_path.get(str(path), "")
+        for attr_name, _line, scope, mode, hint, _loop, _receiver, chain in accesses:
+            if mode != "read" or not attr_name:
+                continue
+            if "import_module" in hint or "import_module" in chain:
+                dynamic_attr_read_names.add(attr_name)
+                continue
+            stripped = attr_name.lstrip("_")
+            if stripped and stripped[0].isupper():
+                referenced_names_outside_module.setdefault(attr_name, set()).add(mod_name)
+                same_module_ref_scopes.setdefault(f"{mod_name}.{attr_name}", set()).add(scope)
 
     all_exports_cache: dict[str, frozenset[str]] = {}
     rows: list[NetNegativeCollapseItem] = []
@@ -793,7 +808,7 @@ def _find_dead_classes(
             continue
         if cls_rec.fqn in sibling_used_fqns or cls_rec.short_name in sibling_used_names:
             continue
-        if cls_rec.fqn in referenced_fqns:
+        if cls_rec.fqn in referenced_fqns or cls_rec.short_name in dynamic_attr_read_names:
             continue
         if any(owner != cls_rec.fqn for owner in all_raw_base_owners.get(cls_rec.short_name, ())):
             continue

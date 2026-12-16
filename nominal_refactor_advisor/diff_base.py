@@ -4529,10 +4529,10 @@ def _newly_orphaned_attribute_read_findings(
             return False
         if not deleting_mods.isdisjoint(importers_by_mod.get(read_mod.import_name, ())):
             return False
-        owner_set = frozenset(owners)
         if any(
-            ref[3] in owner_set
-            for ref in index.references_by_path.get(read_mod.source_path, ())
+            str(Path(ref_path).resolve()) == resolved_str
+            for owner in owners
+            for ref_path, *_ in index.references_to(owner, short_name=owner.rsplit(".", 1)[-1])
         ):
             return False
         return True
