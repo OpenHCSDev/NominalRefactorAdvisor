@@ -190,6 +190,14 @@ class DeclaredType(ABC):
         known to be an instance (a class object is not one of its own instances)."""
         return ()
 
+    def outside_family_symbols(self, family: frozenset[str]) -> tuple[str, ...] | None:
+        """Non-`family` class symbols of this declared type, `()` when all lie in `family`
+        or represent `None`, and `None` when no declared class symbols are known."""
+        symbols = self.class_symbols()
+        if not symbols:
+            return None
+        return tuple(sym for sym in symbols if sym not in family)
+
     def why_no_class(self) -> str:
         """Why a value of this type is no instance of a scanned class."""
         return f"the receiver is declared as {self.spelled()}, no scanned class instance"
@@ -577,6 +585,10 @@ class MappingValueLookup(MappingMethod):
 @dataclass(frozen=True)
 class DeclaredNone(DeclaredType):
     """`None`: the absent arm of an `X | None`, which reading a receiver excludes."""
+
+    def outside_family_symbols(self, family: frozenset[str]) -> tuple[str, ...] | None:
+        del family
+        return ()
 
     def spelled(self) -> str:
         return "`None`"
@@ -2177,6 +2189,19 @@ class ReceiverRoot(ABC):
         """`P(...)`, for a path P starting here: only a declared callable has a type."""
         return unresolved("the call's callee is not a declared callable")
 
+    def cast_roots(self) -> tuple[CastRoot, ...]:
+        """Any `cast(...)` roots contributing to this receiver root."""
+        return ()
+
+    def branch_paths(self, trailing_steps: tuple[ReceiverStep, ...]) -> tuple[ReceiverPath, ...]:
+        """Linearized concrete receiver paths represented by this root plus `trailing_steps`."""
+        return (ReceiverPath(self, trailing_steps),)
+
+    def called_holder_symbols(self, typing: DeclaredReceiverTyping) -> tuple[str, ...]:
+        """Scanned class symbols whose method/classmethod call forms this root."""
+        del typing
+        return ()
+
 
 @dataclass(frozen=True)
 class AnnotatedRoot(ReceiverRoot):
@@ -2189,6 +2214,16 @@ class AnnotatedRoot(ReceiverRoot):
         return typing.annotation_source_type(
             self.module_name, self.annotation, OUTSIDE_METHOD
         )
+
+
+@dataclass(frozen=True)
+class CastRoot(AnnotatedRoot):
+    """`cast(T, value)`: declares `T` while retaining `value`'s path for soundness checks."""
+
+    value: ReceiverPath
+
+    def cast_roots(self) -> tuple[CastRoot, ...]:
+        return (self,)
 
 
 @dataclass(frozen=True)
@@ -2294,6 +2329,11 @@ class CalledReferenceRoot(ReceiverRoot):
     def declared(self, typing: DeclaredReceiverTyping) -> DeclaredType:
         return typing.called_reference(self.module_name, self.parts)
 
+    def called_holder_symbols(self, typing: DeclaredReceiverTyping) -> tuple[str, ...]:
+        if len(self.parts) < 2:
+            return ()
+        return typing.reference(self.module_name, self.parts[:-1]).class_symbols()
+
 
 @dataclass(frozen=True)
 class AwaitedCalledReferenceRoot(ReceiverRoot):
@@ -2319,6 +2359,16 @@ class AgreeingRoot(ReceiverRoot):
 
         return typing.joined(binding.declared(typing) for binding in self.bindings)
 
+    def cast_roots(self) -> tuple[CastRoot, ...]:
+        return tuple(root for binding in self.bindings for root in binding.root.cast_roots())
+
+    def branch_paths(self, trailing_steps: tuple[ReceiverStep, ...]) -> tuple[ReceiverPath, ...]:
+        return tuple(
+            sub
+            for binding in self.bindings
+            for sub in binding.branch_paths_with(trailing_steps)
+        )
+
 
 @dataclass(frozen=True)
 class NoneRoot(ReceiverRoot):
@@ -2336,6 +2386,14 @@ class UnionRoot(ReceiverRoot):
 
     def declared(self, typing: DeclaredReceiverTyping) -> DeclaredType:
         return typing.joined(arm.declared(typing) for arm in self.arms)
+
+    def cast_roots(self) -> tuple[CastRoot, ...]:
+        return tuple(root for arm in self.arms for root in arm.root.cast_roots())
+
+    def branch_paths(self, trailing_steps: tuple[ReceiverStep, ...]) -> tuple[ReceiverPath, ...]:
+        return tuple(
+            sub for arm in self.arms for sub in arm.branch_paths_with(trailing_steps)
+        )
 
 
 @dataclass(frozen=True)
@@ -2404,6 +2462,16 @@ class ReceiverStep(ABC):
     ) -> DeclaredType:
         raise NotImplementedError
 
+    def collect_holder_fields(
+        self,
+        current: DeclaredType,
+        scanned_classes: Mapping[str, CompactIndexedClass],
+        family_fields_for: Callable[[str], tuple[tuple[str, str], ...]],
+        out: list[tuple[str, str]],
+    ) -> None:
+        """Record `(holder_symbol, field_name)` pairs through which this step produces a value."""
+        del current, scanned_classes, family_fields_for, out
+
 
 @dataclass(frozen=True)
 class AttributeStep(ReceiverStep):
@@ -2411,6 +2479,18 @@ class AttributeStep(ReceiverStep):
 
     def applied(self, declared: DeclaredType, typing: DeclaredReceiverTyping) -> DeclaredType:
         return declared.attribute(typing, self.name)
+
+    def collect_holder_fields(
+        self,
+        current: DeclaredType,
+        scanned_classes: Mapping[str, CompactIndexedClass],
+        family_fields_for: Callable[[str], tuple[tuple[str, str], ...]],
+        out: list[tuple[str, str]],
+    ) -> None:
+        del family_fields_for
+        for holder_sym in current.class_symbols():
+            if holder_sym in scanned_classes:
+                out.append((holder_sym, self.name))
 
 
 @dataclass(frozen=True)
@@ -2420,11 +2500,20 @@ class CallStep(ReceiverStep):
     def applied(self, declared: DeclaredType, typing: DeclaredReceiverTyping) -> DeclaredType:
         return declared.called(typing, self.name)
 
+    def collect_holder_fields(
+        self,
+        current: DeclaredType,
+        scanned_classes: Mapping[str, CompactIndexedClass],
+        family_fields_for: Callable[[str], tuple[tuple[str, str], ...]],
+        out: list[tuple[str, str]],
+    ) -> None:
+        for holder_sym in current.class_symbols():
+            if holder_sym in scanned_classes:
+                out.extend(family_fields_for(holder_sym))
+
 
 @dataclass(frozen=True)
-class AwaitCallStep(ReceiverStep):
-    name: str
-
+class AwaitCallStep(CallStep):
     def applied(self, declared: DeclaredType, typing: DeclaredReceiverTyping) -> DeclaredType:
         return declared.awaited_called(typing, self.name)
 
@@ -2520,6 +2609,12 @@ class ReceiverPath:
         for step in self.steps:
             declared = step.applied(declared, typing)
         return declared
+
+    def branch_paths_with(
+        self, trailing_steps: tuple[ReceiverStep, ...] = ()
+    ) -> tuple[ReceiverPath, ...]:
+        """Linearized concrete receiver paths combining this path with `trailing_steps`."""
+        return self.root.branch_paths((*self.steps, *trailing_steps))
 
 
 def unresolved(reason: str) -> ReceiverPath:
@@ -2889,7 +2984,13 @@ class ReceiverPathBuilder:
                 return unresolved("`enumerate()` has no iterable")
             return self._path(arguments[0], pending).then(EnumeratedStep())
         if self.aliases.get(name) in CAST_FUNCTIONS and len(arguments) == 2:
-            return ReceiverPath(AnnotatedRoot(self.module_name, ast.unparse(arguments[0])))
+            return ReceiverPath(
+                CastRoot(
+                    self.module_name,
+                    ast.unparse(arguments[0]),
+                    self._path(arguments[1], pending),
+                )
+            )
         return ReceiverPath(CalledReferenceRoot(self.module_name, parts))
 
     # names -----------------------------------------------------------------
@@ -3357,7 +3458,12 @@ def _decorator_name(decorator: ast.expr) -> str:
 
 
 __all__ = (
+    "AgreeingRoot",
     "AnnotatedRoot",
+    "AttributeStep",
+    "CallStep",
+    "CalledReferenceRoot",
+    "CastRoot",
     "DeclaredClassObject",
     "DeclaredCollection",
     "DeclaredInstance",
@@ -3368,5 +3474,7 @@ __all__ = (
     "DeclaredType",
     "ReceiverPath",
     "ReceiverPathBuilder",
+    "ReferenceRoot",
     "UndeclaredType",
+    "UnionRoot",
 )

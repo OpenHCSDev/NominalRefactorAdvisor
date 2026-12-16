@@ -13,11 +13,20 @@ from nominal_refactor_advisor.codemod_progress import CodemodProgress
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from abc import ABC, abstractmethod
 
-from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference
+from nominal_refactor_advisor.ast_field_decoders import (
+    declared_annotations,
+    variadic_parameters,
+)
+from nominal_refactor_advisor.ast_projection import (
+    CallKeywords,
+    ExpressionReference,
+    ShallowAstNodeProbe,
+)
 from nominal_refactor_advisor.binding_proofs import RepositoryModuleBindingProof
 from nominal_refactor_advisor.call_binding import CompactFunctionSignature
 from nominal_refactor_advisor.product_flow import CompactCallArguments
 from nominal_refactor_advisor.foreign_family import (
+    AnnotatedAssignment,
     AssignmentStatement,
     AttributeAccess,
     CallExpression,
@@ -34,7 +43,11 @@ from nominal_refactor_advisor.foreign_family import (
 )
 from nominal_refactor_advisor.refactors.field_defaults import ClassFieldDefaults
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact
-from nominal_refactor_advisor.class_index import CompactIndexedClass
+from nominal_refactor_advisor.class_index import (
+    CompactIndexedClass,
+    DataclassInitBinding,
+)
+from nominal_refactor_advisor.declared_receivers import DeclaredInstance
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
@@ -65,10 +78,19 @@ _UNIVERSAL_SUPERTYPES: frozenset[str] = _PROTOCOL_BASES | frozenset(
     {
         f"{object.__module__}.{object.__qualname__}",
         object.__qualname__,
+        f"{type.__module__}.{type.__qualname__}",
+        type.__qualname__,
         "typing.Any",
         "Any",
     }
 )
+_ANNOTATED_QUALIFIED: frozenset[str] = frozenset(
+    {
+        "typing.Annotated",
+        "typing_extensions.Annotated",
+    }
+)
+_TYPE_IGNORE_RE = re.compile(r"#\s*type:\s*ignore\b")
 _FOREIGN_STRUCTURAL_PREFIXES: tuple[str, ...] = (
     "collections.abc.",
     "typing.",
@@ -278,7 +300,7 @@ class AnsweredMethod:
         return None
 
     def class_symbol(
-        self, file_path: str, expression: ast.expr, parents: dict[ast.AST, ast.AST]
+        self, file_path: str, expression: ast.expr, parents: Mapping[ast.AST, ast.AST]
     ) -> str | None:
         """The scanned class an expression names where it stands: `Name` by its
         binding, `module.Name` by what that module binds the name to, its own class or one it
@@ -896,7 +918,341 @@ class AnsweredMethod:
         NeedsInput.refuse_all(
             [*untyped, *(NeedsInput(need, NeededInput.SOURCE_CHANGE) for need in blocking_needs)]
         )
+        self._verify_reached_receivers(reached)
         return reached
+
+    def _verify_reached_receivers(
+        self,
+        reached: Sequence[tuple[TypedReceiver, ReceiverBinding]],
+    ) -> None:
+        """Verify that no reached receiver relies on an unchecked `cast(...)`, a
+        contradicted local annotation/default, or a holder field populated outside
+        `self.family` (for instance inside `typing.Annotated[...]` metadata, which
+        mypy never type-checks)."""
+
+        refused: list[ValueError] = []
+        for receiver, binding in reached:
+            binding.verify_soundness(self, receiver, refused)
+        NeedsInput.refuse_all(refused)
+
+    def _verify_receiver_soundness(
+        self,
+        receiver: TypedReceiver,
+        refused: list[ValueError],
+    ) -> None:
+        typing = self.snapshot.declared_receiver_typing
+        classes = self.snapshot.compact_class_index.classes_by_symbol
+        path = ProbeOwnerResolver.of(receiver.parsed).owner(receiver.expression).path
+        if not path.steps:
+            for cast_root in path.root.cast_roots():
+                cast_val = cast_root.value.declared(typing)
+                val_syms = cast_val.class_symbols()
+                if not val_syms or any(sym not in self.family for sym in val_syms):
+                    refused.append(
+                        NeedsInput(
+                            f"{receiver.where} reads {self.name!r} through unchecked "
+                            f"`cast({cast_root.annotation}, ...)`, whose value is not "
+                            f"proved to be in `{self.symbol}`'s family",
+                            NeededInput.PROOF,
+                        )
+                    )
+        receiver_ident = ExpressionReference.decoded(receiver.expression).identifier
+        if receiver_ident is not None:
+            local_reason = self._local_binding_violation(
+                receiver.parsed, receiver.expression, receiver_ident
+            )
+            if local_reason is not None:
+                refused.append(
+                    NeedsInput(
+                        f"{receiver.where} reads {self.name!r} on `{receiver_ident}`, "
+                        f"which {local_reason}",
+                        NeededInput.PROOF,
+                    )
+                )
+        holder_fields: list[tuple[str, str]] = []
+        for branch in path.branch_paths_with():
+            current = branch.root.declared(typing)
+            root_syms = current.class_symbols()
+            if root_syms and all(sym in self.family for sym in root_syms):
+                for holder_sym in branch.root.called_holder_symbols(typing):
+                    if holder_sym in classes:
+                        holder_fields.extend(self._holder_family_fields(holder_sym))
+            for step in branch.steps:
+                next_type = step.applied(current, typing)
+                next_syms = next_type.class_symbols()
+                if next_syms and all(sym in self.family for sym in next_syms):
+                    step.collect_holder_fields(
+                        current, classes, self._holder_family_fields, holder_fields
+                    )
+                current = next_type
+        for holder_sym, field_name in dict.fromkeys(holder_fields):
+            violation = self._holder_field_violation(holder_sym, field_name)
+            if violation is not None:
+                refused.append(
+                    NeedsInput(
+                        f"{receiver.where} reads {self.name!r} through "
+                        f"`{holder_sym}.{field_name}`, which {violation}",
+                        NeededInput.PROOF,
+                    )
+                )
+
+    def _holder_family_fields(self, holder_symbol: str) -> tuple[tuple[str, str], ...]:
+        """Declared fields on `holder_symbol`'s MRO whose resolved type lies in `self.family`."""
+
+        typing = self.snapshot.declared_receiver_typing
+        mro = self.snapshot.compact_class_index.declared_mro_authority.resolve(holder_symbol).mro_type
+        if mro is None:
+            return ()
+        receiver_instance = DeclaredInstance((holder_symbol,))
+        seen_names: set[str] = set()
+        found: list[tuple[str, str]] = []
+        for decl in mro.declarations:
+            for member in decl.direct_member_declarations:
+                if member.name in seen_names:
+                    continue
+                seen_names.add(member.name)
+                member_syms = typing.member_read(
+                    holder_symbol, member.name, receiver_instance
+                ).class_symbols()
+                if member_syms and all(sym in self.family for sym in member_syms):
+                    found.append((holder_symbol, member.name))
+        return tuple(found)
+
+    def _local_binding_violation(
+        self, parsed: ParsedModule, read: ast.expr, name: str
+    ) -> str | None:
+        """Check whether an annotated assignment RHS or parameter default for `name`
+        in its enclosing function puts a value outside `self.family` into `name`."""
+
+        node_index = parsed.fact(ModuleNodeIndex)
+        parents = node_index.parents
+        fn = next(FunctionDefinition.within((node_index.scope_of(read),)), None)
+        if fn is None:
+            return None
+        for default in _parameter_defaults_for_name(fn.args, name):
+            reason = self._value_outside_family_reason(
+                parsed, default, parents, unchecked=_is_unchecked_by_mypy(parsed, default, node_index)
+            )
+            if reason is not None:
+                return reason
+        scope = ScopeBindingCollector()
+        for statement in fn.body:
+            scope.visit(statement)
+        for bound_node in scope.binding_nodes.get(name, ()):
+            ann_assign = next(AnnotatedAssignment.within((parents.get(bound_node),)), None)
+            if ann_assign is not None and ann_assign.target is bound_node:
+                rhs = _SoundnessAstProbe.ann_assign_value(ann_assign)
+                if rhs is not None:
+                    reason = self._value_outside_family_reason(
+                        parsed,
+                        rhs,
+                        parents,
+                        unchecked=_is_unchecked_by_mypy(parsed, rhs, node_index),
+                    )
+                    if reason is not None:
+                        return reason
+        return None
+
+    def _value_outside_family_reason(
+        self,
+        parsed: ParsedModule,
+        expression: ast.expr,
+        parents: Mapping[ast.AST, ast.AST],
+        *,
+        unchecked: bool,
+    ) -> str | None:
+        """Return why `expression` can hold a non-None runtime value outside `self.family`,
+        or None when proved inside `self.family` (or left to mypy in checked code)."""
+
+        if ast.unparse(expression) == "None":
+            return None
+        direct_sym = self.class_symbol(parsed.file_path, expression, parents)
+        if direct_sym is not None:
+            if direct_sym in self.family:
+                return None
+            return (
+                f"{parsed.file_path}:{expression.lineno} populates with `{direct_sym}` "
+                f"(outside `{self.symbol}`'s family)"
+            )
+        typing = self.snapshot.declared_receiver_typing
+        declared = ProbeOwnerResolver.of(parsed).owner(expression).path.declared(typing)
+        outside = declared.outside_family_symbols(self.family)
+        if outside is not None:
+            if not outside:
+                return None
+            if unchecked or not any(self.may_be_family(sym) for sym in outside):
+                return (
+                    f"{parsed.file_path}:{expression.lineno} populates with "
+                    f"`{', '.join(outside)}` (outside `{self.symbol}`'s family)"
+                )
+            return None
+        if unchecked:
+            return (
+                f"{parsed.file_path}:{expression.lineno} populates in unchecked code with "
+                f"`{ast.unparse(expression)}` (not proved to be in `{self.symbol}`'s family)"
+            )
+        return None
+
+    def _holder_field_violation(self, holder_symbol: str, field_name: str) -> str | None:
+        """Whether any construction, default, `replace(...)`, or attribute write in the
+        snapshot populates `holder_symbol.<field_name>` outside `self.family`."""
+
+        cache_key = ("answered_method_holder_field_violation", self.symbol, holder_symbol, field_name)
+        return self.snapshot.retained_operation_derivation(
+            cache_key,
+            lambda: self._compute_holder_field_violation(holder_symbol, field_name),
+        )
+
+    def _compute_holder_field_violation(self, holder_symbol: str, field_name: str) -> str | None:
+        typing = self.snapshot.declared_receiver_typing
+        declared_field = typing.member_read(
+            holder_symbol, field_name, DeclaredInstance((holder_symbol,))
+        )
+        field_syms = declared_field.class_symbols()
+        if not field_syms or not all(sym in self.family for sym in field_syms):
+            return None
+        compact = self.snapshot.compact_class_index
+        classes = compact.classes_by_symbol
+        holder_family = frozenset((holder_symbol, *compact.descendant_symbols(holder_symbol)))
+        slots_by_sub: dict[str, tuple[int | None, str]] = {}
+        for sub_sym in holder_family:
+            slot = _constructor_field_slot(self.snapshot, sub_sym, field_name)
+            if slot is not None:
+                slots_by_sub[sub_sym] = slot
+            sub_decl = classes.get(sub_sym)
+            if sub_decl is None:
+                continue
+            sub_parsed = self.snapshot.parsed_module_for_source_path(sub_decl.file_path)
+            sub_index = sub_parsed.fact(ModuleNodeIndex)
+            for default_expr in _class_field_default_values(
+                self.snapshot, sub_decl.file_path, sub_decl.qualname, field_name
+            ):
+                reason = self._value_outside_family_reason(
+                    sub_parsed,
+                    default_expr,
+                    sub_index.parents,
+                    unchecked=_is_unchecked_by_mypy(sub_parsed, default_expr, sub_index),
+                )
+                if reason is not None:
+                    return reason
+        short_names = frozenset(
+            classes[sym].simple_name for sym in holder_family if sym in classes
+        )
+        field_mutated = self._attribute_name_is_mutated(field_name)
+        proof = self.snapshot.module_binding_proof
+        for parsed in self.snapshot.parsed_modules:
+            source = parsed.source
+            has_holder = any(name in source for name in short_names)
+            has_replace = "replace" in source and field_name in source
+            has_write = field_mutated and field_name in source
+            if not (has_holder or has_replace or has_write):
+                continue
+            node_index = parsed.fact(ModuleNodeIndex)
+            parents = node_index.parents
+            if has_holder or has_replace:
+                for _idx, call in parsed.syntax_index.indexed_nodes_of_type(ast.Call):
+                    if has_holder:
+                        callee_ref = ExpressionReference.decoded(call.func).referenced
+                        witness = proof.reference_or_builtin_witness_at(
+                            parsed, callee_ref, line=call.lineno
+                        )
+                        target_sym = (
+                            witness.qualified_name
+                            if witness is not None and witness.qualified_name in holder_family
+                            else None
+                        )
+                        if target_sym is None:
+                            direct_cls = self.class_symbol(parsed.file_path, call.func, parents)
+                            if direct_cls in holder_family:
+                                target_sym = direct_cls
+                        if target_sym is not None and target_sym in slots_by_sub:
+                            pos_idx, kw_name = slots_by_sub[target_sym]
+                            in_annotated = _is_in_annotated_metadata(parsed, call, parents, proof)
+                            unchecked = in_annotated or _is_unchecked_by_mypy(parsed, call, node_index)
+                            keywords = CallKeywords.of(call.keywords)
+                            arg: ast.expr | None = keywords.by_name.get(kw_name)
+                            if arg is None and pos_idx is not None:
+                                if any(StarredArgument.within(call.args[: pos_idx + 1])):
+                                    if unchecked:
+                                        return (
+                                            f"{parsed.file_path}:{call.lineno} passes unpacked "
+                                            f"arguments in unchecked code to `{target_sym}`"
+                                        )
+                                    continue
+                                if pos_idx < len(call.args):
+                                    arg = call.args[pos_idx]
+                            if arg is None:
+                                if unchecked and keywords.splats:
+                                    return (
+                                        f"{parsed.file_path}:{call.lineno} passes unpacked "
+                                        f"keywords in unchecked code to `{target_sym}`"
+                                    )
+                                continue
+                            reason = self._value_outside_family_reason(
+                                parsed, arg, parents, unchecked=unchecked
+                            )
+                            if reason is not None:
+                                return reason
+                    if has_replace:
+                        replaced_arg = _replace_field_argument(call, field_name)
+                        if replaced_arg is not None:
+                            target_syms = (
+                                ProbeOwnerResolver.of(parsed)
+                                .owner(call.args[0])
+                                .resolved(typing)
+                                .class_symbols()
+                            )
+                            if any(sym in holder_family for sym in target_syms):
+                                unchecked = _is_in_annotated_metadata(
+                                    parsed, call, parents, proof
+                                ) or _is_unchecked_by_mypy(parsed, call, node_index)
+                                reason = self._value_outside_family_reason(
+                                    parsed, replaced_arg, parents, unchecked=unchecked
+                                )
+                                if reason is not None:
+                                    return reason
+            if has_write:
+                for _idx, assign in parsed.syntax_index.indexed_nodes_of_type(ast.Assign):
+                    for target in assign.targets:
+                        access = next(AttributeAccess.within((target,)), None)
+                        if access is not None and access.attr == field_name:
+                            owner_syms = (
+                                ProbeOwnerResolver.of(parsed)
+                                .owner(access.value)
+                                .resolved(typing)
+                                .class_symbols()
+                            )
+                            if any(sym in holder_family for sym in owner_syms):
+                                reason = self._value_outside_family_reason(
+                                    parsed,
+                                    assign.value,
+                                    parents,
+                                    unchecked=_is_unchecked_by_mypy(parsed, assign, node_index),
+                                )
+                                if reason is not None:
+                                    return reason
+                for _idx, ann_assign in parsed.syntax_index.indexed_nodes_of_type(ast.AnnAssign):
+                    rhs = _SoundnessAstProbe.ann_assign_value(ann_assign)
+                    if rhs is None:
+                        continue
+                    access = next(AttributeAccess.within((ann_assign.target,)), None)
+                    if access is not None and access.attr == field_name:
+                        owner_syms = (
+                            ProbeOwnerResolver.of(parsed)
+                            .owner(access.value)
+                            .resolved(typing)
+                            .class_symbols()
+                        )
+                        if any(sym in holder_family for sym in owner_syms):
+                            reason = self._value_outside_family_reason(
+                                parsed,
+                                rhs,
+                                parents,
+                                unchecked=_is_unchecked_by_mypy(parsed, ann_assign, node_index),
+                            )
+                            if reason is not None:
+                                return reason
+        return None
 
     def inferred_answers(self, inferred: InferredReceiverType, receiver: TypedReceiver) -> bool:
         """`answers` for a receiver the type checker typed: one it types as no class at all
@@ -2179,6 +2535,12 @@ class ReceiverBinding:
     symbol: str
     describes: ClassVar[str] = "on an instance"
 
+    def verify_soundness(
+        self, method: AnsweredMethod, receiver: TypedReceiver, refused: list[ValueError]
+    ) -> None:
+        """Verify that this reached receiver cannot hold a non-family runtime value."""
+        method._verify_receiver_soundness(receiver, refused)
+
     def namespace_owners(self, receiver: TypedReceiver) -> tuple[TypedReceiver, ...]:
         """The receivers whose namespace a read through this binding reads the family's
         members from: none for an instance, whose `__dict__` holds only its own state."""
@@ -2242,6 +2604,12 @@ class NamedClass(ClassBinding):
     """The class spelled by its binding: the runtime class is exactly it."""
 
     describes: ClassVar[str] = "on a class named outright"
+
+    def verify_soundness(
+        self, method: AnsweredMethod, receiver: TypedReceiver, refused: list[ValueError]
+    ) -> None:
+        """A literal named class binding resolves to exactly that class object."""
+        del method, receiver, refused
 
     def names(self, symbol: str) -> bool:
         return self.symbol == symbol
@@ -2777,7 +3145,7 @@ def _rebound(expression: ast.expr, parents: dict[ast.AST, ast.AST]) -> bool:
     )
 
 
-def _name_scopes(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> tuple[ast.AST, ...]:
+def _name_scopes(node: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> tuple[ast.AST, ...]:
     """The scopes a name read at `node` resolves through: enclosing functions innermost first,
     a class body only when the read sits directly in it, then the module."""
 
@@ -2796,6 +3164,227 @@ def _name_scopes(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> tuple[ast.AS
             scopes.append(current)
         current = parents.get(current)
     return tuple(scopes)
+
+
+def _parameter_defaults_for_name(arguments: ast.arguments, name: str) -> tuple[ast.expr, ...]:
+    """Default value expressions declared for parameter `name`."""
+
+    positional = (*arguments.posonlyargs, *arguments.args)
+    defaults = arguments.defaults
+    offset = len(positional) - len(defaults)
+    found: list[ast.expr] = []
+    for param, default in zip(positional[offset:], defaults):
+        if param.arg == name:
+            found.append(default)
+    for param, kw_default in zip(arguments.kwonlyargs, arguments.kw_defaults):
+        if param.arg == name and kw_default is not None:
+            found.append(kw_default)
+    return tuple(found)
+
+
+def _replace_field_argument(call: ast.Call, field_name: str) -> ast.expr | None:
+    """Return the keyword argument for `field_name` in `replace(obj, field_name=...)`."""
+
+    if not call.args:
+        return None
+    if ExpressionReference.decoded(call.func).attribute_chain not in _FieldLiteralNames.REPLACE_FUNCTIONS:
+        return None
+    return CallKeywords.of(call.keywords).by_name.get(field_name)
+
+
+class _SoundnessAstProbe(ShallowAstNodeProbe):
+    """Shallow AST decoder for soundness checks (AnnAssign RHS and `Annotated[T, meta...]` tuples)."""
+
+    ann_value: ast.expr | None = None
+    tuple_first: ast.expr | None = None
+    tuple_has_metadata: bool = False
+    sub_value: ast.expr | None = None
+    sub_slice: ast.expr | None = None
+    sub_lineno: int = 0
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        self.ann_value = node.value
+
+    def visit_Tuple(self, node: ast.Tuple) -> None:
+        if len(node.elts) >= 2:
+            self.tuple_first = node.elts[0]
+            self.tuple_has_metadata = True
+
+    def visit_Subscript(self, node: ast.Subscript) -> None:
+        self.sub_value = node.value
+        self.sub_slice = node.slice
+        self.sub_lineno = node.lineno
+
+    @classmethod
+    def ann_assign_value(cls, node: object) -> ast.expr | None:
+        probe = cls()
+        probe.visit(cast(ast.AST, node))
+        return probe.ann_value
+
+    @classmethod
+    def is_metadata_slot(cls, container: ast.AST, child: ast.AST) -> bool:
+        probe = cls()
+        probe.visit(container)
+        return probe.tuple_has_metadata and child is not probe.tuple_first
+
+    @classmethod
+    def subscript_header_for_slice(
+        cls, node: ast.AST, expected_slice: ast.AST
+    ) -> tuple[ast.expr, int] | None:
+        probe = cls()
+        probe.visit(node)
+        if probe.sub_value is not None and probe.sub_slice is expected_slice:
+            return (probe.sub_value, probe.sub_lineno)
+        return None
+
+
+def _is_in_annotated_metadata(
+    parsed: ParsedModule,
+    node: ast.AST,
+    parents: Mapping[ast.AST, ast.AST],
+    proof: RepositoryModuleBindingProof,
+) -> bool:
+    """Whether `node` sits inside the metadata slots of `typing.Annotated[T, meta...]`
+    (which mypy never type-checks)."""
+
+    prev: ast.AST = node
+    current = parents.get(node)
+    while current is not None:
+        if _SoundnessAstProbe.is_metadata_slot(current, prev):
+            outer = parents.get(current)
+            header = (
+                None
+                if outer is None
+                else _SoundnessAstProbe.subscript_header_for_slice(outer, current)
+            )
+            if header is not None:
+                outer_value, outer_lineno = header
+                witness = proof.reference_or_builtin_witness_at(
+                    parsed,
+                    ExpressionReference.decoded(outer_value).referenced,
+                    line=outer_lineno,
+                )
+                if witness is not None and witness.qualified_name in _ANNOTATED_QUALIFIED:
+                    return True
+        prev = current
+        current = parents.get(current)
+    return False
+
+
+def _is_unchecked_by_mypy(
+    parsed: ParsedModule,
+    node: ast.expr | ast.stmt,
+    node_index: ModuleNodeIndex,
+) -> bool:
+    """Whether `node` sits on a `# type: ignore` line or inside an unannotated function
+    whose body default mypy skips."""
+
+    lines = parsed.source.splitlines()
+    if 1 <= node.lineno <= len(lines) and _TYPE_IGNORE_RE.search(lines[node.lineno - 1]) is not None:
+        return True
+    fn = next(FunctionDefinition.within((node_index.scope_of(node),)), None)
+    if fn is None:
+        return False
+    if declared_annotations(cast(ast.FunctionDef | ast.AsyncFunctionDef, fn)):
+        return False
+    all_args = (
+        *fn.args.posonlyargs,
+        *fn.args.args,
+        *fn.args.kwonlyargs,
+        *variadic_parameters(fn.args),
+    )
+    return not any(declared_annotations(arg) for arg in all_args)
+
+
+def _class_field_default_values(
+    snapshot: CodemodSourceSnapshot,
+    file_path: str,
+    qualname: str,
+    field_name: str,
+) -> tuple[ast.expr, ...]:
+    """Non-sentinel default expressions declared on `qualname` for `field_name`."""
+
+    body = ResolvedClassTarget.from_rewrite_target(
+        snapshot, SourceRewriteTarget.for_symbol(file_path, qualname)
+    ).node.body
+    values: list[ast.expr] = []
+    for statement in body:
+        assignment = AssignmentStatement.decoded(statement)
+        if assignment is None or not assignment.values:
+            continue
+        if assignment.single_name != field_name:
+            continue
+        assigned = assignment.values[0]
+        decoded_call = ExpressionReference.decoded(assigned)
+        if decoded_call.callee.attribute_chain in {("field",), ("dataclasses", "field")}:
+            kw = decoded_call.keywords.by_name
+            if "default" in kw:
+                values.append(kw["default"])
+            if "default_factory" in kw:
+                values.append(kw["default_factory"])
+            continue
+        values.append(assigned)
+    return tuple(values)
+
+
+def _constructor_field_slot(
+    snapshot: CodemodSourceSnapshot,
+    class_symbol: str,
+    field_name: str,
+) -> tuple[int | None, str] | None:
+    """Resolve how `class_symbol(...)` accepts `field_name`: `(positional_index, kw_name)`."""
+
+    compact = snapshot.compact_class_index
+    mro = compact.declared_mro_authority.resolve(class_symbol).mro_type
+    if mro is None:
+        return None
+    for decl in mro.declarations:
+        if decl.dataclass_declaration.fields:
+            break
+        if "__init__" in decl.direct_declared_member_names:
+            target = ResolvedClassTarget.from_rewrite_target(
+                snapshot, SourceRewriteTarget.for_symbol(decl.file_path, decl.qualname)
+            )
+            init_fn = next(
+                (
+                    stmt
+                    for stmt in FunctionDefinition.within(target.node.body)
+                    if stmt.name == "__init__"
+                ),
+                None,
+            )
+            if init_fn is None:
+                return None
+            pos_params = (*init_fn.args.posonlyargs, *init_fn.args.args)[1:]
+            for idx, param in enumerate(pos_params):
+                if param.arg == field_name:
+                    return (idx, field_name)
+            if any(param.arg == field_name for param in init_fn.args.kwonlyargs):
+                return (None, field_name)
+            return None
+    ordered: list[tuple[str, DataclassInitBinding]] = []
+    positions: dict[str, int] = {}
+    for decl in reversed(mro.declarations):
+        for field_decl in decl.dataclass_declaration.fields:
+            if field_decl.role.init_parameter is not True:
+                continue
+            if field_decl.name in positions:
+                ordered[positions[field_decl.name]] = (field_decl.name, field_decl.binding)
+            else:
+                positions[field_decl.name] = len(ordered)
+                ordered.append((field_decl.name, field_decl.binding))
+    if field_name not in positions:
+        return None
+    field_pos = positions[field_name]
+    _name, binding = ordered[field_pos]
+    if binding is DataclassInitBinding.POSITIONAL:
+        pos_idx = sum(
+            1
+            for _fname, fb in ordered[:field_pos]
+            if fb is DataclassInitBinding.POSITIONAL
+        )
+        return (pos_idx, field_name)
+    return (None, field_name)
 
 
 def _enclosing_class(
