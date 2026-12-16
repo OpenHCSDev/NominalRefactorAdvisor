@@ -328,7 +328,9 @@ class RepeatedBuilderCallSite:
         return (
             self.field_names,
             tuple(
-                root_agnostic_expression_fingerprint(keyword.value)
+                root_agnostic_expression_fingerprint(
+                    keyword.value, preserve_constants=True
+                )
                 for keyword in self.call.keywords
             ),
         )
@@ -2305,7 +2307,9 @@ class RepeatedBuilderAuthorityDerivation(
         if values_by_field is None:
             return None
         return tuple(
-            root_agnostic_expression_fingerprint(values_by_field[field_name])
+            root_agnostic_expression_fingerprint(
+                values_by_field[field_name], preserve_constants=True
+            )
             for field_name in field_names
         )
 

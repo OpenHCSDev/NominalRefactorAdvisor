@@ -5238,23 +5238,44 @@ def _normalized_constant(value: AstConstantValue) -> AstFingerprintAtom:
     return "CONST"
 
 
-def _builder_value_key(node: AstFingerprintInput) -> str:
+def _builder_value_key(
+    node: AstFingerprintInput,
+    *,
+    preserve_constants: bool = False,
+) -> str:
     if isinstance(node, ast.Name):
         return f"Name(id='ROOT', ctx={node.ctx.__class__.__name__}())"
     if isinstance(node, ast.Constant):
-        return f"Constant(value={_normalized_constant(node.value)!r})"
+        constant_value = (
+            node.value if preserve_constants else _normalized_constant(node.value)
+        )
+        return f"Constant(value={constant_value!r})"
     if isinstance(node, ast.AST):
         fields_text = ", ".join(
             (
-                f"{field_name}={_builder_value_key(value)}"
+                f"{field_name}={_builder_value_key(value, preserve_constants=preserve_constants)}"
                 for field_name, value in ast.iter_fields(node)
             )
         )
         return f"{node.__class__.__name__}({fields_text})"
     if isinstance(node, list):
-        return "[" + ", ".join(_builder_value_key(item) for item in node) + "]"
+        return (
+            "["
+            + ", ".join(
+                _builder_value_key(item, preserve_constants=preserve_constants)
+                for item in node
+            )
+            + "]"
+        )
     if isinstance(node, tuple):
-        return "(" + ", ".join(_builder_value_key(item) for item in node) + ")"
+        return (
+            "("
+            + ", ".join(
+                _builder_value_key(item, preserve_constants=preserve_constants)
+                for item in node
+            )
+            + ")"
+        )
     return repr(node)
 
 
@@ -6369,7 +6390,7 @@ def _builder_call_shape(
     field_names = tuple(name for name, _ in context.field_pairs)
     value_fingerprint = tuple(
         (
-            root_agnostic_expression_fingerprint(value)
+            root_agnostic_expression_fingerprint(value, preserve_constants=True)
             for _, value in context.field_pairs
         )
     )
@@ -6398,10 +6419,14 @@ def _builder_call_shape(
     )
 
 
-def root_agnostic_expression_fingerprint(node: ast.AST) -> str:
+def root_agnostic_expression_fingerprint(
+    node: ast.AST,
+    *,
+    preserve_constants: bool = False,
+) -> str:
     """Return structural expression identity with local root names erased."""
 
-    return _builder_value_key(node)
+    return _builder_value_key(node, preserve_constants=preserve_constants)
 
 
 class RootNameProjection:

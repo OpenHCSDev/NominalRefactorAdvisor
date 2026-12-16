@@ -38,6 +38,7 @@ from nominal_refactor_advisor.ast_tools import (
 )
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
+    CompactClassReferenceResolver,
     CompactModuleClassHeader,
     CompactModuleClassProjectionFamily,
 )
@@ -436,6 +437,42 @@ class UnmodeledRecordShapeDetector(
         (ObservationTag.PROJECTION_DICT,),
     )
 
+    @staticmethod
+    def _is_boundary_decoded_by_owner_construction(
+        projection: PresentationProjection,
+        module_name: str,
+        keys: tuple[str, ...],
+        resolver: CompactClassReferenceResolver,
+        class_index: CompactClassFamilyIndex,
+    ) -> bool:
+        """Return whether the enclosing function directly constructs a declared nominal
+        record covering the read mapping keys (single-step boundary decoder)."""
+
+        if not projection.owner_constructions:
+            return False
+        key_set = set(keys)
+        for construction in projection.owner_constructions:
+            if not construction.call_target_parts or not construction.field_tokens:
+                continue
+            symbol = resolver.symbol_for(
+                module_name=module_name,
+                reference_parts=construction.call_target_parts,
+                allow_unique_unqualified=False,
+            )
+            if symbol is None or class_index.class_for(symbol) is None:
+                continue
+            target_fields = set(construction.field_tokens)
+            inherited = class_index.standard_dataclass_field_names(symbol)
+            if inherited:
+                target_fields.update(inherited)
+            for name in tuple(target_fields):
+                if name.endswith("_") and keyword.iskeyword(name[:-1]):
+                    target_fields.add(name[:-1])
+            overlap = len(key_set & target_fields)
+            if overlap >= 2 and (overlap / len(key_set)) >= 0.6:
+                return True
+        return False
+
     def _findings_from_compact_projection_groups_context(
         self,
         projections_by_family: CompactProjectionGroups,
@@ -480,6 +517,7 @@ class UnmodeledRecordShapeDetector(
                 schemas_by_field[field_name].append(schema_fields)
         groups = defaultdict(list)
         key_modeled_cache: dict[tuple[str, ...], bool] = {}
+        resolver = repository.class_reference_resolver
         for module in repository.semantic_projections:
             for projection in module.projections:
                 if not projection.kind.is_mapping_read:
@@ -508,6 +546,14 @@ class UnmodeledRecordShapeDetector(
                         if start_line <= loc.line <= end_line and partial_fields <= key_set:
                             modeled = True
                             break
+                if not modeled and self._is_boundary_decoded_by_owner_construction(
+                    projection,
+                    module.module_name,
+                    keys,
+                    resolver,
+                    class_index,
+                ):
+                    modeled = True
                 if not modeled:
                     groups[keys].append(projection.location)
         return [

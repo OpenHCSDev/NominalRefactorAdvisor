@@ -28,6 +28,7 @@ from enum import Enum, IntEnum, StrEnum
 from pathlib import Path
 from typing import NamedTuple, Protocol
 
+from nominal_refactor_advisor.ast_projection import StatementValues
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
     CollectedFamilyCacheContext,
@@ -139,6 +140,7 @@ class DictKeyReadGroupRecord(FastSlottedState):
     is_wire_decoded: bool
     read_keys: tuple[str, ...]
     location: SourceLocation
+    decoded_into_classes: tuple[str, ...] = ()
 
 
 _BUILTIN_CARRIER_BASES = frozenset(
@@ -512,6 +514,122 @@ def _collect_emission_calls(
     ]
 
 
+class _NameIdsByContext(ast.NodeVisitor):
+    """Collect loaded and stored `ast.Name` identifiers via NodeVisitor dispatch."""
+
+    def __init__(self) -> None:
+        self.loaded: set[str] = set()
+        self.stored: set[str] = set()
+        self._active_names: list[str] = []
+
+    def visit_Name(self, node: ast.Name) -> None:
+        self._active_names.append(node.id)
+        try:
+            self.visit(node.ctx)
+        finally:
+            self._active_names.pop()
+
+    def visit_Load(self, node: ast.Load) -> None:
+        del node
+        if self._active_names:
+            self.loaded.add(self._active_names[-1])
+
+    def visit_Store(self, node: ast.Store) -> None:
+        del node
+        if self._active_names:
+            self.stored.add(self._active_names[-1])
+
+
+def _loaded_name_ids(expr: ast.AST) -> set[str]:
+    collector = _NameIdsByContext()
+    collector.visit(expr)
+    return collector.loaded
+
+
+def _stored_name_ids(target: ast.AST) -> set[str]:
+    collector = _NameIdsByContext()
+    collector.visit(target)
+    return collector.stored
+
+
+def _decoded_into_classes_by_receiver(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    receivers: Sequence[str],
+) -> dict[str, tuple[str, ...]]:
+    """Return nominal class names constructed in `fn` from values flowing out of each receiver."""
+
+    if not receivers:
+        return {}
+    assignment_deps: list[tuple[set[str], set[str]]] = []
+    class_calls: list[tuple[str, set[str]]] = []
+
+    class _DecoderFlowVisitor(ast.NodeVisitor):
+        def visit_Assign(self, node: ast.Assign) -> None:
+            rhs_names = _loaded_name_ids(node.value)
+            lhs_names: set[str] = set()
+            for target in node.targets:
+                lhs_names.update(_stored_name_ids(target))
+            if lhs_names and rhs_names:
+                assignment_deps.append((lhs_names, rhs_names))
+            self.generic_visit(node)
+
+        def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+            for value in StatementValues.of((node,)).values:
+                lhs_names = _stored_name_ids(node.target)
+                rhs_names = _loaded_name_ids(value)
+                if lhs_names and rhs_names:
+                    assignment_deps.append((lhs_names, rhs_names))
+            self.generic_visit(node)
+
+        def visit_comprehension(self, node: ast.comprehension) -> None:
+            lhs_names = _stored_name_ids(node.target)
+            rhs_names = _loaded_name_ids(node.iter)
+            if lhs_names and rhs_names:
+                assignment_deps.append((lhs_names, rhs_names))
+            self.generic_visit(node)
+
+        def visit_For(self, node: ast.For) -> None:
+            lhs_names = _stored_name_ids(node.target)
+            rhs_names = _loaded_name_ids(node.iter)
+            if lhs_names and rhs_names:
+                assignment_deps.append((lhs_names, rhs_names))
+            self.generic_visit(node)
+
+        def visit_Call(self, node: ast.Call) -> None:
+            called = _base_simple_name(node.func)
+            stripped = called.lstrip("_")
+            if stripped and stripped[0].isupper():
+                arg_names: set[str] = set()
+                for arg in node.args:
+                    arg_names.update(_loaded_name_ids(arg))
+                for kw in node.keywords:
+                    arg_names.update(_loaded_name_ids(kw.value))
+                if arg_names:
+                    class_calls.append((called, arg_names))
+            self.generic_visit(node)
+
+    _DecoderFlowVisitor().visit(fn)
+    if not class_calls:
+        return {}
+
+    result: dict[str, tuple[str, ...]] = {}
+    for recv in receivers:
+        tainted: set[str] = {recv}
+        changed = True
+        while changed:
+            changed = False
+            for lhs_names, rhs_names in assignment_deps:
+                if rhs_names & tainted and not lhs_names <= tainted:
+                    tainted.update(lhs_names)
+                    changed = True
+        matched = sorted(
+            {called for called, arg_names in class_calls if arg_names & tainted}
+        )
+        if matched:
+            result[recv] = tuple(matched)
+    return result
+
+
 def _collect_dict_reads_in_function(
     fn: ast.FunctionDef | ast.AsyncFunctionDef,
     file_path: str,
@@ -519,7 +637,7 @@ def _collect_dict_reads_in_function(
 ) -> list[DictKeyReadGroupRecord]:
     if inside_record_class:
         return []
-    lower_name = fn.name.lower()
+    lower_name = fn.name.lstrip("_").lower()
     if any(lower_name.startswith(prefix) for prefix in _DECODER_NAME_PREFIXES):
         return []
 
@@ -555,6 +673,9 @@ def _collect_dict_reads_in_function(
                 if recv and key_str is not None:
                     reads_by_receiver[recv].append((key_str, node.lineno))
 
+    decoded_by_receiver = _decoded_into_classes_by_receiver(
+        fn, tuple(reads_by_receiver)
+    )
     groups: list[DictKeyReadGroupRecord] = []
     for recv, items in reads_by_receiver.items():
         distinct_keys = tuple(dict.fromkeys(k for k, _ in items))
@@ -567,6 +688,7 @@ def _collect_dict_reads_in_function(
                     is_wire_decoded=is_wire,
                     read_keys=distinct_keys,
                     location=SourceLocation(file_path, items[0][1], fn.name),
+                    decoded_into_classes=decoded_by_receiver.get(recv, ()),
                 )
             )
     return groups
@@ -881,12 +1003,20 @@ class StringlyTypedWireReadDetector(_IdenBoundaryDetector):
         projections: Sequence[IdenBoundaryModuleProjection],
         in_scope_paths: frozenset[str],
     ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
-        del class_index
         schemas: list[NominalSchemaRecord] = [
             schema for proj in projections for schema in proj.nominal_schemas
         ]
         if not schemas:
             return []
+
+        ancestor_names_by_class: dict[str, set[str]] = defaultdict(set)
+        for sym, indexed_cls in class_index.classes_by_symbol.items():
+            names = ancestor_names_by_class[indexed_cls.simple_name]
+            names.add(indexed_cls.simple_name)
+            for anc_sym in class_index.ancestor_symbols(sym):
+                anc_cls = class_index.class_for(anc_sym)
+                if anc_cls is not None:
+                    names.add(anc_cls.simple_name)
 
         schemas_by_key: dict[str, list[NominalSchemaRecord]] = defaultdict(list)
         for schema in schemas:
@@ -925,6 +1055,12 @@ class StringlyTypedWireReadDetector(_IdenBoundaryDetector):
                     and overlap_ratio >= _MIN_SCHEMA_OVERLAP_RATIO
                 )
                 if not (is_wire_hit or is_multi_key_hit):
+                    continue
+                if any(
+                    best_schema.location.symbol
+                    in ancestor_names_by_class.get(cls_name, (cls_name,))
+                    for cls_name in group.decoded_into_classes
+                ):
                     continue
 
                 keys_preview = ", ".join(repr(k) for k in group.read_keys[:4])

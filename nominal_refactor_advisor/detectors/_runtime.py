@@ -1609,6 +1609,9 @@ class RepeatedBuilderCallShapeProjectionFamily(CollectedFamily[BuilderCallShape]
         )
 
 
+_BARE_NAME_VALUE_FINGERPRINT = "Name(id='ROOT', ctx=Load())"
+
+
 @dataclass(frozen=True)
 class KeywordBundle:
     """`keyword=value` pairs that two or more constructions of one callee repeat verbatim.
@@ -1649,7 +1652,20 @@ class KeywordBundle:
 
     @staticmethod
     def pairs_of(builder: BuilderCallShape) -> frozenset[tuple[str, str]]:
-        return frozenset(zip(builder.field_names, builder.value_fingerprint))
+        """Return projected/constant keyword pairs, excluding bare local pass-throughs.
+
+        Passing distinct local variables (`foo=foo`, `mask=mask_array`) straight
+        to a constructor is normal construction, not repeated field projection off
+        a shared source; flagging it incentivizes zero-transform `@classmethod`
+        forwarders (Theorem 4.6 slop).
+        """
+        return frozenset(
+            (field_name, value_fp)
+            for field_name, value_fp in zip(
+                builder.field_names, builder.value_fingerprint
+            )
+            if value_fp != _BARE_NAME_VALUE_FINGERPRINT
+        )
 
     @classmethod
     def repeated(
@@ -1688,9 +1704,10 @@ class KeywordBundle:
         pair_sets = [cls.pairs_of(builder) for builder in group]
         proposals: set[frozenset[tuple[str, str]]] = set()
         for left in range(len(group)):
+            left_total = len(group[left].field_names)
             for right in range(left + 1, len(group)):
                 shared = pair_sets[left] & pair_sets[right]
-                if len(shared) == len(pair_sets[left]) == len(pair_sets[right]):
+                if len(shared) == left_total == len(group[right].field_names):
                     if len(shared) >= config.min_builder_keywords:
                         proposals.add(shared)
                 elif len(shared) >= config.min_shared_builder_keywords:
@@ -1806,8 +1823,8 @@ class RepeatedBuilderCallDetector(
     detector_id = "repeated_builder_calls"
     finding_spec = certified_spec(
         PatternId.AUTHORITATIVE_SCHEMA,
-        "Repeated field assignment should become an authoritative builder",
-        "The docs say repeated manual field assignment is an SSOT violation: the mapping should be declared once in an authoritative constructor, classmethod, or shared builder rather than copied across call sites.",
+        "Repeated field projection should become a source-taking builder",
+        "Repeated attribute/constant projection from a shared source across call sites is an SSOT violation: declare a source-taking factory once on the target class instead of copying the projection (never add a zero-transform parameter-forwarding classmethod).",
         "single authoritative record-builder mapping for a repeated constructor family",
         "same builder role repeated across sibling functions or methods",
         (
