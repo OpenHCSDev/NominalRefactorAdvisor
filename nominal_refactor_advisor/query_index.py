@@ -1058,6 +1058,34 @@ class RepositoryQueryIndex(_QueryIndexScope):
         }
 
     @cached_property
+    def _signatures_by_module(self) -> dict[str, dict[str, tuple[frozenset[str], bool]]]:
+        return {}
+
+    def signature_for(self, func_fqn: str) -> tuple[frozenset[str], bool] | None:
+        """Look up one function's keyword signature without materializing all repo signatures."""
+        if "signatures" in self.__dict__:
+            return self.signatures.get(func_fqn)
+        by_name = self.modules_by_name
+        cache = self._signatures_by_module
+        parts = func_fqn.split(".")
+        for end in range(len(parts) - 1, 0, -1):
+            mod_name = ".".join(parts[:end])
+            mod = by_name.get(mod_name)
+            if mod is None:
+                continue
+            mod_sigs = cache.get(mod_name)
+            if mod_sigs is None:
+                mod_sigs = {
+                    sig[0]: (frozenset(sig[1]), sig[2])
+                    for sig in mod.signatures
+                }
+                cache[mod_name] = mod_sigs
+            found = mod_sigs.get(func_fqn)
+            if found is not None:
+                return found
+        return None
+
+    @cached_property
     def leading_params(self) -> dict[str, tuple[str, str]]:
         """Function fqn -> (its first explicitly passed parameter, that parameter's annotation)."""
         return {

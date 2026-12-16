@@ -481,11 +481,16 @@ def _collect_sibling_method_duplication_candidates(
         if not focused_symbols:
             return ()
         touching_bases: set[str] = set()
-        for base_sym in classes:
-            raw_desc = class_index.descendant_symbols(base_sym)
-            if len(raw_desc) < _MIN_SIBLING_METHOD_COUNT:
+        seed_bases = set(focused_symbols)
+        for sym in focused_symbols:
+            for anc_sym in class_index.ancestor_symbols(sym):
+                if anc_sym in classes:
+                    seed_bases.add(anc_sym)
+        for base_sym in seed_bases:
+            if base_sym not in classes:
                 continue
-            if base_sym in focused_symbols or not focused_symbols.isdisjoint(raw_desc):
+            raw_desc = class_index.descendant_symbols(base_sym)
+            if len(raw_desc) >= _MIN_SIBLING_METHOD_COUNT:
                 touching_bases.add(base_sym)
         if not touching_bases:
             return ()
@@ -636,9 +641,19 @@ class SiblingMethodDuplicationDetector(
         if not target_paths:
             return []
         class_index = CompactClassFamilyIndex.from_modules(modules.modules)
+        focused_symbols = frozenset(
+            sym
+            for sym, cls_decl in class_index.classes_by_symbol.items()
+            if cls_decl.file_path in target_paths
+        )
+        if not focused_symbols:
+            return []
         return [
             self._finding_for_candidate(candidate)
-            for candidate in _collect_sibling_method_duplication_candidates(class_index)
+            for candidate in _collect_sibling_method_duplication_candidates(
+                class_index,
+                focused_symbols=focused_symbols,
+            )
             if any(loc.file_path in target_paths for loc in candidate.evidence)
         ]
 

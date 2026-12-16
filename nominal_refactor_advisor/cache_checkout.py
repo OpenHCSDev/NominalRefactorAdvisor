@@ -5,6 +5,8 @@ from __future__ import annotations
 import io
 import os
 import pickle
+import re
+from collections.abc import Sequence
 from dataclasses import dataclass, fields as dataclass_fields
 from functools import cached_property, lru_cache
 from contextvars import ContextVar
@@ -25,6 +27,15 @@ class CheckoutRoot:
     path: Path
     is_file: bool
 
+    @cached_property
+    def posix_text(self) -> str:
+        return self.path.as_posix()
+
+    @cached_property
+    def posix_prefix(self) -> str:
+        text = self.posix_text
+        return "/" if text == "/" else f"{text.rstrip('/')}/"
+
     @classmethod
     def capture(cls, root: Path | str) -> CheckoutRoot:
         path = lexical_absolute_path(root)
@@ -38,26 +49,45 @@ class CheckoutRoot:
         except ValueError:
             return None
 
+    def relative_text(self, candidate_posix: str) -> str | None:
+        """Fast POSIX prefix match avoiding `Path.relative_to` allocations."""
+        if self.is_file:
+            return "." if candidate_posix == self.posix_text else None
+        prefix = self.posix_prefix
+        if candidate_posix.startswith(prefix):
+            return candidate_posix[len(prefix) :]
+        if candidate_posix == self.posix_text:
+            return "."
+        return None
 
-@ScanCache.cached
-def _admitted_checkout_path(candidate: Path, roots: tuple[CheckoutRoot, ...]) -> str:
-    """Address a path through its first declared root, as source discovery does.
 
-    Nested readers remain necessary when a parent's git roster omits them. The
-    root slot makes the address reversible even when several roots contain it;
-    semantic_root_labels separately records their relative layout.
-    """
-    match = next((
-        (index, relative)
-        for index, root in enumerate(roots)
-        if (relative := root.relative_path(candidate)) is not None
-    ), None)
-    if match is None:
-        raise CacheCheckoutPathError(f"{candidate} outside every admitted root")
-    root_index, relative_path = match
-    relative_text = relative_path.as_posix()
-    _validate_relative_text(relative_text)
-    return f"{root_index}:{relative_text}"
+def _admitted_checkout_text(
+    candidate_posix: str,
+    roots: tuple[CheckoutRoot, ...],
+) -> str:
+    for index, root in enumerate(roots):
+        relative_text = root.relative_text(candidate_posix)
+        if relative_text is not None:
+            _validate_relative_text(relative_text)
+            return f"{index}:{relative_text}"
+    raise CacheCheckoutPathError(f"{candidate_posix} outside every admitted root")
+
+
+_NON_SIMPLE_REL_RE = re.compile(r"//|\\|\.\.|/\./|^\./|/\.$")
+
+
+def _is_canonical_simple_relative(text: str) -> bool:
+    if text[0] == "/" or text[-1] == "/":
+        return False
+    return _NON_SIMPLE_REL_RE.search(text) is None
+
+
+def _is_clean_absolute_posix(raw: str) -> bool:
+    if "\\" in raw or "//" in raw:
+        return False
+    if "/./" in raw or "/../" in raw:
+        return False
+    return not raw.endswith(("/.", "/.."))
 
 
 @ScanCache.cached
@@ -134,37 +164,57 @@ def inferred_checkout_roots(paths: tuple[Path, ...]) -> tuple[Path, ...]:
     return (common_parent,)
 
 
+def _checkout_relative_with_roots(
+    path: Path | str,
+    observed_roots: tuple[CheckoutRoot, ...],
+) -> str:
+    raw = os.fspath(path)
+    if os.path.isabs(raw):
+        if _is_clean_absolute_posix(raw):
+            cleaned = raw.rstrip("/") if raw != "/" else "/"
+            return _admitted_checkout_text(cleaned, observed_roots)
+        lexical_path = lexical_absolute_path(raw)
+        return _admitted_checkout_text(lexical_path.as_posix(), observed_roots)
+    candidate_path = Path(raw)
+    _validate_relative_text(candidate_path.as_posix())
+    if len(observed_roots) != 1:
+        raise CacheCheckoutPathError(
+            f"relative path {candidate_path} is ambiguous across {len(observed_roots)} roots"
+        )
+    (root,) = observed_roots
+    cwd_lexical = lexical_absolute_path(candidate_path)
+    lexical_path = (
+        root.path
+        if root.is_file
+        and (
+            candidate_path == Path(root.path.name)
+            or cwd_lexical == root.path
+        )
+        else cwd_lexical
+        if not root.is_file and root.relative_path(cwd_lexical) is not None
+        else lexical_absolute_path(root.path / candidate_path)
+    )
+    return _admitted_checkout_text(lexical_path.as_posix(), observed_roots)
+
+
 def checkout_relative_path(
     path: Path | str,
     roots: tuple[Path | str, ...],
 ) -> str:
     """Encode a path under the current complete root set, preserving lexical links."""
-    candidate_path = Path(path)
-    is_relative = not candidate_path.is_absolute()
-    if is_relative:
-        _validate_relative_text(candidate_path.as_posix())
-        if len(roots) != 1:
-            raise CacheCheckoutPathError(
-                f"relative path {candidate_path} is ambiguous across {len(roots)} roots"
-            )
     observed_roots = tuple(CheckoutRoot.capture(root) for root in roots)
-    if is_relative:
-        (root,) = observed_roots
-        cwd_lexical = lexical_absolute_path(candidate_path)
-        lexical_path = (
-            root.path
-            if root.is_file
-            and (
-                candidate_path == Path(root.path.name)
-                or cwd_lexical == root.path
-            )
-            else cwd_lexical
-            if not root.is_file and root.relative_path(cwd_lexical) is not None
-            else lexical_absolute_path(root.path / candidate_path)
-        )
-    else:
-        lexical_path = lexical_absolute_path(candidate_path)
-    return _admitted_checkout_path(lexical_path, observed_roots)
+    return _checkout_relative_with_roots(path, observed_roots)
+
+
+def checkout_relative_paths(
+    paths: Sequence[Path | str],
+    roots: tuple[Path | str, ...],
+) -> tuple[str, ...]:
+    """Encode a batch of paths while capturing `CheckoutRoot` filesystem state once."""
+    if not paths:
+        return ()
+    observed_roots = tuple(CheckoutRoot.capture(root) for root in roots)
+    return tuple(_checkout_relative_with_roots(path, observed_roots) for path in paths)
 
 
 def absolute_checkout_path(
@@ -223,6 +273,8 @@ def _parse_logical_path(logical_path: str) -> tuple[int, str]:
 def _validate_relative_text(relative_text: str) -> None:
     if not relative_text:
         raise CacheCheckoutPathError("empty checkout-relative path")
+    if _is_canonical_simple_relative(relative_text):
+        return
     relative_path = PurePosixPath(relative_text)
     if relative_path.is_absolute() or ".." in relative_path.parts:
         raise CacheCheckoutPathError(f"unsafe checkout-relative path {relative_text!r}")

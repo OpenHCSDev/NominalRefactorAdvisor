@@ -9,8 +9,10 @@ import re
 from abc import ABC, abstractmethod
 from collections import Counter, defaultdict
 from itertools import combinations
+from operator import itemgetter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import ClassVar
 
@@ -136,6 +138,10 @@ _PARAM_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _MAX_CLUSTER_MEMBERS = 12
 
 
+_NESTED_SIG_BRACKETS_RE = re.compile(r"[(\[{]")
+
+
+@lru_cache(maxsize=32768)
 def _parse_signature_param_names(sig: str) -> tuple[str, ...]:
     """Extract normalized non-receiver parameter names from a compact signature string."""
 
@@ -146,21 +152,24 @@ def _parse_signature_param_names(sig: str) -> tuple[str, ...]:
     inner = sig[open_idx + 1 : close_idx].strip()
     if not inner:
         return ()
-    parts: list[str] = []
-    depth = 0
-    buf: list[str] = []
-    for ch in inner:
-        if ch in "([{":
-            depth += 1
-        elif ch in ")]}":
-            depth = max(depth - 1, 0)
-        if ch == "," and depth == 0:
+    if _NESTED_SIG_BRACKETS_RE.search(inner) is None:
+        parts = [part.strip() for part in inner.split(",")]
+    else:
+        parts = []
+        depth = 0
+        buf: list[str] = []
+        for ch in inner:
+            if ch in "([{":
+                depth += 1
+            elif ch in ")]}":
+                depth = max(depth - 1, 0)
+            if ch == "," and depth == 0:
+                parts.append("".join(buf).strip())
+                buf = []
+            else:
+                buf.append(ch)
+        if buf:
             parts.append("".join(buf).strip())
-            buf = []
-        else:
-            buf.append(ch)
-    if buf:
-        parts.append("".join(buf).strip())
     names: list[str] = []
     for part in parts:
         cleaned = part.strip()
@@ -448,13 +457,18 @@ def _extract_scope_motifs(
 ) -> list[_ScopeMotifProfile]:
     """Collect normalized call-op + ordered-bigram fingerprints for all scopes in `subtrees`."""
 
-    calls_by_scope: dict[str, list[tuple[str, CallSiteTuple]]] = defaultdict(list)
+    calls_by_scope: dict[str, list[CallSiteTuple]] = defaultdict(list)
+    scope_rel_file: dict[str, str] = {}
+    call_sites_by_path = index.call_sites_by_path
     for mod in index.modules:
         rel_file = index.relpath(mod.source_path)
         if subtrees and not matches_subtrees(rel_file, subtrees):
             continue
-        for site in index.call_sites_by_path.get(mod.source_path, ()):
-            calls_by_scope[site[3]].append((rel_file, site))
+        for site in call_sites_by_path.get(mod.source_path, ()):
+            scope = site[3]
+            calls_by_scope[scope].append(site)
+            if scope not in scope_rel_file:
+                scope_rel_file[scope] = rel_file
 
     scope_decl_line: dict[str, int] = {}
     for mod in index.modules:
@@ -464,15 +478,16 @@ def _extract_scope_motifs(
             for member in cls_rec.members:
                 scope_decl_line[f"{cls_rec.fqn}.{member[0]}"] = member[2]
 
+    line_key = itemgetter(2)
     profiles: list[_ScopeMotifProfile] = []
     for scope_fqn, items in sorted(calls_by_scope.items()):
         if scope_fqn in index.modules_by_name or scope_fqn in index.classes_by_fqn:
             continue
-        items.sort(key=lambda entry: entry[1][2])
-        rel_file = items[0][0]
+        items.sort(key=line_key)
+        rel_file = scope_rel_file[scope_fqn]
         ordered_ops: list[str] = []
         loop_ops: set[str] = set()
-        for _rel, site in items:
+        for site in items:
             op = site[0]
             if not op or op in _PLUMBING_CALL_OPS:
                 continue
@@ -489,7 +504,7 @@ def _extract_scope_motifs(
         )
         enclosing_cls = index.enclosing_class(scope_fqn)
         method_name = scope_fqn.rsplit(".", 1)[-1]
-        decl_line = scope_decl_line.get(scope_fqn, items[0][1][2])
+        decl_line = scope_decl_line.get(scope_fqn, items[0][2])
         profiles.append(
             _ScopeMotifProfile(
                 scope_fqn=scope_fqn,
@@ -546,14 +561,12 @@ def _find_parallel_method_contracts(
                     continue
                 groups[(m_name, params)].append((cls_rec, member, rel_file))
 
-    scope_ops: dict[str, frozenset[str]] = {}
-    for src_path, sites in index.call_sites_by_path.items():
-        del src_path
+    scope_ops: dict[str, set[str]] = defaultdict(set)
+    for sites in index.call_sites_by_path.values():
         for site in sites:
             op = site[0]
             if op and op not in _PLUMBING_CALL_OPS:
-                cur = scope_ops.get(site[3])
-                scope_ops[site[3]] = (cur | {op}) if cur is not None else frozenset((op,))
+                scope_ops[site[3]].add(op)
 
     clusters: list[_ParallelMethodCluster] = []
     for (m_name, params), entries in groups.items():
@@ -635,8 +648,9 @@ def _find_parallel_method_contracts(
             consumer_counts[caller_scope] += 1
 
         # Average pairwise body-op Jaccard across disjoint roots.
-        op_sets = [
-            scope_ops.get(f"{cls_rec.fqn}.{m_name}", frozenset())
+        empty_ops: set[str] = set()
+        op_sets: list[set[str]] = [
+            scope_ops.get(f"{cls_rec.fqn}.{m_name}", empty_ops)
             for cls_rec, _m, _f in root_entries
         ]
         non_empty = [ops for ops in op_sets if ops]
@@ -786,7 +800,7 @@ def _score_motif_pair(
     prof_a: _ScopeMotifProfile,
     prof_b: _ScopeMotifProfile,
     *,
-    idf: Mapping[str, float],
+    idf_sq: Mapping[str, float],
     norm_a: float,
     norm_b: float,
     min_ops: int,
@@ -803,13 +817,18 @@ def _score_motif_pair(
     shared_count = len(shared)
     if shared_count < min_ops:
         return 0.0, shared_count
-    dot = sum(idf[op] * idf[op] for op in shared)
+    dot = sum(idf_sq[op] for op in shared)
     denom = norm_a * norm_b
     idf_cos = dot / denom if denom > 0.0 else 0.0
 
-    shared_bg = len(prof_a.bigrams & prof_b.bigrams)
-    union_bg = len(prof_a.bigrams | prof_b.bigrams)
-    bg_dice = (2.0 * shared_bg) / (len(prof_a.bigrams) + len(prof_b.bigrams)) if union_bg else 0.0
+    len_bg_a = len(prof_a.bigrams)
+    len_bg_b = len(prof_b.bigrams)
+    if len_bg_a or len_bg_b:
+        shared_bg = len(prof_a.bigrams & prof_b.bigrams)
+        bg_dice = (2.0 * shared_bg) / (len_bg_a + len_bg_b)
+    else:
+        shared_bg = 0
+        bg_dice = 0.0
     sym_score = 0.72 * idf_cos + 0.28 * bg_dice
 
     contain_score = 0.0
@@ -820,7 +839,7 @@ def _score_motif_pair(
     if shared_count >= max(min_ops, 4) and shared_bg >= 2:
         if min_set_len > 0:
             idf_contain = dot / smaller_norm_sq if smaller_norm_sq > 0.0 else 0.0
-            min_bg_len = min(len(prof_a.bigrams), len(prof_b.bigrams))
+            min_bg_len = min(len_bg_a, len_bg_b)
             bg_contain = shared_bg / min_bg_len if min_bg_len > 0 else 0.0
             contain_score = 0.85 * (0.72 * idf_contain + 0.28 * bg_contain)
 
@@ -888,8 +907,9 @@ def _find_parallel_motif_clusters(
         op: math.log((n_scopes + 1.0) / (count + 1.0)) + 1.0
         for op, count in df.items()
     }
+    idf_sq: dict[str, float] = {op: weight * weight for op, weight in idf.items()}
     norms = [
-        math.sqrt(sum(idf[op] * idf[op] for op in prof.op_set))
+        math.sqrt(sum(idf_sq[op] for op in prof.op_set))
         for prof in profiles
     ]
     distinctive_norm_sq = statistics.median(norm * norm for norm in norms)
@@ -952,7 +972,7 @@ def _find_parallel_motif_clusters(
         score, shared_cnt = _score_motif_pair(
             prof_a,
             prof_b,
-            idf=idf,
+            idf_sq=idf_sq,
             norm_a=norms[idx_a],
             norm_b=norms[idx_b],
             min_ops=min_ops,
@@ -1021,9 +1041,11 @@ def _find_parallel_motif_clusters(
         for _score, m_indices in raw_clusters
         for idx in m_indices
     )
-    callers_by_scope = StaticCallers.build(
-        index, (DirectCallEdge, TypedReceiverEdge, SuperCallEdge)
-    ).callers_by_scope(clustered_scopes)
+    callers_by_scope = StaticCallers.callers_for_scopes(
+        index,
+        clustered_scopes,
+        (DirectCallEdge, TypedReceiverEdge, SuperCallEdge),
+    )
     rows: list[_MotifClusterRow] = []
     for seed_score, member_indices in raw_clusters:
         member_profs = [profiles[idx] for idx in member_indices]

@@ -295,8 +295,13 @@ class _SlotAccess(ABC, metaclass=AutoRegisterMeta):
 
     @classmethod
     @abstractmethod
-    def record(
-        cls, ledger: _SlotLedger, owner: str, name: str, method: str, on_self: bool, location: str
+    def record_site(
+        cls,
+        ledger: _SlotLedger,
+        index: RepositoryQueryIndex,
+        classes_by_fqn: Mapping[str, object],
+        site: tuple[str, int, str, str, str, int, str, str],
+        rel_file: str,
     ) -> None: ...
 
 
@@ -304,35 +309,56 @@ class _DeclaredSlot(_SlotAccess):
     mode_name = DeclareAccess.label
 
     @classmethod
-    def record(
-        cls, ledger: _SlotLedger, owner: str, name: str, method: str, on_self: bool, location: str
+    def record_site(
+        cls,
+        ledger: _SlotLedger,
+        index: RepositoryQueryIndex,
+        classes_by_fqn: Mapping[str, object],
+        site: tuple[str, int, str, str, str, int, str, str],
+        rel_file: str,
     ) -> None:
-        del method, on_self
-        ledger.add_slot(owner, name, location)
+        receiver = index.resolve_access_receiver(site)
+        if receiver in classes_by_fqn:
+            ledger.add_slot(receiver, site[0], f"{rel_file}:{site[1]}")
 
 
 class _WrittenSlot(_SlotAccess):
     mode_name = WriteAccess.label
 
     @classmethod
-    def record(
-        cls, ledger: _SlotLedger, owner: str, name: str, method: str, on_self: bool, location: str
+    def record_site(
+        cls,
+        ledger: _SlotLedger,
+        index: RepositoryQueryIndex,
+        classes_by_fqn: Mapping[str, object],
+        site: tuple[str, int, str, str, str, int, str, str],
+        rel_file: str,
     ) -> None:
-        if on_self:
-            ledger.add_slot(owner, name, location)
-            ledger.writers[owner, name].add(method)
+        if site[4] != "self":
+            return
+        receiver = index.resolve_access_receiver(site)
+        if receiver in classes_by_fqn:
+            ledger.add_slot(receiver, site[0], f"{rel_file}:{site[1]}")
+            ledger.writers[receiver, site[0]].add(site[2].rsplit(".", 1)[-1])
 
 
 class _ReadSlot(_SlotAccess):
     mode_name = ReadAccess.label
 
     @classmethod
-    def record(
-        cls, ledger: _SlotLedger, owner: str, name: str, method: str, on_self: bool, location: str
+    def record_site(
+        cls,
+        ledger: _SlotLedger,
+        index: RepositoryQueryIndex,
+        classes_by_fqn: Mapping[str, object],
+        site: tuple[str, int, str, str, str, int, str, str],
+        rel_file: str,
     ) -> None:
-        del location
-        if on_self:
-            ledger.readers[owner, name].add(method)
+        if site[4] != "self":
+            return
+        receiver = index.resolve_access_receiver(site)
+        if receiver in classes_by_fqn:
+            ledger.readers[receiver, site[0]].add(site[2].rsplit(".", 1)[-1])
 
 
 @dataclass(frozen=True)
@@ -347,27 +373,21 @@ class _SlotCollector:
 
     def _ledger(self) -> _SlotLedger:
         ledger = _SlotLedger()
-        classes_by_fqn = self.index.classes_by_fqn
+        index = self.index
+        classes_by_fqn = index.classes_by_fqn
         registry = _SlotAccess.__registry__
-        relpath = self.index.relpath
+        relpath = index.relpath
         subtrees = self.subtrees
-        in_scope_cache: dict[str, bool] = {}
-        for name, rows in self.index.field_accesses_by_name.items():
-            for src_path, line, scope, mode, owner_hint, _depth, receiver in rows:
-                access = registry.get(mode)
-                if access is None or receiver not in classes_by_fqn:
-                    continue
-                if subtrees:
-                    in_scope = in_scope_cache.get(src_path)
-                    if in_scope is None:
-                        in_scope = matches_subtrees(relpath(src_path), subtrees)
-                        in_scope_cache[src_path] = in_scope
-                    if not in_scope:
-                        continue
-                access.record(
-                    ledger, receiver, name, scope.rsplit(".", 1)[-1],
-                    owner_hint == "self", f"{relpath(src_path)}:{line}",
-                )
+        fields_by_path = index.field_accesses_by_path
+        for mod in index.modules:
+            src_path = mod.source_path
+            rel_file = relpath(src_path)
+            if subtrees and not matches_subtrees(rel_file, subtrees):
+                continue
+            for site in fields_by_path.get(src_path, ()):
+                access = registry.get(site[3])
+                if access is not None:
+                    access.record_site(ledger, index, classes_by_fqn, site, rel_file)
         return ledger
 
     def class_groups(self) -> Iterable[StateSlotGroup]:

@@ -556,7 +556,7 @@ class StaleReferences:
         ]
         accepted: set[str] = set()
         for function in reachable:
-            signature = index.signatures.get(function)
+            signature = index.signature_for(function)
             if signature is None or signature[1]:
                 return None
             accepted |= signature[0]

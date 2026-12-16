@@ -272,7 +272,31 @@ def _under_hoisted_capability_candidates_for_index(
     target_class_symbols: frozenset[str] | None = None,
 ) -> tuple[UnderHoistedCapabilityCandidate, ...]:
     classes = index.classes_by_symbol
+    relevant_bases: set[str] | None = None
+    if target_class_symbols is not None:
+        if not target_class_symbols:
+            return ()
+        relevant_bases = set()
+        for sym in target_class_symbols:
+            if sym not in classes:
+                continue
+            relevant_bases.update(index.ancestor_symbols(sym))
+            for desc in index.descendant_symbols(sym):
+                if desc in classes:
+                    relevant_bases.update(index.ancestor_symbols(desc))
+        if not relevant_bases:
+            return ()
     leaves_by_base = _concrete_leaf_symbols_by_base(index)
+    if relevant_bases is not None:
+        base_items = [
+            (base_symbol, leaves_by_base[base_symbol])
+            for base_symbol in sorted(relevant_bases)
+            if base_symbol in leaves_by_base
+        ]
+        if not base_items:
+            return ()
+    else:
+        base_items = sorted(leaves_by_base.items())
     framework_roots = _universal_registry_framework_roots(index)
 
     planned: list[
@@ -284,7 +308,7 @@ def _under_hoisted_capability_candidates_for_index(
         ]
     ] = []
     candidate_leaf_owners: set[str] = set()
-    for base_symbol, leaves in sorted(leaves_by_base.items()):
+    for base_symbol, leaves in base_items:
         if base_symbol in framework_roots:
             continue
         base_ancestors = frozenset({base_symbol, *index.ancestor_symbols(base_symbol)})
