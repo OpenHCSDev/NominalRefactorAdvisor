@@ -405,9 +405,20 @@ def _format_method_signature(
     return f"    {prefix} {method_name}({', '.join(parts)}){return_suffix}:"
 
 
+def _needs_kw_only_sentinel(promoted: Sequence[_ExtractedParameter]) -> bool:
+    has_kwonly = any(param.kwonly for param in promoted)
+    has_positional = any(not param.kwonly for param in promoted)
+    return has_kwonly and has_positional and all(param.name != "_" for param in promoted)
+
+
 def _needs_kw_only_dataclass(promoted: Sequence[_ExtractedParameter]) -> bool:
+    if not promoted:
+        return False
+    if any(param.kwonly for param in promoted) and not _needs_kw_only_sentinel(promoted):
+        return True
+    positional = tuple(param for param in promoted if not param.kwonly)
     seen_default = False
-    for param in promoted:
+    for param in positional:
         seen_default, requires_kw_only = param.advance_default_order(seen_default)
         if requires_kw_only:
             return True
@@ -505,10 +516,19 @@ def _render_dataclass_source(
             f"    {line}" if line.strip() else "" for line in raw_lines
         ]
 
+    field_lines = [
+        f"    {param.field_declaration()}" for param in promoted if not param.kwonly
+    ]
+    if _needs_kw_only_sentinel(promoted):
+        field_lines.append("    _: KW_ONLY")
+    field_lines.extend(
+        f"    {param.field_declaration()}" for param in promoted if param.kwonly
+    )
+
     lines = [
         decorator,
         header,
-        *(f"    {param.field_declaration()}" for param in promoted),
+        *field_lines,
         "",
         method_header,
         *indented_body_lines,
@@ -862,7 +882,7 @@ class IntroduceParameterObjectOperation(RepositorySourceReprovedOperation):
 
                 any_caller_files.add(parsed.file_path)
                 call_start, call_end = geometry.required_node_offsets(call)
-                call_indent = geometry.line_indent(call.lineno)
+                call_indent = geometry.line_indent(call_start)
                 rewritten = _render_rewritten_call(
                     ctor_target,
                     call_wrap,
@@ -896,11 +916,20 @@ class IntroduceParameterObjectOperation(RepositorySourceReprovedOperation):
                 )
             )
 
-        if "dataclass" not in ModuleImportScope.RUNTIME.bindings(decl_module.module):
+        runtime_bindings = ModuleImportScope.RUNTIME.bindings(decl_module.module)
+        needed_dc_imports = [
+            name
+            for name, required in (
+                ("KW_ONLY", _needs_kw_only_sentinel(promoted)),
+                ("dataclass", True),
+            )
+            if required and name not in runtime_bindings
+        ]
+        if needed_dc_imports:
             edits.append(
                 _add_import_mutation(
                     target.file_path,
-                    "from dataclasses import dataclass",
+                    f"from dataclasses import {', '.join(needed_dc_imports)}",
                     rationale,
                 )
             )
