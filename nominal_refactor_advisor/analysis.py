@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import (
     Callable,
     Hashable,
@@ -86,6 +86,7 @@ from nominal_refactor_advisor.ast_tools import (
     flush_family_sqlite_stores,
     parse_python_module_roots,
     parse_python_modules,
+    frozen_gc_scope,
     release_process_heap_pages,
     retains_python_ast,
     semantic_python_source_hash,
@@ -214,18 +215,68 @@ def _collect_missing_module_families(
 
 
 _PREWARM_TRIM_INTERVAL = 128
+_WORKER_TRANSIENT_AST_MODULE_LIMIT = 128
 
 
-def _release_transient_ast_caches_if_present(
+def _trim_worker_transient_ast_caches(
     modules: Sequence[ParsedModule],
+    *,
+    min_parsed_modules: int = _WORKER_TRANSIENT_AST_MODULE_LIMIT,
 ) -> bool:
-    """Release transient AST/syntax caches only on modules that currently hold them."""
-    released_any = False
-    for module in modules:
-        if "module" in module.__dict__ or "syntax_index" in module.__dict__:
-            module.release_transient_ast_caches()
-            released_any = True
-    return released_any
+    """Release materialized AST caches once a worker exceeds its bounded parsed-module budget.
+
+    Avoids both unbounded worker RSS growth and per-detector AST thrashing when consecutive
+    detectors in one batch inspect overlapping modules.
+    """
+
+    parsed_modules = [
+        module
+        for module in modules
+        if "module" in module.__dict__ or "syntax_index" in module.__dict__
+    ]
+    if len(parsed_modules) < min_parsed_modules:
+        return False
+    for module in parsed_modules:
+        module.release_transient_ast_caches()
+    return True
+
+
+def _order_detectors_by_family_locality[DetectorItemT](
+    items: Sequence[DetectorItemT],
+    detector_type_of: Callable[[DetectorItemT], type[IssueDetector]],
+) -> list[DetectorItemT]:
+    """Order detectors so shared non-universal compact projection families run contiguously.
+
+    Grouping detectors by shared family working sets lets serial runs retire single-detector
+    and small-cluster families immediately after their wave, and keeps fork worker batches
+    aligned on overlapping family/AST working sets.
+    """
+
+    indexed = list(enumerate(items))
+    family_user_counts: Counter[type[CollectedFamily]] = Counter()
+    non_universal_by_idx: dict[int, tuple[type[CollectedFamily], ...]] = {}
+    for orig_idx, item in indexed:
+        fams = tuple(
+            family
+            for family in detector_type_of(item).compact_projection_families()
+            if family is not CompactModuleClassProjectionFamily
+        )
+        non_universal_by_idx[orig_idx] = fams
+        for family in fams:
+            family_user_counts[family] += 1
+
+    def _locality_key(pair: tuple[int, DetectorItemT]) -> tuple[int, int, tuple[str, ...], int]:
+        orig_idx, _ = pair
+        fams = non_universal_by_idx[orig_idx]
+        if not fams:
+            return (2, 0, (), orig_idx)
+        max_cluster = max(family_user_counts[f] for f in fams)
+        fam_names = tuple(sorted(f.__name__ for f in fams))
+        if max_cluster == 1:
+            return (0, 1, fam_names, orig_idx)
+        return (1, -max_cluster, fam_names, orig_idx)
+
+    return [item for _, item in sorted(indexed, key=_locality_key)]
 
 
 def _prewarm_compact_families(
@@ -247,6 +298,20 @@ def _prewarm_compact_families(
             tasks.append((index, missing))
     if not tasks:
         return
+    family_count_label = "1 family" if len(families) == 1 else f"{len(families)} families"
+    _prewarm_module_family_tasks(modules, tasks, family_count_label, analysis_workers)
+
+
+def _prewarm_module_family_tasks(
+    modules: Sequence[ParsedModule],
+    tasks: list[tuple[int, tuple[type[CollectedFamily], ...]]],
+    family_count_label: str,
+    analysis_workers: int,
+) -> None:
+    """Collect per-module missing family batches in one pass so each module parses at most once."""
+
+    if not tasks or not modules:
+        return
     worker_plan = DetectorAnalysisWorkerPlan(
         requested_worker_count=analysis_workers,
         work_item_count=len(tasks),
@@ -263,7 +328,6 @@ def _prewarm_compact_families(
                     if len(tasks) < 32
                     else max(1, len(tasks) // 16),
                 )
-                family_count_label = "1 family" if len(families) == 1 else f"{len(families)} families"
                 progress_prefix = f"Prewarming compact projections ({family_count_label})"
 
                 def _collect_fork_batch(
@@ -357,31 +421,31 @@ def _prewarm_compact_families(
             release_process_heap_pages()
         return
 
-    family_count_label = "1 family" if len(families) == 1 else f"{len(families)} families"
     progress_prefix = f"Prewarming compact projections ({family_count_label})"
     total_tasks = len(tasks)
     last_progress = time.monotonic()
-    for chunk_start in range(0, total_tasks, _PREWARM_TRIM_INTERVAL):
-        ExecutionCancelToken.check("prewarm_compact_families")
-        chunk = tasks[chunk_start : chunk_start + _PREWARM_TRIM_INTERVAL]
-        with suspend_cyclic_gc():
-            for offset, (module_index, missing) in enumerate(chunk, start=1):
-                ExecutionCancelToken.check("prewarm_compact_families")
-                completed = chunk_start + offset
-                module = modules[module_index]
-                for family in missing:
-                    module.family_batch(family, skip_disk_cache_read=True)
-                module.release_transient_ast_caches()
-                now = time.monotonic()
-                if completed == total_tasks or now - last_progress >= 0.5:
-                    last_progress = now
-                    StructuralProgress(
-                        f"{progress_prefix}: {completed}/{total_tasks} ({Path(module.file_path).name})"
-                    ).publish()
-        if total_tasks >= 32:
-            flush_family_sqlite_stores()
-            gc.collect()
-            release_process_heap_pages()
+    with frozen_gc_scope():
+        for chunk_start in range(0, total_tasks, _PREWARM_TRIM_INTERVAL):
+            ExecutionCancelToken.check("prewarm_compact_families")
+            chunk = tasks[chunk_start : chunk_start + _PREWARM_TRIM_INTERVAL]
+            with suspend_cyclic_gc():
+                for offset, (module_index, missing) in enumerate(chunk, start=1):
+                    ExecutionCancelToken.check("prewarm_compact_families")
+                    completed = chunk_start + offset
+                    module = modules[module_index]
+                    for family in missing:
+                        module.family_batch(family, skip_disk_cache_read=True)
+                    module.release_transient_ast_caches()
+                    now = time.monotonic()
+                    if completed == total_tasks or now - last_progress >= 0.5:
+                        last_progress = now
+                        StructuralProgress(
+                            f"{progress_prefix}: {completed}/{total_tasks} ({Path(module.file_path).name})"
+                        ).publish()
+            if total_tasks >= 32:
+                flush_family_sqlite_stores()
+                gc.collect()
+                release_process_heap_pages()
 
 
 def prewarm_compact_families_and_analyze_per_module(
@@ -5854,28 +5918,29 @@ class IncrementalAnalysisCacheResolver:
                     )
                 )
         findings_by_module: list[list[RefactorFinding]] = []
-        for idx, (module, detector_types) in enumerate(
-            zip(
-                missing_modules,
-                detector_types_by_module,
-                strict=True,
-            ),
-            start=1,
-        ):
-            findings_by_module.append(
-                analyze_detector_types(
-                    ParsedModuleSet((module,)),
-                    self._config,
-                    detector_types=detector_types,
-                    analysis_workers=1,
-                    semantic_descent_source=self._semantic_descent_source,
+        with frozen_gc_scope():
+            for idx, (module, detector_types) in enumerate(
+                zip(
+                    missing_modules,
+                    detector_types_by_module,
+                    strict=True,
+                ),
+                start=1,
+            ):
+                findings_by_module.append(
+                    analyze_detector_types(
+                        ParsedModuleSet((module,)),
+                        self._config,
+                        detector_types=detector_types,
+                        analysis_workers=1,
+                        semantic_descent_source=self._semantic_descent_source,
+                    )
                 )
-            )
-            module.release_transient_ast_caches()
-            if idx % _PREWARM_TRIM_INTERVAL == 0 and len(missing_modules) >= 32:
-                flush_family_sqlite_stores()
-                gc.collect()
-                release_process_heap_pages()
+                module.release_transient_ast_caches()
+                if idx % _PREWARM_TRIM_INTERVAL == 0 and len(missing_modules) >= 32:
+                    flush_family_sqlite_stores()
+                    gc.collect()
+                    release_process_heap_pages()
         return findings_by_module
 
     def _contextual_module_findings(self) -> IncrementalAnalysisResult:
@@ -6114,7 +6179,19 @@ class IncrementalAnalysisCacheResolver:
             StructuralProgress(
                 f"Prewarming focused global detectors ({len(focused_missing)} detectors)"
             ).publish()
-            self._prewarm_focused_detector_families(focused_detector_types)
+            needs_receiver_typing = ScanCache.active() is not None and any(
+                not self._is_focused_report_local_family(family)
+                for detector_type in focused_detector_types
+                for family in detector_type.compact_projection_families()
+            )
+            self._prewarm_focused_detector_families(
+                focused_detector_types,
+                extra_full_context_families=(
+                    (ModuleReceiverTypingSummaryFamily,)
+                    if needs_receiver_typing
+                    else ()
+                ),
+            )
             if ScanCache.active() is not None and any(
                 CompactModuleClassProjectionFamily
                 in detector_type.compact_projection_families()
@@ -6230,23 +6307,29 @@ class IncrementalAnalysisCacheResolver:
                                 ),
                             )
                         )
-                        if large_repo:
-                            if (
-                                _release_transient_ast_caches_if_present(
-                                    module_context.modules
-                                )
-                                and batch_idx % 4 == 0
-                            ):
-                                gc.collect()
-                                release_process_heap_pages()
+                        if large_repo and _trim_worker_transient_ast_caches(
+                            module_context.modules
+                        ):
+                            gc.collect()
+                            release_process_heap_pages()
+                    if large_repo and _trim_worker_transient_ast_caches(
+                        module_context.modules,
+                        min_parsed_modules=1,
+                    ):
+                        gc.collect()
+                        release_process_heap_pages()
                     return batch_out
 
                 StructuralProgress(
                     f"Running focused global detectors ({len(focused_missing)} detectors)"
                 ).publish()
+                ordered_parallel_focused = _order_detectors_by_family_locality(
+                    parallel_focused,
+                    lambda item: item[0],
+                )
                 focused_results.extend(
                     _fork_map_batches(
-                        parallel_focused,
+                        ordered_parallel_focused,
                         focused_worker_plan.effective_worker_count,
                         _run_focused_fork_batch,
                         memory_cost=focused_worker_plan.memory_cost,
@@ -6271,6 +6354,10 @@ class IncrementalAnalysisCacheResolver:
                         ),
                     )
                 )
+                parallel_focused = _order_detectors_by_family_locality(
+                    parallel_focused,
+                    lambda item: item[0],
+                )
                 last_use_by_family: dict[type[CollectedFamily], int] = {}
                 for idx, (detector_type, _, _) in enumerate(parallel_focused):
                     for family in detector_type.compact_projection_families():
@@ -6282,43 +6369,48 @@ class IncrementalAnalysisCacheResolver:
                 last_progress_at = time.monotonic()
                 total_focused = len(parallel_focused)
                 large_repo = len(self._modules.modules) >= 128
-                for idx, (detector_type, identity, projection_identity) in enumerate(
-                    parallel_focused
-                ):
-                    ExecutionCancelToken.check("focused_serial")
-                    now = time.monotonic()
-                    if now - last_progress_at >= 5.0:
-                        label = detector_type.detector_id or detector_type.__name__
-                        StructuralProgress(
-                            f"Running focused global detectors ({idx}/{total_focused} done; active: {label})"
-                        ).publish()
-                        last_progress_at = now
-                    focused_results.append(
-                        (
-                            detector_type,
-                            identity,
-                            projection_identity,
-                            detector_type().detect_focused_report_scope(
-                                self._modules,
-                                self._config,
-                                includes_report_path,
-                            ),
+                with frozen_gc_scope():
+                    for idx, (detector_type, identity, projection_identity) in enumerate(
+                        parallel_focused
+                    ):
+                        ExecutionCancelToken.check("focused_serial")
+                        now = time.monotonic()
+                        if now - last_progress_at >= 5.0:
+                            label = detector_type.detector_id or detector_type.__name__
+                            StructuralProgress(
+                                f"Running focused global detectors ({idx}/{total_focused} done; active: {label})"
+                            ).publish()
+                            last_progress_at = now
+                        focused_results.append(
+                            (
+                                detector_type,
+                                identity,
+                                projection_identity,
+                                detector_type().detect_focused_report_scope(
+                                    self._modules,
+                                    self._config,
+                                    includes_report_path,
+                                ),
+                            )
                         )
-                    )
-                    retiring = retire_by_index.get(idx)
-                    if retiring:
-                        self._family_projection_signatures.clear_misses()
-                        self._family_projection_signatures.preload_families(retiring)
-                        for module in self._modules.modules:
-                            for family in retiring:
-                                module.release_family_batch(family)
-                    if large_repo:
-                        for module in self._modules.modules:
-                            if "module" in module.__dict__:
-                                module.release_transient_ast_caches()
-                        if (idx + 1) % 16 == 0:
+                        retiring = retire_by_index.get(idx)
+                        if retiring:
+                            self._family_projection_signatures.clear_misses()
+                            self._family_projection_signatures.preload_families(retiring)
+                            for module in self._modules.modules:
+                                for family in retiring:
+                                    module.release_family_batch(family)
+                        if large_repo and _trim_worker_transient_ast_caches(
+                            self._modules.modules
+                        ):
                             gc.collect()
                             release_process_heap_pages()
+                    if large_repo and _trim_worker_transient_ast_caches(
+                        self._modules.modules,
+                        min_parsed_modules=1,
+                    ):
+                        gc.collect()
+                        release_process_heap_pages()
                 _run_serial_focused()
                 focused_results.extend(serial_results)
             self._family_projection_signatures.clear_misses()
@@ -6414,40 +6506,34 @@ class IncrementalAnalysisCacheResolver:
         detector_types: Sequence[type[IssueDetector]],
         *,
         skip_families: frozenset[type[CollectedFamily]] = frozenset(),
+        extra_full_context_families: tuple[type[CollectedFamily], ...] = (),
     ) -> None:
-        if self._report_scope is None or not detector_types:
+        if not detector_types and not extra_full_context_families:
             return
         module_context = self._modules
-        includes_report_path = self._report_scope.includes_report_path
-        modules_by_family: dict[type[CollectedFamily], dict[int, ParsedModule]] = {}
+        report_scope = self._report_scope
         report_modules: tuple[ParsedModule, ...] | None = None
-        unplanned_detectors: list[type[IssueDetector]] = []
         full_context_users_by_family: dict[type[CollectedFamily], int] = {}
         for detector_type in detector_types:
-            ExecutionCancelToken.check("focused_prewarm")
-            prewarm_plan = detector_type.focused_prewarm_plan(
-                module_context,
-                includes_report_path,
-            )
-            if prewarm_plan is not None:
-                plan_modules, plan_families = prewarm_plan
-                for family in plan_families:
-                    if family in skip_families:
-                        continue
-                    mod_map = modules_by_family.setdefault(family, {})
-                    for module in plan_modules:
-                        mod_map.setdefault(id(module), module)
-                continue
-            unplanned_detectors.append(detector_type)
-            if not detector_type.narrows_focused_context:
-                for family in detector_type.compact_projection_families():
-                    if family not in skip_families and not self._is_focused_report_local_family(family):
-                        full_context_users_by_family[family] = (
-                            full_context_users_by_family.get(family, 0) + 1
-                        )
-        for detector_type in unplanned_detectors:
             for family in detector_type.compact_projection_families():
-                if family in skip_families:
+                if family in skip_families or self._is_focused_report_local_family(
+                    family
+                ):
+                    continue
+                full_context_users_by_family[family] = (
+                    full_context_users_by_family.get(family, 0) + 1
+                )
+        full_context_families: list[type[CollectedFamily]] = []
+        report_local_families: list[type[CollectedFamily]] = []
+        seen_full: set[type[CollectedFamily]] = set()
+        seen_local: set[type[CollectedFamily]] = set()
+        for family in extra_full_context_families:
+            if family not in skip_families and family not in seen_full:
+                seen_full.add(family)
+                full_context_families.append(family)
+        for detector_type in detector_types:
+            for family in detector_type.compact_projection_families():
+                if family in skip_families or family in seen_full:
                     continue
                 needs_full_context = (
                     not self._is_focused_report_local_family(family)
@@ -6456,36 +6542,61 @@ class IncrementalAnalysisCacheResolver:
                     )
                 )
                 if needs_full_context:
-                    target_modules: Sequence[ParsedModule] = module_context
-                else:
-                    if report_modules is None:
-                        report_modules = tuple(
-                            module
-                            for module in module_context
-                            if includes_report_path(module.path)
-                        )
-                    target_modules = report_modules
-                mod_map = modules_by_family.setdefault(family, {})
-                for module in target_modules:
-                    mod_map.setdefault(id(module), module)
-        grouped_plans: dict[
-            tuple[int, ...], tuple[tuple[ParsedModule, ...], list[type[CollectedFamily]]]
-        ] = {}
-        for family, mod_map in modules_by_family.items():
-            if not mod_map:
-                continue
-            plan_key = tuple(mod_map.keys())
-            bucket = grouped_plans.setdefault(
-                plan_key, (tuple(mod_map.values()), [])
+                    seen_full.add(family)
+                    full_context_families.append(family)
+                elif family not in seen_local:
+                    seen_local.add(family)
+                    report_local_families.append(family)
+        report_local_families = [f for f in report_local_families if f not in seen_full]
+        if full_context_families:
+            CollectedFamilyCacheContext.preload_families_batches(
+                module_context,
+                tuple(full_context_families),
             )
-            bucket[1].append(family)
-        for plan_modules_tuple, grouped_families in grouped_plans.values():
-            ExecutionCancelToken.check("focused_prewarm")
-            _prewarm_compact_families(
-                plan_modules_tuple,
-                tuple(grouped_families),
-                self._analysis_workers,
+        if report_local_families and report_scope is not None:
+            report_modules = tuple(
+                module
+                for module in module_context
+                if report_scope.includes_report_path(module.path)
             )
+            if report_modules:
+                CollectedFamilyCacheContext.preload_families_batches(
+                    report_modules,
+                    tuple(report_local_families),
+                )
+        report_module_ids = (
+            {id(module) for module in report_modules}
+            if report_modules is not None
+            else set()
+        )
+        tasks: list[tuple[int, tuple[type[CollectedFamily], ...]]] = []
+        distinct_missing_families: set[type[CollectedFamily]] = set()
+        for index, module in enumerate(module_context):
+            needed: list[type[CollectedFamily]] = [
+                family
+                for family in full_context_families
+                if not module.has_family_batch(family)
+            ]
+            if id(module) in report_module_ids:
+                needed.extend(
+                    family
+                    for family in report_local_families
+                    if not module.has_family_batch(family)
+                )
+            if needed:
+                distinct_missing_families.update(needed)
+                tasks.append((index, tuple(needed)))
+        if not tasks:
+            return
+        ExecutionCancelToken.check("focused_prewarm")
+        family_count = len(distinct_missing_families)
+        family_count_label = "1 family" if family_count == 1 else f"{family_count} families"
+        _prewarm_module_family_tasks(
+            module_context,
+            tasks,
+            family_count_label,
+            self._analysis_workers,
+        )
 
     def _prewarm_compact_class_repository_context(self) -> None:
         class_projections = tuple(
@@ -6791,15 +6902,17 @@ class IncrementalAnalysisCacheResolver:
                             presentation_roots,
                         )
                     )
-                    if large_repo_ctx:
-                        if (
-                            _release_transient_ast_caches_if_present(
-                                module_context.modules
-                            )
-                            and batch_idx % 4 == 0
-                        ):
-                            gc.collect()
-                            release_process_heap_pages()
+                    if large_repo_ctx and _trim_worker_transient_ast_caches(
+                        module_context.modules
+                    ):
+                        gc.collect()
+                        release_process_heap_pages()
+                if large_repo_ctx and _trim_worker_transient_ast_caches(
+                    module_context.modules,
+                    min_parsed_modules=1,
+                ):
+                    gc.collect()
+                    release_process_heap_pages()
                 return batch_out
 
             StructuralProgress(

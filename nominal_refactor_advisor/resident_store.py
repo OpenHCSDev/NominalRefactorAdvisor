@@ -371,8 +371,8 @@ class ResidentRepoStore:
     """
 
     _DEFAULT_FAMILY_BATCH_CAPACITY: ClassVar[int] = 32_768
-    _DEFAULT_FAMILY_BATCH_MAX_BYTES: ClassVar[int] = 16 * 1024 * 1024
-    _DEFAULT_FAMILY_BATCH_MAX_ENTRY_BYTES: ClassVar[int] = 128 * 1024
+    _DEFAULT_FAMILY_BATCH_MAX_BYTES: ClassVar[int] = 48 * 1024 * 1024
+    _DEFAULT_FAMILY_BATCH_MAX_ENTRY_BYTES: ClassVar[int] = 512 * 1024
 
     _enabled: ClassVar[bool] = False
     _writable: ClassVar[bool] = True
@@ -414,8 +414,8 @@ class ResidentRepoStore:
         query_record_capacity: int = 8192,
         unification_capacity: int = 32,
         family_batch_capacity: int = 32_768,
-        family_batch_max_bytes: int = 16 * 1024 * 1024,
-        family_batch_max_entry_bytes: int = 128 * 1024,
+        family_batch_max_bytes: int = 48 * 1024 * 1024,
+        family_batch_max_entry_bytes: int = 512 * 1024,
         family_signature_capacity: int = 200_000,
     ) -> None:
         cls._semantic_hashes = _BoundedLRU(semantic_hash_capacity)
