@@ -33,3 +33,22 @@ def test_query_subcommand_help_surfaces_cross_repo_and_hole_diffs() -> None:
     sm = _run_help("query", "shared-members", "--help")
     assert "--with cross-repo" in sm
     assert "unification clustering" in sm
+
+
+def test_help_leads_with_high_leverage_workflows_without_hedging() -> None:
+    top = _run_help("--help")
+    assert "nra query leverage . --emit-chain" in top
+    assert "nra fix --frontier --apply --drop-failing" in top
+    assert "nra codemod chain" in top
+    assert "collapse-hollow-subclasses" in top
+    assert "HEAVY MERGE GATE" not in top
+    assert "non-actionable" not in top
+    assert "--codemod-source-index" not in top
+
+    codemod = _run_help("codemod", "--help")
+    assert "nra codemod chain" in codemod
+    assert "not proof of complete" not in codemod
+    assert "from nominal_refactor_advisor.codemod import" not in codemod
+
+    query = _run_help("query", "--help")
+    assert "unproved" not in query
