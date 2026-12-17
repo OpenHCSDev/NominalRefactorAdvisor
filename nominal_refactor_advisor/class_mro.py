@@ -350,9 +350,24 @@ class MroBasePolicy(ABC):
         stand_in = NativeStandIn.for_qualified_name(qualified_name)
         return None if stand_in is None else stand_in.entry
 
-    def proves_subscripted_bases(self) -> bool:
-        """Whether subscripted bases (`Base[T]`) must be proved `typing.Generic`."""
-        return True
+    def subscripted_bases_failure(
+        self, declaration: CompactIndexedClass, bases: list[type]
+    ) -> DynamicClassDeclaration | None:
+        """Verify subscripted bases (`Base[T]`) support `typing.Generic`, or return failure."""
+        generic_stand_in = NativeStandIn.for_qualified_name("typing.Generic")
+        generic_entry = None if generic_stand_in is None else generic_stand_in.entry
+        if generic_entry is None or not self.is_opaque(generic_entry):
+            for pos in declaration.subscripted_base_positions:
+                if pos >= len(bases):
+                    return DynamicClassDeclaration(declaration.symbol)
+                sub_base = bases[pos]
+                if sub_base is generic_entry:
+                    continue
+                if generic_entry is None or not _supports_generic_subscript(
+                    sub_base, generic_entry
+                ):
+                    return DynamicClassDeclaration(declaration.symbol)
+        return None
 
     def is_opaque(self, entry: type) -> bool:
         """Whether an MRO entry stands for a base whose members nothing declares."""
@@ -428,8 +443,11 @@ class DeclaredBases(MroBasePolicy):
     def creation_is_static(self, declaration: CompactIndexedClass) -> bool:
         return True
 
-    def proves_subscripted_bases(self) -> bool:
-        return False
+    def subscripted_bases_failure(
+        self, declaration: CompactIndexedClass, bases: list[type]
+    ) -> DynamicClassDeclaration | None:
+        del declaration, bases
+        return None
 
     def foreign_base(self, qualified_name: str) -> type | None:
         return (
@@ -569,20 +587,10 @@ class ClassMroAuthority:
             if implicit is None:
                 return UnresolvedBases(symbol)
             bases.append(implicit)
-        if declaration.subscripted_base_positions and self.bases.proves_subscripted_bases():
-            generic_stand_in = NativeStandIn.for_qualified_name("typing.Generic")
-            generic_entry = None if generic_stand_in is None else generic_stand_in.entry
-            if generic_entry is None or not self.bases.is_opaque(generic_entry):
-                for pos in declaration.subscripted_base_positions:
-                    if pos >= len(bases):
-                        return DynamicClassDeclaration(symbol)
-                    sub_base = bases[pos]
-                    if sub_base is generic_entry:
-                        continue
-                    if generic_entry is None or not _supports_generic_subscript(
-                        sub_base, generic_entry
-                    ):
-                        return DynamicClassDeclaration(symbol)
+        if declaration.subscripted_base_positions:
+            subscript_failure = self.bases.subscripted_bases_failure(declaration, bases)
+            if subscript_failure is not None:
+                return subscript_failure
         try:
             projected = DeclarationMroType.from_declaration(declaration, tuple(bases))
         except TypeError:
