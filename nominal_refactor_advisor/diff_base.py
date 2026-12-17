@@ -1889,8 +1889,19 @@ def _concrete_inherited_methods_under_base(
     class_index: CompactClassFamilyIndex,
     concrete_declared_by_sym: Mapping[str, frozenset[str]],
 ) -> frozenset[str]:
-    """Concrete (non-abstract) methods `sib_sym` inherits from `base_sym` or an intermediate under it."""
+    """Concrete (non-abstract) methods `sib_sym` inherits via C3 MRO up to and including `base_sym`."""
     inherited: set[str] = set()
+    reached_base = False
+    for decl in class_index.declared_mro_authority.lookup_prefix(sib_sym):
+        anc_sym = decl.symbol
+        if anc_sym == sib_sym:
+            continue
+        inherited.update(concrete_declared_by_sym.get(anc_sym, frozenset()))
+        if anc_sym == base_sym:
+            reached_base = True
+            break
+    if reached_base:
+        return frozenset(inherited)
     for anc_sym in class_index.ancestor_symbols(sib_sym):
         if anc_sym == base_sym or base_sym in class_index.ancestor_symbols(anc_sym):
             inherited.update(concrete_declared_by_sym.get(anc_sym, frozenset()))
