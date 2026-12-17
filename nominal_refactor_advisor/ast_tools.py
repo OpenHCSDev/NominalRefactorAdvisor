@@ -5351,6 +5351,27 @@ def suspend_cyclic_gc() -> Iterator[None]:
             gc.enable()
 
 
+@contextmanager
+def frozen_gc_scope() -> Iterator[None]:
+    """Freeze long-lived heap objects so chunked `gc.collect()` only scans transient garbage.
+
+    Without `gc.freeze()`, periodic `gc.collect()` inside a resident server walks the
+    entire multi-GB live heap on every trim boundary (multi-second pauses per chunk).
+    """
+
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    froze_here = gc.get_freeze_count() == 0
+    if froze_here:
+        gc.freeze()
+    try:
+        yield
+    finally:
+        if froze_here:
+            gc.unfreeze()
+
+
 def python_source_paths_for_roots(
     roots: tuple[Path, ...],
     *,

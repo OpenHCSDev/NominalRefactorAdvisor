@@ -20,6 +20,7 @@ from nominal_refactor_advisor.ast_tools import (
     ParsedModuleFact,
     PythonModulePathAuthority,
     flush_family_sqlite_stores,
+    frozen_gc_scope,
     release_process_heap_pages,
 )
 from nominal_refactor_advisor.collection_algebra import (
@@ -1081,50 +1082,51 @@ class SourceIndexBuildAuthority:
         )
         targets: list[AstTargetDigest] = []
         cold_parsed = 0
-        for module, file_digest in zip(self.modules, files, strict=True):
-            had_ast = "module" in module.__dict__
-            had_batch = module.has_family_batch(AstTargetDigestFamily)
-            cached = module.family_batch(AstTargetDigestFamily).items
-            if not had_ast and "module" in module.__dict__:
-                module.release_transient_ast_caches()
-                cold_parsed += 1
-            if not had_batch:
-                module.release_family_batch(AstTargetDigestFamily)
-            if cached and cached[0].file_id != file_digest.file_id:
-                file_id = file_digest.file_id
-                file_path = file_digest.file_path
-                targets.extend(
-                    AstTargetDigest(
-                        target_id=STABLE_ID_AUTHORITY.ast_target_id(
+        with frozen_gc_scope():
+            for module, file_digest in zip(self.modules, files, strict=True):
+                had_ast = "module" in module.__dict__
+                had_batch = module.has_family_batch(AstTargetDigestFamily)
+                cached = module.family_batch(AstTargetDigestFamily).items
+                if not had_ast and "module" in module.__dict__:
+                    module.release_transient_ast_caches()
+                    cold_parsed += 1
+                if not had_batch:
+                    module.release_family_batch(AstTargetDigestFamily)
+                if cached and cached[0].file_id != file_digest.file_id:
+                    file_id = file_digest.file_id
+                    file_path = file_digest.file_path
+                    targets.extend(
+                        AstTargetDigest(
+                            target_id=STABLE_ID_AUTHORITY.ast_target_id(
+                                file_path=file_path,
+                                node_kind=item.node_kind,
+                                qualname=item.qualname,
+                                line=item.line,
+                                end_line=item.end_line,
+                            ),
+                            file_id=file_id,
                             file_path=file_path,
                             node_kind=item.node_kind,
+                            name=item.name,
                             qualname=item.qualname,
                             line=item.line,
                             end_line=item.end_line,
-                        ),
-                        file_id=file_id,
-                        file_path=file_path,
-                        node_kind=item.node_kind,
-                        name=item.name,
-                        qualname=item.qualname,
-                        line=item.line,
-                        end_line=item.end_line,
-                        parameters=item.parameters,
-                        decorators=item.decorators,
-                        base_names=item.base_names,
+                            parameters=item.parameters,
+                            decorators=item.decorators,
+                            base_names=item.base_names,
+                        )
+                        for item in cached
                     )
-                    for item in cached
-                )
-            else:
-                targets.extend(cached)
-            if cold_parsed and cold_parsed % 128 == 0:
+                else:
+                    targets.extend(cached)
+                if cold_parsed and cold_parsed % 128 == 0:
+                    flush_family_sqlite_stores()
+                    gc.collect()
+                    release_process_heap_pages()
+            if cold_parsed >= 32:
                 flush_family_sqlite_stores()
                 gc.collect()
                 release_process_heap_pages()
-        if cold_parsed >= 32:
-            flush_family_sqlite_stores()
-            gc.collect()
-            release_process_heap_pages()
         source_index = SourceIndex(
             files=files,
             ast_targets=tuple(targets),
