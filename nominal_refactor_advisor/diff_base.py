@@ -1889,24 +1889,43 @@ def _concrete_inherited_methods_under_base(
     class_index: CompactClassFamilyIndex,
     concrete_declared_by_sym: Mapping[str, frozenset[str]],
 ) -> frozenset[str]:
-    """Concrete (non-abstract) methods `sib_sym` inherits via C3 MRO up to and including `base_sym`."""
+    """Concrete (non-abstract) methods `sib_sym` inherits along C3 MRO without being shadowed by `@abstractmethod`.
+
+    Walks `declared_mro_authority.lookup_prefix(sib_sym)` past `base_sym` so both:
+    - cooperative mixins placed ahead of `base_sym` (e.g. `InputMessage(_NoVerdict, Message)`), and
+    - concrete defaults inherited from ancestors above `base_sym` (e.g. `Task` inheriting
+      `RewardProvider.foresight` through `CoherenceDiscipline -> ChargedRewardProvider`)
+    resolve as concrete, while any `@abstractmethod` earlier in the MRO still shadows concrete
+    implementations behind it (e.g. `BadChild(Message, _NoVerdict)` or a re-abstracted base).
+    """
     inherited: set[str] = set()
+    abstract_seen: set[str] = set()
     reached_base = False
     for decl in class_index.declared_mro_authority.lookup_prefix(sib_sym):
         anc_sym = decl.symbol
         if anc_sym == sib_sym:
             continue
-        inherited.update(concrete_declared_by_sym.get(anc_sym, frozenset()))
         if anc_sym == base_sym:
             reached_base = True
-            break
+        concrete = concrete_declared_by_sym.get(anc_sym, frozenset())
+        inherited.update(concrete.difference(abstract_seen))
+        abstract_seen.update(frozenset(decl.abstract_method_names).difference(inherited))
     if reached_base:
         return frozenset(inherited)
-    for anc_sym in class_index.ancestor_symbols(sib_sym):
+    classes = class_index.classes_by_symbol
+    anc_syms = class_index.ancestor_symbols(sib_sym)
+    base_ancestors = frozenset(class_index.ancestor_symbols(base_sym))
+    base_abstract = frozenset(classes[base_sym].abstract_method_names) if base_sym in classes else frozenset()
+    for anc_sym in anc_syms:
         if anc_sym == base_sym or base_sym in class_index.ancestor_symbols(anc_sym):
-            inherited.update(concrete_declared_by_sym.get(anc_sym, frozenset()))
+            inherited.update(concrete_declared_by_sym.get(anc_sym, frozenset()).difference(abstract_seen))
+        elif anc_sym in base_ancestors:
+            inherited.update(
+                concrete_declared_by_sym.get(anc_sym, frozenset())
+                .difference(abstract_seen)
+                .difference(base_abstract)
+            )
     return frozenset(inherited)
-
 
 def _build_partial_family_sweep_callouts(
     head_modules: ParsedModuleSet,
