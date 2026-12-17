@@ -4357,6 +4357,10 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             return
         if self._deferred_split_delta and not self._flush_deferred_split_delta():
             return
+        CodemodProgress.phase(
+            f"typing receivers: expanding mypy over +{len(asked)} module(s) "
+            f"({len(self._state_by_path)} built)"
+        )
         self._apply_delta_and_touched([], [], self._shared, asked)
 
     def receiver_types(

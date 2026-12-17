@@ -582,13 +582,218 @@ class AnsweredMethod:
 
         if not producers:
             return None
-        up = _transitive_module_closure(producers, adjacency.importers_of)
-        reachable_mods = declaring_modules | _transitive_module_closure(up, adjacency.imports_of)
+        if registry_ancestors or self._family_has_self_or_method_escape():
+            escaping = set(producers)
+        else:
+            escaping = {
+                mod_name
+                for mod_name in producers
+                if mod_name not in adjacency.parsed_by_module
+                or self._module_may_escape_family(
+                    adjacency.parsed_by_module[mod_name],
+                    reexport_family.get(mod_name, set()) | family_names,
+                )
+            }
+        up = _transitive_module_closure(escaping, adjacency.importers_of)
+        reachable_mods = declaring_modules | producers | _transitive_module_closure(up, adjacency.imports_of)
         return frozenset(
             adjacency.parsed_by_module[mod_name].file_path
             for mod_name in reachable_mods
             if mod_name in adjacency.parsed_by_module
         )
+
+    def _family_has_self_or_method_escape(self) -> bool:
+        """Conservative check: if any class in `self.family` declares methods or a
+        self-referential field annotation, instances could escape through method calls
+        or field reads, so keep full transitive producer reachability."""
+
+        classes = self.snapshot.compact_class_index.classes_by_symbol
+        short_names = frozenset(
+            cls.qualname.split(".", 1)[0]
+            for symbol in self.family
+            if (cls := classes.get(symbol)) is not None
+        )
+        declaring_files: set[str] = set()
+        declaring_lines: dict[str, set[int]] = {}
+        for symbol in self.family:
+            cls = classes.get(symbol)
+            if cls is None:
+                continue
+            if cls.method_names:
+                return True
+            declaring_files.add(cls.file_path)
+            declaring_lines.setdefault(cls.file_path, set()).add(cls.line)
+        for parsed in self.snapshot.parsed_modules:
+            if parsed.file_path not in declaring_files:
+                continue
+            lines = declaring_lines[parsed.file_path]
+            ann_by_node: dict[ast.AST, ast.AnnAssign] = {
+                ann: ann for _idx, ann in parsed.syntax_index.indexed_nodes_of_type(ast.AnnAssign)
+            }
+            for _idx, cls_node in parsed.syntax_index.indexed_nodes_of_type(ast.ClassDef):
+                if cls_node.lineno not in lines:
+                    continue
+                for stmt in cls_node.body:
+                    ann = ann_by_node.get(stmt)
+                    if ann is None:
+                        continue
+                    if any(
+                        ExpressionReference.decoded(n).terminal_name in short_names
+                        for n in ast.walk(ann.annotation)
+                    ):
+                        return True
+        return False
+
+    def _module_may_escape_family(
+        self,
+        parsed: ParsedModule,
+        family_names: set[str],
+    ) -> bool:
+        """Whether a producer module may let an instance of `self.family` escape to
+        importers or external callees. Returns False only when every mention of the
+        family is confined to local variables inside functions/methods whose only uses
+        are attribute accesses (`v.attr`) or arguments to closed same-module/same-class
+        helpers that also never escape."""
+
+        if parsed.has_star_import:
+            return True
+        local_names = set(family_names)
+        fact = parsed.fact(_ModuleSymbolAccessFact)
+        for _level, _raw_mod, pairs in fact.from_imports:
+            for orig, bound in pairs:
+                if orig in family_names:
+                    local_names.add(bound)
+
+        index = parsed.fact(ModuleNodeIndex)
+        parents = index.parents
+        syntax = parsed.syntax_index
+        funcs_by_node: dict[ast.AST, ast.FunctionDef | ast.AsyncFunctionDef] = {
+            **{fn: fn for _i, fn in syntax.indexed_nodes_of_type(ast.FunctionDef)},
+            **{fn: fn for _i, fn in syntax.indexed_nodes_of_type(ast.AsyncFunctionDef)},
+        }
+        classes_by_node: dict[ast.AST, ast.ClassDef] = {
+            cls: cls for _i, cls in syntax.indexed_nodes_of_type(ast.ClassDef)
+        }
+        attrs_by_node: dict[ast.AST, ast.Attribute] = {
+            attr: attr for _i, attr in syntax.indexed_nodes_of_type(ast.Attribute)
+        }
+        calls_by_node: dict[ast.AST, ast.Call] = {call: call for call in index.calls}
+        ann_by_node: dict[ast.AST, ast.AnnAssign] = {
+            ann: ann for _i, ann in syntax.indexed_nodes_of_type(ast.AnnAssign)
+        }
+        load_ctxs = {ctx for _i, ctx in syntax.indexed_nodes_of_type(ast.Load)}
+        load_names = tuple(
+            node
+            for _i, node in syntax.indexed_nodes_of_type(ast.Name)
+            if node.ctx in load_ctxs
+        )
+
+        seeded_vars: dict[ast.FunctionDef | ast.AsyncFunctionDef, set[str]] = {}
+        for name_node in load_names:
+            if name_node.id not in local_names:
+                continue
+            owner_fn = _escape_enclosing_function(name_node, parents, funcs_by_node)
+            if owner_fn is None:
+                return True
+            if _is_return_annotation_node(name_node, owner_fn, parents):
+                return True
+            if _is_param_or_local_annotation(name_node, owner_fn, parents, ann_by_node):
+                param_name = _annotated_param_name(name_node, owner_fn, parents)
+                if param_name is not None:
+                    seeded_vars.setdefault(owner_fn, set()).add(param_name)
+                continue
+            bound_var = _local_var_assigned_from_family_call(name_node, parents, calls_by_node)
+            if bound_var is None:
+                return True
+            seeded_vars.setdefault(owner_fn, set()).add(bound_var)
+
+        if not seeded_vars:
+            return False
+
+        names_by_fn: dict[ast.FunctionDef | ast.AsyncFunctionDef, list[ast.Name]] = {}
+        for name_node in load_names:
+            owner_fn = _escape_enclosing_function(name_node, parents, funcs_by_node)
+            if owner_fn is not None:
+                names_by_fn.setdefault(owner_fn, []).append(name_node)
+
+        dynamic_scope_fns: set[ast.FunctionDef | ast.AsyncFunctionDef] = set()
+        for call in index.calls:
+            if (ExpressionReference.decoded(call.func).terminal_name or "") in _DYNAMIC_SCOPE_CALLS:
+                owner_fn = _escape_enclosing_function(call, parents, funcs_by_node)
+                if owner_fn is not None:
+                    dynamic_scope_fns.add(owner_fn)
+
+        module_funcs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {
+            fn.name: fn
+            for stmt in parsed.module.body
+            if (fn := funcs_by_node.get(stmt)) is not None
+        }
+        class_methods = self._closed_class_methods_in_module(parsed, funcs_by_node)
+        checked_vars: dict[ast.FunctionDef | ast.AsyncFunctionDef, set[str]] = {}
+        pending: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, str]] = [
+            (fn, var) for fn, vars_set in seeded_vars.items() for var in vars_set
+        ]
+        while pending:
+            fn, var = pending.pop()
+            seen = checked_vars.setdefault(fn, set())
+            if var in seen:
+                continue
+            seen.add(var)
+            if fn in dynamic_scope_fns:
+                return True
+            owner_class = _escape_enclosing_class(fn, parents, classes_by_node)
+            allowed_methods = class_methods.get(owner_class, {}) if owner_class is not None else {}
+            for read in names_by_fn.get(fn, ()):
+                if read.id != var:
+                    continue
+                parent = parents.get(read)
+                if parent is None:
+                    return True
+                attr_parent = attrs_by_node.get(parent)
+                if attr_parent is not None and attr_parent.value is read:
+                    continue
+                target = _same_module_call_forwarding_param(
+                    read, parents, calls_by_node, allowed_methods, module_funcs
+                )
+                if target is None:
+                    return True
+                target_fn, target_param = target
+                if target_param not in checked_vars.get(target_fn, set()):
+                    pending.append((target_fn, target_param))
+        return False
+
+    def _closed_class_methods_in_module(
+        self,
+        parsed: ParsedModule,
+        funcs_by_node: Mapping[ast.AST, ast.FunctionDef | ast.AsyncFunctionDef],
+    ) -> dict[ast.ClassDef, dict[str, ast.FunctionDef | ast.AsyncFunctionDef]]:
+        """For each class declared in `parsed` with no subclasses outside `parsed`,
+        map its direct method names to their function definition nodes."""
+
+        class_index = self.snapshot.compact_class_index
+        classes_by_symbol = class_index.classes_by_symbol
+        by_line = {
+            cls.line: symbol
+            for symbol, cls in classes_by_symbol.items()
+            if cls.file_path == parsed.file_path
+        }
+        closed: dict[ast.ClassDef, dict[str, ast.FunctionDef | ast.AsyncFunctionDef]] = {}
+        for _idx, cls_node in parsed.syntax_index.indexed_nodes_of_type(ast.ClassDef):
+            symbol = by_line.get(cls_node.lineno)
+            if symbol is None:
+                continue
+            if any(
+                (desc := classes_by_symbol.get(desc_sym)) is None
+                or desc.file_path != parsed.file_path
+                for desc_sym in class_index.descendant_symbols(symbol)
+            ):
+                continue
+            closed[cls_node] = {
+                fn.name: fn
+                for stmt in cls_node.body
+                if (fn := funcs_by_node.get(stmt)) is not None
+            }
+        return closed
 
     def references(self) -> list[TypedReceiver]:
         """Every attribute reference spelling the member's name, each with its receiver
@@ -4261,3 +4466,153 @@ def _transitive_module_closure(
                 visited.add(neighbor)
                 stack.append(neighbor)
     return visited
+
+
+_DYNAMIC_SCOPE_CALLS: frozenset[str] = frozenset({"locals", "vars", "globals"})
+
+
+def _escape_enclosing_function(
+    node: ast.AST,
+    parents: Mapping[ast.AST, ast.AST],
+    funcs_by_node: Mapping[ast.AST, ast.FunctionDef | ast.AsyncFunctionDef],
+) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+    current = parents.get(node)
+    while current is not None:
+        if (fn := funcs_by_node.get(current)) is not None:
+            return fn
+        current = parents.get(current)
+    return None
+
+
+def _escape_enclosing_class(
+    node: ast.AST,
+    parents: Mapping[ast.AST, ast.AST],
+    classes_by_node: Mapping[ast.AST, ast.ClassDef],
+) -> ast.ClassDef | None:
+    current = parents.get(node)
+    while current is not None:
+        if (cls := classes_by_node.get(current)) is not None:
+            return cls
+        current = parents.get(current)
+    return None
+
+
+def _is_return_annotation_node(
+    node: ast.AST,
+    fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    parents: Mapping[ast.AST, ast.AST],
+) -> bool:
+    returns = fn.returns
+    if returns is None:
+        return False
+    current: ast.AST | None = node
+    while current is not None and current is not fn:
+        if current is returns:
+            return True
+        current = parents.get(current)
+    return False
+
+
+def _is_param_or_local_annotation(
+    node: ast.AST,
+    fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    parents: Mapping[ast.AST, ast.AST],
+    ann_by_node: Mapping[ast.AST, ast.AnnAssign],
+) -> bool:
+    current: ast.AST | None = node
+    while current is not None and current is not fn:
+        parent = parents.get(current)
+        if parent is None:
+            return False
+        ann = ann_by_node.get(parent)
+        if ann is not None and ann.annotation is current:
+            return True
+        if parent is fn.args or parents.get(parent) is fn.args:
+            return True
+        current = parent
+    return False
+
+
+def _annotated_param_name(
+    node: ast.AST,
+    fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    parents: Mapping[ast.AST, ast.AST],
+) -> str | None:
+    all_args = (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)
+    by_annotation: dict[ast.AST, str] = {
+        ann: arg.arg for arg in all_args if (ann := arg.annotation)
+    }
+    current: ast.AST | None = node
+    while current is not None and current is not fn:
+        if current in by_annotation:
+            return by_annotation[current]
+        current = parents.get(current)
+    return None
+
+
+def _local_var_assigned_from_family_call(
+    name_node: ast.AST,
+    parents: Mapping[ast.AST, ast.AST],
+    calls_by_node: Mapping[ast.AST, ast.Call],
+) -> str | None:
+    parent = parents.get(name_node)
+    call = calls_by_node.get(parent) if parent is not None else None
+    if call is None or call.func is not name_node:
+        return None
+    stmt = parents.get(call)
+    assignment = AssignmentStatement.decoded(stmt) if stmt is not None else None
+    if assignment is None or assignment.value is not call:
+        return None
+    return assignment.single_name
+
+
+def _same_module_call_forwarding_param(
+    read: ast.AST,
+    parents: Mapping[ast.AST, ast.AST],
+    calls_by_node: Mapping[ast.AST, ast.Call],
+    allowed_methods: Mapping[str, ast.FunctionDef | ast.AsyncFunctionDef],
+    module_funcs: Mapping[str, ast.FunctionDef | ast.AsyncFunctionDef],
+) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, str] | None:
+    parent = parents.get(read)
+    if parent is None:
+        return None
+    call = calls_by_node.get(parent)
+    kw_name: str | None = None
+    if call is None:
+        grandparent = parents.get(parent)
+        call = calls_by_node.get(grandparent) if grandparent is not None else None
+        if call is None:
+            return None
+        kw_name = next(
+            (name for name, value in CallKeywords.of(call.keywords).by_name.items() if value is read),
+            None,
+        )
+        if kw_name is None:
+            return None
+
+    chain = ExpressionReference.decoded(call.func).attribute_chain or ()
+    target_fn: ast.FunctionDef | ast.AsyncFunctionDef | None = None
+    is_method = False
+    match chain:
+        case ("self", method_name) if method_name in allowed_methods:
+            target_fn = allowed_methods[method_name]
+            is_method = True
+        case (func_name,) if func_name in module_funcs:
+            target_fn = module_funcs[func_name]
+        case _:
+            return None
+
+    if kw_name is not None:
+        valid_kw = {arg.arg for arg in (*target_fn.args.args, *target_fn.args.kwonlyargs)}
+        return (target_fn, kw_name) if kw_name in valid_kw else None
+
+    if any(StarredArgument.within(call.args)):
+        return None
+    pos_idx = next((idx for idx, arg in enumerate(call.args) if arg is read), None)
+    if pos_idx is None:
+        return None
+    pos_params = (*target_fn.args.posonlyargs, *target_fn.args.args)
+    param_idx = pos_idx + (1 if is_method else 0)
+    if param_idx >= len(pos_params):
+        return None
+    return (target_fn, pos_params[param_idx].arg)
