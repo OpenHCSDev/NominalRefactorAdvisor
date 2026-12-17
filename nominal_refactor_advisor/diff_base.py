@@ -1885,16 +1885,42 @@ def _method_owned_by_stricter_ancestor(
 
 def _concrete_inherited_methods_under_base(
     sib_sym: str,
-    base_sym: str,
     class_index: CompactClassFamilyIndex,
+    declared_by_sym: Mapping[str, frozenset[str]],
     concrete_declared_by_sym: Mapping[str, frozenset[str]],
 ) -> frozenset[str]:
-    """Concrete (non-abstract) methods `sib_sym` inherits from `base_sym` or an intermediate under it."""
-    inherited: set[str] = set()
+    """Concrete (non-abstract) methods `sib_sym` resolves via C3 MRO lookup.
+
+    Walks `declared_mro_authority.lookup_prefix(sib_sym)` in Python C3 order so
+    mixin intermediates (e.g. `InputMessage(_NoVerdict, Message)`) and concrete
+    defaults declared above the edited base (e.g. `RewardProvider.foresight`)
+    satisfy the sibling, while a closer `@abstractmethod` re-declaration still
+    blocks inheritance from a concrete ancestor behind it.
+    """
+    mro_prefix = class_index.declared_mro_authority.lookup_prefix(sib_sym)
+    ancestors_in_order = [
+        decl.symbol for decl in mro_prefix if decl.symbol != sib_sym
+    ]
+    seen_ancestors = set(ancestors_in_order)
     for anc_sym in class_index.ancestor_symbols(sib_sym):
-        if anc_sym == base_sym or base_sym in class_index.ancestor_symbols(anc_sym):
-            inherited.update(concrete_declared_by_sym.get(anc_sym, frozenset()))
-    return frozenset(inherited)
+        if anc_sym not in seen_ancestors:
+            ancestors_in_order.append(anc_sym)
+            seen_ancestors.add(anc_sym)
+
+    resolved: set[str] = set()
+    concrete: set[str] = set()
+    for anc_sym in ancestors_in_order:
+        declared = declared_by_sym.get(anc_sym, frozenset())
+        if not declared:
+            continue
+        anc_concrete = concrete_declared_by_sym.get(anc_sym, frozenset())
+        for name in declared:
+            if name in resolved:
+                continue
+            resolved.add(name)
+            if name in anc_concrete:
+                concrete.add(name)
+    return frozenset(concrete)
 
 
 def _build_partial_family_sweep_callouts(
@@ -2097,8 +2123,8 @@ def _build_partial_family_sweep_callouts(
             else:
                 inherited = _concrete_inherited_methods_under_base(
                     sib.symbol,
-                    base_sym,
                     class_index,
+                    declared_by_sym,
                     concrete_declared_by_sym,
                 )
                 if any(
