@@ -776,7 +776,7 @@ _CLI_ARGUMENT_SPECS = (
         CliArgumentSpec(
             flags=("--include-change-budget",),
             action="store_true",
-            help="Also split working-tree LOC changes by backend/detector/test role.",
+            help=argparse.SUPPRESS,
         ),
         CliArgumentSpec(
             flags=("--include-structural-overlap",),
@@ -785,36 +785,31 @@ _CLI_ARGUMENT_SPECS = (
             default=None,
             default_supplied=True,
             help=(
-                "Report non-actionable structural-overlap evidence for groups of "
-                "findings and source targets."
+                argparse.SUPPRESS
             ),
         ),
         CliArgumentSpec(
             flags=("--prove-economics",),
             action="store_true",
-            help="Run the standard long-term economics proof report.",
+            help=argparse.SUPPRESS,
         ),
         CliArgumentSpec(
             flags=("--predict-scan",),
             action="store_true",
-            help="Predict scan impact from Python files changed relative to --compare-ref.",
+            help=argparse.SUPPRESS,
         ),
         CliArgumentSpec(
             flags=("--count-member-awareness",),
             action="store_true",
             help=(
-                "Count which consumer functions name the members of a foreign "
-                "module, declared family or enum, grouped by exact member set, "
-                "and which of them also call an owner of that set."
+                argparse.SUPPRESS
             ),
         ),
         CliArgumentSpec(
             flags=("--introspection-trace",),
             value_type=Path,
             help=(
-                "With --count-member-awareness: a trace written by "
-                "`pytest -p nra_introspection_trace`, "
-                "for the field uses generic introspection derives."
+                argparse.SUPPRESS
             ),
         ),
         CliArgumentSpec(
@@ -832,66 +827,60 @@ _CLI_ARGUMENT_SPECS = (
             flags=("--detector-capabilities",),
             action="store_true",
             help=(
-                "Emit the declaration-derived detector required-relation, MRO, "
-                "and recipe capability inventory as JSON without scanning."
+                argparse.SUPPRESS
             ),
         ),
         CliArgumentSpec(
             flags=("--fail-on-proof-regression",),
             action="store_true",
-            help="Return exit code 1 when --prove-economics fails its gate.",
+            help=argparse.SUPPRESS,
         ),
         CliArgumentSpec(
             flags=("--calibrate",),
             value_type=Path,
-            help="Run a detector calibration manifest instead of a path scan.",
+            help=argparse.SUPPRESS,
         ),
         CliArgumentSpec(
             flags=("--fail-on-calibration-regression",),
             action="store_true",
-            help="Return exit code 1 when --calibrate fails its manifest gate.",
+            help=argparse.SUPPRESS,
         ),
         CliArgumentSpec(
             flags=("--scan-budget-seconds",),
             value_type=float,
             default=None,
             help=(
-                "Stop the scan after this many seconds and report it incomplete. "
-                "Without it a scan runs to completion; --prove-economics judges "
-                "its scans against its own budget."
+                argparse.SUPPRESS
             ),
         ),
         CliArgumentSpec(
             flags=("--compare-ref",),
             default="HEAD",
-            help="Git ref used for --include-change-budget.",
+            help=argparse.SUPPRESS,
         ),
         CliArgumentSpec(
             flags=("--structural-overlap-max-groups",),
             value_type=int,
             default=25,
-            help="Maximum structural-overlap evidence groups to report.",
+            help=argparse.SUPPRESS,
         ),
         CliArgumentSpec(
             flags=("--import-lean-export",),
             value_type=Path,
-            help="Load findings from a Lean advisor export JSON file.",
+            help=argparse.SUPPRESS,
         ),
         CliArgumentSpec(
             flags=("--codemod-plan",),
             value_type=Path,
             help=(
-                "Load caller-supplied authority boundary codemod plan JSON. "
-                "Use '-' to read the plan from stdin. Plans enable "
-                "simulatable rewrites for semantic agent-required candidates."
+                argparse.SUPPRESS
             ),
         ),
         CliArgumentSpec(
             flags=("--codemod-validate-plan",),
             action="store_true",
             help=(
-                "Load --codemod-plan, validate codemod DSL JSON structure, emit "
-                "the normalized plan, and exit without scanning."
+                argparse.SUPPRESS
             ),
         ),
         CliArgumentSpec(
@@ -899,9 +888,7 @@ _CLI_ARGUMENT_SPECS = (
             value_type=Path,
             nargs="+",
             help=(
-                "Load one or more codemod plan JSON documents; use '-' for one "
-                "stdin document. Compose them in argument order, emit a "
-                "normalized CodemodPlanDocument, and exit without scanning."
+                argparse.SUPPRESS
             ),
         ),
         CliArgumentSpec(
@@ -909,37 +896,28 @@ _CLI_ARGUMENT_SPECS = (
             value_type=Path,
             nargs="+",
             help=(
-                "Load one or more codemod plan document or sequence JSON files; "
-                "use '-' for one stdin document. Compose them in argument order "
-                "as an ordered CodemodPlanSequence, and exit without scanning."
+                argparse.SUPPRESS
             ),
         ),
         CliArgumentSpec(
             flags=("--codemod-synthesize-plan",),
             action="store_true",
             help=(
-                "Scan paths, synthesize executable finding-backed codemod DSL "
-                "recipes, emit the synthesis report, and exit. Combine with "
-                "--codemod-simulate or --codemod-apply to "
-                "execute the synthesized batch in the same scan."
+                argparse.SUPPRESS
             ),
         ),
         CliArgumentSpec(
             flags=("--codemod-synthesize-class-plan",),
             action="store_true",
             help=(
-                "Scan paths, cluster findings into graph-derived refactor classes, "
-                "and emit the executable typed DSL plan for each class. Pair with "
-                "--plan-out <file> to write a ready-to-apply CodemodPlanDocument JSON, "
-                "or --codemod-apply to apply in one pass reusing the same snapshot."
+                argparse.SUPPRESS
             ),
         ),
         CliArgumentSpec(
             flags=("--codemod-plan-out", "--plan-out"),
             value_type=Path,
             help=(
-                "With a plan-producing codemod command, write the reusable "
-                "CodemodPlanDocument or CodemodPlanSequence JSON to this path."
+                argparse.SUPPRESS
             ),
         ),
         CliArgumentSpec(
@@ -947,73 +925,62 @@ _CLI_ARGUMENT_SPECS = (
             action="store_true",
             dest="codemod_source_index",
             help=(
-                "Scan paths, emit JSON source-index target rows for codemod "
-                "DSL authoring, and exit."
+                argparse.SUPPRESS
             ),
         ),
         CliArgumentSpec(
             flags=("--codemod-resolve-selector",),
             value_type=Path,
             help=(
-                "Load one codemod target selector JSON object, resolve it "
-                "against scanned paths, emit selected target rows, and exit. "
-                "Use '-' to read the selector from stdin."
+                argparse.SUPPRESS
             ),
         ),
         CliArgumentSpec(
             flags=("--codemod-target-source",),
             value_type=Path,
             help=(
-                "Load one codemod target selector JSON object, resolve it "
-                "against scanned paths, emit exact selected target source spans, "
-                "and exit. Use '-' to read the selector from stdin."
+                argparse.SUPPRESS
             ),
         ),
         CliArgumentSpec(
             flags=("--codemod-preflight",),
             action="store_true",
             help=(
-                "Run operation-specific codemod preflight checks and emit "
-                "machine-readable reports without simulating or applying rewrites."
+                argparse.SUPPRESS
             ),
         ),
         CliArgumentSpec(
             flags=("--codemod-simulate",),
             action="store_true",
             help=(
-                "Simulate all currently planned codemod rewrites, emit a "
-                "structured JSON report with parse validation and unified diff, "
-                "and exit without applying changes."
+                argparse.SUPPRESS
             ),
         ),
         CliArgumentSpec(
             flags=("--codemod-project-findings",),
             action="store_true",
             help=(
-                "With --codemod-simulate, rescan the simulated source state "
-                "in memory and include before/after finding deltas."
+                argparse.SUPPRESS
             ),
         ),
         CliArgumentSpec(
             flags=("--codemod-project-source-index",),
             action="store_true",
             help=(
-                "With --codemod-project-findings, include the simulated "
-                "source-index payload in JSON output."
+                argparse.SUPPRESS
             ),
         ),
         CliArgumentSpec(
             flags=("--codemod-continuation-plan-out",),
             value_type=Path,
             help=(
-                "With --codemod-project-findings, write the synthesized next-stage "
-                "CodemodPlanSequence JSON to this path."
+                argparse.SUPPRESS
             ),
         ),
         CliArgumentSpec(
             flags=("--codemod-apply",),
             action="store_true",
-            help="Write all simulated codemod rewrites to disk after validation.",
+            help=argparse.SUPPRESS,
         ),
         CliArgumentSpec(
             flags=("--drop-failing",),
@@ -1039,14 +1006,7 @@ _CLI_ARGUMENT_SPECS = (
             flags=("--codemod-refactor-goal",),
             value_type=str,
             help=(
-                "Prove dependent DSL stages in memory and, with --codemod-apply, "
-                "commit the completed sequence as one revision-checked transaction. "
-                "Supported goals: "
-                + ", ".join(
-                    concept_type.concept_key()
-                    for concept_type in RefactorConcept.declaration_types()
-                )
-                + "."
+                argparse.SUPPRESS
             ),
         ),
         CliArgumentSpec(
@@ -1055,42 +1015,35 @@ _CLI_ARGUMENT_SPECS = (
             dest="codemod_goal_detectors",
             default=[],
             help=(
-                "Restrict one-shot plan synthesis to findings from this detector "
-                "(can be repeated)."
+                argparse.SUPPRESS
             ),
         ),
         CliArgumentSpec(
             flags=("--codemod-fast",),
             action="store_true",
             help=(
-                "Restrict one-shot plan synthesis to report-local codemod detectors "
-                "without full-repo global projection prewarm of unrelated subtrees."
+                argparse.SUPPRESS
             ),
         ),
         CliArgumentSpec(
             flags=("--codemod-owner-picks",),
             value_type=Path,
             help=(
-                "Optional overrides choosing owner, class/method names, and "
-                "docstrings for pickable findings (overrides synthesized defaults; "
-                "set owner to null to decline a finding) (#67)."
+                argparse.SUPPRESS
             ),
         ),
         CliArgumentSpec(
             flags=("--emit-owner-picks-template",),
             value_type=Path,
             help=(
-                "Write a ready-to-fill --codemod-owner-picks JSON template for "
-                "every remaining owner_pick finding on the synthesis frontier."
+                argparse.SUPPRESS
             ),
         ),
         CliArgumentSpec(
             flags=("--codemod-fix-at",),
             value_type=str,
             help=(
-                "What `nra fix FILE:LINE` passes: synthesize the plan for the one "
-                "finding anchored at FILE:LINE (its primary location, else any "
-                "evidence location), or list the findings there."
+                argparse.SUPPRESS
             ),
         ),
         CliArgumentSpec(
@@ -1099,16 +1052,14 @@ _CLI_ARGUMENT_SPECS = (
             dest="codemod_fix_picks",
             default=[],
             help=(
-                "With --codemod-fix-at: one owner pick NAME=VALUE for that finding "
-                "(owner, because, name, judgement, ...); what `nra fix --pick` passes."
+                argparse.SUPPRESS
             ),
         ),
         CliArgumentSpec(
             flags=("--require-owner-picks",),
             action="store_true",
             help=(
-                "Stop on unpicked owner-pick findings instead of synthesizing "
-                "deterministic default class and method names."
+                argparse.SUPPRESS
             ),
         ),
         CliArgumentSpec(
@@ -1116,10 +1067,7 @@ _CLI_ARGUMENT_SPECS = (
             value_type=int,
             default=8,
             help=(
-                "Trajectory depth proved for --codemod-refactor-goal; a concept "
-                "that knows its stage count raises it (package_move: two per "
-                "module). A run that reaches it along one clean path writes "
-                "the proved prefix as a plan."
+                argparse.SUPPRESS
             ),
         ),
         CliArgumentSpec(
@@ -1127,8 +1075,7 @@ _CLI_ARGUMENT_SPECS = (
             value_type=int,
             default=512,
             help=(
-                "Maximum exact source states exhaustively explored for "
-                "--codemod-refactor-goal."
+                argparse.SUPPRESS
             ),
         ),
         CliArgumentSpec(
@@ -1136,8 +1083,7 @@ _CLI_ARGUMENT_SPECS = (
             value_type=int,
             default=256,
             help=(
-                "Maximum compatible recipe batches enumerated at each exact "
-                "source state for --codemod-refactor-goal."
+                argparse.SUPPRESS
             ),
         ),
     )
@@ -1149,9 +1095,7 @@ _CLI_ARGUMENT_SPECS = (
             value_type=destination_table_text,
             default=[],
             help=(
-                "A Markdown destination table (a row per package: `package` | "
-                "its owners and modules | ...) that --codemod-refactor-goal "
-                "package_move moves flat modules by (can be repeated)."
+                argparse.SUPPRESS
             ),
         ),
     )
@@ -2867,25 +2811,28 @@ class CliArguments(ParsedAnalysisInvocation):
         parser = argparse.ArgumentParser(
             usage=(
                 "nra query <verb> [TARGET] [ROOT] | "
-                "nra fix FILE:LINE [--apply] | "
+                "nra fix [--frontier] [--apply] [--drop-failing] [FILE:LINE|PATH] | "
                 "nra codemod <verb> ... | "
                 "nra [OPTIONS] PATH [PATH ...]"
             ),
             formatter_class=argparse.RawDescriptionHelpFormatter,
             description=(
-                "NominalRefactorAdvisor — TWO SPEEDS (do not confuse them):\n"
-                "  FAST LANE (Turn 0, before grep/rg — 0.2-13s, <15ms via nra-mcp, NO heavy-audit queue):\n"
-                "    nra query symbol <Name> . --source    # def + callers + member-read coverage\n"
-                "    nra query mro <Class> .               # full MRO, bases, subclasses, overrides\n"
-                "    nra query stale-members .             # instant AttributeError / stale-kwarg finder\n"
-                "    nra query parallel-paths . [--with R] # hole diffs, DTO overlaps, removable -LOC\n"
-                "    nra query shared-members . [--with R] # duplicate blocks ready for extract-mixin\n"
-                "    nra codemod <extract|move|extract-mixin|collapse-mixin> ... [--apply]\n"
-                "  HEAVY MERGE GATE (pre-merge only — [heavy-audit] full-repo diff check):\n"
-                "    nra --diff-base origin/main --fail-on-new .\n"
+                "NominalRefactorAdvisor — prove structural collapses and delete code at scale.\n"
+                "  1. FIND THE BIGGEST -LOC LEVERS (static, cached, sub-second; <15ms via nra-mcp):\n"
+                "     nra query leverage . --emit-chain plan.json   # rank top -LOC collapses & emit chain\n"
+                "     nra query parallel-paths . [--with SIBLING]   # hole diffs, DTO overlaps, converter chains\n"
+                "     nra query shared-members . [--with SIBLING]   # duplicate member blocks -> extract-mixin\n"
+                "     nra query symbol <Name> . --source            # declaration, callers, member coverage\n"
+                "     nra query mro <Class> . | stale-members .     # full MRO/overrides | instant dead reads\n"
+                "  2. COLLAPSE & REFACTOR ATOMICALLY (proved across every caller/importer, zero shims):\n"
+                "     nra fix --frontier --apply --drop-failing .   # apply whole-repo refactor frontier in one shot\n"
+                "     nra codemod chain --plan plan.json --apply --drop-failing\n"
+                "     nra codemod <collapse-*|extract-mixin|move|extract|merge-parallel-classes> ... --apply\n"
+                "  3. VERIFY STRUCTURAL COMPRESSION BEFORE MERGE:\n"
+                "     nra --diff-base origin/main --fail-on-new --require-compression .\n"
                 "Attached as MCP? `nra-mcp` exposes `nra_query`, `nra_query_batch`, `nra_codemod`, `nra_check`.\n\n"
                 + render_sections((UNDERSTAND, CHANGE, GATE))
-                + "\n\nMore: `nra query --help`, `nra codemod --help`, or VERB --help."
+                + "\n\nMore: `nra query --help`, `nra codemod --help`, `nra fix --help`, or VERB --help."
             ),
         )
         for spec in _CLI_ARGUMENT_SPECS:
@@ -6020,9 +5967,10 @@ def run_fix_argv(argv: tuple[str, ...]) -> int:
     parser = argparse.ArgumentParser(
         prog="nra fix",
         description=(
-            "Fix the finding at FILE:LINE, or synthesize and apply all deterministic "
-            "codemods across one or more PATH targets in one command. Dry run by "
-            "default; pass --apply (and optionally --drop-failing) to write changes."
+            "Synthesize and apply proved structural refactors in one shot across a repo "
+            "(`nra fix --frontier --apply --drop-failing .`), one or more PATH targets, "
+            "or a single finding anchor (`nra fix FILE:LINE --apply`). Dry run by default; "
+            "zero compatibility shims."
         ),
     )
     parser.add_argument(

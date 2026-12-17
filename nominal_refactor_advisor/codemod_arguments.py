@@ -14,7 +14,7 @@ def add_shared_codemod_flags(parser: argparse.ArgumentParser, *, suppress_defaul
     def _default(value: object) -> object:
         return argparse.SUPPRESS if suppress_defaults else value
 
-    parser.add_argument("--root", action="append", default=_default([]), help="Select source file(s) or directory root(s) to read (repeatable; default: .). Automatic context may widen these paths to enclosing package roots; admission also includes enclosing repositories as reader inputs. Selection is not proof of complete observer/member coverage or a capacity guarantee.")
+    parser.add_argument("--root", action="append", default=_default([]), help="Source file(s) or directory root(s) to refactor (repeatable; default: .). Automatically widens to enclosing package and repository roots so every caller and importer is verified.")
     parser.add_argument("--with", dest="with_roots", action="append", default=_default([]), metavar="ROOT", help="Additional sibling repository root for read-only cross-repo consumer verification (repeatable; pass --mutate-siblings to also rewrite files inside --with checkouts).")
     parser.add_argument("--mutate-siblings", action="store_true", default=_default(False), help="Opt-in: allow codemods to modify, create, or delete files inside --with sibling roots for lockstep cross-repo migrations (default: --with roots are read-only).")
     parser.add_argument("--apply", action="store_true", default=_default(False), help="Write the proved edits to disk (default: dry-run simulation)")

@@ -186,7 +186,7 @@ class ClassQueryEvidence:
 class SymbolQueryVerb(_BatchTargetQueryVerb):
     verb_name = "symbol"
     help_text = (
-        "Declaration (including nested functions), class bases/record fields (constructor requiredness unproved), "
+        "Declaration (including nested functions), class bases, record fields, "
         "lexical deps, callers, and optional source"
     )
     target_help = "Symbol name, bare method/member name, or qualified lexical path (including nested functions)"

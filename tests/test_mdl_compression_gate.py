@@ -616,4 +616,4 @@ def test_agent_tasks_surfaces_leverage_verbs_and_compression_gate_upfront() -> N
     assert "nra query shared-members ." in rendered
     assert "nra boundary ." in rendered
     assert "--require-compression" in rendered
-    assert "--allow-zero-compression" in rendered
+    assert "nra fix --frontier --apply --drop-failing" in rendered

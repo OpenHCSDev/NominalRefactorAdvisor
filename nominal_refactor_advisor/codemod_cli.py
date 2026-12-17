@@ -3406,10 +3406,10 @@ def _build_codemod_parser() -> argparse.ArgumentParser:
             "file:line and what it needs when it can't; it writes nothing without --apply,\n"
             "and leaves no compatibility shims.\n\n"
             + render_sections((CHANGE,))
-            + "\n\nSeveral steps over one parse, in Python:\n"
-            "  from nominal_refactor_advisor.codemod import run_codemod, extract_symbol_closure_operation, relocate_module_operation\n"
-            "  run_codemod([extract_symbol_closure_operation('pkg/a.py', 'pkg/b.py', ('Sym',)),\n"
-            "               relocate_module_operation('pkg/b.py', 'pkg/sub/b.py')], paths='.', apply=True)"
+            + "\n\nRun multiple steps atomically over one parse (parallel disjoint waves):\n"
+            "  nra codemod chain --plan plan.json --apply --drop-failing\n"
+            "  nra codemod chain --step 'extract-mixin ...' --step 'delete-dead-module ...' --apply\n"
+            "  nra codemod chain --fixpoint --apply --drop-failing"
         ),
     )
     add_shared_codemod_flags(parser, suppress_defaults=False)

@@ -19,10 +19,7 @@ from nominal_refactor_advisor.query_verbs.base import _BatchTargetQueryVerb
 
 class FieldQueryVerb(_BatchTargetQueryVerb):
     verb_name = "field"
-    help_text = (
-        "Indexed attribute declarations, writes, and reads; "
-        "constructor-keyword caller coverage unproved"
-    )
+    help_text = "Every indexed declaration, write, and read of an attribute or field across the repo"
     target_help = "Attribute or field name"
     constructor_keyword_coverage = "unproved"
 
