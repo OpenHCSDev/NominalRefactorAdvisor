@@ -49,7 +49,6 @@ from nominal_refactor_advisor.ast_tools import (
     REGISTERED_TYPE_LINEAGE,
     SharedRegistryRootBase,
 )
-from nominal_refactor_advisor.class_index import CompactIndexedClass
 from nominal_refactor_advisor.codemod_imports import ModuleImportInsertionPoint
 from nominal_refactor_advisor.codemod_payload import (
     PayloadRecordValueCodec,
@@ -86,6 +85,7 @@ from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
 from nominal_refactor_advisor.refactors.exact_key_set import (
+    FilePathImportEditsFields,
     import_dataclasses_edit,
     import_edit_for_symbol,
     matching_dataclass_authorities,
@@ -514,15 +514,11 @@ def _resolve_finding_roster(
     return None
 
 
-@dataclass(frozen=True)
-class DeriveRepeatedLiteralRosterProof:
+@dataclass(frozen=True, kw_only=True)
+class DeriveRepeatedLiteralRosterProof(FilePathImportEditsFields):
     """Source-reproved replacement of a repeated `Set` literal by its owning authority."""
 
-    file_path: str
     occurrences: tuple[ast.Set, ...]
-    owner: CompactIndexedClass
-    replacement_expr: str
-    import_edits: tuple[NominalSourceEdit, ...]
 
     @classmethod
     def proved(

@@ -14,7 +14,7 @@ from abc import ABC, abstractmethod
 from bisect import bisect_left
 from collections import Counter, defaultdict, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
 from typing import ClassVar
@@ -604,16 +604,12 @@ class RepositoryQueryIndex(_QueryIndexScope):
             for path, summary in self._summaries.items()
             if path in prod_paths
         }
-        return RepositoryQueryIndex(
-            root=self.root,
+        return replace(
+            self,
             include_tests=False,
             modules=prod_modules,
-            cache_hit_count=self.cache_hit_count,
-            parsed_count=self.parsed_count,
             load_seconds=0.0,
             _summaries=prod_summaries,
-            _summary_authority=self._summary_authority,
-            _source_bases=self._source_bases,
         )
 
     def sources_digest(self) -> str:

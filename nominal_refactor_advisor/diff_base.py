@@ -68,11 +68,7 @@ from nominal_refactor_advisor.cache_checkout import (
     checkout_relative_path,
     relative_posix_path,
 )
-from nominal_refactor_advisor.diff_base_reuse import (
-    DiffBaselineStore,
-    DiffCommitBaselineKey,
-    carry_forward_pure_compact_detector_findings,
-)
+from nominal_refactor_advisor.diff_base_reuse import DiffCommitBaselineKey, carry_forward_pure_compact_detector_findings
 from nominal_refactor_advisor.resident_store import (
     ExecutionWorkingDirectory,
     ResidentRepoStore,
@@ -181,6 +177,9 @@ from nominal_refactor_advisor.detectors._sibling_family_duplication import (
     find_parallel_unrooted_peers,
     repeated_sibling_methods_for_base,
 )
+from nominal_refactor_advisor.diff_base_reuse import DiffRootBaselineKey
+from typing import cast
+import pickle
 
 
 def _relative_posix(path_text: str, root: Path) -> str:
@@ -4902,7 +4901,6 @@ def run_diff_base_analysis(
                     ).analysis_cache_dir
 
                     base_cache_dir = head_analysis_cache_dir
-                    base_store = DiffBaselineStore(base_cache_dir)
                     commit_baseline_key: DiffCommitBaselineKey | None = None
                     root_by_label: dict[str | None, Path] = {}
                     requested_labels: tuple[str | None, ...] = ()
@@ -4925,7 +4923,8 @@ def run_diff_base_analysis(
                         requested_labels = (
                             tuple(root_by_label) if root_by_label else (None,)
                         )
-                        preloaded_normalized_base = base_store.peek_cached_roots(
+                        preloaded_normalized_base = diff_baseline_store_peek_cached_roots(
+                            (base_cache_dir,) if base_cache_dir is not None else (),
                             commit_baseline_key,
                             requested_labels,
                         )
@@ -5087,7 +5086,7 @@ def run_diff_base_analysis(
                                     for label, root_scope in per_root_scopes
                                 }
 
-                            normalized_base = base_store.recall_roots(
+                            normalized_base = diff_baseline_store_recall_roots(base_cache_dir, 
                                 commit_baseline_key,
                                 requested_labels,
                                 _compute_missing_base_findings,
@@ -5559,3 +5558,111 @@ def write_clean_diff_base_receipt(
         (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8"),
     )
     return receipt_path
+
+
+def _diff_baseline_store_entry_path(analysis_cache_dir: Path, key: DiffRootBaselineKey) -> Path:
+    token = key.cache_token
+    return analysis_cache_dir / "diff-baselines" / token[:2] / f"{token}.pkl"
+
+
+def diff_baseline_store_load(analysis_cache_dir: Path, key: DiffRootBaselineKey) -> tuple[RefactorFinding, ...] | None:
+    path = _diff_baseline_store_entry_path(analysis_cache_dir, key)
+    try:
+        saved_key, findings = pickle.loads(path.read_bytes())
+        if saved_key != key:
+            return None
+        return tuple(findings)
+    except (OSError, EOFError, pickle.UnpicklingError, AttributeError, TypeError, ValueError):
+        return None
+
+
+def diff_baseline_store_store(analysis_cache_dir: Path, key: DiffRootBaselineKey, findings: tuple[RefactorFinding, ...]) -> None:
+    path = _diff_baseline_store_entry_path(analysis_cache_dir, key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _replace_atomically(
+        path, pickle.dumps((key, findings), protocol=pickle.HIGHEST_PROTOCOL)
+    )
+
+
+def _diff_baseline_store_combine_root_findings(root_keys: tuple[DiffRootBaselineKey, ...], resolved: Mapping[ReuseKey[tuple[RefactorFinding, ...]], tuple[RefactorFinding, ...]]) -> tuple[RefactorFinding, ...]:
+    if len(root_keys) == 1:
+        return resolved[root_keys[0]]
+    unique_findings: list[RefactorFinding] = []
+    seen: set[RefactorFinding] = set()
+    for key in root_keys:
+        for finding in resolved[key]:
+            unnumbered = (
+                finding if not finding.occurrence else replace(finding, occurrence=0)
+            )
+            if unnumbered not in seen:
+                seen.add(unnumbered)
+                unique_findings.append(unnumbered)
+    return tuple(sort(unique_findings))
+
+
+def _diff_baseline_store_root_keys(commit_key: DiffCommitBaselineKey, report_roots: Sequence[str | None]) -> tuple[DiffRootBaselineKey, ...]:
+    ordered_roots = tuple(dict.fromkeys(report_roots))
+    return tuple(
+        DiffRootBaselineKey(commit=commit_key, report_root=root) for root in ordered_roots
+    )
+
+
+def diff_baseline_store_peek_cached_roots(analysis_cache_dirs: tuple[Path, ...], commit_key: DiffCommitBaselineKey, report_roots: Sequence[str | None]) -> tuple[RefactorFinding, ...] | None:
+    """Return cached baseline findings if every requested root is already in RAM or on disk."""
+    root_keys = _diff_baseline_store_root_keys(commit_key, report_roots)
+    if not root_keys:
+        return ()
+    recalled = ResultReuse.baselines.peek_many(root_keys)
+    resolved: dict[ReuseKey[tuple[RefactorFinding, ...]], tuple[RefactorFinding, ...]] = dict(
+        recalled
+    )
+    disk_hits: list[tuple[ReuseKey[object], object]] = []
+    for key in root_keys:
+        if key in resolved:
+            continue
+        persisted = next(
+            (loaded for cache_dir in analysis_cache_dirs if (loaded := diff_baseline_store_load(cache_dir, key)) is not None),
+            None,
+        )
+        if persisted is None:
+            return None
+        resolved[key] = persisted
+        disk_hits.append((cast(ReuseKey[object], key), persisted))
+    if disk_hits:
+        ResultReuse.baselines.absorb(disk_hits)
+    return _diff_baseline_store_combine_root_findings(root_keys, resolved)
+
+
+def diff_baseline_store_recall_roots(analysis_cache_dir: Path | None, commit_key: DiffCommitBaselineKey, report_roots: Sequence[str | None], compute_missing: Callable[
+            [tuple[str | None, ...]], Mapping[str | None, tuple[RefactorFinding, ...]]
+        ]) -> tuple[RefactorFinding, ...]:
+    root_keys = _diff_baseline_store_root_keys(commit_key, report_roots)
+    if not root_keys:
+        return ()
+    root_key_by_reuse: dict[ReuseKey[tuple[RefactorFinding, ...]], DiffRootBaselineKey] = {
+        key: key for key in root_keys
+    }
+
+    def load_or_compute_missing(
+        missing_keys: tuple[ReuseKey[tuple[RefactorFinding, ...]], ...],
+    ) -> dict[ReuseKey[tuple[RefactorFinding, ...]], tuple[RefactorFinding, ...]]:
+        resolved: dict[ReuseKey[tuple[RefactorFinding, ...]], tuple[RefactorFinding, ...]] = {}
+        still_missing: list[DiffRootBaselineKey] = []
+        for reuse_key in missing_keys:
+            key = root_key_by_reuse[reuse_key]
+            persisted = None if analysis_cache_dir is None else diff_baseline_store_load(analysis_cache_dir, key)
+            if persisted is not None:
+                resolved[key] = persisted
+            else:
+                still_missing.append(key)
+        if still_missing:
+            computed = compute_missing(tuple(key.report_root for key in still_missing))
+            for key in still_missing:
+                findings = tuple(computed.get(key.report_root, ()))
+                if analysis_cache_dir is not None:
+                    diff_baseline_store_store(analysis_cache_dir, key, findings)
+                resolved[key] = findings
+        return resolved
+
+    recalled = ResultReuse.baselines.recall_many(root_keys, load_or_compute_missing)
+    return _diff_baseline_store_combine_root_findings(root_keys, recalled)
