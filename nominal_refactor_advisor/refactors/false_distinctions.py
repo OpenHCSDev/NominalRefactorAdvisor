@@ -36,6 +36,7 @@ from nominal_refactor_advisor.codemod_runtime import (
     RefactorRecipe,
 )
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.codemod_selector_models import SourceRewritePlanItem
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import (
     NominalSourceEdit,
@@ -440,13 +441,18 @@ class ClassTargetFindingRecipeSynthesizer(
                 seen_paths.add(evidence.file_path)
                 _ = StoredRecords.of(snapshot, evidence.file_path).records
 
-    @abstractmethod
+    collapse_operation_type: ClassVar[type[SourceRewritePlanItem] | None] = None
+
     def operation_for(
         self, target: SourceRewriteTarget, context: CodemodSelectorContext
     ) -> RefactorRecipeOperation:
         """The operation on `target`; a ValueError when current source admits none."""
 
-        raise NotImplementedError
+        del context
+        op_type = self.collapse_operation_type
+        if op_type is None:
+            raise NotImplementedError
+        return cast(RefactorRecipeOperation, op_type(target=target, rationale=self.recipe_reason))
 
     def evaluate_recipe_for_finding(
         self,

@@ -31,6 +31,11 @@ from nominal_refactor_advisor.restated_fact_observations import (
     RestatingSiteFamily,
     RestatingSiteModule,
 )
+from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
+from nominal_refactor_advisor.refactors.collapse_mixin import CollapseSingleConsumerMixinOperation
+from nominal_refactor_advisor.refactors.false_distinctions import ClassTargetFindingRecipeSynthesizer
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 _NEUTRAL_BASES = frozenset({"object", "ABC", "Generic", "Protocol"})
@@ -95,15 +100,22 @@ class SingleFieldMarkerMixinSiteFamily(RestatingSiteFamily[RestatingSiteModule])
             )
 
 
-class SingleFieldMarkerMixinDetector(SingleFamilyRestatedFactDetector):
+class SingleFieldMarkerMixinDetector(
+    SingleFamilyRestatedFactDetector,
+    ClassTargetFindingRecipeSynthesizer,
+):
     """A zero-base, zero-method `*Mixin` declaring only a single instance field."""
 
     module_projection_family = SingleFieldMarkerMixinSiteFamily
+    recipe_reason = "Fold single-field marker mixin into its sole concrete owner."
     restated = RestatedFact(
         fact="The `*Mixin` carries zero behavior and only a single field, shredding a cohesive record schema into one-field micro-mixins that add base-list noise without factoring shared behavior or cohesive field groups.",
         owner="The owner is either a cohesive domain base record grouping fields that evolve together (or carrying shared behavior over those fields), or the concrete record class declaring the field directly.",
         factoring="Fold single-field `*Mixin` bags into the cohesive domain record base (or attach the shared behavior operating on that field to the mixin) and delete empty one-field field-shredding mixins.",
+        operations=(CollapseSingleConsumerMixinOperation,),
     )
+
+    collapse_operation_type = CollapseSingleConsumerMixinOperation
     finding_spec = restated.spec(
         PatternId.SINGLE_FIELD_MARKER_MIXIN,
         "Zero-method `*Mixin` declares only a single field",

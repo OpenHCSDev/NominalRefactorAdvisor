@@ -63,6 +63,9 @@ from nominal_refactor_advisor.restated_fact_observations import (
     ProjectEntryPoints,
     TestCollection,
 )
+from nominal_refactor_advisor.foreign_family import AnnotatedAssignment, ClassDefinition, NameExpression
+from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.registration_facets import _string_constant
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import FirstRows, ResultLimit
 from nominal_refactor_advisor.query_records import (
@@ -249,6 +252,94 @@ class SingleCallerWrapperCollapseRow(ClassCollapseRow):
 
     def chain_step(self) -> tuple[str, ...]:
         return ("collapse-single-caller-wrapper", self.file_path, self.local_qualname)
+
+
+@dataclass(frozen=True)
+class DeadPrivateMethodCollapseRow(ClassCollapseRow):
+    """Unreferenced private method collapsible via `delete-member` (`0` classes, `-N` LOC)."""
+
+    member_name: str
+    method_loc: int
+
+    def chain_step(self) -> tuple[str, ...]:
+        return ("delete-member", self.file_path, self.local_qualname, self.member_name)
+
+
+def _collect_runtime_value_refs(tree: ast.AST) -> frozenset[str]:
+    """Collect identifier names loaded in runtime value expressions (skipping annotations/bases)."""
+    found: set[str] = set()
+
+    def _walk(node: ast.AST) -> None:
+        for name_node in NameExpression.within((node,)):
+            found.add(name_node.id)
+            return
+        for cls_node in ClassDefinition.within((node,)):
+            for dec in cls_node.decorator_list:
+                _walk(dec)
+            for stmt in cls_node.body:
+                _walk(stmt)
+            return
+        for fn_node in FunctionDefinition.within((node,)):
+            for dec in fn_node.decorator_list:
+                _walk(dec)
+            for default in fn_node.args.defaults:
+                _walk(default)
+            for kw_default in fn_node.args.kw_defaults:
+                if kw_default:
+                    _walk(kw_default)
+            for stmt in fn_node.body:
+                _walk(stmt)
+            return
+        for ann_node in AnnotatedAssignment.within((node,)):
+            value = ann_node.value
+            if value:
+                _walk(value)
+            return
+        for child in ast.iter_child_nodes(node):
+            _walk(child)
+
+    _walk(tree)
+    return frozenset(found)
+
+
+from nominal_refactor_advisor.refactors.sibling_override_block import MethodBindingKind
+
+_PRIVATE_METHOD_MEMBER_KINDS: frozenset[str] = frozenset(
+    {"method", *(sub.decorator_name for sub in MethodBindingKind.__subclasses__() if sub.decorator_name)}
+)
+
+
+def _safe_method_binding_decorators() -> frozenset[str]:
+    return frozenset(
+        sub.decorator_name
+        for sub in MethodBindingKind.__subclasses__()
+        if sub.decorator_name
+    )
+
+
+def _method_has_only_safe_decorators(decorators: Sequence[ast.expr]) -> bool:
+    allowed = _safe_method_binding_decorators()
+    for dec in decorators:
+        names = tuple(NameExpression.within((dec,)))
+        if len(names) != 1 or names[0].id not in allowed:
+            return False
+    return True
+
+
+def _module_runtime_value_names(
+    abs_path: str,
+    cache: dict[str, frozenset[str]],
+) -> frozenset[str]:
+    cached = cache.get(abs_path)
+    if cached is not None:
+        return cached
+    parsed = _parse_module_source_safe(abs_path)
+    if parsed is None:
+        result: frozenset[str] = frozenset()
+    else:
+        result = _collect_runtime_value_refs(parsed[1])
+    cache[abs_path] = result
+    return result
 
 
 @dataclass(frozen=True)
@@ -827,6 +918,8 @@ def _find_dead_classes(
             continue
         if _class_has_dynamic_registration_hook(index, cls_rec):
             continue
+        if _class_has_opaque_external_base(index, cls_rec):
+            continue
         mro_ancestors = index.c3_mro(cls_rec.fqn)[1:]
         if any(
             anc in subclasses_dunder_fqns or anc.rsplit(".", 1)[-1] in subclasses_dunder_names
@@ -1117,6 +1210,157 @@ class _DispatchSwitchScanner(ast.NodeVisitor):
                 )
         self.generic_visit(node)
 
+
+
+def _collect_private_name_refs(tree: ast.AST, targets: frozenset[str]) -> set[str]:
+    """Collect bare name or string-literal references matching a target name set."""
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        for name_node in NameExpression.within((node,)):
+            if name_node.id in targets:
+                found.add(name_node.id)
+        value = _string_constant(node)
+        if value is not None and value in targets:
+            found.add(value)
+    return found
+
+
+def _find_dead_private_methods(
+    index: RepositoryQueryIndex,
+    subtrees: Sequence[str],
+    siblings: Sequence[RepositoryQueryIndex],
+    *,
+    dead_module_names: frozenset[str],
+    excluded_specs: frozenset[str],
+) -> list[DeadPrivateMethodCollapseRow]:
+    """Find non-dunder private methods (`_*`) with 0 callers/reads/overrides across the repo & siblings."""
+    referenced_private_names: set[str] = set()
+
+    def _record_private_from_index(repo_index: RepositoryQueryIndex) -> None:
+        for mod in repo_index.modules:
+            for local_name, target_fqn in mod.top_import_bindings:
+                if local_name.startswith("_"):
+                    referenced_private_names.add(local_name)
+                leaf = target_fqn.rsplit(".", 1)[-1]
+                if leaf.startswith("_"):
+                    referenced_private_names.add(leaf)
+            for _local_sym, imported_target in mod.symbol_local_imports:
+                leaf = imported_target.rsplit(".", 1)[-1]
+                if leaf.startswith("_"):
+                    referenced_private_names.add(leaf)
+        for accesses in repo_index.field_accesses_by_path.values():
+            for attr_name, *_rest in accesses:
+                if attr_name and attr_name.startswith("_"):
+                    referenced_private_names.add(attr_name)
+        for calls in repo_index.call_sites_by_path.values():
+            for callee_leaf, dotted, *_rest in calls:
+                if callee_leaf and callee_leaf.startswith("_"):
+                    referenced_private_names.add(callee_leaf)
+                if dotted and "." in dotted:
+                    tail = dotted.rsplit(".", 1)[-1]
+                    if tail.startswith("_"):
+                        referenced_private_names.add(tail)
+        for refs in repo_index.references_by_path.values():
+            for sym_fqn, *_rest in refs:
+                leaf = sym_fqn.rsplit(".", 1)[-1]
+                if leaf.startswith("_"):
+                    referenced_private_names.add(leaf)
+
+    _record_private_from_index(index)
+    for sib in siblings:
+        _record_private_from_index(sib)
+
+    raw_candidates: list[tuple[QueryClassRecord, str, str, int]] = []
+    for cls_rec in index.classes_by_fqn.values():
+        if cls_rec.owner_module in dead_module_names:
+            continue
+        abs_path = str(index.module_source_path(cls_rec.owner_module))
+        if f"{abs_path}:{cls_rec.local_qualname}" in excluded_specs:
+            continue
+        rel = index.relpath(index.module_source_path(cls_rec.owner_module))
+        if subtrees and not matches_subtrees(rel, subtrees):
+            continue
+        if any(
+            raw.split("[", 1)[0].rsplit(".", 1)[-1] == "Protocol"
+            for raw in cls_rec.raw_bases
+        ):
+            continue
+        ancestor_members: set[str] = set()
+        for anc_fqn in index.c3_mro(cls_rec.fqn)[1:]:
+            anc = index.classes_by_fqn.get(anc_fqn)
+            if anc is not None:
+                ancestor_members.update(m[0] for m in anc.members)
+        descendant_members: set[str] = set()
+        for sub_rec in index.all_subclasses(cls_rec.fqn):
+            descendant_members.update(m[0] for m in sub_rec.members)
+        for m_name, m_kind, m_line, *_rest in cls_rec.members:
+            if m_kind not in _PRIVATE_METHOD_MEMBER_KINDS:
+                continue
+            if not m_name.startswith("_") or m_name.startswith("__"):
+                continue
+            if m_name in referenced_private_names:
+                continue
+            if m_name in ancestor_members or m_name in descendant_members:
+                continue
+            raw_candidates.append((cls_rec, rel, m_name, m_line))
+
+    if not raw_candidates:
+        return []
+
+    candidate_names = frozenset(item[2] for item in raw_candidates)
+    string_referenced: set[str] = set()
+    all_source_paths = [
+        *(str(mod.source_path) for mod in index.modules),
+        *(str(mod.source_path) for sib in siblings for mod in sib.modules),
+    ]
+    for src_path in all_source_paths:
+        parsed = _parse_module_source_safe(src_path)
+        if parsed is None:
+            continue
+        src_text, tree = parsed
+        if not any(name in src_text for name in candidate_names):
+            continue
+        string_referenced.update(_collect_private_name_refs(tree, candidate_names))
+
+    ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
+    rows: list[DeadPrivateMethodCollapseRow] = []
+    for cls_rec, rel, m_name, m_line in raw_candidates:
+        if m_name in string_referenced:
+            continue
+        abs_path = str(index.module_source_path(cls_rec.owner_module))
+        _src_text, by_line = _load_class_nodes_by_line(abs_path, ast_cache)
+        cls_node = by_line.get(cls_rec.start_line)
+        if cls_node is None:
+            continue
+        method_loc = 0
+        safe_method = False
+        for fn in FunctionDefinition.within(cls_node.body):
+            if fn.name == m_name:
+                if _method_has_only_safe_decorators(fn.decorator_list):
+                    end_line = fn.end_lineno or fn.lineno
+                    method_loc = max(end_line - fn.lineno + 1, 1)
+                    safe_method = True
+                break
+        if not safe_method:
+            continue
+        rows.append(
+            DeadPrivateMethodCollapseRow(
+                location=f"{rel}:{m_line}",
+                estimated_net_loc=-method_loc,
+                net_classes=0,
+                cls_fqn=cls_rec.fqn,
+                local_qualname=cls_rec.local_qualname,
+                file_path=abs_path,
+                command=(
+                    f"nra codemod delete-member --root {index.root} "
+                    f"{rel} {cls_rec.local_qualname} {m_name}"
+                ),
+                member_name=m_name,
+                method_loc=method_loc,
+            )
+        )
+    rows.sort(key=lambda row: (row.estimated_net_loc, row.location))
+    return rows
 
 def _module_scope_spans(mod: QueryModuleRecord) -> tuple[tuple[int, int, str], ...]:
     spans: list[tuple[int, int, str]] = []
@@ -1515,11 +1759,15 @@ def _find_phantom_abc_collapses(
 
     ref_kinds_by_fqn: dict[str, set[str]] = {}
     non_base_ref_count: dict[str, int] = {}
-    for _path, refs in index.references_by_path.items():
+    non_base_ref_paths: dict[str, set[str]] = {}
+    for ref_path, refs in index.references_by_path.items():
+        ref_path_str = str(ref_path)
         for sym_fqn, _line, _scope, kind, _ctx in refs:
             ref_kinds_by_fqn.setdefault(sym_fqn, set()).add(kind)
             if kind != "base":
                 non_base_ref_count[sym_fqn] = non_base_ref_count.get(sym_fqn, 0) + 1
+                non_base_ref_paths.setdefault(sym_fqn, set()).add(ref_path_str)
+    runtime_refs_cache: dict[str, frozenset[str]] = {}
 
     ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
     contract_cache: dict[str, tuple[bool, bool, frozenset[str], frozenset[str]]] = {}
@@ -1620,6 +1868,13 @@ def _find_phantom_abc_collapses(
         all_subs = index.all_subclasses(cls_rec.fqn)
         ref_kinds = ref_kinds_by_fqn.get(cls_rec.fqn, set())
         if "call" in ref_kinds:
+            continue
+        # Never collapse an ABC/Protocol passed as a runtime value (e.g. `member_or_default(..., Placed)`,
+        # `issubclass(..., Marker)`, `isinstance(..., Cap)` — Paper 4 Thm 2.6).
+        if any(
+            cls_rec.short_name in _module_runtime_value_names(ref_p, runtime_refs_cache)
+            for ref_p in non_base_ref_paths.get(cls_rec.fqn, ())
+        ):
             continue
         abs_path = str(index.module_source_path(cls_rec.owner_module))
         class_loc = max(cls_rec.stop_line - cls_rec.start_line + 1, 1)
@@ -3758,6 +4013,17 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             if "collapse-hollow-subclasses" in allowed_verbs
             else []
         )
+        dead_private_methods = (
+            _find_dead_private_methods(
+                index,
+                normalized_subtrees,
+                siblings,
+                dead_module_names=frozenset(d.module_name for d in dead_modules),
+                excluded_specs=frozenset(),
+            )
+            if "delete-member" in allowed_verbs
+            else []
+        )
         parallel_class_merges: list[ParallelClassMergeRow] = []
         if "merge-parallel-classes" in allowed_verbs:
             dto_overlaps = find_dto_overlap_clusters(index, normalized_subtrees, target_filter="")
@@ -3910,6 +4176,17 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 confidence_bonus=12,
             )
             phase1_dropped_specs.update(pm.drop_specs)
+        for dm in dead_private_methods:
+            if f"{dm.file_path}:{dm.local_qualname}" in phase1_dropped_specs:
+                continue
+            _add_candidate(
+                3,
+                dm.chain_step(),
+                verb="delete-member",
+                net_loc=dm.estimated_net_loc,
+                net_classes=0,
+                confidence_bonus=8,
+            )
 
         # Phase 2: Net-negative shared-member and shared-method hoists (`extract-mixin`) —
         # ordered ahead of mypy-heavy `delete-member` and `inline-forwarder` so fast structural
@@ -4097,6 +4374,13 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             dead_module_names=frozenset(d.module_name for d in dead_modules),
             excluded_specs=phantom_specs,
         )
+        dead_private_methods = _find_dead_private_methods(
+            index,
+            subtrees,
+            siblings,
+            dead_module_names=frozenset(d.module_name for d in dead_modules),
+            excluded_specs=phantom_specs,
+        )
         dispatch_switches = _find_dispatch_switches(index, subtrees)
 
         zero_caller_list: tuple[ZeroCallerCapabilityMethod, ...] = ()
@@ -4251,6 +4535,21 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         for dc in dead_classes:
             if -dc.estimated_net_loc >= min_net_loc:
                 collapse_items.append(dc)
+        for dm in dead_private_methods:
+            sib_refs, sib_repos = sibling_catalog.for_class(
+                dm.cls_fqn, dm.local_qualname.rsplit(".", 1)[-1]
+            )
+            _add_collapse(
+                "delete_dead_private_method",
+                f"{dm.local_qualname}.{dm.member_name}",
+                dm.location,
+                dm.estimated_net_loc,
+                0,
+                f"unreferenced private method (0 callers, {dm.method_loc}L)",
+                dm.command,
+                sibling_refs=sib_refs,
+                sibling_repos=sib_repos,
+            )
         for mrow in motif_clusters:
             members_preview = ", ".join(m[0].rsplit(".", 1)[-1] for m in mrow.members[:4])
             tag = "HIGH-LOC " if mrow.estimated_removable_loc >= 100 else ""
@@ -4487,6 +4786,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 f"dead_modules={len(dead_modules)} | "
                 f"thin_module_inlines={len(thin_module_inlines)} | "
                 f"dead_classes={len(dead_classes)} | "
+                f"dead_private_methods={len(dead_private_methods)} | "
                 f"phantom_abc_collapses={len(phantom_abc_collapses)} | "
                 f"single_consumer_collapses={len(single_consumer_collapses)} | "
                 f"namespace_class_collapses={len(namespace_class_collapses)} | "

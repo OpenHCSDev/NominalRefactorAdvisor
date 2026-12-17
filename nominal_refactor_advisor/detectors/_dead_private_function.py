@@ -1,14 +1,16 @@
-"""Detect unreferenced undecorated top-level private functions (PatternId 99).
+"""Detect unreferenced private top-level functions (P99) and private methods (P173).
 
 An undecorated module-level `def _*` / `async def _*` (not a `__dunder__` hook
-and not exported in `__all__`) whose name is never loaded, read as an attribute,
-imported, or named in a string literal anywhere in the scanned repository is
-dead code carried across refactors (TIME-6).
+and not exported in `__all__`) or an undecorated/`@staticmethod`/`@classmethod`
+non-dunder private method (`def _*`) on a non-Protocol class whose name is never
+loaded, read as an attribute, imported, or named in a string literal anywhere in
+the scanned repository is dead code carried across refactors (TIME-6).
 """
 
 from __future__ import annotations
 
 import ast
+from typing import cast
 import re
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
@@ -19,6 +21,19 @@ from nominal_refactor_advisor.ast_tools import (
     ParsedModule,
     ParsedModuleSet,
 )
+from nominal_refactor_advisor.codemod_runtime import (
+    FindingRecipeEvaluation,
+    RefactorRecipe,
+)
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.codemod_selector_models import (
+    SelectionCountExpectation,
+    SourceRewriteTarget,
+)
+from nominal_refactor_advisor.codemod_target_selectors import (
+    SourceIndexTargetSelector,
+    TargetSetExpressionSelector,
+)
 from nominal_refactor_advisor.detectors._base import (
     DetectorConfig,
     FocusedCompactScopeContext,
@@ -28,28 +43,36 @@ from nominal_refactor_advisor.detectors._relocation_escapes import (
     is_test_module_path,
 )
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, _listed
-from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.foreign_family import (
+    AttributeAccess,
+    ClassDefinition,
+    FunctionDefinition,
+    NameExpression,
+)
 from nominal_refactor_advisor.models import RefactorFinding
+from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.refactors.sibling_override_block import MethodBindingKind
+from nominal_refactor_advisor.refactor_concepts import RefactorConcept
+from nominal_refactor_advisor.refactors.finding_recipes import (
+    FindingRecipeSynthesizer,
+    PrimaryEvidenceActionKeysMixin,
+)
+from nominal_refactor_advisor.refactors.member_delete import DeleteClassMemberOperation
+from nominal_refactor_advisor.refactors.target_deletion import (
+    DeleteSelectedTargetsOperation,
+    _PrivateHelperReferenceProbe,
+)
 from nominal_refactor_advisor.relocation_escape_observations import (
     ScanModule,
     ScanSiteFamily,
 )
-from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
-from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.refactors.target_deletion import DeleteSelectedTargetsOperation
-from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
-from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
-from nominal_refactor_advisor.needed_input import NeededInput
-from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceActionKeysMixin
-from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
-from nominal_refactor_advisor.codemod_selector_models import SelectionCountExpectation
-from nominal_refactor_advisor.codemod_target_selectors import SourceIndexTargetSelector
-from nominal_refactor_advisor.codemod_target_selectors import TargetSetExpressionSelector
-from nominal_refactor_advisor.refactors.target_deletion import _PrivateHelperReferenceProbe
-from nominal_refactor_advisor.refactor_concepts import RefactorConcept
+from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+
+
+
 
 
 @dataclass(frozen=True)
@@ -87,9 +110,55 @@ class _PrivateNameReferenceProbe(ast.NodeVisitor):
                 self.names.add(text)
 
 
-class DeadPrivateFunctionSiteFamily(
-    ScanSiteFamily[RestatingSite, PrivateNameReads]
-):
+def _has_only_safe_method_decorators(decorators: Sequence[ast.expr]) -> bool:
+    allowed = frozenset(
+        sub.decorator_name
+        for sub in MethodBindingKind.__subclasses__()
+        if sub.decorator_name
+    )
+    for dec in decorators:
+        names = tuple(NameExpression.within((dec,)))
+        if len(names) != 1 or names[0].id not in allowed:
+            return False
+    return True
+
+
+def _is_protocol_class_def(node: ClassDefinition) -> bool:
+    for base in node.bases:
+        for sub in ast.walk(base):
+            for name_node in NameExpression.within((sub,)):
+                if name_node.id == "Protocol":
+                    return True
+            for attr_node in AttributeAccess.within((sub,)):
+                if attr_node.attr == "Protocol":
+                    return True
+    return False
+
+
+def _is_private_method_candidate(fn: FunctionDefinition) -> bool:
+    name = fn.name
+    if not name.startswith("_") or name.startswith("__"):
+        return False
+    return _has_only_safe_method_decorators(fn.decorator_list)
+
+
+def _collect_private_methods(
+    body: Sequence[ast.stmt], prefix: str = ""
+) -> list[tuple[str, FunctionDefinition]]:
+    """Collect direct private method declarations on non-Protocol classes."""
+    found: list[tuple[str, FunctionDefinition]] = []
+    for cls_node in ClassDefinition.within(body):
+        if _is_protocol_class_def(cls_node):
+            continue
+        qualname = f"{prefix}.{cls_node.name}" if prefix else cls_node.name
+        for fn in FunctionDefinition.within(cls_node.body):
+            if _is_private_method_candidate(fn):
+                found.append((qualname, fn))
+        found.extend(_collect_private_methods(cls_node.body, qualname))
+    return found
+
+
+class DeadPrivateFunctionSiteFamily(ScanSiteFamily[RestatingSite, PrivateNameReads]):
     """Collect undecorated top-level `def _*` declarations and all `_*` reads."""
 
     item_type = ScanModule
@@ -115,6 +184,32 @@ class DeadPrivateFunctionSiteFamily(
             yield cls.site(parsed_module, node, name, name, (name,))
 
 
+class DeadPrivateMethodSiteFamily(ScanSiteFamily[RestatingSite, PrivateNameReads]):
+    """Collect non-dunder private method declarations on non-Protocol classes and all `_*` reads."""
+
+    item_type = DeadPrivateFunctionSiteFamily.item_type
+
+    @classmethod
+    def facts(cls, parsed_module: ParsedModule) -> PrivateNameReads:
+        return DeadPrivateFunctionSiteFamily.facts(parsed_module)
+
+    @classmethod
+    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
+        if is_test_module_path(parsed_module.file_path):
+            return
+        for class_qualname, fn_node in _collect_private_methods(
+            parsed_module.module.body
+        ):
+            name = fn_node.name
+            yield cls.site(
+                parsed_module,
+                cast(ast.stmt, fn_node),
+                f"{class_qualname}.{name}",
+                name,
+                (class_qualname, name),
+            )
+
+
 class DeadPrivateFunctionDetector(
     ScanJoinedEscapeDetector[RestatingSite, PrivateNameReads, frozenset[str]],
     PrimaryEvidenceActionKeysMixin,
@@ -123,7 +218,6 @@ class DeadPrivateFunctionDetector(
 ):
     """Undecorated top-level private function with zero references across the scan."""
 
-    module_projection_family = DeadPrivateFunctionSiteFamily
     supports_focused_report_scope = True
 
     @classmethod
@@ -131,11 +225,10 @@ class DeadPrivateFunctionDetector(
         cls,
         scope_context: FocusedCompactScopeContext,
     ) -> dict[type[CollectedFamily], frozenset[str] | None]:
+        family = cls.module_projection_family
         target_items = tuple(
             item
-            for item in scope_context.target_items_by_family.get(
-                DeadPrivateFunctionSiteFamily, ()
-            )
+            for item in scope_context.target_items_by_family.get(family, ())
             if isinstance(item, ScanModule)
         )
         target_reads: set[str] = set()
@@ -156,7 +249,7 @@ class DeadPrivateFunctionDetector(
             for mod_name, src in scope_context.sources_by_mod.items()
             if search(src) is not None
         )
-        return {DeadPrivateFunctionSiteFamily: matching}
+        return {family: matching}
 
     def detect_focused_report_scope(
         self,
@@ -165,13 +258,14 @@ class DeadPrivateFunctionDetector(
         includes_path: Callable[[Path], bool],
     ) -> list[RefactorFinding]:
         del config
+        family = self.module_projection_family
         target_modules = tuple(
             module for module in modules if includes_path(module.path)
         )
         target_sites = [
             site
             for module in target_modules
-            for site in DeadPrivateFunctionSiteFamily.sites(module)
+            for site in family.sites(module)
         ]
         if not target_sites:
             return []
@@ -191,11 +285,11 @@ class DeadPrivateFunctionDetector(
                 and "\\N{" not in source
             ):
                 continue
-            batch = module.in_memory_family_batch(DeadPrivateFunctionSiteFamily)
+            batch = module.in_memory_family_batch(family)
             if batch is not None and batch.items:
                 names = batch.items[0].facts.names
             else:
-                names = DeadPrivateFunctionSiteFamily.facts(module).names
+                names = family.facts(module).names
             hit = remaining & names
             if hit:
                 referenced.update(hit)
@@ -212,6 +306,12 @@ class DeadPrivateFunctionDetector(
             referenced.update(module.facts.names)
         return frozenset(referenced)
 
+    def restates(self, site: RestatingSite, context: frozenset[str]) -> bool:
+        return site.group not in context
+
+
+    module_projection_family = DeadPrivateFunctionSiteFamily
+
     restated = RestatedFact(
         fact="The undecorated top-level private function has zero references (name loads, attribute reads, imports, or string literals) anywhere in the scanned repository: dead code left behind after refactoring.",
         owner="Live helper logic is owned by its callers or by a class in the domain family; unreferenced private helpers belong in git history, not in the module.",
@@ -225,9 +325,6 @@ class DeadPrivateFunctionDetector(
         (CapabilityTag.PROVENANCE, CapabilityTag.NOMINAL_IDENTITY),
         (ObservationTag.PARTIAL_VIEW,),
     )
-
-    def restates(self, site: RestatingSite, context: frozenset[str]) -> bool:
-        return site.group not in context
 
     def describe(
         self, sites: Sequence[RestatingSite], context: frozenset[str]
@@ -322,8 +419,125 @@ class DeadPrivateFunctionDetector(
         return self.executable_evaluation(recipe)
 
 
+class DeadPrivateMethodDetector(
+    ScanJoinedEscapeDetector[RestatingSite, PrivateNameReads, frozenset[str]],
+    PrimaryEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    RefactorConcept,
+):
+    """Unreferenced non-dunder private method (`def _*`) with zero references across the scan."""
+
+    module_projection_family = DeadPrivateMethodSiteFamily
+    joined = DeadPrivateFunctionDetector.joined
+    restates = DeadPrivateFunctionDetector.restates
+
+    restated = RestatedFact(
+        fact="The private method has zero references (attribute reads, name loads, imports, or string literals) anywhere in the scanned repository: dead code left behind after refactoring.",
+        owner="Live helper behavior is owned by its callers or by a class in the domain family; unreferenced private methods belong in git history, not in the class body.",
+        factoring="Delete the unreferenced private method via `DeleteClassMemberOperation` (`nra codemod delete-member`).",
+        operations=(DeleteClassMemberOperation,),
+    )
+    finding_spec = restated.spec(
+        PatternId.DEAD_PRIVATE_METHOD,
+        "Unreferenced private method",
+        "live callers or deletion of dead private methods (`nra codemod delete-member`)",
+        "an undecorated or `@staticmethod`/`@classmethod` non-dunder private method (`def _*`) on a non-Protocol class in a non-test module whose name is never loaded, imported, accessed as an attribute, or named in a string literal anywhere in the scanned modules",
+        (CapabilityTag.PROVENANCE, CapabilityTag.NOMINAL_IDENTITY),
+        (ObservationTag.PARTIAL_VIEW,),
+    )
+
+    def describe(
+        self, sites: Sequence[RestatingSite], context: frozenset[str]
+    ) -> str:
+        del context
+        listed = _listed(f"`{site.symbol}`" for site in sites)
+        return (
+            f"{len(sites)} private method(s) have zero references across the scan: "
+            f"{listed}."
+        )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None:
+            return self.rejected_evaluation(
+                "deleting unreferenced private methods requires full source context",
+                (NeededInput.PROOF,),
+            )
+        if not finding.evidence:
+            return self.rejected_evaluation(
+                "dead private method finding carries no target evidence",
+                (NeededInput.PROOF,),
+            )
+        snapshot = context.execution_snapshot()
+        candidates: list[tuple[str, str, str]] = []
+        seen_keys: set[tuple[str, str, str]] = set()
+        for evidence in finding.evidence:
+            if "." not in evidence.symbol:
+                return self.rejected_evaluation(
+                    f"target `{evidence.symbol}` is not a qualified class method",
+                    (NeededInput.PROOF,),
+                )
+            class_qualname, method_name = evidence.symbol.rsplit(".", 1)
+            if not method_name.startswith("_") or method_name.startswith("__"):
+                return self.rejected_evaluation(
+                    f"target `{evidence.symbol}` is not a non-dunder private method",
+                    (NeededInput.PROOF,),
+                )
+            key = (evidence.file_path, class_qualname, method_name)
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            candidates.append(key)
+
+        candidate_names = frozenset(method_name for _, _, method_name in candidates)
+        probe = _PrivateHelperReferenceProbe(candidate_names)
+        for module in snapshot.module_nodes_by_file_path.values():
+            probe.visit(module)
+        if probe.referenced:
+            live = ", ".join(sorted(probe.referenced))
+            return self.rejected_evaluation(
+                f"private method(s) still referenced across full snapshot context: {live}",
+                (NeededInput.PROOF,),
+            )
+
+        recipe = RefactorRecipe(
+            recipe_id=f"delete-dead-private-method-{finding.stable_id}",
+            reason=f"Delete unreferenced private method(s) in {finding.evidence[0].file_path}",
+        )
+        for file_path, class_qualname, method_name in candidates:
+            target_ids = SourceIndexTargetSelector(
+                node_kinds=(AstTargetNodeKind.CLASS,),
+                file_paths=(file_path,),
+                qualnames=(class_qualname,),
+            ).target_ids(context)
+            if len(target_ids) != 1:
+                return self.rejected_evaluation(
+                    f"`{class_qualname}` is not one class in {file_path}",
+                    (NeededInput.PROOF,),
+                )
+            operation = DeleteClassMemberOperation(
+                target=SourceRewriteTarget(
+                    target_id=target_ids[0],
+                    file_path=file_path,
+                    qualname=class_qualname,
+                ),
+                member_name=method_name,
+                rationale=f"Delete unreferenced private method `{class_qualname}.{method_name}`.",
+            )
+            try:
+                recipe = recipe.with_proved_operation(operation, context)
+            except ValueError as error:
+                return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)
+
+
 __all__ = (
     "DeadPrivateFunctionDetector",
     "DeadPrivateFunctionSiteFamily",
+    "DeadPrivateMethodDetector",
+    "DeadPrivateMethodSiteFamily",
     "PrivateNameReads",
 )
