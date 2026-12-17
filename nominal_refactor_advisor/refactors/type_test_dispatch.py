@@ -9822,6 +9822,90 @@ class PushTypeTestDispatchOperation(RepositorySourceReprovedOperation):
         return proof.edits(snapshot, self.rationale_text(proof.rationale()))
 
 
+
+@dataclass(frozen=True, kw_only=True)
+class PushInferredTypeTestDispatchOperation(RepositorySourceReprovedOperation):
+    """Push one consumer isinstance/type-test switch onto its tested class family, auto-resolving base and method when omitted."""
+
+    test_line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
+    base_file_path: str = codemod_payload_field(RequiredStringPayloadValueCodec(), default="")
+    base_qualname: str = codemod_payload_field(RequiredStringPayloadValueCodec(), default="")
+    method_name: str = codemod_payload_field(RequiredStringPayloadValueCodec(), default="")
+    docstring: str = codemod_payload_field(RequiredStringPayloadValueCodec(), default="")
+
+    def __post_init__(self) -> None:
+        if self.test_line < 1:
+            raise ValueError("test_line must be a positive line number")
+        if self.method_name and (
+            not self.method_name.isidentifier() or keyword_module.iskeyword(self.method_name)
+        ):
+            raise ValueError("method_name must be a Python identifier")
+        if bool(self.base_file_path) != bool(self.base_qualname):
+            raise ValueError("base_file_path and base_qualname must both be set or both be empty")
+
+    @staticmethod
+    def _explicit_base(file_path: str, qualname: str) -> ExplicitBaseSelection:
+        return ExplicitBaseSelection(
+            SourceRewriteTarget(file_path=file_path, qualname=qualname)
+        )
+
+    def source_edits_from_snapshot(
+        self, snapshot: CodemodSourceSnapshot
+    ) -> tuple[NominalSourceEdit, ...]:
+        base_selection: TargetBaseSelection = (
+            self._explicit_base(self.base_file_path, self.base_qualname)
+            if self.base_file_path
+            else SharedAncestorBaseSelection()
+        )
+        explicit_doc = self.docstring or None
+        if self.method_name:
+            proof = TypeTestDispatchProof.proved(
+                snapshot,
+                self.target,
+                self.test_line,
+                base_selection,
+                self.method_name,
+                explicit_doc,
+            )
+            return proof.edits(snapshot, self.rationale_text(proof.rationale()))
+
+        probe = TypeTestDispatchProof.proved(
+            snapshot,
+            self.target,
+            self.test_line,
+            base_selection,
+            "__nra_probe_method",
+            None,
+        )
+        if probe.matching_existing_methods:
+            resolved_method = probe.matching_existing_methods[0]
+            resolved_doc = explicit_doc
+        else:
+            _parsed, _target_digest, function = TypeTestDispatchProof.locate_function(
+                snapshot, self.target
+            )
+            if probe.site.is_whole_function and not (
+                function.name.startswith("__") and function.name.endswith("__")
+            ):
+                resolved_method = function.name
+                resolved_doc = explicit_doc or ast.get_docstring(function)
+            else:
+                raise NeedsInput(
+                    f"embedded type test in `{self.target.qualname}` can push onto "
+                    f"`{probe.base.qualname}`; pass `--method <name>`",
+                    NeededInput.OWNER_PICK,
+                )
+
+        proof = TypeTestDispatchProof.proved(
+            snapshot,
+            self.target,
+            self.test_line,
+            self._explicit_base(probe.base.file_path, probe.base.qualname),
+            resolved_method,
+            resolved_doc,
+        )
+        return proof.edits(snapshot, self.rationale_text(proof.rationale()))
+
 class OwnTypeTestFindingRecipeSynthesizer(
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
@@ -10030,6 +10114,7 @@ __all__ = (
     "InstanceDispatchKind",
     "OwnTypeTestFindingRecipeSynthesizer",
     "ParsedTypeTest",
+    "PushInferredTypeTestDispatchOperation",
     "PushTypeTestDispatchOperation",
     "ResolvedTargetArm",
     "ReturningStatementDispatchSite",
