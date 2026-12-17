@@ -150,6 +150,7 @@ from nominal_refactor_advisor.refactors.module_collapse import (
     DeleteDeadModuleOperation,
     InlineThinModuleOperation,
     PruneUnusedImportsOperation,
+    RetargetReexportsOperation,
     is_package_entry_path,
     module_is_declaration_empty,
     newly_unused_import_names,
@@ -1376,6 +1377,23 @@ def prune_unused_imports_operation(
     return PruneUnusedImportsOperation(
         target=SourceRewriteTarget(file_path=_resolved_posix(source_path)),
         candidate_names=tuple(dict.fromkeys(candidate_names)),
+        rationale=rationale,
+    )
+
+
+def retarget_reexports_operation(
+    source_path: str | Path,
+    *,
+    candidate_names: Iterable[str] = (),
+    prune_source: bool = True,
+    rationale: str = "",
+) -> RetargetReexportsOperation:
+    """Build a partial re-export retargeting operation."""
+
+    return RetargetReexportsOperation(
+        target=SourceRewriteTarget(file_path=_resolved_posix(source_path)),
+        candidate_names=tuple(dict.fromkeys(candidate_names)),
+        prune_source=prune_source,
         rationale=rationale,
     )
 
@@ -2609,6 +2627,42 @@ class PruneUnusedImportsCodemodVerb(SingleOperationCodemodVerb):
         return prune_unused_imports_operation(
             args.source,
             candidate_names=_split_symbol_list(args.names),
+        )
+
+
+class RetargetReexportsCodemodVerb(SingleOperationCodemodVerb):
+    verb_name = "retarget-reexports"
+    help_text = (
+        "Retarget consumers importing re-exported names from a live module directly "
+        "to their actual declaring owner (splitting mixed imports) and prune unused "
+        "re-exports in the source module"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument(
+            "source",
+            help="Live Python module file path whose re-exported names should be retargeted",
+        )
+        parser.add_argument(
+            "--names",
+            action="append",
+            default=[],
+            help="Optional comma-separated or repeatable re-exported names to retarget (default: all in-repo re-exports)",
+        )
+        parser.add_argument(
+            "--keep-source-imports",
+            action="store_true",
+            default=False,
+            help="Keep now-unused re-exported imports in the source module instead of pruning them",
+        )
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return retarget_reexports_operation(
+            args.source,
+            candidate_names=_split_symbol_list(args.names),
+            prune_source=not bool(args.keep_source_imports),
         )
 
 
