@@ -4740,7 +4740,7 @@ class FindingRecipePlanSynthesisExecution(CodemodSynthesisExecution):
         return self.plan
 
     def unexecuted_payload(self) -> JsonObject:
-        return json_report_object(self.plan)
+        return self.plan.resilient_json_payload()
 
     def preflight_payload(
         self,
