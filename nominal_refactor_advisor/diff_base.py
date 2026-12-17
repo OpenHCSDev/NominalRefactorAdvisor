@@ -1854,6 +1854,26 @@ def _build_partial_template_helper_callouts(
     return tuple(callouts)
 
 
+def _has_stricter_declaring_subfamily(
+    sym: str,
+    base_sym: str,
+    method_name: str,
+    class_index: CompactClassFamilyIndex,
+    declared_by_sym: Mapping[str, frozenset[str]],
+) -> bool:
+    """True when `sym` sits under a stricter subfamily base below `base_sym` that declares `method_name`."""
+    for sub_sym in (sym, *class_index.ancestor_symbols(sym)):
+        if sub_sym == base_sym or sub_sym not in class_index.classes_by_symbol:
+            continue
+        if base_sym not in class_index.ancestor_symbols(sub_sym):
+            continue
+        if method_name not in declared_by_sym.get(sub_sym, frozenset()):
+            continue
+        if sub_sym != sym or _concrete_descendant_count(sub_sym, class_index) >= 1:
+            return True
+    return False
+
+
 def _method_owned_by_stricter_ancestor(
     base_sym: str,
     method_name: str,
@@ -1864,6 +1884,13 @@ def _method_owned_by_stricter_ancestor(
     """True when every class touching `method_name` sits under a stricter base below `base_sym`."""
     if not touching_syms or base_sym in touching_syms:
         return False
+    if all(
+        _has_stricter_declaring_subfamily(
+            sym, base_sym, method_name, class_index, declared_by_sym
+        )
+        for sym in touching_syms
+    ):
+        return True
     it = iter(touching_syms)
     first = next(it)
     common: set[str] = {first, *class_index.ancestor_symbols(first)}
