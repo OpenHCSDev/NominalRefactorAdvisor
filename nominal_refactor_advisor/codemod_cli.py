@@ -97,6 +97,9 @@ from nominal_refactor_advisor.refactors.collapse_mixin import CollapseSingleCons
 from nominal_refactor_advisor.refactors.collapse_namespace_class import (
     CollapseNamespaceClassOperation,
 )
+from nominal_refactor_advisor.refactors.converter_chain import (
+    CollapseConverterChainOperation,
+)
 from nominal_refactor_advisor.refactors.collapse_protocol import CollapseProtocolOperation
 from nominal_refactor_advisor.refactors.collapse_shadow_enum import (
     CollapseShadowEnumStrategyOperation,
@@ -2913,6 +2916,55 @@ class CollapseNamespaceClassCodemodVerb(SingleOperationCodemodVerb):
         return CollapseNamespaceClassOperation(
             target=_qualified_rewrite_target(args.target_file, args.target_class),
             prefix=args.prefix,
+        )
+
+
+class CollapseConverterChainCodemodVerb(SingleOperationCodemodVerb):
+    verb_name = "collapse-converter-chain"
+    help_text = (
+        "Collapse hand-copied dataclass converter chains (`Target(a=src.a, b=src.b, c=src.c, ...)`) "
+        "into `dataclasses.replace` (same type) or `python_introspect.project_dataclass` (cross type)"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target_file", help="Python file containing the converter function/method")
+        parser.add_argument(
+            "target_symbol",
+            nargs="?",
+            default="",
+            help="Qualname of the converter function or `Class.method` (optional if `--line` is given)",
+        )
+        parser.add_argument(
+            "--min-fields",
+            type=int,
+            default=3,
+            help="Minimum verbatim copied fields required to collapse a call (default: 3)",
+        )
+        parser.add_argument(
+            "--projector",
+            default=None,
+            help="Optional cross-type projector helper as `module.path:function_name` (default: python_introspect:project_dataclass)",
+        )
+        parser.add_argument(
+            "--line",
+            type=int,
+            default=None,
+            help="Optional specific call line number inside `target_file`",
+        )
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        target = (
+            _qualified_rewrite_target(args.target_file, args.target_symbol)
+            if args.target_symbol
+            else SourceRewriteTarget(file_path=str(Path(args.target_file).resolve()))
+        )
+        return CollapseConverterChainOperation(
+            target=target,
+            min_copied_fields=max(int(args.min_fields), 2),
+            projector=args.projector,
+            call_line=args.line,
         )
 
 

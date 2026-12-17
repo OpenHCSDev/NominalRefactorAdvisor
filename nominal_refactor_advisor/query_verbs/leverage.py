@@ -111,8 +111,11 @@ from nominal_refactor_advisor.query_verbs.slice import (
 from nominal_refactor_advisor.query_verbs.state_shapes import (
     ConverterChainRow,
     DtoOverlapCluster,
+    converter_chain_step,
+    dto_overlap_hoist_steps,
     find_converter_chains,
     find_dto_overlap_clusters,
+    index_has_project_dataclass,
 )
 
 
@@ -4078,12 +4081,14 @@ _FAST_CHAIN_VERBS: frozenset[str] = frozenset(
         "collapse-hollow-subclasses",
         "push-enum-switch",
         "merge-parallel-classes",
+        "collapse-converter-chain",
     }
 )
 _ALL_CHAIN_VERBS: frozenset[str] = _FAST_CHAIN_VERBS | frozenset(
     {
         "delete-member",
         "inline-forwarder",
+        "adopt-mixin",
         "extract-mixin",
     }
 )
@@ -4342,10 +4347,17 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             if "push-enum-switch" in allowed_verbs
             else []
         )
+        wants_merge = "merge-parallel-classes" in allowed_verbs
+        wants_converter = "collapse-converter-chain" in allowed_verbs
+        wants_mixin_hoist = bool({"adopt-mixin", "extract-mixin"} & allowed_verbs)
+        dto_overlaps: list[DtoOverlapCluster] = []
+        converter_chains: list[ConverterChainRow] = []
         parallel_class_merges: list[ParallelClassMergeRow] = []
-        if "merge-parallel-classes" in allowed_verbs:
+        if wants_merge or wants_mixin_hoist:
             dto_overlaps = find_dto_overlap_clusters(index, normalized_subtrees, target_filter="")
+        if wants_merge or wants_converter:
             converter_chains = find_converter_chains(index, normalized_subtrees, target_filter="")
+        if wants_merge:
             parallel_class_merges = _find_parallel_class_merges(
                 index, normalized_subtrees, siblings, dto_overlaps, converter_chains
             )
@@ -4353,7 +4365,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         shared_method_grid: SharedDeclarations | None = None
         shared_member_hoists = []
         shared_method_hoists = []
-        if "extract-mixin" in allowed_verbs:
+        if wants_mixin_hoist:
             scoped_classes = [
                 record
                 for record in index.classes_by_fqn.values()
@@ -4529,10 +4541,51 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 net_classes=0,
                 confidence_bonus=8,
             )
+        if "collapse-converter-chain" in allowed_verbs and converter_chains:
+            has_proj = index_has_project_dataclass(index)
+            for conv in converter_chains:
+                conv_step = converter_chain_step(index, conv, has_project_dataclass=has_proj)
+                if conv_step is None:
+                    continue
+                _add_candidate(
+                    1,
+                    conv_step,
+                    verb="collapse-converter-chain",
+                    net_loc=-max(len(conv.copied_fields), 3),
+                    net_classes=0,
+                    confidence_bonus=13,
+                )
 
-        # Phase 2: Net-negative shared-member and shared-method hoists (`extract-mixin`) —
-        # ordered ahead of mypy-heavy `delete-member` and `inline-forwarder` so fast structural
-        # hoists land before receiver-typed waves run.
+        # Phase 2: Net-negative MI factoring (`adopt-mixin`, `extract-mixin`) from shared
+        # member/method blocks and overlapping DTO field clusters — ordered ahead of
+        # mypy-heavy `delete-member` and `inline-forwarder`.
+        if wants_mixin_hoist and dto_overlaps:
+            dto_import_cache: dict[str, frozenset[str]] = {}
+            dto_used_names: set[str] = {
+                record.local_qualname.rsplit(".", 1)[-1]
+                for record in index.classes_by_fqn.values()
+            }
+            for dto, dto_verb, dto_step in dto_overlap_hoist_steps(
+                index,
+                dto_overlaps,
+                import_cache=dto_import_cache,
+                used_names=dto_used_names,
+            ):
+                if any(spec in phase1_dropped_specs for spec in dto_step):
+                    continue
+                is_adopt = dto_verb == "adopt-mixin"
+                est_dto_loc = -(
+                    (len(dto.classes) - 1) * max(len(dto.shared_fields), 3)
+                    - (0 if is_adopt else 3)
+                )
+                _add_candidate(
+                    2,
+                    dto_step,
+                    verb=dto_verb,
+                    net_loc=est_dto_loc,
+                    net_classes=0 if is_adopt else 1,
+                    confidence_bonus=10 if is_adopt else 4,
+                )
         for grid, hoist_blocks in (
             (shared_grid, shared_member_hoists),
             (shared_method_grid, shared_method_hoists),
@@ -4548,12 +4601,15 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 )
                 if from_specs and sum(1 for spec in from_specs if spec not in phase1_dropped_specs) < 2:
                     continue
+                step_verb = step_tuple[0] if step_tuple else "extract-mixin"
+                is_adopt = step_verb == "adopt-mixin"
                 _add_candidate(
                     2,
                     step_tuple,
-                    verb=step_tuple[0] if step_tuple else "extract-mixin",
-                    net_loc=block.estimated_net_loc,
-                    net_classes=1,
+                    verb=step_verb,
+                    net_loc=block.estimated_net_loc - (3 if is_adopt else 0),
+                    net_classes=0 if is_adopt else 1,
+                    confidence_bonus=10 if is_adopt else 0,
                 )
 
         # Phase 3: Dead zero-caller suitcase methods (no unresolved external ABC base).
@@ -4602,8 +4658,10 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             "collapse-hollow-subclasses": 0,
             "push-enum-switch": 0,
             "merge-parallel-classes": 0,
+            "collapse-converter-chain": 0,
             "delete-member": 0,
             "inline-forwarder": 0,
+            "adopt-mixin": 0,
             "extract-mixin": 0,
         }
         steps: list[tuple[str, ...]] = []
@@ -4804,8 +4862,11 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             ]
             shared_member_hoists = [
                 block
-                for block in SharedDeclarations(index, MemberKind, scoped_classes).blocks(2)
-                if block.estimated_net_loc <= -10
+                for block in (
+                    *SharedDeclarations(index, MemberKind, scoped_classes).blocks(2),
+                    *SharedDeclarations(index, MethodKind, scoped_classes).blocks(1),
+                )
+                if block.estimated_net_loc <= -6
             ]
             dto_overlaps = find_dto_overlap_clusters(index, subtrees, target_filter="")
             converter_chains = find_converter_chains(index, subtrees, target_filter="")
@@ -4965,6 +5026,12 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         for conv in converter_chains:
             if conv.estimated_removable_loc <= 0:
                 continue
+            conv_next = (
+                f"nra codemod collapse-converter-chain --root {index.root} "
+                f"{index.relpath(conv.file_path)} {conv.local_qualname}"
+                if conv.file_path and conv.local_qualname
+                else parallel_paths_cmd
+            )
             _add_collapse(
                 "converter_chain",
                 conv.converter.rsplit(".", 1)[-1],
@@ -4972,7 +5039,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 -conv.estimated_removable_loc,
                 0,
                 f"{conv.source_type} -> {conv.target_type.rsplit('.', 1)[-1]} ({len(conv.copied_fields)} copied fields)",
-                parallel_paths_cmd,
+                conv_next,
             )
         for ph in phantom_abc_collapses:
             sib_refs, sib_repos = sibling_catalog.for_class(

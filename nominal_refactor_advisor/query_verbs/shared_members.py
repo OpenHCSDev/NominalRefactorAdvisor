@@ -30,7 +30,11 @@ from weakref import ReferenceType, finalize, ref
 
 from metaclass_registry import AutoRegisterMeta
 
-from nominal_refactor_advisor.codemod_arguments import ComposeBasesArguments, ExtractMixinArguments
+from nominal_refactor_advisor.codemod_arguments import (
+    AdoptMixinArguments,
+    ComposeBasesArguments,
+    ExtractMixinArguments,
+)
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_records import LabelledKind, QueryClassRecord
@@ -156,6 +160,58 @@ class SharedKind(LabelledKind, metaclass=AutoRegisterMeta):
     target_suffix: ClassVar[str] = "Mixin"
     default_min_classes: ClassVar[int] = 2
     header_overhead_loc: ClassVar[int] = 3
+
+    @classmethod
+    def existing_pure_owner(
+        cls,
+        index: RepositoryQueryIndex,
+        block: SharedBlock,
+        import_cache: dict[str, frozenset[str]],
+    ) -> str | None:
+        """Return a top-level class in `block.classes` declaring ONLY `block.declarations`
+        with no import cycle against the adopting classes (zero-new-class `adopt-mixin`)."""
+        decl_names = frozenset(d.name for d in block.declarations)
+        if not decl_names:
+            return None
+        candidates: list[tuple[int, int, str]] = []
+        for fqn in block.classes:
+            rec = index.classes_by_fqn.get(fqn)
+            if rec is None or "." in rec.local_qualname:
+                continue
+            own_non_dunder = frozenset(
+                m[0] for m in rec.members if not (m[0].startswith("__") and m[0].endswith("__"))
+            )
+            if own_non_dunder != decl_names:
+                continue
+            other_mods = {
+                index.classes_by_fqn[other].owner_module
+                for other in block.classes
+                if other != fqn and other in index.classes_by_fqn
+            } - {rec.owner_module}
+            if other_mods and (
+                SharedDeclarations.transitive_internal_imports_for(
+                    index, rec.owner_module, import_cache
+                )
+                & other_mods
+            ):
+                continue
+            if any(fqn in index.c3_mro(other) for other in block.classes if other != fqn):
+                continue
+            candidates.append((len(rec.resolved_bases), rec.stop_line - rec.start_line, fqn))
+        if not candidates:
+            return None
+        candidates.sort()
+        return candidates[0][2]
+
+    @classmethod
+    def preferred_destination_modules(
+        cls,
+        index: RepositoryQueryIndex,
+        declarations: tuple[Declaration, ...],
+    ) -> tuple[str, ...]:
+        """Existing owner modules checked before consumer modules for acyclic placement."""
+        del index, declarations
+        return ()
 
     @classmethod
     def estimated_net_loc(cls, class_count: int, declarations: tuple[Declaration, ...]) -> int:
@@ -344,6 +400,18 @@ class FieldKind(_MemberDeclarations):
         yield from super().declarations(index, record)
 
 
+_UNHOISTABLE_DUNDER_METHODS: frozenset[str] = frozenset(
+    {
+        "__init__",
+        "__new__",
+        "__post_init__",
+        "__init_subclass__",
+        "__class_getitem__",
+        "__prepare__",
+    }
+)
+
+
 class MethodKind(_MemberDeclarations):
     """Concrete methods: equal when name, decorators, parameters and body are equal."""
 
@@ -359,7 +427,7 @@ class MethodKind(_MemberDeclarations):
 
     @classmethod
     def compares(cls, name: str, is_function: bool, abstract: bool) -> bool:
-        return is_function and not abstract
+        return is_function and not abstract and name not in _UNHOISTABLE_DUNDER_METHODS
 
     @classmethod
     def text(cls, signature: str, body: str) -> str:
@@ -459,6 +527,31 @@ class BaseKind(SharedKind):
     _UNCOMPOSABLE_BASES: ClassVar[frozenset[str]] = frozenset(
         {"typing.Generic", "typing_extensions.Generic"}
     )
+
+    @classmethod
+    def existing_pure_owner(
+        cls,
+        index: RepositoryQueryIndex,
+        block: SharedBlock,
+        import_cache: dict[str, frozenset[str]],
+    ) -> str | None:
+        del index, block, import_cache
+        return None
+
+    @classmethod
+    def preferred_destination_modules(
+        cls,
+        index: RepositoryQueryIndex,
+        declarations: tuple[Declaration, ...],
+    ) -> tuple[str, ...]:
+        mods: list[str] = []
+        seen: set[str] = set()
+        for decl in declarations:
+            rec = index.classes_by_fqn.get(decl.text)
+            if rec is not None and rec.owner_module not in seen:
+                seen.add(rec.owner_module)
+                mods.append(rec.owner_module)
+        return tuple(mods)
 
     @classmethod
     def skips_covered_non_methods(
@@ -688,8 +781,9 @@ class SharedDeclarations:
         path = self.index.module_source_path(record.owner_module)
         return f'{path}:{record.local_qualname}'
 
-    def _transitive_internal_imports(
-        self,
+    @staticmethod
+    def transitive_internal_imports_for(
+        index: RepositoryQueryIndex,
         module_name: str,
         cache: dict[str, frozenset[str]],
     ) -> frozenset[str]:
@@ -698,7 +792,7 @@ class SharedDeclarations:
             return cached
         seen: set[str] = set()
         queue: deque[str] = deque()
-        start_mod = self.index.modules_by_name.get(module_name)
+        start_mod = index.modules_by_name.get(module_name)
         if start_mod is not None:
             for dep in start_mod.all_internal_imports:
                 if dep != module_name and dep not in seen:
@@ -706,7 +800,7 @@ class SharedDeclarations:
                     queue.append(dep)
         while queue:
             cur = queue.popleft()
-            mod = self.index.modules_by_name.get(cur)
+            mod = index.modules_by_name.get(cur)
             if mod is None:
                 continue
             for dep in mod.all_internal_imports:
@@ -743,47 +837,100 @@ class SharedDeclarations:
         used_names.add(candidate)
         return candidate
 
-    def _destination_and_ordered_sources(
-        self,
+    @classmethod
+    def choose_acyclic_destination(
+        cls,
+        index: RepositoryQueryIndex,
         classes: tuple[str, ...],
         target_name: str,
         import_cache: dict[str, frozenset[str]],
+        *,
+        preferred_modules: tuple[str, ...] = (),
     ) -> tuple[Path, tuple[str, ...]]:
+        def _sel(fqn: str) -> str:
+            rec = index.classes_by_fqn[fqn]
+            return f"{index.module_source_path(rec.owner_module)}:{rec.local_qualname}"
+
         by_module: dict[str, list[str]] = defaultdict(list)
         for fqn in classes:
-            by_module[self.index.classes_by_fqn[fqn].owner_module].append(fqn)
+            by_module[index.classes_by_fqn[fqn].owner_module].append(fqn)
         src_mods = frozenset(by_module)
         if len(src_mods) == 1:
             only_mod = next(iter(src_mods))
             return (
-                Path(self.index.module_source_path(only_mod)),
-                tuple(self._selector(fqn) for fqn in classes),
+                Path(index.module_source_path(only_mod)),
+                tuple(_sel(fqn) for fqn in classes),
             )
+        if preferred_modules:
+            pref_cycle_free = [
+                mod_name
+                for mod_name in preferred_modules
+                if mod_name in index.modules_by_name
+                and not (
+                    cls.transitive_internal_imports_for(index, mod_name, import_cache)
+                    & (src_mods - {mod_name})
+                )
+            ]
+            if pref_cycle_free:
+                anchor_mod = min(
+                    pref_cycle_free,
+                    key=lambda m: (
+                        0 if m in src_mods else 1,
+                        -len(by_module.get(m, ())),
+                        index.relpath(index.module_source_path(m)),
+                    ),
+                )
+                anchor_fqns = by_module.get(anchor_mod, [])
+                anchor_set = frozenset(anchor_fqns)
+                ordered_fqns = (*anchor_fqns, *(fqn for fqn in classes if fqn not in anchor_set))
+                return (
+                    Path(index.module_source_path(anchor_mod)),
+                    tuple(_sel(fqn) for fqn in ordered_fqns),
+                )
         cycle_free = [
             mod_name
             for mod_name in src_mods
-            if not (self._transitive_internal_imports(mod_name, import_cache) & (src_mods - {mod_name}))
+            if not (
+                cls.transitive_internal_imports_for(index, mod_name, import_cache)
+                & (src_mods - {mod_name})
+            )
         ]
         if cycle_free:
             anchor_mod = min(
                 cycle_free,
                 key=lambda m: (
                     -len(by_module[m]),
-                    self.index.relpath(self.index.module_source_path(m)),
+                    index.relpath(index.module_source_path(m)),
                 ),
             )
             anchor_fqns = by_module[anchor_mod]
             anchor_set = frozenset(anchor_fqns)
             ordered_fqns = (*anchor_fqns, *(fqn for fqn in classes if fqn not in anchor_set))
             return (
-                Path(self.index.module_source_path(anchor_mod)),
-                tuple(self._selector(fqn) for fqn in ordered_fqns),
+                Path(index.module_source_path(anchor_mod)),
+                tuple(_sel(fqn) for fqn in ordered_fqns),
             )
-        parent_dirs = [str(Path(self.index.module_source_path(m)).parent) for m in src_mods]
+        parent_dirs = [str(Path(index.module_source_path(m)).parent) for m in src_mods]
         common_dir = Path(os.path.commonpath(parent_dirs))
         return (
             common_dir / f"{_to_snake_module(target_name)}.py",
-            tuple(self._selector(fqn) for fqn in classes),
+            tuple(_sel(fqn) for fqn in classes),
+        )
+
+    def _destination_and_ordered_sources(
+        self,
+        classes: tuple[str, ...],
+        target_name: str,
+        import_cache: dict[str, frozenset[str]],
+        *,
+        preferred_modules: tuple[str, ...] = (),
+    ) -> tuple[Path, tuple[str, ...]]:
+        return self.choose_acyclic_destination(
+            self.index,
+            classes,
+            target_name,
+            import_cache,
+            preferred_modules=preferred_modules,
         )
 
     def chain_step_pairs(
@@ -812,9 +959,33 @@ class SharedDeclarations:
             cells = {(cls_fqn, decl) for cls_fqn in block.classes for decl in block.declarations}
             if cells & claimed_cells:
                 continue
+            pure_owner = self.kind.existing_pure_owner(self.index, block, import_cache)
+            if pure_owner is not None:
+                adopters = tuple(
+                    self._selector(fqn) for fqn in block.classes if fqn != pure_owner
+                )
+                if adopters:
+                    step = [
+                        AdoptMixinArguments.verb_name,
+                        "--base",
+                        self._selector(pure_owner),
+                        "--targets",
+                        *adopters,
+                        "--drop-member",
+                        ",".join(item.name for item in block.declarations),
+                    ]
+                    pairs.append((block, step))
+                    claimed_cells |= cells
+                    continue
             target_name = self._synthesize_target_name(block.declarations, used_names)
+            preferred_mods = self.kind.preferred_destination_modules(
+                self.index, block.declarations
+            )
             dest_path, ordered_sources = self._destination_and_ordered_sources(
-                block.classes, target_name, import_cache
+                block.classes,
+                target_name,
+                import_cache,
+                preferred_modules=preferred_mods,
             )
             pairs.append(
                 (

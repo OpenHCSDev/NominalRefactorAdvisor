@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import statistics
 import re
@@ -29,6 +30,8 @@ from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_verbs.base import (
     IndexRepoMap,
     MergedSiblingsQueryVerbMixin,
+    PlanEmittingQueryMixin,
+    _OptionalTargetQueryVerb,
 )
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import (
@@ -41,19 +44,28 @@ from nominal_refactor_advisor.query_records import (
     normalize_subtree_prefixes,
 )
 from nominal_refactor_advisor.query_report_rows import QueryReportRow
-from nominal_refactor_advisor.query_verbs.base import _OptionalTargetQueryVerb
+from nominal_refactor_advisor.query_verbs.shared_members import (
+    SharedDeclarations,
+    _UNHOISTABLE_DUNDER_METHODS,
+    _pascal_token,
+)
 from nominal_refactor_advisor.query_verbs.sinks import (
     SinkReach,
     _AllSinkCategory,
     _InterproceduralCallResolver,
 )
 from nominal_refactor_advisor.query_verbs.state_shapes import (
+    ConverterChainRow,
+    DtoOverlapCluster,
     StateShapeCluster,
     StateSlotGroup,
+    converter_chain_step,
+    dto_overlap_hoist_steps,
     find_converter_chains,
     find_dto_overlap_clusters,
     find_state_shape_clusters,
     find_value_type_restatements,
+    index_has_project_dataclass,
 )
 from nominal_refactor_advisor.query_verbs.structure import SymbolQueryVerb
 from nominal_refactor_advisor.role_suffixes import is_non_dunder_method
@@ -1138,7 +1150,9 @@ def _find_parallel_motif_clusters(
     return rows
 
 
-class ParallelPathsQueryVerb(MergedSiblingsQueryVerbMixin, _OptionalTargetQueryVerb):
+class ParallelPathsQueryVerb(
+    PlanEmittingQueryMixin, MergedSiblingsQueryVerbMixin, _OptionalTargetQueryVerb
+):
     verb_name = "parallel-paths"
     help_text = (
         "Cross-file (and --with cross-repo) unification clusterer with anti-unification "
@@ -1157,6 +1171,16 @@ class ParallelPathsQueryVerb(MergedSiblingsQueryVerbMixin, _OptionalTargetQueryV
         )
         cls.add_root_argument(parser)
         cls.add_scope_argument(parser, "Restrict scan to relative subtree prefix (repeatable)")
+        parser.add_argument(
+            "--emit-chain",
+            "--emit-plan",
+            dest="emit_plan",
+            action="store_true",
+            help=(
+                "Emit a JSON codemod chain plan for exact cross-module method clones, DTO field overlaps, "
+                "and dataclass converter chains consumable by `nra codemod chain --plan -`"
+            ),
+        )
         parser.add_argument(
             "--min-ops",
             type=int,
@@ -1236,6 +1260,133 @@ class ParallelPathsQueryVerb(MergedSiblingsQueryVerbMixin, _OptionalTargetQueryV
         )
 
     @classmethod
+    def emit_chain_steps(
+        cls,
+        index: RepositoryQueryIndex,
+        method_clusters: Sequence[_ParallelMethodCluster],
+        dto_overlaps: Sequence[DtoOverlapCluster],
+        converter_chains: Sequence[ConverterChainRow],
+        *,
+        limit: ResultLimit,
+    ) -> list[tuple[str, tuple[str, ...]]]:
+        """Build executable `(verb, argv)` chain steps for Track A exact clones & Track C DTOs."""
+        used_names: set[str] = {
+            record.local_qualname.rsplit(".", 1)[-1]
+            for record in index.classes_by_fqn.values()
+        }
+        import_cache: dict[str, frozenset[str]] = {}
+        steps: list[tuple[str, tuple[str, ...]]] = []
+        seen: set[tuple[str, ...]] = set()
+
+        has_proj = index_has_project_dataclass(index)
+        for conv in converter_chains:
+            if limit.full(len(steps)):
+                break
+            conv_step = converter_chain_step(index, conv, has_project_dataclass=has_proj)
+            if conv_step is not None and conv_step not in seen:
+                seen.add(conv_step)
+                steps.append(("collapse-converter-chain", conv_step))
+
+        for _dto, verb, dto_step in dto_overlap_hoist_steps(
+            index, dto_overlaps, import_cache=import_cache, used_names=used_names
+        ):
+            if limit.full(len(steps)):
+                break
+            if dto_step not in seen:
+                seen.add(dto_step)
+                steps.append((verb, dto_step))
+
+        for row in method_clusters:
+            if limit.full(len(steps)):
+                break
+            if row.avg_body_similarity < 0.95 or row.member_count < 2:
+                continue
+            if row.method in _UNHOISTABLE_DUNDER_METHODS:
+                continue
+            member_fqns = tuple(
+                fqn
+                for fqn, _loc in row.members
+                if (rec := index.classes_by_fqn.get(fqn)) is not None
+                and "." not in rec.local_qualname
+            )
+            if len(member_fqns) < 2:
+                continue
+            pure_owner: str | None = None
+            for fqn in member_fqns:
+                rec = index.classes_by_fqn[fqn]
+                own_non_dunder = frozenset(
+                    m[0] for m in rec.members if not (m[0].startswith("__") and m[0].endswith("__"))
+                )
+                if own_non_dunder != frozenset((row.method,)):
+                    continue
+                other_mods = {
+                    index.classes_by_fqn[other].owner_module
+                    for other in member_fqns
+                    if other != fqn
+                } - {rec.owner_module}
+                if other_mods and (
+                    SharedDeclarations.transitive_internal_imports_for(
+                        index, rec.owner_module, import_cache
+                    )
+                    & other_mods
+                ):
+                    continue
+                pure_owner = fqn
+                break
+            if pure_owner is not None:
+                owner_rec = index.classes_by_fqn[pure_owner]
+                owner_sel = (
+                    f"{index.module_source_path(owner_rec.owner_module)}:{owner_rec.local_qualname}"
+                )
+                adopters = tuple(
+                    f"{index.module_source_path(index.classes_by_fqn[f].owner_module)}:{index.classes_by_fqn[f].local_qualname}"
+                    for f in member_fqns
+                    if f != pure_owner
+                )
+                adopt_step: tuple[str, ...] = (
+                    "adopt-mixin",
+                    "--base",
+                    owner_sel,
+                    "--targets",
+                    *adopters,
+                    "--drop-member",
+                    row.method,
+                )
+                if adopt_step not in seen:
+                    seen.add(adopt_step)
+                    steps.append(("adopt-mixin", adopt_step))
+                continue
+
+            stem = _pascal_token(row.method) or "SharedMethod"
+            base_name = stem if stem.endswith("Mixin") else f"{stem}Mixin"
+            candidate = base_name
+            counter = 2
+            while candidate in used_names:
+                candidate = f"{base_name}{counter}"
+                counter += 1
+            used_names.add(candidate)
+            dest_path, ordered_sources = SharedDeclarations.choose_acyclic_destination(
+                index, member_fqns, candidate, import_cache
+            )
+            step_list = [
+                "extract-mixin",
+                "--members",
+                row.method,
+                "--from",
+                ",".join(ordered_sources),
+                "--to",
+                f"{dest_path}:{candidate}",
+            ]
+            if len(ordered_sources) >= 3:
+                step_list.append("--partial")
+            ext_step = tuple(step_list)
+            if ext_step not in seen:
+                seen.add(ext_step)
+                steps.append(("extract-mixin", ext_step))
+
+        return steps
+
+    @classmethod
     def execute(
         cls,
         index: RepositoryQueryIndex,
@@ -1295,6 +1446,21 @@ class ParallelPathsQueryVerb(MergedSiblingsQueryVerbMixin, _OptionalTargetQueryV
                 for row in converter_chains
                 if repo_map.classes_span_multiple_repos((row.source_type, row.target_type))
             ]
+        if bool(args.emit_plan):
+            emitted = cls.emit_chain_steps(
+                index, method_clusters, dto_overlaps, converter_chains, limit=limit
+            )
+            steps_list = [list(step) for _verb, step in emitted]
+            payload = {
+                "root": str(index.root),
+                "in_subtrees": list(subtrees),
+                "step_count": len(steps_list),
+                "steps": steps_list,
+                "chain_command": (
+                    f"nra codemod chain --root {index.root} --skip-unproved --fixpoint --plan -"
+                ),
+            }
+            return QueryResult.from_lines([json.dumps(payload, indent=2)], payload)
         new_keys: frozenset[str] = frozenset()
         if args.diff_base:
             with index.at_revision(args.diff_base) as base_index:

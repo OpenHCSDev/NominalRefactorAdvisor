@@ -6,6 +6,7 @@ import ast
 from collections.abc import Sequence
 from dataclasses import replace
 
+from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 from nominal_refactor_advisor.codemod_runtime import (
     CodemodSourceSnapshot,
     FindingRecipeEvaluation,
@@ -24,6 +25,7 @@ from nominal_refactor_advisor.refactors.class_base import (
     HoistSharedBaseOperation,
 )
 from nominal_refactor_advisor.refactors.class_member_authority import (
+    PromoteClassMembersToAncestorOperation,
     PromoteExactLeafMethodsToAncestorOperation,
 )
 from nominal_refactor_advisor.refactors.collapse_shadow_enum import (
@@ -48,6 +50,13 @@ from nominal_refactor_advisor.refactors.restated_fact_recipes import (
 from nominal_refactor_advisor.refactors.semantic_overlap_method import (
     SemanticOverlapMethodFindingRecipeSynthesizer,
 )
+from nominal_refactor_advisor.refactors.sibling_overrides import (
+    LiftSiblingOverrideOperation,
+)
+from nominal_refactor_advisor.refactors.sibling_predicate import (
+    ExtractSiblingPredicateHelperOperation,
+    _ClassNodeLocator,
+)
 
 _INERT_BASES: frozenset[str] = frozenset(
     {
@@ -61,6 +70,35 @@ _INERT_BASES: frozenset[str] = frozenset(
         "Protocol",
     }
 )
+
+
+class _DirectMethodFinder(ShallowAstNodeProbe):
+    """Locate one direct `def`/`async def` statement in a class body without `isinstance`."""
+
+    def __init__(self, method_name: str) -> None:
+        self._method_name = method_name
+        self.matched: ast.FunctionDef | ast.AsyncFunctionDef | None = None
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        if node.name == self._method_name:
+            self.matched = node
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        if node.name == self._method_name:
+            self.matched = node
+
+    @classmethod
+    def find(
+        cls,
+        class_node: ast.ClassDef,
+        method_name: str,
+    ) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+        finder = cls(method_name)
+        for stmt in class_node.body:
+            finder.visit(stmt)
+            if finder.matched is not None:
+                return finder.matched
+        return None
 
 
 def _class_qualname(symbol: str) -> str:
@@ -231,6 +269,7 @@ class SiblingHierarchyHoistFindingRecipeSynthesizer(
     def target_detector_types(cls) -> tuple[type[IssueDetector], ...]:
         return _registered_detectors(
             "sibling_method_duplication",
+            "near_duplicate_template_block",
             "under_hoisted_capability",
             "repeated_base_bundle",
         )
@@ -249,10 +288,15 @@ class SiblingHierarchyHoistFindingRecipeSynthesizer(
         family_index = snapshot.required_class_family_index
         index = snapshot.overlap_class_index
         resolved_syms: list[str] = []
+        evidence_methods: set[str] = set()
         for loc in finding.evidence:
-            sym = index.symbol_for(
-                file_path=loc.file_path, qualname=_class_qualname(loc.symbol)
-            )
+            owner_cand = _class_qualname(loc.symbol)
+            if "." in loc.symbol:
+                evidence_methods.add(loc.symbol.rpartition(".")[2])
+            if owner_cand in family_index.classes_by_symbol:
+                sym: str | None = owner_cand
+            else:
+                sym = index.symbol_for(file_path=loc.file_path, qualname=owner_cand)
             if sym is not None and sym in family_index.classes_by_symbol:
                 if sym not in resolved_syms:
                     resolved_syms.append(sym)
@@ -309,18 +353,150 @@ class SiblingHierarchyHoistFindingRecipeSynthesizer(
             key=lambda a: len(family_index.ancestor_symbols(a)),
         )
         ancestor_cls = family_index.classes_by_symbol[ancestor_sym]
+        ancestor_target = SourceRewriteTarget.for_symbol(
+            ancestor_cls.file_path, ancestor_cls.qualname
+        )
         promote_op = PromoteExactLeafMethodsToAncestorOperation(
-            target=SourceRewriteTarget.for_symbol(ancestor_cls.file_path, ancestor_cls.qualname),
+            target=ancestor_target,
             rationale=(
                 f"Promote duplicated sibling methods onto common ancestor "
                 f"`{ancestor_cls.qualname}`."
             ),
         )
-        return _prove_operations_recipe(
+        promoted = _prove_operations_recipe(
             self,
             recipe_id=f"{finding.stable_id}-hoist-to-common-ancestor",
             reason=f"Promote duplicated sibling members to `{ancestor_cls.qualname}`.",
             operations=(promote_op,),
+            context=context,
+        )
+        if promoted.status.candidate or len(evidence_methods) != 1:
+            return promoted
+        shared_method = next(iter(evidence_methods))
+        lift_op = LiftSiblingOverrideOperation(
+            target=ancestor_target,
+            member_name=shared_method,
+            rationale=(
+                f"Lift duplicated sibling method `{shared_method}` onto `{ancestor_cls.qualname}`."
+            ),
+        )
+        lifted = _prove_operations_recipe(
+            self,
+            recipe_id=f"{finding.stable_id}-lift-sibling-method",
+            reason=f"Lift duplicated sibling method `{shared_method}` onto `{ancestor_cls.qualname}`.",
+            operations=(lift_op,),
+            context=context,
+        )
+        if lifted.status.candidate:
+            return lifted
+
+        # Soundness check (Paper1 H <= R_req, Paper4 Thm 2.6): only hoist onto
+        # `ancestor_cls` when every evidence sibling defines an AST-identical
+        # `shared_method`, `ancestor_cls` does not already declare it, and every
+        # other descendant of `ancestor_cls` either inherits from a participating
+        # sibling or already declares its own `shared_method`.
+        compact_index = snapshot.compact_class_index
+        compact_ancestor = compact_index.class_for(ancestor_sym)
+        if compact_ancestor is None or shared_method in compact_ancestor.direct_declared_member_names:
+            return promoted
+        resolved_set = frozenset(resolved_syms)
+        for desc_sym in compact_index.descendant_symbols(ancestor_sym):
+            if desc_sym in resolved_set:
+                continue
+            desc_cls = compact_index.class_for(desc_sym)
+            if desc_cls is None:
+                return promoted
+            if shared_method in desc_cls.direct_declared_member_names:
+                continue
+            if not any(anc in resolved_set for anc in compact_index.ancestor_symbols(desc_sym)):
+                return promoted
+
+        method_dumps: set[str] = set()
+        promote_ops: list[RefactorRecipeOperation] = []
+        for sym in resolved_syms:
+            sib_cls = family_index.classes_by_symbol[sym]
+            sib_parsed = snapshot.parsed_module_for_source_path(sib_cls.file_path)
+            sib_node = _ClassNodeLocator.find(sib_parsed.module, sib_cls.qualname)
+            if sib_node is None:
+                return promoted
+            method_node = _DirectMethodFinder.find(sib_node, shared_method)
+            if method_node is None:
+                return promoted
+            method_dumps.add(ast.dump(method_node, include_attributes=False))
+            promote_ops.append(
+                PromoteClassMembersToAncestorOperation(
+                    target=SourceRewriteTarget.for_symbol(sib_cls.file_path, sib_cls.qualname),
+                    destination=ancestor_target,
+                    member_names=(shared_method,),
+                    rationale=(
+                        f"Promote identical sibling method `{shared_method}` from "
+                        f"`{sib_cls.qualname}` onto `{ancestor_cls.qualname}`."
+                    ),
+                )
+            )
+        if len(method_dumps) != 1:
+            return promoted
+        coalesced = _prove_operations_recipe(
+            self,
+            recipe_id=f"{finding.stable_id}-promote-identical-sibling-method",
+            reason=(
+                f"Promote identical sibling method `{shared_method}` onto "
+                f"`{ancestor_cls.qualname}`."
+            ),
+            operations=tuple(promote_ops),
+            context=context,
+        )
+        return coalesced if coalesced.status.candidate else promoted
+
+
+class RepeatedSiblingPredicateFindingRecipeSynthesizer(
+    FindingEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    ClassFamilyAuthorityConcept,
+):
+    """Extract a repeated non-trivial boolean predicate across >=3 sibling methods onto one class helper."""
+
+    @classmethod
+    def target_detector_types(cls) -> tuple[type[IssueDetector], ...]:
+        return _registered_detectors("repeated_sibling_predicate")
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None or not finding.evidence:
+            return self.rejected_evaluation(
+                "repeated sibling predicate extraction requires source context and evidence",
+                (NeededInput.PROOF,),
+            )
+        snapshot = context.execution_snapshot()
+        family_index = snapshot.required_class_family_index
+        index = snapshot.overlap_class_index
+        first_loc = finding.evidence[0]
+        owner_cand = _class_qualname(first_loc.symbol)
+        if owner_cand in family_index.classes_by_symbol:
+            cls_sym: str | None = owner_cand
+        else:
+            cls_sym = index.symbol_for(file_path=first_loc.file_path, qualname=owner_cand)
+        if cls_sym is None or cls_sym not in family_index.classes_by_symbol:
+            return self.rejected_evaluation(
+                f"owning class for `{first_loc.symbol}` not resolved in current source snapshot",
+                (NeededInput.PROOF,),
+            )
+        cls_rec = family_index.classes_by_symbol[cls_sym]
+        op = ExtractSiblingPredicateHelperOperation(
+            target=SourceRewriteTarget.for_symbol(cls_rec.file_path, cls_rec.qualname),
+            predicate_key="",
+            rationale=(
+                f"Extract repeated sibling predicate on `{cls_rec.qualname}` into one shared helper."
+            ),
+        )
+        return _prove_operations_recipe(
+            self,
+            recipe_id=f"{finding.stable_id}-extract-sibling-predicate",
+            reason=f"Extract repeated sibling predicate onto `{cls_rec.qualname}`.",
+            operations=(op,),
             context=context,
         )
 

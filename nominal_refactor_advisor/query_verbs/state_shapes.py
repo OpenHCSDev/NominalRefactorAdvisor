@@ -37,6 +37,10 @@ from nominal_refactor_advisor.query_records import (
     matches_subtrees,
 )
 from nominal_refactor_advisor.query_report_rows import QueryReportRow, TextReportRow
+from nominal_refactor_advisor.query_verbs.shared_members import (
+    SharedDeclarations,
+    _pascal_token,
+)
 
 _CAMEL_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z0-9]+")
 _MIN_SHARED_WORDS = 2
@@ -762,13 +766,25 @@ class ConverterChainRow(QueryReportRow):
     target_type: str
     copied_fields: tuple[str, ...]
     estimated_removable_loc: int
+    file_path: str = ""
+    local_qualname: str = ""
+
+    def chain_step(self) -> tuple[str, ...] | None:
+        if not self.file_path or not self.local_qualname:
+            return None
+        return ("collapse-converter-chain", self.file_path, self.local_qualname)
 
     def lines(self) -> list[str]:
-        return [
+        out = [
             f"  [converter_chain] {self.converter} ({self.location}): {self.source_type} -> {self.target_type}  "
             f"({len(self.copied_fields)} copied field(s), ~-{self.estimated_removable_loc} prod LOC)",
             f"    fields: {', '.join(self.copied_fields[:8])}",
         ]
+        if self.file_path and self.local_qualname:
+            out.append(
+                f"    Next: nra codemod collapse-converter-chain {self.file_path} {self.local_qualname}"
+            )
+        return out
 
 
 def _is_typed_dict_class(raw_bases: Sequence[str], resolved_bases: Sequence[str]) -> bool:
@@ -1258,7 +1274,7 @@ def find_converter_chains(
         )
         calls_by_path = {src_path: facts_by_path[src_path][1] for src_path, _imp, _rel in scoped_modules}
 
-    for src_path, _import_name, rel_path in scoped_modules:
+    for src_path, import_name, rel_path in scoped_modules:
         matched_fns: set[int] = set()
         for fn_id, conv_fqn, fn_lineno, fn_end_lineno, leaf_name, source_label, copied in calls_by_path[src_path]:
             if fn_id in matched_fns or len(copied) < min_copied_fields:
@@ -1274,6 +1290,7 @@ def find_converter_chains(
                 continue
             matched_fns.add(fn_id)
             est_loc = max(fn_end_lineno - fn_lineno + 1, len(copied) + 2)
+            local_qn = conv_fqn.removeprefix(f"{import_name}.")
             rows.append(
                 ConverterChainRow(
                     location=f"{rel_path}:{fn_lineno}",
@@ -1282,8 +1299,158 @@ def find_converter_chains(
                     target_type=target_fqn,
                     copied_fields=copied,
                     estimated_removable_loc=est_loc,
+                    file_path=src_path,
+                    local_qualname=local_qn,
                 )
             )
 
     rows.sort(key=lambda r: (-r.estimated_removable_loc, -len(r.copied_fields), r.location))
     return rows
+
+
+def index_has_project_dataclass(index: RepositoryQueryIndex) -> bool:
+    """True when `python_introspect` is imported in `index` or declared in pyproject.toml."""
+    for mod in index.modules:
+        if any(
+            target == "python_introspect" or target.startswith("python_introspect.")
+            for _alias, target in mod.top_import_bindings
+        ):
+            return True
+    checked: set[Path] = set()
+    root = index.root
+    for parent in (root, *root.parents[:3]):
+        pyproject = parent / "pyproject.toml"
+        if pyproject in checked:
+            continue
+        checked.add(pyproject)
+        if pyproject.is_file():
+            try:
+                text = pyproject.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            if "python-introspect" in text or "python_introspect" in text:
+                return True
+    return False
+
+
+def converter_chain_step(
+    index: RepositoryQueryIndex,
+    row: ConverterChainRow,
+    *,
+    has_project_dataclass: bool,
+) -> tuple[str, ...] | None:
+    """Emit a `collapse-converter-chain` argv tuple when the converter is viable in `index`."""
+    step = row.chain_step()
+    if step is None:
+        return None
+    target_short = row.target_type.rsplit(".", 1)[-1]
+    if row.source_type == target_short or has_project_dataclass:
+        return step
+    return None
+
+
+def dto_overlap_hoist_steps(
+    index: RepositoryQueryIndex,
+    dto_overlaps: Sequence[DtoOverlapCluster],
+    *,
+    import_cache: dict[str, frozenset[str]],
+    used_names: set[str],
+    min_shared: int = 3,
+) -> list[tuple[DtoOverlapCluster, str, tuple[str, ...]]]:
+    """Emit `(cluster, verb, step_args)` for overlapping dataclass DTOs via `adopt-mixin` or `extract-mixin`."""
+    results: list[tuple[DtoOverlapCluster, str, tuple[str, ...]]] = []
+    claimed_classes: set[str] = set()
+    for dto in dto_overlaps:
+        shared_names = tuple(
+            label.split(":", 1)[0].strip()
+            for label in dto.shared_fields
+            if label.split(":", 1)[0].strip()
+        )
+        if len(shared_names) < min_shared:
+            continue
+        shared_set = frozenset(shared_names)
+        # Keep top-level standard dataclasses in a single frozen-compatibility bucket that directly declare all shared fields.
+        by_frozen: dict[bool, list[str]] = defaultdict(list)
+        for cls_fqn in dto.classes:
+            if cls_fqn in claimed_classes:
+                continue
+            rec = index.classes_by_fqn.get(cls_fqn)
+            if rec is None:
+                continue
+            if not rec.is_dataclass_class or "." in rec.local_qualname:
+                continue
+            own_field_names = {df[0] for df in rec.dataclass_fields}
+            if not shared_set.issubset(own_field_names):
+                continue
+            by_frozen[rec.is_frozen].append(cls_fqn)
+        group = max(by_frozen.values(), key=len, default=[])
+        if len(group) < 2:
+            continue
+        group_tuple = tuple(sorted(group))
+        # Prefer zero-new-class `adopt-mixin` when one member already owns ONLY those exact shared fields.
+        pure_owner: str | None = None
+        for fqn in group_tuple:
+            rec = index.classes_by_fqn[fqn]
+            own_non_dunder = frozenset(
+                m[0] for m in rec.members if not (m[0].startswith("__") and m[0].endswith("__"))
+            )
+            if own_non_dunder != shared_set:
+                continue
+            other_mods = {
+                index.classes_by_fqn[other].owner_module for other in group_tuple if other != fqn
+            } - {rec.owner_module}
+            if other_mods and (
+                SharedDeclarations.transitive_internal_imports_for(
+                    index, rec.owner_module, import_cache
+                )
+                & other_mods
+            ):
+                continue
+            pure_owner = fqn
+            break
+        if pure_owner is not None:
+            owner_rec = index.classes_by_fqn[pure_owner]
+            owner_sel = f"{index.module_source_path(owner_rec.owner_module)}:{owner_rec.local_qualname}"
+            adopters = tuple(
+                f"{index.module_source_path(index.classes_by_fqn[f].owner_module)}:{index.classes_by_fqn[f].local_qualname}"
+                for f in group_tuple
+                if f != pure_owner
+            )
+            step: tuple[str, ...] = (
+                "adopt-mixin",
+                "--base",
+                owner_sel,
+                "--targets",
+                *adopters,
+                "--drop-member",
+                ",".join(shared_names),
+            )
+            results.append((dto, "adopt-mixin", step))
+            claimed_classes.update(group_tuple)
+            continue
+
+        stem = "".join(_pascal_token(n) for n in shared_names[:2]) or "SharedDto"
+        base_name = stem if stem.endswith("Fields") else f"{stem}Fields"
+        candidate = base_name
+        counter = 2
+        while candidate in used_names:
+            candidate = f"{base_name}{counter}"
+            counter += 1
+        used_names.add(candidate)
+        dest_path, ordered_sources = SharedDeclarations.choose_acyclic_destination(
+            index, group_tuple, candidate, import_cache
+        )
+        step_list = [
+            "extract-mixin",
+            "--members",
+            ",".join(shared_names),
+            "--from",
+            ",".join(ordered_sources),
+            "--to",
+            f"{dest_path}:{candidate}",
+        ]
+        if len(ordered_sources) >= 3:
+            step_list.append("--partial")
+        results.append((dto, "extract-mixin", tuple(step_list)))
+        claimed_classes.update(group_tuple)
+    return results

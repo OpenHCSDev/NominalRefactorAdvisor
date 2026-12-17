@@ -301,8 +301,17 @@ class _DirectBaseIntrospectionCollector(ast.NodeVisitor):
         self._module_name = module_name
         self._class_stack: list[str] = []
         self._classmethod_cls_param = ""
-        self._recursive_subclasses_fn = False
+        self._current_fn: ast.FunctionDef | ast.AsyncFunctionDef | None = None
+        self._recursive_subclasses_fn: bool | None = None
         self.sites: list[DirectBaseIntrospectionSite] = []
+
+    def _in_recursive_subclasses_fn(self) -> bool:
+        if self._recursive_subclasses_fn is None:
+            fn = self._current_fn
+            self._recursive_subclasses_fn = (
+                False if fn is None else self._function_is_recursive_subclasses_walker(fn)
+            )
+        return self._recursive_subclasses_fn
 
     @staticmethod
     def _function_is_recursive_subclasses_walker(
@@ -341,16 +350,19 @@ class _DirectBaseIntrospectionCollector(ast.NodeVisitor):
 
     def _visit_fn(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         prev_cls_param = self._classmethod_cls_param
+        prev_fn = self._current_fn
         prev_recursive = self._recursive_subclasses_fn
         self._classmethod_cls_param = ""
         if self._class_stack and self._is_classmethod_def(node):
             if node.args.args:
                 self._classmethod_cls_param = node.args.args[0].arg
-        self._recursive_subclasses_fn = self._function_is_recursive_subclasses_walker(node)
+        self._current_fn = node
+        self._recursive_subclasses_fn = None
         try:
             self.generic_visit(node)
         finally:
             self._classmethod_cls_param = prev_cls_param
+            self._current_fn = prev_fn
             self._recursive_subclasses_fn = prev_recursive
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
@@ -400,9 +412,9 @@ class _DirectBaseIntrospectionCollector(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Call(self, node: ast.Call) -> None:
-        if not self._recursive_subclasses_fn:
-            match node:
-                case ast.Call(func=ast.Attribute(value=recv, attr="__subclasses__")):
+        match node:
+            case ast.Call(func=ast.Attribute(value=recv, attr="__subclasses__")):
+                if not self._in_recursive_subclasses_fn():
                     self._record_target(
                         recv, node.lineno, node, "enumerates direct `__subclasses__()`"
                     )
@@ -418,6 +430,25 @@ def collect_direct_base_introspection_sites(
     collector = _DirectBaseIntrospectionCollector(module_name)
     collector.visit(tree)
     return tuple(collector.sites)
+
+
+def _snapshot_direct_base_introspection_sites(
+    snapshot: CodemodSourceSnapshot,
+) -> tuple[tuple[ParsedModule, tuple[DirectBaseIntrospectionSite, ...]], ...]:
+    """Cached repository-wide `__bases__`/`__subclasses__` introspection sites for one snapshot."""
+    return snapshot.retained_operation_derivation(
+        (_DirectBaseIntrospectionCollector, "snapshot_sites"),
+        lambda: tuple(
+            (
+                parsed,
+                collect_direct_base_introspection_sites(
+                    parsed.module, module_name=parsed.module_name
+                ),
+            )
+            for parsed in snapshot.parsed_modules
+            if "__bases__" in parsed.source or "__subclasses__" in parsed.source
+        ),
+    )
 
 
 def _direct_base_introspection_refusals(
@@ -436,12 +467,8 @@ def _direct_base_introspection_refusals(
 
     refusals: list[NeedsInput] = []
     seen_keys: set[tuple[str, int, str]] = set()
-    for parsed in snapshot.parsed_modules:
-        if "__bases__" not in parsed.source and "__subclasses__" not in parsed.source:
-            continue
-        for site in collect_direct_base_introspection_sites(
-            parsed.module, module_name=parsed.module_name
-        ):
+    for parsed, sites in _snapshot_direct_base_introspection_sites(snapshot):
+        for site in sites:
             for sym in site.matched_bundle_symbols(
                 readers=readers,
                 parsed=parsed,
@@ -1199,29 +1226,60 @@ class ComposeBasesOperation(RelocationStep, RepositorySourceReprovedOperation):
         snapshot: CodemodSourceSnapshot,
         original_error: NeedsInput,
     ) -> tuple[NominalSourceEdit, ...]:
-        anchor: SourceRewriteTarget | None = None
-        clean: list[SourceRewriteTarget] = []
-        skipped: list[tuple[str, str]] = []
-        for idx, candidate in enumerate(self.sources):
-            for partner in self.sources[idx + 1 :]:
-                pair_op = self._with_subset((candidate, partner))
-                try:
-                    pair_op._execute_full(snapshot)
-                except NeedsInput:
-                    continue
-                anchor = candidate
-                break
-            if anchor is not None:
-                break
-        if anchor is None:
+        bundle_set = frozenset(self.bases)
+        if len(bundle_set) < 2:
             raise original_error
+        # Bundle-wide introspection refusals fail identically for every subset.
+        NeedsInput.refuse_all(_direct_base_introspection_refusals(snapshot, bundle_set))
+
+        # Partition sources by (base_order, generic_type_args) in O(N) instead of O(N^2).
+        groups: dict[
+            tuple[tuple[str, ...], tuple[tuple[str, str], ...]],
+            list[SourceRewriteTarget],
+        ] = {}
+        skipped: list[tuple[str, str]] = []
         for source in self.sources:
-            if source == anchor:
-                clean.append(source)
-                continue
-            pair_op = self._with_subset((anchor, source))
             try:
-                pair_op._execute_full(snapshot)
+                overlap = OverlapClass.require(snapshot, source)
+                listed = ListedBases.of(snapshot, overlap)
+                order = listed.bundle_order(bundle_set)
+                local_refs = listed.bundle_local_type_param_refs(bundle_set)
+                if local_refs:
+                    raise NeedsInput(
+                        f"uses class type parameter(s) {', '.join(local_refs)} in composed generic base",
+                        NeededInput.SOURCE_CHANGE,
+                    )
+                type_args = listed.bundle_type_args(bundle_set)
+            except NeedsInput as exc:
+                skipped.append((source.qualname or str(source), str(exc)))
+                continue
+            groups.setdefault((order, type_args), []).append(source)
+
+        best_group = max(groups.values(), key=len, default=[])
+        if len(best_group) < 2:
+            raise original_error
+        # Re-check each source in the largest compatible group once against a single simulated composite.
+        seed_op = self._with_subset(tuple(best_group[:2]))
+        seed_bundle = seed_op.bundle(snapshot)
+        seed_bundle.require_inert_creation(snapshot, composite_name=self.composite_name)
+        seed_placement = seed_op.placement(snapshot)
+        composite = SourceRewriteTarget.for_symbol(
+            seed_placement.destination_path,
+            self.composite_name,
+        )
+        post_decl_steps = seed_placement.steps(seed_op.declaration(snapshot), ())
+        post_decl_state = in_order_states(
+            snapshot, post_decl_steps, f"compose-{self.composite_name}-probe"
+        )[-1]
+        clean: list[SourceRewriteTarget] = []
+        for source in best_group:
+            rebase_op = RebaseOntoCompositeOperation(
+                target=source,
+                composite=composite,
+                bases=seed_bundle.order,
+            )
+            try:
+                rebase_op.source_edits_from_snapshot(post_decl_state)
             except NeedsInput as exc:
                 skipped.append((source.qualname or str(source), str(exc)))
             else:

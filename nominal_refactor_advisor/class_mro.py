@@ -77,14 +77,22 @@ type parameters its subclass's `__orig_bases__` name, which a base declaring
 none leaves as they were."""
 
 _NATIVE_MRO_BASE_BY_NAME: dict[str, NativeMroBase] = {
-    member.value: member for member in NativeMroBase
+    **{member.value: member for member in NativeMroBase},
+    "object": NativeMroBase.OBJECT,
 }
 _NATIVE_MRO_BASE_BY_TYPE: dict[type, NativeMroBase] = {
     member.python_type: member for member in NativeMroBase
 }
 _NAMESPACE_READ_NATIVE_BY_NAME: dict[str, type] = {
-    f"{native.__module__}.{native.__qualname__}": native
-    for native in NAMESPACE_READ_NATIVES
+    **{
+        f"{native.__module__}.{native.__qualname__}": native
+        for native in NAMESPACE_READ_NATIVES
+    },
+    **{
+        native.__qualname__: native
+        for native in NAMESPACE_READ_NATIVES
+        if builtins.__dict__.get(native.__qualname__) is native
+    },
 }
 _NATIVE_ROOT_TYPE_BY_NAME: dict[str, type] = {
     **{name: member.python_type for name, member in _NATIVE_MRO_BASE_BY_NAME.items()},
