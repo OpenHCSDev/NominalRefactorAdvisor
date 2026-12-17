@@ -7,6 +7,7 @@ import ast
 from collections import Counter, defaultdict, deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+import gc
 import hashlib
 from importlib.metadata import PackageNotFoundError, version as package_version
 import json
@@ -172,6 +173,7 @@ from nominal_refactor_advisor.ast_projection import ExpressionReference, Shallow
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactIndexedClass,
+    CompactModuleClassProjectionFamily,
 )
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.class_index import CompactRepositoryPublicExposureIndex
@@ -4971,11 +4973,23 @@ def run_diff_base_analysis(
                                 _normalize_finding_paths(finding, repo_root)
                                 for finding in head_findings_raw
                             )
-                            head_class_index_holder.index()
+                            if preloaded_normalized_base is not None or base_scope is None:
+                                head_class_index_holder.index()
+                        base_shared_ids = (
+                            frozenset(id(module) for module in base_modules.modules)
+                            if preloaded_normalized_base is None and base_scope is not None
+                            else frozenset()
+                        )
+                        head_keep_shared = (CompactModuleClassProjectionFamily,)
                         for module in head_modules.modules:
-                            if _relative_posix(str(module.path), repo_root) not in changed_file_set:
-                                module.release_transient_ast_caches()
+                            module.release_transient_ast_caches()
+                            if preloaded_normalized_base is None and base_scope is not None:
+                                if id(module) in base_shared_ids:
+                                    module.release_family_batches(keep=head_keep_shared)
+                                else:
+                                    module.release_family_batches()
                         if preloaded_normalized_base is None and base_scope is not None:
+                            gc.collect()
                             release_process_heap_pages()
                     head_seconds = round(
                         head_preparation_seconds + time.perf_counter() - t_head_analysis, 3,
@@ -5038,8 +5052,11 @@ def run_diff_base_analysis(
                                         carry_forward_findings=base_carry_forward,
                                     )
                                 for module in base_modules.modules:
-                                    if _relative_posix(str(module.path), repo_root) not in changed_file_set:
-                                        module.release_transient_ast_caches()
+                                    module.release_transient_ast_caches()
+                                    module.release_family_batches(
+                                        keep=(CompactModuleClassProjectionFamily,)
+                                    )
+                                gc.collect()
                                 release_process_heap_pages()
                                 if len(missing_labels) == 1:
                                     return {

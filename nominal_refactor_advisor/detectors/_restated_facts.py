@@ -2188,26 +2188,27 @@ class DeadModuleDetector(
                 name != other_mod and leaf_by_name[name] in src for name in remaining
             ):
                 continue
-            for stmt in other.module.body:
-                match stmt:
-                    case ast.Import(names=aliases):
-                        for alias in aliases:
-                            if alias.name in remaining and alias.name != other_mod:
-                                remaining.discard(alias.name)
-                    case ast.ImportFrom(module=raw_mod, level=level, names=aliases):
-                        resolved = (
-                            other.module_path_identity.resolve_import_from_module(
-                                imported_module=raw_mod,
-                                level=level,
-                            )
-                        )
-                        if resolved:
-                            if resolved in remaining and resolved != other_mod:
-                                remaining.discard(resolved)
+            with other.transient_ast() as tree:
+                for stmt in tree.body:
+                    match stmt:
+                        case ast.Import(names=aliases):
                             for alias in aliases:
-                                cand = f"{resolved}.{alias.name}"
-                                if cand in remaining and cand != other_mod:
-                                    remaining.discard(cand)
+                                if alias.name in remaining and alias.name != other_mod:
+                                    remaining.discard(alias.name)
+                        case ast.ImportFrom(module=raw_mod, level=level, names=aliases):
+                            resolved = (
+                                other.module_path_identity.resolve_import_from_module(
+                                    imported_module=raw_mod,
+                                    level=level,
+                                )
+                            )
+                            if resolved:
+                                if resolved in remaining and resolved != other_mod:
+                                    remaining.discard(resolved)
+                                for alias in aliases:
+                                    cand = f"{resolved}.{alias.name}"
+                                    if cand in remaining and cand != other_mod:
+                                        remaining.discard(cand)
         if not remaining:
             return []
         # Fast pass 2: any other module naming/importing remaining candidates via

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import gc
 import hashlib
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
@@ -18,6 +19,8 @@ from nominal_refactor_advisor.ast_tools import (
     ParsedModule,
     ParsedModuleFact,
     PythonModulePathAuthority,
+    flush_family_sqlite_stores,
+    release_process_heap_pages,
 )
 from nominal_refactor_advisor.collection_algebra import (
     UniqueIdentityIndexAuthority,
@@ -147,7 +150,7 @@ class AstTargetNodeKind(StrEnum):
         return self.is_function or self.is_method
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SourceFileDigest(DataclassJsonReport):
     """Stable source id for one parsed file."""
 
@@ -174,7 +177,7 @@ class SourceFileDigest(DataclassJsonReport):
         return self.module_path_identity.is_package_init
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AstTargetDigest(DataclassJsonReport):
     """Stable AST target address for one module, class, function, or method."""
 
@@ -218,7 +221,7 @@ class AstTargetDigest(DataclassJsonReport):
         return tuple(dict.fromkeys((self.qualname, self.name)))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EvidenceDigest(DataclassJsonReport):
     """Stable source-address row for one finding evidence coordinate."""
 
@@ -1077,8 +1080,16 @@ class SourceIndexBuildAuthority:
             AstTargetDigestFamily,
         )
         targets: list[AstTargetDigest] = []
+        cold_parsed = 0
         for module, file_digest in zip(self.modules, files, strict=True):
+            had_ast = "module" in module.__dict__
+            had_batch = module.has_family_batch(AstTargetDigestFamily)
             cached = module.family_batch(AstTargetDigestFamily).items
+            if not had_ast and "module" in module.__dict__:
+                module.release_transient_ast_caches()
+                cold_parsed += 1
+            if not had_batch:
+                module.release_family_batch(AstTargetDigestFamily)
             if cached and cached[0].file_id != file_digest.file_id:
                 file_id = file_digest.file_id
                 file_path = file_digest.file_path
@@ -1106,6 +1117,14 @@ class SourceIndexBuildAuthority:
                 )
             else:
                 targets.extend(cached)
+            if cold_parsed and cold_parsed % 128 == 0:
+                flush_family_sqlite_stores()
+                gc.collect()
+                release_process_heap_pages()
+        if cold_parsed >= 32:
+            flush_family_sqlite_stores()
+            gc.collect()
+            release_process_heap_pages()
         source_index = SourceIndex(
             files=files,
             ast_targets=tuple(targets),

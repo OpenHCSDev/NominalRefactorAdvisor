@@ -464,8 +464,9 @@ def _collect_enum_member_values(
         if "class " not in source or not any(base in source for base in _ENUM_BASE_NAMES):
             continue
         collector = _ModuleEnumCollector(mod.module_name, enum_values)
-        for stmt in mod.module.body:
-            collector.visit(stmt)
+        with mod.transient_ast() as tree:
+            for stmt in tree.body:
+                collector.visit(stmt)
     return enum_values
 
 

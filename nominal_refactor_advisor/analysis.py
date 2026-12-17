@@ -131,6 +131,7 @@ from nominal_refactor_advisor.declared_receivers import (
 from nominal_refactor_advisor.resident_store import (
     ExecutionCancelToken,
     ResidentRepoStore,
+    ResidentWeightedValue,
 )
 from nominal_refactor_advisor.deadline import scan_deadline_checkpoint
 from nominal_refactor_advisor.dependency_invalidation import (
@@ -194,13 +195,17 @@ def _initialize_module_family_prewarm_worker(
 
 def _collect_missing_module_families(
     task: tuple[int, tuple[type[CollectedFamily], ...]],
-) -> tuple[int, dict[type[CollectedFamily], tuple[tuple[object, ...], str | None]]]:
+) -> tuple[
+    int,
+    dict[type[CollectedFamily], tuple[tuple[object, ...], str | None, int]],
+]:
     module_index, families = task
     module = _module_family_prewarm_modules[module_index]
     collected = {
         family: (
             (b := module.family_batch(family, skip_disk_cache_read=True)).items,
             b.content_signature,
+            b.payload_bytes,
         )
         for family in families
     }
@@ -209,6 +214,18 @@ def _collect_missing_module_families(
 
 
 _PREWARM_TRIM_INTERVAL = 128
+
+
+def _release_transient_ast_caches_if_present(
+    modules: Sequence[ParsedModule],
+) -> bool:
+    """Release transient AST/syntax caches only on modules that currently hold them."""
+    released_any = False
+    for module in modules:
+        if "module" in module.__dict__ or "syntax_index" in module.__dict__:
+            module.release_transient_ast_caches()
+            released_any = True
+    return released_any
 
 
 def _prewarm_compact_families(
@@ -251,9 +268,23 @@ def _prewarm_compact_families(
 
                 def _collect_fork_batch(
                     batch: Sequence[tuple[int, tuple[type[CollectedFamily], ...]]],
-                ) -> list[tuple[int, dict[type[CollectedFamily], tuple[tuple[object, ...], str | None]]]]:
+                ) -> list[
+                    tuple[
+                        int,
+                        dict[
+                            type[CollectedFamily],
+                            tuple[tuple[object, ...], str | None, int],
+                        ],
+                    ]
+                ]:
                     results: list[
-                        tuple[int, dict[type[CollectedFamily], tuple[tuple[object, ...], str | None]]]
+                        tuple[
+                            int,
+                            dict[
+                                type[CollectedFamily],
+                                tuple[tuple[object, ...], str | None, int],
+                            ],
+                        ]
                     ] = []
                     for module_index, missing in batch:
                         mod = module_tuple[module_index]
@@ -268,6 +299,7 @@ def _prewarm_compact_families(
                                             )
                                         ).items,
                                         b.content_signature,
+                                        b.payload_bytes,
                                     )
                                     for family in missing
                                 },
@@ -292,13 +324,18 @@ def _prewarm_compact_families(
                     initargs=(module_tuple,),
                 )
             resident_enabled = ResidentRepoStore.is_enabled()
-            ram_batches_to_put: list[tuple[tuple[str, str], object]] = []
+            ram_batches_to_put: list[tuple[tuple[str, str], ResidentWeightedValue]] = []
             ram_sigs_to_put: list[tuple[str, str]] = []
             for module_index, items_by_family in collected:
                 module = modules[module_index]
                 cache = module.collected_family_cache
-                for family, (items, sig) in items_by_family.items():
-                    module.install_family_batch(family, items, sig)
+                for family, (items, sig, payload_bytes) in items_by_family.items():
+                    module.install_family_batch(
+                        family,
+                        items,
+                        sig,
+                        payload_bytes=payload_bytes,
+                    )
                     if resident_enabled and sig is not None:
                         cache.collect_resident_batch_entry(
                             family,
@@ -306,13 +343,17 @@ def _prewarm_compact_families(
                             sig,
                             ram_batches_to_put,
                             ram_sigs_to_put,
+                            payload_bytes=payload_bytes,
                         )
+            del collected
             if ram_batches_to_put:
                 ResidentRepoStore.put_family_batches_many(ram_batches_to_put)
             if ram_sigs_to_put:
                 ResidentRepoStore.put_family_signatures_many(ram_sigs_to_put)
+            del ram_batches_to_put, ram_sigs_to_put
         flush_family_sqlite_stores()
         if len(tasks) >= 32:
+            gc.collect()
             release_process_heap_pages()
         return
 
@@ -5640,11 +5681,53 @@ class IncrementalAnalysisCacheResolver:
             if cyclic_gc_was_enabled:
                 gc.enable()
 
+    def _release_phase_caches(
+        self,
+        *,
+        keep_families: frozenset[type[CollectedFamily]] | None = None,
+    ) -> None:
+        """Drop transient ASTs (and optional non-reused family batches) between phases."""
+        released = False
+        for module in self._modules.modules:
+            if "module" in module.__dict__ or "syntax_index" in module.__dict__:
+                released = True
+            module.release_transient_ast_caches()
+            if keep_families is not None and module.release_family_batches(
+                keep=keep_families
+            ):
+                released = True
+        if released and len(self._modules.modules) >= 64:
+            flush_family_sqlite_stores()
+            gc.collect()
+            release_process_heap_pages()
+
     def _result_without_cyclic_gc(self) -> IncrementalAnalysisResult:
-        per_module_findings = self._per_module_findings()
-        contextual_module_findings = self._contextual_module_findings()
-        contextual_global_findings = self._contextual_global_findings()
-        global_findings = self._global_findings()
+        with ScanCache.isolated_scope():
+            per_module_findings = self._per_module_findings()
+            contextual_module_findings = self._contextual_module_findings()
+        self._release_phase_caches()
+        with ScanCache.isolated_scope():
+            contextual_global_findings = self._contextual_global_findings()
+        global_detector_types = self._detector_partition.detector_types_for(
+            DetectorCacheGranularity.GLOBAL
+        )
+        global_keep_families: frozenset[type[CollectedFamily]] = frozenset(
+            (
+                CompactModuleClassProjectionFamily,
+                ModuleReceiverTypingSummaryFamily,
+                *(
+                    family
+                    for detector_type in global_detector_types
+                    for family in detector_type.compact_projection_families()
+                ),
+            )
+        )
+        self._release_phase_caches(keep_families=global_keep_families)
+        with ScanCache.isolated_scope():
+            global_findings = self._global_findings()
+        self._release_phase_caches(
+            keep_families=frozenset((CompactModuleClassProjectionFamily,))
+        )
         findings = sort(
             [
                 *per_module_findings.findings,
@@ -5771,13 +5854,13 @@ class IncrementalAnalysisCacheResolver:
                     )
                 )
         findings_by_module: list[list[RefactorFinding]] = []
-        # This resolver still owns the complete original source context.
-        # Its global consumers reuse these same syntax and declaration facts;
-        # result() releases them after every consumer has finished.
-        for module, detector_types in zip(
-            missing_modules,
-            detector_types_by_module,
-            strict=True,
+        for idx, (module, detector_types) in enumerate(
+            zip(
+                missing_modules,
+                detector_types_by_module,
+                strict=True,
+            ),
+            start=1,
         ):
             findings_by_module.append(
                 analyze_detector_types(
@@ -5788,6 +5871,11 @@ class IncrementalAnalysisCacheResolver:
                     semantic_descent_source=self._semantic_descent_source,
                 )
             )
+            module.release_transient_ast_caches()
+            if idx % _PREWARM_TRIM_INTERVAL == 0 and len(missing_modules) >= 32:
+                flush_family_sqlite_stores()
+                gc.collect()
+                release_process_heap_pages()
         return findings_by_module
 
     def _contextual_module_findings(self) -> IncrementalAnalysisResult:
@@ -6101,14 +6189,36 @@ class IncrementalAnalysisCacheResolver:
             if can_fork_focused:
                 module_context = self._modules
                 config = self._config
-                StructuralProgress(
-                    f"Running focused global detectors ({len(focused_missing)} detectors)"
-                ).publish()
-                focused_results.extend(
-                    _fork_map_batches(
-                        parallel_focused,
-                        focused_worker_plan.effective_worker_count,
-                        lambda batch: [
+                large_repo = len(module_context.modules) >= 128
+
+                def _run_focused_fork_batch(
+                    batch: Sequence[
+                        tuple[
+                            type[IssueDetector],
+                            GlobalDetectorAnalysisCacheIdentity,
+                            GlobalDetectorAnalysisCacheIdentity | None,
+                        ]
+                    ],
+                ) -> list[
+                    tuple[
+                        type[IssueDetector],
+                        GlobalDetectorAnalysisCacheIdentity,
+                        GlobalDetectorAnalysisCacheIdentity | None,
+                        list[RefactorFinding],
+                    ]
+                ]:
+                    batch_out: list[
+                        tuple[
+                            type[IssueDetector],
+                            GlobalDetectorAnalysisCacheIdentity,
+                            GlobalDetectorAnalysisCacheIdentity | None,
+                            list[RefactorFinding],
+                        ]
+                    ] = []
+                    for batch_idx, (detector_type, identity, projection_identity) in enumerate(
+                        batch, start=1
+                    ):
+                        batch_out.append(
                             (
                                 detector_type,
                                 identity,
@@ -6119,8 +6229,26 @@ class IncrementalAnalysisCacheResolver:
                                     includes_report_path,
                                 ),
                             )
-                            for detector_type, identity, projection_identity in batch
-                        ],
+                        )
+                        if large_repo:
+                            if (
+                                _release_transient_ast_caches_if_present(
+                                    module_context.modules
+                                )
+                                and batch_idx % 4 == 0
+                            ):
+                                gc.collect()
+                                release_process_heap_pages()
+                    return batch_out
+
+                StructuralProgress(
+                    f"Running focused global detectors ({len(focused_missing)} detectors)"
+                ).publish()
+                focused_results.extend(
+                    _fork_map_batches(
+                        parallel_focused,
+                        focused_worker_plan.effective_worker_count,
+                        _run_focused_fork_batch,
                         memory_cost=focused_worker_plan.memory_cost,
                         parent_task=_run_serial_focused if serial_focused else None,
                         progress_label="Running focused global detectors",
@@ -6132,8 +6260,28 @@ class IncrementalAnalysisCacheResolver:
                 StructuralProgress(
                     f"Running focused global detectors ({len(focused_missing)} detectors)"
                 ).publish()
+                pinned_focused_families: frozenset[type[CollectedFamily]] = frozenset(
+                    (
+                        CompactModuleClassProjectionFamily,
+                        ModuleReceiverTypingSummaryFamily,
+                        *(
+                            family
+                            for detector_type, _, _ in serial_focused
+                            for family in detector_type.compact_projection_families()
+                        ),
+                    )
+                )
+                last_use_by_family: dict[type[CollectedFamily], int] = {}
+                for idx, (detector_type, _, _) in enumerate(parallel_focused):
+                    for family in detector_type.compact_projection_families():
+                        if family not in pinned_focused_families:
+                            last_use_by_family[family] = idx
+                retire_by_index: dict[int, list[type[CollectedFamily]]] = defaultdict(list)
+                for family, last_idx in last_use_by_family.items():
+                    retire_by_index[last_idx].append(family)
                 last_progress_at = time.monotonic()
                 total_focused = len(parallel_focused)
+                large_repo = len(self._modules.modules) >= 128
                 for idx, (detector_type, identity, projection_identity) in enumerate(
                     parallel_focused
                 ):
@@ -6157,6 +6305,20 @@ class IncrementalAnalysisCacheResolver:
                             ),
                         )
                     )
+                    retiring = retire_by_index.get(idx)
+                    if retiring:
+                        self._family_projection_signatures.clear_misses()
+                        self._family_projection_signatures.preload_families(retiring)
+                        for module in self._modules.modules:
+                            for family in retiring:
+                                module.release_family_batch(family)
+                    if large_repo:
+                        for module in self._modules.modules:
+                            if "module" in module.__dict__:
+                                module.release_transient_ast_caches()
+                        if (idx + 1) % 16 == 0:
+                            gc.collect()
+                            release_process_heap_pages()
                 _run_serial_focused()
                 focused_results.extend(serial_results)
             self._family_projection_signatures.clear_misses()
@@ -6599,14 +6761,28 @@ class IncrementalAnalysisCacheResolver:
             config = self._config
             analysis_cache = self._analysis_cache
             presentation_roots = self._cache_identity.presentation_roots
-            StructuralProgress(
-                f"Running contextual global detectors ({len(missing_entries)} detectors)"
-            ).publish()
-            evaluated.extend(
-                _fork_map_batches(
-                    ordered_parallel,
-                    worker_plan.effective_worker_count,
-                    lambda batch: [
+            large_repo_ctx = len(module_context.modules) >= 128
+
+            def _run_contextual_fork_batch(
+                batch: Sequence[_MissingContextualGlobalDetector],
+            ) -> list[
+                tuple[
+                    GlobalDetectorAnalysisCacheIdentity,
+                    GlobalDetectorAnalysisCacheIdentity,
+                    list[RefactorFinding],
+                    bool,
+                ]
+            ]:
+                batch_out: list[
+                    tuple[
+                        GlobalDetectorAnalysisCacheIdentity,
+                        GlobalDetectorAnalysisCacheIdentity,
+                        list[RefactorFinding],
+                        bool,
+                    ]
+                ] = []
+                for batch_idx, entry in enumerate(batch, start=1):
+                    batch_out.append(
                         _evaluate_contextual_global_entry_readonly(
                             entry,
                             module_context,
@@ -6614,8 +6790,26 @@ class IncrementalAnalysisCacheResolver:
                             analysis_cache,
                             presentation_roots,
                         )
-                        for entry in batch
-                    ],
+                    )
+                    if large_repo_ctx:
+                        if (
+                            _release_transient_ast_caches_if_present(
+                                module_context.modules
+                            )
+                            and batch_idx % 4 == 0
+                        ):
+                            gc.collect()
+                            release_process_heap_pages()
+                return batch_out
+
+            StructuralProgress(
+                f"Running contextual global detectors ({len(missing_entries)} detectors)"
+            ).publish()
+            evaluated.extend(
+                _fork_map_batches(
+                    ordered_parallel,
+                    worker_plan.effective_worker_count,
+                    _run_contextual_fork_batch,
                     memory_cost=worker_plan.memory_cost,
                     progress_label="Running contextual global detectors",
                     item_label=lambda entry: entry.detector_type.detector_id or entry.detector_type.__name__,
