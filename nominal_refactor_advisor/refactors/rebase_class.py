@@ -39,8 +39,14 @@ from nominal_refactor_advisor.codemod_source_edits import (
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.adopt_mixin import MemberResolver
+from nominal_refactor_advisor.refactors.class_overlap import OverlapClass
 from nominal_refactor_advisor.refactors.import_pruning import (
     prune_unused_imports_for_removed_nodes,
+)
+from nominal_refactor_advisor.refactors.severed_cooperative_super import (
+    _find_method_on_class,
+    _is_abstract_method,
+    _MethodBodyDefaultProbe,
 )
 from nominal_refactor_advisor.semantic_descent import (
     AuthorityClaim,
@@ -294,6 +300,182 @@ class RebaseClassOperation(RepositorySourceReprovedOperation):
                 ),
                 NeededInput.PROOF,
             )
+
+
+def _is_shadowing_default_member(
+    snapshot: CodemodSourceSnapshot,
+    owner_symbol: str,
+    member_name: str,
+) -> bool:
+    """True when `owner_symbol` declares `member_name` as an abstract or noop/default stub."""
+    if owner_symbol not in snapshot.overlap_class_index.classes_by_symbol:
+        return False
+    class_node = OverlapClass.for_symbol(snapshot, owner_symbol).node
+    func = _find_method_on_class(class_node, member_name)
+    if func is None:
+        return False
+    if _is_abstract_method(func):
+        return True
+    return any(_MethodBodyDefaultProbe().classify(func))
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReorderShadowedBasesOperation(RepositorySourceReprovedOperation):
+    """Move a shadowed sibling mixin ahead of a shadowing no-op base in a class's base list.
+
+    Proved before writing: C3 holds for the class and every descendant, `shadowed_mixin`
+    precedes `shadowing_base` in the resulting C3 MRO, and every member whose winning class
+    changes previously resolved to an abstract or no-op/default stub.
+    """
+
+    shadowing_base: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    shadowed_mixin: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    method_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+
+    def current_source_authority_claims(
+        self,
+        context: CodemodSelectorContext,
+    ) -> tuple[AuthorityClaim, ...]:
+        snapshot = context.execution_snapshot()
+        self.source_edits_from_snapshot(snapshot)
+        return (
+            ast_target_authority_claim_from_target(
+                ResolvedClassTarget.from_rewrite_target(snapshot, self.target),
+                authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
+            ),
+        )
+
+    def source_edits_from_snapshot(
+        self,
+        snapshot: CodemodSourceSnapshot,
+    ) -> tuple[NominalSourceEdit, ...]:
+        target_class = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
+        target_symbol = target_class.required_symbol(snapshot)
+        verdicts = snapshot.class_overlap_verdicts
+        parsed = snapshot.parsed_module_for_source_path(target_class.file_path)
+        header = ClassHeaderSpanSourceAuthority(
+            target_class.node, snapshot.sources_by_file_path[target_class.file_path]
+        )
+        if not header.can_rewrite:
+            raise NeedsInput(
+                f"Class header for {target_class.qualname!r} is not reconstructible",
+                NeededInput.OPERATION,
+            )
+        proof = snapshot.module_binding_proof
+        direct_symbols: list[str] = []
+        for base in target_class.node.bases:
+            witness = proof.reference_or_builtin_witness_at(
+                parsed, ExpressionReference.decoded(base).referenced, line=base.lineno
+            )
+            if witness is None:
+                raise NeedsInput(
+                    f"Reordering bases of {target_symbol!r} needs every direct base statically resolved",
+                    NeededInput.PROOF,
+                )
+            direct_symbols.append(witness.qualified_name)
+
+        base_indices: list[int] = []
+        mixin_indices: list[int] = []
+        for idx, direct_sym in enumerate(direct_symbols):
+            try:
+                lineage = frozenset(verdicts.linearized(direct_sym))
+            except (NeedsInput, ValueError):
+                lineage = frozenset((direct_sym,))
+            has_base = self.shadowing_base in lineage
+            has_mixin = self.shadowed_mixin in lineage
+            if has_base and not has_mixin:
+                base_indices.append(idx)
+            elif has_mixin and not has_base:
+                mixin_indices.append(idx)
+
+        if len(base_indices) != 1 or len(mixin_indices) != 1:
+            raise NeedsInput(
+                f"Reordering {target_symbol!r} needs distinct direct bases supplying "
+                f"{self.shadowing_base!r} and {self.shadowed_mixin!r}",
+                NeededInput.PROOF,
+            )
+        base_idx, mixin_idx = base_indices[0], mixin_indices[0]
+        if mixin_idx < base_idx:
+            raise NeedsInput(
+                f"{target_symbol!r} already places {self.shadowed_mixin!r} ahead of {self.shadowing_base!r}",
+                NeededInput.SOURCE_CHANGE,
+            )
+
+        reordered_indices = (
+            *range(0, base_idx),
+            mixin_idx,
+            *range(base_idx, mixin_idx),
+            *range(mixin_idx + 1, len(direct_symbols)),
+        )
+        reordered_symbols = tuple(direct_symbols[i] for i in reordered_indices)
+        self._prove_reorder(snapshot, target_symbol, reordered_symbols)
+
+        reordered_items = tuple(header.base_items[i] for i in reordered_indices)
+        replacement_lines = header.with_base_items(reordered_items)
+        return header.geometry.physical_edits(
+            file_path=target_class.file_path,
+            replacements=(header.header_replacement(replacement_lines),),
+            rationale=self.rationale_text(
+                f"Place {direct_symbols[mixin_idx].rpartition('.')[2]} ahead of "
+                f"{direct_symbols[base_idx].rpartition('.')[2]} on {target_class.qualname!r} "
+                f"so `{self.method_name}` resolves to the sibling mixin override."
+            ),
+        )
+
+    def _prove_reorder(
+        self,
+        snapshot: CodemodSourceSnapshot,
+        target_symbol: str,
+        reordered_bases: tuple[str, ...],
+    ) -> None:
+        verdicts = snapshot.class_overlap_verdicts
+        family_index = snapshot.required_class_family_index
+        overrides = {target_symbol: reordered_bases}
+        affected = (target_symbol, *sorted(family_index.descendant_symbols(target_symbol)))
+        new_orders: dict[str, tuple[str, ...]] = {}
+        try:
+            for sym in affected:
+                new_orders[sym] = verdicts.linearized_with(sym, overrides)
+        except (NeedsInput, ValueError) as refused:
+            raise NeedsInput(
+                f"Reordering bases of {target_symbol!r} breaks C3 linearization: {refused}",
+                NeededInput.PROOF,
+            ) from refused
+        target_new = new_orders[target_symbol]
+        if self.shadowed_mixin not in target_new or self.shadowing_base not in target_new:
+            raise NeedsInput(
+                f"Reordering bases of {target_symbol!r} dropped {self.shadowed_mixin!r} "
+                f"or {self.shadowing_base!r} from C3 MRO",
+                NeededInput.PROOF,
+            )
+        if target_new.index(self.shadowed_mixin) > target_new.index(self.shadowing_base):
+            raise NeedsInput(
+                f"Reordering bases of {target_symbol!r} does not place "
+                f"{self.shadowed_mixin!r} before {self.shadowing_base!r} in C3 MRO",
+                NeededInput.PROOF,
+            )
+        resolver = MemberResolver(snapshot)
+        for sym in affected:
+            old_order = verdicts.linearized(sym)
+            new_order = new_orders[sym]
+            own = resolver.own_members(sym)
+            offered = resolver.offered_members(old_order)
+            unsafe_flips: list[str] = []
+            for member in sorted(offered):
+                old_winner = resolver.answer(member, old_order, own)
+                new_winner = resolver.answer(member, new_order, own)
+                if old_winner == new_winner:
+                    continue
+                if old_winner is None or not _is_shadowing_default_member(
+                    snapshot, old_winner, member
+                ):
+                    unsafe_flips.append(f"{member} ({old_winner} -> {new_winner})")
+            if unsafe_flips:
+                raise NeedsInput(
+                    f"Reordering bases of {target_symbol!r} would flip non-stub resolution on "
+                    f"{sym!r}: {', '.join(unsafe_flips[:4])}",
+                    NeededInput.PROOF,
+                )
 
 
 class _SingleNameImportProbe(ShallowAstNodeProbe):

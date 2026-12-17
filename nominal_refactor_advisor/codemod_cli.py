@@ -88,7 +88,10 @@ from nominal_refactor_advisor.refactors.class_overlap import (
 )
 from nominal_refactor_advisor.refactors.extract_mixin import ExtractMixinOperation
 from nominal_refactor_advisor.refactors.compose_bases import ComposeBasesOperation
-from nominal_refactor_advisor.refactors.rebase_class import RebaseClassOperation
+from nominal_refactor_advisor.refactors.rebase_class import (
+    RebaseClassOperation,
+    ReorderShadowedBasesOperation,
+)
 from nominal_refactor_advisor.refactors.bind_leading_arg import BindLeadingArgOperation
 from nominal_refactor_advisor.refactors.collapse_mixin import CollapseSingleConsumerMixinOperation
 from nominal_refactor_advisor.refactors.collapse_namespace_class import (
@@ -2617,6 +2620,34 @@ class RebaseClassCodemodVerb(CodemodCliVerb):
         parser.add_argument("target", help="Class to rebase: `file.py:Class` or `pkg.mod:Class`")
         parser.add_argument("--from", dest="old_base", required=True, help="The base to replace: `pkg.mod:Base`, `pkg.mod.Base` or `file.py:Base`")
         parser.add_argument("--to", dest="new_base", required=True, help="The base to put in its place: `pkg.mod:Base`, `pkg.mod.Base` or `file.py:Base`")
+
+
+class ReorderShadowedBasesCodemodVerb(CodemodCliVerb):
+
+    verb_name = "reorder-shadowed-bases"
+    help_text = "Move a shadowed sibling mixin ahead of a shadowing no-op base in a class header, proving C3 and non-stub member preservation"
+
+    @classmethod
+    def build_operations(
+        cls,
+        args: argparse.Namespace,
+        snapshot: CodemodSourceSnapshot,
+    ) -> tuple[RefactorRecipeOperation, ...]:
+        return (
+            ReorderShadowedBasesOperation(
+                target=_resolve_class_spec(args.target, snapshot),
+                shadowing_base=_qualified_class_name(args.shadowing_base, snapshot),
+                shadowed_mixin=_qualified_class_name(args.shadowed_mixin, snapshot),
+                method_name=args.method,
+            ),
+        )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target", help="Class whose bases to reorder: `file.py:Class` or `pkg.mod:Class`")
+        parser.add_argument("--base", dest="shadowing_base", required=True, help="Shadowing no-op base class")
+        parser.add_argument("--mixin", dest="shadowed_mixin", required=True, help="Shadowed sibling mixin to move ahead")
+        parser.add_argument("--method", required=True, help="Shadowed method name")
 
 
 class AdoptMixinCodemodVerb(AdoptMixinArguments, CodemodCliVerb):

@@ -246,8 +246,14 @@ from nominal_refactor_advisor.codemod_runtime import (
     format_codemod_unified_diff as format_codemod_unified_diff,
     simulate_planned_rewrites as simulate_planned_rewrites,
 )
+from nominal_refactor_advisor.refactors.frontier_cleanup import (
+    DeleteOrphanedNoOpHookOperation as DeleteOrphanedNoOpHookOperation,
+    DeleteShadowedClassDeclarationOperation as DeleteShadowedClassDeclarationOperation,
+    RemoveFirstPartyDefensiveGuardOperation as RemoveFirstPartyDefensiveGuardOperation,
+)
 from nominal_refactor_advisor.refactors.rebase_class import (
     RebaseClassOperation as RebaseClassOperation,
+    ReorderShadowedBasesOperation as ReorderShadowedBasesOperation,
 )
 from nominal_refactor_advisor.refactors.adopt_mixin import (
     AdoptMixinOperation as AdoptMixinOperation,

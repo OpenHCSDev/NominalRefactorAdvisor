@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import ast
+from collections.abc import Sequence
 from dataclasses import replace
 
-from collections.abc import Sequence
-
 from nominal_refactor_advisor.codemod_runtime import (
+    CodemodSourceSnapshot,
     FindingRecipeEvaluation,
     RefactorRecipe,
     RefactorRecipeOperation,
@@ -25,12 +26,22 @@ from nominal_refactor_advisor.refactors.class_base import (
 from nominal_refactor_advisor.refactors.class_member_authority import (
     PromoteExactLeafMethodsToAncestorOperation,
 )
+from nominal_refactor_advisor.refactors.collapse_shadow_enum import (
+    CollapseShadowEnumStrategyOperation,
+)
 from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
     ParallelMirroredLeafFamilyFindingRecipeSynthesizer,
     PrimaryEvidenceActionKeysMixin,
 )
+from nominal_refactor_advisor.refactors.frontier_cleanup import (
+    DeleteOrphanedNoOpHookOperation,
+    DeleteShadowedClassDeclarationOperation,
+    RemoveFirstPartyDefensiveGuardOperation,
+)
+from nominal_refactor_advisor.refactors.module_collapse import DeleteDeadModuleOperation
+from nominal_refactor_advisor.refactors.rebase_class import ReorderShadowedBasesOperation
 from nominal_refactor_advisor.refactors.restated_fact_recipes import (
     AttributeAliasMethodFindingRecipeSynthesizer,
 )
@@ -371,4 +382,269 @@ class ParallelUnrootedFamilyStandaloneSynthesizer(
                 evidence=(authority_loc, *finding.evidence[1:]),
             ),
             context,
+        )
+
+
+def _earlier_same_name_class_line(
+    snapshot: CodemodSourceSnapshot,
+    file_path: str,
+    live_line: int,
+) -> int | None:
+    """Find the earlier same-name `ClassDef` line in the same body as the `ClassDef` at `live_line`."""
+    module_node = snapshot.module_nodes_by_file_path.get(file_path)
+    if module_node is None:
+        return None
+
+    def _search(body: Sequence[ast.stmt]) -> int | None:
+        first_by_name: dict[str, int] = {}
+        for stmt in body:
+            match stmt:
+                case ast.ClassDef() as cls_node:
+                    if cls_node.lineno == live_line and cls_node.name in first_by_name:
+                        return first_by_name[cls_node.name]
+                    first_by_name.setdefault(cls_node.name, cls_node.lineno)
+                    nested = _search(cls_node.body)
+                    if nested is not None:
+                        return nested
+                case _:
+                    pass
+        return None
+
+    return _search(module_node.body)
+
+
+class ShadowEnumStrategyStandaloneSynthesizer(
+    PrimaryEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    ClassFamilyAuthorityConcept,
+):
+    """Wire `ShadowEnumStrategyDetector` (P167) into `nra fix --frontier`."""
+
+    @classmethod
+    def target_detector_types(cls) -> tuple[type[IssueDetector], ...]:
+        return _registered_detectors("shadow_enum_strategy")
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None or not finding.evidence:
+            return self.rejected_evaluation(
+                "collapsing a shadow-enum strategy requires source context and class evidence",
+                (NeededInput.PROOF,),
+            )
+        primary = finding.evidence[0]
+        base_qualname = _class_qualname(primary.symbol)
+        operation = CollapseShadowEnumStrategyOperation(
+            target=SourceRewriteTarget(file_path=primary.file_path, qualname=base_qualname),
+            rationale=f"Fold shadow-enum strategy `{base_qualname}` onto its mirrored Enum.",
+        )
+        return _prove_operations_recipe(
+            self,
+            recipe_id=f"{finding.stable_id}-collapse-shadow-enum-strategy",
+            reason=f"Fold shadow-enum strategy `{base_qualname}` onto its mirrored Enum.",
+            operations=(operation,),
+            context=context,
+        )
+
+
+class BaseMethodShadowsSiblingMixinStandaloneSynthesizer(
+    PrimaryEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    ClassFamilyAuthorityConcept,
+):
+    """Wire `BaseMethodShadowsSiblingMixinDetector` into `nra fix --frontier`."""
+
+    @classmethod
+    def target_detector_types(cls) -> tuple[type[IssueDetector], ...]:
+        return _registered_detectors("base_method_shadows_sibling_mixin")
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None or len(finding.evidence) < 3:
+            return self.rejected_evaluation(
+                "reordering shadowed bases requires source context and subclass/base/mixin evidence",
+                (NeededInput.PROOF,),
+            )
+        snapshot = context.execution_snapshot()
+        index = snapshot.overlap_class_index
+        sub_ev, base_ev, mixin_ev = finding.evidence[0], finding.evidence[1], finding.evidence[2]
+        sub_qualname, _, method_name = sub_ev.symbol.rpartition(".")
+        base_sym = index.symbol_for(
+            file_path=base_ev.file_path, qualname=_class_qualname(base_ev.symbol)
+        )
+        mixin_sym = index.symbol_for(
+            file_path=mixin_ev.file_path, qualname=_class_qualname(mixin_ev.symbol)
+        )
+        if not sub_qualname or not method_name:
+            return self.rejected_evaluation(
+                f"evidence `{sub_ev.symbol}` does not name `Class.method`",
+                (NeededInput.PROOF,),
+            )
+        if base_sym is None or mixin_sym is None:
+            return self.rejected_evaluation(
+                f"could not resolve shadowed MRO family symbols for `{sub_ev.symbol}`",
+                (NeededInput.PROOF,),
+            )
+        operation = ReorderShadowedBasesOperation(
+            target=SourceRewriteTarget(file_path=sub_ev.file_path, qualname=sub_qualname),
+            shadowing_base=base_sym,
+            shadowed_mixin=mixin_sym,
+            method_name=method_name,
+            rationale=(
+                f"Place `{mixin_sym}` ahead of `{base_sym}` on `{sub_qualname}` so "
+                f"`{method_name}` resolves to the sibling mixin override."
+            ),
+        )
+        return _prove_operations_recipe(
+            self,
+            recipe_id=f"{finding.stable_id}-reorder-shadowed-bases",
+            reason=f"Reorder `{sub_qualname}` bases so `{mixin_sym}.{method_name}` is not shadowed.",
+            operations=(operation,),
+            context=context,
+        )
+
+
+class DuplicateClassDeclarationStandaloneSynthesizer(
+    PrimaryEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    ClassFamilyAuthorityConcept,
+):
+    """Wire `DuplicateClassDeclarationDetector` into `nra fix --frontier`."""
+
+    @classmethod
+    def target_detector_types(cls) -> tuple[type[IssueDetector], ...]:
+        return _registered_detectors("duplicate_class_declaration")
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None or not finding.evidence:
+            return self.rejected_evaluation(
+                "deleting a duplicate class requires source context and primary evidence",
+                (NeededInput.PROOF,),
+            )
+        snapshot = context.execution_snapshot()
+        primary = finding.evidence[0]
+        shadowed_line = _earlier_same_name_class_line(snapshot, primary.file_path, primary.line)
+        if shadowed_line is None:
+            return self.rejected_evaluation(
+                f"could not locate shadowed duplicate class before {primary.file_path}:{primary.line}",
+                (NeededInput.SOURCE_CHANGE,),
+            )
+        operation = DeleteShadowedClassDeclarationOperation(
+            target=SourceRewriteTarget(file_path=primary.file_path, qualname=primary.symbol),
+            shadowed_line=shadowed_line,
+            live_line=primary.line,
+            rationale=f"Delete shadowed duplicate class `{primary.symbol}` at line {shadowed_line}.",
+        )
+        return _prove_operations_recipe(
+            self,
+            recipe_id=f"{finding.stable_id}-delete-shadowed-class",
+            reason=f"Delete identical shadowed duplicate class `{primary.symbol}`.",
+            operations=(operation,),
+            context=context,
+        )
+
+
+class OrphanedNoOpHookStandaloneSynthesizer(
+    PrimaryEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    ClassFamilyAuthorityConcept,
+):
+    """Wire `OrphanedNoOpHookDetector` into `nra fix --frontier`."""
+
+    @classmethod
+    def target_detector_types(cls) -> tuple[type[IssueDetector], ...]:
+        return _registered_detectors("orphaned_noop_hook")
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None or len(finding.evidence) < 2:
+            return self.rejected_evaluation(
+                "deleting an orphaned no-op hook requires source context and call/hook evidence",
+                (NeededInput.PROOF,),
+            )
+        hook_loc = finding.evidence[1]
+        owner_symbol, _, method_name = hook_loc.symbol.rpartition(".")
+        if not owner_symbol or not method_name:
+            return self.rejected_evaluation(
+                f"hook evidence `{hook_loc.symbol}` does not name `Class.method`",
+                (NeededInput.PROOF,),
+            )
+        snapshot = context.execution_snapshot()
+        owner_cls = snapshot.required_class_family_index.class_for(owner_symbol)
+        owner_qualname = (
+            owner_cls.qualname
+            if owner_cls is not None
+            else owner_symbol
+        )
+        operation = DeleteOrphanedNoOpHookOperation(
+            target=SourceRewriteTarget(file_path=hook_loc.file_path, qualname=owner_qualname),
+            method_name=method_name,
+            rationale=f"Delete unoverridden no-op hook `{hook_loc.symbol}` and its dead calls.",
+        )
+        return _prove_operations_recipe(
+            self,
+            recipe_id=f"{finding.stable_id}-delete-orphaned-noop-hook",
+            reason=f"Delete unoverridden no-op hook `{hook_loc.symbol}` and its pure dead calls.",
+            operations=(operation,),
+            context=context,
+        )
+
+
+class FirstPartyDefensiveShimStandaloneSynthesizer(
+    PrimaryEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    ClassFamilyAuthorityConcept,
+):
+    """Wire `FirstPartyDefensiveShimDetector` (P163) into `nra fix --frontier`."""
+
+    @classmethod
+    def target_detector_types(cls) -> tuple[type[IssueDetector], ...]:
+        return _registered_detectors("first_party_defensive_shim")
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None or not finding.evidence:
+            return self.rejected_evaluation(
+                "removing a first-party defensive shim requires source context and evidence",
+                (NeededInput.PROOF,),
+            )
+        snapshot = context.execution_snapshot()
+        primary = finding.evidence[0]
+        parsed = snapshot.parsed_module_for_source_path(primary.file_path)
+        if primary.line == 1 and primary.symbol == parsed.module_name:
+            operation: RefactorRecipeOperation = DeleteDeadModuleOperation(
+                target=SourceRewriteTarget(file_path=primary.file_path, qualname=""),
+                rationale=f"Delete unreferenced first-party re-export stub `{parsed.module_name}`.",
+            )
+            recipe_id = f"{finding.stable_id}-delete-reexport-stub"
+            reason = f"Delete unreferenced first-party re-export stub `{parsed.module_name}`."
+        else:
+            operation = RemoveFirstPartyDefensiveGuardOperation(
+                target=SourceRewriteTarget(file_path=primary.file_path, qualname=primary.symbol),
+                line=primary.line,
+                rationale=f"Remove first-party defensive guard at `{primary.file_path}:{primary.line}`.",
+            )
+            recipe_id = f"{finding.stable_id}-remove-first-party-guard"
+            reason = f"Remove first-party defensive guard at `{primary.file_path}:{primary.line}`."
+        return _prove_operations_recipe(
+            self,
+            recipe_id=recipe_id,
+            reason=reason,
+            operations=(operation,),
+            context=context,
         )
