@@ -339,6 +339,8 @@ class DataclassJsonReport(JsonReport, ABC):
 class SemanticRecord(DataclassJsonReport, ABC):
     """Semantic record whose JSON projection is derived from its declaration."""
 
+    __slots__ = ()
+
 
 def json_report_object(report: JsonReport) -> JsonObject:
     """Erase one typed report only at an explicit JSON-object boundary."""

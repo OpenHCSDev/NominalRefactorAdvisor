@@ -48,6 +48,7 @@ class ResidentAnalyzer[Request, Answer](JobCommandTarget[Request, Answer]):
 
     _SHED_RSS_KIB = 1_800 * 1024
     _RECYCLE_RSS_KIB = 2_000 * 1024
+    _SHED_RECYCLE_RSS_KIB = 512 * 1024
     _IDLE_POLL_SECONDS = 2.0
 
     def __init__(
@@ -69,17 +70,22 @@ class ResidentAnalyzer[Request, Answer](JobCommandTarget[Request, Answer]):
     def handle_shed_signal(self, _signum: int, _frame: FrameType | None) -> None:
         self._shed_requested = True
 
-    def _shed_caches(self) -> None:
+    def _shed_caches(self, *, recycle_if_fragmented: bool = False) -> None:
         evicted = ResidentRepoStore.shed() + ResultReuse.clear()
         if evicted > 0:
             gc.collect()
             release_process_heap_pages()
+        if (
+            recycle_if_fragmented
+            and NraHostProcesses.current_rss_kib() > self._SHED_RECYCLE_RSS_KIB
+        ):
+            self._recycle_requested = True
 
-    def _maybe_shed(self) -> None:
+    def _maybe_shed(self, *, recycle_if_fragmented: bool = False) -> None:
         if not self._shed_requested:
             return
         self._shed_requested = False
-        self._shed_caches()
+        self._shed_caches(recycle_if_fragmented=recycle_if_fragmented)
 
     def _enforce_rss_ceiling(self) -> None:
         rss_kib = NraHostProcesses.current_rss_kib()
@@ -122,9 +128,9 @@ class ResidentAnalyzer[Request, Answer](JobCommandTarget[Request, Answer]):
         finally:
             if was_cancelled:
                 self._shed_requested = False
-                self._shed_caches()
+                self._shed_caches(recycle_if_fragmented=True)
             else:
-                self._maybe_shed()
+                self._maybe_shed(recycle_if_fragmented=True)
             flush_family_sqlite_stores()
             gc.collect()
             release_process_heap_pages()
@@ -145,7 +151,9 @@ class ResidentAnalyzer[Request, Answer](JobCommandTarget[Request, Answer]):
     def serve(self) -> None:
         try:
             while not self._recycle_requested:
-                self._maybe_shed()
+                self._maybe_shed(recycle_if_fragmented=True)
+                if self._recycle_requested:
+                    return
                 try:
                     if not self._conn.poll(self._IDLE_POLL_SECONDS):
                         continue

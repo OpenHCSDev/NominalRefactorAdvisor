@@ -30,6 +30,7 @@ import gc
 import os
 import select
 import signal
+import socket
 import struct
 import traceback
 from threading import RLock
@@ -703,6 +704,12 @@ class BrokeredWarmBuild[Answer](ForkPointBuild):
                 self.channel.send(ReleasedWarmBuild[Answer](key))
 
 
+_FORK_RESIDENT_OP = b"F"
+_REAP_RESIDENT_OP = b"R"
+_STILL_RUNNING_CODE = -2_147_483_648
+_RETAINED_RESIDENT_EXIT_CODES = 64
+
+
 @dataclass
 class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
     """The single-threaded parent of every job's worker."""
@@ -715,6 +722,9 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
     admission: JobAdmission[Request] = field(default_factory=JobAdmission)
     warm_builds: WarmBuildPool = field(default_factory=WarmBuildPool)
     reservations: HostMemoryReservations = field(default_factory=HostMemoryReservations.here)
+    spawn_channel: socket.socket | None = None
+    spawn_resident: Callable[[int], None] | None = None
+    _forked_residents: dict[int, int | None] = field(default_factory=dict)
     _low_memory_ticks: int = 0
 
     poll_seconds: ClassVar[float] = 1.0
@@ -784,6 +794,109 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
         self._deliver(slot)
         return True, True
 
+    def _reap_forked_residents(self) -> None:
+        """Non-blocking reap of forked `ResidentAnalyzer` children so none linger as zombies."""
+        for pid, code in tuple(self._forked_residents.items()):
+            if code is not None:
+                continue
+            try:
+                waited, status = os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError:
+                self._forked_residents[pid] = 0
+                continue
+            if waited == pid:
+                self._forked_residents[pid] = os.waitstatus_to_exitcode(status)
+        if len(self._forked_residents) > _RETAINED_RESIDENT_EXIT_CODES:
+            finished = [p for p, c in self._forked_residents.items() if c is not None]
+            for old_pid in finished[:-_RETAINED_RESIDENT_EXIT_CODES]:
+                self._forked_residents.pop(old_pid, None)
+
+    def _poll_forked_resident(self, pid: int) -> int | None:
+        self._reap_forked_residents()
+        if pid not in self._forked_residents:
+            try:
+                waited, status = os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError:
+                return 0
+            return os.waitstatus_to_exitcode(status) if waited == pid else None
+        code = self._forked_residents[pid]
+        if code is not None:
+            self._forked_residents.pop(pid, None)
+        return code
+
+    def _fork_resident_child(self, worker_fd: int) -> int:
+        assert self.spawn_resident is not None
+        worker_signals = {signal.SIGUSR1, signal.SIGUSR2}
+        previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, worker_signals)
+        try:
+            pid = os.fork()
+        except BaseException:
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+            os.close(worker_fd)
+            raise
+        if pid == 0:
+            self.server.close()
+            if self.spawn_channel is not None:
+                self.spawn_channel.close()
+            for running in self.admission.running.values():
+                running.answers.close()
+            for pipe in self.warm_builds.waitables():
+                pipe.close()
+            try:
+                os.setsid()
+                self.spawn_resident(worker_fd)
+            except BaseException:
+                traceback.print_exc()
+                os._exit(1)
+            os._exit(0)
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+        os.close(worker_fd)
+        self._forked_residents[pid] = None
+        return pid
+
+    def _handle_spawn_poll(self, mask: int) -> tuple[bool, bool]:
+        if self.spawn_channel is None:
+            return True, False
+        if not (mask & (select.POLLIN | select.POLLHUP | select.POLLERR)):
+            return True, False
+        try:
+            data, fds, _flags, _addr = socket.recv_fds(self.spawn_channel, 16, 1)
+        except OSError:
+            self.spawn_channel.close()
+            self.spawn_channel = None
+            return True, False
+        if not data:
+            for fd in fds:
+                os.close(fd)
+            self.spawn_channel.close()
+            self.spawn_channel = None
+            return True, False
+        op = data[:1]
+        if op == _FORK_RESIDENT_OP:
+            if not fds or self.spawn_resident is None:
+                for fd in fds:
+                    os.close(fd)
+                self.spawn_channel.sendall(struct.pack("!i", -1))
+                return True, False
+            worker_fd = fds[0]
+            for extra in fds[1:]:
+                os.close(extra)
+            self._reap_forked_residents()
+            pid = self._fork_resident_child(worker_fd)
+            self.spawn_channel.sendall(struct.pack("!i", pid))
+            return True, False
+        for fd in fds:
+            os.close(fd)
+        if op == _REAP_RESIDENT_OP and len(data) >= 5:
+            (pid,) = struct.unpack("!i", data[1:5])
+            code = self._poll_forked_resident(pid)
+            self.spawn_channel.sendall(
+                struct.pack("!i", _STILL_RUNNING_CODE if code is None else code)
+            )
+            return True, False
+        self.spawn_channel.sendall(struct.pack("!i", -1))
+        return True, False
+
     def _register_poll_targets(self) -> tuple[select.poll, dict[int, Callable[[int], tuple[bool, bool]]]]:
         poller = select.poll()
         targets: dict[int, Callable[[int], tuple[bool, bool]]] = {}
@@ -791,6 +904,10 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
         server_mask = select.POLLIN | (select.POLLOUT if self.server.has_pending_write() else 0)
         poller.register(server_fd, server_mask)
         targets[server_fd] = self._handle_server_poll
+        if self.spawn_channel is not None:
+            spawn_fd = self.spawn_channel.fileno()
+            poller.register(spawn_fd, select.POLLIN)
+            targets[spawn_fd] = self._handle_spawn_poll
         for running in self.admission.running.values():
             fd = running.answers.fileno()
             mask = select.POLLIN | (select.POLLOUT if running.answers.has_pending_write() else 0)
@@ -821,6 +938,7 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
                 )
 
     def _observe_and_enforce(self) -> None:
+        self._reap_forked_residents()
         self._reap_disconnected_callers()
         self.admission.observe()
         for running in self.admission.running.values():
@@ -880,6 +998,13 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
         for running in list(self.admission.running.values()):
             self._kill_and_reap(running)
         self.warm_builds.close()
+        if self.spawn_channel is not None:
+            try:
+                self.spawn_channel.close()
+            except OSError:
+                pass
+            self.spawn_channel = None
+        self._reap_forked_residents()
 
     def _enforce_memory_budget(
         self, read_memory: Callable[[], HostMemory] = HostMemory.read
@@ -1034,6 +1159,8 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
         if pid == 0:
             answers.close()
             self.server.close()
+            if self.spawn_channel is not None:
+                self.spawn_channel.close()
             for running in self.admission.running.values():
                 running.answers.close()
             for pipe in self.warm_builds.waitables():
@@ -1166,6 +1293,9 @@ def run_zygote[Request, Answer](
     run: Callable[[Request], Answer],
     failed: Callable[[str], Answer],
     warm: Callable[[], None],
+    *,
+    spawn_channel: socket.socket | None = None,
+    spawn_resident: Callable[[int], None] | None = None,
 ) -> None:
     """Warm this single-threaded zygote process and serve jobs until stopped."""
 
@@ -1173,7 +1303,13 @@ def run_zygote[Request, Answer](
     signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGUSR1, signal.SIGUSR2})
     try:
         warm()
-        Zygote(NonBlockingConnection(zygote_end), run, failed).serve()
+        Zygote(
+            NonBlockingConnection(zygote_end),
+            run,
+            failed,
+            spawn_channel=spawn_channel,
+            spawn_resident=spawn_resident,
+        ).serve()
     finally:
         flush_family_sqlite_stores()
         os._exit(0)

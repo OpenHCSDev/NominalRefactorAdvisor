@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import re
 from enum import StrEnum
-from functools import lru_cache
+
+from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 
 _SEMANTIC_IDENTIFIER_TOKEN_PATTERN = re.compile(
     r"[A-Z]+(?=[A-Z][a-z]|[0-9]|$)|[A-Z]?[a-z]+[0-9]*|[0-9]+"
 )
 
 
-@lru_cache(maxsize=16_384)
+@sheddable_lru_cache(maxsize=16_384)
 def semantic_identifier_token_projection_project(text: str) -> tuple[str, ...]:
     return tuple(
         token.lower()

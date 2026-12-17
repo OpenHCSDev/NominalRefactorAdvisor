@@ -65,7 +65,7 @@ from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.source_location import SourceLocation
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DeclaredClass:
     """One class statement: its name, bases, and the strings it declares about itself.
 
@@ -459,7 +459,7 @@ class NameBindings(ParsedModuleFact):
         return "", str(holding)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FromImport:
     """A top-level `from module import a, b` statement: its index in the module body, the module, the names."""
 

@@ -348,7 +348,7 @@ class CollectedFamilyProjectionIdentity:
         )
 
 
-@dataclass(frozen=True, repr=False)
+@dataclass(frozen=True, repr=False, slots=True)
 class CollectedFamilyCacheIdentity(StoredDataclassState):
     """Invalidation identity for one collected family in one parsed module."""
 
@@ -358,6 +358,11 @@ class CollectedFamilyCacheIdentity(StoredDataclassState):
     family_schema: CollectedFamilySchemaIdentity
     python_version: PythonVersion
     schema: CollectedFamilyCacheSchema
+    _cache_token: str | None = field(default=None, init=False, repr=False, compare=False)
+
+    def __setstate__(self, state: dict[str, object]) -> None:
+        object.__setattr__(self, "_cache_token", None)
+        super().__setstate__(state)
 
     def __repr__(self) -> str:
         return (
@@ -370,17 +375,22 @@ class CollectedFamilyCacheIdentity(StoredDataclassState):
             f"schema={self.schema!r})"
         )
 
-    @cached_property
+    @property
     def cache_token(self) -> str:
+        cached = self._cache_token
+        if cached is not None:
+            return cached
         payload = repr(self).encode("utf-8")
-        return hashlib.blake2s(payload, digest_size=16).hexdigest()
+        token = hashlib.blake2s(payload, digest_size=16).hexdigest()
+        object.__setattr__(self, "_cache_token", token)
+        return token
 
     @property
     def projection_signature(self) -> str:
         return ""
 
 
-@dataclass(frozen=True, repr=False)
+@dataclass(frozen=True, repr=False, slots=True)
 class CollectedFamilyDemandCacheIdentity(CollectedFamilyCacheIdentity):
     """A non-authoritative focused view keyed by its exact report demand."""
 
@@ -4907,7 +4917,7 @@ class CollectedFamilyCacheContext(ModulePathRecord):
             pass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CollectedFamilyBatch(Generic[ShapeItemT]):
     """Collected facts and the receipt from their owning cache publication."""
 

@@ -25,6 +25,7 @@ from nominal_refactor_advisor.cache_paths import (
 )
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
+from nominal_refactor_advisor.resident_store import ResidentRepoStore
 from nominal_refactor_advisor.source_identity import (
     PACKAGE_INIT_FILE_NAME,
     STUB_SUFFIX,
@@ -516,12 +517,24 @@ class InstalledModule:
         return source is not None and source.suffix == STUB_SUFFIX
 
     @classmethod
-    def clear_caches(cls) -> None:
+    def clear_caches(cls) -> int:
         """Clear all process-wide installed-module lookup and parse caches."""
 
+        evicted = (
+            cls._linked_worktree_main_root.cache_info().currsize
+            + cls._repo_venv_site_packages.cache_info().currsize
+            + cls._virtual_env_site_packages.cache_info().currsize
+            + cls._located_source.cache_info().currsize
+            + cls._parsed.cache_info().currsize
+            + len(cls._family_items_cache)
+        )
         cls._linked_worktree_main_root.cache_clear()
         cls._repo_venv_site_packages.cache_clear()
         cls._virtual_env_site_packages.cache_clear()
         cls._located_source.cache_clear()
         cls._parsed.cache_clear()
         cls._family_items_cache.clear()
+        return evicted
+
+
+ResidentRepoStore.register_clearable(InstalledModule.clear_caches)

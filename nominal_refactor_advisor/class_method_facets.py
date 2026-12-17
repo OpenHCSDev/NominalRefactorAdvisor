@@ -207,7 +207,7 @@ class ClassMethodReceiverRequirements:
         return positional_parameters[0].arg if positional_parameters else None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ClassMethodReceiverSteps:
     """What a method does through its receiver: the members it reads on it and the calls it
     makes along them, by member path (`self.submissions.settle()` is `submissions.settle`,

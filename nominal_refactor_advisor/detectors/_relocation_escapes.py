@@ -14,9 +14,11 @@ from abc import ABC, abstractmethod
 from collections import defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from functools import cached_property, lru_cache
+from functools import cached_property
 from pathlib import Path, PurePath
 from typing import ClassVar, Generic
+
+from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
@@ -124,7 +126,7 @@ class GroupMembershipEscapeDetector(
         return site.group in context
 
 
-@lru_cache(maxsize=16384)
+@sheddable_lru_cache(maxsize=16384)
 def is_test_module_path(file_path: str | PurePath) -> bool:
     """True when `file_path` belongs to a test module or `tests/` subtree."""
 

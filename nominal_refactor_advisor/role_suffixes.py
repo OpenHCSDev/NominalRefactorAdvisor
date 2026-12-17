@@ -6,8 +6,9 @@ compact detectors / `--diff-base` share one owner with zero duplication.
 
 from __future__ import annotations
 
-from functools import lru_cache
 from typing import ClassVar
+
+from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 
 DOMAIN_ROLE_SUFFIXES: tuple[str, ...] = (
     "Orchestrator",
@@ -132,7 +133,7 @@ GENERIC_CONSTRUCTOR_METHOD_NAMES: frozenset[str] = frozenset(
 )
 
 
-@lru_cache(maxsize=None)
+@sheddable_lru_cache(maxsize=8_192)
 def trailing_role_suffix(class_name: str) -> str | None:
     """Return the longest matching domain role suffix when `class_name` carries a prefix."""
 

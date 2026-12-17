@@ -91,7 +91,10 @@ class StoredDataclassState(DeclaredPickleState):
 
     @classmethod
     def _bind_pickle_state(cls) -> None:
-        return None
+        if "__getstate__" not in cls.__dict__:
+            cls.__getstate__ = cls.__getstate__  # type: ignore[method-assign]
+        if "__setstate__" not in cls.__dict__:
+            cls.__setstate__ = cls.__setstate__  # type: ignore[method-assign]
 
     def __getstate__(self) -> dict[str, object]:
         names = _dataclass_field_names(type(self))

@@ -10,11 +10,12 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
-from functools import cached_property, lru_cache
+from functools import cached_property
 from os import PathLike, fspath
 from pathlib import Path, PurePath
 
 from nominal_refactor_advisor.json_reports import SemanticRecord
+from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 
 _IGNORED_PYTHON_TREE_DIRS = frozenset(
     {
@@ -140,7 +141,7 @@ def canonical_source_mapping(
     return canonical_sources
 
 
-@lru_cache(maxsize=16384)
+@sheddable_lru_cache(maxsize=16384)
 def _is_test_path_text(path_text: str) -> bool:
     path = Path(path_text)
     parts = path.parts

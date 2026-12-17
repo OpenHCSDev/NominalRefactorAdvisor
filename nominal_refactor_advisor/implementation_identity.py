@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, fields, is_dataclass
-from functools import cache, lru_cache
+from functools import cache
 import hashlib
 import keyword
 from pathlib import Path
@@ -13,6 +13,8 @@ import re
 import sys
 from types import FunctionType, ModuleType
 from typing import Self, get_args
+
+from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 
 _ANNOTATION_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _NON_GENERIC_TYPES: frozenset[type] = frozenset(
@@ -144,7 +146,7 @@ class AnswerFreeDeclaration:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _DependencyNode:
     """What one declared value contributes: its owner modules and the values it reaches."""
 
@@ -358,7 +360,7 @@ def _annotation_dependencies(
     return tuple(dependencies)
 
 
-@lru_cache(maxsize=4096)
+@sheddable_lru_cache(maxsize=4096)
 def _annotation_reference_names(annotation: str) -> tuple[str, ...]:
     """Reuse syntax across scans; resolve each name in its own live globals."""
     if "." not in annotation and "'" not in annotation and '"' not in annotation:
@@ -400,7 +402,7 @@ def _descriptor_dependencies(value: object) -> tuple[object, ...]:
     return tuple(dependencies)
 
 
-@cache
+@sheddable_lru_cache(maxsize=4096)
 def _resolved_source_path(source_path: str) -> str:
     return str(Path(source_path).resolve())
 
@@ -409,7 +411,7 @@ def _text_signature(value: str) -> str:
     return hashlib.blake2s(value.encode("utf-8"), digest_size=16).hexdigest()
 
 
-@lru_cache(maxsize=4096)
+@sheddable_lru_cache(maxsize=4096)
 def _source_signature(
     path_text: str,
     mtime_ns: int,

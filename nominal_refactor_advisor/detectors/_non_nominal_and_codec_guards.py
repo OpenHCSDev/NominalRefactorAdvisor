@@ -119,7 +119,7 @@ class CodecTargetReference:
     label: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DataclassFieldTypeRef:
     """Referenced type names in one direct dataclass field annotation."""
 
@@ -129,7 +129,7 @@ class DataclassFieldTypeRef:
     referenced_names: tuple[str, ...]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StructuralRecordItem:
     """Shared coordinates of a top-level structural record declaration."""
 
