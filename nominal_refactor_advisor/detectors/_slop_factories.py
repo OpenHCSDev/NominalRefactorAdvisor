@@ -810,7 +810,7 @@ class HorizontalSubclassExplosionDetector(_SlopFactoryDetector):
                 SourceLocation(cls.file_path, cls.line, cls.qualname),
                 *(
                     SourceLocation(child.file_path, child.line, child.qualname)
-                    for child in hollow[:3]
+                    for child in hollow
                 ),
             )
             matches.append((summary, evidence))
