@@ -138,6 +138,12 @@ from nominal_refactor_advisor.refactors.hollow_enum_collapse import (
 from nominal_refactor_advisor.refactors.collapse_wrapper import (
     CollapseSingleCallerWrapperOperation as CollapseSingleCallerWrapperOperation,
 )
+from nominal_refactor_advisor.refactors.converter_chain import (
+    CollapseConverterChainOperation as CollapseConverterChainOperation,
+)
+from nominal_refactor_advisor.refactors.sibling_predicate import (
+    ExtractSiblingPredicateHelperOperation as ExtractSiblingPredicateHelperOperation,
+)
 from nominal_refactor_advisor.refactors.horizontal_collapse import (
     CollapseHollowSubclassesOperation as CollapseHollowSubclassesOperation,
     MergeParallelClassesOperation as MergeParallelClassesOperation,
