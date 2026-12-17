@@ -616,6 +616,55 @@ def _record_matched_base_evidence(
                 break
 
 
+def _consume_reparented_hollow_leaves(
+    finding: RefactorFinding,
+    ordered_candidates: Sequence[int],
+    base_remaining_ev: dict[int, Counter[tuple[str, str]]],
+    resolve_keys: Callable[[str, str], tuple[tuple[str, str], ...]],
+) -> tuple[int, ...] | None:
+    """Match every hollow leaf of a newly factored parent 1-to-1 against unconsumed baseline leaves."""
+    if finding.pattern_id is not PatternId.HORIZONTAL_SUBCLASS_EXPLOSION:
+        return None
+    leaf_ev = Counter(
+        (ev.file_path, ev.symbol) for ev in finding.evidence[1:] if ev.symbol
+    )
+    if not leaf_ev:
+        return None
+    staged: dict[int, Counter[tuple[str, str]]] = {}
+    used_indices: list[int] = []
+    for (fp, sym), needed in leaf_ev.items():
+        left = needed
+        candidates = resolve_keys(fp, sym)
+        for base_index in ordered_candidates:
+            rem = staged.get(base_index)
+            if rem is None:
+                orig = base_remaining_ev.get(base_index)
+                if not orig:
+                    continue
+                rem = Counter(orig)
+                staged[base_index] = rem
+            for cand in candidates:
+                avail = rem.get(cand, 0)
+                if avail <= 0:
+                    continue
+                take = min(avail, left)
+                rem[cand] -= take
+                if rem[cand] <= 0:
+                    del rem[cand]
+                left -= take
+                if base_index not in used_indices:
+                    used_indices.append(base_index)
+                if left == 0:
+                    break
+            if left == 0:
+                break
+        if left > 0:
+            return None
+    for base_index, rem in staged.items():
+        base_remaining_ev[base_index] = rem
+    return tuple(used_indices)
+
+
 def _match_evidence_subset(
     head_ev: Counter[tuple[str, str]],
     base_ev: Counter[tuple[str, str]],
@@ -795,6 +844,17 @@ def _diff_normalized_findings(
             unchanged_findings.append(finding)
             subset_matched = True
             break
+        if not subset_matched:
+            matched_indices = _consume_reparented_hollow_leaves(
+                finding,
+                ordered_candidates,
+                base_remaining_ev,
+                resolve_evidence_keys,
+            )
+            if matched_indices is not None:
+                consumed_base_indices.update(matched_indices)
+                unchanged_findings.append(finding)
+                subset_matched = True
         if not subset_matched:
             new_findings.append(
                 finding.metrics.focus_diff_addition(
