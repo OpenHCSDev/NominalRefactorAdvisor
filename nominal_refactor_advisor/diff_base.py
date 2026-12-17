@@ -2526,7 +2526,7 @@ class DiffBaseReport(DataclassJsonReport):
                 )
                 lines.append(
                     f"  -> Factor across the family in 1 step instead of duplicating siblings: "
-                    f"`nra query shared-members {sample_bases}` | "
+                    f"`nra query shared-members .` (`{sample_bases}`) | "
                     f"`nra codemod hoist-base` | "
                     f"`nra --codemod-synthesize-class-plan {sample_files} --plan-out plan.json`"
                 )
