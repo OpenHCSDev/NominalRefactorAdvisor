@@ -348,6 +348,23 @@ def _git_numstat(root: Path, args: tuple[str, ...]) -> tuple[int, int] | None:
     return _parse_git_numstat_prod_py(proc.stdout)
 
 
+def _git_toplevel(path: Path) -> Path | None:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(path), "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    out = proc.stdout.strip()
+    return Path(out).resolve() if out else None
+
+
 def _git_repo_prod_loc_delta(root: Path) -> RepoProdLocDelta:
     added, deleted = 0, 0
     working = _git_numstat(root, ("HEAD",))
@@ -363,12 +380,35 @@ def _git_repo_prod_loc_delta(root: Path) -> RepoProdLocDelta:
 def compute_cross_repo_prod_net_loc(
     primary_loc_delta: int,
     context_roots: Sequence[Path],
+    *,
+    primary_repo_root: Path | None = None,
 ) -> CrossRepoProdNetLoc | None:
-    """Compute combined production Python net LOC across primary repo and `--with` sibling repos."""
+    """Compute combined production Python net LOC across primary repo and distinct `--with` sibling repos.
+
+    Deduplicates candidate roots by canonical git toplevel so subdirectories inside the
+    primary checkout (e.g. sibling package roots in a monorepo) or repeated subpaths inside
+    the same external checkout are never double-counted.
+    """
 
     if not context_roots:
         return None
-    sibling_deltas = tuple(_git_repo_prod_loc_delta(root) for root in context_roots)
+    seen_roots: set[Path] = set()
+    if primary_repo_root is not None:
+        primary_top = _git_toplevel(primary_repo_root)
+        seen_roots.add(primary_top if primary_top is not None else primary_repo_root.resolve())
+
+    distinct_siblings: list[Path] = []
+    for root in context_roots:
+        top = _git_toplevel(root)
+        canonical = top if top is not None else root.resolve()
+        if canonical in seen_roots:
+            continue
+        seen_roots.add(canonical)
+        distinct_siblings.append(canonical)
+
+    if not distinct_siblings:
+        return None
+    sibling_deltas = tuple(_git_repo_prod_loc_delta(root) for root in distinct_siblings)
     return CrossRepoProdNetLoc(
         primary_loc_delta=primary_loc_delta,
         sibling_deltas=sibling_deltas,
