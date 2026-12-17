@@ -421,7 +421,6 @@ class EnumSwitchPushRow(CollapseImpactRow):
     def chain_step(self) -> tuple[str, ...]:
         return (
             "push-enum-switch",
-        "push-type-switch",
             self.enum_file_path,
             self.enum_local_qualname,
             self.consumer_file_path,
