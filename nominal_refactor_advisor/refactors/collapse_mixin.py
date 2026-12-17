@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import ast
 import io
+from pathlib import Path
 import re
 import tokenize
 from collections.abc import Iterable, Mapping, Sequence
@@ -43,6 +44,10 @@ from nominal_refactor_advisor.codemod_source_edits import (
 )
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_overlap import OverlapClass
+from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
+from nominal_refactor_advisor.refactors.module_move_redirects import (
+    _SourceModuleObjectReads,
+)
 from nominal_refactor_advisor.refactors.restated_bases import (
     ClassHeaderSpanSourceAuthority,
     obsolete_import_edits,
@@ -2058,13 +2063,16 @@ def _collect_cross_file_imports(
     *,
     include_decorators: bool = False,
     carried_keywords: tuple[ast.keyword, ...] | None = None,
+    carried_bases: tuple[ast.expr, ...] | None = None,
+    carried_body: tuple[ast.stmt, ...] | None = None,
 ) -> tuple[str, ...]:
     """Return import lines needed by `mixin_node` that are not yet bound in `owner`."""
     collector = _MixinFreeNameCollector()
     if include_decorators:
         for decorator in mixin_node.decorator_list:
             collector.visit(decorator)
-    for base in mixin_node.bases:
+    bases_to_scan = mixin_node.bases if carried_bases is None else carried_bases
+    for base in bases_to_scan:
         collector.visit(base)
     keywords_to_scan = (
         tuple(kw for kw in mixin_node.keywords if kw.arg == "metaclass")
@@ -2073,7 +2081,8 @@ def _collect_cross_file_imports(
     )
     for kw in keywords_to_scan:
         collector.visit(kw.value)
-    for stmt in mixin_node.body:
+    body_to_scan = mixin_node.body if carried_body is None else carried_body
+    for stmt in body_to_scan:
         collector.visit(stmt)
     needed_names = sorted(
         collector.loaded - collector.bound_local - owner_bindings.all_bound - {mixin_name, owner_name}
@@ -3658,8 +3667,85 @@ def _reconcile_class_keywords(
     return (*owner_keywords, *carried_items), carried
 
 
-def _has_annassign_fields(node: ast.ClassDef) -> bool:
-    return any(isinstance(stmt, ast.AnnAssign) for stmt in node.body)
+def _has_annassign_fields(
+    node: ast.ClassDef,
+    *,
+    excluded_names: frozenset[str] = frozenset(),
+) -> bool:
+    """True when `node` declares non-`ClassVar` annotated attributes not in `excluded_names`."""
+    probe = _CollapseAstProbe()
+    for stmt in node.body:
+        ann_assign = probe.as_ann_assign(stmt)
+        if ann_assign is None:
+            continue
+        target = probe.as_name(ann_assign.target)
+        if target is not None and target.id in excluded_names:
+            continue
+        ann_expr = probe.subscript_value(ann_assign.annotation) or ann_assign.annotation
+        if probe.leaf_name(ann_expr) == "ClassVar":
+            continue
+        return True
+    return False
+
+
+def _expanded_class_deletion_bounds(
+    src_lines: Sequence[str], start_line: int, end_line: int
+) -> tuple[int, int]:
+    """Expand `(start_line, end_line)` to avoid trailing blank lines at EOF or >2 blanks between defs."""
+    total = len(src_lines)
+    prev_nonblank: int | None = None
+    for idx in range(start_line - 1, 0, -1):
+        if src_lines[idx - 1].strip():
+            prev_nonblank = idx
+            break
+    next_nonblank: int | None = None
+    for idx in range(end_line + 1, total + 1):
+        if src_lines[idx - 1].strip():
+            next_nonblank = idx
+            break
+    if next_nonblank is None:
+        return (prev_nonblank + 1 if prev_nonblank is not None else 1), total
+    if prev_nonblank is None:
+        return 1, next_nonblank - 1
+    before_blanks = start_line - 1 - prev_nonblank
+    after_blanks = next_nonblank - 1 - end_line
+    excess = before_blanks + after_blanks - 2
+    if excess <= 0:
+        return start_line, end_line
+    eat_after = min(after_blanks, excess)
+    eat_before = min(before_blanks, excess - eat_after)
+    return start_line - eat_before, end_line + eat_after
+
+
+def _module_object_escape_refusal_reason(
+    snapshot: CodemodSourceSnapshot,
+    mixin_module_name: str,
+    mixin_name: str,
+) -> str:
+    """Refuse collapsing a class out of a module whose module object escapes to runtime readers."""
+    short_mod = mixin_module_name.rsplit(".", 1)[-1]
+    moved_names = frozenset({mixin_name})
+    for parsed in snapshot.parsed_modules:
+        if parsed.module_name == mixin_module_name or short_mod not in parsed.source:
+            continue
+        identity = PythonModulePathIdentity.from_retained_name(
+            Path(parsed.file_path), parsed.module_name
+        )
+        try:
+            _SourceModuleObjectReads.of(
+                parsed,
+                identity,
+                source_module_name=mixin_module_name,
+                moved_names=moved_names,
+                file_path=parsed.file_path,
+                selector_context=snapshot,
+            )
+        except ValueError as exc:
+            return (
+                f"module `{mixin_module_name}` escapes as a module object ({exc}); "
+                f"collapsing `{mixin_name}` could break runtime MRO or member enumeration."
+            )
+    return ""
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -3690,6 +3776,11 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
         )
         if non_direct_import_reason:
             raise NeedsInput(non_direct_import_reason, NeededInput.PROOF)
+        module_escape_reason = _module_object_escape_refusal_reason(
+            snapshot, mixin_parsed.module_name, mixin.facts.simple_name
+        )
+        if module_escape_reason:
+            raise NeedsInput(module_escape_reason, NeededInput.PROOF)
         index = snapshot.overlap_class_index
         direct_subclasses = [
             desc_cls
@@ -3764,6 +3855,7 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
         existing_base_names = frozenset(_base_simple_name(base) for base in owner.node.bases)
         owner_specialized_generic = bool(_SubscriptArgsProbe.of(dropped_bases[0]))
         promoted_entries: list[tuple[str, str | None]] = []
+        promoted_base_nodes: list[ast.expr] = []
         for idx, base in enumerate(mixin.node.bases):
             name = _base_simple_name(base)
             if _skip_promoted_base_name(name, existing_base_names):
@@ -3774,6 +3866,7 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
             if resolved_sym is not None and resolved_sym in remaining_ancestors:
                 continue
             promoted_entries.append((ast.unparse(base), resolved_sym))
+            promoted_base_nodes.append(base)
 
         rebuilt_bases: list[str] = []
         rebuilt_base_symbols: list[str] = []
@@ -3901,7 +3994,7 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
             or transferred_dataclass
         )
         if owner_is_dc and not mixin.facts.dataclass_declaration.generates_construction:
-            if _has_annassign_fields(mixin.node):
+            if _has_annassign_fields(mixin.node, excluded_names=owner_member_names):
                 raise NeedsInput(
                     f"`{mixin.qualname}` is not a dataclass while `{owner.qualname}` is a dataclass; "
                     "inlining annotated attributes would turn them into dataclass fields.",
@@ -4014,7 +4107,10 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
                 )
             )
 
-        del_start, del_end = _class_line_bounds(mixin.node)
+        raw_del_start, raw_del_end = _class_line_bounds(mixin.node)
+        del_start, del_end = _expanded_class_deletion_bounds(
+            mixin_source.splitlines(keepends=True), raw_del_start, raw_del_end
+        )
         edits.append(
             SourceSpanEdit.from_replacement_lines(
                 file_path=mixin.file_path,
@@ -4042,6 +4138,8 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
                     owner_name=owner.facts.simple_name,
                     include_decorators=bool(transferred_decorator_lines),
                     carried_keywords=carried_keywords,
+                    carried_bases=tuple(promoted_base_nodes),
+                    carried_body=(*kept_stmts, *inlined_super_stmts),
                 )
                 _apply_cross_file_import_edits(
                     edits=edits,
