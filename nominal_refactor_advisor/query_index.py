@@ -2309,10 +2309,36 @@ class RepositoryQueryIndex(_QueryIndexScope):
         refs_by_path = self.references_by_path
         source_order = 0
         for mod in self.modules:
+            parent_pkg, _sep, _leaf = mod.import_name.rpartition(".")
             for reference in refs_by_path.get(mod.source_path, ()):
-                grouped[reference[0]].append((source_order, mod.source_path, reference))
+                target = reference[0]
+                resolved = self._resolve_script_local_target(parent_pkg, target)
+                grouped[resolved or target].append((source_order, mod.source_path, reference))
                 source_order += 1
         return {target: tuple(sites) for target, sites in grouped.items()}
+
+    def _resolve_script_local_target(
+        self,
+        parent_pkg: str,
+        target: str,
+    ) -> str | None:
+        """Resolve a script-local sibling import against indexed modules under `parent_pkg`."""
+        if not parent_pkg or not target:
+            return None
+        head, _, _ = target.partition(".")
+        if head in self.repo_top_level_packages:
+            return None
+        modules_by_name = self.modules_by_name
+        candidate = f"{parent_pkg}.{target}"
+        prefix = candidate
+        while prefix:
+            if prefix in modules_by_name:
+                return candidate
+            next_prefix, sep, _ = prefix.rpartition(".")
+            if not sep or len(next_prefix) <= len(parent_pkg):
+                break
+            prefix = next_prefix
+        return None
 
     @cached_property
     def _reference_targets(self) -> tuple[str, ...]:
