@@ -22,9 +22,12 @@ from nominal_refactor_advisor.ast_tools import (
 from nominal_refactor_advisor.codemod_module_declarations import SourceTopLevelDeclarationIndex
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from nominal_refactor_advisor.codemod_semantics import CodemodPreflightStatus
-from nominal_refactor_advisor.foreign_family import ImportFromStatement
+from nominal_refactor_advisor.foreign_family import ImportFromStatement, ImportStatement
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
-from nominal_refactor_advisor.module_node_index import ModuleImportFromTargets
+from nominal_refactor_advisor.module_node_index import (
+    ModuleImportFromTargets,
+    ModuleImportStatements,
+)
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.restated_fact_observations import ModuleReferenceFamily
 from nominal_refactor_advisor.source_identity import ModuleNameSite
@@ -37,6 +40,15 @@ class UnresolvedImport(ModuleNameSite, DataclassJsonReport):
     @property
     def sentence(self) -> str:
         return f"{self.file_path}:{self.lineno} importing {self.name!r} from {self.module}"
+
+
+@dataclass(frozen=True)
+class DeletedModuleImport(UnresolvedImport):
+    """An import reaching a module deleted by this batch."""
+
+    @property
+    def sentence(self) -> str:
+        return f"{self.file_path}:{self.lineno} importing deleted module {self.module}"
 
 
 @dataclass(frozen=True)
@@ -114,18 +126,54 @@ class ModuleTree:
     """One state's modules, by import name."""
 
     modules: tuple[ParsedModule, ...]
+    deleted_modules: frozenset[str] = frozenset()
 
     @cached_property
     def by_name(self) -> Mapping[str, ParsedModule]:
         return {module.module_name: module for module in self.modules}
 
+    @cached_property
+    def _surviving_package_prefixes(self) -> frozenset[str]:
+        if not self.deleted_modules:
+            return frozenset()
+        prefixes: set[str] = set()
+        for module_name in self.by_name:
+            prefix, sep, _ = module_name.rpartition(".")
+            while sep:
+                if prefix in prefixes:
+                    break
+                prefixes.add(prefix)
+                prefix, sep, _ = prefix.rpartition(".")
+        return frozenset(prefixes)
+
+    @cached_property
+    def _dead_deleted_modules(self) -> frozenset[str]:
+        if not self.deleted_modules:
+            return frozenset()
+        return self.deleted_modules - self._surviving_package_prefixes
+
+    def _deleted_module_ancestor(self, module_name: str) -> str | None:
+        dead = self._dead_deleted_modules
+        if not dead:
+            return None
+        candidate = module_name
+        while candidate:
+            if candidate in dead:
+                return candidate
+            candidate, sep, _ = candidate.rpartition(".")
+            if not sep:
+                break
+        return None
+
     def binds(self, module_name: str, name: str) -> bool:
         """Whether importing `name` from `module_name` succeeds in this tree. A module
-        outside the tree is not this tree's to answer."""
+        outside the tree (and not deleted by this batch) is not this tree's to answer."""
 
-        module = self.by_name.get(module_name)
-        if module is None or f"{module_name}.{name}" in self.by_name:
+        if f"{module_name}.{name}" in self.by_name:
             return True
+        module = self.by_name.get(module_name)
+        if module is None:
+            return module_name not in self.deleted_modules
         return module.fact(ModuleImportableNames).binds(name)
 
     def unresolved(self, module: ParsedModule) -> Iterator[UnresolvedImport]:
@@ -133,6 +181,7 @@ class ModuleTree:
 
         for node, target in module.fact(ModuleImportFromTargets).entries:
             yield from self._unbound(module, node, target)
+        yield from self._unbound_plain_imports(module)
 
     def _cached_refs_may_have_unbound(
         self,
@@ -144,6 +193,8 @@ class ModuleTree:
         if batch is None or not batch.items:
             return None
         imported = batch.items[0].imported
+        if self.deleted_modules and not self.deleted_modules.isdisjoint(imported):
+            return True
         hit_prefixes = tuple(f"{target}." for target in targets if target in imported)
         if not hit_prefixes:
             return False
@@ -190,6 +241,7 @@ class ModuleTree:
         for node, target in module.fact(ModuleImportFromTargets).entries:
             if target in targets:
                 yield from self._unbound(module, node, target)
+        yield from self._unbound_plain_imports(module)
 
     def unresolved_for(
         self,
@@ -216,9 +268,25 @@ class ModuleTree:
     def _unbound(
         self, module: ParsedModule, node: ast.ImportFrom, target: str
     ) -> Iterator[UnresolvedImport]:
+        if target in self.deleted_modules:
+            for alias in node.names:
+                if alias.name == "*":
+                    yield DeletedModuleImport(target, "*", module.file_path, node.lineno)
+                elif not self.binds(target, alias.name):
+                    yield UnresolvedImport(target, alias.name, module.file_path, node.lineno)
+            return
         for alias in node.names:
             if alias.name != "*" and not self.binds(target, alias.name):
                 yield UnresolvedImport(target, alias.name, module.file_path, node.lineno)
+
+    def _unbound_plain_imports(self, module: ParsedModule) -> Iterator[UnresolvedImport]:
+        if not self._dead_deleted_modules:
+            return
+        for node in ImportStatement.within(module.fact(ModuleImportStatements).imports):
+            for alias in node.names:
+                deleted = self._deleted_module_ancestor(alias.name)
+                if deleted is not None:
+                    yield DeletedModuleImport(deleted, "", module.file_path, node.lineno)
 
 
 def composed_import_report(
@@ -236,11 +304,26 @@ def composed_import_report(
         CollectedFamilyCacheContext.preload_family_batches(
             untouched_after, ModuleReferenceFamily
         )
-    after_tree = ModuleTree(after)
+    deleted_modules = frozenset(module.module_name for module in before).difference(
+        module.module_name for module in after
+    )
+    after_tree = ModuleTree(after, deleted_modules=deleted_modules)
+    deleted_parents = frozenset(
+        parent
+        for deleted in deleted_modules
+        for parent, sep, _ in (deleted.rpartition("."),)
+        if sep
+    )
     touched = frozenset(
-        module.module_name
-        for module in (*before, *after)
-        if module.file_path in touched_file_paths
+        (
+            *(
+                module.module_name
+                for module in (*before, *after)
+                if module.file_path in touched_file_paths
+            ),
+            *deleted_modules,
+            *deleted_parents,
+        )
     )
     stems = tuple(dict.fromkeys(target.rsplit(".", 1)[-1] for target in touched))
     prefixes = tuple(f"{target}." for target in touched)

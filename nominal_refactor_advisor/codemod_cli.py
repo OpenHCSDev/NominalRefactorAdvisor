@@ -239,11 +239,8 @@ class CodemodExecutionResult:
 
     def __repr__(self) -> str:
         created = self.created_file_paths
+        modified = self.modified_file_paths
         deleted = self.deleted_file_paths
-        created_set = frozenset(created)
-        modified_count = sum(
-            1 for path in self.changed_file_paths if path not in created_set
-        )
         mode = "APPLIED" if self.applied else "DRY-RUN"
         skipped = f", skipped={len(self.skipped_steps)}" if self.skipped_steps else ""
         waves = f", waves={self.waves_executed}" if self.waves_executed else ""
@@ -256,7 +253,7 @@ class CodemodExecutionResult:
         return (
             f"CodemodExecutionResult({mode}, is_clean={self.is_clean}, "
             f"stages={len(self.sequence.documents)}{waves}{rounds}, "
-            f"created={len(created)}, modified={modified_count}, deleted={len(deleted)}, "
+            f"created={len(created)}, modified={len(modified)}, deleted={len(deleted)}, "
             f"written={len(self.written_paths)}{skipped}{budget_part}, "
             f"classes_delta={self.classes_delta:+d}, net_loc_delta={self.net_loc_delta:+d})"
         )
@@ -278,6 +275,13 @@ class CodemodExecutionResult:
         existing = self.snapshot.sources_by_file_path
         return tuple(
             path for path in self.changed_file_paths if path not in existing
+        )
+
+    @property
+    def modified_file_paths(self) -> tuple[str, ...]:
+        excluded = frozenset((*self.created_file_paths, *self.deleted_file_paths))
+        return tuple(
+            path for path in self.changed_file_paths if path not in excluded
         )
 
     def unified_diff(self) -> str:
@@ -743,18 +747,27 @@ def _execute_disjoint_waves(
                 live_entries = list(entries)
             else:
                 live_entries = []
+                rebuilt_touched: set[str] = set()
                 for entry_item, _old_preflight in entries:
                     try:
                         rebuilt_docs = entry_item[2](active_snapshot)
                         if not rebuilt_docs:
                             continue
+                        if len(rebuilt_docs) > 1:
+                            deferred.append(entry_item)
+                            continue
                         rebuilt_pf = rebuilt_docs[0].preflight(active_snapshot)
                         rebuilt_pf.report.require_clean()
                         rebuilt_pf.validate_rewrites()
+                        rebuilt_files = rebuilt_pf.touched_file_paths
                     except _WAVE_SKIPPABLE_ERRORS as exc:
                         _record_skip(entry_item, exc)
                         continue
+                    if live_entries and not rebuilt_files.isdisjoint(rebuilt_touched):
+                        deferred.append(entry_item)
+                        continue
                     live_entries.append((entry_item, rebuilt_pf))
+                    rebuilt_touched.update(rebuilt_files)
                 if not live_entries:
                     return
                 group_base = active_snapshot
@@ -4352,10 +4365,8 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
 
     cwd = Path.cwd().resolve()
     created = result.created_file_paths
+    modified = result.modified_file_paths
     deleted = result.deleted_file_paths
-    modified = tuple(
-        path for path in result.changed_file_paths if path not in set(created)
-    )
     string_outcome = verb_cls.post_execution_string_outcome(
         args=args,
         snapshot=snapshot,
