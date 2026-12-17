@@ -30,6 +30,7 @@ from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOpe
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit
+from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_overlap import OverlapClass
 from nominal_refactor_advisor.refactors.collapse_mixin import (
@@ -1176,13 +1177,20 @@ def _is_classmethod_only_namespace(cls_node: ast.ClassDef) -> bool:
     return True
 
 
+_DECLARED_FAMILY_CLASS_KEYWORDS: frozenset[str] = frozenset(
+    {
+        "affix",
+        "declared_name",
+    }
+)
 _REGISTRY_CLASS_KEYWORDS: frozenset[str] = frozenset(
     {
         "registry_key",
         "registry_config",
-        "affix",
-        "declared_name",
     }
+) | _DECLARED_FAMILY_CLASS_KEYWORDS
+_NON_DECLARED_FAMILY_REGISTRY_KEYWORDS: frozenset[str] = (
+    _REGISTRY_CLASS_KEYWORDS - _DECLARED_FAMILY_CLASS_KEYWORDS
 )
 _STANDARD_METACLASS_NAMES: frozenset[str] = frozenset({"ABCMeta", "type"})
 _REGISTRATION_MEMBER_NAMES: frozenset[str] = frozenset(
@@ -1193,6 +1201,104 @@ _REGISTRATION_MEMBER_NAMES: frozenset[str] = frozenset(
         "__registry__",
     }
 )
+
+
+_DECLARED_FAMILY_API_ATTRS: frozenset[str] = frozenset(
+    {
+        "member_named",
+        "members",
+        "members_with",
+        "member_names",
+        "declared_name",
+        "declared_names",
+        "decode",
+        "decoded",
+        "encode",
+        "lookup",
+        "by_name",
+        "concrete_families",
+        "adapters",
+        "within",
+    }
+)
+_DECLARED_FAMILY_CODEC_OWNERS: frozenset[str] = frozenset(
+    {"FieldCodec", "TypedTable", "LockedStore"}
+)
+
+
+class _AttrOwnerProbe(ast.NodeVisitor):
+    """Extract the simple owner name from an `ast.Attribute` node without `isinstance` or `getattr`."""
+
+    def __init__(self, probe: _CollapseAstProbe) -> None:
+        self._probe = probe
+        self.owner_name: str = ""
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        self.owner_name = self._probe.name_id(node.value) or ""
+
+
+class _DeclaredFamilyUsageProbe(ast.NodeVisitor):
+    """Detect any runtime use of `DeclaredFamily` registry/codec APIs or `issubclass` on a hierarchy."""
+
+    def __init__(self, tracked_names: frozenset[str]) -> None:
+        self._tracked = tracked_names
+        self.hit_line: int = 0
+        self.hit_reason: str = ""
+        self._probe = _CollapseAstProbe()
+
+    def _flag(self, lineno: int, reason: str) -> None:
+        if not self.hit_line:
+            self.hit_line = lineno
+            self.hit_reason = reason
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if node.attr in _DECLARED_FAMILY_API_ATTRS:
+            owner_name = self._probe.name_id(node.value)
+            if owner_name in self._tracked:
+                self._flag(
+                    node.lineno,
+                    f"calls/reads `DeclaredFamily` API `{owner_name}.{node.attr}`",
+                )
+        self.generic_visit(node)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        callee_name = self._probe.name_id(node.func)
+        if callee_name == "issubclass":
+            for arg in node.args:
+                arg_name = self._probe.name_id(arg)
+                if arg_name in self._tracked:
+                    self._flag(node.lineno, f"calls `issubclass(..., {arg_name})`")
+        else:
+            owner_probe = _AttrOwnerProbe(self._probe)
+            owner_probe.visit(node.func)
+            if owner_probe.owner_name in _DECLARED_FAMILY_CODEC_OWNERS:
+                for arg in node.args:
+                    arg_name = self._probe.name_id(arg)
+                    if arg_name in self._tracked:
+                        self._flag(
+                            node.lineno,
+                            f"passes `{arg_name}` to `{ast.unparse(node.func)}(...)`",
+                        )
+        self.generic_visit(node)
+
+
+def _find_declared_family_usage_hit(
+    snapshot: CodemodSourceSnapshot,
+    tracked_names: frozenset[str],
+) -> tuple[str, int, str] | None:
+    """Return `(file_path, lineno, reason)` for the first live `DeclaredFamily` API/codec use, or None."""
+    probe_ast = _CollapseAstProbe()
+    for parsed in snapshot.parsed_modules:
+        if not any(name in parsed.source for name in tracked_names):
+            continue
+        tree_mod = probe_ast.as_module(parsed.module)
+        if tree_mod is None:
+            continue
+        usage_probe = _DeclaredFamilyUsageProbe(tracked_names)
+        usage_probe.visit(tree_mod)
+        if usage_probe.hit_line:
+            return (parsed.file_path, usage_probe.hit_line, usage_probe.hit_reason)
+    return None
 
 
 def _hollow_family_discovery_refusal_reason(
@@ -1221,10 +1327,23 @@ def _hollow_family_discovery_refusal_reason(
                 queue.extend(anc_cls.resolved_base_symbols)
 
     lineage_simple_names: set[str] = {base.facts.simple_name}
+    uses_declared_family = False
+    for sym in lineage:
+        if sym.rsplit(".", 1)[-1] == DeclaredFamily.__name__:
+            uses_declared_family = True
+        anc_facts = index.classes_by_symbol.get(sym) or verdicts.ancestor(sym)
+        if anc_facts is not None and any(
+            raw_base.rsplit(".", 1)[-1] == DeclaredFamily.__name__
+            for raw_base in anc_facts.declared_base_names
+        ):
+            uses_declared_family = True
+
     for sym in lineage:
         if sym in _STANDARD_INIT_SUBCLASS_PROVIDERS:
             continue
         sym_leaf = sym.rsplit(".", 1)[-1]
+        if sym_leaf == DeclaredFamily.__name__:
+            continue
         if sym_leaf in _REGISTERING_FAMILY_BASE_NAMES:
             return (
                 f"`{base.qualname}` inherits registering family `{sym_leaf}`; "
@@ -1233,13 +1352,20 @@ def _hollow_family_discovery_refusal_reason(
         facts = index.classes_by_symbol.get(sym) or verdicts.ancestor(sym)
         if facts is not None:
             lineage_simple_names.add(facts.simple_name)
-            if facts.declares_autoregister_meta or facts.is_registration_authority:
+            if facts.declares_autoregister_meta:
+                return (
+                    f"`{facts.qualname}` is a registering family authority; collapsing "
+                    f"subclasses of `{base.qualname}` would break automatic registration."
+                )
+            if facts.is_registration_authority and not uses_declared_family:
                 return (
                     f"`{facts.qualname}` is a registering family authority; collapsing "
                     f"subclasses of `{base.qualname}` would break automatic registration."
                 )
             for raw_base in facts.declared_base_names:
                 base_leaf = raw_base.rsplit(".", 1)[-1]
+                if base_leaf == DeclaredFamily.__name__:
+                    continue
                 if base_leaf in _REGISTERING_FAMILY_BASE_NAMES:
                     return (
                         f"`{facts.qualname}` inherits registering family `{base_leaf}`; "
@@ -1266,7 +1392,12 @@ def _hollow_family_discovery_refusal_reason(
                 )
             for kw in anc_obj.node.keywords:
                 kw_arg = kw.arg
-                if kw_arg in _REGISTRY_CLASS_KEYWORDS:
+                active_registry_keywords = (
+                    _NON_DECLARED_FAMILY_REGISTRY_KEYWORDS
+                    if uses_declared_family
+                    else _REGISTRY_CLASS_KEYWORDS
+                )
+                if kw_arg in active_registry_keywords:
                     return (
                         f"`{anc_obj.qualname}` passes class registration keyword `{kw_arg}=...`; "
                         f"collapsing subclasses of `{base.qualname}` would break registration."
@@ -1295,6 +1426,15 @@ def _hollow_family_discovery_refusal_reason(
             return (
                 f"`{parsed.file_path}:{hit_line}` enumerates `{base.qualname}` via "
                 "`.__subclasses__()`; deleting subclasses would break runtime discovery."
+            )
+
+    if uses_declared_family:
+        usage_hit = _find_declared_family_usage_hit(snapshot, frozen_names)
+        if usage_hit is not None:
+            hit_path, hit_line, hit_reason = usage_hit
+            return (
+                f"`{hit_path}:{hit_line}` {hit_reason}; collapsing subclasses of "
+                f"`{base.qualname}` would break `DeclaredFamily` registration."
             )
 
     if (
