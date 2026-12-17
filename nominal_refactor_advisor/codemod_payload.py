@@ -733,7 +733,13 @@ class PayloadRecordArrayValueCodec(
         return tuple(value)
 
     def serialize(self, value: object) -> JsonValue:
-        return tuple(json_report_object(item) for item in self.nested_records(value))
+        serialized: list[JsonValue] = []
+        for index, item in enumerate(self.nested_records(value)):
+            try:
+                serialized.append(json_report_object(item))
+            except (ValueError, TypeError) as exc:
+                raise type(exc)(f"[{index}] {exc}") from exc
+        return tuple(serialized)
 
 
 @dataclass(frozen=True)
@@ -802,11 +808,17 @@ class PayloadBinding(Generic[PayloadOwnerT, PayloadValueT]):
         omit_none: bool = False,
     ) -> tuple[tuple[str, JsonValue], ...]:
         value = getattr(owner, self.constructor_argument_name)
-        return self.codec.payload_items(
-            value,
-            self.field_name,
-            omit_none=omit_none,
-        )
+        try:
+            return self.codec.payload_items(
+                value,
+                self.field_name,
+                omit_none=omit_none,
+            )
+        except (ValueError, TypeError) as exc:
+            prefix = f"{type(owner).__name__}.{self.field_name}: "
+            if str(exc).startswith(prefix):
+                raise
+            raise type(exc)(f"{prefix}{exc}") from exc
 
     @property
     def payload_field_names(self) -> tuple[str, ...]:

@@ -2373,6 +2373,186 @@ class UnverifiedZeroCallerCandidate:
 
 
 @dataclass(frozen=True)
+class RelatedUneditedBatchCallout(DataclassJsonReport):
+    """Largest remaining related batch outside the diff, rendered right beside `NEW: 0`."""
+
+    relation: str
+    detector_id: str
+    scope_label: str
+    finding_count: int
+    estimated_loc: int
+    file_paths: tuple[str, ...]
+    symbols: tuple[str, ...] = ()
+    caller_files: tuple[str, ...] = ()
+    preview_command: str = ""
+
+    def render_batch_lines(self) -> tuple[str, ...]:
+        loc_note = f" (~{self.estimated_loc} LOC)" if self.estimated_loc > 0 else ""
+        header = (
+            f"NEXT RELATED BATCH OUTSIDE DIFF: `{self.detector_id}` in `{self.scope_label}` "
+            f"— {self.finding_count} finding(s) across {len(self.file_paths)} unedited file(s)"
+            f"{loc_note} [{self.relation}]"
+        )
+        lines = [
+            header,
+            f"  files: {_format_callout_preview(self.file_paths, limit=6)}",
+        ]
+        if self.caller_files:
+            lines.append(
+                f"  callers ({len(self.caller_files)}): "
+                f"{_format_callout_preview(self.caller_files, limit=6)}"
+            )
+        if self.preview_command:
+            lines.append(f"  preview: `{self.preview_command}`")
+        return tuple(lines)
+
+
+def _rel_posix(file_path: str, repo_root: Path) -> str:
+    path = Path(file_path)
+    if path.is_absolute():
+        try:
+            return path.resolve().relative_to(repo_root.resolve()).as_posix()
+        except ValueError:
+            return path.as_posix()
+    return path.as_posix()
+
+
+def _resolve_batch_caller_files(
+    batch_files: tuple[str, ...],
+    *,
+    repo_root: Path,
+    head_import_graph: SourceModuleImportGraph,
+) -> tuple[str, ...]:
+    batch_set = set(batch_files)
+    batch_modules: set[str] = set()
+    for rel_fp in batch_files:
+        for candidate in (rel_fp, str((repo_root / rel_fp).resolve())):
+            mod = head_import_graph.module_name_for_file_path(candidate)
+            if mod is not None:
+                batch_modules.add(mod)
+                break
+    if not batch_modules:
+        return ()
+    caller_files: set[str] = set()
+    for importer_mod, imported_mods in head_import_graph.import_edges_by_module.items():
+        if importer_mod in batch_modules:
+            continue
+        if not (imported_mods & batch_modules):
+            continue
+        source_file = head_import_graph.unique_source_file_for_module_name(importer_mod)
+        if source_file is None:
+            continue
+        caller_rel = _rel_posix(source_file.file_path, repo_root)
+        if caller_rel not in batch_set:
+            caller_files.add(caller_rel)
+    return tuple(sorted(caller_files))
+
+
+def _build_next_related_unedited_batch(
+    *,
+    unchanged_findings: Sequence[RefactorFinding],
+    gone_findings: Sequence[RefactorFinding],
+    changed_files: Sequence[str],
+    touched_family_contexts: Sequence[TouchedClassFamilyContext],
+    head_import_graph: SourceModuleImportGraph,
+    repo_root: Path,
+) -> RelatedUneditedBatchCallout | None:
+    """Find the largest remaining related batch of findings outside `changed_files`."""
+    changed_set = {_rel_posix(fp, repo_root) for fp in changed_files}
+    if not changed_set or not unchanged_findings:
+        return None
+
+    resolved_detectors = {finding.detector_id for finding in gone_findings}
+    changed_dirs = {Path(fp).parent.as_posix() for fp in changed_set}
+    touched_family_symbols = {
+        sym
+        for ctx in touched_family_contexts
+        for sym in (
+            *((ctx.primary_base,) if ctx.primary_base else ()),
+            *ctx.unrooted_peers,
+        )
+    }
+
+    relation_rank = {
+        "same detector as resolved finding": 3,
+        "same class family": 2,
+        "same package": 1,
+    }
+    grouped: dict[tuple[str, str], list[tuple[RefactorFinding, str, str, str]]] = {}
+
+    for finding in unchanged_findings:
+        primary = finding.primary_evidence
+        if primary is None:
+            continue
+        rel_path = _rel_posix(primary.file_path, repo_root)
+        if rel_path in changed_set:
+            continue
+        pkg_dir = Path(rel_path).parent.as_posix()
+        symbol = primary.symbol or ""
+        if finding.detector_id in resolved_detectors:
+            relation = "same detector as resolved finding"
+        elif symbol and any(
+            sym == symbol or symbol.startswith(f"{sym}.")
+            for sym in touched_family_symbols
+        ):
+            relation = "same class family"
+        elif pkg_dir in changed_dirs:
+            relation = "same package"
+        else:
+            continue
+        grouped.setdefault((finding.detector_id, pkg_dir), []).append(
+            (finding, rel_path, symbol, relation)
+        )
+
+    if not grouped:
+        return None
+
+    best_key: tuple[int, int, int, int, str, str] | None = None
+    best_group: tuple[str, str, list[tuple[RefactorFinding, str, str, str]]] | None = None
+    for (detector_id, pkg_dir), items in grouped.items():
+        est_loc = sum(_estimated_removable_loc(f) for f, _, _, _ in items)
+        file_count = len({fp for _, fp, _, _ in items})
+        top_rel_rank = max(relation_rank[rel] for _, _, _, rel in items)
+        score = (est_loc, len(items), file_count, top_rel_rank, detector_id, pkg_dir)
+        if best_key is None or score > best_key:
+            best_key = score
+            best_group = (detector_id, pkg_dir, items)
+
+    assert best_group is not None
+    detector_id, pkg_dir, items = best_group
+    batch_files = tuple(sorted({fp for _, fp, _, _ in items}))
+    symbols = tuple(dict.fromkeys(sym for _, _, sym, _ in items if sym))[:6]
+    top_relation = max(
+        (rel for _, _, _, rel in items),
+        key=lambda rel: relation_rank[rel],
+    )
+    est_loc = sum(_estimated_removable_loc(f) for f, _, _, _ in items)
+    caller_files = _resolve_batch_caller_files(
+        batch_files,
+        repo_root=repo_root,
+        head_import_graph=head_import_graph,
+    )
+    if len(batch_files) <= 4:
+        preview_command = f"nra fix {' '.join(batch_files)} --detector {detector_id}"
+    elif pkg_dir and pkg_dir != ".":
+        preview_command = f"nra fix --frontier --detector {detector_id} {pkg_dir}"
+    else:
+        preview_command = f"nra fix --frontier --detector {detector_id} ."
+
+    return RelatedUneditedBatchCallout(
+        relation=top_relation,
+        detector_id=detector_id,
+        scope_label=pkg_dir or ".",
+        finding_count=len(items),
+        estimated_loc=est_loc,
+        file_paths=batch_files,
+        symbols=symbols,
+        caller_files=caller_files,
+        preview_command=preview_command,
+    )
+
+
+@dataclass(frozen=True)
 class DiffBaseReport(DataclassJsonReport):
     """Delta of NRA findings between working tree and a git base revision."""
 
@@ -2413,6 +2593,7 @@ class DiffBaseReport(DataclassJsonReport):
     transitive_taint_reports: tuple[TransitiveTaintReport, ...] = ()
     seam_growth_comparisons: tuple[SeamGrowthComparison, ...] = ()
     unrelated_class_survivor_count: int = 0
+    next_related_batch: RelatedUneditedBatchCallout | None = None
 
     @property
     def blocking_partial_family_callouts(self) -> tuple[SiblingSweepCallout, ...]:
@@ -2491,6 +2672,8 @@ class DiffBaseReport(DataclassJsonReport):
                 f"(head {self.head_seconds:.2f}s, base {self.base_seconds:.2f}s)"
             ),
         ]
+        if len(self.new_findings) == 0 and self.next_related_batch is not None:
+            lines.extend(self.next_related_batch.render_batch_lines())
         if self.autofix_coverage is not None and self.autofix_coverage.total_autofix_count > 0:
             lines.append(self.autofix_coverage.coverage_line())
             promoted = self.autofix_coverage.promoted_bulk_plan_line()
@@ -5485,6 +5668,14 @@ def run_diff_base_analysis(
                     omitted_changed_files=diff_scope.omitted_changed_files,
                     partial_class_survivors=partial_class_survivors,
                     unrelated_class_survivor_count=unrelated_class_survivor_count,
+                    next_related_batch=_build_next_related_unedited_batch(
+                        unchanged_findings=unchanged_findings,
+                        gone_findings=gone_findings,
+                        changed_files=changed_files,
+                        touched_family_contexts=touched_family_contexts,
+                        head_import_graph=head_import_graph,
+                        repo_root=repo_root,
+                    ),
                     co_relocation_clusters=compute_co_relocation_clusters(
                         head_import_graph=head_import_graph,
                         base_import_graph=base_import_graph,

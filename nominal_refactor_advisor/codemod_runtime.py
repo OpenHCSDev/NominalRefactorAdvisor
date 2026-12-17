@@ -5040,6 +5040,162 @@ class FindingRecipePlan(FindingRecipeSynthesisBoundary):
             preflight_report=self.document.preflight_snapshot(snapshot),
         )
 
+    def resilient_json_payload(self) -> JsonObject:
+        """Serialize this plan to JSON, preserving valid operations if one step fails."""
+        try:
+            return json_report_object(self)
+        except (ValueError, TypeError):
+            pass
+
+        errors: list[CodemodPlanSerializationError] = []
+        seen_errors: set[tuple[str, int | None, str]] = set()
+
+        def _record_error(err: CodemodPlanSerializationError) -> None:
+            key = (err.recipe_id, err.step_index, err.error)
+            if key not in seen_errors:
+                seen_errors.add(key)
+                errors.append(err)
+
+        def _filter_document(doc: CodemodPlanDocument) -> CodemodPlanDocument:
+            valid: list[RefactorRecipe] = []
+            for recipe in doc.recipes:
+                recipe_errors = _diagnose_recipe_serialization_errors(recipe)
+                if not recipe_errors:
+                    valid.append(recipe)
+                else:
+                    for err in recipe_errors:
+                        _record_error(err)
+            return CodemodPlanDocument(
+                recipes=tuple(valid),
+                guard_suite=doc.guard_suite,
+            )
+
+        sanitized_document = _filter_document(self.document)
+
+        sanitized_records: list[FindingRecipeSynthesisRecord] = []
+        for record in self.report.records:
+            try:
+                json_report_object(record)
+                sanitized_records.append(record)
+            except (ValueError, TypeError) as exc:
+                record_errors: list[CodemodPlanSerializationError] = []
+                for recipe in record.candidate_recipes:
+                    for err in _diagnose_recipe_serialization_errors(recipe):
+                        _record_error(err)
+                        record_errors.append(err)
+                reason = (
+                    "; ".join(err.format_summary() for err in record_errors)
+                    if record_errors
+                    else str(exc)
+                )
+                sanitized_records.append(
+                    FindingRecipeSynthesisRecord(
+                        finding=record.finding,
+                        action_keys=record.action_keys,
+                        evaluation=RejectedRecipeEvaluation(
+                            evaluation_declaration_type=type(record.evaluation),
+                            reason=f"SERIALIZATION ERROR: {reason}",
+                            needs=(NeededInput.OPERATION,),
+                        ),
+                    )
+                )
+
+        sanitized_report = FindingRecipeSynthesisReport(
+            records=tuple(sanitized_records),
+        )
+
+        # Project trajectory frontier branches resiliently without breaking simulation invariants.
+        frontier_payload: JsonObject | None = None
+        try:
+            frontier_payload = json_report_object(self.trajectory_frontier)
+        except (ValueError, TypeError):
+            serialized_branches: list[JsonValue] = []
+            for branch in self.trajectory_frontier.branches:
+                try:
+                    serialized_branches.append(json_report_object(branch))
+                except (ValueError, TypeError):
+                    branch_doc = _filter_document(branch.document)
+                    serialized_branches.append(
+                        JsonObject(
+                            {
+                                "finding_ids": list(branch.finding_ids),
+                                "assessment": json_report_object(branch.assessment),
+                                "candidate_indices": list(branch.candidate_indices),
+                                "document": json_report_object(branch_doc),
+                            }
+                        )
+                    )
+            frontier_payload = JsonObject(
+                {
+                    "budget": json_report_object(self.trajectory_frontier.budget),
+                    "branches": serialized_branches,
+                    "obstacles": [
+                        json_report_object(obs)
+                        for obs in self.trajectory_frontier.obstacles
+                    ],
+                    "complete": self.trajectory_frontier.complete,
+                    "branch_count": len(serialized_branches),
+                }
+            )
+
+        sanitized_plan = FindingRecipePlan(
+            report=sanitized_report,
+            document=sanitized_document,
+            trajectory_frontier=FindingRecipeTrajectoryFrontier(
+                budget=self.trajectory_frontier.budget,
+                branches=(),
+                obstacles=self.trajectory_frontier.obstacles,
+            ),
+        )
+        payload = json_report_object(sanitized_plan)
+        payload["trajectory_frontier"] = frontier_payload
+        payload["serialization_errors"] = [
+            json_report_object(err) for err in errors
+        ]
+        return payload
+
+
+@dataclass(frozen=True)
+class CodemodPlanSerializationError(DataclassJsonReport):
+    """One recipe or operation step that failed JSON payload serialization."""
+
+    recipe_id: str
+    step_index: int | None
+    operation_type: str
+    error: str
+
+    def format_summary(self) -> str:
+        if self.step_index is not None:
+            return f"{self.operation_type}[{self.step_index}]: {self.error}"
+        return f"{self.operation_type}: {self.error}"
+
+
+def _diagnose_recipe_serialization_errors(
+    recipe: RefactorRecipe,
+) -> tuple[CodemodPlanSerializationError, ...]:
+    """Return serialization errors for a recipe, or an empty tuple if valid."""
+    try:
+        json_report_object(recipe)
+        return ()
+    except (ValueError, TypeError) as recipe_exc:
+        raw_failures: list[tuple[int | None, str, str]] = []
+        for step_index, operation in enumerate(recipe.operations):
+            try:
+                json_report_object(operation)
+            except (ValueError, TypeError) as op_exc:
+                raw_failures.append((step_index, type(operation).__name__, str(op_exc)))
+        if not raw_failures:
+            raw_failures.append((None, type(recipe).__name__, str(recipe_exc)))
+        return tuple(
+            CodemodPlanSerializationError(
+                recipe_id=recipe.recipe_id,
+                step_index=step_idx,
+                operation_type=op_type,
+                error=err_text,
+            )
+            for step_idx, op_type, err_text in raw_failures
+        )
+
 
 @dataclass(frozen=True)
 class FindingRecipePlanPreflight(DataclassJsonReport):
