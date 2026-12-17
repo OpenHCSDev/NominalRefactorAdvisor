@@ -1,0 +1,175 @@
+"""Regression tests for indexed reflective lookup proofs and active phase/file progress."""
+
+from __future__ import annotations
+
+import io
+from contextlib import redirect_stderr
+from pathlib import Path
+from unittest.mock import patch
+
+from nominal_refactor_advisor.codemod_cli import run_codemod
+from nominal_refactor_advisor.codemod_progress import CodemodProgress
+from nominal_refactor_advisor.codemod_preflight import CodemodPlanPreflightError
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
+from nominal_refactor_advisor.refactors import answered_method
+from nominal_refactor_advisor.refactors.member_rename import RenameClassMemberOperation
+
+
+def _write_files(root: Path, files: dict[str, str]) -> dict[str, Path]:
+    paths: dict[str, Path] = {}
+    for rel, content in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+        paths[rel] = path
+    return paths
+
+
+def test_rename_member_skips_unrelated_field_names_and_caches_field_literals(tmp_path: Path) -> None:
+    files = _write_files(
+        tmp_path,
+        {
+            "pkg/__init__.py": "",
+            "pkg/target.py": (
+                "from dataclasses import dataclass\n\n"
+                "@dataclass\n"
+                "class RouteState:\n"
+                "    jump_edges: int\n\n"
+                "def read_state(state: RouteState) -> int:\n"
+                "    return state.jump_edges\n"
+            ),
+            "pkg/unrelated_reader.py": (
+                "from dataclasses import dataclass\n"
+                "from pkg.target import RouteState\n\n"
+                "class Widget:\n"
+                "    pass\n\n"
+                "@dataclass\n"
+                "class FieldSpec:\n"
+                "    attr_name: str\n\n"
+                "    def read_widget(self, widget: Widget, _state: RouteState) -> object:\n"
+                "        return getattr(widget, self.attr_name)\n"
+            ),
+            "pkg/noise.py": (
+                "def helper(x: int) -> int:\n"
+                "    return abs(x) + len(str(x))\n"
+            ),
+        },
+    )
+
+    fln_calls = 0
+    orig_fln = answered_method._FieldLiteralNames.names.func
+
+    def counting_fln(self: answered_method._FieldLiteralNames) -> frozenset[str] | None:
+        nonlocal fln_calls
+        fln_calls += 1
+        return orig_fln(self)
+
+    op = RenameClassMemberOperation(
+        target=SourceRewriteTarget(
+            file_path=str(files["pkg/target.py"].resolve()),
+            qualname="RouteState",
+        ),
+        member_name="jump_edges",
+        new_name="jumps",
+    )
+
+    stderr_buf = io.StringIO()
+    with (
+        patch.object(
+            answered_method._FieldLiteralNames,
+            "names",
+            answered_method.cached_property(counting_fln),
+        ),
+        redirect_stderr(stderr_buf),
+        CodemodProgress.run(),
+    ):
+        answered_method._FieldLiteralNames.names.__set_name__(
+            answered_method._FieldLiteralNames, "names"
+        )
+        run_codemod((op,), paths=[tmp_path], apply=True)
+
+    # Widget is declared foreign, so _FieldLiteralNames must not even run for FieldSpec.attr_name.
+    assert fln_calls == 0, f"expected 0 _FieldLiteralNames scans for foreign receiver, got {fln_calls}"
+    updated = files["pkg/target.py"].read_text(encoding="utf-8")
+    assert "jumps: int" in updated
+    assert "state.jumps" in updated
+    progress_out = stderr_buf.getvalue()
+    assert "reflective lookup for 'jump_edges': filtering" in progress_out
+
+
+def test_reflective_lookup_catches_aliased_field_literal_on_family_receiver(tmp_path: Path) -> None:
+    files = _write_files(
+        tmp_path,
+        {
+            "pkg/__init__.py": "",
+            "pkg/target.py": (
+                "from dataclasses import dataclass\n\n"
+                "@dataclass\n"
+                "class RouteState:\n"
+                "    jump_edges: int\n\n"
+                "@dataclass\n"
+                "class FieldSpec:\n"
+                "    attr_name: str\n\n"
+                "    def read_state(self, state: RouteState) -> object:\n"
+                "        return getattr(state, self.attr_name)\n"
+            ),
+            "pkg/alias_caller.py": (
+                "from pkg.target import FieldSpec as Spec\n\n"
+                "SPEC = Spec('jump_edges')\n"
+            ),
+        },
+    )
+
+    op = RenameClassMemberOperation(
+        target=SourceRewriteTarget(
+            file_path=str(files["pkg/target.py"].resolve()),
+            qualname="RouteState",
+        ),
+        member_name="jump_edges",
+        new_name="jumps",
+    )
+
+    try:
+        run_codemod((op,), paths=[tmp_path], apply=False)
+    except CodemodPlanPreflightError as error:
+        assert "jump_edges" in str(error)
+    else:
+        raise AssertionError("Expected aliased FieldSpec('jump_edges') reflective lookup to block rename")
+
+
+def test_reflective_lookup_emits_active_file_progress_on_slow_scan(tmp_path: Path) -> None:
+    files = _write_files(
+        tmp_path,
+        {
+            "pkg/__init__.py": "",
+            "pkg/target.py": (
+                "from dataclasses import dataclass\n\n"
+                "@dataclass\n"
+                "class RouteState:\n"
+                "    jump_edges: int\n"
+            ),
+            "pkg/other.py": "VALUE = 1\n",
+        },
+    )
+
+    op = RenameClassMemberOperation(
+        target=SourceRewriteTarget(
+            file_path=str(files["pkg/target.py"].resolve()),
+            qualname="RouteState",
+        ),
+        member_name="jump_edges",
+        new_name="jumps",
+    )
+
+    ticks = iter([0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0])
+    stderr_buf = io.StringIO()
+    with (
+        patch.object(answered_method, "monotonic", side_effect=lambda: next(ticks, 20.0)),
+        redirect_stderr(stderr_buf),
+        CodemodProgress.run(),
+    ):
+        run_codemod((op,), paths=[tmp_path], apply=False)
+
+    progress_out = stderr_buf.getvalue()
+    assert "reflective lookup for 'jump_edges': scanning" in progress_out
+    assert str(files["pkg/target.py"].resolve()) in progress_out or str(files["pkg/other.py"].resolve()) in progress_out

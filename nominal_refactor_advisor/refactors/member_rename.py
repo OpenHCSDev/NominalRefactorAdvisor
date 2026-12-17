@@ -34,6 +34,7 @@ from abc import ABC, abstractmethod
 import keyword as keyword_module
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
+from time import monotonic
 from functools import cached_property
 from typing import ClassVar, TypeGuard
 
@@ -307,7 +308,27 @@ class FamilyMember(NamedFamilyMember, ABC):
         receivers: list[TypedReceiver] = []
         replaced: dict[ast.Call, ReadSource] = {}
         copied: list[str] = []
-        for parsed in self.snapshot.parsed_modules:
+        reachable_paths = self._family_reachable_file_paths
+        declaring_paths = frozenset(file_path for file_path, _body in self.declaring_bodies)
+        reader_tokens = ("replace", *self.FIELD_NAME_READERS)
+        candidate_modules = tuple(
+            parsed
+            for parsed in self.snapshot.parsed_modules
+            if (reachable_paths is None or parsed.file_path in reachable_paths)
+            and (
+                parsed.file_path in declaring_paths
+                or any(token in parsed.source for token in reader_tokens)
+            )
+        )
+        last_progress = monotonic()
+        for mod_idx, parsed in enumerate(candidate_modules, start=1):
+            now = monotonic()
+            if now - last_progress >= 1.0:
+                CodemodProgress.phase(
+                    f"proving dataclass field readers for {self.member_name!r}: "
+                    f"scanning {mod_idx}/{len(candidate_modules)} ({parsed.file_path})"
+                )
+                last_progress = now
             index = parsed.fact(ModuleNodeIndex)
             replaces = _DataclassReplace(parsed)
             for call in index.calls:
@@ -327,6 +348,11 @@ class FamilyMember(NamedFamilyMember, ABC):
                 elif _constructs_own_class(call, parsed, index.parents, self):
                     found.append(FieldPassingCall(ModuleSource(parsed), call, where))
         self.note_copying_replaces(copied)
+        if receivers:
+            CodemodProgress.phase(
+                f"proving dataclass field readers for {self.member_name!r}: "
+                f"typing {len(receivers)} reader/replace receiver(s)"
+            )
         try:
             reached = self.reaching(receivers)
         except ValueError as error:
