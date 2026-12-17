@@ -1706,3 +1706,128 @@ class PruneUnusedImportsOperation(RepositorySourceReprovedOperation):
                     )
                 )
         return tuple(edits)
+
+
+@dataclass(frozen=True, kw_only=True)
+class RetargetReexportsOperation(RepositorySourceReprovedOperation):
+    """Retarget consumers importing re-exported names from a live module directly to
+    their actual declaring owner (splitting mixed imports) and optionally prune
+    now-unused re-exported imports from the source module."""
+
+    candidate_names: tuple[str, ...] = codemod_payload_field(
+        StringArrayPayloadValueCodec(),
+        default=(),
+    )
+    prune_source: bool = codemod_payload_field(
+        BooleanPayloadValueCodec(),
+        default=True,
+    )
+
+    def _resolve_reexport_owners(
+        self,
+        snapshot: CodemodSourceSnapshot,
+        source_path: str,
+    ) -> tuple[dict[str, str], dict[str, ModuleImportScope]]:
+        imports_by_bound, declared_names = _module_binding_surface(snapshot, source_path)
+        explicit_names = tuple(dict.fromkeys(self.candidate_names))
+        target_names = explicit_names if explicit_names else tuple(imports_by_bound)
+        graph = snapshot.module_import_graph
+        owners: dict[str, str] = {}
+        scopes: dict[str, ModuleImportScope] = {}
+        for name in target_names:
+            if name in declared_names:
+                if explicit_names:
+                    raise ValueError(
+                        f"cannot retarget {name!r} from {source_path!r}: declared locally, not a re-export"
+                    )
+                continue
+            binding = imports_by_bound.get(name)
+            if binding is None:
+                if explicit_names:
+                    raise ValueError(
+                        f"cannot retarget {name!r} from {source_path!r}: not a top-level import"
+                    )
+                continue
+            sig, scope = binding
+            _kind, owner_module, owner_symbol = _resolve_canonical_import_signature(snapshot, sig)
+            if not owner_symbol:
+                if explicit_names:
+                    raise ValueError(
+                        f"cannot retarget {name!r} from {source_path!r}: imports module object, not a symbol"
+                    )
+                continue
+            if owner_symbol != name:
+                if explicit_names:
+                    raise ValueError(
+                        f"cannot retarget aliased re-export {name!r} -> "
+                        f"{owner_module}.{owner_symbol} in {source_path!r}"
+                    )
+                continue
+            owner_file = graph.unique_source_file_for_module_name(owner_module)
+            if owner_file is None or owner_file.file_path == source_path:
+                if explicit_names:
+                    raise ValueError(
+                        f"cannot retarget {name!r} from {source_path!r}: "
+                        f"owner module {owner_module!r} is outside scanned repositories"
+                    )
+                continue
+            owners[name] = owner_file.file_path
+            scopes[name] = scope
+        return owners, scopes
+
+    def _source_prune_edits(
+        self,
+        snapshot: CodemodSourceSnapshot,
+        source_path: str,
+        retargeted_scopes: dict[str, ModuleImportScope],
+    ) -> list[NominalSourceEdit]:
+        if not self.prune_source or not retargeted_scopes:
+            return []
+        if is_package_entry_path(source_path) and not self.candidate_names:
+            return []
+        parsed = snapshot.parsed_module_for_source_path(source_path)
+        used = _referenced_names_outside_imports(parsed.module)
+        protected = _explicit_all_names(parsed.module)
+        source_lines = tuple(parsed.source.splitlines())
+        suppressed: set[str] = set()
+        for scope in ModuleImportScope:
+            for stmt in scope.import_statements(parsed.module):
+                if not _statement_has_suppression_comment(source_lines, stmt):
+                    continue
+                projection = ImportBoundNameProjection(stmt)
+                for alias in stmt.names:
+                    suppressed.add(projection.alias_bound_name(alias))
+        preserved = used | protected | suppressed
+        by_scope: dict[ModuleImportScope, list[str]] = {}
+        for name, scope in retargeted_scopes.items():
+            if name in preserved:
+                continue
+            by_scope.setdefault(scope, []).append(name)
+        return [
+            ModuleImportMutation.remove_bound_names(
+                file_path=source_path,
+                names=tuple(names),
+                scope=scope,
+                rationale=self.rationale_text(
+                    f"Prune retargeted unused re-export(s) {', '.join(names)}."
+                ),
+            )
+            for scope, names in by_scope.items()
+        ]
+
+    def source_edits_from_snapshot(
+        self,
+        snapshot: CodemodSourceSnapshot,
+    ) -> tuple[NominalSourceEdit, ...]:
+        source_path = self.required_source_path(snapshot, self.operation_key())
+        owners, scopes = self._resolve_reexport_owners(snapshot, source_path)
+        if not owners:
+            return ()
+        edits: list[NominalSourceEdit] = list(
+            ModuleNameRedirect(source_path, owners).consumer_edits(
+                snapshot,
+                excluded_paths=frozenset({source_path}),
+            )
+        )
+        edits.extend(self._source_prune_edits(snapshot, source_path, scopes))
+        return tuple(edits)
