@@ -2289,6 +2289,22 @@ class PatternId(IntEnum):
         ),
     )
 
+    COMPOUND_WRAPPER_TOWER = _pattern(
+        stable_id=174,
+        display_name="Compound-Named Single-Inheritance Wrapper Tower",
+        required_relation=(
+            "A linear single-inheritance chain of two or more compound-named forwarding "
+            "wrappers (`Base -> ABase -> BABase -> ...`) whose added name constituents match "
+            "existing orthogonal providers creates classitis without lowering the outside-pair "
+            "floor; collapse the intermediate wrappers into one flat multiple-inheritance "
+            "class (`nra codemod collapse-wrapper-tower`, Paper1 Fig. 10, Thm 4.6, Prop 4.2)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.TYPE_LINEAGE,
+            CapabilityTag.NOMINAL_IDENTITY,
+        ),
+    )
+
     is_micro_split: bool
 
     def __new__(

@@ -115,6 +115,7 @@ from nominal_refactor_advisor.refactors.hollow_enum_collapse import (
 )
 from nominal_refactor_advisor.refactors.collapse_wrapper import (
     CollapseSingleCallerWrapperOperation,
+    CollapseWrapperTowerOperation,
 )
 from nominal_refactor_advisor.refactors.horizontal_collapse import (
     CollapseHollowSubclassesOperation,
@@ -3039,6 +3040,25 @@ class CollapseSingleCallerWrapperCodemodVerb(SingleOperationCodemodVerb):
     @classmethod
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
         return CollapseSingleCallerWrapperOperation(
+            target=_qualified_rewrite_target(args.target_file, args.target_class)
+        )
+
+
+class CollapseWrapperTowerCodemodVerb(SingleOperationCodemodVerb):
+    verb_name = "collapse-wrapper-tower"
+    help_text = (
+        "Collapse a compound-named single-inheritance forwarding wrapper tower into one flat "
+        "multiple-inheritance class and delete intermediate wrappers (Paper 1 Fig. 10, Thm 4.6)"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target_file", help="Python file declaring the leaf class of the wrapper tower")
+        parser.add_argument("target_class", help="Qualname of the leaf class to flatten onto its orthogonal providers")
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return CollapseWrapperTowerOperation(
             target=_qualified_rewrite_target(args.target_file, args.target_class)
         )
 

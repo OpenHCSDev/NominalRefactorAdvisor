@@ -15,6 +15,7 @@ from dataclasses import dataclass
 
 from nominal_refactor_advisor.class_body import ClassBodyDeclarationIdentity
 from nominal_refactor_advisor.class_index import CompactIndexedClass
+from nominal_refactor_advisor.compound_classitis import find_cartesian_seed_clusters
 from nominal_refactor_advisor.class_overlap import (
     ClassOverlapCandidate,
     ClassOverlapVerdicts,
@@ -565,6 +566,14 @@ def focused_product_factorization_seed_symbols(
     for raw_descendants in pass1_descendants.values():
         if len(raw_descendants) >= 3:
             pass1_seed.update(raw_descendants)
+
+    # Also seed bounded compound-name Cartesian clusters intersecting target_symbols.
+    for cluster in find_cartesian_seed_clusters(
+        verdicts.class_index,
+        max_cluster_size=_EXACT_GAP_MAX_CLASSES,
+    ):
+        if cluster & target_symbols:
+            pass1_seed.update(cluster)
 
     # Pass 2: BFS outward from target_symbols via judged light-overlap candidates
     # (`candidates_touching`) plus exact concrete non-dunder method holders.
