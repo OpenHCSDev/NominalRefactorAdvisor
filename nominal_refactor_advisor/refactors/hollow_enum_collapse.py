@@ -57,6 +57,7 @@ from nominal_refactor_advisor.refactors.horizontal_collapse import (
     _TextSpanEdit,
     _active_targets_in_module,
     _coalesce_line_span_edits,
+    _find_declared_family_usage_hit,
     _module_calls_subclasses_on_names,
     _node_accesses_subclasses_dunder,
     _prune_all_exports_edits,
@@ -76,22 +77,6 @@ _NON_DECLARED_FAMILY_REGISTERING_BASES: frozenset[str] = (
 )
 _DISALLOWED_BASE_DECORATORS: frozenset[str] = frozenset({"classmethod"})
 _DISALLOWED_AST_BASE_DECORATORS: frozenset[str] = frozenset({"abstractmethod", "classmethod"})
-_DECLARED_FAMILY_API_ATTRS: frozenset[str] = frozenset(
-    {
-        "member_named",
-        "members",
-        "members_with",
-        "declared_name",
-        "declared_names",
-        "decode",
-        "encode",
-        "lookup",
-        "by_name",
-    }
-)
-_DECLARED_FAMILY_CODEC_OWNERS: frozenset[str] = frozenset(
-    {"FieldCodec", "TypedTable", "LockedStore"}
-)
 _REGISTRY_CLASS_KEYWORDS: frozenset[str] = frozenset(
     {"registry_key", "registry_config", "declared_name"}
 )
@@ -341,48 +326,6 @@ class _ClassBodyAttrExtractor(ast.NodeVisitor):
         self.unsupported_reason = "unsupported statement in class body"
 
 
-class _DeclaredFamilyUsageProbe(ast.NodeVisitor):
-    """Detect any runtime use of `DeclaredFamily` registry/codec APIs or `issubclass` on a hierarchy."""
-
-    def __init__(self, tracked_names: frozenset[str]) -> None:
-        self._tracked = tracked_names
-        self.hit_line: int = 0
-        self.hit_reason: str = ""
-        self._probe = _CollapseAstProbe()
-
-    def _flag(self, lineno: int, reason: str) -> None:
-        if not self.hit_line:
-            self.hit_line = lineno
-            self.hit_reason = reason
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if node.attr in _DECLARED_FAMILY_API_ATTRS:
-            owner_name = self._probe.name_id(node.value)
-            if owner_name in self._tracked:
-                self._flag(
-                    node.lineno,
-                    f"calls/reads `DeclaredFamily` API `{owner_name}.{node.attr}`",
-                )
-        self.generic_visit(node)
-
-    def visit_Call(self, node: ast.Call) -> None:
-        callee_name = self._probe.name_id(node.func)
-        if callee_name == "issubclass":
-            for arg in node.args:
-                arg_name = self._probe.name_id(arg)
-                if arg_name in self._tracked:
-                    self._flag(node.lineno, f"calls `issubclass(..., {arg_name})`")
-        elif _LiteralValueProbe().attr_owner_name(node.func) in _DECLARED_FAMILY_CODEC_OWNERS:
-            for arg in node.args:
-                arg_name = self._probe.name_id(arg)
-                if arg_name in self._tracked:
-                    self._flag(
-                        node.lineno,
-                        f"passes `{arg_name}` to `{ast.unparse(node.func)}(...)`",
-                    )
-        self.generic_visit(node)
-
-
 class _ClassmethodOrInitCheck(ast.NodeVisitor):
     """Detect whether a base class method is a classmethod/staticmethod/init incompatible with Enum."""
 
@@ -595,10 +538,16 @@ def _class_keyword_refusal_reason(
     cls_node: ast.ClassDef,
     *,
     allow_standard_metaclass: bool,
+    allow_declared_name: bool = False,
 ) -> str:
     """Return a refusal reason if `cls_node` carries registration keywords or a custom metaclass."""
     kw_by_name = {kw.arg: kw.value for kw in cls_node.keywords if kw.arg}
-    reg_kws = sorted(set(kw_by_name) & _REGISTRY_CLASS_KEYWORDS)
+    blocked_kws = (
+        _REGISTRY_CLASS_KEYWORDS - {"declared_name"}
+        if allow_declared_name
+        else _REGISTRY_CLASS_KEYWORDS
+    )
+    reg_kws = sorted(set(kw_by_name) & blocked_kws)
     if reg_kws:
         return f"passes registration keyword `{reg_kws[0]}=...`"
     meta_node = kw_by_name.get("metaclass")
@@ -664,6 +613,17 @@ def _validate_hollow_enum_family(
     except (ValueError, NeedsInput):
         lineage.extend(base.facts.resolved_base_symbols)
 
+    uses_declared_family = any(
+        sym.rsplit(".", 1)[-1] == DeclaredFamily.__name__
+        or (
+            (anc_f := index.classes_by_symbol.get(sym) or verdicts.ancestor(sym)) is not None
+            and any(
+                raw_b.rsplit(".", 1)[-1] == DeclaredFamily.__name__
+                for raw_b in anc_f.declared_base_names
+            )
+        )
+        for sym in lineage
+    )
     lineage_names: set[str] = {base.facts.simple_name}
     for sym in lineage:
         if sym in _STANDARD_SKIP_PROVIDERS:
@@ -723,7 +683,9 @@ def _validate_hollow_enum_family(
                     NeededInput.PROOF,
                 )
             kw_refusal = _class_keyword_refusal_reason(
-                anc_obj.node, allow_standard_metaclass=True
+                anc_obj.node,
+                allow_standard_metaclass=True,
+                allow_declared_name=uses_declared_family,
             )
             if kw_refusal:
                 raise NeedsInput(
@@ -791,7 +753,11 @@ def _validate_hollow_enum_family(
                 NeededInput.SOURCE_CHANGE,
             )
         child_obj = OverlapClass.for_symbol(snapshot, child_sym)
-        if len(child_obj.node.bases) != 1 or child_obj.node.keywords:
+        disallowed_leaf_kws = [
+            kw for kw in child_obj.node.keywords
+            if not (uses_declared_family and kw.arg == "declared_name")
+        ]
+        if len(child_obj.node.bases) != 1 or disallowed_leaf_kws:
             raise NeedsInput(
                 f"subclass `{child_obj.qualname}` has multiple bases or class keywords.",
                 NeededInput.SOURCE_CHANGE,
@@ -826,11 +792,7 @@ def _validate_hollow_enum_family(
         leaf_objs.append(child_obj)
         leaf_bodies.append(body)
 
-    if not schema_order:
-        raise NeedsInput(
-            f"`{base.qualname}` and its leaves declare no data attributes to carry on `Enum` members.",
-            NeededInput.SOURCE_CHANGE,
-        )
+
 
     # Verify every leaf supplies (directly or via base default) every schema attribute.
     for attr in schema_order:
@@ -888,17 +850,15 @@ def _validate_hollow_enum_family(
                     f"`{parsed.file_path}:{hit_line}` enumerates `{base.qualname}` via `.__subclasses__()`.",
                     NeededInput.PROOF,
                 )
-        if uses_declared_family and any(n in parsed.source for n in all_tracked_names):
-            tree_mod = _CollapseAstProbe().as_module(parsed.module)
-            if tree_mod is not None:
-                usage_probe = _DeclaredFamilyUsageProbe(all_tracked_names)
-                usage_probe.visit(tree_mod)
-                if usage_probe.hit_line:
-                    raise NeedsInput(
-                        f"`{parsed.file_path}:{usage_probe.hit_line}` {usage_probe.hit_reason}; "
-                        f"cannot collapse `DeclaredFamily` `{base.qualname}` to plain `Enum`.",
-                        NeededInput.PROOF,
-                    )
+    if uses_declared_family:
+        usage_hit = _find_declared_family_usage_hit(snapshot, all_tracked_names)
+        if usage_hit is not None:
+            hit_path, hit_line, hit_reason = usage_hit
+            raise NeedsInput(
+                f"`{hit_path}:{hit_line}` {hit_reason}; "
+                f"cannot collapse `DeclaredFamily` `{base.qualname}` to plain `Enum`.",
+                NeededInput.PROOF,
+            )
 
     return (
         tuple(specs),
@@ -925,45 +885,49 @@ def _render_enum_class_lines(
             lines.append(f"{_INDENT}{doc_line.lstrip()}" if doc_line.strip() else "")
         lines.append("")
 
-    # Check if attribute value tuples are all distinct and safe for direct Enum value assignment.
-    val_tuples = [tuple(spec.attr_values[attr] for attr in schema_order) for spec in specs]
-    all_distinct = len(set(val_tuples)) == len(val_tuples)
-    single_non_tuple = (
-        len(schema_order) == 1
-        and all_distinct
-        and not any(spec.attr_is_tuple.get(schema_order[0], False) for spec in specs)
-    )
-    needs_key_prefix = not all_distinct
+    if not schema_order:
+        for spec in specs:
+            lines.append(f"{_INDENT}{spec.member_name} = {spec.member_name.lower()!r}")
+    else:
+        # Check if attribute value tuples are all distinct and safe for direct Enum value assignment.
+        val_tuples = [tuple(spec.attr_values[attr] for attr in schema_order) for spec in specs]
+        all_distinct = len(set(val_tuples)) == len(val_tuples)
+        single_non_tuple = (
+            len(schema_order) == 1
+            and all_distinct
+            and not any(spec.attr_is_tuple.get(schema_order[0], False) for spec in specs)
+        )
+        needs_key_prefix = not all_distinct
 
-    for spec in specs:
-        if single_non_tuple:
-            rhs = spec.attr_values[schema_order[0]]
-        elif needs_key_prefix:
-            vals = ", ".join(spec.attr_values[attr] for attr in schema_order)
-            rhs = f"({spec.member_name.lower()!r}, {vals})"
-        elif len(schema_order) == 1:
-            rhs = f"({spec.attr_values[schema_order[0]]},)"
-        else:
-            vals = ", ".join(spec.attr_values[attr] for attr in schema_order)
-            rhs = f"({vals})"
-        lines.append(f"{_INDENT}{spec.member_name} = {rhs}")
+        for spec in specs:
+            if single_non_tuple:
+                rhs = spec.attr_values[schema_order[0]]
+            elif needs_key_prefix:
+                vals = ", ".join(spec.attr_values[attr] for attr in schema_order)
+                rhs = f"({spec.member_name.lower()!r}, {vals})"
+            elif len(schema_order) == 1:
+                rhs = f"({spec.attr_values[schema_order[0]]},)"
+            else:
+                vals = ", ".join(spec.attr_values[attr] for attr in schema_order)
+                rhs = f"({vals})"
+            lines.append(f"{_INDENT}{spec.member_name} = {rhs}")
 
-    lines.append("")
-    init_params: list[str] = ["self"]
-    if needs_key_prefix:
-        init_params.append("_key: str")
-    for attr in schema_order:
-        ann = schema_annotations.get(attr, "")
-        init_params.append(f"{attr}: {ann}" if ann else attr)
-    lines.append(f"{_INDENT}def __init__({', '.join(init_params)}) -> None:")
-    if needs_key_prefix:
-        lines.append(f"{_INDENT}{_INDENT}del _key")
-    for attr in schema_order:
-        ann = schema_annotations.get(attr, "")
-        if ann:
-            lines.append(f"{_INDENT}{_INDENT}self.{attr}: {ann} = {attr}")
-        else:
-            lines.append(f"{_INDENT}{_INDENT}self.{attr} = {attr}")
+        lines.append("")
+        init_params: list[str] = ["self"]
+        if needs_key_prefix:
+            init_params.append("_key: str")
+        for attr in schema_order:
+            ann = schema_annotations.get(attr, "")
+            init_params.append(f"{attr}: {ann}" if ann else attr)
+        lines.append(f"{_INDENT}def __init__({', '.join(init_params)}) -> None:")
+        if needs_key_prefix:
+            lines.append(f"{_INDENT}{_INDENT}del _key")
+        for attr in schema_order:
+            ann = schema_annotations.get(attr, "")
+            if ann:
+                lines.append(f"{_INDENT}{_INDENT}self.{attr}: {ann} = {attr}")
+            else:
+                lines.append(f"{_INDENT}{_INDENT}self.{attr} = {attr}")
 
     # Preserve existing methods/properties on the base class verbatim.
     base_src_lines = base_source.splitlines()
@@ -1185,7 +1149,15 @@ def is_stateless_hollow_enum_candidate_ast(
     """Fast AST check whether `base_node` + `leaf_nodes_and_sources` form an Enum-collapsible family."""
     if len(leaf_nodes_and_sources) < 2 or base_node.decorator_list:
         return False
-    if _class_keyword_refusal_reason(base_node, allow_standard_metaclass=True):
+    uses_declared_family = any(
+        (_CollapseAstProbe().name_id(b) or "").rsplit(".", 1)[-1] == DeclaredFamily.__name__
+        for b in base_node.bases
+    )
+    if _class_keyword_refusal_reason(
+        base_node,
+        allow_standard_metaclass=True,
+        allow_declared_name=uses_declared_family,
+    ):
         return False
     base_body = _ClassBodyAttrExtractor(base_source)
     base_body.inspect_class(base_node)
@@ -1198,7 +1170,11 @@ def is_stateless_hollow_enum_candidate_ast(
     for leaf_node, leaf_source in leaf_nodes_and_sources:
         if leaf_node.decorator_list or len(leaf_node.bases) != 1:
             return False
-        if _class_keyword_refusal_reason(leaf_node, allow_standard_metaclass=False):
+        if _class_keyword_refusal_reason(
+            leaf_node,
+            allow_standard_metaclass=False,
+            allow_declared_name=uses_declared_family,
+        ):
             return False
         leaf_body = _ClassBodyAttrExtractor(leaf_source)
         leaf_body.inspect_class(leaf_node)
@@ -1209,8 +1185,7 @@ def is_stateless_hollow_enum_candidate_ast(
                 return False
             schema_attrs.add(attr)
         leaf_attr_sets.append(set(leaf_body.attr_order))
-    if not schema_attrs:
-        return False
+
     for attr in schema_attrs:
         base_has_default = attr in base_body.attr_values and base_body.attr_is_pure.get(attr, False)
         if not base_has_default and not all(attr in aset for aset in leaf_attr_sets):
