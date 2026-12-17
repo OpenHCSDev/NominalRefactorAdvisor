@@ -872,7 +872,12 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
             self.spawn_channel = None
             return True, False
         op = data[:1]
-        if op == _FORK_RESIDENT_OP and fds and self.spawn_resident is not None:
+        if op == _FORK_RESIDENT_OP:
+            if not fds or self.spawn_resident is None:
+                for fd in fds:
+                    os.close(fd)
+                self.spawn_channel.sendall(struct.pack("!i", -1))
+                return True, False
             worker_fd = fds[0]
             for extra in fds[1:]:
                 os.close(extra)
