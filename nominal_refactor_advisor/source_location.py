@@ -4,16 +4,16 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
-from functools import cache
 from types import FrameType
 from typing import Self
 
 from nominal_refactor_advisor.cache_checkout import checkout_identity_text
 from nominal_refactor_advisor.json_reports import SemanticRecord
+from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 from nominal_refactor_advisor.source_identity import source_path_text
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SourceLineReference:
     """One source file and line reference shared by source evidence records."""
 
@@ -35,7 +35,7 @@ class SourceLineReference:
         return cls(frame.f_code.co_filename, frame.f_lineno)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EvidenceSymbol(SemanticRecord):
     """Structured view of a detector evidence symbol."""
 
@@ -46,7 +46,7 @@ class EvidenceSymbol(SemanticRecord):
         return self.value.split(":", 1)[0]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SourceLocation(SourceLineReference, SemanticRecord):
     """One evidence site in source code."""
 
@@ -64,7 +64,7 @@ class SourceLocation(SourceLineReference, SemanticRecord):
         return f"{checkout_identity_text(self.file_path)}::{self.symbol}"
 
 
-@cache
+@sheddable_lru_cache(maxsize=16_384)
 def stable_source_location_id(source_location: SourceLocation) -> str:
     """Return a compact, repeatable id for one source evidence coordinate."""
 

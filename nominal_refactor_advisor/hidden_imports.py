@@ -137,7 +137,7 @@ def known_import_targets(
     return frozenset(targets)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ImportedBinding:
     """One name an import binds, as what it binds: the module and the member
     read from it (none for `import m`), so two spellings of one import agree."""

@@ -282,6 +282,8 @@ class NativeScalarValueABC(NativeConstantContentsABC):
 class QualifiedDeclaration(ABC):
     """A declaration with a qualified source name, independent of representation."""
 
+    __slots__ = ()
+
     @property
     @abstractmethod
     def qualified_name(self) -> str:

@@ -12,13 +12,14 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import _lru_cache_wrapper, lru_cache
 import gc
 import io
 import os
 from pathlib import Path
 import sys
 import threading
-from typing import ClassVar, TextIO
+from typing import ClassVar, Self, TextIO, TypeVar
 
 
 class ExecutionCancelled(Exception):
@@ -296,13 +297,19 @@ class ResidentRepoStore:
     _module_family_sigs: ClassVar[_BoundedLRU[tuple[str, str, str], dict[object, str]]] = _BoundedLRU(8192)
     _class_family_indexes: ClassVar[
         _BoundedLRU[tuple[int, ...], tuple[tuple[object, ...], frozenset[int], object]]
-    ] = _BoundedLRU(4)
-    _module_class_headers: ClassVar[_BoundedLRU[tuple[str, str], object]] = _BoundedLRU(8)
+    ] = _BoundedLRU(2)
+    _module_class_headers: ClassVar[_BoundedLRU[tuple[str, str], object]] = _BoundedLRU(4)
     _query_shard_digests: ClassVar[_BoundedLRU[tuple[str, str, str], bytes]] = _BoundedLRU(16384)
     _unification_stages: ClassVar[
         _BoundedLRU[tuple[str, str, str, tuple[str, ...], str], object]
     ] = _BoundedLRU(64)
     _type_comparisons: ClassVar[_BoundedLRU[tuple[object, str, str, object], tuple[object, object]]] = _BoundedLRU(32)
+    _clearable_caches: ClassVar[list[Callable[[], int]]] = []
+
+    @classmethod
+    def register_clearable(cls, clear_fn: Callable[[], int]) -> None:
+        """Register a process-global cache clearer invoked on `ResidentRepoStore.shed()`."""
+        cls._clearable_caches.append(clear_fn)
 
     @classmethod
     def enable(
@@ -321,8 +328,8 @@ class ResidentRepoStore:
         cls._family_signatures = _BoundedLRU(family_signature_capacity)
         cls._family_tokens = _BoundedLRU(family_signature_capacity)
         cls._module_family_sigs = _BoundedLRU(query_record_capacity)
-        cls._class_family_indexes = _BoundedLRU(4)
-        cls._module_class_headers = _BoundedLRU(8)
+        cls._class_family_indexes = _BoundedLRU(2)
+        cls._module_class_headers = _BoundedLRU(4)
         cls._query_shard_digests = _BoundedLRU(query_record_capacity * 2)
         cls._unification_stages = _BoundedLRU(max(unification_capacity * 2, 64))
         cls._type_comparisons = _BoundedLRU(32)
@@ -683,10 +690,65 @@ class ResidentRepoStore:
             + cls._query_shard_digests.clear()
             + cls._unification_stages.clear()
             + cls._type_comparisons.clear()
+            + sum(clear_fn() for clear_fn in cls._clearable_caches)
         )
         if evicted > 0:
             gc.collect()
         return evicted
+
+
+_CachedReturnT = TypeVar("_CachedReturnT")
+
+
+def sheddable_lru_cache(
+    maxsize: int | None = 128,
+) -> Callable[[Callable[..., _CachedReturnT]], _lru_cache_wrapper[_CachedReturnT]]:
+    """Bounded `lru_cache` registered with `ResidentRepoStore.shed()` so it never pins arenas."""
+
+    def _decorate(
+        fn: Callable[..., _CachedReturnT],
+    ) -> _lru_cache_wrapper[_CachedReturnT]:
+        wrapped = lru_cache(maxsize=maxsize)(fn)
+
+        def _clear() -> int:
+            size = wrapped.cache_info().currsize
+            if size:
+                wrapped.cache_clear()
+            return size
+
+        ResidentRepoStore.register_clearable(_clear)
+        return wrapped
+
+    return _decorate
+
+
+def _restore_singleton_value[SingletonT: SingletonValue](
+    singleton_type: type[SingletonT],
+) -> SingletonT:
+    return singleton_type()
+
+
+class SingletonValue:
+    """Zero-field immutable value with one canonical instance per concrete class (pickle-safe)."""
+
+    __slots__ = ()
+    _singleton_instance: ClassVar[Self | None] = None
+
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        super().__init_subclass__(**kwargs)
+        cls._singleton_instance = None
+
+    def __new__(cls) -> Self:
+        instance = cls._singleton_instance
+        if instance is None:
+            instance = super().__new__(cls)
+            cls._singleton_instance = instance
+        return instance
+
+    def __reduce__(
+        self,
+    ) -> tuple[Callable[[type[Self]], Self], tuple[type[Self]]]:
+        return (_restore_singleton_value, (type(self),))
 
 
 if sys.platform != "win32":

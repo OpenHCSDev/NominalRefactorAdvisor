@@ -98,7 +98,7 @@ class NamespaceClassCandidate(SingleCallerWrapperCandidate):
     own_member_names: tuple[str, ...]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class UppercaseCallSite:
     """One call expression targeting an uppercase class-like name."""
 

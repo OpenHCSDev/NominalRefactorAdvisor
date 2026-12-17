@@ -51,7 +51,11 @@ from typing import (
 )
 
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.resident_store import ResidentRepoStore
+from nominal_refactor_advisor.resident_store import (
+    ResidentRepoStore,
+    SingletonValue,
+    sheddable_lru_cache,
+)
 from nominal_refactor_advisor.annotation_semantics import (
     NOMINAL_ANNOTATION_SOURCE_AUTHORITY,
 )
@@ -537,6 +541,8 @@ class DataclassFrozenness(StrEnum):
 class CompactDataclassFacet(ABC):
     """A class's dataclass facet: a dataclass-like declaration, or none."""
 
+    __slots__ = ()
+
     runtime_declaration: DataclassRuntimeDeclaration | None
     fields: tuple[CompactDataclassFieldDeclaration, ...]
     failures: tuple[CompactProductDeclarationFailure, ...]
@@ -623,7 +629,7 @@ class CompactDataclassFacet(ABC):
         return None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompactDataclassDeclaration(CompactDataclassFacet):
     """One dataclass-like declaration, including fail-closed unknown semantics."""
 
@@ -711,8 +717,8 @@ class CompactDataclassDeclaration(CompactDataclassFacet):
         return (before, after) if before != after else None
 
 
-@dataclass(frozen=True)
-class NoDataclassDeclaration(CompactDataclassFacet):
+@dataclass(frozen=True, slots=True)
+class NoDataclassDeclaration(CompactDataclassFacet, SingletonValue):
     """A class no dataclass-like decorator declares: no runtime, no fields."""
 
     runtime_declaration = None
@@ -783,7 +789,7 @@ class ForeignBase:
         return True
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ClassDeclaration(QualifiedDeclaration):
     """Source-form-independent identity shared by repository class indexes."""
 
@@ -861,6 +867,8 @@ class CompactClassValueConstruction:
 
 class CompactNominalReference(ABC):
     """One source reference; its subtype says whether a declaration-time binding roots it."""
+
+    __slots__ = ()
 
     source_parts: tuple[str, ...]
 
@@ -942,7 +950,7 @@ class CompactNominalReference(ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class BoundNominalReference(CompactNominalReference):
     source_parts: tuple[str, ...]
     root_binding: CompactNominalBinding
@@ -1029,7 +1037,7 @@ class BoundNominalReference(CompactNominalReference):
         return type(self)(self.source_parts, self.root_binding, followed)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class UnboundNominalReference(CompactNominalReference):
     """A reference no binding in scope roots: only its source spelling is known."""
 
@@ -1093,6 +1101,8 @@ MemberAnswerT = TypeVar("MemberAnswerT")
 class CompactCallableDeclaration:
     """One declared `def` with its name and line."""
 
+    __slots__ = ()
+
     name: str
     line: int
 
@@ -1101,10 +1111,12 @@ class CompactCallableDeclaration:
 class CompactAnnotatedReturnDeclaration(CompactCallableDeclaration):
     """One `def` declaring a return annotation."""
 
+    __slots__ = ()
+
     return_annotation_expression: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompactAnnotatedFunctionReturn(CompactAnnotatedReturnDeclaration):
     """A callable `def` and the return type it declares."""
 
@@ -1126,6 +1138,8 @@ class CompactCallableMemberDeclaration(CompactCallableDeclaration, ABC):
     method's is the type of calling it. A def with no return annotation
     declares neither.
     """
+
+    __slots__ = ()
 
     parameter_annotations: tuple[tuple[int, str, str], ...] = field(
         default=(), kw_only=True
@@ -1164,7 +1178,7 @@ class CompactCallableMemberDeclaration(CompactCallableDeclaration, ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompactAnnotatedProperty(
     CompactAnnotatedReturnDeclaration,
     CompactCallableMemberDeclaration,
@@ -1175,7 +1189,7 @@ class CompactAnnotatedProperty(
         return answers.annotated_property(owner, self)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompactAnnotatedMethod(
     CompactAnnotatedFunctionReturn,
     CompactCallableMemberDeclaration,
@@ -1186,7 +1200,7 @@ class CompactAnnotatedMethod(
         return answers.annotated_method(owner, self)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompactUnannotatedCallable(CompactCallableMemberDeclaration):
     """A method or property that declares no return type."""
 
@@ -1720,7 +1734,7 @@ class CompactStarResolvedFacets:
     facets: CompactClassBindingFacets
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompactClassHeader(ClassDeclaration):
     """Class-index surface sufficient for inheritance reconstruction."""
 
@@ -1752,7 +1766,7 @@ class CompactClassHeader(ClassDeclaration):
         ) == declared_nominal_base_count(self)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompactIndexedClass(CompactClassHeader):
     """AST-free class declaration used to reconstruct inheritance globally."""
 
@@ -1983,29 +1997,52 @@ class CompactIndexedClass(CompactClassHeader):
             for name, declaration in self.direct_value_writes_by_name.items()
         }
 
-    @cached_property
+    _direct_value_writes_by_name: dict[str, CompactClassMemberDeclaration] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+    _direct_annotation_writes_by_name: dict[str, CompactClassMemberDeclaration] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+    _direct_declared_member_names: frozenset[str] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+
+    @property
     def direct_value_writes_by_name(self) -> dict[str, CompactClassMemberDeclaration]:
         """Latest direct RHS writes, retaining their original declaration rows."""
+        cached = self._direct_value_writes_by_name
+        if cached is not None:
+            return cached
         writes: dict[str, CompactClassMemberDeclaration] = {}
         for declaration in self.direct_member_declarations:
             declaration.value.record_write(writes, declaration.name, declaration)
+        object.__setattr__(self, "_direct_value_writes_by_name", writes)
         return writes
 
-    @cached_property
+    @property
     def direct_annotation_writes_by_name(
         self,
     ) -> dict[str, CompactClassMemberDeclaration]:
         """Annotation writes are independent of subsequent unannotated values."""
+        cached = self._direct_annotation_writes_by_name
+        if cached is not None:
+            return cached
         writes: dict[str, CompactClassMemberDeclaration] = {}
         for declaration in self.direct_member_declarations:
             declaration.record_annotation_write(writes)
+        object.__setattr__(self, "_direct_annotation_writes_by_name", writes)
         return writes
 
-    @cached_property
+    @property
     def direct_declared_member_names(self) -> frozenset[str]:
-        return frozenset(
+        cached = self._direct_declared_member_names
+        if cached is not None:
+            return cached
+        names = frozenset(
             declaration.name for declaration in self.direct_member_declarations
         )
+        object.__setattr__(self, "_direct_declared_member_names", names)
+        return names
 
     def constant_string_assignment(self, name: str) -> str | None:
         declaration = self.direct_value_writes_by_name.get(name)
@@ -2325,11 +2362,20 @@ class CompactModuleClassHeader(CompactModuleIdentity):
         hasher.update(str(cache_dir).encode("utf-8"))
         hasher.update(b"\0")
         for module in modules:
-            if not module.has_family_batch(CompactModuleClassHeaderFamily):
-                return None
-            sig = module.family_batch(CompactModuleClassHeaderFamily).content_signature
+            if module.has_family_batch(CompactModuleClassHeaderFamily):
+                sig = module.family_batch(CompactModuleClassHeaderFamily).content_signature
+                tag = b"H:"
+            else:
+                existing_proj = module.in_memory_family_batch(
+                    CompactModuleClassProjectionFamily
+                )
+                if existing_proj is None or not existing_proj.items:
+                    return None
+                sig = existing_proj.content_signature
+                tag = b"P:"
             if sig is None:
                 return None
+            hasher.update(tag)
             hasher.update(module.module_name.encode("utf-8"))
             hasher.update(b"\0")
             hasher.update(module.resolved_file_path.encode("utf-8"))
@@ -2351,9 +2397,15 @@ class CompactModuleClassHeader(CompactModuleIdentity):
             else InstalledModule.cached_if_unset(cache_dir)
         )
         with suspend_cyclic_gc(), cache_ctx:
-            CollectedFamilyCacheContext.preload_family_batches(
-                modules, CompactModuleClassHeaderFamily
+            missing_header_modules = tuple(
+                module
+                for module in modules
+                if module.in_memory_family_batch(CompactModuleClassProjectionFamily) is None
             )
+            if missing_header_modules:
+                CollectedFamilyCacheContext.preload_family_batches(
+                    missing_header_modules, CompactModuleClassHeaderFamily
+                )
             resident = ResidentRepoStore.is_enabled()
             digest = (
                 CompactModuleClassHeader.headers_content_digest(modules, cache_dir)
@@ -4303,7 +4355,7 @@ class ModuleNominalBindingSnapshotPolicy(StrEnum):
         return member
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompactNominalBinding:
     """One exact nominal origin selected by sequential module binding."""
 
@@ -4860,6 +4912,8 @@ class CompactFieldFact(ABC):
     """The bare field, `name: annotation`, one class-body declaration makes:
     none, the declaration itself, or what a call that declares one names."""
 
+    __slots__ = ()
+
     depends_on_repository: ClassVar[bool] = False
 
     def static_field_identity(self, identity: IdentityT) -> IdentityT | None:
@@ -4882,8 +4936,8 @@ class CompactFieldFact(ABC):
         return self.static_field_identity(identity)
 
 
-@dataclass(frozen=True)
-class NoFieldFact(CompactFieldFact):
+@dataclass(frozen=True, slots=True)
+class NoFieldFact(CompactFieldFact, SingletonValue):
     """A value or a method: it declares no field."""
 
     def field_identity(
@@ -4895,8 +4949,8 @@ class NoFieldFact(CompactFieldFact):
         return None
 
 
-@dataclass(frozen=True)
-class CompactBareFieldFact(CompactFieldFact):
+@dataclass(frozen=True, slots=True)
+class CompactBareFieldFact(CompactFieldFact, SingletonValue):
     """`name: annotation` with no value: the declaration is its own field."""
 
     def static_field_identity(self, identity: IdentityT) -> IdentityT | None:
@@ -4911,7 +4965,7 @@ class CompactBareFieldFact(CompactFieldFact):
         return identity
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompactCalledFieldFact(CompactFieldFact):
     """A field whose value is a call: it declares `bare` when the repository
     proves the call declares a field without a default."""
@@ -9614,7 +9668,7 @@ CLASS_METHOD_DECORATOR = native_identity(classmethod)
 
 MAX_REEXPORTS: int = 8
 
-@cache
+@sheddable_lru_cache(maxsize=1024)
 def _module(
     module_name: str, repo_root: Path | None
 ) -> CompactModuleClassHeader | None:
@@ -9709,7 +9763,7 @@ def is_nominal_non_protocol_class(
                 pending.append(resolved_base)
     return True
 
-@cache
+@sheddable_lru_cache(maxsize=1024)
 def _module_lookup(
     module_name: str, repo_root: Path | None
 ) -> (

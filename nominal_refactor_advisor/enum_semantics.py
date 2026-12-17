@@ -11,6 +11,7 @@ from functools import cached_property
 from typing import Callable, Self
 
 from nominal_refactor_advisor.ast_projection import StatementValues
+from nominal_refactor_advisor.resident_store import SingletonValue
 from nominal_refactor_advisor.value_expression import LiteralExpressionEffects
 
 QualifiedReferenceResolver = Callable[[ast.expr, frozenset[str]], str | None]
@@ -52,6 +53,8 @@ class PythonEnumBaseKind(StrEnum):
 class PythonEnumMemberValueABC(ABC):
     """One closed source value used by standard Enum class construction."""
 
+    __slots__ = ()
+
     @abstractmethod
     def native_value(
         self,
@@ -64,7 +67,7 @@ class PythonEnumMemberValueABC(ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PythonEnumLiteralMemberValue(PythonEnumMemberValueABC):
     """An exact inert literal member value."""
 
@@ -82,8 +85,10 @@ class PythonEnumLiteralMemberValue(PythonEnumMemberValueABC):
         return self.value
 
 
-class PythonEnumAutoMemberValue(PythonEnumMemberValueABC):
+class PythonEnumAutoMemberValue(PythonEnumMemberValueABC, SingletonValue):
     """A standard ``enum.auto`` call under the exact inherited generator."""
+
+    __slots__ = ()
 
     def native_value(
         self,
@@ -102,7 +107,7 @@ class PythonEnumAutoMemberValue(PythonEnumMemberValueABC):
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PythonEnumAliasMemberValue(PythonEnumMemberValueABC):
     """A direct reference to one preceding member in the same class body."""
 
@@ -125,7 +130,7 @@ class PythonEnumAliasMemberValue(PythonEnumMemberValueABC):
             ) from error
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PythonEnumMemberDeclaration:
     """One ordered enum-member declaration and its closed value proof."""
 
@@ -135,6 +140,8 @@ class PythonEnumMemberDeclaration:
 
 class PythonEnumDeclarationFacet(ABC):
     """A class's enum facet: a closed standard Enum declaration, or none."""
+
+    __slots__ = ()
 
     @property
     @abstractmethod
@@ -151,8 +158,8 @@ class PythonEnumDeclarationFacet(ABC):
         return False
 
 
-@dataclass(frozen=True)
-class NoEnumDeclaration(PythonEnumDeclarationFacet):
+@dataclass(frozen=True, slots=True)
+class NoEnumDeclaration(PythonEnumDeclarationFacet, SingletonValue):
     """A class that is not a closed standard Enum: no mapping-key semantics."""
 
     @property

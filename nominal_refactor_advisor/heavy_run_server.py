@@ -27,6 +27,7 @@ import os
 import queue
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -79,6 +80,9 @@ from nominal_refactor_advisor.heavy_run_zygote import (
     ZygoteCommand,
     ZygoteReply,
     ZygoteReplyTarget,
+    _FORK_RESIDENT_OP,
+    _REAP_RESIDENT_OP,
+    _STILL_RUNNING_CODE,
     run_zygote,
 )
 from nominal_refactor_advisor.operation_identity import OperationIdentity
@@ -128,14 +132,27 @@ def _run_in_resident_process(request: HeavyRequest) -> HeavyAnswer:
         return HeavyAnswer.capture(request.invoke)
 
 
-def _serve_zygote_fd(fd: int) -> None:
+def _serve_forked_resident_fd(fd: int) -> None:
+    """Entry point for a `ResidentAnalyzer` forked directly from the pre-warmed `Zygote`."""
+    run_resident_analyzer(
+        Connection(fd),
+        _run_in_resident_process,
+        HeavyAnswer.failed,
+        HeavyRunServer._warm_forked_resident,
+    )
+
+
+def _serve_zygote_fd(fd: int, spawn_fd: int = -1) -> None:
     """Entry point for a spawned single-threaded `Zygote` worker process."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    spawn_channel = socket.socket(fileno=spawn_fd) if spawn_fd >= 0 else None
     run_zygote(
         Connection(fd),
         _run_in_this_process,
         HeavyAnswer.failed,
         HeavyRunServer._warm_zygote,
+        spawn_channel=spawn_channel,
+        spawn_resident=_serve_forked_resident_fd if spawn_channel is not None else None,
     )
 
 
@@ -148,6 +165,125 @@ def _serve_resident_fd(fd: int) -> None:
         HeavyAnswer.failed,
         HeavyRunServer._warm_resident,
     )
+
+
+type _WorkerProcess = subprocess.Popen[bytes] | _ForkedResidentProcess
+
+
+class _ZygoteForkChannel:
+    """Thread-safe `SCM_RIGHTS` control socket asking the pre-warmed `Zygote` to fork residents."""
+
+    def __init__(self, sock: socket.socket) -> None:
+        self._sock = sock
+        self._lock = threading.Lock()
+        self._closed = False
+
+    def _recv_exact(self, size: int) -> bytes:
+        chunks = bytearray()
+        while len(chunks) < size:
+            chunk = self._sock.recv(size - len(chunks))
+            if not chunk:
+                raise EOFError("zygote fork channel closed")
+            chunks.extend(chunk)
+        return bytes(chunks)
+
+    def fork_resident(self) -> tuple[_ForkedResidentProcess, Connection]:
+        server_sock, worker_sock = socket.socketpair()
+        server_fd = server_sock.detach()
+        worker_fd = worker_sock.detach()
+        try:
+            with self._lock:
+                if self._closed:
+                    raise OSError("zygote fork channel is closed")
+                socket.send_fds(self._sock, [_FORK_RESIDENT_OP], [worker_fd])
+                (pid,) = struct.unpack("!i", self._recv_exact(4))
+                if pid <= 0:
+                    raise OSError(f"zygote refused resident fork (status {pid})")
+        except BaseException:
+            os.close(server_fd)
+            raise
+        finally:
+            os.close(worker_fd)
+        return _ForkedResidentProcess(pid, self), Connection(server_fd)
+
+    def poll_pid(self, pid: int) -> int | None:
+        with self._lock:
+            if self._closed:
+                return 0
+            try:
+                self._sock.sendall(_REAP_RESIDENT_OP + struct.pack("!i", pid))
+                (code,) = struct.unpack("!i", self._recv_exact(4))
+            except (EOFError, OSError):
+                self._closed = True
+                return 0
+        return None if code == _STILL_RUNNING_CODE else code
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+
+
+class _ForkedResidentProcess:
+    """Process handle for a `ResidentAnalyzer` forked from the pre-warmed `Zygote`."""
+
+    def __init__(self, pid: int, channel: _ZygoteForkChannel) -> None:
+        self.pid = pid
+        self._channel = channel
+        self.returncode: int | None = None
+
+    def poll(self) -> int | None:
+        if self.returncode is not None:
+            return self.returncode
+        code = self._channel.poll_pid(self.pid)
+        if code is not None:
+            self.returncode = code
+        return self.returncode
+
+    def wait(self, timeout: float | None = None) -> int:
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            code = self.poll()
+            if code is not None:
+                return code
+            if deadline is not None and time.monotonic() >= deadline:
+                raise subprocess.TimeoutExpired(f"ResidentAnalyzer({self.pid})", timeout or 0.0)
+            time.sleep(0.01)
+
+
+def _spawn_zygote_process() -> tuple[subprocess.Popen[bytes], Connection, _ZygoteForkChannel]:
+    """Spawn the single pre-warmed `Zygote` with both job and resident-fork channels."""
+    server_sock, worker_sock = socket.socketpair()
+    spawn_parent_sock, spawn_child_sock = socket.socketpair()
+    server_fd = server_sock.detach()
+    worker_fd = worker_sock.detach()
+    spawn_child_fd = spawn_child_sock.detach()
+    worker_signals = {signal.SIGUSR1, signal.SIGUSR2}
+    previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, worker_signals)
+    try:
+        proc = subprocess.Popen(
+            ChildSearchPath.this_package().isolated_argv(
+                f"from nominal_refactor_advisor.heavy_run_server import _serve_zygote_fd; "
+                f"_serve_zygote_fd({worker_fd}, {spawn_child_fd})",
+            ),
+            stdin=subprocess.DEVNULL,
+            pass_fds=(worker_fd, spawn_child_fd),
+            close_fds=True,
+            env=ChildSearchPath.this_package().environment(),
+            start_new_session=True,
+        )
+    except BaseException:
+        os.close(server_fd)
+        spawn_parent_sock.close()
+        raise
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+        os.close(worker_fd)
+        os.close(spawn_child_fd)
+    return proc, Connection(server_fd), _ZygoteForkChannel(spawn_parent_sock)
 
 
 def _spawn_worker_process(
@@ -184,8 +320,8 @@ class _WorkerBackend:
     """One spawned child worker process (either the fork `Zygote` or a `ResidentAnalyzer`)."""
 
     name: str
-    starter: Callable[[], tuple[subprocess.Popen[bytes], Connection]]
-    proc: subprocess.Popen[bytes]
+    starter: Callable[[], tuple[_WorkerProcess, Connection]]
+    proc: _WorkerProcess
     conn: Connection
     dead: bool = False
 
@@ -211,7 +347,7 @@ class _WorkerBackend:
                 pass
 
     @classmethod
-    def format_exit_status(cls, proc: subprocess.Popen[bytes]) -> str:
+    def format_exit_status(cls, proc: _WorkerProcess) -> str:
         """Describe how `proc` ended (`killed by SIGKILL (signal 9)` / `exited with status N`)."""
         returncode = proc.returncode
         if returncode is None:
@@ -228,7 +364,7 @@ class _WorkerBackend:
         return f"exited with status {returncode}"
 
     @classmethod
-    def reap_process(cls, proc: subprocess.Popen[bytes], *, timeout: float = 2.0) -> None:
+    def reap_process(cls, proc: _WorkerProcess, *, timeout: float = 2.0) -> None:
         if proc.poll() is not None:
             return
         try:
@@ -302,7 +438,7 @@ class _WorkerTarget(ABC):
 
     @abstractmethod
     def on_backend_died(
-        self, backend: _WorkerBackend, dead_proc: subprocess.Popen[bytes]
+        self, backend: _WorkerBackend, dead_proc: _WorkerProcess
     ) -> None: ...
 
     @abstractmethod
@@ -337,7 +473,7 @@ class _ZygoteTarget(_WorkerTarget):
         return None
 
     def on_backend_died(
-        self, backend: _WorkerBackend, dead_proc: subprocess.Popen[bytes]
+        self, backend: _WorkerBackend, dead_proc: _WorkerProcess
     ) -> None:
         del backend, dead_proc
         return None
@@ -550,7 +686,7 @@ class _ResidentPool(_WorkerTarget):
         self.drain()
 
     def on_backend_died(
-        self, backend: _WorkerBackend, dead_proc: subprocess.Popen[bytes]
+        self, backend: _WorkerBackend, dead_proc: _WorkerProcess
     ) -> None:
         if backend.proc is not dead_proc:
             return
@@ -723,19 +859,36 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
     def __init__(self) -> None:
         self._lifetime = CoordinatorLifetime.running()
         code_identity()
-        zygote_starter = partial(_spawn_worker_process, _serve_zygote_fd.__name__)
-        resident_starter = partial(_spawn_worker_process, _serve_resident_fd.__name__)
-        zygote_proc, zygote_conn = zygote_starter()
+        self._zygote_fork_channel: _ZygoteForkChannel | None = None
+
+        def _start_zygote() -> tuple[_WorkerProcess, Connection]:
+            old_channel = self._zygote_fork_channel
+            if old_channel is not None:
+                old_channel.close()
+            proc, conn, fork_channel = _spawn_zygote_process()
+            self._zygote_fork_channel = fork_channel
+            return proc, conn
+
+        def _start_resident() -> tuple[_WorkerProcess, Connection]:
+            channel = self._zygote_fork_channel
+            if channel is not None:
+                try:
+                    return channel.fork_resident()
+                except (EOFError, OSError):
+                    channel.close()
+            return _spawn_worker_process(_serve_resident_fd.__name__)
+
+        zygote_proc, zygote_conn = _start_zygote()
         self._zygote_backend = _WorkerBackend(
-            Zygote.__name__, zygote_starter, zygote_proc, zygote_conn
+            Zygote.__name__, _start_zygote, zygote_proc, zygote_conn
         )
         resident_backends: list[_WorkerBackend] = []
         for idx in range(self.resident_worker_count):
-            r_proc, r_conn = resident_starter()
+            r_proc, r_conn = _start_resident()
             resident_backends.append(
                 _WorkerBackend(
                     f"{ResidentAnalyzer.__name__}-{idx}",
-                    resident_starter,
+                    _start_resident,
                     r_proc,
                     r_conn,
                 )
@@ -946,7 +1099,7 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         self,
         target: _WorkerTarget,
         backend: _WorkerBackend,
-        dead_proc: subprocess.Popen[bytes],
+        dead_proc: _WorkerProcess,
     ) -> bool:
         with self._sending:
             if self._stopping:
@@ -974,7 +1127,6 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
 
     def _dispatch_stop_backends(self) -> bool:
         with self._sending:
-            self._zygote_target.stop_all()
             self._resident_pool.stop_all()
         return False
 
@@ -1016,8 +1168,16 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         gc.freeze()
 
     @classmethod
+    def _warm_forked_resident(cls) -> None:
+        """Configure expanded result reuse in a resident forked from the already-frozen `Zygote`."""
+        ResultReuse.keep(
+            reports=cls.resident_kept_reports,
+            baselines=cls.resident_kept_baselines,
+        )
+
+    @classmethod
     def _warm_resident(cls) -> None:
-        """Warm the CLI imports and expanded result reuse inside the shared resident analyzer."""
+        """Warm the CLI imports and expanded result reuse inside a standalone resident analyzer."""
         import_module(".cli", __package__)
         IssueDetector.registered_detector_types()
         ResultReuse.keep(
@@ -1025,6 +1185,7 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
             baselines=cls.resident_kept_baselines,
         )
         gc.collect()
+        gc.freeze()
 
     def _start_queue_worker(self) -> None:
         self._queue_workers = [worker for worker in self._queue_workers if worker.is_alive()]
@@ -1095,14 +1256,18 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         super().stop()
         self._commands.put(self._dispatch_stop_backends)
         self._command_dispatcher.join(timeout=2.0)
-        self._zygote_target.reap_and_close_all()
         self._resident_pool.reap_and_close_all()
+        if self._zygote_fork_channel is not None:
+            self._zygote_fork_channel.close()
+        with self._sending:
+            self._zygote_target.stop_all()
+        self._zygote_target.reap_and_close_all()
 
     def _receive_answers(
         self,
         backend: _WorkerBackend,
         target: _WorkerTarget,
-        proc: subprocess.Popen[bytes],
+        proc: _WorkerProcess,
         conn: Connection,
     ) -> None:
         """Hand each answer a backend sends to the thread waiting for it; when a backend

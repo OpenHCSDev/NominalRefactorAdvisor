@@ -24,6 +24,7 @@ from nominal_refactor_advisor.registry_identity import (
     REGISTRY_ATTRIBUTE_NAME,
     REGISTRY_KEY_ATTRIBUTE_NAME,
 )
+from nominal_refactor_advisor.resident_store import SingletonValue
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 
 
@@ -664,6 +665,8 @@ class FamilyWalkRoot(ABC):
     A member moved where the walk does not reach registers only if something else
     imports it, so a move refuses to take one there."""
 
+    __slots__ = ()
+
     @abstractmethod
     def leaving_reason(self, source: str, destination: str) -> str | None:
         """Why moving a member from module `source` to `destination` takes it out
@@ -679,15 +682,15 @@ class FamilyWalkRoot(ABC):
         return False
 
 
-@dataclass(frozen=True)
-class NoWalkRoot(FamilyWalkRoot):
+@dataclass(frozen=True, slots=True)
+class NoWalkRoot(FamilyWalkRoot, SingletonValue):
     """A class that declares no walk: its members register when imported."""
 
     def leaving_reason(self, source: str, destination: str) -> str | None:
         return None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PackageWalkRoot(FamilyWalkRoot):
     package: str
     recursive: bool

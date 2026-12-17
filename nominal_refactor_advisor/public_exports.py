@@ -25,6 +25,7 @@ from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.export_tools import PYTHON_PUBLIC_EXPORT_ASSIGNMENT
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
+from nominal_refactor_advisor.resident_store import SingletonValue
 
 
 class CompactPublicNameExposure(StrEnum):
@@ -56,6 +57,8 @@ class CompactPublicNameExposure(StrEnum):
 class CompactModulePublicExportContract(ABC):
     """Representation-independent declaration of one module's export policy."""
 
+    __slots__ = ()
+
     @abstractmethod
     def exposure_for(self, name: str) -> CompactPublicNameExposure:
         raise NotImplementedError
@@ -67,8 +70,10 @@ class CompactModulePublicExportContract(ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class CompactImplicitPublicExportContract(CompactModulePublicExportContract):
+@dataclass(frozen=True, slots=True)
+class CompactImplicitPublicExportContract(
+    CompactModulePublicExportContract, SingletonValue
+):
     """Python's implicit convention: leading-underscore bindings are private."""
 
     def exposure_for(self, name: str) -> CompactPublicNameExposure:

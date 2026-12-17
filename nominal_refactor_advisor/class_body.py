@@ -73,7 +73,7 @@ class ClassBodyDeclarationIdentity(NamedTuple):
     bindings: tuple[tuple[str, str], ...]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ClassBodyDeclaration(ABC):
     """One declaration of one class; its subtype says whether its identity is proved."""
 
@@ -112,7 +112,7 @@ class ClassBodyDeclaration(ABC):
     line = AliasProperty[int]("declaration.line")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ProvedClassBodyDeclaration(ClassBodyDeclaration):
     """A declaration every name of which the repository binds."""
 
@@ -146,7 +146,7 @@ class ProvedClassBodyDeclaration(ClassBodyDeclaration):
         return self
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class UnprovedClassBodyDeclaration(ClassBodyDeclaration):
     """A declaration reading a name nothing provably binds: never the same as another."""
 

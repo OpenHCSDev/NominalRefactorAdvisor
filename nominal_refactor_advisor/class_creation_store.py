@@ -549,7 +549,7 @@ class CreatedClassStore:
 
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CreationBindings:
     """The names creation code binds on the class it creates.
 

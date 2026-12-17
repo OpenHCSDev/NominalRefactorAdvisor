@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import ClassVar, Generic, TypeAlias, TypeVar
 
 from metaclass_registry import AutoRegisterMeta
+from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 
 from nominal_refactor_advisor.ast_field_decoders import (
     declared_annotations,
@@ -1403,14 +1404,14 @@ class SemanticDescentGraphCacheFamilyIdentity:
         ).hexdigest()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SemanticAuthorityReference(DataclassJsonReport):
     """Reference to one nominal semantic authority."""
 
     authority_id: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SemanticFactReference(SemanticAuthorityReference):
     """Reference to one semantic fact under a nominal authority."""
 
@@ -1426,7 +1427,7 @@ class SemanticProjectionReference(DataclassJsonReport):
 
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SemanticFact(SemanticFactReference):
     """One semantic member owned by a nominal authority."""
 
@@ -1854,7 +1855,7 @@ class AuthorityClaimResolver:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PresentationToken:
     """One token observed inside a presentation-level syntax surface.
 
@@ -1869,7 +1870,7 @@ class PresentationToken:
     qualifier: str | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PresentationAuthorityConstruction:
     """Nominal construction observed in the owner that contains a projection."""
 
@@ -1881,7 +1882,7 @@ class PresentationAuthorityConstruction:
         return authority.name in self.call_target_parts[:-1]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ProjectionOwnerSymbol:
     """Nominal projection-owner symbol, including module-level ownership."""
 
@@ -8411,7 +8412,7 @@ class SemanticMirrorResolver(SemanticDescentGraphSpace):
         return policy.classify(self.resolution_context, candidate)
 
 
-@lru_cache(maxsize=8_192)
+@sheddable_lru_cache(maxsize=8_192)
 def normalize_name_projection_variants(raw_name: str) -> tuple[str, ...]:
     normalized = normalize(raw_name)
     variants = {normalized} if normalized else set()
@@ -8422,7 +8423,7 @@ def normalize_name_projection_variants(raw_name: str) -> tuple[str, ...]:
                 variants.add(suffix_trimmed)
     return sorted_tuple(variants)
 
-@lru_cache(maxsize=4_096)
+@sheddable_lru_cache(maxsize=4_096)
 def token_set(raw_name: str) -> frozenset[str]:
     return frozenset(
         token
