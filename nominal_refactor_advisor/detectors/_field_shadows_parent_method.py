@@ -296,7 +296,7 @@ class FieldShadowsParentMethodDetector(
         "`__init__` attribute with the same name as a non-property method (`def`, `@classmethod`, "
         "`@staticmethod`, concrete or `@abstractmethod`) on an ancestor class, replacing the "
         "callable with data and crashing callers with `TypeError: ... is not callable`.",
-        "rename the subclass field or the ancestor method (e.g. `nra codemod rename-member`), "
+        "rename the subclass field (`nra codemod rename-member --shadow-only`) or the ancestor method (`nra codemod rename-member`), "
         "or declare the ancestor hook as `@property` if non-call attribute access is intended",
         "subclass non-callable member shadowing a non-property ancestor method in declared C3 MRO",
         (CapabilityTag.MRO_ORDERING, CapabilityTag.PROVENANCE),

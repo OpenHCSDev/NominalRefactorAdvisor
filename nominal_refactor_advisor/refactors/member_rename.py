@@ -52,6 +52,7 @@ from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_payload import (
     OptionalStringPayloadValueCodec,
+    BooleanPayloadValueCodec,
     RequiredStringPayloadValueCodec,
     codemod_payload_field,
 )
@@ -446,10 +447,17 @@ class RenamedMember(FamilyMember):
     """A member of a class family, renamed together with every read the family answers."""
 
     new_name: str
+    shadow_only: bool = False
 
     @classmethod
     def require(
-        cls, snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget, member_name: str, new_name: str,
+        cls,
+        snapshot: CodemodSourceSnapshot,
+        target: SourceRewriteTarget,
+        member_name: str,
+        new_name: str,
+        *,
+        shadow_only: bool = False,
     ) -> RenamedMember:
         cls.note_receiver_typing()
         source_class = ResolvedClassTarget.from_rewrite_target(snapshot, target)
@@ -474,12 +482,14 @@ class RenamedMember(FamilyMember):
         renamed: RenamedMember
         if declaration is None:
             renamed = RenamedInstanceAttribute.from_constructor(
-                snapshot, source_class, member_name, new_name
+                snapshot, source_class, member_name, new_name, shadow_only=shadow_only
             )
         else:
-            renamed = cls(snapshot, source_class, declaration, member_name, new_name)
+            renamed = cls(snapshot, source_class, declaration, member_name, new_name, shadow_only=shadow_only)
         if (field_declaration := renamed._annotated_dataclass_field) is not None:
-            renamed = RenamedDataclassField(snapshot, source_class, field_declaration, member_name, new_name)
+            renamed = RenamedDataclassField(
+                snapshot, source_class, field_declaration, member_name, new_name, shadow_only=shadow_only
+            )
         CodemodProgress.phase(f"proving every lookup of {member_name!r} stays inside its family")
         NeedsInput.every(
             renamed.require_dispatch_inside_family,
@@ -493,6 +503,59 @@ class RenamedMember(FamilyMember):
     @property
     def where(self) -> str:
         return f"renaming `{self.symbol}.{self.member_name}` to {self.new_name!r}"
+
+    _PROPERTY_DECORATOR_NAMES: ClassVar[frozenset[str]] = frozenset({"property", "cached_property"})
+
+    def _is_function_declaration(self) -> bool:
+        return ast.unparse(self.method).lstrip().startswith(("def ", "async def ", "@"))
+
+    def _is_property_declaration(self) -> bool:
+        for line in ast.unparse(self.method).splitlines():
+            stripped = line.strip()
+            if not stripped.startswith("@"):
+                break
+            dec_name = stripped[1:].split("(", 1)[0].rsplit(".", 1)[-1]
+            if dec_name in self._PROPERTY_DECORATOR_NAMES:
+                return True
+        return False
+
+    def _ancestor_keeps_shadowed_member(self, symbol: str) -> bool:
+        if not self.shadow_only or symbol in self.family:
+            return False
+        classes = self.index.classes_by_symbol
+        if symbol in self.lineage and symbol in classes:
+            return self.member_name in classes[symbol].member_binding_names
+        foreign_ancestors, _opaque = self._foreign_ancestors
+        if symbol in foreign_ancestors:
+            target_tail = symbol.rsplit(".", 1)[-1]
+            return any(
+                self.foreign_base_may_bind(owner_sym, spelled, self.member_name)
+                for owner_sym, _owner, spelled in self.foreign_bases
+                if spelled.split("[", 1)[0].rsplit(".", 1)[-1] == target_tail
+            )
+        return False
+
+    def require_dispatch_inside_family(self) -> None:
+        if not self.shadow_only:
+            super().require_dispatch_inside_family()
+            return
+        if self._is_function_declaration() and not self._is_property_declaration():
+            raise NeedsInput(
+                f"{self.where} with --shadow-only applies to non-method shadowing members "
+                "(fields, class attributes, or properties), not method overrides",
+                NeededInput.SOURCE_CHANGE,
+            )
+        refused: list[ValueError] = []
+        for _symbol, owner, spelled in self.foreign_bases:
+            if spelled.split("[", 1)[0].rsplit(".", 1)[-1] in self.NAME_KEYED_BASES:
+                refused.append(
+                    NeedsInput(
+                        f"{self.where} needs every construction and key of `{spelled}` ({owner!r}); "
+                        "its members are built and read by name",
+                        NeededInput.PROOF,
+                    )
+                )
+        NeedsInput.refuse_all(refused)
 
     def require_free_new_name(self) -> None:
         """No class in the family's MRO binds the new name, and no read of it reaches the family."""
@@ -651,8 +714,13 @@ class RenamedInstanceAttribute(RenamedMember):
 
     @classmethod
     def from_constructor(
-        cls, snapshot: CodemodSourceSnapshot, source_class: ResolvedClassTarget,
-        member_name: str, new_name: str,
+        cls,
+        snapshot: CodemodSourceSnapshot,
+        source_class: ResolvedClassTarget,
+        member_name: str,
+        new_name: str,
+        *,
+        shadow_only: bool = False,
     ) -> RenamedInstanceAttribute:
         constructors = tuple(
             statement for statement in source_class.node.body
@@ -684,7 +752,7 @@ class RenamedInstanceAttribute(RenamedMember):
                     f"{source_class.file_path}:{attribute.lineno} needs a direct constructor assignment",
                     NeededInput.PROOF,
                 )
-            renamed = cls(snapshot, source_class, declaration, member_name, new_name)
+            renamed = cls(snapshot, source_class, declaration, member_name, new_name, shadow_only=shadow_only)
             receiver = TypedReceiver(
                 parsed, attribute.value, attribute,
                 f"{source_class.file_path}:{attribute.lineno}",
@@ -735,7 +803,7 @@ class RenamedInstanceAttribute(RenamedMember):
                     "before treating its constructor writes as ordinary instance storage",
                     NeededInput.PROOF,
                 )
-            if self.member_name in classes[symbol].member_binding_names:
+            if not (self.shadow_only and symbol not in self.family) and self.member_name in classes[symbol].member_binding_names:
                 raise NeedsInput(
                     f"{self.where} needs the class-body redeclaration at {symbol} proved "
                     "together with its constructor writes; descriptor and generated-field "
@@ -1058,6 +1126,7 @@ class RenameClassMemberOperation(
 
     member_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
     new_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    shadow_only: bool = codemod_payload_field(BooleanPayloadValueCodec(), default=False)
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot,
@@ -1100,6 +1169,7 @@ class RenameClassMemberOperation(
             target,
             self.member_name,
             self.new_name,
+            shadow_only=self.shadow_only,
         )
         replacements = renamed.replacements()
         annotated_files: set[str] = set()

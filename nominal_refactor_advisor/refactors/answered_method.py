@@ -337,6 +337,26 @@ class AnsweredMethod:
         classes = self.snapshot.compact_class_index.classes_by_symbol
         return {(declaration.file_path, declaration.qualname): symbol for symbol, declaration in classes.items()}
 
+    def _ancestor_keeps_shadowed_member(self, symbol: str) -> bool:
+        """Whether `symbol` is an ancestor intentionally keeping the old name (shadow-only rename)."""
+
+        del symbol
+        return False
+
+    def _all_kept_by_ancestors(
+        self,
+        symbols: tuple[str, ...],
+        *,
+        inside: tuple[str, ...],
+        non_nominal: bool,
+    ) -> bool:
+        if non_nominal or inside:
+            return False
+        return all(
+            not self.may_be_family(symbol) or self._ancestor_keeps_shadowed_member(symbol)
+            for symbol in symbols
+        )
+
     def answers(
         self,
         symbols: tuple[str, ...],
@@ -361,6 +381,8 @@ class AnsweredMethod:
                 NeededInput.SOURCE_CHANGE,
             )
         if not non_nominal and not any(self.may_be_family(symbol) for symbol in symbols):
+            return False
+        if self._all_kept_by_ancestors(symbols, inside=inside, non_nominal=non_nominal):
             return False
         raise NeedsInput(
             f"{where} reads {attr_name!r} on a receiver that may be {symbols!r}, "
@@ -1907,6 +1929,133 @@ class _UnboundedNames(_LookupNames):
         return False
 
 
+class _ClassQualnameWalk(_LookupNames):
+    """A `getattr(decl, part)` loop resolving a dotted class qualname from `import_module`
+    and enforcing `isinstance(decl, type)`: cannot resolve a provably non-`type` member."""
+
+    _NON_TYPE_ANNOTATION_NAMES: ClassVar[frozenset[str]] = frozenset({
+        "str", "int", "float", "bool", "bytes", "bytearray", "complex",
+        "tuple", "list", "dict", "set", "frozenset", "Path", "PurePath",
+        "Decimal", "UUID", "datetime", "date", "time", "timedelta",
+        "Literal", "None",
+    })
+    _TRANSPARENT_WRAPPERS: ClassVar[frozenset[str]] = frozenset({
+        "ClassVar", "Final", "Optional", "Annotated", "Required", "NotRequired",
+    })
+
+    _ALLOWED_ANNOTATION_TOKENS: ClassVar[frozenset[str]] = (
+        _NON_TYPE_ANNOTATION_NAMES | _TRANSPARENT_WRAPPERS | frozenset({"Union"})
+    )
+
+    @classmethod
+    def _annotation_text_is_non_type(cls, text: str) -> bool:
+        if "(" in text or ")" in text:
+            return False
+        tokens = [
+            tok.rsplit(".", 1)[-1]
+            for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_.]*", text)
+        ]
+        return (
+            bool(tokens)
+            and all(tok in cls._ALLOWED_ANNOTATION_TOKENS for tok in tokens)
+            and any(tok in cls._NON_TYPE_ANNOTATION_NAMES for tok in tokens)
+        )
+
+    @staticmethod
+    def _literal_text_is_non_type(text: str) -> bool:
+        try:
+            ast.literal_eval(text)
+        except (ValueError, SyntaxError):
+            return False
+        return True
+
+    @staticmethod
+    def _is_type_guard_source(stmt_src: str, var_name: str) -> bool:
+        lines = stmt_src.splitlines()
+        if not lines or lines[0].strip() != f"if not isinstance({var_name}, type):":
+            return False
+        if any(line.startswith("else:") for line in lines[1:]):
+            return False
+        return any(line.strip().startswith("raise") for line in lines[1:])
+
+    @classmethod
+    def matches_call(cls, call: ast.Call, parents: Mapping[ast.AST, ast.AST]) -> bool:
+        call_src = ast.unparse(call)
+        call_match = re.fullmatch(r"getattr\(([A-Za-z_]\w*),\s*([A-Za-z_]\w*)\)", call_src)
+        if call_match is None:
+            return False
+        var_name, part_name = call_match.group(1), call_match.group(2)
+        assign = parents.get(call)
+        if assign is None:
+            return False
+        assign_src = ast.unparse(assign)
+        if not re.fullmatch(
+            rf"{var_name}(?:\s*:\s*[^=]+)?\s*=\s*{re.escape(call_src)}",
+            assign_src,
+        ):
+            return False
+        loop = parents.get(assign)
+        if loop is None:
+            return False
+        loop_src = ast.unparse(loop)
+        loop_header = loop_src.splitlines()[0].strip()
+        if not re.fullmatch(
+            rf"for\s+{part_name}\s+in\s+.+\.split\(\s*['\"]\.['\"]\s*\):",
+            loop_header,
+        ):
+            return False
+        if len(re.findall(rf"\b{var_name}\b", loop_src)) != 2:
+            return False
+        parent = parents.get(loop)
+        if parent is None:
+            return False
+        siblings = list(ast.iter_child_nodes(parent))
+        if loop not in siblings:
+            return False
+        loop_idx = siblings.index(loop)
+        seeded = False
+        for stmt in reversed(siblings[:loop_idx]):
+            stmt_src = ast.unparse(stmt)
+            init_match = re.fullmatch(
+                rf"{var_name}(?:\s*:\s*[^=]+)?\s*=\s*(.+)",
+                stmt_src,
+                flags=re.DOTALL,
+            )
+            if init_match is not None:
+                seeded = bool(
+                    re.match(r"^(?:[A-Za-z_]\w*\.)*import_module\(", init_match.group(1).strip())
+                )
+                break
+        if not seeded:
+            return False
+        for nxt in siblings[loop_idx + 1 :]:
+            nxt_src = ast.unparse(nxt)
+            if cls._is_type_guard_source(nxt_src, var_name):
+                return True
+            if re.search(rf"\b{var_name}\b", nxt_src):
+                return False
+        return False
+
+    def reaches(self, method: AnsweredMethod) -> bool:
+        src = ast.unparse(method.method).lstrip()
+        if src.startswith(("def ", "async def ", "@")):
+            return False
+        ann_match = re.match(
+            rf"^{re.escape(method.name)}\s*:\s*([^=\n]+)(?:=\s*(.+))?$",
+            src,
+            flags=re.DOTALL,
+        )
+        if ann_match is not None:
+            return not self._annotation_text_is_non_type(ann_match.group(1).strip())
+        assign_match = re.match(
+            rf"^{re.escape(method.name)}\s*=\s*(.+)$",
+            src,
+            flags=re.DOTALL,
+        )
+        if assign_match is not None:
+            return not self._literal_text_is_non_type(assign_match.group(1).strip())
+        return True
+
 class _OpenNames(_UnboundedNames):
     """A lookup by any name: it may reach every member."""
 
@@ -2544,7 +2693,11 @@ class _DynamicAttributeLookupFact(ParsedModuleFact):
             if call in field_walk_lookups:
                 continue
             lookup_names = (
-                _EnumeratedFieldName() if call in enumerating_lookups else _LookupNames.of(module, names, node_index)
+                _EnumeratedFieldName()
+                if call in enumerating_lookups
+                else _ClassQualnameWalk()
+                if callee_name == "getattr" and _ClassQualnameWalk.matches_call(call, node_index.parents)
+                else _LookupNames.of(module, names, node_index)
             )
             if callee_name in NAME_LOOKUPS:
                 parent = node_index.parents.get(call)

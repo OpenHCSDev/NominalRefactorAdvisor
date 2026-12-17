@@ -178,6 +178,11 @@ class RenameMemberArguments(CodemodArguments):
         parser.add_argument("target_class", help="Qualname of the declaring class")
         parser.add_argument("member_name", help="Existing member name")
         parser.add_argument("new_name", help="Replacement member name")
+        parser.add_argument(
+            "--shadow-only",
+            action="store_true",
+            help="Rename only the subclass family's shadowing member, keeping any ancestor declaration with the old name untouched",
+        )
         add_annotation_import_flags(parser)
 
 
