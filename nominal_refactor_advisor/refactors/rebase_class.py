@@ -38,7 +38,10 @@ from nominal_refactor_advisor.codemod_source_edits import (
 )
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactors.adopt_mixin import MemberResolver
+from nominal_refactor_advisor.refactors.adopt_mixin import (
+    MemberResolver,
+    dataclass_mro_inheritance_violation,
+)
 from nominal_refactor_advisor.refactors.class_overlap import OverlapClass
 from nominal_refactor_advisor.refactors.import_pruning import (
     prune_unused_imports_for_removed_nodes,
@@ -252,13 +255,28 @@ class RebaseClassOperation(RepositorySourceReprovedOperation):
         overrides = {target_symbol: rebased}
         try:
             new_order = verdicts.linearized_with(target_symbol, overrides)
-            for descendant in sorted(family_index.descendant_symbols(target_symbol)):
+            descendant_orders = tuple(
                 verdicts.linearized_with(descendant, overrides)
+                for descendant in sorted(family_index.descendant_symbols(target_symbol))
+            )
         except (NeedsInput, ValueError) as refused:
             raise NeedsInput(
                 f"Rebasing {target_symbol!r} onto {self.new_base!r} breaks C3: {refused}",
                 NeededInput.PROOF,
             ) from refused
+        dc_violation = next(
+            (
+                violation
+                for order in (new_order, *descendant_orders)
+                if (violation := dataclass_mro_inheritance_violation(snapshot, order)) is not None
+            ),
+            None,
+        )
+        if dc_violation is not None:
+            raise NeedsInput(
+                f"Rebasing {target_symbol!r} onto {self.new_base!r}: {dc_violation}",
+                NeededInput.PROOF,
+            )
         old_order = verdicts.linearized(target_symbol)
         old_lineage = frozenset(verdicts.linearized(self.old_base))
         new_lineage = frozenset(verdicts.linearized(self.new_base))
