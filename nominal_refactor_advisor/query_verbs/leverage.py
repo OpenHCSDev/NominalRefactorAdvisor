@@ -22,7 +22,10 @@ from nominal_refactor_advisor.class_index import (
     CompactModuleClassProjectionFamily,
 )
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
-from nominal_refactor_advisor.compound_classitis import find_wrapper_tower_candidates
+from nominal_refactor_advisor.compound_classitis import (
+    find_wrapper_tower_candidates,
+    split_camel_tokens,
+)
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.registration_facets import PackageWalkRoot
@@ -3765,15 +3768,117 @@ def _find_dead_and_thin_modules(
     return dead_rows, thin_rows
 
 
+def _lexical_added_span(
+    base_tokens: tuple[str, ...],
+    child_tokens: tuple[str, ...],
+) -> tuple[str, ...] | None:
+    if not base_tokens or len(child_tokens) <= len(base_tokens):
+        return None
+    if child_tokens[-len(base_tokens) :] == base_tokens:
+        return child_tokens[: len(child_tokens) - len(base_tokens)]
+    if child_tokens[: len(base_tokens)] == base_tokens:
+        return child_tokens[len(base_tokens) :]
+    return None
+
+
+def _wrapper_tower_candidate_modules(index: RepositoryQueryIndex) -> set[str]:
+    """Zero-parse lexical pre-screen returning only modules in candidate wrapper-tower neighborhoods."""
+    tokens_by_fqn: dict[str, tuple[str, ...]] = {}
+    by_norm_tokens: dict[tuple[str, ...], list[str]] = {}
+    for fqn, rec in index.classes_by_fqn.items():
+        toks = tuple(t.lower() for t in split_camel_tokens(rec.short_name))
+        if not toks:
+            continue
+        tokens_by_fqn[fqn] = toks
+        by_norm_tokens.setdefault(toks, []).append(fqn)
+
+    def _next_parent(fqn: str, visited: set[str]) -> tuple[str, tuple[str, ...]] | None:
+        rec = index.classes_by_fqn.get(fqn)
+        curr_toks = tokens_by_fqn.get(fqn, ())
+        if rec is None or len(curr_toks) < 2:
+            return None
+        if len(rec.resolved_bases) == 1:
+            parent_fqn = rec.resolved_bases[0]
+            if parent_fqn in visited or parent_fqn not in tokens_by_fqn:
+                return None
+            added = _lexical_added_span(tokens_by_fqn[parent_fqn], curr_toks)
+            if added is None or added not in by_norm_tokens:
+                return None
+            return parent_fqn, added
+        if rec.raw_bases:
+            return None
+        for split_len in range(len(curr_toks) - 1, 0, -1):
+            for parent_toks, added in (
+                (curr_toks[-split_len:], curr_toks[:-split_len]),
+                (curr_toks[:split_len], curr_toks[split_len:]),
+            ):
+                if added not in by_norm_tokens:
+                    continue
+                for parent_fqn in by_norm_tokens.get(parent_toks, ()):
+                    if parent_fqn not in visited:
+                        return parent_fqn, added
+        return None
+
+    candidate_modules: set[str] = set()
+    intermediate_fqns: set[str] = set()
+    for leaf_fqn in tokens_by_fqn:
+        curr = leaf_fqn
+        visited = {leaf_fqn}
+        chain: list[tuple[str, tuple[str, ...]]] = []
+        base_fqn: str | None = None
+        while True:
+            step = _next_parent(curr, visited)
+            if step is None:
+                break
+            parent_fqn, added = step
+            chain.append((curr, added))
+            visited.add(parent_fqn)
+            base_fqn = parent_fqn
+            curr = parent_fqn
+        if base_fqn is None or len(chain) < 2:
+            continue
+        base_rec = index.classes_by_fqn.get(base_fqn)
+        if base_rec is not None:
+            candidate_modules.add(base_rec.owner_module)
+        for idx, (layer_fqn, added) in enumerate(chain):
+            layer_rec = index.classes_by_fqn.get(layer_fqn)
+            if layer_rec is not None:
+                candidate_modules.add(layer_rec.owner_module)
+            if idx > 0:
+                intermediate_fqns.add(layer_fqn)
+            for prov_fqn in by_norm_tokens.get(added, ()):
+                prov_rec = index.classes_by_fqn.get(prov_fqn)
+                if prov_rec is not None:
+                    candidate_modules.add(prov_rec.owner_module)
+
+    if not candidate_modules:
+        return set()
+    mod_by_path = {
+        str(index.module_source_path(mod.import_name)): mod.import_name for mod in index.modules
+    }
+    for path, refs in index.references_by_path.items():
+        mod_name = mod_by_path.get(str(path), "")
+        if not mod_name or mod_name in candidate_modules:
+            continue
+        if any(sym_fqn in intermediate_fqns for sym_fqn, _line, _scope, _kind, _ctx in refs):
+            candidate_modules.add(mod_name)
+    return candidate_modules
+
+
 def _find_wrapper_tower_collapses(
     index: RepositoryQueryIndex,
     subtrees: Sequence[str],
     siblings: Sequence[RepositoryQueryIndex],
 ) -> list[WrapperTowerCollapseRow]:
     """Find linear compound-name wrapper towers collapsible to flat multiple inheritance."""
+    candidate_modules = _wrapper_tower_candidate_modules(index)
+    if not candidate_modules:
+        return []
     sibling_used_fqns, sibling_used_names = _collect_sibling_referenced_symbols(siblings)
     parsed_modules: list[ParsedModule] = []
     for mod in index.modules:
+        if mod.import_name not in candidate_modules:
+            continue
         src_path = Path(index.module_source_path(mod.import_name))
         try:
             source = src_path.read_text(encoding="utf-8")

@@ -4231,10 +4231,15 @@ class CollapseWrapperTowerOperation(RepositorySourceReprovedOperation):
 
         flat_records = (matched.base, *matched.matched_providers)
         flat_base_names = tuple(rec.simple_name for rec in flat_records)
-        provider_names = frozenset(rec.simple_name for rec in matched.matched_providers)
+        delegated_records = (
+            *matched.matched_providers,
+            matched.base,
+            *matched.intermediate_wrappers,
+        )
+        provider_names = frozenset(rec.simple_name for rec in delegated_records)
         provider_methods = frozenset(
             m
-            for prov in matched.matched_providers
+            for prov in delegated_records
             for m in prov.method_names
             if not (m.startswith("__") and m.endswith("__"))
         )
