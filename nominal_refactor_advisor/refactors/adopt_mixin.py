@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import ast
 from abc import ABC, abstractmethod
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from itertools import islice
 import keyword as keyword_module
+from pathlib import Path
 from typing import ClassVar, TypeVar
 
 from nominal_refactor_advisor.ast_projection import (
@@ -46,7 +47,13 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceTextSpanReplacement,
 )
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.class_index import CompactRepositoryPublicExposureIndex
+from nominal_refactor_advisor.class_index import (
+    CompactIndexedClass,
+    CompactRepositoryPublicExposureIndex,
+    DataclassFrozenness,
+    DataclassInitBinding,
+    NotStandardDataclass,
+)
 from nominal_refactor_advisor.class_mro import NativeMroBase
 from nominal_refactor_advisor.installed_ancestry import (
     InstalledAncestry,
@@ -113,6 +120,150 @@ def _class_body_member_names(class_node: ast.ClassDef) -> frozenset[str]:
         if member_name is not None:
             names.add(member_name)
     return frozenset(names)
+
+
+class _FieldCallDefaultProbe(ShallowAstNodeProbe):
+    """Whether an `AnnAssign.value` supplies a dataclass default value or factory."""
+
+    def __init__(self) -> None:
+        self.has_default = True
+
+    def visit_Call(self, node: ast.Call) -> None:
+        ref_name = ExpressionReference.decoded(node.func).qualified_name or ""
+        if ref_name == "field" or ref_name.endswith(".field"):
+            self.has_default = any(
+                kw.arg in ("default", "default_factory") for kw in node.keywords
+            )
+
+    @classmethod
+    def value_has_default(cls, value: ast.expr | None) -> bool:
+        if value is None:
+            return False
+        probe = cls()
+        probe.visit(value)
+        return probe.has_default
+
+
+class _ClassFieldDefaultsProbe(ShallowAstNodeProbe):
+    """Collect `field_name -> has_default` from direct `AnnAssign` statements in a class body."""
+
+    def __init__(self) -> None:
+        self.defaults: dict[str, bool] = {}
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        name = ExpressionReference.decoded(node.target).identifier
+        if name is not None:
+            self.defaults[name] = _FieldCallDefaultProbe.value_has_default(node.value)
+
+    @classmethod
+    def collect(cls, class_node: ast.ClassDef) -> dict[str, bool]:
+        probe = cls()
+        for stmt in class_node.body:
+            probe.visit(stmt)
+        return probe.defaults
+
+
+class _QualnameClassFinder(ast.NodeVisitor):
+    """Locate a `ClassDef` by dotted qualname within a parsed module."""
+
+    def __init__(self, target_qualname: str) -> None:
+        self._target = target_qualname
+        self._stack: list[str] = []
+        self.found: ast.ClassDef | None = None
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._stack.append(node.name)
+        if ".".join(self._stack) == self._target:
+            self.found = node
+        else:
+            self.generic_visit(node)
+        self._stack.pop()
+
+
+def _installed_class_field_defaults(anc_decl: CompactIndexedClass) -> dict[str, bool]:
+    try:
+        tree = ast.parse(Path(anc_decl.file_path).read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, UnicodeDecodeError):
+        return {}
+    finder = _QualnameClassFinder(anc_decl.qualname)
+    finder.visit(tree)
+    return {} if finder.found is None else _ClassFieldDefaultsProbe.collect(finder.found)
+
+
+def dataclass_mro_inheritance_violation(
+    snapshot: CodemodSourceSnapshot,
+    mro_order: tuple[str, ...],
+    *,
+    dropped_by_symbol: Mapping[str, frozenset[str]] | None = None,
+) -> str | None:
+    """Validate Python `dataclasses` inheritance rules along `mro_order`:
+    1. Frozenness agreement across all dataclass entries in `mro_order`.
+    2. No non-default positional `init=True` field follows a defaulted positional `init=True` field.
+    Returns an explanation when `dataclasses` would raise `TypeError` at import, or None.
+    """
+    if not mro_order:
+        return None
+    compact_index = snapshot.compact_class_index
+    leaf_symbol = mro_order[0]
+    leaf_decl = compact_index.class_for(leaf_symbol)
+    if leaf_decl is None or not leaf_decl.dataclass_declaration.generates_construction:
+        return None
+    try:
+        leaf_dc = leaf_decl.dataclass_declaration.require_standard("dataclass inheritance check")
+    except NotStandardDataclass:
+        return None
+
+    dropped_map = dropped_by_symbol or {}
+    family_classes = snapshot.required_class_family_index.classes_by_symbol
+    frozenness_seen = [leaf_dc.frozenness]
+    positional_defaults: dict[str, bool] = {}
+
+    for anc_sym in reversed(mro_order):
+        anc_decl = compact_index.class_for(anc_sym) or compact_index.installed_class_declaration(
+            anc_sym
+        )
+        if anc_decl is None or not anc_decl.dataclass_declaration.generates_construction:
+            continue
+        try:
+            anc_dc = anc_decl.dataclass_declaration.require_standard("dataclass inheritance check")
+        except NotStandardDataclass:
+            continue
+        frozenness_seen.append(anc_dc.frozenness)
+        if anc_sym in family_classes:
+            own_defaults = _ClassFieldDefaultsProbe.collect(family_classes[anc_sym].node)
+        else:
+            own_defaults = _installed_class_field_defaults(anc_decl)
+        dropped = dropped_map.get(anc_sym, frozenset())
+        for fdecl in anc_dc.fields:
+            if fdecl.name in dropped or not fdecl.role.contributes_semantic_field:
+                continue
+            try:
+                takes_init = fdecl.role.takes_init_parameter(f"`{anc_sym}`'s field `{fdecl.name}`")
+            except NeedsInput as exc:
+                return str(exc)
+            if not takes_init or fdecl.binding is DataclassInitBinding.KEYWORD_ONLY:
+                continue
+            if fdecl.binding is DataclassInitBinding.UNKNOWN:
+                return f"`{anc_sym}`'s field `{fdecl.name}` has non-literal `kw_only`"
+            positional_defaults[fdecl.name] = own_defaults.get(fdecl.name, False)
+
+    if not DataclassFrozenness.agree(frozenness_seen):
+        return (
+            f"dataclass `{leaf_symbol}` mixes frozen and mutable dataclass bases in its MRO "
+            f"(raises TypeError at import)"
+        )
+    first_default: str | None = None
+    for field_name, has_default in positional_defaults.items():
+        if has_default:
+            if first_default is None:
+                first_default = field_name
+        elif first_default is not None:
+            return (
+                f"dataclass `{leaf_symbol}` would place non-default positional field "
+                f"`{field_name}` after defaulted field `{first_default}` "
+                f"(raises TypeError at import unless `kw_only=True`)"
+            )
+    return None
 
 
 def _mixin_provides_member(
@@ -759,12 +910,31 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
                 }
                 try:
                     new_order = verdicts.linearized_with(adopter_symbol, overrides)
-                    for descendant in sorted(
-                        family_index.descendant_symbols(adopter_symbol)
-                    ):
+                    descendant_orders = tuple(
                         verdicts.linearized_with(descendant, overrides)
+                        for descendant in sorted(
+                            family_index.descendant_symbols(adopter_symbol)
+                        )
+                    )
                 except (NeedsInput, ValueError) as refused:
                     refusals.append(f"{placement.label}: {refused}")
+                    continue
+                dropped_on_adopter = {adopter_symbol: drop_members | replaced_old_members}
+                dc_violation = next(
+                    (
+                        violation
+                        for order in (new_order, *descendant_orders)
+                        if (
+                            violation := dataclass_mro_inheritance_violation(
+                                snapshot, order, dropped_by_symbol=dropped_on_adopter
+                            )
+                        )
+                        is not None
+                    ),
+                    None,
+                )
+                if dc_violation is not None:
+                    refusals.append(f"{placement.label}: {dc_violation}")
                     continue
                 kept_members = own_members - drop_members - replaced_old_members
                 moved = tuple(

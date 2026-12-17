@@ -350,6 +350,10 @@ class MroBasePolicy(ABC):
         stand_in = NativeStandIn.for_qualified_name(qualified_name)
         return None if stand_in is None else stand_in.entry
 
+    def proves_subscripted_bases(self) -> bool:
+        """Whether subscripted bases (`Base[T]`) must be proved `typing.Generic`."""
+        return True
+
     def is_opaque(self, entry: type) -> bool:
         """Whether an MRO entry stands for a base whose members nothing declares."""
         return False
@@ -417,10 +421,15 @@ class DeclaredBases(MroBasePolicy):
     installed: Callable[[str], CompactIndexedClass | None] = lambda qualified_name: None
     """The class an installed module outside the scan declares under a name."""
     _placeholders: dict[str, type] = field(default_factory=dict)
-    _installed: dict[str, type | None] = field(default_factory=dict)
+    _installed: dict[str, DeclarationMroType[CompactIndexedClass] | None] = field(
+        default_factory=dict
+    )
 
     def creation_is_static(self, declaration: CompactIndexedClass) -> bool:
         return True
+
+    def proves_subscripted_bases(self) -> bool:
+        return False
 
     def foreign_base(self, qualified_name: str) -> type | None:
         return (
@@ -429,7 +438,9 @@ class DeclaredBases(MroBasePolicy):
             or self._placeholders.setdefault(qualified_name, type(qualified_name, (), {}))
         )
 
-    def installed_base(self, qualified_name: str) -> type | None:
+    def installed_base(
+        self, qualified_name: str
+    ) -> DeclarationMroType[CompactIndexedClass] | None:
         """The installed class, as an MRO entry carrying its declaration, once its
         whole ancestry resolves; a cycle or an unknown base leaves it opaque."""
 
@@ -558,7 +569,7 @@ class ClassMroAuthority:
             if implicit is None:
                 return UnresolvedBases(symbol)
             bases.append(implicit)
-        if declaration.subscripted_base_positions:
+        if declaration.subscripted_base_positions and self.bases.proves_subscripted_bases():
             generic_stand_in = NativeStandIn.for_qualified_name("typing.Generic")
             generic_entry = None if generic_stand_in is None else generic_stand_in.entry
             if generic_entry is None or not self.bases.is_opaque(generic_entry):

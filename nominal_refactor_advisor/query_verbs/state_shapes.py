@@ -1343,8 +1343,17 @@ def converter_chain_step(
     step = row.chain_step()
     if step is None:
         return None
-    target_short = row.target_type.rsplit(".", 1)[-1]
-    if row.source_type == target_short or has_project_dataclass:
+    target_rec = index.classes_by_fqn.get(row.target_type)
+    if target_rec is None or not target_rec.is_dataclass_class:
+        return None
+    if target_rec.member_named("__init__") is not None:
+        return None
+    owner_fqn = row.converter.rsplit(".", 1)[0]
+    owner_rec = index.classes_by_fqn.get(owner_fqn)
+    if owner_rec is not None and row.source_type == owner_rec.short_name:
+        if not owner_rec.is_dataclass_class:
+            return None
+    if row.source_type == target_rec.short_name or has_project_dataclass:
         return step
     return None
 
@@ -1406,6 +1415,18 @@ def dto_overlap_hoist_steps(
                 & other_mods
             ):
                 continue
+            if not rec.kw_only_default and any(bool(df[2]) for df in rec.dataclass_fields):
+                blocks_positional_order = any(
+                    not index.classes_by_fqn[other].kw_only_default
+                    and any(
+                        df[0] not in shared_set and not df[2]
+                        for df in index.classes_by_fqn[other].dataclass_fields
+                    )
+                    for other in group_tuple
+                    if other != fqn
+                )
+                if blocks_positional_order:
+                    continue
             pure_owner = fqn
             break
         if pure_owner is not None:

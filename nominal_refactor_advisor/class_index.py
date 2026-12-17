@@ -3626,19 +3626,85 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
         return ClassMroAuthority(self.classes_by_symbol, ProvedCreationBases(self.creation.keeps_order))
 
     @cached_property
+    def _scanned_modules(self) -> frozenset[str]:
+        return frozenset(declaration.module_name for declaration in self.classes_by_symbol.values())
+
+    @cached_property
+    def _unscanned_public_exposure(self) -> CompactRepositoryPublicExposureIndex:
+        return CompactRepositoryPublicExposureIndex(())
+
+    def installed_class_declaration(self, qualified_name: str) -> CompactIndexedClass | None:
+        """Read a class declared in an installed module outside this scan, or None."""
+
+        # A module the scan holds is read from the scan, never an installed copy.
+        if qualified_name.rpartition(".")[0] in self._scanned_modules:
+            return None
+        return installed_class_declarations_declaration(
+            qualified_name, self._unscanned_public_exposure
+        )
+
+    @cached_property
+    def _declared_bases(self) -> DeclaredBases:
+        return DeclaredBases(self.installed_class_declaration)
+
+    @cached_property
     def declared_mro_authority(self) -> ClassMroAuthority:
         """The MRO the declarations state, for reading declared member types (`DeclaredBases`)."""
 
-        scanned_modules = frozenset(declaration.module_name for declaration in self.classes_by_symbol.values())
-        unscanned = CompactRepositoryPublicExposureIndex(())
+        return ClassMroAuthority(self.classes_by_symbol, self._declared_bases)
 
-        def installed(qualified_name: str) -> CompactIndexedClass | None:
-            # A module the scan holds is read from the scan, never an installed copy.
-            if qualified_name.rpartition(".")[0] in scanned_modules:
-                return None
-            return installed_class_declarations_declaration(qualified_name, unscanned)
+    def declared_mro_type(
+        self, class_symbol: str
+    ) -> DeclarationMroType[CompactIndexedClass] | None:
+        """The declared MRO type for a scanned or installed class, or None."""
 
-        return ClassMroAuthority(self.classes_by_symbol, DeclaredBases(installed))
+        if class_symbol in self.classes_by_symbol:
+            return self.declared_mro_authority.resolve(class_symbol).mro_type
+        return self._declared_bases.installed_base(class_symbol)
+
+    def _opaque_entry_blocks_dataclass_fields(self, entry: type) -> bool:
+        if self._declared_bases.is_opaque(entry):
+            return ForeignBase(entry.__name__).may_declare("__dataclass_fields__")
+        return self._declared_bases.stops_lookup(entry, "__dataclass_fields__")
+
+    def unreadable_external_bases(self, class_symbol: str) -> tuple[str, ...]:
+        """Opaque external bases on `class_symbol`'s declared MRO that may declare dataclass fields."""
+
+        mro = self.declared_mro_type(class_symbol)
+        if mro is None:
+            return ()
+        return tuple(
+            entry.__name__
+            for entry in mro.__mro__
+            if self._opaque_entry_blocks_dataclass_fields(entry)
+        )
+
+    def standard_dataclass_fields(
+        self, class_symbol: str
+    ) -> tuple[tuple[str, str, CompactDataclassFieldDeclaration], ...] | None:
+        """Each semantic field of a standard dataclass, in `dataclasses` order, resolving
+        both scanned and installed external bases via `declared_mro_authority`."""
+
+        mro = self.declared_mro_type(class_symbol)
+        if mro is None:
+            return None
+        try:
+            mro.declaration.dataclass_declaration.require_standard(
+                "a mapping schema is a standard dataclass"
+            )
+        except NotStandardDataclass:
+            return None
+        if any(self._opaque_entry_blocks_dataclass_fields(entry) for entry in mro.__mro__):
+            return None
+        try:
+            entries = self._dataclass_fields_with_owners(mro)
+        except (NotStandardDataclass, ValueError):
+            return None
+        return tuple(
+            (name, owner_symbol, record_field)
+            for name, (owner_symbol, record_field) in entries.items()
+            if record_field.role.contributes_semantic_field
+        )
 
     @cached_property
     def _effective_abstract_cache(self) -> dict[str, bool]:
@@ -4270,16 +4336,11 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
                 )
         return ()
 
-    def dataclass_fields(
+    def _dataclass_fields_with_owners(
         self, mro: DeclarationMroType[CompactIndexedClass]
-    ) -> dict[str, CompactDataclassFieldDeclaration]:
-        """The `__dataclass_fields__` a class with this MRO reads, as `dataclasses`
-        builds it: a dataclass merges every MRO entry's `__dataclass_fields__`
-        from the root down, then its own, so a redeclared name keeps its first
-        position and takes the latest value; any other class inherits the
-        first dataclass's along its MRO. A `KW_ONLY` marker stays in, binding
-        nothing. Raises when a dataclass's fields cannot be read from its
-        source."""
+    ) -> dict[str, tuple[str, CompactDataclassFieldDeclaration]]:
+        """The `__dataclass_fields__` a class with this MRO reads, paired with each
+        field's declaring class symbol, as `dataclasses` builds it."""
 
         owner = next(
             (
@@ -4300,11 +4361,30 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
                     f"`{owner.declaration.symbol}`'s fields are not in its source: "
                     f"{failure.violation.explanation}"
                 )
-        fields: dict[str, CompactDataclassFieldDeclaration] = {}
+        fields: dict[str, tuple[str, CompactDataclassFieldDeclaration]] = {}
         for base in reversed(owner.declared_base_entries):
-            fields.update(self.dataclass_fields(base))
-        fields.update((field.name, field) for field in declaration.fields)
+            fields.update(self._dataclass_fields_with_owners(base))
+        owner_symbol = owner.declaration.symbol
+        fields.update((field.name, (owner_symbol, field)) for field in declaration.fields)
         return fields
+
+    def dataclass_fields(
+        self, mro: DeclarationMroType[CompactIndexedClass]
+    ) -> dict[str, CompactDataclassFieldDeclaration]:
+        """The `__dataclass_fields__` a class with this MRO reads, as `dataclasses`
+        builds it: a dataclass merges every MRO entry's `__dataclass_fields__`
+        from the root down, then its own, so a redeclared name keeps its first
+        position and takes the latest value; any other class inherits the
+        first dataclass's along its MRO. A `KW_ONLY` marker stays in, binding
+        nothing. Raises when a dataclass's fields cannot be read from its
+        source."""
+
+        return {
+            name: field_declaration
+            for name, (_owner_symbol, field_declaration) in self._dataclass_fields_with_owners(
+                mro
+            ).items()
+        }
 CLASS_METHOD_OWNERSHIP_HOOK_NAMES = frozenset(("__init_subclass__",))
 # The metaclasses Python provides: a class reaching one creates classes.
 NATIVE_METACLASS_BASES = frozenset(("builtins.type", "abc.ABCMeta"))

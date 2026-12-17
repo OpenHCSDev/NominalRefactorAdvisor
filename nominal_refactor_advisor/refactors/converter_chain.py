@@ -37,6 +37,7 @@ from nominal_refactor_advisor.class_index import (
     CompactDataclassFieldDeclaration,
     CompactIndexedClass,
     CompactModuleClassHeader,
+    NotStandardDataclass,
 )
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_payload import (
@@ -286,6 +287,13 @@ class _TopClassDefFinder(ast.NodeVisitor):
         self._stack.pop()
 
 
+def _lookup_class_or_installed(
+    class_index: CompactClassFamilyIndex,
+    symbol: str,
+) -> CompactIndexedClass | None:
+    return class_index.class_for(symbol) or class_index.installed_class_declaration(symbol)
+
+
 def _resolve_symbol_from_parts(
     parts: tuple[str, ...],
     parsed: ParsedModule,
@@ -301,15 +309,15 @@ def _resolve_symbol_from_parts(
             return rec
         imported = import_bindings.get(ident)
         if imported is not None:
-            return class_index.class_for(imported)
+            return _lookup_class_or_installed(class_index, imported)
         return None
     imported_root = import_bindings.get(parts[0])
     if imported_root is not None:
         candidate = ".".join((imported_root, *parts[1:]))
-        if (rec := class_index.class_for(candidate)) is not None:
+        if (rec := _lookup_class_or_installed(class_index, candidate)) is not None:
             return rec
     dotted = ".".join(parts)
-    if (rec := class_index.class_for(dotted)) is not None:
+    if (rec := _lookup_class_or_installed(class_index, dotted)) is not None:
         return rec
     local_nested = f"{parsed.module_name}.{dotted}"
     return class_index.class_for(local_nested)
@@ -318,26 +326,43 @@ def _resolve_symbol_from_parts(
 def _init_and_all_dataclass_fields(
     class_index: CompactClassFamilyIndex,
     cls_rec: CompactIndexedClass,
-) -> tuple[frozenset[str], frozenset[str]] | None:
-    """Return `(all_semantic_fields, init_fields)` for a proved standard dataclass, or None."""
+) -> tuple[tuple[frozenset[str], frozenset[str]] | None, str]:
+    """Return `((all_semantic_fields, init_fields), '')` for a proved standard dataclass,
+    or `(None, reason)` explaining what input is needed."""
+    try:
+        cls_rec.dataclass_declaration.require_standard("a mapping schema is a standard dataclass")
+    except NotStandardDataclass:
+        return None, f"`{cls_rec.qualname}` is not a standard dataclass"
     if "__init__" in cls_rec.method_names:
-        return None
+        return None, f"`{cls_rec.qualname}` defines custom `__init__`"
     fields_seq: tuple[tuple[str, str, CompactDataclassFieldDeclaration], ...] | None = (
         class_index.standard_dataclass_fields(cls_rec.symbol)
     )
+    if fields_seq is None:
+        unreadable = class_index.unreadable_external_bases(cls_rec.symbol)
+        if unreadable:
+            return (
+                None,
+                f"`{cls_rec.qualname}` inherits unreadable external base(s) "
+                f"{', '.join(unreadable)}; pass `--with <repo>` so inherited fields can be proved",
+            )
+        return (
+            None,
+            f"`{cls_rec.qualname}` has an unresolved MRO or non-standard dataclass base",
+        )
     if not fields_seq:
-        return None
+        return None, f"`{cls_rec.qualname}` declares no standard dataclass fields"
     all_names: set[str] = set()
     init_names: set[str] = set()
     for name, _owner_sym, decl in fields_seq:
         all_names.add(name)
         try:
             takes_init = decl.role.takes_init_parameter(f"`{cls_rec.symbol}`'s field `{name}`")
-        except NeedsInput:
-            return None
+        except NeedsInput as exc:
+            return None, str(exc)
         if takes_init:
             init_names.add(name)
-    return frozenset(all_names), frozenset(init_names)
+    return (frozenset(all_names), frozenset(init_names)), ""
 
 
 def _snapshot_has_python_introspect(snapshot: CodemodSourceSnapshot) -> bool:
@@ -646,9 +671,9 @@ def _find_proved_converter_calls(
             target_cls = _resolve_symbol_from_parts(callee_parts, parsed, class_index, runtime_bindings)
         if target_cls is None:
             continue
-        target_schema = _init_and_all_dataclass_fields(class_index, target_cls)
+        target_schema, target_reason = _init_and_all_dataclass_fields(class_index, target_cls)
         if target_schema is None:
-            reasons.append(f"line {call.lineno}: `{target_cls.qualname}` is not a standard dataclass")
+            reasons.append(f"line {call.lineno}: {target_reason}")
             continue
         _target_all_fields, target_init_fields = target_schema
 
@@ -677,11 +702,9 @@ def _find_proved_converter_calls(
                 f"line {call.lineno}: source `{'.'.join(src_parts)}` type is not a resolved dataclass"
             )
             continue
-        source_schema = _init_and_all_dataclass_fields(class_index, source_cls)
+        source_schema, source_reason = _init_and_all_dataclass_fields(class_index, source_cls)
         if source_schema is None:
-            reasons.append(
-                f"line {call.lineno}: source `{source_cls.qualname}` is not a standard dataclass"
-            )
+            reasons.append(f"line {call.lineno}: source {source_reason}")
             continue
         source_all_fields, _source_init_fields = source_schema
 

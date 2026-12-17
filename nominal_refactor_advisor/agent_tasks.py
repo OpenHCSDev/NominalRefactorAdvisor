@@ -42,8 +42,8 @@ EXISTING_OWNER = AgentTask("Does something already do this?", 'nra query owners 
 UNDERSTAND = AgentTaskSection(
     "Understand code before you read or grep it (static, cached, no imports run):",
     (
-        AgentTask("Where is the biggest -LOC payoff? (emit runnable chain)", "nra query leverage . --emit-chain plan.json"),
-        AgentTask("Collapse parallel paths, DTO overlaps & converter chains (-LOC)", "nra query parallel-paths . [--with SIBLING]"),
+        AgentTask("Where is the biggest -LOC payoff? (emit runnable chain)", "nra query leverage . --emit-chain | nra codemod chain --plan -"),
+        AgentTask("Collapse parallel paths, DTO overlaps & converter chains (-LOC)", "nra query parallel-paths . --emit-chain [--with SIBLING]"),
         AgentTask("Hoist shared class members into one base (incl. cross-repo)", "nra query shared-members . [--with SIBLING]"),
         AgentTask("How do I cut a layer boundary & rank keystone hubs?", 'nra boundary . --layer-rule "L1 !-> L3"'),
         FILE_CONTEXT,
@@ -67,7 +67,9 @@ CHANGE = AgentTaskSection(
     (
         AgentTask("Apply the whole-repo refactor frontier in one shot", "nra fix --frontier --apply --drop-failing ."),
         AgentTask("Run a multi-step codemod chain atomically over one parse", "nra codemod chain --plan plan.json --apply --drop-failing"),
-        AgentTask("Collapse hollow subclasses, namespace bags, phantom ABCs, shadow enums", "nra codemod collapse-hollow-subclasses | collapse-namespace-class | collapse-phantom-abc | collapse-shadow-enum-strategy"),
+        AgentTask("Collapse hollow subclasses, hollow-to-enum, namespace bags, phantom ABCs", "nra codemod collapse-hollow-subclasses | collapse-hollow-to-enum | collapse-namespace-class | collapse-phantom-abc"),
+        AgentTask("Push enum switches & shadow enums onto the owning Enum", "nra codemod push-enum-switch | collapse-shadow-enum-strategy"),
+        AgentTask("Collapse hand-copied dataclass converter chains (replace/project_dataclass)", "nra codemod collapse-converter-chain FILE Qualname --apply"),
         AgentTask("Collapse single-caller wrapper/mixin; inline thin or delete dead module", "nra codemod collapse-single-caller-wrapper | collapse-mixin | inline-thin-module | delete-dead-module"),
         AgentTask("Merge structurally parallel classes across files", "nra codemod merge-parallel-classes ..."),
         AgentTask("Fix one finding (any `fix:` line points here)", "nra fix FILE:LINE --apply"),
