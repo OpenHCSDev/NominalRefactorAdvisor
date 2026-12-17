@@ -14,6 +14,7 @@ import io
 from pathlib import Path
 import re
 import tokenize
+from types import MappingProxyType
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Generic, TypeVar
@@ -472,6 +473,8 @@ def _extract_mixin_member_lines(
     inherited_concrete_methods: frozenset[str] = frozenset(),
     self_ref_replacements: Sequence[tuple[int, int, int, str]] = (),
     mixin_name: str = "",
+    hoisted_owner_fields: Mapping[str, list[str]] = MappingProxyType({}),
+    type_param_subs: dict[str, str] | None = None,
 ) -> tuple[list[str], list[str]]:
     """Return `(field_lines, other_lines)` to fold from `mixin_node`, skipping `__slots__ = ()`."""
     src_lines = mixin_source.splitlines(keepends=True)
@@ -486,6 +489,9 @@ def _extract_mixin_member_lines(
             continue
         name = _statement_name(stmt)
         if name:
+            if name in hoisted_owner_fields and _is_field_declaration_stmt(stmt):
+                field_blocks.append(list(hoisted_owner_fields[name]))
+                continue
             if name in owner_member_names:
                 continue
             if name in inherited_concrete_methods and _is_abstractmethod_stmt(stmt):
@@ -495,6 +501,8 @@ def _extract_mixin_member_lines(
         reindented = reindent_source_lines(src_lines[start_line - 1 : end_line], owner_indent)
         if not reindented:
             continue
+        if type_param_subs:
+            reindented = _apply_type_param_substitutions(reindented, type_param_subs)
         if _is_field_declaration_stmt(stmt):
             field_blocks.append(reindented)
         else:
@@ -3442,24 +3450,34 @@ def _append_folded_member_edits(
     other_lines: list[str],
     rationale: str,
     owner_updated_lines: dict[int, str] | None = None,
+    *,
+    hoisted_owner_stmts: Sequence[ast.stmt] = (),
 ) -> None:
     """Insert `field_lines` before `owner`'s own fields (preserving dataclass MRO order) and append `other_lines`."""
     if not field_lines and not other_lines:
         return
     owner_src_lines = owner_source.splitlines(keepends=True)
+    hoisted_ids = {id(stmt) for stmt in hoisted_owner_stmts}
+    pending_other = list(other_lines)
 
     def _line_text(lineno: int) -> str:
         if owner_updated_lines is not None and lineno in owner_updated_lines:
             return owner_updated_lines.pop(lineno)
         return owner_src_lines[lineno - 1]
 
+    def _drop_updated_span(start: int, end: int) -> None:
+        if owner_updated_lines is None:
+            return
+        for ln in range(start, end + 1):
+            owner_updated_lines.pop(ln, None)
+
     body = owner.node.body
     last_stmt = body[-1]
     if len(body) == 1 and isinstance(last_stmt, ast.Pass):
         combined: list[str] = list(field_lines)
-        if field_lines and other_lines:
+        if field_lines and pending_other:
             combined.append("\n")
-        combined.extend(other_lines)
+        combined.extend(pending_other)
         edits.append(
             SourceSpanEdit.from_replacement_lines(
                 file_path=owner.file_path,
@@ -3473,6 +3491,7 @@ def _append_folded_member_edits(
 
     owner_end_line = owner.node.end_lineno or owner.node.lineno
     has_docstring = _is_string_expr_stmt(body[0])
+    first_non_doc: ast.stmt | None = None
     if field_lines:
         if has_docstring and len(body) == 1:
             doc_end = body[0].end_lineno or body[0].lineno
@@ -3480,8 +3499,8 @@ def _append_folded_member_edits(
             if not doc_tail.endswith("\n"):
                 doc_tail = f"{doc_tail}\n"
             combined = [doc_tail, "\n", *field_lines]
-            if other_lines:
-                combined.extend(["\n", *other_lines])
+            if pending_other:
+                combined.extend(["\n", *pending_other])
             edits.append(
                 SourceSpanEdit.from_replacement_lines(
                     file_path=owner.file_path,
@@ -3495,7 +3514,24 @@ def _append_folded_member_edits(
 
         first_non_doc = body[1] if has_docstring else body[0]
         insert_line = statement_start_line(first_non_doc)
-        if other_lines and insert_line == owner_end_line:
+        if id(first_non_doc) in hoisted_ids:
+            first_end = first_non_doc.end_lineno or first_non_doc.lineno
+            _drop_updated_span(insert_line, first_end)
+            if pending_other and first_end == owner_end_line:
+                repl: tuple[str, ...] = (*field_lines, "\n", *pending_other)
+                pending_other = []
+            else:
+                repl = tuple(field_lines)
+            edits.append(
+                SourceSpanEdit.from_replacement_lines(
+                    file_path=owner.file_path,
+                    start_line=insert_line,
+                    end_line=first_end,
+                    replacement_lines=repl,
+                    rationale=rationale,
+                )
+            )
+        elif pending_other and insert_line == owner_end_line:
             anchor = _line_text(insert_line)
             if not anchor.endswith("\n"):
                 anchor = f"{anchor}\n"
@@ -3504,23 +3540,45 @@ def _append_folded_member_edits(
                     file_path=owner.file_path,
                     start_line=insert_line,
                     end_line=insert_line,
-                    replacement_lines=(*field_lines, anchor, "\n", *other_lines),
+                    replacement_lines=(*field_lines, anchor, "\n", *pending_other),
                     rationale=rationale,
                 )
             )
-            return
-        anchor = _line_text(insert_line)
+            pending_other = []
+        else:
+            anchor = _line_text(insert_line)
+            edits.append(
+                SourceSpanEdit.from_replacement_lines(
+                    file_path=owner.file_path,
+                    start_line=insert_line,
+                    end_line=insert_line,
+                    replacement_lines=(*field_lines, anchor),
+                    rationale=rationale,
+                )
+            )
+
+    for hoisted_stmt in hoisted_owner_stmts:
+        if hoisted_stmt is first_non_doc:
+            continue
+        h_start = statement_start_line(hoisted_stmt)
+        h_end = hoisted_stmt.end_lineno or hoisted_stmt.lineno
+        _drop_updated_span(h_start, h_end)
+        if pending_other and h_end == owner_end_line:
+            repl_lines: tuple[str, ...] = ("\n", *pending_other)
+            pending_other = []
+        else:
+            repl_lines = ()
         edits.append(
             SourceSpanEdit.from_replacement_lines(
                 file_path=owner.file_path,
-                start_line=insert_line,
-                end_line=insert_line,
-                replacement_lines=(*field_lines, anchor),
+                start_line=h_start,
+                end_line=h_end,
+                replacement_lines=repl_lines,
                 rationale=rationale,
             )
         )
 
-    if other_lines:
+    if pending_other:
         tail_line = _line_text(owner_end_line)
         if not tail_line.endswith("\n"):
             tail_line = f"{tail_line}\n"
@@ -3529,7 +3587,7 @@ def _append_folded_member_edits(
                 file_path=owner.file_path,
                 start_line=owner_end_line,
                 end_line=owner_end_line,
-                replacement_lines=(tail_line, "\n", *other_lines),
+                replacement_lines=(tail_line, "\n", *pending_other),
                 rationale=rationale,
             )
         )
@@ -3667,25 +3725,70 @@ def _reconcile_class_keywords(
     return (*owner_keywords, *carried_items), carried
 
 
+def _dataclass_field_name(stmt: ast.stmt) -> str:
+    """Return the field name when `stmt` is a non-`ClassVar` annotated attribute declaration, else `""`."""
+    probe = _CollapseAstProbe()
+    ann_assign = probe.as_ann_assign(stmt)
+    if ann_assign is None:
+        return ""
+    ann_expr = probe.subscript_value(ann_assign.annotation) or ann_assign.annotation
+    if probe.leaf_name(ann_expr) == "ClassVar":
+        return ""
+    target = probe.as_name(ann_assign.target)
+    return target.id if target is not None else ""
+
+
 def _has_annassign_fields(
     node: ast.ClassDef,
     *,
     excluded_names: frozenset[str] = frozenset(),
 ) -> bool:
     """True when `node` declares non-`ClassVar` annotated attributes not in `excluded_names`."""
+    return any(
+        (field_name := _dataclass_field_name(stmt)) and field_name not in excluded_names
+        for stmt in node.body
+    )
+
+
+def _dataclass_overridden_owner_fields(
+    mixin: OverlapClass,
+    owner: OverlapClass,
+    owner_source: str,
+    *,
+    is_dataclass_hierarchy: bool,
+) -> tuple[dict[str, list[str]], tuple[ast.stmt, ...]]:
+    """Collect owner dataclass field overrides that must remain at `mixin`'s inherited slot positions."""
+    if not is_dataclass_hierarchy:
+        return {}, ()
+    mixin_field_names = frozenset(
+        name for stmt in mixin.node.body if (name := _dataclass_field_name(stmt))
+    )
+    if not mixin_field_names:
+        return {}, ()
+    owner_src_lines = owner_source.splitlines(keepends=True)
     probe = _CollapseAstProbe()
-    for stmt in node.body:
+    seen_kw_only = False
+    hoisted_lines: dict[str, list[str]] = {}
+    hoisted_stmts: list[ast.stmt] = []
+    for stmt in owner.node.body:
         ann_assign = probe.as_ann_assign(stmt)
-        if ann_assign is None:
+        if ann_assign is not None and probe.leaf_name(ann_assign.annotation) == "KW_ONLY":
+            seen_kw_only = True
             continue
-        target = probe.as_name(ann_assign.target)
-        if target is not None and target.id in excluded_names:
+        name = _dataclass_field_name(stmt)
+        if not name or name not in mixin_field_names:
             continue
-        ann_expr = probe.subscript_value(ann_assign.annotation) or ann_assign.annotation
-        if probe.leaf_name(ann_expr) == "ClassVar":
-            continue
-        return True
-    return False
+        if seen_kw_only:
+            raise NeedsInput(
+                f"`{owner.qualname}` overrides `{mixin.qualname}` dataclass field `{name}` after "
+                "`KW_ONLY`; reconcile field order before collapsing.",
+                NeededInput.PROOF,
+            )
+        start_line = statement_start_line(stmt)
+        end_line = stmt.end_lineno or stmt.lineno
+        hoisted_lines[name] = list(owner_src_lines[start_line - 1 : end_line])
+        hoisted_stmts.append(stmt)
+    return hoisted_lines, tuple(hoisted_stmts)
 
 
 def _expanded_class_deletion_bounds(
@@ -3977,7 +4080,16 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
         )
         if mro_inversion_reason:
             raise NeedsInput(mro_inversion_reason, NeededInput.PROOF)
-        raw_field_lines, raw_other_lines = _extract_mixin_member_lines(
+        is_dc_hierarchy = _is_or_has_dataclass_descendant(
+            snapshot, owner, owner_becomes_dataclass=transferred_dataclass
+        )
+        hoisted_owner_fields, hoisted_owner_stmts = _dataclass_overridden_owner_fields(
+            mixin,
+            owner,
+            owner_source,
+            is_dataclass_hierarchy=is_dc_hierarchy,
+        )
+        field_lines, other_lines = _extract_mixin_member_lines(
             mixin.node,
             mixin_source,
             owner_member_names,
@@ -3985,9 +4097,9 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
             inherited_concrete_methods=inherited_concrete_methods,
             self_ref_replacements=self_ref_replacements,
             mixin_name=mixin_simple,
+            hoisted_owner_fields=hoisted_owner_fields,
+            type_param_subs=type_param_subs,
         )
-        field_lines = _apply_type_param_substitutions(raw_field_lines, type_param_subs)
-        other_lines = _apply_type_param_substitutions(raw_other_lines, type_param_subs)
 
         owner_is_dc = (
             owner.facts.dataclass_declaration.generates_construction
@@ -4000,9 +4112,7 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
                     "inlining annotated attributes would turn them into dataclass fields.",
                     NeededInput.PROOF,
                 )
-        if field_lines and _is_or_has_dataclass_descendant(
-            snapshot, owner, owner_becomes_dataclass=transferred_dataclass
-        ):
+        if field_lines and is_dc_hierarchy:
             earlier_syms = tuple(
                 sym
                 for idx in range(mixin_pos)
@@ -4095,6 +4205,7 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
             remaining_other_lines,
             rationale,
             owner_updated_lines=owner_updated_lines,
+            hoisted_owner_stmts=hoisted_owner_stmts,
         )
         for lineno, updated in sorted(owner_updated_lines.items()):
             edits.append(
