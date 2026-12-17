@@ -174,10 +174,20 @@ class DeletedMemberRead(_MemberRead):
 
 
 @dataclass(frozen=True)
-class StaleKeywordArgument(StaleReference):
-    """One call passing a keyword no function it can reach accepts."""
+class _CallArgumentMismatch(StaleReference):
+    """Shared callee identity for call-site argument contract mismatches."""
 
     callee: str
+
+    @property
+    def symbol(self) -> str:
+        return self.callee
+
+
+@dataclass(frozen=True)
+class StaleKeywordArgument(_CallArgumentMismatch):
+    """One call passing a keyword no function it can reach accepts."""
+
     keyword: str
 
     title = "Diff leaves a call passing a keyword no callee accepts"
@@ -189,10 +199,6 @@ class StaleKeywordArgument(StaleReference):
     capability_gap = "pass the parameter's new name, or keep the parameter"
 
     @property
-    def symbol(self) -> str:
-        return self.callee
-
-    @property
     def relation(self) -> str:
         return f"`{self.keyword}=` passed to `{self.callee}`"
 
@@ -201,6 +207,31 @@ class StaleKeywordArgument(StaleReference):
         return (
             f"`{self.keyword}=` in `{self.scope}` is passed to `{self.callee}`, "
             "which takes no such parameter and no `**kwargs`."
+        )
+
+
+@dataclass(frozen=True)
+class MissingRequiredArgument(_CallArgumentMismatch):
+    """One dataclass construction call omitting a required parameter of its generated `__init__`."""
+
+    parameter: str
+
+    title = "Diff leaves a dataclass call omitting a required argument"
+    why = (
+        "The constructed dataclass's generated `__init__` (including inherited dataclass fields) "
+        "requires this parameter with no default, so the call raises `TypeError` at runtime."
+    )
+    capability_gap = "pass the required argument, or give the field a default"
+
+    @property
+    def relation(self) -> str:
+        return f"missing `{self.parameter}` in call to `{self.callee}`"
+
+    @property
+    def summary(self) -> str:
+        return (
+            f"Call in `{self.scope}` to `{self.callee}` omits required parameter "
+            f"`{self.parameter}`."
         )
 
 
@@ -553,6 +584,7 @@ class StaleReferences:
             f"{record.fqn}.{method}"
             for record in (index.all_subclasses(receiver) if receiver else ())
             if any(member[0] == method for member in record.members)
+            or (method == "__init__" and record.dataclass_flags[0] and record.dataclass_init_enabled)
         ]
         accepted: set[str] = set()
         for function in reachable:
@@ -598,6 +630,67 @@ class StaleReferences:
                 )
         return tuple(sorted(found, key=lambda stale: stale.location))
 
+    def missing_arguments(
+        self, within: Collection[str] = ()
+    ) -> tuple[MissingRequiredArgument, ...]:
+        """Every dataclass construction call omitting a required parameter of its generated
+        `__init__` (including inherited dataclass fields)."""
+
+        index = self.index
+        files = frozenset(within)
+        found: list[MissingRequiredArgument] = []
+        for module in index.modules:
+            if files and module.source_path not in files:
+                continue
+            for (
+                owner_key,
+                keywords,
+                positional_count,
+                has_unpacking,
+                is_class_receiver,
+                line,
+                scope,
+            ) in module.class_calls:
+                if has_unpacking or not owner_key.startswith("@F:"):
+                    continue
+                cls_fqn = index._resolve_class_fqn(owner_key[3:]) or ""
+                if not cls_fqn:
+                    continue
+                dc_sig = index.dataclass_init_signature(cls_fqn)
+                if dc_sig is None or not dc_sig.required_params:
+                    continue
+                required = dc_sig.required_params
+                if is_class_receiver:
+                    sub_sigs = [
+                        index.dataclass_init_signature(sub.fqn)
+                        for sub in index.all_subclasses(cls_fqn)
+                    ]
+                    if any(sub_sig is None for sub_sig in sub_sigs):
+                        continue
+                    sub_required_names = [
+                        frozenset(name for name, _, _ in sub_sig.required_params)
+                        for sub_sig in sub_sigs
+                        if sub_sig is not None
+                    ]
+                    required = tuple(
+                        item
+                        for item in required
+                        if all(item[0] in names for names in sub_required_names)
+                    )
+                callee = f"{dc_sig.owner_fqn}.__init__"
+                for param_name in dc_sig.unsatisfied_required(
+                    required, frozenset(keywords), positional_count
+                ):
+                    found.append(
+                        MissingRequiredArgument(
+                            location=f"{index.relpath(module.source_path)}:{line}",
+                            scope=scope,
+                            callee=callee,
+                            parameter=param_name,
+                        )
+                    )
+        return tuple(sorted(found, key=lambda stale: stale.location))
+
 
 class StaleMembersQueryVerb(SubtreeScopedQueryVerb):
     verb_name = "stale-members"
@@ -620,12 +713,19 @@ class StaleMembersQueryVerb(SubtreeScopedQueryVerb):
         keywords = [
             keyword for keyword in stale.keywords() if cls.in_scope(args, keyword.location)
         ]
+        missing = [
+            item for item in stale.missing_arguments() if cls.in_scope(args, item.location)
+        ]
         limit: ResultLimit = args.limit
         shown_reads = limit.take(reads)
         shown_keywords = limit.take(keywords)
+        shown_missing = limit.take(missing)
         lines = [
             cls.heading(index, args),
-            f"  summary: stale_reads={len(reads)} | stale_keywords={len(keywords)}",
+            (
+                f"  summary: stale_reads={len(reads)} | stale_keywords={len(keywords)}"
+                f" | missing_arguments={len(missing)}"
+            ),
             "",
             f"[READS OF UNDECLARED MEMBERS] ({len(reads)}):",
             *(read.line() for read in shown_reads),
@@ -634,6 +734,16 @@ class StaleMembersQueryVerb(SubtreeScopedQueryVerb):
             f"[KEYWORDS NO CALLEE ACCEPTS] ({len(keywords)}):",
             *(keyword.line() for keyword in shown_keywords),
             *limit.more(len(keywords), "  "),
+            *(
+                (
+                    "",
+                    f"[MISSING REQUIRED ARGUMENTS] ({len(missing)}):",
+                    *(item.line() for item in shown_missing),
+                    *limit.more(len(missing), "  "),
+                )
+                if missing
+                else ()
+            ),
         ]
         return QueryResult.from_lines(
             lines,
@@ -644,5 +754,7 @@ class StaleMembersQueryVerb(SubtreeScopedQueryVerb):
                 "stale_reads_total": len(reads),
                 "stale_keywords": [keyword.to_payload() for keyword in shown_keywords],
                 "stale_keywords_total": len(keywords),
+                "missing_arguments": [item.to_payload() for item in shown_missing],
+                "missing_arguments_total": len(missing),
             },
         )

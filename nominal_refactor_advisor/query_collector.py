@@ -64,6 +64,7 @@ from nominal_refactor_advisor.query_records import (
     ArgvBuilderTuple,
     CallArgTuple,
     CallShapeTuple,
+    ClassCallTuple,
     ConstructionTuple,
     CallSiteTuple,
     ReceiverConstructionTuple,
@@ -560,8 +561,15 @@ class _CalleeKeyProbe(ShallowAstNodeProbe):
         self._collector = collector
         self.owner_key = ""
         self.member = ""
+        self.is_class_receiver = False
 
     def visit_Name(self, node: ast.Name) -> None:
+        if self._collector._class_receiver_stack[-1:] == [node.id]:
+            enclosing = self._collector._current_class_fqn()
+            if enclosing:
+                self.owner_key = f"@F:{enclosing}"
+                self.is_class_receiver = True
+                return
         resolved = self._collector._resolve_head(node.id)
         self.owner_key = f"@F:{resolved}" if resolved else ""
 
@@ -1113,6 +1121,7 @@ class _ReferenceAndFieldCollector(AstNodeVisitor):
         self.call_args: list[CallArgTuple] = []
         self.signatures: list[SignatureTuple] = []
         self.call_shapes: list[CallShapeTuple] = []
+        self.class_calls: list[ClassCallTuple] = []
         self.constructions: list[ConstructionTuple] = []
         self._construction_uses: list[_ConstructionUse] = []
         self.receiver_constructions: list[ReceiverConstructionTuple] = []
@@ -2126,11 +2135,26 @@ class _ReferenceAndFieldCollector(AstNodeVisitor):
             )
 
     def _record_call_args(self, node: ast.Call) -> None:
-        owner_key, member = self._callee_key(node.func)
+        owner_key, member, is_class_receiver = self._callee_key_with_receiver(node.func)
         if not owner_key:
             return
         keywords = tuple(keyword.arg for keyword in node.keywords if keyword.arg)
         positional = _leading_positional_args(node)
+        if owner_key.startswith("@F:") and not member:
+            has_unpacking = len(positional) != len(node.args) or len(keywords) != len(
+                node.keywords
+            )
+            self.class_calls.append(
+                (
+                    owner_key,
+                    keywords,
+                    len(positional),
+                    has_unpacking,
+                    is_class_receiver,
+                    node.lineno,
+                    self._scope(),
+                )
+            )
         if keywords or positional:
             self.call_shapes.append(
                 (
@@ -2151,7 +2175,7 @@ class _ReferenceAndFieldCollector(AstNodeVisitor):
             if arg_key:
                 self.call_args.append((owner_key, member, slot, arg_key))
 
-    def _callee_key(self, func: ast.expr) -> tuple[str, str]:
+    def _callee_key_with_receiver(self, func: ast.expr) -> tuple[str, str, bool]:
         """`super().name(...)` keys `@S:` with the enclosing class: it reaches the next class in
         that class's MRO, never the class's own method."""
 
@@ -2159,8 +2183,8 @@ class _ReferenceAndFieldCollector(AstNodeVisitor):
         probe.visit(func)
         if probe.member and ast.unparse(func).startswith("super()."):
             enclosing = self._current_class_fqn()
-            return (f"@S:{enclosing}", probe.member) if enclosing else ("", "")
-        return probe.owner_key, probe.member
+            return (f"@S:{enclosing}", probe.member, False) if enclosing else ("", "", False)
+        return probe.owner_key, probe.member, probe.is_class_receiver
 
     def _class_named(self, name: str) -> str:
         """The class a bare name refers to, or empty for anything else."""

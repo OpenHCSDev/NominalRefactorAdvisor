@@ -4420,6 +4420,11 @@ def _newly_written_index_findings(
         if within
         else ()
     )
+    missing_arguments = tuple(
+        item
+        for item in (stale.missing_arguments(within) if within else ())
+        if written_here(item.path, item.line_number)
+    )
     skipped = tuple(
         SkippedSetupCall(protocol, site)
         for protocol in construction_protocols(index)
@@ -4427,7 +4432,9 @@ def _newly_written_index_findings(
         if absolute(site.path) in changed
         and f"{site.bound} = {protocol.short}(" not in base_sources.get(absolute(site.path), "")
     )
-    return tuple(finding.finding() for finding in (*keywords, *reads, *skipped))
+    return tuple(
+        finding.finding() for finding in (*keywords, *missing_arguments, *reads, *skipped)
+    )
 
 
 

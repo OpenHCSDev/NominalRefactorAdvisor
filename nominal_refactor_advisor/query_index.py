@@ -569,6 +569,61 @@ class _QueryIndexScope:
     include_tests: bool
 
 
+_STDLIB_NO_INIT_BASES: frozenset[str] = frozenset(
+    {"builtins.object", "object", "abc.ABC", "ABC", "typing.Generic", "Generic"}
+)
+_DATACLASS_FIELD_PREFIXES: tuple[str, ...] = (
+    "default=",
+    "default_factory=",
+    "init=",
+    "repr=",
+    "hash=",
+    "compare=",
+    "metadata=",
+    "kw_only=",
+    "doc=",
+)
+
+
+def _dataclass_field_init_spec(default_summary: str) -> tuple[bool, bool, bool | None]:
+    """Return `(in_init, has_default, kw_only_override)` from a recorded field default summary."""
+    if not default_summary or default_summary == "field(...)":
+        return (True, False, None)
+    if default_summary.startswith(_DATACLASS_FIELD_PREFIXES):
+        in_init = "init=False" not in default_summary
+        has_default = ("default=" in default_summary) or ("default_factory=" in default_summary)
+        kw_only_override: bool | None = (
+            True
+            if "kw_only=True" in default_summary
+            else (False if "kw_only=False" in default_summary else None)
+        )
+        return (in_init, has_default, kw_only_override)
+    return (True, True, None)
+
+
+@dataclass(frozen=True)
+class DataclassInitSignature:
+    """Effective generated `__init__` parameter contract for an indexed dataclass."""
+
+    owner_fqn: str
+    accepted_keywords: frozenset[str]
+    required_params: tuple[tuple[str, bool, int | None], ...]
+
+    def unsatisfied_required(
+        self,
+        required: Sequence[tuple[str, bool, int | None]],
+        keywords: frozenset[str],
+        positional_count: int,
+    ) -> tuple[str, ...]:
+        """Required parameter names not satisfied by `keywords` or `positional_count`."""
+        return tuple(
+            param_name
+            for param_name, _is_kw_only, pos_index in required
+            if param_name not in keywords
+            and not (pos_index is not None and pos_index < positional_count)
+        )
+
+
 @dataclass(frozen=True)
 class QueryIndexIdentity(_QueryIndexScope):
     """Compact digest of every recorded module and reader shard of one query index."""
@@ -1205,6 +1260,92 @@ class RepositoryQueryIndex(_QueryIndexScope):
         return f"{found[0].fqn}.{member}" if found else ""
 
     @cached_property
+    def _dataclass_init_signature_cache(self) -> dict[str, DataclassInitSignature | None]:
+        return {}
+
+    def dataclass_init_signature(self, cls_fqn: str) -> DataclassInitSignature | None:
+        """Effective generated dataclass `__init__` signature for `cls_fqn`, or `None` when
+        an explicit `__init__`/`__new__`, custom metaclass, or unindexed base governs construction."""
+        cache = self._dataclass_init_signature_cache
+        if cls_fqn in cache:
+            return cache[cls_fqn]
+        result = self._compute_dataclass_init_signature(cls_fqn)
+        cache[cls_fqn] = result
+        return result
+
+    def _compute_dataclass_init_signature(self, cls_fqn: str) -> DataclassInitSignature | None:
+        mro = self.c3_mro(cls_fqn)
+        if not mro:
+            return None
+        dc_owner: QueryClassRecord | None = None
+        for anc_fqn in mro:
+            if anc_fqn in _STDLIB_NO_INIT_BASES:
+                continue
+            anc = self.classes_by_fqn.get(anc_fqn)
+            if anc is None:
+                return None
+            if any("metaclass=" in base and "ABCMeta" not in base for base in anc.raw_bases):
+                return None
+            if any(member[0] == "__init__" and member[5] for member in anc.members):
+                return None
+            if anc.dataclass_flags[0] and anc.dataclass_init_enabled:
+                dc_owner = anc
+                break
+            if any(member[0] == "__new__" and member[5] for member in anc.members):
+                return None
+        if dc_owner is None:
+            return None
+        owner_mro = self.c3_mro(dc_owner.fqn)
+        for anc_fqn in owner_mro:
+            if anc_fqn in _STDLIB_NO_INIT_BASES:
+                continue
+            anc = self.classes_by_fqn.get(anc_fqn)
+            if anc is None:
+                return None
+            if any("metaclass=" in base and "ABCMeta" not in base for base in anc.raw_bases):
+                return None
+        fields: dict[str, tuple[bool, bool, bool]] = {}
+        init_vars: set[str] = set()
+        for base_fqn in reversed(owner_mro):
+            base = self.classes_by_fqn.get(base_fqn)
+            if base is None or not base.dataclass_flags[0]:
+                continue
+            class_kw_only = base.dataclass_flags[2]
+            seen_kw_only = False
+            for field_name, ann_str, default_summary in base.dataclass_fields:
+                if ann_str.rsplit(".", 1)[-1] == "KW_ONLY":
+                    seen_kw_only = True
+                    continue
+                in_init, has_default, kw_only_override = _dataclass_field_init_spec(default_summary)
+                is_kw_only = (
+                    kw_only_override
+                    if kw_only_override is not None
+                    else (class_kw_only or seen_kw_only)
+                )
+                fields[field_name] = (in_init, has_default, is_kw_only)
+            for class_var_name in base.dataclass_class_vars:
+                fields.pop(class_var_name, None)
+            init_vars.update(base.dataclass_init_vars)
+        accepted = frozenset(name for name, (in_init, _, _) in fields.items() if in_init) | init_vars
+        required: list[tuple[str, bool, int | None]] = []
+        pos_index = 0
+        for name, (in_init, has_default, is_kw_only) in fields.items():
+            if not in_init:
+                continue
+            if is_kw_only:
+                if not has_default:
+                    required.append((name, True, None))
+            else:
+                if not has_default:
+                    required.append((name, False, pos_index))
+                pos_index += 1
+        return DataclassInitSignature(
+            owner_fqn=dc_owner.fqn,
+            accepted_keywords=accepted,
+            required_params=tuple(required),
+        )
+
+    @cached_property
     def signatures(self) -> dict[str, tuple[frozenset[str], bool]]:
         """Function fqn -> (names a call may pass by keyword, whether `**kwargs` takes any)."""
         return {
@@ -1239,6 +1380,10 @@ class RepositoryQueryIndex(_QueryIndexScope):
             found = mod_sigs.get(func_fqn)
             if found is not None:
                 return found
+        if func_fqn.endswith(".__init__"):
+            dc_sig = self.dataclass_init_signature(func_fqn[:-9])
+            if dc_sig is not None:
+                return (dc_sig.accepted_keywords, False)
         return None
 
     @cached_property
@@ -1272,11 +1417,12 @@ class RepositoryQueryIndex(_QueryIndexScope):
         if owner_key.startswith("@F:") and not member:
             target = owner_key[3:]
             cls_fqn = self._resolve_class_fqn(target) or ""
-            return (
-                (self._declaring_method(cls_fqn, "__init__"), cls_fqn, True)
-                if cls_fqn
-                else (target, "", False)
-            )
+            if cls_fqn:
+                dc_sig = self.dataclass_init_signature(cls_fqn)
+                if dc_sig is not None:
+                    return (f"{dc_sig.owner_fqn}.__init__", cls_fqn, True)
+                return (self._declaring_method(cls_fqn, "__init__"), cls_fqn, True)
+            return (target, "", False)
         if owner_key.startswith("@C:"):
             cls_fqn = self._resolve_class_fqn(owner_key[3:]) or ""
             return (self._declaring_method(cls_fqn, member) if cls_fqn else "", cls_fqn, False)
