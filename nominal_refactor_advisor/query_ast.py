@@ -140,11 +140,22 @@ def _decorator_label(decorator: ast.expr) -> str:
     return probe.label or _expr_label(decorator)
 
 
+class _FalseKeywordProbe(ShallowAstNodeProbe):
+    def __init__(self, keyword_name: str, matched: set[str]) -> None:
+        self._keyword_name = keyword_name
+        self._matched = matched
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        if node.value is False:
+            self._matched.add(self._keyword_name)
+
+
 class _DataclassDecoratorProbe(ShallowAstNodeProbe):
     def __init__(self) -> None:
         self.is_dataclass = False
         self.is_frozen = False
         self.kw_only_default = False
+        self.init_enabled = True
 
     def visit_Name(self, node: ast.Name) -> None:
         self.is_dataclass = node.id == "dataclass"
@@ -156,20 +167,23 @@ class _DataclassDecoratorProbe(ShallowAstNodeProbe):
         if _name_or_attr_tail(node.func) != "dataclass":
             return
         true_kw_args: set[str] = set()
+        false_kw_args: set[str] = set()
         for kw in node.keywords:
             if kw.arg:
                 _TrueKeywordProbe(kw.arg, true_kw_args).visit(kw.value)
+                _FalseKeywordProbe(kw.arg, false_kw_args).visit(kw.value)
         self.is_dataclass = True
         self.is_frozen = "frozen" in true_kw_args
         self.kw_only_default = "kw_only" in true_kw_args
+        self.init_enabled = "init" not in false_kw_args
 
 
-def _dataclass_decorator_flags(decorator: ast.expr) -> tuple[bool, bool, bool]:
-    """Return `(is_dataclass, is_frozen, kw_only_default)` for one decorator."""
+def _dataclass_decorator_flags(decorator: ast.expr) -> tuple[bool, bool, bool, bool]:
+    """Return `(is_dataclass, is_frozen, kw_only_default, init_enabled)` for one decorator."""
 
     probe = _DataclassDecoratorProbe()
     probe.visit(decorator)
-    return probe.is_dataclass, probe.is_frozen, probe.kw_only_default
+    return probe.is_dataclass, probe.is_frozen, probe.kw_only_default, probe.init_enabled
 
 
 class _SingleDispatchAttrProbe(ShallowAstNodeProbe):
@@ -288,18 +302,26 @@ def _factory_name(value: ast.expr) -> str:
 
 class _DataclassFieldStmtProbe(ShallowAstNodeProbe):
     def __init__(
-        self, items: list[DataclassFieldTuple], factories: list[DefaultFactoryTuple]
+        self,
+        items: list[DataclassFieldTuple],
+        factories: list[DefaultFactoryTuple],
+        init_vars: list[str],
+        class_vars: list[str],
     ) -> None:
         self._items = items
         self._factories = factories
+        self._init_vars = init_vars
+        self._class_vars = class_vars
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         field_name = _bare_name_id(node.target)
         if not field_name:
             return
-        if _is_classvar_annotation(node.annotation) or _is_initvar_annotation(
-            node.annotation
-        ):
+        if _is_classvar_annotation(node.annotation):
+            self._class_vars.append(field_name)
+            return
+        if _is_initvar_annotation(node.annotation):
+            self._init_vars.append(field_name)
             return
         defaults = tuple(_FieldDefaultProbe.of(value) for value in optional_values(node))
         self._items.append(
@@ -318,15 +340,22 @@ class _DataclassFieldStmtProbe(ShallowAstNodeProbe):
 
 def _extract_dataclass_fields(
     class_node: ast.ClassDef,
-) -> tuple[tuple[DataclassFieldTuple, ...], tuple[DefaultFactoryTuple, ...]]:
-    """A dataclass body's fields, and the `field(default_factory=...)` calls among them."""
+) -> tuple[
+    tuple[DataclassFieldTuple, ...],
+    tuple[DefaultFactoryTuple, ...],
+    tuple[str, ...],
+    tuple[str, ...],
+]:
+    """A dataclass body's fields, `field(default_factory=...)` calls, `InitVar` and `ClassVar` names."""
 
     items: list[DataclassFieldTuple] = []
     factories: list[DefaultFactoryTuple] = []
-    probe = _DataclassFieldStmtProbe(items, factories)
+    init_vars: list[str] = []
+    class_vars: list[str] = []
+    probe = _DataclassFieldStmtProbe(items, factories, init_vars, class_vars)
     for stmt in class_node.body:
         probe.visit(stmt)
-    return tuple(items), tuple(factories)
+    return tuple(items), tuple(factories), tuple(init_vars), tuple(class_vars)
 
 
 class _ClassMemberStmtProbe(ShallowAstNodeProbe):
@@ -1348,15 +1377,19 @@ def _build_class_record(
     is_dc = False
     is_frozen = False
     kw_only = False
+    init_enabled = True
     for dec in cls_node.decorator_list:
-        dc, frz, kwo = _dataclass_decorator_flags(dec)
+        dc, frz, kwo, init_flag = _dataclass_decorator_flags(dec)
         if dc:
             is_dc = True
+            init_enabled = init_enabled and init_flag
             if include_full_dataclass_flags:
                 is_frozen = is_frozen or frz
                 kw_only = kw_only or kwo
     members = _extract_class_members(cls_node)
-    dc_fields, dc_factories = _extract_dataclass_fields(cls_node) if is_dc else ((), ())
+    dc_fields, dc_factories, dc_init_vars, dc_class_vars = (
+        _extract_dataclass_fields(cls_node) if is_dc else ((), (), (), ())
+    )
     is_abs = any(m[4] for m in members) or any(
         b.rsplit(".", 1)[-1] == "ABC" for b in raw_bases
     )
@@ -1376,6 +1409,9 @@ def _build_class_record(
         is_abstract=is_abs,
         members=members,
         dataclass_fields=dc_fields,
+        dataclass_init_enabled=init_enabled,
+        dataclass_init_vars=dc_init_vars,
+        dataclass_class_vars=dc_class_vars,
         default_factories=dc_factories if include_full_dataclass_flags else (),
         family_key_spec=_extract_family_key_spec(cls_node),
         enum_member_values=_extract_enum_member_values(cls_node, raw_bases),
@@ -1490,6 +1526,7 @@ def _summarize_module(
         call_args=tuple(collector.call_args),
         signatures=tuple(collector.signatures),
         call_shapes=tuple(collector.call_shapes),
+        class_calls=tuple(collector.class_calls),
         constructions=tuple(collector.constructions),
         receiver_constructions=tuple(collector.receiver_constructions),
         super_calls=tuple(collector.super_calls),

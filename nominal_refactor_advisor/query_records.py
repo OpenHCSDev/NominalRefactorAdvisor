@@ -251,6 +251,9 @@ decorators keep their signature."""
 CallShapeTuple = tuple[str, str, tuple[str, ...], int, str, str]
 """(callee owner key, callee member, keyword names the call passes, line, calling scope, the
 source text of its first positional argument), with the owner key as in `CallArgTuple`."""
+ClassCallTuple = tuple[str, tuple[str, ...], int, bool, bool, int, str]
+"""(callee owner key, keyword names, leading positional arg count, whether call unpacks `*`/`**`,
+whether callee is a classmethod receiver like `cls(...)`, line, calling scope)."""
 ConstructionTuple = tuple[str, str, int, str, str, bool, bool]
 """(constructed class fqn, constructing scope, line, the name the object is bound to, the method
 called on it at its first later use in the block or "", whether that call passes a literal,
@@ -455,6 +458,9 @@ class QueryClassRecord(QueryDeclaration):
     is_abstract: bool
     members: tuple[ClassMemberTuple, ...]
     dataclass_fields: tuple[DataclassFieldTuple, ...]
+    dataclass_init_enabled: bool = True
+    dataclass_init_vars: tuple[str, ...] = ()
+    dataclass_class_vars: tuple[str, ...] = ()
     family_key_spec: FamilyKeySpecTuple = ("", "", False)
     default_factories: tuple[DefaultFactoryTuple, ...] = ()
     """Each `field(default_factory=...)` its dataclass body declares."""
@@ -648,6 +654,7 @@ class QueryModuleRecord(FastSlottedState):
     call_args: tuple[CallArgTuple, ...] = ()
     signatures: tuple[SignatureTuple, ...] = ()
     call_shapes: tuple[CallShapeTuple, ...] = ()
+    class_calls: tuple[ClassCallTuple, ...] = ()
     constructions: tuple[ConstructionTuple, ...] = ()
     receiver_constructions: tuple[ReceiverConstructionTuple, ...] = ()
     super_calls: tuple[SuperCallTuple, ...] = ()
