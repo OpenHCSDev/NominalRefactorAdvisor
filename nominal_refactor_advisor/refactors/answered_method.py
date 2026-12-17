@@ -607,7 +607,8 @@ class AnsweredMethod:
         self-referential field annotation, instances could escape through method calls
         or field reads, so keep full transitive producer reachability."""
 
-        classes = self.snapshot.compact_class_index.classes_by_symbol
+        class_index = self.snapshot.compact_class_index
+        classes = class_index.classes_by_symbol
         short_names = frozenset(
             cls.qualname.split(".", 1)[0]
             for symbol in self.family
@@ -619,7 +620,7 @@ class AnsweredMethod:
             cls = classes.get(symbol)
             if cls is None:
                 continue
-            if cls.method_names:
+            if any(anc not in self.family for anc in class_index.ancestor_symbols(symbol)):
                 return True
             declaring_files.add(cls.file_path)
             declaring_lines.setdefault(cls.file_path, set()).add(cls.line)
@@ -627,13 +628,31 @@ class AnsweredMethod:
             if parsed.file_path not in declaring_files:
                 continue
             lines = declaring_lines[parsed.file_path]
+            syntax = parsed.syntax_index
+            parents = parsed.fact(ModuleNodeIndex).parents
             ann_by_node: dict[ast.AST, ast.AnnAssign] = {
-                ann: ann for _idx, ann in parsed.syntax_index.indexed_nodes_of_type(ast.AnnAssign)
+                ann: ann for _idx, ann in syntax.indexed_nodes_of_type(ast.AnnAssign)
             }
-            for _idx, cls_node in parsed.syntax_index.indexed_nodes_of_type(ast.ClassDef):
+            funcs_by_node: dict[ast.AST, ast.FunctionDef | ast.AsyncFunctionDef] = {
+                **{fn: fn for _idx, fn in syntax.indexed_nodes_of_type(ast.FunctionDef)},
+                **{fn: fn for _idx, fn in syntax.indexed_nodes_of_type(ast.AsyncFunctionDef)},
+            }
+            attrs_by_node: dict[ast.AST, ast.Attribute] = {
+                attr: attr for _idx, attr in syntax.indexed_nodes_of_type(ast.Attribute)
+            }
+            names_by_node: dict[ast.AST, ast.Name] = {
+                name: name for _idx, name in syntax.indexed_nodes_of_type(ast.Name)
+            }
+            load_ctxs = {ctx for _idx, ctx in syntax.indexed_nodes_of_type(ast.Load)}
+            for _idx, cls_node in syntax.indexed_nodes_of_type(ast.ClassDef):
                 if cls_node.lineno not in lines:
                     continue
                 for stmt in cls_node.body:
+                    fn = funcs_by_node.get(stmt)
+                    if fn is not None and _method_may_escape_self(
+                        fn, parents, attrs_by_node, names_by_node, load_ctxs
+                    ):
+                        return True
                     ann = ann_by_node.get(stmt)
                     if ann is None:
                         continue
@@ -4616,3 +4635,32 @@ def _same_module_call_forwarding_param(
     if param_idx >= len(pos_params):
         return None
     return (target_fn, pos_params[param_idx].arg)
+
+
+def _method_may_escape_self(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    parents: Mapping[ast.AST, ast.AST],
+    attrs_by_node: Mapping[ast.AST, ast.Attribute],
+    names_by_node: Mapping[ast.AST, ast.Name],
+    load_ctxs: set[ast.Load],
+) -> bool:
+    if fn.decorator_list:
+        return True
+    params = fn.args.posonlyargs or fn.args.args
+    if not params:
+        return True
+    self_name = params[0].arg
+    for body_stmt in fn.body:
+        for node in ast.walk(body_stmt):
+            name_node = names_by_node.get(node)
+            if name_node is None or name_node.ctx not in load_ctxs:
+                continue
+            if name_node.id in {"locals", "vars", "globals", "eval", "exec"}:
+                return True
+            if name_node.id != self_name:
+                continue
+            parent = parents.get(name_node)
+            attr_parent = attrs_by_node.get(parent) if parent is not None else None
+            if attr_parent is None or attr_parent.value is not name_node:
+                return True
+    return False

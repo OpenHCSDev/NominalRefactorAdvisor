@@ -268,3 +268,76 @@ def test_rename_member_escaping_producer_still_blocks_downstream_asdict(tmp_path
         assert "asdict" in str(err) or "field names" in str(err) or "unrelated_dump.py" in str(err)
     else:
         raise AssertionError("Expected escaping producer + downstream asdict to block rename")
+
+
+
+def test_rename_member_non_escaping_method_still_narrows_and_self_escape_expands(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "__init__.py").write_text("")
+    state_file = tmp_path / "pkg" / "state.py"
+    state_file.write_text(
+        """from dataclasses import dataclass
+
+@dataclass
+class SafeState:
+    step_states: list[int]
+    count: int = 0
+
+    def bump(self, delta: int) -> int:
+        self.count += delta
+        return self.count
+
+@dataclass
+class LeakingState:
+    step_states: list[int]
+
+    def leak(self) -> object:
+        return self
+"""
+    )
+    (tmp_path / "pkg" / "producer.py").write_text(
+        """from pkg.state import SafeState, LeakingState
+
+def run_safe() -> int:
+    st = SafeState(step_states=[1, 2])
+    return st.bump(len(st.step_states))
+
+def run_leaking() -> object:
+    st = LeakingState(step_states=[1, 2])
+    return st.leak()
+"""
+    )
+    (tmp_path / "pkg" / "unrelated.py").write_text(
+        """from dataclasses import asdict
+from pkg.producer import run_safe, run_leaking
+
+def dump_any(obj):
+    _ = run_safe()
+    return asdict(obj)
+
+def dump_leaked():
+    return asdict(run_leaking())
+"""
+    )
+    safe_op = RenameClassMemberOperation(
+        target=SourceRewriteTarget(file_path=str(state_file), qualname="SafeState"),
+        member_name="step_states",
+        new_name="step_states_v2",
+    )
+    run_codemod((safe_op,), paths=[tmp_path], apply=True)
+    assert "step_states_v2: list[int]" in state_file.read_text()
+    assert "st.step_states_v2" in (tmp_path / "pkg" / "producer.py").read_text()
+
+    leaking_op = RenameClassMemberOperation(
+        target=SourceRewriteTarget(file_path=str(state_file), qualname="LeakingState"),
+        member_name="step_states",
+        new_name="step_states_v2",
+    )
+    try:
+        run_codemod((leaking_op,), paths=[tmp_path], apply=False)
+    except CodemodPlanPreflightError as err:
+        assert "asdict" in str(err) or "field names" in str(err) or "unrelated.py" in str(err)
+    else:
+        raise AssertionError("self-escaping method must keep downstream asdict blocking")
