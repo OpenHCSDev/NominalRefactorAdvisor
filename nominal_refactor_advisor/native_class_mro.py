@@ -9,7 +9,7 @@ from collections.abc import (
 
 from dataclasses import dataclass
 from functools import lru_cache
-from types import FunctionType
+from types import BuiltinFunctionType, FunctionType
 from typing import (
     ClassVar,
     Generic,
@@ -76,6 +76,10 @@ class NativeClassMroDeclaration(NativeDeclaration, ClassNamespaceDeclaration):
         if owner is None:
             raise ValueError("Native metaclass has no selected constructor")
         descriptor = self.stored_namespace(owner)["__new__"]
+        if type(descriptor) is BuiltinFunctionType:
+            raise NativeCompiledClassCreationRequired(
+                self, NativeClassMroDeclaration(owner), NativeDeclaration(descriptor)
+            )
         if (
             type(descriptor) is not staticmethod
             or type(descriptor.__func__) is not FunctionType
@@ -197,3 +201,27 @@ class NativeClassMroDeclaration(NativeDeclaration, ClassNamespaceDeclaration):
                 raise ValueError("Native class has no matching C3 projection")
             projections[native] = projected
         return projections[self]
+
+
+@dataclass(eq=False)
+class NativeCompiledClassCreationRequired(ValueError):
+    """The selected compiled constructor has no admitted creation/effect law.
+
+    These original declarations identify the missing input, not a native-slot
+    identity or an effect certificate. In particular, restoring a Python hook
+    object need not restore its native slot, and inert namespace values say
+    nothing about private module state read by a subtype callback.
+    """
+
+    selected: NativeClassMroDeclaration
+    owner: NativeClassMroDeclaration
+    constructor: NativeDeclaration
+
+    def __str__(self) -> str:
+        return (
+            f"Compiled class constructor selected from {self.owner.qualified_name!r} "
+            f"for {self.selected.qualified_name!r} requires an authenticated current "
+            "native construction-slot and callback contract, initial native-module "
+            "state evidence, and preservation through each admitted prefix effect; "
+            "namespace preparation and Python hook identity do not supply these proofs"
+        )
