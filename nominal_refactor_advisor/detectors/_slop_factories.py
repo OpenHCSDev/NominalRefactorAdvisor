@@ -930,3 +930,4 @@ class SingleConsumerMixinFindingRecipeSynthesizer(
 from nominal_refactor_advisor.refactors import inheritance_family_recipes as _inheritance_family_recipes  # noqa: F401
 from nominal_refactor_advisor.refactors import dispatch_registry_family_recipes as _dispatch_registry_family_recipes  # noqa: F401
 from nominal_refactor_advisor.refactors import wire_projection_builder_family_recipes as _wire_projection_builder_family_recipes  # noqa: F401
+from nominal_refactor_advisor.refactors import hollow_enum_collapse as _hollow_enum_collapse  # noqa: F401

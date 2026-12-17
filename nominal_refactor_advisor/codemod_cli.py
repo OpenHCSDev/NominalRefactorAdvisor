@@ -98,6 +98,12 @@ from nominal_refactor_advisor.refactors.collapse_protocol import CollapseProtoco
 from nominal_refactor_advisor.refactors.collapse_shadow_enum import (
     CollapseShadowEnumStrategyOperation,
 )
+from nominal_refactor_advisor.refactors.enum_switch_push import (
+    PushEnumSwitchToOwnerOperation,
+)
+from nominal_refactor_advisor.refactors.hollow_enum_collapse import (
+    CollapseHollowHierarchyToEnumOperation,
+)
 from nominal_refactor_advisor.refactors.collapse_wrapper import (
     CollapseSingleCallerWrapperOperation,
 )
@@ -2954,6 +2960,54 @@ class CollapseShadowEnumStrategyCodemodVerb(SingleOperationCodemodVerb):
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
         return CollapseShadowEnumStrategyOperation(
             target=_qualified_rewrite_target(args.target_file, args.target_class)
+        )
+
+
+class CollapseHollowToEnumCodemodVerb(SingleOperationCodemodVerb):
+    verb_name = "collapse-hollow-to-enum"
+    help_text = (
+        "Collapse a stateless hollow subclass hierarchy into a single Enum owner, "
+        "rewriting all references and deleting the hollow leaf classes (P158)"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target_file", help="Python file declaring the hollow hierarchy base class")
+        parser.add_argument("target_class", help="Qualname of the base class to collapse into an Enum")
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return CollapseHollowHierarchyToEnumOperation(
+            target=_qualified_rewrite_target(args.target_file, args.target_class)
+        )
+
+
+class PushEnumSwitchCodemodVerb(SingleOperationCodemodVerb):
+    verb_name = "push-enum-switch"
+    help_text = (
+        "Push an external enum switch (if/elif/match/dict facade) onto a @property or "
+        "method directly on its owning Enum class (IMPL-2)"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("enum_file", help="Python file declaring the owning Enum class")
+        parser.add_argument("enum_class", help="Qualname of the owning Enum class")
+        parser.add_argument("consumer_file", help="Python file containing the external switch or dict facade")
+        parser.add_argument("switch_line", type=int, help="1-based start line of the switch statement or dict declaration")
+        parser.add_argument(
+            "--method",
+            default="",
+            help="Optional property/method name to create on the Enum owner (auto-derived if omitted)",
+        )
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return PushEnumSwitchToOwnerOperation(
+            target=_qualified_rewrite_target(args.enum_file, args.enum_class),
+            consumer_file_path=str(Path(args.consumer_file).resolve()),
+            switch_line=args.switch_line,
+            method_name=args.method,
         )
 
 

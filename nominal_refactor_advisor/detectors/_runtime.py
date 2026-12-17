@@ -107,6 +107,9 @@ from nominal_refactor_advisor.refactors.autoregister import (
     ManualClassRegistrationFindingRecipeSynthesizer,
 )
 from nominal_refactor_advisor.refactors.dispatch_polymorphism import LiteralDispatchLeadRecipeSynthesizer
+from nominal_refactor_advisor.refactors.enum_switch_push import (
+    evaluate_enum_switch_finding,
+)
 from nominal_refactor_advisor.refactors.hand_rolled_registration import (
     HandRolledRegistrationFindingRecipeSynthesizer,
 )
@@ -3769,6 +3772,17 @@ class EnumKeyedDerivedMapFacadeDetector(
             projection_evidence=component.projection_evidence,
             authority_evidence=component.authority_evidence,
         )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is not None:
+            direct = evaluate_enum_switch_finding(self, finding, context)
+            if direct is not None:
+                return direct
+        return super().evaluate_recipe_for_finding(finding, context)
 
 
 class ConcreteConfigFieldProbeDetector(
