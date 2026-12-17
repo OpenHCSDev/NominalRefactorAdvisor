@@ -62,6 +62,11 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingRecipeSynthesizer,
     PrimaryEvidenceActionKeysMixin,
 )
+from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
+from nominal_refactor_advisor.refactors.collapse_protocol import CollapseProtocolOperation
+from nominal_refactor_advisor.refactors.false_distinctions import ClassTargetFindingRecipeSynthesizer
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_graph import FastSlottedState
 
@@ -250,10 +255,18 @@ def _path_outside_scope(paths: tuple[str, ...], in_scope_paths: frozenset[str]) 
     return bool(in_scope_paths) and not any(path in in_scope_paths for path in paths)
 
 
-class RedundantProtocolDetector(CompactClassIndexMultiProjectionDetector):
+class RedundantProtocolDetector(
+    CompactClassIndexMultiProjectionDetector,
+    ClassTargetFindingRecipeSynthesizer,
+):
     """Flag dead unreferenced Protocols and single-owner acyclic Protocols (P165)."""
 
     detector_id = "redundant_protocol"
+    recipe_reason = (
+        "Collapse dead or single-owner Protocol directly onto its real owner."
+    )
+
+    collapse_operation_type = CollapseProtocolOperation
     supports_focused_report_scope = True
     module_projection_families = (
         RedundantProtocolModuleFamily,

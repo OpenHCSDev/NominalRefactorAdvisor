@@ -2274,6 +2274,21 @@ class PatternId(IntEnum):
         ),
     )
 
+    DEAD_PRIVATE_METHOD = _pattern(
+        stable_id=173,
+        display_name="Unreferenced Private Method",
+        required_relation=(
+            "An undecorated or static/classmethod non-dunder private method (`def _*`) on a "
+            "non-Protocol class whose name is never read, called, imported, or named in a "
+            "string literal anywhere in the scanned repository is dead code carried across "
+            "refactors; delete it with `nra codemod delete-member` (Paper1 §1, Paper4 Thm 2.6)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.PROVENANCE,
+            CapabilityTag.NOMINAL_IDENTITY,
+        ),
+    )
+
     is_micro_split: bool
 
     def __new__(

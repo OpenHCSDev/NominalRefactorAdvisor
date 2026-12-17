@@ -56,6 +56,12 @@ from nominal_refactor_advisor.refactors.collapse_wrapper import (
     WrapperCollapseMode,
     screen_single_caller_wrapper_candidate,
 )
+from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
+from nominal_refactor_advisor.refactors.collapse_namespace_class import CollapseNamespaceClassOperation
+from nominal_refactor_advisor.refactors.collapse_wrapper import CollapseSingleCallerWrapperOperation
+from nominal_refactor_advisor.refactors.false_distinctions import ClassTargetFindingRecipeSynthesizer
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 
@@ -505,10 +511,18 @@ class _ClassitisWrapperDetector(CompactClassIndexMultiProjectionDetector):
         return self._build_all(class_index, projections, in_scope_paths)
 
 
-class StatelessNamespaceClassDetector(_ClassitisWrapperDetector):
+class StatelessNamespaceClassDetector(
+    _ClassitisWrapperDetector,
+    ClassTargetFindingRecipeSynthesizer,
+):
     """P171: Stateless namespace-bag class collapsible into module-level functions and constants."""
 
     detector_id = "stateless_namespace_class"
+    recipe_reason = (
+        "Un-nest stateless namespace-bag class into module-level functions and constants."
+    )
+
+    collapse_operation_type = CollapseNamespaceClassOperation
 
     finding_spec = finding_spec_template(
         PatternId.STATELESS_NAMESPACE_CLASS,
@@ -634,10 +648,18 @@ def _namespace_importers_are_safe(
     )
 
 
-class SingleCallerWrapperDetector(_ClassitisWrapperDetector):
+class SingleCallerWrapperDetector(
+    _ClassitisWrapperDetector,
+    ClassTargetFindingRecipeSynthesizer,
+):
     """P172: Single-caller zero-base wrapper class collapsible onto its owner or module functions."""
 
     detector_id = "single_caller_wrapper"
+    recipe_reason = (
+        "Fold single-caller wrapper class onto its sole owner or module-level functions."
+    )
+
+    collapse_operation_type = CollapseSingleCallerWrapperOperation
 
     finding_spec = finding_spec_template(
         PatternId.SINGLE_CALLER_WRAPPER,

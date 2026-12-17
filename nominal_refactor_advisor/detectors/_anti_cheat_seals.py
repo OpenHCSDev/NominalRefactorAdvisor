@@ -57,6 +57,11 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
     PrimaryEvidenceActionKeysMixin,
 )
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
+from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
+from nominal_refactor_advisor.refactors.collapse_wrapper import CollapseSingleCallerWrapperOperation
+from nominal_refactor_advisor.refactors.false_distinctions import ClassTargetFindingRecipeSynthesizer
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_graph import FastSlottedState
 
@@ -1117,10 +1122,18 @@ class _AntiCheatSealDetector(CompactClassIndexMultiProjectionDetector):
         return self._build_all(class_index, seal_mods, slop_mods, in_scope_paths)
 
 
-class SingleOwnerPassthroughFacadeDetector(_AntiCheatSealDetector):
+class SingleOwnerPassthroughFacadeDetector(
+    _AntiCheatSealDetector,
+    ClassTargetFindingRecipeSynthesizer,
+):
     """P148: Single-owner pass-through facade substituting for a mixin or owner method."""
 
     detector_id = "single_owner_passthrough_facade"
+    recipe_reason = (
+        "Fold single-owner pass-through facade onto its sole owner."
+    )
+
+    collapse_operation_type = CollapseSingleCallerWrapperOperation
 
     finding_spec = finding_spec_template(
         PatternId.SINGLE_OWNER_PASSTHROUGH_FACADE,
