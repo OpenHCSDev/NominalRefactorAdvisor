@@ -306,16 +306,22 @@ def import_dataclasses_edit(
     )
 
 
-@dataclass(frozen=True)
-class ExactKeySetDerivationProof:
-    """Source-reproved replacement of a literal key set by its owning authority."""
+@dataclass(frozen=True, kw_only=True)
+class FilePathImportEditsFields:
+    """Own the file_path, import_edits, owner, replacement_expr declarations."""
 
     file_path: str
-    literal_node: ast.expr
     owner: CompactIndexedClass
-    authority_kind: str
     replacement_expr: str
     import_edits: tuple[NominalSourceEdit, ...]
+
+
+@dataclass(frozen=True, kw_only=True)
+class ExactKeySetDerivationProof(FilePathImportEditsFields):
+    """Source-reproved replacement of a literal key set by its owning authority."""
+
+    literal_node: ast.expr
+    authority_kind: str
 
     @classmethod
     def proved(
