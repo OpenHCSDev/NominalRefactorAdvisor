@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import gc
 import json
 import multiprocessing
 import os
@@ -45,8 +46,10 @@ from nominal_refactor_advisor.ast_tools import (
     SourceModule,
     flush_family_sqlite_stores,
     parse_python_modules,
+    release_process_heap_pages,
     suspend_cyclic_gc,
 )
+from nominal_refactor_advisor.class_index import CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.ghost_telemetry import record_ghost_hit
 from nominal_refactor_advisor.heavy_run_progress import StructuralProgress
 from nominal_refactor_advisor.resident_store import (
@@ -5281,6 +5284,13 @@ class ColdScanAnalysis:
             semantic_descent_source=self.semantic_descent_analysis_source,
             report_scope=self.path_scope,
         )
+        for module in parsed.modules.modules:
+            module.release_transient_ast_caches()
+            module.release_family_batches(keep=(CompactModuleClassProjectionFamily,))
+        if len(parsed.modules.modules) >= 64:
+            flush_family_sqlite_stores()
+            gc.collect()
+            release_process_heap_pages()
         return analysis_result.answer(
             FullScanOutcome(
                 replace(parsed, analysis_seconds=round(perf_counter() - started, 3)),

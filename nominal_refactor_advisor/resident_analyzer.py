@@ -46,8 +46,8 @@ from nominal_refactor_advisor.worker_plan import NraHostProcesses
 class ResidentAnalyzer[Request, Answer](JobCommandTarget[Request, Answer]):
     """Single-threaded shared resident worker serving one `ResidentDiffLane` job at a time."""
 
-    _SHED_RSS_KIB = 1_800 * 1024
-    _RECYCLE_RSS_KIB = 2_000 * 1024
+    _SHED_RSS_KIB = 1_200 * 1024
+    _RECYCLE_RSS_KIB = 1_400 * 1024
     _SHED_RECYCLE_RSS_KIB = 512 * 1024
     _IDLE_POLL_SECONDS = 2.0
 

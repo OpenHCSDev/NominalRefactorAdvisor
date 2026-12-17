@@ -8,6 +8,7 @@ results inside ONE process without `os.chdir`, `sys.argv`, or `sys.stdout` races
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from collections import OrderedDict
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -200,6 +201,16 @@ class ContextStreamCapture:
             cls._stderr_var.reset(err_token)
 
 
+class ResidentWeightedValue(ABC):
+    """Immutable value cached in `ResidentRepoStore` declaring its serialized byte weight."""
+
+    __slots__ = ()
+
+    @abstractmethod
+    def resident_weight_bytes(self) -> int:
+        """Estimated serialized byte weight used to bound resident RAM retention."""
+
+
 class _BoundedLRU[K, V]:
     """Thread-safe bounded LRU cache."""
 
@@ -210,13 +221,16 @@ class _BoundedLRU[K, V]:
         self._lock = threading.Lock()
         self._entries: OrderedDict[K, V] = OrderedDict()
 
+    def _is_full_locked(self) -> bool:
+        return len(self._entries) >= self._capacity
+
     def get(self, key: K) -> V | None:
         if self._fork_readonly:
             return self._entries.get(key)
         with self._lock:
             entries = self._entries
             value = entries.get(key)
-            if value is not None and len(entries) >= self._capacity:
+            if value is not None and self._is_full_locked():
                 entries.move_to_end(key)
             return value
 
@@ -231,7 +245,7 @@ class _BoundedLRU[K, V]:
         found: dict[K, V] = {}
         with self._lock:
             entries = self._entries
-            touch = len(entries) >= self._capacity
+            touch = self._is_full_locked()
             for key in keys:
                 value = entries.get(key)
                 if value is not None:
@@ -278,6 +292,77 @@ class _BoundedLRU[K, V]:
             return len(self._entries)
 
 
+class _WeightedBoundedLRU[K, WeightedV: ResidentWeightedValue](_BoundedLRU[K, WeightedV]):
+    """Thread-safe LRU bounded by both entry count and cumulative serialized byte weight."""
+
+    def __init__(
+        self,
+        capacity: int,
+        *,
+        max_weight: int,
+        max_entry_weight: int,
+    ) -> None:
+        super().__init__(capacity)
+        self._max_weight = max_weight
+        self._max_entry_weight = max_entry_weight
+        self._weights: dict[K, int] = {}
+        self._total_weight = 0
+
+    def _evict_to_budget_locked(self) -> None:
+        entries = self._entries
+        weights = self._weights
+        cap = self._capacity
+        max_weight = self._max_weight
+        while len(entries) > cap or self._total_weight > max_weight:
+            evicted_key, _ = entries.popitem(last=False)
+            self._total_weight -= weights.pop(evicted_key, 0)
+
+    def _insert_weighted_locked(self, key: K, value: WeightedV) -> None:
+        weight = value.resident_weight_bytes()
+        if weight > self._max_entry_weight:
+            old_weight = self._weights.pop(key, None)
+            if old_weight is not None:
+                self._entries.pop(key, None)
+                self._total_weight -= old_weight
+            return
+        old_weight = self._weights.get(key)
+        if old_weight is not None:
+            self._total_weight -= old_weight
+        self._entries[key] = value
+        self._entries.move_to_end(key)
+        self._weights[key] = weight
+        self._total_weight += weight
+
+    def _is_full_locked(self) -> bool:
+        return (
+            len(self._entries) >= self._capacity
+            or self._total_weight >= self._max_weight
+        )
+
+    def put(self, key: K, value: WeightedV) -> None:
+        if self._fork_readonly:
+            return
+        with self._lock:
+            self._insert_weighted_locked(key, value)
+            self._evict_to_budget_locked()
+
+    def put_many(self, pairs: Sequence[tuple[K, WeightedV]]) -> None:
+        if self._fork_readonly or not pairs:
+            return
+        with self._lock:
+            for key, value in pairs:
+                self._insert_weighted_locked(key, value)
+            self._evict_to_budget_locked()
+
+    def clear(self) -> int:
+        with self._lock:
+            count = len(self._entries)
+            self._entries.clear()
+            self._weights.clear()
+            self._total_weight = 0
+            return count
+
+
 class ResidentRepoStore:
     """Process-resident immutable content-addressed cache shared across concurrent requests.
 
@@ -285,19 +370,29 @@ class ResidentRepoStore:
     commands pay zero extra retention; enabled once by `ResidentAnalyzer` at startup.
     """
 
+    _DEFAULT_FAMILY_BATCH_CAPACITY: ClassVar[int] = 32_768
+    _DEFAULT_FAMILY_BATCH_MAX_BYTES: ClassVar[int] = 16 * 1024 * 1024
+    _DEFAULT_FAMILY_BATCH_MAX_ENTRY_BYTES: ClassVar[int] = 128 * 1024
+
     _enabled: ClassVar[bool] = False
     _writable: ClassVar[bool] = True
     _semantic_hashes: ClassVar[_BoundedLRU[tuple[str, str], str]] = _BoundedLRU(8192)
     _query_records: ClassVar[_BoundedLRU[tuple[str, str, object, str], object]] = _BoundedLRU(8192)
     _unification: ClassVar[_BoundedLRU[tuple[str, str, str, int], object]] = _BoundedLRU(32)
     _external_members: ClassVar[_BoundedLRU[tuple[str, int, int], frozenset[str]]] = _BoundedLRU(512)
-    _family_batches: ClassVar[_BoundedLRU[tuple[str, str], object]] = _BoundedLRU(200_000)
+    _family_batches: ClassVar[_WeightedBoundedLRU[tuple[str, str], ResidentWeightedValue]] = (
+        _WeightedBoundedLRU(
+            32_768,
+            max_weight=16 * 1024 * 1024,
+            max_entry_weight=128 * 1024,
+        )
+    )
     _family_signatures: ClassVar[_BoundedLRU[str, str]] = _BoundedLRU(200_000)
     _family_tokens: ClassVar[_BoundedLRU[tuple[str, str, str, object, str], str]] = _BoundedLRU(200_000)
     _module_family_sigs: ClassVar[_BoundedLRU[tuple[str, str, str], dict[object, str]]] = _BoundedLRU(8192)
     _class_family_indexes: ClassVar[
         _BoundedLRU[tuple[int, ...], tuple[tuple[object, ...], frozenset[int], object]]
-    ] = _BoundedLRU(2)
+    ] = _BoundedLRU(1)
     _module_class_headers: ClassVar[_BoundedLRU[tuple[str, str], object]] = _BoundedLRU(4)
     _query_shard_digests: ClassVar[_BoundedLRU[tuple[str, str, str], bytes]] = _BoundedLRU(16384)
     _unification_stages: ClassVar[
@@ -318,17 +413,23 @@ class ResidentRepoStore:
         semantic_hash_capacity: int = 8192,
         query_record_capacity: int = 8192,
         unification_capacity: int = 32,
-        family_batch_capacity: int = 200_000,
+        family_batch_capacity: int = 32_768,
+        family_batch_max_bytes: int = 16 * 1024 * 1024,
+        family_batch_max_entry_bytes: int = 128 * 1024,
         family_signature_capacity: int = 200_000,
     ) -> None:
         cls._semantic_hashes = _BoundedLRU(semantic_hash_capacity)
         cls._query_records = _BoundedLRU(query_record_capacity)
         cls._unification = _BoundedLRU(unification_capacity)
-        cls._family_batches = _BoundedLRU(family_batch_capacity)
+        cls._family_batches = _WeightedBoundedLRU(
+            family_batch_capacity,
+            max_weight=family_batch_max_bytes,
+            max_entry_weight=family_batch_max_entry_bytes,
+        )
         cls._family_signatures = _BoundedLRU(family_signature_capacity)
         cls._family_tokens = _BoundedLRU(family_signature_capacity)
         cls._module_family_sigs = _BoundedLRU(query_record_capacity)
-        cls._class_family_indexes = _BoundedLRU(2)
+        cls._class_family_indexes = _BoundedLRU(1)
         cls._module_class_headers = _BoundedLRU(4)
         cls._query_shard_digests = _BoundedLRU(query_record_capacity * 2)
         cls._unification_stages = _BoundedLRU(max(unification_capacity * 2, 64))
@@ -465,7 +566,9 @@ class ResidentRepoStore:
         cls._family_tokens.put_many(pairs)
 
     @classmethod
-    def get_family_batch(cls, token: str, checkout_key: str) -> object | None:
+    def get_family_batch(
+        cls, token: str, checkout_key: str
+    ) -> ResidentWeightedValue | None:
         if not cls._enabled:
             return None
         return cls._family_batches.get((token, checkout_key))
@@ -473,20 +576,22 @@ class ResidentRepoStore:
     @classmethod
     def get_family_batches_many(
         cls, keys: Sequence[tuple[str, str]]
-    ) -> dict[tuple[str, str], object]:
+    ) -> dict[tuple[str, str], ResidentWeightedValue]:
         if not cls._enabled:
             return {}
         return cls._family_batches.get_many(keys)
 
     @classmethod
-    def put_family_batch(cls, token: str, checkout_key: str, batch: object) -> None:
+    def put_family_batch(
+        cls, token: str, checkout_key: str, batch: ResidentWeightedValue
+    ) -> None:
         if not cls._enabled:
             return
         cls._family_batches.put((token, checkout_key), batch)
 
     @classmethod
     def put_family_batches_many(
-        cls, pairs: Sequence[tuple[tuple[str, str], object]]
+        cls, pairs: Sequence[tuple[tuple[str, str], ResidentWeightedValue]]
     ) -> None:
         if not cls._enabled:
             return

@@ -44,7 +44,8 @@ class _ModuleAttrReadCollector(ast.NodeVisitor):
 
 def _module_attr_reads(mod: ParsedModule) -> set[str]:
     collector = _ModuleAttrReadCollector()
-    collector.visit(mod.module)
+    with mod.transient_ast() as tree:
+        collector.visit(tree)
     return collector.attr_reads
 
 

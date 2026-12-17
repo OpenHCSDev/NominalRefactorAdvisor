@@ -28,7 +28,7 @@ import threading
 import tokenize
 import zlib
 from abc import ABC, abstractmethod
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from enum import Enum, StrEnum
 from functools import cache, cached_property
@@ -67,6 +67,7 @@ from nominal_refactor_advisor.cache_paths import (
 from nominal_refactor_advisor.resident_store import (
     ExecutionCancelToken,
     ResidentRepoStore,
+    ResidentWeightedValue,
 )
 from nominal_refactor_advisor.case_root import Case
 from nominal_refactor_advisor.collection_algebra import (
@@ -970,6 +971,44 @@ class ParsedModule(ModulePathRecord):
         for attr in self._TRANSIENT_AST_CACHE_ATTRS:
             data.pop(attr, None)
 
+    @contextmanager
+    def transient_ast(self) -> Iterator[ast.Module]:
+        """Yield `self.module` and drop the cached AST afterward if this call parsed it."""
+        had_module = "module" in self.__dict__
+        try:
+            yield self.module
+        finally:
+            if not had_module:
+                self.__dict__.pop("module", None)
+
+    def release_family_batches(
+        self,
+        *,
+        keep: Collection[type[CollectedFamily]] = (),
+    ) -> int:
+        """Drop retained `_family_batches` entries except those whose family is in `keep`."""
+        batches = self.__dict__.get("_family_batches")
+        if not batches:
+            return 0
+        if not keep:
+            count = len(batches)
+            batches.clear()
+            return count
+        evict_keys = [key for key in batches if key[0] not in keep]
+        for key in evict_keys:
+            batches.pop(key, None)
+        return len(evict_keys)
+
+    def release_family_batch(self, family: type[CollectedFamily]) -> int:
+        """Drop retained `_family_batches` entries for `family` (default and demand-keyed)."""
+        batches = self.__dict__.get("_family_batches")
+        if not batches:
+            return 0
+        evict_keys = [key for key in batches if key[0] is family]
+        for key in evict_keys:
+            batches.pop(key, None)
+        return len(evict_keys)
+
     @cached_property
     def _family_batches(
         self,
@@ -993,6 +1032,8 @@ class ParsedModule(ModulePathRecord):
         family: type[CollectedFamily[ShapeItemT]],
         items: tuple[ShapeItemT, ...],
         content_signature: str | None = None,
+        *,
+        payload_bytes: int = 0,
     ) -> None:
         """Retain an already-collected default family batch on this parse."""
 
@@ -1003,7 +1044,11 @@ class ParsedModule(ModulePathRecord):
                 if content_signature is None
                 else content_signature
             )
-            self._family_batches[key] = CollectedFamilyBatch(items, signature)
+            self._family_batches[key] = CollectedFamilyBatch(
+                items,
+                signature,
+                payload_bytes=payload_bytes,
+            )
 
     def in_memory_family_batch(
         self,
@@ -3826,6 +3871,7 @@ class CollectedFamilyCacheContext(ModulePathRecord):
         return CollectedFamilyBatch(
             cast(tuple[ShapeItemT, ...], items),
             content_signature,
+            payload_bytes=len(raw_bytes),
         )
 
     def load_batch(
@@ -4024,6 +4070,7 @@ class CollectedFamilyCacheContext(ModulePathRecord):
                         family,
                         typed_batch.items,
                         content_signature=typed_batch.content_signature,
+                        payload_bytes=typed_batch.payload_bytes,
                     )
                     typed_batch.append_module_sig(
                         (
@@ -4091,7 +4138,7 @@ class CollectedFamilyCacheContext(ModulePathRecord):
                 )
                 legacy_shards = cls._legacy_shard_dirs(cache_dir)
                 backfill: list[tuple[str, bytes]] = []
-                ram_batches_to_put: list[tuple[tuple[str, str], object]] = []
+                ram_batches_to_put: list[tuple[tuple[str, str], ResidentWeightedValue]] = []
                 ram_sigs_to_put: list[tuple[str, str]] = []
                 disk_mod_sigs_to_put: list[tuple[tuple[str, str, str], object, str]] = []
                 for entry_idx, (module, cache, family, identity, token) in enumerate(
@@ -4120,6 +4167,7 @@ class CollectedFamilyCacheContext(ModulePathRecord):
                         family,
                         batch.items,
                         content_signature=batch.content_signature,
+                        payload_bytes=batch.payload_bytes,
                     )
                     if resident_enabled:
                         batch.append_resident_entries(
@@ -4154,8 +4202,10 @@ class CollectedFamilyCacheContext(ModulePathRecord):
         family: type[CollectedFamily[object]],
         items: tuple[object, ...],
         content_signature: str,
-        batches_out: list[tuple[tuple[str, str], object]],
+        batches_out: list[tuple[tuple[str, str], ResidentWeightedValue]],
         sigs_out: list[tuple[str, str]],
+        *,
+        payload_bytes: int = 0,
     ) -> None:
         """Append an AST-free prewarmed family batch for bulk resident store insertion."""
 
@@ -4165,7 +4215,11 @@ class CollectedFamilyCacheContext(ModulePathRecord):
         batches_out.append(
             (
                 (token, self.resident_checkout_key),
-                CollectedFamilyBatch(items, content_signature),
+                CollectedFamilyBatch(
+                    items,
+                    content_signature,
+                    payload_bytes=payload_bytes,
+                ),
             )
         )
         sigs_out.append((token, content_signature))
@@ -4798,7 +4852,11 @@ class CollectedFamilyCacheContext(ModulePathRecord):
                 ResidentRepoStore.put_family_batch(
                     identity.cache_token,
                     self.resident_checkout_key,
-                    CollectedFamilyBatch(items, stable.signature),
+                    CollectedFamilyBatch(
+                        items,
+                        stable.signature,
+                        payload_bytes=len(payload_bytes),
+                    ),
                 )
                 ResidentRepoStore.put_family_signature(
                     identity.cache_token, stable.signature
@@ -4918,11 +4976,17 @@ class CollectedFamilyCacheContext(ModulePathRecord):
 
 
 @dataclass(frozen=True, slots=True)
-class CollectedFamilyBatch(Generic[ShapeItemT]):
+class CollectedFamilyBatch(ResidentWeightedValue, Generic[ShapeItemT]):
     """Collected facts and the receipt from their owning cache publication."""
 
     items: tuple[ShapeItemT, ...]
     content_signature: str | None
+    payload_bytes: int = 0
+
+    def resident_weight_bytes(self) -> int:
+        if self.payload_bytes > 0:
+            return self.payload_bytes
+        return max(64, len(self.items) * 256)
 
     def matches_batch(self, other: CollectedFamilyBatch[ShapeItemT]) -> bool:
         """Return whether two batches carry identical facts, using signatures when available."""
@@ -4946,7 +5010,7 @@ class CollectedFamilyBatch(Generic[ShapeItemT]):
         self,
         token: str,
         checkout_key: str,
-        batches_out: list[tuple[tuple[str, str], object]],
+        batches_out: list[tuple[tuple[str, str], ResidentWeightedValue]],
         sigs_out: list[tuple[str, str]],
     ) -> None:
         """Queue this decoded batch and optional content signature for bulk resident insertion."""

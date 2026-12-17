@@ -101,6 +101,8 @@ class JsonReport(JsonProjectable, ABC):
 class DataclassJsonRow(JsonProjectable, ABC):
     """A record whose JSON form is the array of its field values, in declaration order."""
 
+    __slots__ = ()
+
     def project_json_value(
         self, projection: JsonReportValueProjection
     ) -> tuple[JsonValue, ...]:
