@@ -2760,7 +2760,7 @@ class CompactModuleClassProjection(
         )
         values: dict[str, Any] = {}
         for dataclass_field in fields(declaration_type):
-            if dataclass_field.name in preserved_names:
+            if dataclass_field.name in preserved_names or not dataclass_field.init:
                 continue
             if dataclass_field.default is not MISSING:
                 values[dataclass_field.name] = dataclass_field.default
@@ -7153,6 +7153,7 @@ class CompactModuleClassProjectionFamily(AstFreeCollectedFamily[CompactModuleCla
                 **{
                     declaration.name: getattr(declarations, declaration.name)
                     for declaration in fields(CompactModuleClassHeader)
+                    if declaration.init
                 },
                 sorted_key_calls=_compact_sorted_key_calls(parsed_module),
                 keyed_table_axes=_compact_keyed_table_axes(parsed_module),
@@ -7230,6 +7231,7 @@ class ModuleClassOverlapProjection(ParsedModuleFact):
                 **{
                     declaration.name: getattr(declarations, declaration.name)
                     for declaration in fields(CompactModuleClassHeader)
+                    if declaration.init
                 },
                 class_references=_compact_class_references(parsed_module),
                 field_order_summaries=(
