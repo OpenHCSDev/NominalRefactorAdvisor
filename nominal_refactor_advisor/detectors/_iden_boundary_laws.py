@@ -69,7 +69,7 @@ _DECODER_NAME_PREFIXES = ("from_", "decode", "parse", "deserialize", "load", "re
 _WIRE_DECODE_CALL_NAMES = frozenset(
     {"loads", "load", "safe_load", "json_loads", "read_json", "read_jsonl", "iter_jsonl"}
 )
-_REFLECTION_CALL_NAMES = frozenset({"asdict", "fields", "vars", "getattr", "model_dump", "to_dict"})
+_REFLECTION_CALL_NAMES = frozenset({"asdict", "astuple", "fields", "vars", "getattr", "model_dump", "to_dict", "replace"})
 _NON_CARRIER_BASES = frozenset(
     {
         DeclaredFamily.__name__,
@@ -223,6 +223,8 @@ class IdenBoundaryModuleProjection(FastSlottedState):
     class_bool_flags: tuple[ClassBoolFlagRecord, ...]
     branched_attr_names: tuple[tuple[str, SourceLocation], ...]
     unit_scope_sites: tuple[UnitScopeConflationSiteRecord, ...]
+    reflected_owner_symbols: frozenset[str] = frozenset()
+    projected_target_names: frozenset[str] = frozenset()
 
 
 def _base_simple_name(expr: ast.expr) -> str:
@@ -726,6 +728,7 @@ def _collect_class_info(
     nominal_schemas: list[NominalSchemaRecord],
     carrier_classes: list[CarrierClassRecord],
     class_bool_flags: list[ClassBoolFlagRecord],
+    reflected_owner_symbols: set[str],
 ) -> bool:
     base_names = {_base_simple_name(base) for base in stmt.bases}
     is_dataclass = _is_dataclass_decorated(stmt.decorator_list)
@@ -783,14 +786,16 @@ def _collect_class_info(
                             if tgt.attr not in instance_fields:
                                 instance_fields.append(tgt.attr)
 
-    if len(instance_fields) >= 2 and has_reflection_token:
+    if has_reflection_token:
         for node in fast_ast_nodes(stmt):
             if isinstance(node, ast.Call) and _base_simple_name(node.func) in _REFLECTION_CALL_NAMES:
                 uses_reflection = True
                 break
-            if isinstance(node, ast.Attribute) and node.attr == "__dict__":
+            if isinstance(node, ast.Attribute) and node.attr in ("__dict__", "__dataclass_fields__"):
                 uses_reflection = True
                 break
+    if uses_reflection:
+        reflected_owner_symbols.add(class_symbol)
 
     if is_nominal_record and len(instance_fields) >= _MIN_RECORD_SCHEMA_FIELDS:
         nominal_schemas.append(
@@ -829,8 +834,10 @@ class IdenBoundaryModuleFamily(CollectedFamily[IdenBoundaryModuleProjection]):
             return []
 
         source = parsed_module.source
-        has_reflection_token = "__dict__" in source or any(
-            token in source for token in _REFLECTION_CALL_NAMES
+        has_reflection_token = (
+            "__dict__" in source
+            or "__dataclass_fields__" in source
+            or any(token in source for token in _REFLECTION_CALL_NAMES)
         )
         nominal_schemas: list[NominalSchemaRecord] = []
         dict_read_groups: list[DictKeyReadGroupRecord] = []
@@ -842,6 +849,8 @@ class IdenBoundaryModuleFamily(CollectedFamily[IdenBoundaryModuleProjection]):
         attr_load_reads: set[str] = set()
         string_literals: set[str] = set()
         reflected_class_names: set[str] = set()
+        reflected_owner_symbols: set[str] = set()
+        projected_target_names: set[str] = set()
         branched_attr_names: list[tuple[str, SourceLocation]] = []
 
         def visit_body(
@@ -861,6 +870,7 @@ class IdenBoundaryModuleFamily(CollectedFamily[IdenBoundaryModuleProjection]):
                         nominal_schemas=nominal_schemas,
                         carrier_classes=carrier_classes,
                         class_bool_flags=class_bool_flags,
+                        reflected_owner_symbols=reflected_owner_symbols,
                     )
                     visit_body(stmt.body, next_stack, is_rec)
                 elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -904,6 +914,10 @@ class IdenBoundaryModuleFamily(CollectedFamily[IdenBoundaryModuleProjection]):
                     arg_name = _base_simple_name(node.args[0])
                     if arg_name:
                         reflected_class_names.add(arg_name)
+                elif called == "project_dataclass" and node.args:
+                    target_name = _base_simple_name(node.args[0])
+                    if target_name:
+                        projected_target_names.add(target_name)
 
         unit_scope_sites = tuple(_collect_unit_scope_sites(mod_nodes, parsed_module.file_path))
 
@@ -923,6 +937,8 @@ class IdenBoundaryModuleFamily(CollectedFamily[IdenBoundaryModuleProjection]):
                 class_bool_flags=tuple(class_bool_flags),
                 branched_attr_names=tuple(branched_attr_names),
                 unit_scope_sites=unit_scope_sites,
+                reflected_owner_symbols=frozenset(reflected_owner_symbols),
+                projected_target_names=frozenset(projected_target_names),
             )
         ]
 
@@ -1120,7 +1136,101 @@ def _inherits_external_framework_base(
     return False
 
 
-class DroppedCarrierFieldDetector(_IdenBoundaryDetector):
+class _CarrierFieldBoundaryDetector(_IdenBoundaryDetector):
+    """Shared reflection and dataclass-projection field-read helpers for carrier-field detectors."""
+
+    @staticmethod
+    def _effective_reflected_symbols(
+        class_index: CompactClassFamilyIndex,
+        reflected_owner_symbols: frozenset[str],
+        reflected_names: frozenset[str],
+    ) -> frozenset[str]:
+        direct: set[str] = set(reflected_owner_symbols)
+        for sym in class_index.classes_by_symbol:
+            if sym.rpartition(".")[2] in reflected_names:
+                direct.add(sym)
+        if not direct:
+            return frozenset()
+        reflected_down: set[str] = set(direct)
+        for sym in direct:
+            if sym in class_index.classes_by_symbol:
+                reflected_down.update(class_index.descendant_symbols(sym))
+        effective: set[str] = set(reflected_down)
+        for sym in reflected_down:
+            if sym in class_index.classes_by_symbol:
+                effective.update(class_index.ancestor_symbols(sym))
+        return frozenset(effective)
+
+    @staticmethod
+    def _projected_field_reads_by_module(
+        class_index: CompactClassFamilyIndex,
+        projections: Sequence[IdenBoundaryModuleProjection],
+    ) -> dict[str, set[str]]:
+        if not any(proj.projected_target_names for proj in projections):
+            return {}
+        fields_by_name: dict[str, set[str]] = defaultdict(set)
+        for proj in projections:
+            for carrier in proj.carrier_classes:
+                fields_by_name[carrier.location.symbol].update(carrier.declared_fields)
+            for schema in proj.nominal_schemas:
+                fields_by_name[schema.location.symbol].update(schema.field_names)
+        all_targets = {
+            name for proj in projections for name in proj.projected_target_names
+        }
+        for sym, indexed in class_index.classes_by_symbol.items():
+            simple = indexed.qualname.rpartition(".")[2]
+            if simple not in all_targets:
+                continue
+            std_fields = class_index.standard_dataclass_fields(sym)
+            if std_fields is not None:
+                fields_by_name[simple].update(fname for fname, _owner, _f in std_fields)
+        reads_by_attr: dict[str, set[str]] = defaultdict(set)
+        for proj in projections:
+            for target_name in proj.projected_target_names:
+                for field_name in fields_by_name.get(target_name, ()):
+                    reads_by_attr[field_name].add(proj.module_name)
+        return reads_by_attr
+
+    def _match_specs(
+        self,
+        class_index: CompactClassFamilyIndex,
+        projections: Sequence[IdenBoundaryModuleProjection],
+        in_scope_paths: frozenset[str],
+    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
+        reflected_names: set[str] = set()
+        reflected_owner_symbols: set[str] = set()
+        for proj in projections:
+            reflected_names.update(proj.reflected_class_names)
+            reflected_owner_symbols.update(proj.reflected_owner_symbols)
+        for proj in projections:
+            for carrier in proj.carrier_classes:
+                if carrier.uses_reflection or carrier.location.symbol in reflected_names:
+                    reflected_owner_symbols.add(carrier.carrier_symbol)
+        effective_reflected = self._effective_reflected_symbols(
+            class_index, frozenset(reflected_owner_symbols), frozenset(reflected_names)
+        )
+        projected_reads = self._projected_field_reads_by_module(class_index, projections)
+        return self._match_carrier_specs(
+            class_index,
+            projections,
+            in_scope_paths,
+            effective_reflected,
+            projected_reads,
+        )
+
+    @abstractmethod
+    def _match_carrier_specs(
+        self,
+        class_index: CompactClassFamilyIndex,
+        projections: Sequence[IdenBoundaryModuleProjection],
+        in_scope_paths: frozenset[str],
+        effective_reflected: frozenset[str],
+        projected_reads: dict[str, set[str]],
+    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
+        raise NotImplementedError
+
+
+class DroppedCarrierFieldDetector(_CarrierFieldBoundaryDetector):
     """Flag fields accumulated on an intermediate carrier or omitted at record emission."""
 
     detector_id = "dropped_carrier_field"
@@ -1138,16 +1248,17 @@ class DroppedCarrierFieldDetector(_IdenBoundaryDetector):
         (ObservationTag.CLASS_FAMILY,),
     )
 
-    def _match_specs(
+    def _match_carrier_specs(
         self,
         class_index: CompactClassFamilyIndex,
         projections: Sequence[IdenBoundaryModuleProjection],
         in_scope_paths: frozenset[str],
+        effective_reflected: frozenset[str],
+        projected_reads: dict[str, set[str]],
     ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
-        all_reads: set[str] = set()
+        all_reads: set[str] = set(projected_reads)
         all_writes: set[str] = set()
         all_strings: set[str] = set()
-        reflected_names: set[str] = set()
         carrier_fields_by_name: dict[str, list[CarrierClassRecord]] = defaultdict(list)
         schemas_by_simple_name: dict[str, list[NominalSchemaRecord]] = defaultdict(list)
         opt_none_by_symbol: dict[str, frozenset[str]] = {}
@@ -1157,7 +1268,6 @@ class DroppedCarrierFieldDetector(_IdenBoundaryDetector):
             all_reads.update(proj.attr_load_reads)
             all_writes.update(proj.non_init_attr_writes)
             all_strings.update(proj.string_literals)
-            reflected_names.update(proj.reflected_class_names)
             for carrier in proj.carrier_classes:
                 if carrier.is_excluded_carrier or carrier.uses_reflection:
                     continue
@@ -1169,6 +1279,7 @@ class DroppedCarrierFieldDetector(_IdenBoundaryDetector):
             for call in proj.emission_calls:
                 passed_kwargs_by_record[call.record_name].update(call.passed_kwargs)
 
+
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
         for proj in sorted(projections, key=lambda item: item.file_path):
             if _path_outside_scope((proj.file_path,), in_scope_paths):
@@ -1176,9 +1287,9 @@ class DroppedCarrierFieldDetector(_IdenBoundaryDetector):
 
             # Case A: Carrier writes/accumulates a field with zero production reads
             for carrier in proj.carrier_classes:
-                if carrier.is_excluded_carrier or carrier.uses_reflection:
+                if carrier.is_excluded_carrier:
                     continue
-                if carrier.location.symbol in reflected_names:
+                if carrier.carrier_symbol in effective_reflected:
                     continue
                 indexed = class_index.classes_by_symbol.get(carrier.carrier_symbol)
                 if indexed is not None and indexed.is_abstract:
@@ -1214,7 +1325,7 @@ class DroppedCarrierFieldDetector(_IdenBoundaryDetector):
                     for attr in dead.source_attrs
                     if attr in all_writes
                     for c in carrier_fields_by_name.get(attr, ())
-                    if c.location.symbol not in reflected_names
+                    if not c.carrier_symbol in effective_reflected
                 ]
                 if not matched_carriers:
                     continue
@@ -1383,7 +1494,7 @@ class BooleanCapabilityPatchDetector(_IdenBoundaryDetector):
 
 
 
-class MisplacedCarrierFieldDetector(_IdenBoundaryDetector):
+class MisplacedCarrierFieldDetector(_CarrierFieldBoundaryDetector):
     """Flag fields on a lower-layer carrier record whose production readers all live in upper layer(s)."""
 
     detector_id = "misplaced_carrier_field"
@@ -1397,21 +1508,23 @@ class MisplacedCarrierFieldDetector(_IdenBoundaryDetector):
         (ObservationTag.ATTRIBUTE_PROBE,),
     )
 
-    def _match_specs(
+    def _match_carrier_specs(
         self,
         class_index: CompactClassFamilyIndex,
         projections: Sequence[IdenBoundaryModuleProjection],
         in_scope_paths: frozenset[str],
+        effective_reflected: frozenset[str],
+        projected_reads: dict[str, set[str]],
     ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
         reader_modules_by_attr: dict[str, set[str]] = defaultdict(set)
+        for field_name, reader_mods in projected_reads.items():
+            reader_modules_by_attr[field_name].update(reader_mods)
         declared_pkgs_by_field: dict[str, set[str]] = defaultdict(set)
-        reflected_names: set[str] = set()
 
         for proj in projections:
             pkg = package_of_module(proj.module_name)
             for attr in proj.attr_load_reads:
                 reader_modules_by_attr[attr].add(proj.module_name)
-            reflected_names.update(proj.reflected_class_names)
             for carrier in proj.carrier_classes:
                 if carrier.is_excluded_carrier or carrier.uses_reflection:
                     continue
@@ -1420,6 +1533,7 @@ class MisplacedCarrierFieldDetector(_IdenBoundaryDetector):
             for schema in proj.nominal_schemas:
                 for field in schema.field_names:
                     declared_pkgs_by_field[field].add(pkg or proj.module_name)
+
 
         stratum_graph: StratumGraph | None = None
         if projections:
@@ -1441,9 +1555,9 @@ class MisplacedCarrierFieldDetector(_IdenBoundaryDetector):
             )
 
             for carrier in proj.carrier_classes:
-                if carrier.is_excluded_carrier or carrier.uses_reflection:
+                if carrier.is_excluded_carrier:
                     continue
-                if carrier.location.symbol in reflected_names:
+                if carrier.carrier_symbol in effective_reflected:
                     continue
                 indexed = class_index.classes_by_symbol.get(carrier.carrier_symbol)
                 if indexed is not None and indexed.is_abstract:
