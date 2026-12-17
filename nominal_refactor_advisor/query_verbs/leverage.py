@@ -421,6 +421,7 @@ class EnumSwitchPushRow(CollapseImpactRow):
     def chain_step(self) -> tuple[str, ...]:
         return (
             "push-enum-switch",
+        "push-type-switch",
             self.enum_file_path,
             self.enum_local_qualname,
             self.consumer_file_path,
@@ -523,6 +524,22 @@ class DispatchSwitchRow(QueryPayload):
     arm_count: int
     span_lines: int
     next_command: str
+
+    def chain_step(self, root: Path) -> tuple[str, ...] | None:
+        if self.pattern_id != "IMPL-3" or ":" not in self.location:
+            return None
+        scope = self.enclosing_scope
+        if not scope or scope == "<module>":
+            return None
+        if "<locals>" in scope:
+            return None
+        rel_path, line_str = self.location.rsplit(":", 1)
+        return (
+            "push-type-switch",
+            str((root / rel_path).resolve()),
+            self.enclosing_scope,
+            line_str,
+        )
 
 
 @dataclass(frozen=True)
@@ -1196,6 +1213,16 @@ class _DispatchSwitchScanner(ast.NodeVisitor):
         arm_count: int,
     ) -> None:
         scope = self._scope_for_line(start_line)
+        next_cmd = (
+            f"nra codemod push-type-switch --root {self._root_str} {self._rel_path} {scope} {start_line}"
+            if (
+                pattern_id == "IMPL-3"
+                and scope
+                and scope != "<module>"
+                and "<locals>" not in scope
+            )
+            else f"nra query symbol {scope} --root {self._root_str} --source"
+        )
         self.rows.append(
             DispatchSwitchRow(
                 pattern_id=pattern_id,
@@ -1204,7 +1231,7 @@ class _DispatchSwitchScanner(ast.NodeVisitor):
                 subject=subject,
                 arm_count=arm_count,
                 span_lines=max(end_line - start_line + 1, 1),
-                next_command=f"nra query symbol {scope} --root {self._root_str} --source",
+                next_command=next_cmd,
             )
         )
 
@@ -4178,7 +4205,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 "(delete-dead-module,dissolve,inline-thin-module,collapse-phantom-abc,"
                 "collapse-mixin,collapse-namespace-class,collapse-single-caller-wrapper,"
                 "collapse-shadow-enum-strategy,collapse-hollow-to-enum,collapse-hollow-subclasses,"
-                "push-enum-switch,merge-parallel-classes,"
+                "push-enum-switch,push-type-switch,merge-parallel-classes,"
                 "extract-mixin,delete-member,inline-forwarder)"
             ),
         )
@@ -4345,6 +4372,11 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         enum_switch_pushes = (
             _find_enum_switch_pushes(index, normalized_subtrees, siblings)
             if "push-enum-switch" in allowed_verbs
+            else []
+        )
+        type_switch_pushes = (
+            _find_dispatch_switches(index, normalized_subtrees)
+            if "push-type-switch" in allowed_verbs
             else []
         )
         wants_merge = "merge-parallel-classes" in allowed_verbs
@@ -4520,6 +4552,18 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 net_classes=0,
                 confidence_bonus=10,
             )
+        for tsw in type_switch_pushes:
+            step = tsw.chain_step(index.root)
+            if step is None:
+                continue
+            _add_candidate(
+                1,
+                step,
+                verb="push-type-switch",
+                net_loc=-max(tsw.span_lines - 2, 1),
+                net_classes=0,
+                confidence_bonus=9,
+            )
         for pm in parallel_class_merges:
             _add_candidate(
                 1,
@@ -4657,6 +4701,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             "collapse-hollow-to-enum": 0,
             "collapse-hollow-subclasses": 0,
             "push-enum-switch": 0,
+            "push-type-switch": 0,
             "merge-parallel-classes": 0,
             "collapse-converter-chain": 0,
             "delete-member": 0,

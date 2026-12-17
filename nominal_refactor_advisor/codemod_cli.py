@@ -104,6 +104,9 @@ from nominal_refactor_advisor.refactors.collapse_protocol import CollapseProtoco
 from nominal_refactor_advisor.refactors.collapse_shadow_enum import (
     CollapseShadowEnumStrategyOperation,
 )
+from nominal_refactor_advisor.refactors.type_test_dispatch import (
+    PushInferredTypeTestDispatchOperation,
+)
 from nominal_refactor_advisor.refactors.enum_switch_push import (
     PushEnumSwitchToOwnerOperation,
 )
@@ -3106,6 +3109,54 @@ class PushEnumSwitchCodemodVerb(SingleOperationCodemodVerb):
             method_name=args.method,
         )
 
+
+
+class PushTypeTestDispatchCodemodVerb(SingleOperationCodemodVerb):
+    verb_name = "push-type-switch"
+    help_text = (
+        "Push an external isinstance/type-test switch (IMPL-3) onto polymorphic methods "
+        "on its tested class family"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("consumer_file", help="Python file containing the type-test switch")
+        parser.add_argument("scope_qualname", help="Qualname of the enclosing function or method")
+        parser.add_argument("switch_line", type=int, help="1-based start line of the isinstance/type-test switch")
+        parser.add_argument(
+            "--base",
+            default="",
+            help="Optional FILE:Class owning base class (auto-inferred from shared ancestor if omitted)",
+        )
+        parser.add_argument(
+            "--method",
+            default="",
+            help="Optional method name to create or reuse on the class family (auto-derived if omitted)",
+        )
+        parser.add_argument(
+            "--docstring",
+            default="",
+            help="Optional one-line docstring for the newly created family method",
+        )
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        base_file_path = ""
+        base_qualname = ""
+        if args.base:
+            if ":" not in args.base:
+                raise ValueError(f"--base must be FILE:Class, got {args.base!r}")
+            raw_file, raw_cls = args.base.rsplit(":", 1)
+            base_file_path = str(Path(raw_file).resolve())
+            base_qualname = raw_cls
+        return PushInferredTypeTestDispatchOperation(
+            target=_qualified_rewrite_target(args.consumer_file, args.scope_qualname),
+            test_line=args.switch_line,
+            base_file_path=base_file_path,
+            base_qualname=base_qualname,
+            method_name=args.method,
+            docstring=args.docstring,
+        )
 
 class CollapseHollowSubclassesCodemodVerb(SingleOperationCodemodVerb):
     verb_name = "collapse-hollow-subclasses"
