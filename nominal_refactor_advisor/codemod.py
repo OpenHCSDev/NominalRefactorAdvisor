@@ -137,6 +137,7 @@ from nominal_refactor_advisor.refactors.hollow_enum_collapse import (
 )
 from nominal_refactor_advisor.refactors.collapse_wrapper import (
     CollapseSingleCallerWrapperOperation as CollapseSingleCallerWrapperOperation,
+    CollapseWrapperTowerOperation as CollapseWrapperTowerOperation,
 )
 from nominal_refactor_advisor.refactors.converter_chain import (
     CollapseConverterChainOperation as CollapseConverterChainOperation,

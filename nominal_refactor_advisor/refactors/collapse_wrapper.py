@@ -15,13 +15,16 @@ Handles two exact Paper 1 Theorem 4.6 wrapper shapes:
 
 from __future__ import annotations
 
+from nominal_refactor_advisor.compound_classitis import find_wrapper_tower_candidates
+
 from abc import ABC, abstractmethod
 import ast
+from pathlib import Path
 import builtins
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field as dataclass_field
 import re
-from typing import ClassVar
+from typing import TypeGuard, ClassVar
 
 from nominal_refactor_advisor.ast_field_decoders import (
     PositionedAstNode,
@@ -3947,3 +3950,396 @@ class CollapseSingleCallerWrapperOperation(RepositorySourceReprovedOperation):
             f"and deletes `{wrapper.qualname}` (Paper 1 Thm 4.6)."
         )
         return plan.build_edits(snapshot, rationale)
+
+
+def _strip_leading_docstring(
+    owner: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> list[ast.stmt]:
+    body = list(owner.body)
+    if ast.get_docstring(owner, clean=False) is not None:
+        return body[1:]
+    return body
+
+
+class _TowerStmtProbe(ast.NodeVisitor):
+    """AST visitor classifying statements and expressions for wrapper-tower collapse."""
+
+    def __init__(self) -> None:
+        self._import_node: ast.Import | ast.ImportFrom | None = None
+        self._import_from_node: ast.ImportFrom | None = None
+        self._value_expr: ast.expr | None = None
+        self._expr_stmt_value: ast.expr | None = None
+        self._attribute_node: ast.Attribute | None = None
+        self._class_def_node: ast.ClassDef | None = None
+
+    def as_import(self, stmt: ast.stmt) -> ast.Import | ast.ImportFrom | None:
+        self._import_node = None
+        self.visit(stmt)
+        return self._import_node
+
+    def as_import_from(self, stmt: ast.stmt) -> ast.ImportFrom | None:
+        self._import_from_node = None
+        self.visit(stmt)
+        return self._import_from_node
+
+    def forwarder_value(self, stmt: ast.stmt) -> ast.expr | None:
+        self._value_expr = None
+        self.visit(stmt)
+        return self._value_expr
+
+    def expr_stmt_value(self, stmt: ast.stmt) -> ast.expr | None:
+        self._expr_stmt_value = None
+        self.visit(stmt)
+        return self._expr_stmt_value
+
+    def as_attribute(self, node: ast.AST) -> ast.Attribute | None:
+        self._attribute_node = None
+        self.visit(node)
+        return self._attribute_node
+
+    def as_class_def(self, node: ast.AST) -> ast.ClassDef | None:
+        self._class_def_node = None
+        self.visit(node)
+        return self._class_def_node
+
+    def visit_Import(self, node: ast.Import) -> None:
+        self._import_node = node
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        self._import_node = node
+        self._import_from_node = node
+
+    def visit_Return(self, node: ast.Return) -> None:
+        self._value_expr = node.value
+
+    def visit_Expr(self, node: ast.Expr) -> None:
+        self._value_expr = node.value
+        self._expr_stmt_value = node.value
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        self._attribute_node = node
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._class_def_node = node
+
+
+def _self_attr_name(expr: ast.expr) -> str | None:
+    pair = _WrapperAstProbe().simple_attr(expr)
+    if pair is None or pair[0] != "self":
+        return None
+    return pair[1]
+
+
+def _forwarded_attr_if_pure_forwarder(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+    provider_methods: frozenset[str],
+) -> str | None:
+    """Return `self.<attr>` name if `node` is a single-statement forwarder to a provider method."""
+    if node.name not in provider_methods or node.decorator_list:
+        return None
+    body = _strip_leading_docstring(node)
+    if len(body) != 1:
+        return None
+    stmt_probe = _TowerStmtProbe()
+    value = stmt_probe.forwarder_value(body[0])
+    if value is None:
+        return None
+    call = _WrapperAstProbe().as_call(value)
+    if call is None:
+        return None
+    func_attr = stmt_probe.as_attribute(call.func)
+    if func_attr is None or func_attr.attr != node.name:
+        return None
+    return _self_attr_name(func_attr.value)
+
+
+def _is_zero_arg_signature(args: ast.arguments) -> bool:
+    if len(args.posonlyargs) + len(args.args) != 1:
+        return False
+    return not any((args.vararg, args.kwonlyargs, args.kwarg))
+
+
+def _is_super_init_stmt(stmt: ast.stmt) -> bool:
+    stmt_probe = _TowerStmtProbe()
+    ast_probe = _WrapperAstProbe()
+    expr = stmt_probe.expr_stmt_value(stmt)
+    if expr is None:
+        return False
+    call = ast_probe.as_call(expr)
+    if call is None:
+        return False
+    if call.args or call.keywords:
+        return False
+    func_attr = stmt_probe.as_attribute(call.func)
+    if func_attr is None or func_attr.attr != "__init__":
+        return False
+    recv = ast_probe.as_call(func_attr.value)
+    if recv is None or ast_probe.name_id(recv.func) != "super":
+        return False
+    return not recv.args and not recv.keywords
+
+
+def _is_provider_assign_stmt(
+    stmt: ast.stmt,
+    provider_names: frozenset[str],
+    forwarded_attrs: frozenset[str],
+) -> bool:
+    ast_probe = _WrapperAstProbe()
+    assign = ast_probe.as_assign(stmt)
+    if assign is None or len(assign.targets) != 1:
+        return False
+    attr = _self_attr_name(assign.targets[0])
+    if attr not in forwarded_attrs:
+        return False
+    call = ast_probe.as_call(assign.value)
+    if call is None or ast_probe.name_id(call.func) not in provider_names:
+        return False
+    return not call.args and not call.keywords
+
+
+def _is_zero_arg_provider_init(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+    provider_names: frozenset[str],
+    forwarded_attrs: frozenset[str],
+) -> bool:
+    """Return True if `__init__(self)` only calls `super().__init__()` and instantiates providers."""
+    if node.name != "__init__" or node.decorator_list:
+        return False
+    if not _is_zero_arg_signature(node.args):
+        return False
+    body = _strip_leading_docstring(node)
+    if not body:
+        return False
+    saw_provider_assign = False
+    for stmt in body:
+        if _is_super_init_stmt(stmt):
+            continue
+        if _is_provider_assign_stmt(stmt, provider_names, forwarded_attrs):
+            saw_provider_assign = True
+            continue
+        return False
+    return saw_provider_assign
+
+
+def _import_insertion_line(tree: ast.Module) -> int:
+    """Return 1-indexed line after module docstring, __future__ imports, and top-level imports."""
+    has_doc = ast.get_docstring(tree, clean=False) is not None
+    insert_after = 0
+    probe = _TowerStmtProbe()
+    for idx, stmt in enumerate(tree.body):
+        is_header = (idx == 0 and has_doc) or probe.as_import(stmt) is not None
+        if not is_header:
+            break
+        end_line = stmt.end_lineno or 0
+        if end_line > insert_after:
+            insert_after = end_line
+    return insert_after
+
+
+def _prune_deleted_class_imports(
+    tree: ast.Module,
+    deleted_names: frozenset[str],
+) -> list[tuple[int, int, str]]:
+    """Return line replacements pruning top-level imports of deleted intermediate wrapper classes."""
+    edits: list[tuple[int, int, str]] = []
+    if not deleted_names:
+        return edits
+    probe = _TowerStmtProbe()
+    for stmt in tree.body:
+        imp = probe.as_import_from(stmt)
+        if imp is None:
+            continue
+        end_line = imp.end_lineno or 0
+        if not end_line:
+            continue
+        kept = [
+            alias
+            for alias in imp.names
+            if (alias.asname or alias.name) not in deleted_names
+        ]
+        if len(kept) == len(imp.names):
+            continue
+        if not kept:
+            edits.append((imp.lineno - 1, end_line, ""))
+        else:
+            dots = "." * imp.level
+            mod = imp.module or ""
+            names_str = ", ".join(
+                f"{a.name} as {a.asname}" if a.asname else a.name for a in kept
+            )
+            edits.append((imp.lineno - 1, end_line, f"from {dots}{mod} import {names_str}\n"))
+    return edits
+
+
+def _collect_imported_names(tree: ast.Module) -> set[str]:
+    names: set[str] = set()
+    probe = _TowerStmtProbe()
+    for stmt in tree.body:
+        imp = probe.as_import(stmt)
+        if imp is not None:
+            for alias in imp.names:
+                names.add(alias.asname or alias.name)
+    return names
+
+
+def _find_class_def_at_line(tree: ast.Module, line: int, name: str) -> ast.ClassDef | None:
+    probe = _TowerStmtProbe()
+    for node in ast.walk(tree):
+        cls_node = probe.as_class_def(node)
+        if cls_node is None:
+            continue
+        if cls_node.name == name and cls_node.lineno == line:
+            return cls_node
+    return None
+
+
+def _rewrite_class_header_bases(
+    lines: list[str],
+    cls_node: ast.ClassDef,
+    new_base_names: tuple[str, ...],
+) -> tuple[int, int, str]:
+    """Return `(start_idx, end_idx, replacement)` rewriting a class header's base list."""
+    start_idx = cls_node.lineno - 1
+    end_idx = start_idx + 1
+    header_chunk = lines[start_idx]
+    while not header_chunk.rstrip().endswith(":") and end_idx < len(lines):
+        header_chunk += lines[end_idx]
+        end_idx += 1
+    indent = header_chunk[: len(header_chunk) - len(header_chunk.lstrip())]
+    bases_str = ", ".join(new_base_names)
+    return start_idx, end_idx, f"{indent}class {cls_node.name}({bases_str}):\n"
+
+
+class CollapseWrapperTowerOperation(RepositorySourceReprovedOperation):
+    """Collapse a Figure 10(a) compound-named wrapper tower into one flat MI class."""
+
+    def source_edits_from_snapshot(
+        self, snapshot: CodemodSourceSnapshot
+    ) -> tuple[NominalSourceEdit, ...]:
+        leaf_cls = OverlapClass.require(snapshot, self.target)
+        verdicts = snapshot.class_overlap_verdicts
+        candidates = find_wrapper_tower_candidates(
+            verdicts.class_index,
+            class_uses=verdicts.uses,
+            declared_c3=verdicts,
+        )
+        matched = next((c for c in candidates if c.leaf.symbol == leaf_cls.symbol), None)
+        if matched is None:
+            raise NeedsInput(
+                f"Class `{leaf_cls.qualname}` is not the leaf of a proven compound wrapper tower."
+            )
+
+        flat_records = (matched.base, *matched.matched_providers)
+        flat_base_names = tuple(rec.simple_name for rec in flat_records)
+        provider_names = frozenset(rec.simple_name for rec in matched.matched_providers)
+        provider_methods = frozenset(
+            m
+            for prov in matched.matched_providers
+            for m in prov.method_names
+            if not (m.startswith("__") and m.endswith("__"))
+        )
+        deleted_inter_names = frozenset(inter.simple_name for inter in matched.intermediate_wrappers)
+        inter_names = ", ".join(inter.simple_name for inter in matched.intermediate_wrappers)
+        rationale = self.rationale_text(
+            f"Collapses wrapper tower `{matched.base.simple_name} -> {inter_names} -> "
+            f"{matched.leaf.simple_name}` into flat MI `class {matched.leaf.simple_name}"
+            f"({', '.join(flat_base_names)})` and deletes {len(matched.intermediate_wrappers)} "
+            f"intermediate wrapper(s) (Paper 1 Fig. 10, Thm 4.6)."
+        )
+
+        leaf_path = Path(matched.leaf.file_path)
+        by_file_removals: dict[Path, list[tuple[int, int]]] = {}
+        for inter in matched.intermediate_wrappers:
+            inter_path = Path(inter.file_path)
+            inter_tree = ast.parse(snapshot.sources_by_file_path[str(inter_path)])
+            inter_node = _find_class_def_at_line(inter_tree, inter.line, inter.simple_name)
+            inter_end = (inter_node.end_lineno or 0) if inter_node is not None else 0
+            if inter_node is None or not inter_end:
+                raise NeedsInput(
+                    f"Could not locate AST span for intermediate wrapper `{inter.qualname}`."
+                )
+            start_0 = (
+                min((d.lineno for d in inter_node.decorator_list), default=inter_node.lineno) - 1
+            )
+            by_file_removals.setdefault(inter_path, []).append((start_0, inter_end))
+
+        leaf_tree = ast.parse(snapshot.sources_by_file_path[str(leaf_path)])
+        leaf_node = _find_class_def_at_line(leaf_tree, matched.leaf.line, matched.leaf.simple_name)
+        leaf_end = (leaf_node.end_lineno or 0) if leaf_node is not None else 0
+        if leaf_node is None or not leaf_end:
+            raise NeedsInput(
+                f"Could not locate AST span for leaf class `{matched.leaf.qualname}`."
+            )
+
+        probe = _WrapperAstProbe()
+        forwarded_attrs: set[str] = set()
+        kept_body_nodes: list[ast.stmt] = []
+        leaf_removals = by_file_removals.setdefault(leaf_path, [])
+        for stmt in leaf_node.body:
+            fn = probe.as_function(stmt)
+            if fn is not None:
+                attr = _forwarded_attr_if_pure_forwarder(fn, provider_methods)
+                if attr is not None:
+                    forwarded_attrs.add(attr)
+                    stmt_end = stmt.end_lineno or 0
+                    if stmt_end:
+                        leaf_removals.append((stmt.lineno - 1, stmt_end))
+                    continue
+            kept_body_nodes.append(stmt)
+
+        final_kept_nodes: list[ast.stmt] = []
+        forwarded_attr_set = frozenset(forwarded_attrs)
+        for stmt in kept_body_nodes:
+            fn = probe.as_function(stmt) if forwarded_attr_set else None
+            if fn is not None and _is_zero_arg_provider_init(
+                fn, provider_names, forwarded_attr_set
+            ):
+                stmt_end = stmt.end_lineno or 0
+                if stmt_end:
+                    leaf_removals.append((stmt.lineno - 1, stmt_end))
+                continue
+            final_kept_nodes.append(stmt)
+
+        missing_imports: list[str] = []
+        existing_imported_names = _collect_imported_names(leaf_tree)
+        for rec in flat_records:
+            if rec.file_path != matched.leaf.file_path and rec.simple_name not in existing_imported_names:
+                missing_imports.append(f"from {rec.module_name} import {rec.simple_name}\n")
+                existing_imported_names.add(rec.simple_name)
+
+        edits: list[NominalSourceEdit] = []
+        touched_paths = sorted(set(by_file_removals.keys()) | {leaf_path})
+        for fpath in touched_paths:
+            orig_src = snapshot.sources_by_file_path[str(fpath)]
+            lines = orig_src.splitlines(keepends=True)
+            replacements: list[tuple[int, int, str]] = [
+                (s, e, "") for s, e in by_file_removals.get(fpath, [])
+            ]
+            if fpath == leaf_path:
+                replacements.extend(_prune_deleted_class_imports(leaf_tree, deleted_inter_names))
+                h_start, h_end, h_text = _rewrite_class_header_bases(lines, leaf_node, flat_base_names)
+                if not final_kept_nodes:
+                    indent = lines[h_start][: len(lines[h_start]) - len(lines[h_start].lstrip())]
+                    h_text = f"{h_text}{indent}    pass\n"
+                replacements.append((h_start, h_end, h_text))
+                if missing_imports:
+                    ins = _import_insertion_line(leaf_tree)
+                    replacements.append((ins, ins, "".join(missing_imports)))
+
+            replacements.sort(key=lambda r: (r[0], r[1]), reverse=True)
+            new_lines = list(lines)
+            for s, e, text in replacements:
+                new_lines[s:e] = [text] if text else []
+            new_src = re.sub(r"\n{3,}", "\n\n", "".join(new_lines)).lstrip("\n")
+            if new_src and not new_src.endswith("\n"):
+                new_src += "\n"
+            edits.append(
+                SourceSpanEdit.from_replacement_lines(
+                    file_path=str(fpath),
+                    start_line=1,
+                    end_line=max(len(lines), 1),
+                    replacement_lines=tuple(new_src.splitlines(keepends=True)),
+                    rationale=rationale,
+                )
+            )
+        return tuple(edits)

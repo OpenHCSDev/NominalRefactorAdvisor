@@ -35,7 +35,17 @@ from nominal_refactor_advisor.class_index import (
     CompactModuleClassProjectionFamily,
 )
 from nominal_refactor_advisor.declared_family import DeclaredFamily
+from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
+from nominal_refactor_advisor.compound_classitis import (
+    WrapperTowerCandidate,
+    find_wrapper_tower_candidates,
+)
+from nominal_refactor_advisor.detectors._class_overlap import (
+    FocusedClassOverlapDetectorBase,
+)
 from nominal_refactor_advisor.detectors._base import (
+    CandidateFindingRenderer,
+    CompactClassRepositoryContext,
     CompactClassIndexMultiProjectionDetector,
     CompactProjectionGroups,
     DetectorConfig,
@@ -53,6 +63,7 @@ from nominal_refactor_advisor.refactors.collapse_namespace_class import (
 )
 from nominal_refactor_advisor.refactors.collapse_protocol import _AllExportFinder
 from nominal_refactor_advisor.refactors.collapse_wrapper import (
+    CollapseWrapperTowerOperation,
     WrapperCollapseMode,
     screen_single_caller_wrapper_candidate,
 )
@@ -825,7 +836,119 @@ def _screen_wrapper_pair(
     )
 
 
+
+
+def _tower_finding_summary(cand: WrapperTowerCandidate) -> str:
+    flat_sig = ", ".join(
+        rec.simple_name for rec in (cand.base, *cand.matched_providers)
+    )
+    inter_names = ", ".join(inter.simple_name for inter in cand.intermediate_wrappers)
+    return (
+        f"Wrapper tower `{cand.base.simple_name} -> {inter_names} -> "
+        f"{cand.leaf.simple_name}` (score={cand.combined_score:.2f}, "
+        f"est -{cand.estimated_loc_saved} LOC) collapses to flat MI "
+        f"`class {cand.leaf.simple_name}({flat_sig})`."
+    )
+
+
+def _tower_finding_evidence(cand: WrapperTowerCandidate) -> tuple[SourceLocation, ...]:
+    return (
+        SourceLocation(file_path=cand.leaf.file_path, line=cand.leaf.line, symbol=cand.leaf.qualname),
+        *(
+            SourceLocation(file_path=inter.file_path, line=inter.line, symbol=inter.qualname)
+            for inter in cand.intermediate_wrappers
+        ),
+        *(
+            SourceLocation(file_path=prov.file_path, line=prov.line, symbol=prov.qualname)
+            for prov in cand.matched_providers
+        ),
+    )
+
+
+class CompoundWrapperTowerDetector(
+    FocusedClassOverlapDetectorBase[WrapperTowerCandidate],
+    ClassTargetFindingRecipeSynthesizer,
+):
+    """P174: Stacked compound-named single-inheritance forwarding wrapper tower (Paper 1 Fig. 10)."""
+
+    detector_id = "compound_wrapper_tower"
+    recipe_reason = (
+        "Collapse compound-named single-inheritance wrapper tower into one flat multiple-inheritance "
+        "class and delete intermediate wrappers (Paper 1 Fig. 10, Thm 4.6)."
+    )
+    collapse_operation_type = CollapseWrapperTowerOperation
+
+    finding_spec = finding_spec_template(
+        PatternId.COMPOUND_WRAPPER_TOWER,
+        "Compound-named single-inheritance wrapper tower can collapse to flat multiple inheritance",
+        "A linear single-inheritance chain of compound-named forwarding wrappers whose added "
+        "constituents match existing orthogonal providers inflates class count without lowering "
+        "the outside-pair floor. Collapse the tower into one flat multiple-inheritance class with "
+        "`nra codemod collapse-wrapper-tower` (Paper1 Fig. 10, Thm 4.6, Prop 4.2).",
+        "wrapper tower collapsed into flat multiple inheritance (`nra codemod collapse-wrapper-tower`)",
+        "two or more monotonically compound-named single-inheritance forwarding wrappers over orthogonal providers",
+        (CapabilityTag.TYPE_LINEAGE, CapabilityTag.NOMINAL_IDENTITY),
+        (ObservationTag.CLASS_FAMILY,),
+    )
+    finding_renderer = CandidateFindingRenderer(
+        summary=_tower_finding_summary,
+        evidence=_tower_finding_evidence,
+    )
+
+    def _candidates_from_compact_context(
+        self,
+        context: CompactClassRepositoryContext,
+        config: DetectorConfig,
+    ) -> tuple[WrapperTowerCandidate, ...]:
+        del config
+        verdicts = self._verdicts_for_compact_context(context)
+        candidates = find_wrapper_tower_candidates(
+            verdicts.class_index,
+            class_uses=verdicts.uses,
+            declared_c3=verdicts,
+        )
+        target_symbols = context.focused_class_symbols
+        if target_symbols is None:
+            return candidates
+        return tuple(
+            cand
+            for cand in candidates
+            if cand.leaf.symbol in target_symbols
+            or any(layer.symbol in target_symbols for layer in cand.layers)
+        )
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        del config
+        target_symbols = self._focused_target_symbols(modules, includes_path)
+        if not target_symbols:
+            return []
+        projections = tuple(
+            CompactModuleClassProjectionFamily._required_module_projection(mod)
+            if mod.has_family_batch(CompactModuleClassProjectionFamily)
+            else CompactModuleClassProjectionFamily.collect(mod)[0]
+            for mod in modules
+        )
+        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        verdicts = ClassOverlapVerdicts(projections, class_index)
+        candidates = find_wrapper_tower_candidates(
+            class_index,
+            class_uses=verdicts.uses,
+            declared_c3=verdicts,
+        )
+        return [
+            self._finding_for_candidate(cand)
+            for cand in candidates
+            if cand.leaf.symbol in target_symbols
+            or any(layer.symbol in target_symbols for layer in cand.layers)
+        ]
+
 __all__ = (
+    "CompoundWrapperTowerDetector",
     "ClassitisWrapperModuleFamily",
     "ClassitisWrapperModuleProjection",
     "NamespaceClassCandidate",

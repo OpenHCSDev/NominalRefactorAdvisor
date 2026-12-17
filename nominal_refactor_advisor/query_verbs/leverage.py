@@ -17,6 +17,12 @@ from nominal_refactor_advisor.ast_tools import (
     CollectedFamilyCacheContext,
     ParsedModule,
 )
+from nominal_refactor_advisor.class_index import (
+    CompactClassFamilyIndex,
+    CompactModuleClassProjectionFamily,
+)
+from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
+from nominal_refactor_advisor.compound_classitis import find_wrapper_tower_candidates
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.registration_facets import PackageWalkRoot
@@ -364,6 +370,19 @@ class ShadowEnumStrategyCollapseRow(ClassCollapseRow):
 
     def chain_step(self) -> tuple[str, ...]:
         return ("collapse-shadow-enum-strategy", self.file_path, self.local_qualname)
+
+
+@dataclass(frozen=True)
+class WrapperTowerCollapseRow(ClassCollapseRow):
+    """Linear compound-name wrapper tower collapsible to flat multiple inheritance (`-N` classes)."""
+
+    root_base_name: str
+    intermediate_names: tuple[str, ...]
+    flat_base_names: tuple[str, ...]
+    deleted_class_specs: tuple[str, ...]
+
+    def chain_step(self) -> tuple[str, ...]:
+        return ("collapse-wrapper-tower", self.file_path, self.local_qualname)
 
 
 @dataclass(frozen=True)
@@ -3746,6 +3765,78 @@ def _find_dead_and_thin_modules(
     return dead_rows, thin_rows
 
 
+def _find_wrapper_tower_collapses(
+    index: RepositoryQueryIndex,
+    subtrees: Sequence[str],
+    siblings: Sequence[RepositoryQueryIndex],
+) -> list[WrapperTowerCollapseRow]:
+    """Find linear compound-name wrapper towers collapsible to flat multiple inheritance."""
+    sibling_used_fqns, sibling_used_names = _collect_sibling_referenced_symbols(siblings)
+    parsed_modules: list[ParsedModule] = []
+    for mod in index.modules:
+        src_path = Path(index.module_source_path(mod.import_name))
+        try:
+            source = src_path.read_text(encoding="utf-8")
+            tree = ast.parse(source)
+        except (OSError, UnicodeDecodeError, SyntaxError):
+            continue
+        parsed_modules.append(
+            ParsedModule(
+                path=src_path,
+                module_name=mod.import_name,
+                module=tree,
+                source=source,
+            )
+        )
+    if not parsed_modules:
+        return []
+    class_index = CompactClassFamilyIndex.from_modules(tuple(parsed_modules))
+    projs = tuple(
+        proj for pm in parsed_modules for proj in CompactModuleClassProjectionFamily.collect(pm)
+    )
+    verdicts = ClassOverlapVerdicts(projs, class_index)
+    candidates = find_wrapper_tower_candidates(
+        class_index,
+        class_uses=verdicts.uses,
+        declared_c3=verdicts,
+    )
+    rows: list[WrapperTowerCollapseRow] = []
+    for cand in candidates:
+        rel = index.relpath(cand.leaf.file_path)
+        if subtrees and not matches_subtrees(rel, subtrees):
+            continue
+        if any(
+            inter.symbol in sibling_used_fqns or inter.simple_name in sibling_used_names
+            for inter in cand.intermediate_wrappers
+        ):
+            continue
+        deleted_specs = tuple(
+            f"{index.relpath(inter.file_path)}:{inter.qualname}"
+            for inter in cand.intermediate_wrappers
+        )
+        flat_base_names = tuple(sym.rsplit(".", 1)[-1] for sym in cand.flat_base_symbols)
+        rows.append(
+            WrapperTowerCollapseRow(
+                location=f"{rel}:{cand.leaf.line}",
+                estimated_net_loc=-cand.estimated_loc_saved,
+                net_classes=-len(cand.intermediate_wrappers),
+                file_path=rel,
+                command=(
+                    f"nra codemod collapse-wrapper-tower --root {index.root} "
+                    f"{rel} {cand.leaf.qualname}"
+                ),
+                cls_fqn=cand.leaf.symbol,
+                local_qualname=cand.leaf.qualname,
+                root_base_name=cand.base.simple_name,
+                intermediate_names=tuple(inter.simple_name for inter in cand.intermediate_wrappers),
+                flat_base_names=flat_base_names,
+                deleted_class_specs=deleted_specs,
+            )
+        )
+    rows.sort(key=lambda row: (row.estimated_net_loc, row.net_classes, row.location))
+    return rows
+
+
 def _find_single_caller_wrapper_collapses(
     index: RepositoryQueryIndex,
     subtrees: Sequence[str],
@@ -4102,6 +4193,7 @@ _FAST_CHAIN_VERBS: frozenset[str] = frozenset(
         "collapse-mixin",
         "collapse-namespace-class",
         "collapse-single-caller-wrapper",
+        "collapse-wrapper-tower",
         "collapse-shadow-enum-strategy",
         "collapse-hollow-to-enum",
         "collapse-hollow-subclasses",
@@ -4202,7 +4294,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             help=(
                 "Comma-separated subset of chain verbs for --emit-chain "
                 "(delete-dead-module,dissolve,inline-thin-module,collapse-phantom-abc,"
-                "collapse-mixin,collapse-namespace-class,collapse-single-caller-wrapper,"
+                "collapse-mixin,collapse-namespace-class,collapse-single-caller-wrapper,collapse-wrapper-tower,"
                 "collapse-shadow-enum-strategy,collapse-hollow-to-enum,collapse-hollow-subclasses,"
                 "push-enum-switch,push-type-switch,merge-parallel-classes,"
                 "extract-mixin,delete-member,inline-forwarder)"
@@ -4340,6 +4432,11 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         single_caller_wrappers = (
             _find_single_caller_wrapper_collapses(index, normalized_subtrees, siblings)
             if "collapse-single-caller-wrapper" in allowed_verbs
+            else []
+        )
+        wrapper_tower_collapses = (
+            _find_wrapper_tower_collapses(index, normalized_subtrees, siblings)
+            if "collapse-wrapper-tower" in allowed_verbs
             else []
         )
         shadow_enum_strategies = (
@@ -4507,6 +4604,16 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 confidence_bonus=sw.confidence_bonus,
             )
             phase1_dropped_specs.add(f"{sw.file_path}:{sw.local_qualname}")
+        for wt in wrapper_tower_collapses:
+            _add_candidate(
+                1,
+                wt.chain_step(),
+                verb="collapse-wrapper-tower",
+                net_loc=wt.estimated_net_loc,
+                net_classes=wt.net_classes,
+                confidence_bonus=15,
+            )
+            phase1_dropped_specs.update(wt.deleted_class_specs)
         for se in shadow_enum_strategies:
             _add_candidate(
                 1,
@@ -4696,6 +4803,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             "collapse-mixin": 0,
             "collapse-namespace-class": 0,
             "collapse-single-caller-wrapper": 0,
+            "collapse-wrapper-tower": 0,
             "collapse-shadow-enum-strategy": 0,
             "collapse-hollow-to-enum": 0,
             "collapse-hollow-subclasses": 0,
@@ -4807,6 +4915,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         single_consumer_collapses = _find_single_consumer_collapses(index, subtrees, siblings)
         namespace_class_collapses = _find_namespace_class_collapses(index, subtrees, siblings)
         single_caller_wrappers = _find_single_caller_wrapper_collapses(index, subtrees, siblings)
+        wrapper_tower_collapses = _find_wrapper_tower_collapses(index, subtrees, siblings)
         shadow_enum_strategies = _find_shadow_enum_strategy_collapses(index, subtrees, siblings)
         hollow_enum_collapses = _find_hollow_enum_collapses(index, subtrees, siblings)
         hollow_subclass_collapses = _find_hollow_subclass_collapses(index, subtrees, siblings)
@@ -5159,6 +5268,21 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 sibling_refs=sib_refs,
                 sibling_repos=sib_repos,
             )
+        for wt in wrapper_tower_collapses:
+            sib_refs, sib_repos = sibling_catalog.for_class(
+                wt.cls_fqn, wt.local_qualname.rsplit(".", 1)[-1]
+            )
+            _add_collapse(
+                "collapse_wrapper_tower",
+                f"{wt.local_qualname} -> ({', '.join(wt.flat_base_names)})",
+                wt.location,
+                wt.estimated_net_loc,
+                wt.net_classes,
+                f"compound wrapper tower ({len(wt.intermediate_names)} intermediates)",
+                wt.command,
+                sibling_refs=sib_refs,
+                sibling_repos=sib_repos,
+            )
         for se in shadow_enum_strategies:
             sib_refs, sib_repos = sibling_catalog.for_class(
                 se.cls_fqn, se.local_qualname.rsplit(".", 1)[-1]
@@ -5240,6 +5364,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             and not single_consumer_collapses
             and not namespace_class_collapses
             and not single_caller_wrappers
+            and not wrapper_tower_collapses
             and not shadow_enum_strategies
             and not hollow_enum_collapses
             and not enum_switch_pushes
@@ -5275,6 +5400,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 f"single_consumer_collapses={len(single_consumer_collapses)} | "
                 f"namespace_class_collapses={len(namespace_class_collapses)} | "
                 f"single_caller_wrappers={len(single_caller_wrappers)} | "
+                f"wrapper_tower_collapses={len(wrapper_tower_collapses)} | "
                 f"shadow_enum_strategies={len(shadow_enum_strategies)} | "
                 f"dispatch_switches={len(dispatch_switches)}"
                 + (
@@ -5461,6 +5587,9 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 ],
                 "single_caller_wrappers": [
                     row.to_payload() for row in shown.take(single_caller_wrappers)
+                ],
+                "wrapper_tower_collapses": [
+                    row.to_payload() for row in shown.take(wrapper_tower_collapses)
                 ],
                 "shadow_enum_strategies": [
                     row.to_payload() for row in shown.take(shadow_enum_strategies)
