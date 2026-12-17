@@ -127,6 +127,14 @@ from nominal_refactor_advisor.refactors.collapse_shadow_enum import (
     CollapseShadowEnumStrategyOperation as CollapseShadowEnumStrategyOperation,
     collapse_shadow_enum_strategy_operation as collapse_shadow_enum_strategy_operation,
 )
+from nominal_refactor_advisor.refactors.enum_switch_push import (
+    PushEnumSwitchToOwnerOperation as PushEnumSwitchToOwnerOperation,
+    push_enum_switch_to_owner_operation as push_enum_switch_to_owner_operation,
+)
+from nominal_refactor_advisor.refactors.hollow_enum_collapse import (
+    CollapseHollowHierarchyToEnumOperation as CollapseHollowHierarchyToEnumOperation,
+    collapse_hollow_hierarchy_to_enum_operation as collapse_hollow_hierarchy_to_enum_operation,
+)
 from nominal_refactor_advisor.refactors.collapse_wrapper import (
     CollapseSingleCallerWrapperOperation as CollapseSingleCallerWrapperOperation,
 )

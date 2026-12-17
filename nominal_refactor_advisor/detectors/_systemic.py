@@ -46,6 +46,9 @@ from nominal_refactor_advisor.class_index import (
 from nominal_refactor_advisor.refactors.collection_projection_property import (
     CollectionProjectionPropertyFamilyFindingRecipeSynthesizer,
 )
+from nominal_refactor_advisor.refactors.enum_switch_push import (
+    evaluate_enum_switch_finding,
+)
 from nominal_refactor_advisor.native_syntax import NativePythonSyntaxIndex
 from nominal_refactor_advisor.registry_identity import (
     INHERITABLE_AUTOREGISTER_CONFIGURATION_ATTRIBUTE_NAMES,
@@ -2001,6 +2004,17 @@ class ExternalEnumCaseRecoveryDetector(
 
     def resolved_descent_types(self) -> tuple[type[Descent], ...]:
         return Cases.leaf_operations()
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is not None:
+            direct = evaluate_enum_switch_finding(self, finding, context)
+            if direct is not None:
+                return direct
+        return super().evaluate_recipe_for_finding(finding, context)
 
 
 class ParallelKeyedAxisFamilyDetector(
