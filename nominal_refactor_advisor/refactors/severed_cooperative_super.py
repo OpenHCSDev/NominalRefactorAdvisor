@@ -176,6 +176,121 @@ def _strip_leading_docstring(body: Sequence[ast.stmt]) -> tuple[ast.stmt, ...]:
     return tuple(body)
 
 
+_EMPTY_CONTAINER_CALL_NAMES = frozenset({"set", "frozenset", "tuple", "list", "dict"})
+_FALSY_DEFAULT_CONSTANTS = frozenset({False, 0, 0.0, "", b""})
+
+
+class _DefaultReturnExprProbe(ast.NodeVisitor):
+    """Classify a `return` expression without AST or builtin type tests."""
+
+    def __init__(self) -> None:
+        self.is_none = False
+        self.is_falsy_default = False
+        self._in_empty_call = False
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        if self._in_empty_call:
+            return
+        val = node.value
+        if val is None:
+            self.is_none = True
+        elif val in _FALSY_DEFAULT_CONSTANTS:
+            self.is_falsy_default = True
+
+    def visit_Tuple(self, node: ast.Tuple) -> None:
+        if not self._in_empty_call:
+            self.is_falsy_default = not node.elts
+
+    def visit_List(self, node: ast.List) -> None:
+        if not self._in_empty_call:
+            self.is_falsy_default = not node.elts
+
+    def visit_Dict(self, node: ast.Dict) -> None:
+        if not self._in_empty_call:
+            self.is_falsy_default = not node.keys
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if self._in_empty_call:
+            return
+        if not node.args and not node.keywords:
+            self._in_empty_call = True
+            self.visit(node.func)
+            self._in_empty_call = False
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if self._in_empty_call:
+            self.is_falsy_default = node.id in _EMPTY_CONTAINER_CALL_NAMES
+
+    def generic_visit(self, node: ast.AST) -> None:
+        return
+
+
+class _EllipsisExprProbe(ast.NodeVisitor):
+    def __init__(self) -> None:
+        self.is_ellipsis = False
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        self.is_ellipsis = node.value is Ellipsis
+
+    def generic_visit(self, node: ast.AST) -> None:
+        return
+
+
+class _MethodBodyDefaultProbe(ast.NodeVisitor):
+    """Classify a method body as noop stub, raise-only refusal, or falsy-default return."""
+
+    def __init__(self) -> None:
+        self._non_delete_count = 0
+        self._all_noop = True
+        self._saw_raise = False
+        self._saw_falsy_return = False
+
+    def classify(self, func: FunctionNode) -> tuple[bool, bool, bool]:
+        for stmt in _strip_leading_docstring(func.body):
+            self.visit(stmt)
+        if self._non_delete_count == 0:
+            return (True, False, False)
+        is_noop = self._all_noop
+        is_raise = self._non_delete_count == 1 and self._saw_raise
+        is_falsy = self._non_delete_count == 1 and self._saw_falsy_return
+        return (is_noop, is_raise, is_falsy)
+
+    def visit_Delete(self, node: ast.Delete) -> None:
+        return
+
+    def visit_Pass(self, node: ast.Pass) -> None:
+        self._non_delete_count += 1
+
+    def visit_Expr(self, node: ast.Expr) -> None:
+        self._non_delete_count += 1
+        ellipsis_probe = _EllipsisExprProbe()
+        ellipsis_probe.visit(node.value)
+        if not ellipsis_probe.is_ellipsis:
+            self._all_noop = False
+
+    def visit_Return(self, node: ast.Return) -> None:
+        self._non_delete_count += 1
+        value = node.value
+        if not value:
+            return
+        probe = _DefaultReturnExprProbe()
+        probe.visit(value)
+        if probe.is_none:
+            return
+        self._all_noop = False
+        if probe.is_falsy_default:
+            self._saw_falsy_return = True
+
+    def visit_Raise(self, node: ast.Raise) -> None:
+        self._non_delete_count += 1
+        self._all_noop = False
+        self._saw_raise = True
+
+    def generic_visit(self, node: ast.AST) -> None:
+        self._non_delete_count += 1
+        self._all_noop = False
+
+
 def _body_non_nested_nodes(func: FunctionNode) -> list[ast.AST]:
     """Walk statements/expressions inside `func` without descending into nested defs/classes."""
 

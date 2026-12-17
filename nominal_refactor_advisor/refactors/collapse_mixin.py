@@ -2434,6 +2434,22 @@ class _ClassBodyDeclaredNameNoneProbe(ast.NodeVisitor):
         )
 
 
+_STDLIB_INERT_INIT_SUBCLASS_BASES: frozenset[str] = frozenset(
+    {
+        "builtins.object",
+        "abc.ABC",
+        "typing.Generic",
+        "typing.Protocol",
+        "enum.Enum",
+        "enum.IntEnum",
+        "enum.StrEnum",
+        "enum.Flag",
+        "enum.IntFlag",
+        "enum.ReprEnum",
+    }
+)
+
+
 def _registered_family_refusal_reason(
     snapshot: CodemodSourceSnapshot,
     mixin: OverlapClass,
@@ -2446,8 +2462,7 @@ def _registered_family_refusal_reason(
         return (
             f"`{mixin.qualname}` declares a family / registry root and cannot be collapsed."
         )
-    if body_probe.is_unregistered_member(mixin):
-        return ""
+    is_unregistered = body_probe.is_unregistered_member(mixin)
 
     verdicts = snapshot.class_overlap_verdicts
     ancestor_symbols: list[str] = []
@@ -2468,17 +2483,36 @@ def _registered_family_refusal_reason(
             if anc_cls is not None:
                 queue.extend(anc_cls.resolved_base_symbols)
 
+    order = (mixin.symbol, *ancestor_symbols)
     candidate_names: list[str] = list(ancestor_symbols)
     candidate_names.extend(mixin.facts.declared_base_names)
     autoregister_label = ""
     for anc_sym in ancestor_symbols:
         anc_cls = verdicts.ancestor(anc_sym)
-        if anc_cls is not None:
-            if not autoregister_label and (
+        if anc_cls is None:
+            continue
+        if (
+            "__init_subclass__" in anc_cls.method_names
+            and anc_sym not in _STDLIB_INERT_INIT_SUBCLASS_BASES
+        ):
+            if anc_cls.simple_name in _REGISTERING_FAMILY_BASE_NAMES and is_unregistered:
+                pass
+            elif (
                 anc_cls.is_registration_authority or anc_cls.declares_autoregister_meta
-            ):
-                autoregister_label = anc_cls.simple_name
-            candidate_names.extend(anc_cls.declared_base_names)
+            ) and _autoregister_skips_unkeyed_intermediate(snapshot, mixin, order):
+                pass
+            else:
+                return (
+                    f"`{mixin.qualname}` inherits custom `__init_subclass__` from "
+                    f"`{anc_sym}`; collapsing it would alter subclass registration hooks."
+                )
+        if not autoregister_label and (
+            anc_cls.is_registration_authority or anc_cls.declares_autoregister_meta
+        ):
+            autoregister_label = anc_cls.simple_name
+        candidate_names.extend(anc_cls.declared_base_names)
+    if is_unregistered:
+        return ""
     for name in candidate_names:
         leaf = name.rsplit(".", 1)[-1]
         if leaf == "AutoRegisterMeta":
@@ -2492,7 +2526,6 @@ def _registered_family_refusal_reason(
                 "a registered family member."
             )
     if autoregister_label or mixin.facts.is_registration_authority:
-        order = (mixin.symbol, *ancestor_symbols)
         if _autoregister_skips_unkeyed_intermediate(snapshot, mixin, order):
             return ""
         family_desc = f"`{autoregister_label}` " if autoregister_label else ""
