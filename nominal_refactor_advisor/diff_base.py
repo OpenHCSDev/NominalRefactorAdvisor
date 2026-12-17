@@ -5628,6 +5628,7 @@ def run_diff_base_analysis(
                 cross_repo_delta = compute_cross_repo_prod_net_loc(
                     size_delta.loc_delta,
                     requested_context_roots,
+                    primary_repo_root=repo_root,
                 )
                 split_findings: tuple[RefactorFinding, ...] = (
                     (
