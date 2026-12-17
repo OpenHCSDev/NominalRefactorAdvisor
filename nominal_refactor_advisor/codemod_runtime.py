@@ -2246,6 +2246,17 @@ class CodemodPlanDocumentPreflight:
         base_snapshot = preflight_tuple[0].base_snapshot
         if any(preflight.base_snapshot is not base_snapshot for preflight in preflight_tuple[1:]):
             raise ValueError("compose_disjoint requires preflights over the same base_snapshot")
+        seen_touched: set[str] = set()
+        overlapping: set[str] = set()
+        for preflight in preflight_tuple:
+            touched = preflight.touched_file_paths
+            overlapping.update(seen_touched.intersection(touched))
+            seen_touched.update(touched)
+        if overlapping:
+            raise ValueError(
+                "compose_disjoint requires disjoint touched files; overlapping path(s): "
+                + ", ".join(sorted(overlapping))
+            )
         combined_document = CodemodPlanDocument.compose(
             preflight.document for preflight in preflight_tuple
         )
@@ -2738,6 +2749,21 @@ class CodemodPlanSequence(SourceRewriteBatchContainer, CodemodPlanRoot):
                 base_snapshot.module_import_graph,
                 changed_file_paths=simulation.rewritten_sources,
             )
+            if len(stage_reports) > 1:
+                composed = composed_import_report(
+                    tuple(base_snapshot.parsed_modules),
+                    tuple(final_snapshot.parsed_modules),
+                    frozenset(
+                        (*simulation.rewritten_sources, *simulation.deleted_file_paths)
+                    ),
+                    tuple(
+                        recipe.recipe_id
+                        for document in materialized_sequence.documents
+                        for recipe in document.recipes
+                    ),
+                )
+                if composed is not None:
+                    CodemodPlanPreflightReport((composed,)).require_clean()
         return CodemodPlanSequenceSimulation(
             sequence=materialized_sequence,
             preflight_report=CodemodPlanPreflightReport(
