@@ -173,3 +173,98 @@ def test_reflective_lookup_emits_active_file_progress_on_slow_scan(tmp_path: Pat
     progress_out = stderr_buf.getvalue()
     assert "reflective lookup for 'jump_edges': scanning" in progress_out
     assert str(files["pkg/target.py"].resolve()) in progress_out or str(files["pkg/other.py"].resolve()) in progress_out
+
+
+def test_rename_member_non_escaping_producer_skips_unrelated_asdict(tmp_path: Path) -> None:
+    """When a producer module only uses a dataclass locally and passes it to closed
+    same-class helpers without escaping, unrelated modules imported by its callers
+    (even ones calling untyped `dataclasses.asdict`) are not pulled into reachability."""
+
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "__init__.py").write_text("")
+    state_file = tmp_path / "pkg" / "state.py"
+    state_file.write_text(
+        "from dataclasses import dataclass\n\n"
+        "@dataclass\n"
+        "class _RouteState:\n"
+        "    jump_edges: int\n"
+    )
+    worker_file = tmp_path / "pkg" / "worker.py"
+    worker_file.write_text(
+        "from pkg.state import _RouteState\n\n"
+        "class Runner:\n"
+        "    def _step(self, state: _RouteState) -> int:\n"
+        "        return state.jump_edges\n\n"
+        "    def run(self) -> int:\n"
+        "        state = _RouteState(jump_edges=1)\n"
+        "        return self._step(state)\n"
+    )
+    dump_file = tmp_path / "pkg" / "unrelated_dump.py"
+    dump_file.write_text(
+        "from dataclasses import asdict\n\n"
+        "def dump_any(obj):\n"
+        "    return asdict(obj)\n"
+    )
+    app_file = tmp_path / "pkg" / "app.py"
+    app_file.write_text(
+        "from pkg.worker import Runner\n"
+        "from pkg.unrelated_dump import dump_any\n\n"
+        "def main() -> int:\n"
+        "    return Runner().run()\n"
+    )
+
+    op = RenameClassMemberOperation(
+        target=SourceRewriteTarget(file_path=str(state_file), qualname="_RouteState"),
+        member_name="jump_edges",
+        new_name="jumps",
+    )
+    run_codemod((op,), paths=[tmp_path], apply=True)
+    assert "jumps: int" in state_file.read_text()
+    assert "state.jumps" in worker_file.read_text()
+
+
+def test_rename_member_escaping_producer_still_blocks_downstream_asdict(tmp_path: Path) -> None:
+    """Soundness check: if the producer module returns an instance of the dataclass,
+    importers and their callees remain reachable and untyped `dataclasses.asdict` blocks."""
+
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "__init__.py").write_text("")
+    state_file = tmp_path / "pkg" / "state.py"
+    state_file.write_text(
+        "from dataclasses import dataclass\n\n"
+        "@dataclass\n"
+        "class _RouteState:\n"
+        "    jump_edges: int\n"
+    )
+    worker_file = tmp_path / "pkg" / "worker.py"
+    worker_file.write_text(
+        "from pkg.state import _RouteState\n\n"
+        "def build_state():\n"
+        "    state = _RouteState(jump_edges=1)\n"
+        "    return state\n"
+    )
+    dump_file = tmp_path / "pkg" / "unrelated_dump.py"
+    dump_file.write_text(
+        "from dataclasses import asdict\n\n"
+        "def dump_any(obj):\n"
+        "    return asdict(obj)\n"
+    )
+    app_file = tmp_path / "pkg" / "app.py"
+    app_file.write_text(
+        "from pkg.worker import build_state\n"
+        "from pkg.unrelated_dump import dump_any\n\n"
+        "def main():\n"
+        "    return dump_any(build_state())\n"
+    )
+
+    op = RenameClassMemberOperation(
+        target=SourceRewriteTarget(file_path=str(state_file), qualname="_RouteState"),
+        member_name="jump_edges",
+        new_name="jumps",
+    )
+    try:
+        run_codemod((op,), paths=[tmp_path], apply=False)
+    except CodemodPlanPreflightError as err:
+        assert "asdict" in str(err) or "field names" in str(err) or "unrelated_dump.py" in str(err)
+    else:
+        raise AssertionError("Expected escaping producer + downstream asdict to block rename")

@@ -343,7 +343,7 @@ class FamilyMember(NamedFamilyMember, ABC):
                         replaced[call] = ModuleSource(parsed)
                     else:
                         copied.append(where)
-                elif callee in self.FIELD_NAME_READERS and call.args:
+                elif replaces.reads_fields(call, self.FIELD_NAME_READERS):
                     receivers.append(TypedReceiver(parsed, call.args[0], call, where, None))
                 elif _constructs_own_class(call, parsed, index.parents, self):
                     found.append(FieldPassingCall(ModuleSource(parsed), call, where))
@@ -876,6 +876,21 @@ class _DataclassReplace:
             and "dataclasses" in self.parsed.source
             and self.bindings.snapshot_before(call.lineno).reference_for(chain).has_bound_name("dataclasses.replace")
         )
+
+    def reads_fields(self, call: ast.Call, names: frozenset[str]) -> bool:
+        """Whether `call` resolves to `dataclasses.{asdict,astuple,fields}` (or a star-import)."""
+
+        if not call.args:
+            return False
+        chain = ExpressionReference.decoded(call.func).attribute_chain or ()
+        if not chain or chain[-1] not in names:
+            return False
+        if self.parsed.has_star_import:
+            return True
+        if "dataclasses" not in self.parsed.source:
+            return False
+        reference = self.bindings.snapshot_before(call.lineno).reference_for(chain)
+        return any(reference.has_bound_name(f"dataclasses.{name}") for name in names)
 
 
 def _callee(func: ast.expr) -> str | None:
