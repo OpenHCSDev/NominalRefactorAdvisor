@@ -70,7 +70,7 @@ from nominal_refactor_advisor.heavy_run_progress import (
     ResidentQueuedProgress,
 )
 from nominal_refactor_advisor.heavy_run_memory_cost import HeavyJobMemoryCost
-from nominal_refactor_advisor.heavy_run_reservations import HostMemory, ResidentDiffLane
+from nominal_refactor_advisor.heavy_run_reservations import HostMemory, HostMemoryReservations, ResidentDiffLane
 from nominal_refactor_advisor.worker_plan import ProcessTreeMemory
 from nominal_refactor_advisor.heavy_run_zygote import (
     InterruptJob,
@@ -499,6 +499,36 @@ class _ResidentSlot:
     last_repository: str = ""
     caller: ProcessIdentity | None = None
     interrupted_at: float = 0.0
+    active_memory_cost: HeavyJobMemoryCost | None = None
+
+    def current_pss_kib(self) -> int:
+        if self.backend.dead:
+            return 0
+        return ProcessTreeMemory.read(self.backend.pid).proportional_kib
+
+    def record_completed_peak(self) -> None:
+        if self.active_memory_cost is None:
+            return
+        observed_pss_kib = self.current_pss_kib()
+        if observed_pss_kib <= 0:
+            return
+        try:
+            self.active_memory_cost.remember_peak(observed_pss_kib)
+        except OSError:
+            pass
+
+    def record_emergency_lower_bound(self, observed_pss_kib: int) -> None:
+        if observed_pss_kib <= 0:
+            return
+        cost = self.active_memory_cost
+        if cost is None and self.last_repository:
+            cost = HeavyJobMemoryCost.at(self.last_repository)
+        if cost is None:
+            return
+        try:
+            cost.remember_lower_bound(observed_pss_kib)
+        except OSError:
+            pass
 
     @property
     def is_busy(self) -> bool:
@@ -523,6 +553,7 @@ class _ResidentSlot:
         execution_id: str,
         repository: str,
         caller: ProcessIdentity | None = None,
+        memory_cost: HeavyJobMemoryCost | None = None,
     ) -> None:
         self._active_job_id = execution_id
         self._reclaiming_job_id = ""
@@ -530,6 +561,7 @@ class _ResidentSlot:
         self.last_repository = repository
         self.caller = caller
         self.interrupted_at = 0.0
+        self.active_memory_cost = memory_cost
 
     def active_job_id(self) -> str:
         return self._active_job_id
@@ -549,12 +581,14 @@ class _ResidentSlot:
         self._active_job_id = ""
         self.caller = None
         self.interrupted_at = 0.0
+        self.active_memory_cost = None
 
     def release(self) -> None:
         self._active_job_id = ""
         self._reclaiming_job_id = ""
         self.caller = None
         self.interrupted_at = 0.0
+        self.active_memory_cost = None
 
 
 class _ResidentPool(_WorkerTarget):
@@ -580,31 +614,55 @@ class _ResidentPool(_WorkerTarget):
     def _active_count(self) -> int:
         return sum(1 for slot in self._slots if slot.is_occupied)
 
-    def _memory_permits_additional_worker(self) -> bool:
+    def _memory_permits_job(
+        self,
+        job: RunJob[HeavyRequest, HeavyAnswer],
+        slot: _ResidentSlot,
+        *,
+        active_count: int,
+    ) -> bool:
         try:
-            return HostMemory.read().available_kib >= self.second_slot_min_available_kib
+            memory = HostMemory.read()
+            reservations = HostMemoryReservations.here().snapshot()
         except OSError:
             return True
+        if active_count >= 1 and memory.available_kib < self.second_slot_min_available_kib:
+            return False
+        lane = ResidentDiffLane()
+        forecast_kib = job.memory_cost.forecast_kib(0)
+        expected_growth_kib = max(0, forecast_kib - slot.current_pss_kib())
+        remaining_budget_kib = lane.budget_kib(memory) - lane.reserved_growth_kib(reservations)
+        return remaining_budget_kib >= expected_growth_kib
 
-    def _pick_idle_slot(self, repository: str) -> _ResidentSlot | None:
-        active = self._active_count()
-        if active >= 1 and not self._memory_permits_additional_worker():
-            return None
+    def _pick_idle_slot(
+        self, job: RunJob[HeavyRequest, HeavyAnswer]
+    ) -> _ResidentSlot | None:
         idle = [slot for slot in self._slots if slot.is_idle]
         if not idle:
             return None
+        chosen = idle[0]
         for slot in idle:
-            if slot.last_repository == repository and not slot.backend.dead:
-                return slot
-        for slot in idle:
-            if not slot.backend.dead:
-                return slot
-        return idle[0]
+            if slot.last_repository == job.directory and not slot.backend.dead:
+                chosen = slot
+                break
+        else:
+            for slot in idle:
+                if not slot.backend.dead:
+                    chosen = slot
+                    break
+        if not self._memory_permits_job(job, chosen, active_count=self._active_count()):
+            return None
+        return chosen
 
     def _start_on_slot(
         self, slot: _ResidentSlot, job: RunJob[HeavyRequest, HeavyAnswer]
     ) -> None:
-        slot.assign(job.job_id, job.directory, job.request.caller)
+        slot.assign(
+            job.job_id,
+            job.directory,
+            job.request.caller,
+            memory_cost=job.memory_cost,
+        )
         self._last_reported_ahead.pop(job.job_id, None)
         if not self._server._send_job_to_backend(slot.backend, self, job):
             slot.release()
@@ -626,7 +684,7 @@ class _ResidentPool(_WorkerTarget):
             )
 
     def dispatch(self, job: RunJob[HeavyRequest, HeavyAnswer]) -> None:
-        slot = self._pick_idle_slot(job.directory)
+        slot = self._pick_idle_slot(job)
         if slot is not None:
             self._start_on_slot(slot, job)
             return
@@ -674,7 +732,7 @@ class _ResidentPool(_WorkerTarget):
                     )
                 self._server._resolve_cancelled(head.job_id)
                 continue
-            slot = self._pick_idle_slot(head.directory)
+            slot = self._pick_idle_slot(head)
             if slot is None:
                 break
             self._pending.popleft()
@@ -684,6 +742,7 @@ class _ResidentPool(_WorkerTarget):
     def on_job_completed(self, execution_id: str) -> None:
         for slot in self._slots:
             if slot.owns(execution_id):
+                slot.record_completed_peak()
                 slot.begin_reclaim()
                 break
         self._last_reported_ahead.pop(execution_id, None)
@@ -795,13 +854,7 @@ class _ResidentPool(_WorkerTarget):
         victim.mark_interrupted()
         victim_job_id = victim.active_job_id()
         victim_pss_kib = pss_by_pid.get(victim.backend.pid, 0)
-        if victim.last_repository and victim_pss_kib > 0:
-            try:
-                HeavyJobMemoryCost.at(victim.last_repository).remember_lower_bound(
-                    victim_pss_kib
-                )
-            except OSError:
-                pass
+        victim.record_emergency_lower_bound(victim_pss_kib)
         avail_gib = memory.available_kib / 1_048_576
         floor_gib = memory.emergency_floor_kib() / 1_048_576
         pss_gib = victim_pss_kib / 1_048_576
@@ -996,7 +1049,7 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
                 self._emergency_shed_at = 0.0
                 if (
                     self._resident_pool.has_pending()
-                    and memory.available_kib >= _ResidentPool.second_slot_min_available_kib
+                    and memory.available_kib > ResidentDiffLane().effective_reserve_kib(memory)
                 ):
                     self._commands.put(self._dispatch_drain_resident)
 

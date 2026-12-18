@@ -92,10 +92,16 @@ class AdmissionLane(ABC):
     """Cold-workload memory forecast cap before a workload records its own measured peak."""
     shares_repo_peak_history: ClassVar[bool] = True
     """Whether cold forecasts read and completed runs update the shared repository peak."""
+    cold_base_kib: ClassVar[int] = 0
+    cold_per_module_kib: ClassVar[int] = 0
+    cold_max_kib: ClassVar[int] = 0
 
     def cold_forecast_kib(self, module_count: int = 0) -> int:
         """Cold-workload memory forecast before a workload records its own measured peak."""
-        return self.cold_fallback_cap_kib
+        if self.cold_per_module_kib <= 0:
+            return self.cold_fallback_cap_kib
+        scaled = self.cold_base_kib + max(0, module_count) * self.cold_per_module_kib
+        return min(self.cold_max_kib, max(self.cold_fallback_cap_kib, scaled))
 
     def cohort_module_bucket(self, module_count: int) -> int:
         """Coarse power-of-two module tier (min 256) isolating scoped vs full-repo cohorts."""
@@ -246,10 +252,6 @@ class CodemodFastLane(IsolatedWorktreeLane):
     cold_per_module_kib: ClassVar[int] = 1_280
     cold_max_kib: ClassVar[int] = 2_621_440
 
-    def cold_forecast_kib(self, module_count: int = 0) -> int:
-        scaled = self.cold_base_kib + max(0, module_count) * self.cold_per_module_kib
-        return min(self.cold_max_kib, max(self.cold_fallback_cap_kib, scaled))
-
     def effective_for(self, forecast_kib: int) -> AdmissionLane:
         if forecast_kib > self.max_forecast_kib:
             return HeavyAuditLane()
@@ -271,9 +273,12 @@ class ResidentDiffLane(IsolatedWorktreeLane):
     channel_prefix: ClassVar[str] = "resident"
     max_jobs: ClassVar[int] = 4
     reserve_share: ClassVar[float] = 0.10
-    min_reserve_kib: ClassVar[int] = 1_572_864
-    idle_admit_cap_kib: ClassVar[int] = 524_288
-    cold_fallback_cap_kib: ClassVar[int] = 262_144
+    min_reserve_kib: ClassVar[int] = HostMemory.emergency_floor_cap_kib
+    idle_admit_cap_kib: ClassVar[int] = 0
+    cold_fallback_cap_kib: ClassVar[int] = 393_216
+    cold_base_kib: ClassVar[int] = 393_216
+    cold_per_module_kib: ClassVar[int] = 1_536
+    cold_max_kib: ClassVar[int] = 2_621_440
 
     def select_backend(self, backends: Any) -> Any:
         return backends.resident_backend
