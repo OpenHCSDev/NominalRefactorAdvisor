@@ -83,6 +83,10 @@ from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.registration_facets import _string_constant
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import FirstRows, ResultLimit
+from nominal_refactor_advisor.query_verbs.family_shared_work import (
+    SingledispatchMatrixRow,
+    find_singledispatch_matrices,
+)
 from nominal_refactor_advisor.query_records import (
     QueryClassRecord,
     QueryModuleRecord,
@@ -92,6 +96,7 @@ from nominal_refactor_advisor.query_records import (
 from nominal_refactor_advisor.query_report_rows import QueryPayload
 from nominal_refactor_advisor.query_verbs.analysis import (
     ParallelPathsQueryVerb,
+    _AnyModuleEdgeScope,
     _CrossModuleEdgeScope,
     _find_parallel_method_contracts,
     _find_parallel_motif_clusters,
@@ -564,7 +569,7 @@ class DispatchSwitchRow(QueryPayload):
 
 @dataclass(frozen=True)
 class NetNegativeCollapseItem(CollapseImpactRow):
-    """One ranked net-negative collapse target (`classes < 0` or `LOC << 0`)."""
+    """One ranked net-negative collapse or shared-work family target (`classes < 0` or `LOC << 0`)."""
 
     kind: str
     title: str
@@ -573,12 +578,38 @@ class NetNegativeCollapseItem(CollapseImpactRow):
     sibling_refs: int = 0
     sibling_repos: tuple[str, ...] = ()
     executable: bool = False
+    repeated_statements: int = 0
+    source_spans: tuple[str, ...] = ()
+    common_owner: str = ""
+    differing_hooks: tuple[str, ...] = ()
+    caller_count: int = 0
+
+    @property
+    def readiness_label(self) -> str:
+        return "preview proved" if self.executable else "needs design"
 
     def rank_key(self) -> tuple[int, int, int, int, int, str]:
-        exec_bucket = 0 if self.executable else 1
         ready_bucket = 0 if self.sibling_refs == 0 else 1
         impact = max(-self.estimated_net_loc, 0) + 25 * max(-self.net_classes, 0)
-        return (exec_bucket, ready_bucket, -impact, self.estimated_net_loc, self.net_classes, self.title)
+        exec_tiebreak = 0 if self.executable else 1
+        return (ready_bucket, -impact, self.estimated_net_loc, self.net_classes, exec_tiebreak, self.title)
+
+    def to_payload(self) -> dict[str, object]:
+        base = super().to_payload()
+        base["readiness"] = self.readiness_label
+        base["measured_net_loc"] = self.estimated_net_loc if self.executable else None
+        base["shared_work_loc"] = -self.estimated_net_loc
+        if self.repeated_statements:
+            base["repeated_statements"] = self.repeated_statements
+        if self.source_spans:
+            base["source_spans"] = list(self.source_spans)
+        if self.common_owner:
+            base["common_owner"] = self.common_owner
+        if self.differing_hooks:
+            base["differing_hooks"] = list(self.differing_hooks)
+        if self.caller_count:
+            base["caller_count"] = self.caller_count
+        return base
 
 
 def _module_reaches(
@@ -4956,6 +4987,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         converter_chains: list[ConverterChainRow] = []
         parallel_class_merges: list[ParallelClassMergeRow] = []
         bypasses = []
+        singledispatch_matrices: list[SingledispatchMatrixRow] = []
         monoliths = []
 
         if not fast_only:
@@ -4997,8 +5029,9 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 min_similarity=0.40,
                 min_cluster=2,
                 convergent_only=True,
-                edge_scope=_CrossModuleEdgeScope,
+                edge_scope=_AnyModuleEdgeScope,
             )
+            singledispatch_matrices = find_singledispatch_matrices(index, subtrees)
             motif_clusters = sorted(
                 (
                     mrow
@@ -5054,6 +5087,11 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             sibling_refs: int = 0,
             sibling_repos: tuple[str, ...] = (),
             executable: bool | None = None,
+            repeated_statements: int = 0,
+            source_spans: tuple[str, ...] = (),
+            common_owner: str = "",
+            differing_hooks: tuple[str, ...] = (),
+            caller_count: int = 0,
         ) -> None:
             if -estimated_net_loc < min_net_loc:
                 return
@@ -5071,6 +5109,11 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                     sibling_refs=sibling_refs,
                     sibling_repos=sibling_repos,
                     executable=resolved_exec,
+                    repeated_statements=repeated_statements,
+                    source_spans=source_spans,
+                    common_owner=common_owner,
+                    differing_hooks=differing_hooks,
+                    caller_count=caller_count,
                 )
             )
 
@@ -5118,9 +5161,34 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 sibling_refs=sib_refs,
                 sibling_repos=sib_repos,
             )
+        for sd_row in singledispatch_matrices:
+            ops_preview = f"{sd_row.operations[0]}..{sd_row.operations[-1]}"
+            sd_cmd = SliceQueryVerb.example_command(
+                targets=(sd_row.rel_file,),
+                root_override=str(index.root),
+            )
+            _add_collapse(
+                "singledispatch_matrix",
+                ops_preview,
+                sd_row.location,
+                -sd_row.shared_work_loc,
+                0,
+                sd_row.matrix_summary(),
+                sd_cmd,
+                executable=False,
+                repeated_statements=sd_row.repeated_statements,
+                source_spans=sd_row.source_spans,
+                common_owner=sd_row.owner_module,
+                differing_hooks=sd_row.receiver_types,
+                caller_count=sd_row.caller_count,
+            )
         for mrow in motif_clusters:
             members_preview = ", ".join(m[0].rsplit(".", 1)[-1] for m in mrow.members[:4])
             tag = "HIGH-LOC " if mrow.estimated_removable_loc >= 100 else ""
+            rm = mrow.region_match
+            m_callers = len({c for _s, _l, callers in mrow.members for c in callers})
+            m_hooks = rm.divergent_branches[:4] if rm and rm.divergent_branches else mrow.differing_holes[:4]
+            m_spans = rm.member_spans if rm else tuple(m[1] for m in mrow.members[:4])
             _add_collapse(
                 "motif",
                 members_preview,
@@ -5129,6 +5197,12 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 0,
                 f"{tag}score={mrow.score:.2f} {mrow.relation}, {mrow.file_count} files, ops=[{', '.join(mrow.shared_ops[:5])}]",
                 parallel_paths_cmd,
+                executable=False,
+                repeated_statements=rm.matched_statements if rm else len(mrow.shared_ops),
+                source_spans=m_spans,
+                common_owner=rm.common_owner if rm else mrow.relation_detail,
+                differing_hooks=m_hooks,
+                caller_count=m_callers,
             )
         for block in shared_member_hoists:
             names_preview = ", ".join(decl.name for decl in block.declarations[:4])
@@ -5459,7 +5533,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                         f"by_hand_capabilities={len(hand_wired_list)} | "
                         f"zero_caller_suitcases={len(zero_caller_list)} | "
                         f"unrooted_contracts={len(method_clusters)} | "
-                        f"convergent_motifs={len(motif_clusters)} | "
+                        f"singledispatch_matrices={len(singledispatch_matrices)} | convergent_motifs={len(motif_clusters)} | "
                         f"impl13_roots={len(bypasses)} | impl13_leaf_pairs={sum(len(root.leaves) for root in bypasses)} | "
                         f"pure_carve_monoliths(>={min_lines}L,~0_LOC)={len(monoliths)}{suppressed_note}{ext_abc_note}"
                     )
@@ -5487,16 +5561,14 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         exec_total = sum(1 for item in collapse_items if item.executable)
         spec_total = len(collapse_items) - exec_total
         shown_collapse = shown.take(collapse_items)
-        shown_exec = [item for item in shown_collapse if item.executable]
-        shown_spec = [item for item in shown_collapse if not item.executable]
         lines.append("")
         lines.append(
             f"1. NET-NEGATIVE COLLAPSE TARGETS — DO THESE FIRST "
-            f"(classes < 0 / LOC << 0; {len(collapse_items)} total: "
-            f"{exec_total} executable, {spec_total} speculative):"
+            f"(ranked by family impact; {len(collapse_items)} total: "
+            f"{exec_total} preview proved, {spec_total} needs design):"
         )
 
-        def _render_collapse_row(item: NetNegativeCollapseItem, *, action_label: str) -> None:
+        def _render_collapse_row(item: NetNegativeCollapseItem) -> None:
             cls_tag = f"{item.net_classes:+d} cls, " if item.net_classes < 0 else ""
             sib_tag = (
                 (
@@ -5507,22 +5579,32 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 if sibling_catalog.has_explicit_siblings
                 else ""
             )
+            if item.executable:
+                size_tag = f"{cls_tag}~{item.estimated_net_loc:+d} net LOC"
+                action_label = "Preview"
+            else:
+                size_tag = f"{cls_tag}~{-item.estimated_net_loc} shared LOC"
+                action_label = "Inspect"
+            meta_parts: list[str] = []
+            if item.repeated_statements:
+                meta_parts.append(f"stmts={item.repeated_statements}")
+            if item.common_owner:
+                meta_parts.append(f"owner={item.common_owner}")
+            if item.source_spans:
+                meta_parts.append(f"spans=[{', '.join(item.source_spans[:3])}]")
+            if item.differing_hooks:
+                meta_parts.append(f"hooks=[{', '.join(item.differing_hooks[:3])}]")
+            if item.caller_count:
+                meta_parts.append(f"callers={item.caller_count}")
+            meta_str = f" ({'; '.join(meta_parts)})" if meta_parts else ""
             lines.append(
-                f"  [{item.kind}] {cls_tag}~{item.estimated_net_loc:+d} net LOC  "
-                f"{item.title} ({item.location}){sib_tag} — {item.detail}"
+                f"  [{item.readiness_label}] [{item.kind}] {size_tag}  "
+                f"{item.title} ({item.location}){sib_tag}{meta_str} — {item.detail}"
             )
             lines.append(f"      {action_label}: {item.next_command}")
 
-        if shown_exec:
-            lines.append(f"  Executable 1-command codemod previews ({exec_total} proved):")
-            for item in shown_exec:
-                _render_collapse_row(item, action_label="Preview")
-        if shown_spec:
-            lines.append(
-                f"  Speculative compression leads ({spec_total} unproved — inspect before refactoring):"
-            )
-            for item in shown_spec:
-                _render_collapse_row(item, action_label="Inspect")
+        for item in shown_collapse:
+            _render_collapse_row(item)
 
         lines.append("")
         lines.append(
@@ -5669,6 +5751,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 "hand_wired_capabilities": [r.to_payload() for r in shown.take(hand_wired_list)],
                 "zero_caller_suitcases": [r.to_payload() for r in shown.take(zero_caller_list)],
                 "unrooted_contracts": [r.to_payload() for r in shown.take(method_clusters)],
+                "singledispatch_matrices": [r.to_payload() for r in shown.take(singledispatch_matrices)],
                 "convergent_motifs": [r.to_payload() for r in shown.take(motif_clusters)],
                 "impl13_bypasses": {
                     "root_count": len(bypasses),

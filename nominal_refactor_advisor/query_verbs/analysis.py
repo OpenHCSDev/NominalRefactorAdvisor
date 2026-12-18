@@ -67,6 +67,16 @@ from nominal_refactor_advisor.query_verbs.state_shapes import (
     find_value_type_restatements,
     index_has_project_dataclass,
 )
+import ast
+from pathlib import Path
+
+from nominal_refactor_advisor.query_verbs.family_shared_work import (
+    NO_STATEMENT_REGION_MATCH,
+    StatementRegionMatch,
+    _CallableLocator,
+    is_pure_literal_data_callable,
+    match_cluster_statement_region,
+)
 from nominal_refactor_advisor.query_verbs.structure import SymbolQueryVerb
 from nominal_refactor_advisor.role_suffixes import is_non_dunder_method
 
@@ -319,6 +329,7 @@ class _MotifClusterRow(_ClusterRow):
     members: tuple[tuple[str, str, tuple[str, ...]], ...]
     codemod_hint: str
     differing_holes: tuple[str, ...] = ()
+    region_match: StatementRegionMatch = NO_STATEMENT_REGION_MATCH
 
     def member_keys(self) -> frozenset[str]:
         return frozenset(scope_fqn for scope_fqn, _loc, _callers in self.members)
@@ -342,29 +353,44 @@ class _MotifClusterRow(_ClusterRow):
 
     @property
     def estimated_removable_loc(self) -> int:
-        return max(len(self.shared_ops), 1) * max(self.member_count - 1, 1)
+        fallback = max(len(self.shared_ops), 1) * max(self.member_count - 1, 1)
+        if self.region_match:
+            return max(self.region_match.removable_loc, fallback)
+        return fallback
 
     @property
     def blast_radius_score(self) -> int:
         return max(self.file_count, 1) * self.estimated_removable_loc
 
     def downstream_note(self, reach: SinkReach) -> str:
-        """Phase 2 by effect: what the members' results end up doing, not who calls them.
-
-        Copies of one role reach the same side effects (Thm 4.7); members whose motif matches
-        but whose effects differ are separate identities sharing a shape (Thm 4.8)."""
+        """Phase 2 by effect metadata + common statement-region verification (Thm 4.7 / 4.8)."""
 
         effects = {
             scope_fqn: reach.categories(scope_fqn) for scope_fqn, _loc, _callers in self.members
         }
         distinct = set(effects.values())
+        has_proved_region = (
+            bool(self.region_match)
+            and self.region_match.matched_statements >= 3
+            and self.region_match.shared_loc >= 6
+        )
         if len(distinct) == 1:
             reached = next(iter(distinct))
+            eff_label = ", ".join(sorted(reached)) if reached else "none"
+            if has_proved_region:
+                spans_preview = ", ".join(self.region_match.member_spans[:3])
+                return (
+                    f"downstream effects=[{eff_label}]; proved shared region ({spans_preview}): "
+                    "one role on parallel paths, unify (Thm 4.7)"
+                )
             if not reached:
-                return "downstream: no member reaches a side effect (pure computations of one shape)"
+                return (
+                    "downstream effects=[none] (effect metadata only — no proved shared statement region; "
+                    "verify matching bindings before unifying, Thm 4.8)"
+                )
             return (
-                f"downstream: every member reaches {', '.join(sorted(reached))}: "
-                "one role on parallel paths, unify (Thm 4.7)"
+                f"downstream effects=[{eff_label}] (effect metadata only — touching {eff_label} "
+                "without a shared statement region does not prove one role, Thm 4.8)"
             )
         detail = "; ".join(
             f"{'.'.join(scope_fqn.split('.')[-2:])} -> {', '.join(sorted(reached)) or 'none'}"
@@ -633,6 +659,22 @@ def _find_parallel_method_contracts(
             if index.resolve_external_mro_member(entry[0], m_name) is None
             and not _has_sibling_declaring_ancestor(entry[0])
         ]
+        if len(root_entries) < effective_min:
+            continue
+
+        method_ast_cache: dict[str, _CallableLocator] = {}
+        non_literal_entries = []
+        for cls_rec, member_tup, rel_f in root_entries:
+            src_p = index.module_source_path(cls_rec.owner_module)
+            loc_obj = method_ast_cache.get(src_p)
+            if loc_obj is None and src_p:
+                loc_obj = _CallableLocator.from_source_path(src_p)
+                method_ast_cache[src_p] = loc_obj
+            fn_ast = loc_obj.by_qualname.get(f"{cls_rec.local_qualname}.{m_name}") if loc_obj is not None else None
+            if fn_ast is not None and is_pure_literal_data_callable(fn_ast):
+                continue
+            non_literal_entries.append((cls_rec, member_tup, rel_f))
+        root_entries = non_literal_entries
         if len(root_entries) < effective_min:
             continue
 
@@ -1058,6 +1100,7 @@ def _find_parallel_motif_clusters(
         clustered_scopes,
         (DirectCallEdge, TypedReceiverEdge, SuperCallEdge),
     )
+    region_locator_cache: dict[str, tuple[str, _CallableLocator]] = {}
     rows: list[_MotifClusterRow] = []
     for seed_score, member_indices in raw_clusters:
         member_profs = [profiles[idx] for idx in member_indices]
@@ -1118,6 +1161,11 @@ def _find_parallel_motif_clusters(
             targets=tuple(hint_targets[:3]), root_override=str(index.root), source=True,
         )
         differing_holes = _summarize_cluster_holes(member_profs, shared_ops)
+        region_match = match_cluster_statement_region(
+            index,
+            [scope_fqn for scope_fqn, _loc, _callers in member_rows],
+            locator_cache=region_locator_cache,
+        )
         rows.append(
             _MotifClusterRow(
                 location=f"{lead.rel_file}:{lead.line}",
@@ -1132,13 +1180,14 @@ def _find_parallel_motif_clusters(
                 members=tuple(member_rows),
                 codemod_hint=codemod_hint,
                 differing_holes=differing_holes,
+                region_match=region_match,
             )
         )
 
     rel_rank = {cls.label: cls.rank for cls in _ConvergenceRelation.__registry__.values()}
     rows.sort(
         key=lambda row: (
-            1 if row.is_local_only else 0,
+            1 if (row.is_local_only and row.estimated_removable_loc < 25) else 0,
             -row.blast_radius_score,
             rel_rank.get(row.relation, 9),
             -row.member_count,
@@ -1504,16 +1553,18 @@ class ParallelPathsQueryVerb(
             ),
         ]
 
-        cross_track: list[tuple[int, int, int, str, str, int, int]] = []
+        cross_track: list[tuple[int, int, int, int, str, str, int, int]] = []
         for row in method_clusters:
             eliminated = max(row.member_count - 1, 1)
             est_loc = max(row.estimated_removable_loc, eliminated * 4)
             score = max(row.module_count, 1) * est_loc
             is_cross = repo_map.spans_multiple_repos(loc for _cls, loc in row.members)
             tag = "[CROSS-REPO] " if is_cross else ""
+            ev_tier = 0 if row.avg_body_similarity >= 0.75 else 1
             cross_track.append(
                 (
                     0 if is_cross else 1,
+                    ev_tier,
                     1 if row.module_count <= 1 else 0,
                     -score,
                     "TRACK A",
@@ -1525,13 +1576,16 @@ class ParallelPathsQueryVerb(
         for state_row, groups in state_clusters:
             file_count = len({g.location.split(":", 1)[0] for g in groups})
             eliminated = max(state_row.owner_count - 1, 1)
-            est_loc = eliminated * max(len(state_row.shared_words), 1)
-            score = max(file_count, 1) * est_loc * 2
+            word_count = len(state_row.shared_words)
+            est_loc = eliminated * max(word_count, 1)
+            ev_tier = 2 if word_count <= 1 else 1
+            score = max(file_count, 1) * est_loc * (1 if word_count <= 1 else 2)
             is_cross = repo_map.spans_multiple_repos(g.location for g in groups)
             tag = "[CROSS-REPO] " if is_cross else ""
             cross_track.append(
                 (
                     0 if is_cross else 1,
+                    ev_tier,
                     1 if (file_count <= 1 and state_row.owner_count <= 1) else 0,
                     -score,
                     "TRACK C",
@@ -1547,6 +1601,7 @@ class ParallelPathsQueryVerb(
             cross_track.append(
                 (
                     0 if is_cross else 1,
+                    1,
                     0,
                     -dto_score,
                     "TRACK C",
@@ -1555,13 +1610,32 @@ class ParallelPathsQueryVerb(
                     dto_row.estimated_removable_loc,
                 )
             )
+        for conv_row in converter_chains:
+            if not conv_row.executable:
+                continue
+            conv_score = max(conv_row.estimated_removable_loc, 1) * 4
+            cross_track.append(
+                (
+                    1,
+                    0,
+                    0,
+                    -conv_score,
+                    "TRACK C",
+                    f"[preview proved] converter {conv_row.local_qualname} at {conv_row.location}",
+                    1,
+                    conv_row.estimated_removable_loc,
+                )
+            )
         for mrow in motif_clusters:
             is_cross = repo_map.spans_multiple_repos(loc for _scope, loc, _callers in mrow.members)
             tag = "[CROSS-REPO] " if is_cross else ""
+            ev_tier = 0 if (mrow.region_match and mrow.region_match.shared_loc >= 12) else 1
+            local_pen = 1 if (mrow.is_local_only and mrow.estimated_removable_loc < 25) else 0
             cross_track.append(
                 (
                     0 if is_cross else 1,
-                    1 if mrow.is_local_only else 0,
+                    ev_tier,
+                    local_pen,
                     -mrow.blast_radius_score,
                     "TRACK B",
                     f"{tag}{mrow.relation} motif at {mrow.location} ({mrow.member_count} members)",
@@ -1569,11 +1643,11 @@ class ParallelPathsQueryVerb(
                     mrow.estimated_removable_loc,
                 )
             )
-        cross_track.sort(key=lambda item: (item[0], item[1], item[2], item[3], item[4]))
+        cross_track.sort(key=lambda item: (item[0], item[1], item[2], item[3], item[4], item[5]))
         if cross_track:
             lines.append("")
-            lines.append("[CROSS-TRACK PRIORITY] RANKED BY BLAST RADIUS x REMOVABLE LOC:")
-            for _cross_flag, local_flag, neg_score, track, label, files_n, est_loc in cross_track[:5]:
+            lines.append("[CROSS-TRACK PRIORITY] RANKED BY EVIDENCE & BLAST RADIUS x REMOVABLE LOC:")
+            for _cross_flag, _ev_tier, local_flag, neg_score, track, label, files_n, est_loc in cross_track[:5]:
                 scope_tag = "local-only" if local_flag else f"{files_n} file(s)"
                 lines.append(
                     f"  [{track}] {label}  ({scope_tag}, ~{est_loc} removable LOC, score={-neg_score})"
@@ -1638,6 +1712,18 @@ class ParallelPathsQueryVerb(
                 lines.append(
                     f"    sole in-loop callers of: {', '.join(mrow.sole_loop_kernels[:5])}"
                 )
+            if mrow.region_match:
+                rm = mrow.region_match
+                lines.append(
+                    f"    region match: {', '.join(rm.member_spans)} "
+                    f"({rm.matched_statements} repeated stmts, ~{rm.shared_loc} shared LOC, owner={rm.common_owner})"
+                )
+                if rm.live_ins:
+                    lines.append(f"    live-ins: {', '.join(rm.live_ins)}")
+                if rm.live_outs:
+                    lines.append(f"    live-outs: {', '.join(rm.live_outs)}")
+                if rm.divergent_branches:
+                    lines.append(f"    divergent hooks: {'; '.join(rm.divergent_branches[:4])}")
             for scope_fqn, loc, callers in mrow.members:
                 caller_str = f"  <- {', '.join(callers)}" if callers else ""
                 mark = "+" if scope_fqn in new_keys else "-"
@@ -1698,13 +1784,30 @@ class ParallelPathsQueryVerb(
                         **row.to_payload(),
                         "estimated_removable_loc": row.estimated_removable_loc,
                         "downstream": downstream.get(position, ""),
+                        "region_match": row.region_match.to_payload() if row.region_match else None,
                     }
                     for position, row in enumerate(motif_clusters)
                 ],
                 "state_shape_clusters": [row.to_payload() for row, _groups in state_clusters],
                 "value_type_restatements": [row.to_payload() for row in value_restatements],
                 "dto_overlap_clusters": [row.to_payload() for row in dto_overlaps],
-                "converter_chains": [row.to_payload() for row in converter_chains],
+                "converter_chains": [
+                    {
+                        **row.to_payload(),
+                        "target_in_scope": (
+                            True
+                            if not subtrees
+                            else (
+                                (t_rec := index.classes_by_fqn.get(row.target_type)) is not None
+                                and matches_subtrees(
+                                    index.relpath(index.module_source_path(t_rec.owner_module)),
+                                    subtrees,
+                                )
+                            )
+                        ),
+                    }
+                    for row in converter_chains
+                ],
             },
             exit_code=int(bool(new_keys) and bool(args.diff_base)),
         )
