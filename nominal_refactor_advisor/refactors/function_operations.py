@@ -21,6 +21,7 @@ from nominal_refactor_advisor.ast_projection import (
     SpelledReference,
     ast_line_span,
 )
+from nominal_refactor_advisor.refactors.parameter_rename import as_function_node
 from nominal_refactor_advisor.refactors.answered_method import (
     AnsweredMethod,
     AnsweredProperty,
@@ -569,6 +570,16 @@ class _Forwarder(ABC):
     @abstractmethod
     def inlined(self, use: ast.expr, receiver: ast.expr, file_path: str) -> str: ...
 
+    def enrich_bound_method_refusal(
+        self,
+        reason: str,
+        snapshot: CodemodSourceSnapshot,
+        source_class: ResolvedClassTarget,
+    ) -> str:
+        """Optionally enrich a bound-method value-read refusal with structural alternatives."""
+
+        return reason
+
 
 def _is_single_classmethod_decorator(
     decorators: Sequence[ast.expr],
@@ -867,6 +878,69 @@ class _FixedForwarderBindings:
         return _ForwarderAstHelper.substitute(self.call, bound)
 
 
+
+class _DirectParamNameProbe(ast.NodeVisitor):
+    """Captures the identifier if a visited expression is a direct Name in `param_names`."""
+
+    def __init__(self, param_names: frozenset[str]) -> None:
+        self._param_names = param_names
+        self.matched: str | None = None
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if node.id in self._param_names:
+            self.matched = node.id
+
+    def generic_visit(self, node: ast.AST) -> None:
+        return
+
+    @classmethod
+    def match_expr(cls, expr: ast.expr, param_names: frozenset[str]) -> str | None:
+        probe = cls(param_names)
+        probe.visit(expr)
+        return probe.matched
+
+
+class _ForwardedCallCollector(ast.NodeVisitor):
+    """Collects calls inside a method body that forward >= 2 method parameters."""
+
+    def __init__(self, param_names: frozenset[str]) -> None:
+        self._param_names = param_names
+        self.calls: list[tuple[str, tuple[str, ...]]] = []
+
+    def visit_Call(self, node: ast.Call) -> None:
+        forwarded: list[str] = []
+        for expr in (*node.args, *(kw.value for kw in node.keywords)):
+            name = _DirectParamNameProbe.match_expr(expr, self._param_names)
+            if name is not None and name not in forwarded:
+                forwarded.append(name)
+        if len(forwarded) >= 2:
+            self.calls.append((ast.unparse(node.func), tuple(forwarded)))
+        self.generic_visit(node)
+
+
+class _NamedClassFinder(ast.NodeVisitor):
+    """Finds a ClassDef by qualname inside a module AST."""
+
+    def __init__(self, target_qualname: str) -> None:
+        self._target_qualname = target_qualname
+        self._stack: list[str] = []
+        self.found: ast.ClassDef | None = None
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._stack.append(node.name)
+        if ".".join(self._stack) == self._target_qualname:
+            self.found = node
+        else:
+            self.generic_visit(node)
+        self._stack.pop()
+
+    @classmethod
+    def find(cls, module: ast.Module, qualname: str) -> ast.ClassDef | None:
+        finder = cls(qualname)
+        finder.visit(module)
+        return finder.found
+
+
 @dataclass(frozen=True)
 class _ForwarderBody(_Forwarder, _FixedForwarderBindings):
     """A method whose whole body is one call built from its own parameters, after
@@ -949,6 +1023,66 @@ class _ForwarderBody(_Forwarder, _FixedForwarderBindings):
             call_site,
             file_path,
             ((self.method.args.args[0].arg, receiver),),
+        )
+
+
+    def _forwarded_arg_shape(self, param_names: frozenset[str]) -> tuple[str, ...]:
+        parts: list[str] = []
+        for arg in self.call.args:
+            matched = _DirectParamNameProbe.match_expr(arg, param_names)
+            parts.append(matched if matched is not None else "<bound>")
+        for kw in self.call.keywords:
+            label = kw.arg or "**"
+            matched = _DirectParamNameProbe.match_expr(kw.value, param_names)
+            parts.append(f"{label}={matched if matched is not None else '<bound>'}")
+        return tuple(parts)
+
+    def enrich_bound_method_refusal(
+        self,
+        reason: str,
+        snapshot: CodemodSourceSnapshot,
+        source_class: ResolvedClassTarget,
+    ) -> str:
+        """When inlining stops at a bound-method value read, group sibling forwarders
+        to the same callee by (parameter names, forwarded argument shape) and suggest
+        functools.partialmethod / a shared typed method factory."""
+
+        if "other than by calling it" not in reason:
+            return reason
+        target_callee = ast.unparse(self.call.func)
+        groups: dict[tuple[tuple[str, ...], tuple[str, ...]], list[str]] = {}
+        for raw_stmt in source_class.node.body:
+            stmt = as_function_node(raw_stmt)
+            if stmt is None:
+                continue
+            try:
+                sibling = _ForwarderBody.of(
+                    stmt,
+                    f"{source_class.qualname}.{stmt.name}",
+                    snapshot=snapshot,
+                    source_class=source_class,
+                )
+            except NeedsInput:
+                continue
+            if ast.unparse(sibling.call.func) != target_callee:
+                continue
+            params = tuple(a.arg for a in stmt.args.args[1:]) + tuple(
+                a.arg for a in stmt.args.kwonlyargs
+            )
+            shape = sibling._forwarded_arg_shape(frozenset(params))
+            groups.setdefault((params, shape), []).append(stmt.name)
+        total = sum(len(names) for names in groups.values())
+        if total < 2:
+            return reason
+        rendered_groups = "; ".join(
+            f"({', '.join(params)}) [shape: ({', '.join(shape)})]: {', '.join(names)}"
+            for (params, shape), names in groups.items()
+        )
+        return (
+            f"{reason}; {total} sibling forwarders on {source_class.qualname} "
+            f"targeting {target_callee} are candidates for functools.partialmethod / "
+            f"a shared typed method factory instead of inlining at callers "
+            f"(preserving callable signatures and bound-method reads) — {rendered_groups}"
         )
 
 
@@ -1334,7 +1468,10 @@ class InlineForwarderOperation(RepositorySourceReprovedOperation):
                 NeededInput.OPERATION,
             )
         answered = forwarder.answered_type(snapshot, source_class, method)
-        answered.require_sole_dispatch("inlining it")
+        try:
+            answered.require_sole_dispatch("inlining it")
+        except ValueError as exc:
+            raise ValueError(self._enrich_override_refusal(snapshot, answered, str(exc))) from exc
 
         def _inlined_use_source(call: AnsweredUse) -> str:
             parents = snapshot.parsed_module_for_source_path(call.file_path).fact(
@@ -1348,7 +1485,12 @@ class InlineForwarderOperation(RepositorySourceReprovedOperation):
                 )
             return forwarder.inlined(call.node, call.attribute.value, call.file_path)
 
-        calls = tuple(answered.answering_calls(prevalidate_use=_inlined_use_source))
+        try:
+            calls = tuple(answered.answering_calls(prevalidate_use=_inlined_use_source))
+        except ValueError as exc:
+            raise ValueError(
+                forwarder.enrich_bound_method_refusal(str(exc), snapshot, source_class)
+            ) from exc
         replacements: dict[str, list[tuple[ast.AST, str]]] = {source_path: [(method, "")]}
         for call in calls:
             replacements.setdefault(call.file_path, []).append(
@@ -1381,6 +1523,75 @@ class InlineForwarderOperation(RepositorySourceReprovedOperation):
                 edits.extend(_forwarded_names_imports_into(snapshot, source_path, forwarder, file_path))
         edits.extend(imports_only_read_by(snapshot.module_nodes_by_file_path[source_path], source_path, method))
         return tuple(edits)
+
+    def _enrich_override_refusal(
+        self,
+        snapshot: CodemodSourceSnapshot,
+        answered: AnsweredMethod,
+        reason: str,
+    ) -> str:
+        """When inlining stops at an override boundary, flag shared parameter groups
+        threaded through overrides back to a state or policy owner."""
+
+        compact = snapshot.compact_class_index
+        family_symbols = tuple(
+            dict.fromkeys((
+                *compact.ancestor_symbols(answered.symbol),
+                answered.symbol,
+                *compact.descendant_symbols(answered.symbol),
+            ))
+        )
+        if len(family_symbols) < 2:
+            return reason
+        family_params: list[tuple[str, tuple[str, ...], list[tuple[str, tuple[str, ...]]]]] = []
+        for sym in family_symbols:
+            decl = compact.classes_by_symbol.get(sym)
+            if decl is None or decl.file_path not in snapshot.sources_by_file_path:
+                continue
+            parsed = snapshot.parsed_module_for_source_path(decl.file_path)
+            class_node = _NamedClassFinder.find(parsed.module, decl.qualname)
+            if class_node is None:
+                continue
+            method_node = next(
+                (
+                    fn
+                    for raw_stmt in class_node.body
+                    if (fn := as_function_node(raw_stmt)) is not None and fn.name == answered.name
+                ),
+                None,
+            )
+            if method_node is None:
+                continue
+            params = tuple(a.arg for a in method_node.args.args[1:]) + tuple(
+                a.arg for a in method_node.args.kwonlyargs
+            )
+            collector = _ForwardedCallCollector(frozenset(params))
+            collector.visit(method_node)
+            family_params.append((decl.qualname, params, collector.calls))
+        if len(family_params) < 2:
+            return reason
+        common = set.intersection(*(set(params) for _, params, _ in family_params))
+        shared_ordered = tuple(p for p in family_params[0][1] if p in common)
+        if len(shared_ordered) < 2:
+            return reason
+        callee_groups: dict[tuple[str, ...], list[str]] = {}
+        for _cls_name, _params, calls in family_params:
+            for callee, forwarded in calls:
+                subset = tuple(p for p in shared_ordered if p in forwarded)
+                if len(subset) >= 2:
+                    callees = callee_groups.setdefault(subset, [])
+                    if callee not in callees:
+                        callees.append(callee)
+        if not callee_groups:
+            return reason
+        best_group = max(callee_groups, key=lambda grp: (len(grp), len(callee_groups[grp])))
+        callees_str = ", ".join(callee_groups[best_group])
+        classes_str = ", ".join(cls_name for cls_name, _, _ in family_params)
+        return (
+            f"{reason}; override-threaded parameter group ({', '.join(best_group)}) "
+            f"across [{classes_str}] forwards back to {callees_str} — bind that state "
+            f"on the owner or thread one parameter object instead of passing it through overrides"
+        )
 
     def _inline_standalone_function(
         self,
