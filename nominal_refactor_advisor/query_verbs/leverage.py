@@ -659,32 +659,104 @@ def _propose_family_design(
     nominal_contract_leaf_count: int,
     dup_method_copies: int,
     bypass_pair_count: int = 0,
+    strict_nominal_leaf_count: int = 0,
+    zero_method_count: int = 0,
+    single_field_count: int = 0,
+    unique_shape_count: int = 0,
+    is_registry_generator: bool = False,
 ) -> DesignProposal:
-    """Rank a target family refactor and uncalibrated heuristic score from MRO + reference graph ratios."""
+    """Compute a heuristic, graph-backed target design and uncalibrated confidence for a class family."""
     short_base = base_fqn.rsplit(".", 1)[-1]
-    zero_ratio = zero_nominal_leaf_count / max(thin_leaf_count, 1)
-    thin_ratio = thin_leaf_count / max(subclass_count, 1)
-    dup_pressure = min(1.0, dup_method_copies / max(subclass_count * 0.5, 1.0))
-    bypass_pressure = min(1.0, bypass_pair_count / max(subclass_count * 0.5, 1.0))
+    total = max(subclass_count, 1)
+    thin_total = max(thin_leaf_count, 1)
+    zero_ratio = zero_nominal_leaf_count / thin_total
+    thin_ratio = thin_leaf_count / total
+    dup_pressure = min(1.0, dup_method_copies / 20.0)
+    bypass_pressure = min(1.0, bypass_pair_count / 15.0)
+    zero_method_ratio = zero_method_count / total
+    single_field_ratio = single_field_count / total
+    compression_ratio = (
+        max(0.0, 1.0 - (unique_shape_count / total)) if unique_shape_count > 0 else 0.0
+    )
+    erasure_safe_ratio = max(0.0, (total - strict_nominal_leaf_count) / total)
     dup_tail = f"; hoist {dup_method_copies} dup method copies" if dup_method_copies >= 4 else ""
 
-    if zero_nominal_leaf_count >= 6 and zero_ratio >= 0.60:
-        score = round(min(0.95, 0.45 + 0.35 * zero_ratio + 0.15 * thin_ratio), 2)
-        keep = (
-            f"; keep {nominal_contract_leaf_count} externally typed/tested subclasses"
-            if nominal_contract_leaf_count
-            else ""
+    # Pass #5: Generator-side subclass-per-entry registry/config replacement
+    high_zero_methods = zero_method_count >= 10 and zero_method_ratio >= 0.45
+    is_registry_candidate = subclass_count >= 12 and high_zero_methods
+    registry_signal = is_registry_generator or compression_ratio >= 0.35
+    if is_registry_candidate and registry_signal:
+        score = round(
+            min(0.95, 0.52 + 0.20 * zero_method_ratio + 0.15 * compression_ratio + 0.08 * erasure_safe_ratio),
+            2,
+        )
+        return DesignProposal(
+            move="replace_subclass_registry_with_spec_table",
+            confidence=score,
+            summary=(
+                f"replace subclass-per-entry registration on {short_base} with declarative spec/data table: "
+                f"{zero_method_count}/{subclass_count} zero-method classes ({unique_shape_count} unique shapes, "
+                f"{strict_nominal_leaf_count} strict type-tested/subclassed){dup_tail}"
+            ),
+        )
+
+    # Pass #1a: Single-field wrapper / NewType collapse
+    dominant_single_field = single_field_ratio >= 0.50 or (single_field_count >= 15 and compression_ratio >= 0.40)
+    enough_single_fields = subclass_count >= 8 and single_field_count >= 6
+    if enough_single_fields and dominant_single_field:
+        score = round(
+            min(0.94, 0.50 + 0.25 * single_field_ratio + 0.15 * compression_ratio + 0.04 * erasure_safe_ratio),
+            2,
+        )
+        return DesignProposal(
+            move="collapse_single_field_wrappers_to_newtype",
+            confidence=score,
+            summary=(
+                f"replace {single_field_count}/{subclass_count} single-field wrapper subclasses of {short_base} "
+                f"({unique_shape_count} unique shapes) with NewType or parameterized validator/codec; "
+                f"only {strict_nominal_leaf_count} need runtime class identity{dup_tail}"
+            ),
+        )
+
+    # Pass #1b: Quotient-class collapse when many subclasses share identical (field, method) shapes
+    enough_zero_methods = subclass_count >= 10 and zero_method_count >= 6
+    if enough_zero_methods and compression_ratio >= 0.45:
+        score = round(
+            min(0.93, 0.48 + 0.25 * compression_ratio + 0.15 * zero_method_ratio + 0.05 * erasure_safe_ratio),
+            2,
+        )
+        return DesignProposal(
+            move="collapse_quotient_shapes_to_data",
+            confidence=score,
+            summary=(
+                f"collapse {subclass_count} subclasses of {short_base} ({unique_shape_count} unique shapes, "
+                f"{zero_method_count} zero-method) into parameterized data/enum; "
+                f"only {strict_nominal_leaf_count} need runtime class identity{dup_tail}"
+            ),
+        )
+
+    zero_use_dominant = zero_nominal_leaf_count >= 6 and zero_ratio >= 0.55
+    if zero_use_dominant and zero_nominal_leaf_loc >= dup_method_copies * 8:
+        score = round(
+            min(0.95, 0.50 + 0.25 * zero_ratio + 0.10 * thin_ratio + 0.10 * erasure_safe_ratio),
+            2,
+        )
+        keep_detail = (
+            f"; keep {strict_nominal_leaf_count} strict type-tested/subclassed "
+            f"({nominal_contract_leaf_count} ext refs)"
+            if strict_nominal_leaf_count
+            else (f"; keep {nominal_contract_leaf_count} ext refs" if nominal_contract_leaf_count else "")
         )
         return DesignProposal(
             move="collapse_zero_use_leaves_to_data_or_enum",
             confidence=score,
             summary=(
                 f"collapse {zero_nominal_leaf_count} zero-use leaves (~{zero_nominal_leaf_loc}L) "
-                f"into data/enum/factory on {short_base}{keep}{dup_tail}"
+                f"into data/enum/factory on {short_base}{keep_detail}{dup_tail}"
             ),
         )
     if dup_method_copies >= 8 and dup_method_copies * 8 >= zero_nominal_leaf_loc:
-        score = round(min(0.92, 0.45 + 0.35 * dup_pressure + 0.12 * zero_ratio), 2)
+        score = round(min(0.92, 0.45 + 0.35 * dup_pressure + 0.12 * erasure_safe_ratio), 2)
         leaf_tail = (
             f", then collapse {zero_nominal_leaf_count} zero-use thin leaves (~{zero_nominal_leaf_loc}L)"
             if zero_nominal_leaf_count >= 6
@@ -697,7 +769,7 @@ def _propose_family_design(
         )
     if zero_nominal_leaf_count >= 6:
         score = round(
-            min(0.90, 0.40 + 0.30 * zero_ratio + 0.15 * thin_ratio + 0.05 * bypass_pressure),
+            min(0.90, 0.40 + 0.28 * zero_ratio + 0.12 * thin_ratio + 0.10 * erasure_safe_ratio),
             2,
         )
         return DesignProposal(
@@ -706,7 +778,8 @@ def _propose_family_design(
             summary=(
                 f"split {short_base}: collapse {zero_nominal_leaf_count} zero-use leaves "
                 f"(~{zero_nominal_leaf_loc}L) into data/registry while keeping "
-                f"{nominal_contract_leaf_count} typed/tested contracts{dup_tail}"
+                f"{strict_nominal_leaf_count} strict type-tested/subclassed "
+                f"({nominal_contract_leaf_count} ext refs){dup_tail}"
             ),
         )
     score = round(min(0.85, 0.40 + 0.35 * bypass_pressure + 0.10 * dup_pressure), 2)
@@ -718,7 +791,6 @@ def _propose_family_design(
             f"template/hooks instead of overriding ancestor methods directly"
         ),
     )
-
 
 @dataclass(frozen=True)
 class NetNegativeCollapseItem(CollapseImpactRow, _ProposedDesignMixin):
@@ -3469,6 +3541,7 @@ class _NominalLeafSplit(QueryPayload):
     zero_nominal_leaf_count: int = 0
     zero_nominal_leaf_loc: int = 0
     nominal_contract_leaf_count: int = 0
+    strict_nominal_leaf_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -3498,34 +3571,82 @@ class BypassRoot(_NominalLeafSplit):
         return super().to_payload() | {"leaf_pairs": len(self.leaves)}
 
 
-def _has_external_nominal_use(
+_PARALLEL_CONCEPT_SUFFIXES: tuple[str, ...] = (
+    "CliCommand",
+    "Command",
+    "Options",
+    "Result",
+    "Tool",
+    "Wire",
+    "Payload",
+    "Record",
+    "Request",
+    "Response",
+    "Member",
+    "Args",
+    "Event",
+    "Spec",
+    "Config",
+    "State",
+    "Entry",
+    "Row",
+    "Model",
+)
+_PARALLEL_HIERARCHY_MIN_PAIRS = 5
+_PARALLEL_HIERARCHY_MIN_LOC = 60
+_MRO_SPINE_MIN_INTERMEDIATES = 3
+_MRO_SPINE_MIN_LOC = 40
+
+
+_STRICT_NOMINAL_REF_ROLES: frozenset[str] = frozenset({"type_test", "base"})
+_PASS_THROUGH_BLOCKING_ROLES: frozenset[str] = frozenset({"type_test", "call"})
+
+
+def _is_external_ref_site(role: str, ref_path: str, own_path: str) -> bool:
+    return ref_path != own_path and role == "reference"
+
+
+def _classify_leaf_nominal_use(
     index: RepositoryQueryIndex,
     cls_rec: QueryClassRecord,
-    cache: dict[str, bool],
-) -> bool:
-    """True when `cls_rec` is subclassed, type-tested, or referenced outside its defining module."""
+    cache: dict[str, tuple[bool, bool]],
+) -> tuple[bool, bool]:
+    """Classify a class as (strict_nominal, external_ref): type_test/base vs soft cross-module ref."""
     cached = cache.get(cls_rec.fqn)
     if cached is not None:
         return cached
-    if index.all_subclasses(cls_rec.fqn):
-        cache[cls_rec.fqn] = True
-        return True
+    strict_nominal = bool(index.all_subclasses(cls_rec.fqn))
+    external_ref = strict_nominal
     sub_path = str(index.module_source_path(cls_rec.owner_module))
-    has_nominal = False
     for ref_path, ref_line, _scope, role, _expr in index.references_to(cls_rec.fqn, short_name=""):
         if ref_path == sub_path and cls_rec.start_line <= ref_line <= cls_rec.stop_line:
             continue
-        if role == "type_test" or (role == "reference" and ref_path != sub_path):
-            has_nominal = True
+        if role in _STRICT_NOMINAL_REF_ROLES:
+            strict_nominal = True
+            external_ref = True
             break
-    cache[cls_rec.fqn] = has_nominal
-    return has_nominal
+        if _is_external_ref_site(role, ref_path, sub_path):
+            external_ref = True
+    result = (strict_nominal, external_ref)
+    cache[cls_rec.fqn] = result
+    return result
+
+
+def _concept_stem(short_name: str) -> str:
+    for suffix in _PARALLEL_CONCEPT_SUFFIXES:
+        if short_name.endswith(suffix) and len(short_name) - len(suffix) >= 4:
+            return short_name[: -len(suffix)]
+    return short_name
 
 
 def _is_non_dunder_method(member: tuple[object, ...]) -> bool:
     name = str(member[0])
     return bool(member[5]) and not (name.startswith("__") and name.endswith("__"))
 
+
+def _is_public_field(member: tuple[object, ...]) -> bool:
+    name = str(member[0])
+    return not bool(member[5]) and not name.startswith("_")
 
 def _subpackage_key(rel_path: str) -> str:
     clean = rel_path.split(":", 1)[0].strip().lstrip("./")
@@ -3549,15 +3670,15 @@ def _collect_family_tax_and_bypasses(
     index: RepositoryQueryIndex,
     subtrees: Sequence[str],
 ) -> tuple[list[BypassRoot], list[ArchitecturalGeneratorRow]]:
-    """Measure per-base nominal tax and IMPL-13 bypasses in one pass over indexed hierarchies."""
+    """Measure per-base nominal tax, quotient shapes, and IMPL-13 bypasses in one indexed pass."""
     roots: list[BypassRoot] = []
     family_generators: list[ArchitecturalGeneratorRow] = []
-    nominal_use_cache: dict[str, bool] = {}
+    nominal_use_cache: dict[str, tuple[bool, bool]] = {}
     for cls_rec in index.classes_by_fqn.values():
         subclasses = index.all_subclasses(cls_rec.fqn)
         if len(subclasses) < 3:
             continue
-        scoped_subs = []
+        scoped_subs: list[QueryClassRecord] = []
         for sub in subclasses:
             rel = index.relpath(index.module_source_path(sub.owner_module))
             if subtrees and not matches_subtrees(rel, subtrees):
@@ -3572,15 +3693,30 @@ def _collect_family_tax_and_bypasses(
         zero_nominal_count = 0
         zero_nominal_loc = 0
         nominal_contract_count = 0
+        strict_nominal_count = 0
+        zero_method_count = 0
+        single_field_count = 0
+        shape_counts: Counter[tuple[tuple[str, ...], tuple[str, ...]]] = Counter()
         digest_counts: Counter[tuple[str, str]] = Counter()
         for sub in scoped_subs:
             sub_loc = max(sub.stop_line - sub.start_line + 1, 1)
             total_loc += sub_loc
-            non_dunder_methods = sum(1 for member in sub.members if _is_non_dunder_method(member))
-            if sub_loc <= _THIN_LEAF_MAX_LOC and non_dunder_methods <= 1:
+            pub_fields = tuple(sorted(str(m[0]) for m in sub.members if _is_public_field(m)))
+            non_dunder_methods = tuple(
+                sorted(str(m[0]) for m in sub.members if _is_non_dunder_method(m))
+            )
+            shape_counts[(pub_fields, non_dunder_methods)] += 1
+            if not non_dunder_methods:
+                zero_method_count += 1
+                if len(pub_fields) == 1:
+                    single_field_count += 1
+            strict_nom, ext_ref = _classify_leaf_nominal_use(index, sub, nominal_use_cache)
+            if strict_nom:
+                strict_nominal_count += 1
+            if sub_loc <= _THIN_LEAF_MAX_LOC and len(non_dunder_methods) <= 1:
                 thin_count += 1
                 thin_loc += sub_loc
-                if _has_external_nominal_use(index, sub, nominal_use_cache):
+                if ext_ref:
                     nominal_contract_count += 1
                 else:
                     zero_nominal_count += 1
@@ -3588,32 +3724,51 @@ def _collect_family_tax_and_bypasses(
             for mname, digest in sub.method_digests:
                 digest_counts[(mname, digest)] += 1
         dup_copies = sum(count - 1 for count in digest_counts.values() if count > 1)
-
-        if (
-            (zero_nominal_count >= _ARCH_FAMILY_MIN_THIN_LEAVES and zero_nominal_loc >= _ARCH_FAMILY_MIN_THIN_LOC)
-            or dup_copies >= _ARCH_FAMILY_MIN_DUP_METHODS
-        ):
+        unique_shapes = len(shape_counts)
+        is_registry_gen = bool(
+            cls_rec.is_nominal_family or cls_rec.subclass_hook_computes or cls_rec.family_key_spec
+        )
+        qualifies_thin = (
+            zero_nominal_count >= _ARCH_FAMILY_MIN_THIN_LEAVES
+            and zero_nominal_loc >= _ARCH_FAMILY_MIN_THIN_LOC
+        )
+        qualifies_quotient = (
+            len(scoped_subs) >= 10
+            and zero_method_count >= 6
+            and unique_shapes <= int(len(scoped_subs) * 0.55)
+        )
+        qualifies_single_field = len(scoped_subs) >= 8 and single_field_count >= 6
+        qualifies = any((
+            qualifies_thin,
+            dup_copies >= _ARCH_FAMILY_MIN_DUP_METHODS,
+            qualifies_quotient,
+            qualifies_single_field,
+        ))
+        if qualifies:
             pct_zero = (100 * zero_nominal_count // thin_count) if thin_count else 0
             thin_detail = (
                 f"{thin_count} thin <={_THIN_LEAF_MAX_LOC}L = {thin_loc}L "
                 f"({zero_nominal_count} = {zero_nominal_loc}L w/ 0 ext nominal use [{pct_zero}%], "
-                f"{nominal_contract_count} typed/tested)"
+                f"{strict_nominal_count} strict type-tested/subclassed)"
                 if thin_count
-                else f"0 thin <={_THIN_LEAF_MAX_LOC}L"
+                else f"0 thin <={_THIN_LEAF_MAX_LOC}L ({strict_nominal_count} strict type-tested/subclassed)"
             )
             parts = [
                 f"{len(scoped_subs)} subclasses",
                 f"{total_loc}L total",
+                f"{unique_shapes} shapes",
+                f"{zero_method_count} zero-method",
                 thin_detail,
             ]
             if dup_copies:
                 parts.append(f"{dup_copies} dup method copies")
+            est_loc = max(zero_nominal_loc, dup_copies * 8, (zero_method_count * 6 if qualifies_quotient else 0))
             family_generators.append(
                 ArchitecturalGeneratorRow(
                     axis="class_family",
                     label=cls_rec.fqn,
-                    estimated_loc=max(zero_nominal_loc, dup_copies * 8),
-                    item_count=zero_nominal_count,
+                    estimated_loc=est_loc,
+                    item_count=max(zero_nominal_count, zero_method_count),
                     class_count=len(scoped_subs),
                     breakdown=", ".join(parts),
                     next_command=MroQueryVerb.example_command(
@@ -3622,6 +3777,7 @@ def _collect_family_tax_and_bypasses(
                     zero_nominal_leaf_count=zero_nominal_count,
                     zero_nominal_leaf_loc=zero_nominal_loc,
                     nominal_contract_leaf_count=nominal_contract_count,
+                    strict_nominal_leaf_count=strict_nominal_count,
                     proposed_design=_propose_family_design(
                         cls_rec.fqn,
                         subclass_count=len(scoped_subs),
@@ -3630,12 +3786,17 @@ def _collect_family_tax_and_bypasses(
                         zero_nominal_leaf_loc=zero_nominal_loc,
                         nominal_contract_leaf_count=nominal_contract_count,
                         dup_method_copies=dup_copies,
+                        strict_nominal_leaf_count=strict_nominal_count,
+                        zero_method_count=zero_method_count,
+                        single_field_count=single_field_count,
+                        unique_shape_count=unique_shapes,
+                        is_registry_generator=is_registry_gen,
                     ),
                 )
             )
 
         rows = MroQueryVerb._build_subclass_tree_rows(index, cls_rec.fqn, subclasses)
-        leaves = []
+        leaves: list[BypassLeaf] = []
         for sub, _depth, _parent, _desc, bypasses in rows:
             if not bypasses:
                 continue
@@ -3652,13 +3813,14 @@ def _collect_family_tax_and_bypasses(
                     total_subclass_loc=total_loc,
                     thin_leaf_count=thin_count,
                     thin_leaf_loc=thin_loc,
+                    dup_method_copies=dup_copies,
                     zero_nominal_leaf_count=zero_nominal_count,
                     zero_nominal_leaf_loc=zero_nominal_loc,
                     nominal_contract_leaf_count=nominal_contract_count,
-                    dup_method_copies=dup_copies,
+                    strict_nominal_leaf_count=strict_nominal_count,
                 )
             )
-    roots.sort(key=lambda root: (-len(root.leaves), -root.thin_leaf_loc, root.base))
+    roots.sort(key=lambda root: (-len(root.leaves), -root.zero_nominal_leaf_loc, root.base))
     family_generators.sort(key=lambda row: (-row.estimated_loc, -row.class_count, row.label))
     # Suppress near-identical intermediate bases along the same MRO spine (>=85% overlapping subclasses).
     deduped_families: list[ArchitecturalGeneratorRow] = []
@@ -3676,6 +3838,146 @@ def _collect_family_tax_and_bypasses(
     return roots, deduped_families
 
 
+def _find_parallel_hierarchy_generators(
+    index: RepositoryQueryIndex,
+    family_generators: Sequence[ArchitecturalGeneratorRow],
+) -> list[ArchitecturalGeneratorRow]:
+    """Pass #2: Detect disjoint parallel class hierarchies mirroring the same concepts across layers."""
+    eligible: list[tuple[str, frozenset[str], tuple[QueryClassRecord, ...]]] = []
+    for gen in family_generators:
+        subs = index.all_subclasses(gen.label)
+        if len(subs) >= _PARALLEL_HIERARCHY_MIN_PAIRS:
+            eligible.append((gen.label, frozenset(s.fqn for s in subs), subs))
+
+    rows: list[ArchitecturalGeneratorRow] = []
+    for i in range(len(eligible)):
+        fqn_a, set_a, subs_a = eligible[i]
+        for j in range(i + 1, len(eligible)):
+            fqn_b, set_b, subs_b = eligible[j]
+            only_a = [s for s in subs_a if s.fqn not in set_b]
+            only_b = [s for s in subs_b if s.fqn not in set_a]
+            stems_a = {_concept_stem(s.short_name): s for s in only_a}
+            stems_b = {_concept_stem(s.short_name): s for s in only_b}
+            shared = sorted(set(stems_a) & set(stems_b))
+            if len(shared) < _PARALLEL_HIERARCHY_MIN_PAIRS:
+                continue
+            loc_a = sum(max(stems_a[st].stop_line - stems_a[st].start_line + 1, 1) for st in shared)
+            loc_b = sum(max(stems_b[st].stop_line - stems_b[st].start_line + 1, 1) for st in shared)
+            mirror_loc = min(loc_a, loc_b)
+            if mirror_loc < _PARALLEL_HIERARCHY_MIN_LOC:
+                continue
+            short_a = fqn_a.rsplit(".", 1)[-1]
+            short_b = fqn_b.rsplit(".", 1)[-1]
+            density = len(shared) / max(min(len(only_a), len(only_b)), 1)
+            score = round(min(0.92, 0.50 + 0.30 * min(1.0, density) + 0.12 * min(1.0, len(shared) / 20.0)), 2)
+            examples = ", ".join(shared[:4])
+            rows.append(
+                ArchitecturalGeneratorRow(
+                    axis="parallel_hierarchy",
+                    label=f"{fqn_a} <-> {fqn_b}",
+                    estimated_loc=mirror_loc,
+                    item_count=len(shared),
+                    class_count=len(shared) * 2,
+                    breakdown=f"{len(shared)} paired concepts across disjoint families (examples: {examples})",
+                    next_command=MroQueryVerb.example_command(
+                        targets=(fqn_a, fqn_b), root_override=str(index.root),
+                    ),
+                    proposed_design=DesignProposal(
+                        move="collapse_parallel_hierarchy",
+                        confidence=score,
+                        summary=(
+                            f"unify {len(shared)} parallel concepts mirrored across {short_a} and {short_b} "
+                            f"(~{mirror_loc}L) into one declarative spec"
+                        ),
+                    ),
+                )
+            )
+    rows.sort(key=lambda row: (-row.estimated_loc, -row.item_count, row.label))
+    return rows
+
+
+def _is_unreferenced_pass_through(
+    index: RepositoryQueryIndex,
+    rec: QueryClassRecord,
+) -> bool:
+    own_path = str(index.module_source_path(rec.owner_module))
+    for ref_path, ref_line, _scope, role, _expr in index.references_to(rec.fqn, short_name=""):
+        if ref_path == own_path and rec.start_line <= ref_line <= rec.stop_line:
+            continue
+        if role in _PASS_THROUGH_BLOCKING_ROLES or _is_external_ref_site(role, ref_path, own_path):
+            return False
+    return True
+
+
+def _top_local_ancestor(index: RepositoryQueryIndex, start_fqn: str, exclude_fqn: str) -> str:
+    cur = start_fqn
+    seen: set[str] = {exclude_fqn}
+    while cur in index.classes_by_fqn and cur not in seen:
+        seen.add(cur)
+        local_bases = [b for b in index.classes_by_fqn[cur].resolved_bases if b in index.classes_by_fqn]
+        if not local_bases:
+            break
+        cur = local_bases[0]
+    return cur
+
+
+def _find_mro_spine_generators(
+    index: RepositoryQueryIndex,
+    subtrees: Sequence[str],
+) -> list[ArchitecturalGeneratorRow]:
+    """Pass #4: Detect unreferenced pass-through or single-child intermediate MRO layers."""
+    direct_map = index.direct_subclasses
+    by_root: dict[str, list[tuple[str, int]]] = defaultdict(list)
+    for fqn, rec in index.classes_by_fqn.items():
+        rel = index.relpath(index.module_source_path(rec.owner_module))
+        if subtrees and not matches_subtrees(rel, subtrees):
+            continue
+        local_bases = [b for b in rec.resolved_bases if b in index.classes_by_fqn]
+        dsubs = direct_map.get(fqn, ())
+        if not local_bases or not dsubs:
+            continue
+        has_methods = any(_is_non_dunder_method(m) for m in rec.members)
+        has_fields = any(_is_public_field(m) for m in rec.members)
+        is_empty_layer = not has_methods and not has_fields
+        if not is_empty_layer and len(dsubs) != 1:
+            continue
+        if not _is_unreferenced_pass_through(index, rec):
+            continue
+        loc = max(rec.stop_line - rec.start_line + 1, 1)
+        root_fqn = _top_local_ancestor(index, local_bases[0], fqn)
+        by_root[root_fqn].append((fqn, loc))
+
+    rows: list[ArchitecturalGeneratorRow] = []
+    for root_fqn, items in by_root.items():
+        total_loc = sum(loc for _fqn, loc in items)
+        if len(items) < _MRO_SPINE_MIN_INTERMEDIATES or total_loc < _MRO_SPINE_MIN_LOC:
+            continue
+        short_root = root_fqn.rsplit(".", 1)[-1]
+        examples = ", ".join(fqn.rsplit(".", 1)[-1] for fqn, _loc in items[:4])
+        score = round(min(0.92, 0.55 + 0.25 * min(1.0, len(items) / 15.0) + 0.12 * min(1.0, total_loc / 300.0)), 2)
+        rows.append(
+            ArchitecturalGeneratorRow(
+                axis="mro_spine",
+                label=root_fqn,
+                estimated_loc=total_loc,
+                item_count=len(items),
+                class_count=len(items),
+                breakdown=f"{len(items)} pass-through/single-child intermediate bases (~{total_loc}L; examples: {examples})",
+                next_command=MroQueryVerb.example_command(
+                    targets=(root_fqn,), root_override=str(index.root),
+                ),
+                proposed_design=DesignProposal(
+                    move="contract_mro_spine",
+                    confidence=score,
+                    summary=(
+                        f"contract {len(items)} unreferenced pass-through intermediate bases under "
+                        f"{short_root} (~{total_loc}L) into direct inheritance"
+                    ),
+                ),
+            )
+        )
+    rows.sort(key=lambda row: (-row.estimated_loc, -row.item_count, row.label))
+    return rows
 
 _SUBSYSTEM_ROLLUP_KINDS: frozenset[str] = frozenset(
     {
@@ -3702,6 +4004,7 @@ def _build_architectural_generators(
     method_clusters: Sequence[_ParallelMethodCluster],
     motif_clusters: Sequence[_MotifClusterRow],
     family_generators: Sequence[ArchitecturalGeneratorRow],
+    subtrees: Sequence[str] = (),
 ) -> list[ArchitecturalGeneratorRow]:
     """Roll up local leverage findings into subsystem, cross-layer, and class-family generators."""
     sub_loc: Counter[str] = Counter()
@@ -3764,6 +4067,8 @@ def _build_architectural_generators(
         )
 
     rows: list[ArchitecturalGeneratorRow] = list(family_generators)
+    rows.extend(_find_parallel_hierarchy_generators(index, family_generators))
+    rows.extend(_find_mro_spine_generators(index, subtrees))
     for pkg, loc in sub_loc.items():
         if loc < _ARCH_GENERATOR_MIN_LOC or (sub_items[pkg] < 2 and loc < 200):
             continue
@@ -6439,6 +6744,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 method_clusters,
                 motif_clusters,
                 family_generators,
+                subtrees,
             )
         )
         if arch_generators:
