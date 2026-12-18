@@ -9025,7 +9025,10 @@ def _dataclass_role_reference(annotation: ast.expr) -> ast.expr | None:
         # dataclasses checks the leading identifier of a stored string, not
         # the type expression or its forward references. Use its parser so
         # unions, quoted expressions and parentheses have the same meaning.
-        match = dataclasses._MODULE_IDENTIFIER_RE.match(annotation.value)
+        identifier_pattern = cast(
+            re.Pattern[str], vars(dataclasses)["_MODULE_IDENTIFIER_RE"]
+        )
+        match = identifier_pattern.match(annotation.value)
         if match is None:
             return None
         module_name, name = match.groups()
