@@ -595,6 +595,8 @@ class RenamedMember(FamilyMember):
         probe = replace(self, member_name=self.new_name)
         try:
             reached = probe.reaching(probe.references())
+        except NeedsInput:
+            raise
         except ValueError as error:
             raise NeedsInput(f"{self.where} needs another name: {error}", NeededInput.SOURCE_CHANGE) from error
         if reached:

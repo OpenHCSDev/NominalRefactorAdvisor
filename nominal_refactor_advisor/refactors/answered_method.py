@@ -990,12 +990,10 @@ class AnsweredMethod:
 
     @staticmethod
     def _multi_bound_value_spans(
-        parsed: ParsedModule, read: ast.Name
+        parsed: ParsedModule, read: ast.AST, name: str
     ) -> tuple[ReceiverSpan, ...] | None:
-        """Every value span bound to local `read.id` across its defining function scope (and any
+        """Every value span bound to local `name` across its defining function scope (and any
         nested `nonlocal` writers), when every binding maps cleanly to a type-checkable expression."""
-
-        name = read.id
         index = parsed.fact(ModuleNodeIndex)
         parents = index.parents
         defining_fn: ast.FunctionDef | ast.AsyncFunctionDef | None = None
@@ -1125,7 +1123,7 @@ class AnsweredMethod:
                     for use in declared_uses:
                         prevalidate_use(use)
             all_spans: list[ReceiverSpan] = list(undeclared)
-            for _receiver, extra_spans in multi_undeclared:
+            for _receiver, extra_spans, _initial_verdicts in multi_undeclared:
                 all_spans.extend(extra_spans)
             answers = snapshot.type_checker.receiver_types(tuple(dict.fromkeys(all_spans)))
             for span, receiver in undeclared.items():
@@ -1139,8 +1137,8 @@ class AnsweredMethod:
                         reached.append((receiver, ReceiverBinding(self.symbol)))
                 except NeedsInput as missing:
                     blocking_needs.append(str(missing))
-            for receiver, extra_spans in multi_undeclared:
-                verdicts: list[bool] = []
+            for receiver, extra_spans, initial_verdicts in multi_undeclared:
+                verdicts: list[bool] = list(initial_verdicts)
                 for span in extra_spans:
                     try:
                         inferred = answers[span].require_inferred(
@@ -1523,14 +1521,31 @@ class AnsweredMethod:
         typing = snapshot.declared_receiver_typing
         reached: list[tuple[TypedReceiver, ReceiverBinding]] = []
         undeclared: dict[ReceiverSpan, TypedReceiver] = {}
-        multi_undeclared: list[tuple[TypedReceiver, tuple[ReceiverSpan, ...]]] = []
+        multi_undeclared: list[tuple[TypedReceiver, tuple[ReceiverSpan, ...], tuple[bool, ...]]] = []
         blocking_needs: list[str] = []
         for receiver in receivers:
             parents = receiver.parsed.fact(ModuleNodeIndex).parents
             if _rebound(receiver.expression, parents):
+                rebound_owner = ProbeOwnerResolver.of(receiver.parsed).owner(receiver.expression).resolved(typing)
+                rebound_symbols = () if rebound_owner.type_checker_spans() else rebound_owner.class_symbols()
+                rebound_initial: tuple[bool, ...] | None = None
+                if rebound_symbols and all(symbol in self.family for symbol in rebound_symbols):
+                    rebound_initial = (True,)
+                elif rebound_symbols and not any(self.may_be_family(symbol) for symbol in rebound_symbols):
+                    rebound_initial = (False,)
+                multi_spans = (
+                    self._multi_bound_value_spans(
+                        receiver.parsed, receiver.expression, ast.unparse(receiver.expression)
+                    )
+                    if rebound_initial is not None
+                    else None
+                )
+                if rebound_initial is not None and multi_spans:
+                    multi_undeclared.append((receiver, multi_spans, rebound_initial))
+                    continue
                 raise NeedsInput(
-                    f"{receiver.where} reads `{ast.unparse(receiver.expression)}`, which its "
-                    "function rebinds, so no annotation types it",
+                    f"{receiver.where} needs a receiver type proof for `{ast.unparse(receiver.expression)}`: "
+                    f"its function rebinds it, so cannot prove whether it is `{self.symbol}`",
                     NeededInput.PROOF,
                 )
             if isinstance(receiver.expression, ast.Name) and self._is_unbound_module_dunder(
@@ -1552,7 +1567,7 @@ class AnsweredMethod:
                     receiver.parsed, receiver.expression
                 ):
                     multi_spans = self._multi_bound_value_spans(
-                        receiver.parsed, receiver.expression
+                        receiver.parsed, receiver.expression, receiver.expression.id
                     )
                     if multi_spans is None:
                         raise NeedsInput(
@@ -1560,14 +1575,14 @@ class AnsweredMethod:
                             "more than once, so no one type holds every value it has",
                             NeededInput.PROOF,
                         )
-                    multi_undeclared.append((receiver, multi_spans))
+                    multi_undeclared.append((receiver, multi_spans, ()))
                     continue
                 if isinstance(receiver.expression, ast.Name):
                     call_spans = closed_parameter_call_argument_spans(
                         snapshot, receiver.parsed, receiver.expression
                     )
                     if call_spans is not None:
-                        multi_undeclared.append((receiver, call_spans))
+                        multi_undeclared.append((receiver, call_spans, ()))
                         continue
                 undeclared[spans[0]] = receiver
             else:
@@ -1594,7 +1609,7 @@ class AnsweredMethod:
                         receiver.parsed, receiver.expression
                     ):
                         multi_spans = self._multi_bound_value_spans(
-                            receiver.parsed, receiver.expression
+                            receiver.parsed, receiver.expression, receiver.expression.id
                         )
                         if multi_spans is None:
                             raise NeedsInput(
@@ -1602,7 +1617,7 @@ class AnsweredMethod:
                                 "more than once, so no one type holds every value it has",
                                 NeededInput.PROOF,
                             )
-                        multi_undeclared.append((receiver, multi_spans))
+                        multi_undeclared.append((receiver, multi_spans, ()))
                         continue
                     undeclared[ReceiverSpan.of(receiver.parsed.file_path, receiver.expression)] = receiver
         return _DeclaredReach(tuple(reached), undeclared, tuple(multi_undeclared), tuple(blocking_needs))
@@ -1730,7 +1745,7 @@ class AnsweredMethod:
                 id(receiver) for receiver in declared_passed.undeclared.values()
             )
             possibly_family_ids.update(
-                id(receiver) for receiver, _spans in declared_passed.multi_undeclared
+                id(receiver) for receiver, _spans, _initial in declared_passed.multi_undeclared
             )
             for site in passed_name_sites:
                 if id(site.receiver) in possibly_family_ids:
@@ -1836,7 +1851,7 @@ class _DeclaredReach:
 
     reached: tuple[tuple[TypedReceiver, ReceiverBinding], ...]
     undeclared: dict[ReceiverSpan, TypedReceiver]
-    multi_undeclared: tuple[tuple[TypedReceiver, tuple[ReceiverSpan, ...]], ...]
+    multi_undeclared: tuple[tuple[TypedReceiver, tuple[ReceiverSpan, ...], tuple[bool, ...]], ...]
     blocking_needs: tuple[str, ...]
 
 
