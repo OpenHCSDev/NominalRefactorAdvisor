@@ -280,6 +280,25 @@ def _order_detectors_by_family_locality[DetectorItemT](
     return [item for _, item in sorted(indexed, key=_locality_key)]
 
 
+def _family_retirement_schedule[DetectorItemT](
+    items: Sequence[DetectorItemT],
+    detector_type_of: Callable[[DetectorItemT], type[IssueDetector]],
+    pinned_families: frozenset[type[CollectedFamily]],
+) -> tuple[list[DetectorItemT], dict[int, list[type[CollectedFamily]]]]:
+    """Order `items` by family locality and map each index to families retired after it."""
+
+    ordered = _order_detectors_by_family_locality(items, detector_type_of)
+    last_use_by_family: dict[type[CollectedFamily], int] = {}
+    for idx, item in enumerate(ordered):
+        for family in detector_type_of(item).compact_projection_families():
+            if family not in pinned_families:
+                last_use_by_family[family] = idx
+    retire_by_index: dict[int, list[type[CollectedFamily]]] = defaultdict(list)
+    for family, last_idx in last_use_by_family.items():
+        retire_by_index[last_idx].append(family)
+    return ordered, retire_by_index
+
+
 def _prewarm_compact_families(
     modules: Sequence[ParsedModule],
     families: tuple[type[CollectedFamily], ...],
@@ -6373,18 +6392,11 @@ class IncrementalAnalysisCacheResolver:
                         ),
                     )
                 )
-                parallel_focused = _order_detectors_by_family_locality(
+                parallel_focused, retire_by_index = _family_retirement_schedule(
                     parallel_focused,
                     lambda item: item[0],
+                    pinned_focused_families,
                 )
-                last_use_by_family: dict[type[CollectedFamily], int] = {}
-                for idx, (detector_type, _, _) in enumerate(parallel_focused):
-                    for family in detector_type.compact_projection_families():
-                        if family not in pinned_focused_families:
-                            last_use_by_family[family] = idx
-                retire_by_index: dict[int, list[type[CollectedFamily]]] = defaultdict(list)
-                for family, last_idx in last_use_by_family.items():
-                    retire_by_index[last_idx].append(family)
                 last_progress_at = time.monotonic()
                 total_focused = len(parallel_focused)
                 large_repo = len(self._modules.modules) >= 128
@@ -6948,13 +6960,29 @@ class IncrementalAnalysisCacheResolver:
                 )
             )
         else:
-            if parallel_entries:
+            pinned_ctx_families: frozenset[type[CollectedFamily]] = frozenset(
+                (
+                    CompactModuleClassProjectionFamily,
+                    ModuleReceiverTypingSummaryFamily,
+                    *(
+                        family
+                        for entry in serial_entries
+                        for family in entry.detector_type.compact_projection_families()
+                    ),
+                )
+            )
+            ordered_parallel, ctx_retire_by_index = _family_retirement_schedule(
+                parallel_entries,
+                lambda entry: entry.detector_type,
+                pinned_ctx_families,
+            )
+            if ordered_parallel:
                 StructuralProgress(
-                    f"Running contextual global detectors ({len(parallel_entries)} detectors)"
+                    f"Running contextual global detectors ({len(ordered_parallel)} detectors)"
                 ).publish()
             last_progress_at = time.monotonic()
-            total_ctx = len(parallel_entries)
-            for idx, entry in enumerate(parallel_entries):
+            total_ctx = len(ordered_parallel)
+            for idx, entry in enumerate(ordered_parallel):
                 ExecutionCancelToken.check("contextual_global_serial")
                 now = time.monotonic()
                 if now - last_progress_at >= 5.0:
@@ -6964,6 +6992,26 @@ class IncrementalAnalysisCacheResolver:
                     ).publish()
                     last_progress_at = now
                 evaluated.append(self._run_serial_contextual_global_entry(entry))
+                retired = ctx_retire_by_index.get(idx, ())
+                for family in retired:
+                    for module in module_context.modules:
+                        module.release_family_batch(family)
+                if large_repo_ctx and (
+                    retired
+                    or _trim_worker_transient_ast_caches(module_context.modules)
+                ):
+                    _trim_worker_transient_ast_caches(
+                        module_context.modules,
+                        min_parsed_modules=1,
+                    )
+                    gc.collect()
+                    release_process_heap_pages()
+            if large_repo_ctx and _trim_worker_transient_ast_caches(
+                module_context.modules,
+                min_parsed_modules=1,
+            ):
+                gc.collect()
+                release_process_heap_pages()
 
         for entry in serial_entries:
             ExecutionCancelToken.check("contextual_global_serial")
@@ -6974,9 +7022,7 @@ class IncrementalAnalysisCacheResolver:
             [
                 family
                 for entry, (_id, _det_id, _f, was_hit) in zip(
-                    (*ordered_parallel, *serial_entries)
-                    if can_fork
-                    else (*parallel_entries, *serial_entries),
+                    (*ordered_parallel, *serial_entries),
                     evaluated,
                     strict=True,
                 )
@@ -6985,7 +7031,7 @@ class IncrementalAnalysisCacheResolver:
             ]
         )
         for entry, (identity, detector_identity, detector_findings, was_hit) in zip(
-            (*ordered_parallel, *serial_entries) if can_fork else (*parallel_entries, *serial_entries),
+            (*ordered_parallel, *serial_entries),
             evaluated,
             strict=True,
         ):

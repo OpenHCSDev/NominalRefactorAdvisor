@@ -66,7 +66,7 @@ CHANGE = AgentTaskSection(
     "Change every site at once, proved first (dry run by default; add --apply; zero shims):",
     (
         AgentTask("Apply the whole-repo refactor frontier in one shot", "nra fix --frontier --apply --drop-failing ."),
-        AgentTask("Run a multi-step codemod chain atomically over one parse", "nra codemod chain --plan plan.json --apply --drop-failing"),
+        AgentTask("Run a multi-step codemod chain atomically over one parse", "nra codemod chain --plan plan.json --apply --skip-unproved"),
         AgentTask("Collapse hollow subclasses, hollow-to-enum, namespace bags, phantom ABCs", "nra codemod collapse-hollow-subclasses | collapse-hollow-to-enum | collapse-namespace-class | collapse-phantom-abc"),
         AgentTask("Push enum switches & shadow enums onto the owning Enum", "nra codemod push-enum-switch | collapse-shadow-enum-strategy"),
         AgentTask("Collapse dataclass converter chains while preserving target constructors", "nra codemod collapse-converter-chain FILE Qualname --apply"),

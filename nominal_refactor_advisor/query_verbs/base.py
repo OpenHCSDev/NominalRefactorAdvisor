@@ -264,7 +264,21 @@ class _FileTargetQueryVerb(_BatchTargetQueryVerb):
 
     @classmethod
     def require_implicit_root_targets(cls, targets: tuple[str, ...]) -> None:
-        """Accept file targets without changing the caller's chosen root."""
+        """Accept in-root file targets; reject existing absolute files outside cwd before indexing."""
+        implicit_root = resolve(None, None).resolve()
+        outside: list[str] = []
+        for target in targets:
+            candidate = Path(target)
+            if candidate.is_absolute() and candidate.is_file():
+                resolved_target = candidate.resolve()
+                if resolved_target != implicit_root and not resolved_target.is_relative_to(implicit_root):
+                    outside.append(target)
+        if outside:
+            sample = outside[0]
+            raise ValueError(
+                f"Absolute file target(s) {tuple(outside)!r} are outside the implicit query root "
+                f"{implicit_root}; pass --root {sample} (or --root {Path(sample).parent}) to query them"
+            )
 
 
 class _RootOnlyQueryVerb(QueryVerb):
