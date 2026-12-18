@@ -59,6 +59,10 @@ from nominal_refactor_advisor.heavy_run_client import heavy_run
 from nominal_refactor_advisor.codemod_module_declarations import (
     ModuleSymbolTable,
 )
+from nominal_refactor_advisor.refactors.hidden_imports import (
+    NormalizeRelativeImportsOperation,
+    PromoteLocalImportsOperation,
+)
 from nominal_refactor_advisor.codemod_operations import (
     RefactorRecipeOperation,
 )
@@ -3689,6 +3693,39 @@ class PromoteGuardedImportCodemodVerb(CodemodCliVerb):
         snapshot: CodemodSourceSnapshot,
     ) -> tuple[RefactorRecipeOperation, ...]:
         return promote_guarded_import_operations(args.target_file, snapshot)
+
+
+class PromoteLocalImportsCodemodVerb(SingleOperationCodemodVerb):
+    verb_name = "promote-local-imports"
+    help_text = (
+        "Promote unconditional function-local imports (in-repo cycle-checked or external) "
+        "to module top"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target_file", help="Python file whose unconditional local imports to promote")
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return PromoteLocalImportsOperation(
+            target=SourceRewriteTarget(file_path=args.target_file),
+        )
+
+
+class NormalizeRelativeImportsCodemodVerb(SingleOperationCodemodVerb):
+    verb_name = "normalize-relative-imports"
+    help_text = "Rewrite all relative `from .foo import ...` statements in one file to absolute imports"
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target_file", help="Python file whose relative imports to normalize")
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return NormalizeRelativeImportsOperation(
+            target=SourceRewriteTarget(file_path=args.target_file),
+        )
 
 
 class RequireParamCodemodVerb(SingleOperationCodemodVerb):

@@ -302,6 +302,9 @@ class HiddenImport(ABC):
 
         return f"{self.module.file_path}::{self.symbol}::{','.join(sorted(b.bound for b in self.bindings))}"
 
+    def enclosing_function(self) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+        return None
+
     def require_static_promotable(self) -> None:
         """Raises, naming the input it needs, when local syntax or enclosing
         bindings make moving this import unsound regardless of module scope."""
@@ -499,6 +502,9 @@ class LocalImport(HiddenImport):
             for field in ("body", "orelse", "finalbody")
             if isinstance(block := getattr(parent, field, None), list) and self.statement in block
         )
+
+    def enclosing_function(self) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+        return self.function
 
     def _require_kind_static_promotable(self) -> None:
         ancestors = self.ancestors
