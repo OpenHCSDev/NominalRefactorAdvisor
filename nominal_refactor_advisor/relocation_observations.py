@@ -1902,9 +1902,38 @@ class _OwnerClassNameProbe(ShallowAstNodeProbe):
 def _block_ends_with_return(stmts: list[ast.stmt]) -> bool:
     if not stmts:
         return False
-    probe = _ReturnOrIfStmtProbe()
-    probe.visit(stmts[-1])
-    return bool(probe.returns)
+    for index, stmt in enumerate(stmts):
+        probe = _ReturnOrIfStmtProbe()
+        probe.visit(stmt)
+        if probe.returns:
+            return True
+        if probe.ifs:
+            if_stmt = probe.ifs[0]
+            if _block_ends_with_return(if_stmt.body) and (
+                _block_ends_with_return(if_stmt.orelse)
+                or _block_ends_with_return(stmts[index + 1 :])
+            ):
+                return True
+    return False
+
+
+def _collect_own_class_deciding_tests(
+    stmts: list[ast.stmt],
+    deciding: set[int],
+) -> None:
+    for index, stmt in enumerate(stmts):
+        probe = _ReturnOrIfStmtProbe()
+        probe.visit(stmt)
+        if not probe.ifs:
+            continue
+        if_stmt = probe.ifs[0]
+        if _block_ends_with_return(if_stmt.body) and (
+            _block_ends_with_return(if_stmt.orelse)
+            or _block_ends_with_return(stmts[index + 1 :])
+        ):
+            deciding.add(id(if_stmt.test))
+            _collect_own_class_deciding_tests(if_stmt.body, deciding)
+            _collect_own_class_deciding_tests(if_stmt.orelse, deciding)
 
 
 def _classmethod_decodes_own_class(definition: ScopedDefinition) -> bool:
@@ -2085,6 +2114,8 @@ class ThreadedAbsenceSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
                 compares.append(node)
         decodes_own_class = settles and _classmethod_decodes_own_class(definition)
         body_stmts = statements_after_docstring(definition.node.body)
+        if decodes_own_class:
+            _collect_own_class_deciding_tests(body_stmts, deciding)
         for index, stmt in enumerate(body_stmts):
             stmt_probe = _ReturnOrIfStmtProbe()
             stmt_probe.visit(stmt)
@@ -2101,10 +2132,6 @@ class ThreadedAbsenceSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
                         list(if_stmt.body),
                         [next_probe.returns[0]],
                     )
-                    if decodes_own_class:
-                        deciding.add(id(if_stmt.test))
-            elif decodes_own_class and _block_ends_with_return(if_stmt.orelse):
-                deciding.add(id(if_stmt.test))
         for node in compares:
             match node:
                 case ast.Compare(
