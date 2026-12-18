@@ -7841,13 +7841,9 @@ def _dataclass_field_role(
     type_checking_import_aliases: Mapping[str, str] = _EMPTY_STR_MAPPING,
     module_literal_constants: frozenset[str] = frozenset(),
 ) -> CompactDataclassFieldRole:
-    annotation = statement.annotation
-    mode = module_binding_snapshot.annotation_mode
-    if (
-        mode.stores_variable_annotations_at_definition
-        and not mode.annotations_execute_at_declaration
-    ):
-        annotation = ast.Constant(value=ast.unparse(annotation))
+    annotation = module_binding_snapshot.annotation_mode.dataclass_field_annotation(
+        statement.annotation
+    )
     annotation_root = _dataclass_role_reference(annotation)
     qualified_annotation = (
         None
