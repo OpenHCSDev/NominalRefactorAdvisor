@@ -221,7 +221,15 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
         A failed or disconnected admitted execution never becomes a second local run.
         """
 
-        _ = RuntimeRef.running().manifest
+        runtime = RuntimeRef.running()
+        manifest = runtime.manifest
+        package_root = Path(__file__).resolve().parent
+        if not package_root.is_relative_to(runtime.root.resolve()):
+            return RunsHere(
+                f"running source checkout {package_root.parent} instead of installed runtime "
+                f"{runtime.root} (revision {manifest.revision[:12]})",
+                request,
+            )
         CoordinatorLifetime.running().refreshed().require_admission()
         journal = ReceiptJournal.default()
         journal.prepare(request)
@@ -241,8 +249,8 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
             if not connected:
                 return RunsHere(f"the host's heavy NRA server did not start; see {cls.log_path()}", request)
             print(
-                "nra: connected to the host's heavy NRA server; submitting once "
-                "(a slot per repository, more while memory allows)",
+                f"nra: connected to the host's heavy NRA server (revision {manifest.revision[:12]}); "
+                "submitting once (a slot per repository, more while memory allows)",
                 file=sys.stderr,
                 flush=True,
             )
