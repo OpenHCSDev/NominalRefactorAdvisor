@@ -177,7 +177,8 @@ def curate_untyped(raw_source) -> TargetRunSpec:
 
     assert run_query_argv(["leverage", str(tmp_path)]) == 0
     text_out = capsys.readouterr().out
-    assert "[preview proved] [converter_chain]" in text_out
+    assert "[preview proved]" in text_out
+    assert "preview-proved fast target(s)" in text_out
     assert "[needs design] [converter_chain]" in text_out
     needs_design_lines = [
         ln for ln in text_out.splitlines() if "[needs design]" in ln or "curate_untyped" in ln
