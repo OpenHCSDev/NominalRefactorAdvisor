@@ -7,12 +7,16 @@ import ast
 import builtins
 from abc import abstractmethod
 from collections import Counter, defaultdict
-from collections.abc import Sequence
+from collections.abc import Sequence, Callable
 from dataclasses import dataclass
 import json
 from pathlib import Path
 import re
-from typing import ClassVar
+import sys
+import time
+
+from nominal_refactor_advisor.query import QueryProgress
+from typing import TypeVar, ClassVar
 
 from nominal_refactor_advisor.analysis_scope import AnalysisContextRootResolver
 from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
@@ -4923,12 +4927,45 @@ def _parse_chain_verbs(
     return frozenset(selected)
 
 
+_DEFAULT_FULL_MAX_MODULES = 400
+_PhaseT = TypeVar("_PhaseT")
+
+
+@dataclass(frozen=True)
+class LeveragePhaseTiming:
+    """Recorded wall-clock duration for one leverage query phase."""
+
+    phase: str
+    elapsed_ms: float
+
+
+class _LeveragePhaseTimer:
+    """Measure and rank wall-clock phase timings during a leverage query run."""
+
+    def __init__(self) -> None:
+        self._timings: list[LeveragePhaseTiming] = []
+
+    def measure(self, phase: str, fn: Callable[[], _PhaseT]) -> _PhaseT:
+        QueryProgress.phase(f"Resolving leverage: {phase}")
+        started = time.perf_counter()
+        result = fn()
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        self._timings.append(LeveragePhaseTiming(phase=phase, elapsed_ms=elapsed_ms))
+        return result
+
+    def ranked(self) -> tuple[LeveragePhaseTiming, ...]:
+        return tuple(sorted(self._timings, key=lambda item: (-item.elapsed_ms, item.phase)))
+
+    def total_ms(self) -> float:
+        return sum(item.elapsed_ms for item in self._timings)
+
+
 class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVerb):
     verb_name = "leverage"
     help_text = (
-        "First-contact sub-second meta-query ranking net-negative code/class deletion levers "
-        "first (single-consumer collapses, duplicated bodies, shared members, DTO/converter "
-        "collapses, suitcases, pure forwarders) and emitting unified mega-batch collapse chains"
+        "First-contact meta-query ranking net-negative code/class deletion levers "
+        "(bounded fast map by default on large repos >400 modules; pass --full for deep "
+        "cross-module analyses, --fast-only to force fast mode, --timing for ranked phase timings)"
     )
 
     @classmethod
@@ -4985,6 +5022,14 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             help=(
                 "Comma-separated chain verbs to omit from --emit-chain "
                 "(e.g. --exclude-ops inline-forwarder)"
+            ),
+        )
+        parser.add_argument(
+            "--full",
+            action="store_true",
+            help=(
+                f"Run all deep cross-module leverage phases even on large repos "
+                f"(> {_DEFAULT_FULL_MAX_MODULES} modules)"
             ),
         )
         parser.add_argument(
@@ -5566,7 +5611,23 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         explicit_with_roots = tuple(str(sibling.root) for sibling in explicit_siblings)
         siblings = _with_same_repo_sibling_indexes(index, explicit_siblings)
         sibling_catalog = _SiblingReferenceCatalog.from_siblings(explicit_siblings)
-        fast_only = bool(args.fast_only)
+        explicit_fast = bool(args.fast_only)
+        explicit_full = bool(args.full)
+        auto_bounded = (
+            not explicit_fast
+            and not explicit_full
+            and not bool(args.emit_plan)
+            and len(index.modules) > _DEFAULT_FULL_MAX_MODULES
+        )
+        fast_only = explicit_fast or auto_bounded
+        if auto_bounded:
+            print(
+                f"[nra query leverage] {len(index.modules)} modules (> {_DEFAULT_FULL_MAX_MODULES}); "
+                "running bounded first-contact map (pass --full for deep cross-module analyses, "
+                "--timing for ranked phase timings)",
+                file=sys.stderr,
+            )
+        timer = _LeveragePhaseTimer()
         min_lines = max(int(args.min_lines), 100)
         min_motif_loc = max(int(args.min_motif_loc), 0)
         min_net_loc = max(int(args.min_net_loc), 0)
@@ -5602,50 +5663,89 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 payload,
             )
 
-        dead_modules, thin_module_inlines = _find_dead_and_thin_modules(
-            index,
-            subtrees,
-            siblings,
-            want_dead=True,
-            want_thin=True,
-            max_thin_lines=max_thin_lines,
-            max_thin_symbols=max_thin_symbols,
-            allow_internal=allow_internal,
+        dead_modules, thin_module_inlines = timer.measure(
+            "dead_and_thin_modules",
+            lambda: _find_dead_and_thin_modules(
+                index,
+                subtrees,
+                siblings,
+                want_dead=True,
+                want_thin=True,
+                max_thin_lines=max_thin_lines,
+                max_thin_symbols=max_thin_symbols,
+                allow_internal=allow_internal,
+            ),
         )
-        phantom_abc_collapses = _find_phantom_abc_collapses(index, subtrees, siblings)
-        single_consumer_collapses = _find_single_consumer_collapses(index, subtrees, siblings)
-        namespace_class_collapses = _find_namespace_class_collapses(index, subtrees, siblings)
-        single_caller_wrappers = _find_single_caller_wrapper_collapses(index, subtrees, siblings)
-        wrapper_tower_collapses = _find_wrapper_tower_collapses(index, subtrees, siblings)
-        shadow_enum_strategies = _find_shadow_enum_strategy_collapses(index, subtrees, siblings)
-        hollow_enum_collapses = _find_hollow_enum_collapses(index, subtrees, siblings)
-        stateful_leaf_enum_collapses = _find_stateful_leaf_enum_collapses(
-            index,
-            subtrees,
-            siblings,
-            excluded_base_fqns=frozenset(he.cls_fqn for he in hollow_enum_collapses),
+        phantom_abc_collapses = timer.measure(
+            "phantom_abc_collapses",
+            lambda: _find_phantom_abc_collapses(index, subtrees, siblings),
         )
-        hollow_subclass_collapses = _find_hollow_subclass_collapses(index, subtrees, siblings)
-        enum_switch_pushes = _find_enum_switch_pushes(index, subtrees, siblings)
+        single_consumer_collapses = timer.measure(
+            "single_consumer_collapses",
+            lambda: _find_single_consumer_collapses(index, subtrees, siblings),
+        )
+        namespace_class_collapses = timer.measure(
+            "namespace_class_collapses",
+            lambda: _find_namespace_class_collapses(index, subtrees, siblings),
+        )
+        single_caller_wrappers = timer.measure(
+            "single_caller_wrappers",
+            lambda: _find_single_caller_wrapper_collapses(index, subtrees, siblings),
+        )
+        wrapper_tower_collapses: list[WrapperTowerCollapseRow] = []
+        shadow_enum_strategies = timer.measure(
+            "shadow_enum_strategies",
+            lambda: _find_shadow_enum_strategy_collapses(index, subtrees, siblings),
+        )
+        hollow_enum_collapses = timer.measure(
+            "hollow_enum_collapses",
+            lambda: _find_hollow_enum_collapses(index, subtrees, siblings),
+        )
+        stateful_leaf_enum_collapses = timer.measure(
+            "stateful_leaf_enum_collapses",
+            lambda: _find_stateful_leaf_enum_collapses(
+                index,
+                subtrees,
+                siblings,
+                excluded_base_fqns=frozenset(he.cls_fqn for he in hollow_enum_collapses),
+            ),
+        )
+        hollow_subclass_collapses = timer.measure(
+            "hollow_subclass_collapses",
+            lambda: _find_hollow_subclass_collapses(index, subtrees, siblings),
+        )
+        enum_switch_pushes = timer.measure(
+            "enum_switch_pushes",
+            lambda: _find_enum_switch_pushes(index, subtrees, siblings),
+        )
         phantom_specs = frozenset(
             f"{ph.file_path}:{ph.local_qualname}" for ph in phantom_abc_collapses
         )
-        dead_classes = _find_dead_classes(
-            index,
-            subtrees,
-            siblings,
-            sibling_catalog=sibling_catalog,
-            dead_module_names=frozenset(d.module_name for d in dead_modules),
-            excluded_specs=phantom_specs,
+        dead_classes = timer.measure(
+            "dead_classes",
+            lambda: _find_dead_classes(
+                index,
+                subtrees,
+                siblings,
+                sibling_catalog=sibling_catalog,
+                dead_module_names=frozenset(d.module_name for d in dead_modules),
+                excluded_specs=phantom_specs,
+            ),
         )
-        dead_private_methods = _find_dead_private_methods(
-            index,
-            subtrees,
-            siblings,
-            dead_module_names=frozenset(d.module_name for d in dead_modules),
-            excluded_specs=phantom_specs,
+        dead_private_methods = timer.measure(
+            "dead_private_methods",
+            lambda: _find_dead_private_methods(
+                index,
+                subtrees,
+                siblings,
+                dead_module_names=frozenset(d.module_name for d in dead_modules),
+                excluded_specs=phantom_specs,
+            ),
         )
-        dispatch_switches = _find_dispatch_switches(index, subtrees)
+        dispatch_switches = timer.measure(
+            "dispatch_switches",
+            lambda: _find_dispatch_switches(index, subtrees),
+        )
 
         zero_caller_list: tuple[ZeroCallerCapabilityMethod, ...] = ()
         hand_wired_list: tuple[AdoptionCells, ...] = ()
@@ -5661,9 +5761,13 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         bypasses: list[BypassRoot] = []
         family_generators: list[ArchitecturalGeneratorRow] = []
         singledispatch_matrices: list[SingledispatchMatrixRow] = []
-        monoliths = []
+        monoliths: list[LargeModuleRow] = []
 
         if not fast_only:
+            wrapper_tower_collapses = timer.measure(
+                "wrapper_tower_collapses",
+                lambda: _find_wrapper_tower_collapses(index, subtrees, siblings),
+            )
             adopt_ns = argparse.Namespace(
                 root=str(index.root),
                 consumer_subtrees=list(subtrees),
@@ -5714,7 +5818,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 key=lambda mrow: (-mrow.estimated_removable_loc, -mrow.score, mrow.location),
             )
             suppressed_motif_count = len(all_motif_clusters) - len(motif_clusters)
-            pure_forwarders = _find_pure_forwarders(index, subtrees, siblings)
+            pure_forwarders = timer.measure("pure_forwarders", lambda: _find_pure_forwarders(index, subtrees, siblings))
             scoped_classes = [
                 record
                 for record in index.classes_by_fqn.values()
@@ -5731,13 +5835,11 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 )
                 if block.estimated_net_loc <= -6
             ]
-            dto_overlaps = find_dto_overlap_clusters(index, subtrees, target_filter="")
-            converter_chains = find_converter_chains(index, subtrees, target_filter="")
-            parallel_class_merges = _find_parallel_class_merges(
-                index, subtrees, siblings, dto_overlaps, converter_chains
-            )
-            bypasses, family_generators = _collect_family_tax_and_bypasses(index, subtrees)
-            monoliths = _find_top_monoliths(index, subtrees, min_lines=min_lines)
+            dto_overlaps = timer.measure("dto_overlaps", lambda: find_dto_overlap_clusters(index, subtrees, target_filter=""))
+            converter_chains = timer.measure("converter_chains", lambda: find_converter_chains(index, subtrees, target_filter=""))
+            parallel_class_merges = timer.measure("parallel_class_merges", lambda: _find_parallel_class_merges(index, subtrees, siblings, dto_overlaps, converter_chains))
+            bypasses, family_generators = timer.measure("family_tax_and_bypasses", lambda: _collect_family_tax_and_bypasses(index, subtrees))
+            monoliths = timer.measure("monoliths", lambda: _find_top_monoliths(index, subtrees, min_lines=min_lines))
 
         parallel_paths_cmd = ParallelPathsQueryVerb.example_command(
             root_override=str(index.root), in_subtrees=tuple(args.in_subtrees),
@@ -6513,6 +6615,18 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         )
         lines.append(f"  {fast_chain_cmd}")
 
+        ranked_timings = timer.ranked()
+        if bool(args.timing) and ranked_timings:
+            top_phases = ", ".join(
+                f"{item.phase}={item.elapsed_ms / 1000.0:.2f}s"
+                for item in ranked_timings[:6]
+            )
+            mode_label = "fast (auto-bounded)" if auto_bounded else ("fast" if fast_only else "full")
+            print(
+                f"[nra query leverage] mode={mode_label} total={timer.total_ms() / 1000.0:.2f}s "
+                f"top phases: {top_phases}",
+                file=sys.stderr,
+            )
         return QueryResult.from_lines(
             lines,
             {
@@ -6580,5 +6694,9 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 },
                 "monoliths": [row.to_payload() for row in shown.take(monoliths)],
                 "monolith_shapes": {shape.__name__: len(members) for shape, members in module_groups.items()},
+                "mode": "fast" if fast_only else "full",
+                "auto_bounded": auto_bounded,
+                "total_resolve_ms": round(timer.total_ms(), 1),
+                "phase_timings_ms": [{"phase": item.phase, "elapsed_ms": round(item.elapsed_ms, 1)} for item in timer.ranked()],
             },
         )

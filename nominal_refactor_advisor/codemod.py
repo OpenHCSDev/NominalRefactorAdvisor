@@ -41,6 +41,7 @@ from nominal_refactor_advisor.refactors.module_move_registration_wiring import (
 )
 from nominal_refactor_advisor.refactors.target_deletion import (
     DeleteTargetOperation as DeleteTargetOperation,
+    DeleteUnusedDeclarationOperation as DeleteUnusedDeclarationOperation,
 )
 from nominal_refactor_advisor.refactors.declaration_operations import (
     DeclarationDecoratorsPayload as DeclarationDecoratorsPayload,
@@ -328,6 +329,8 @@ from nominal_refactor_advisor.codemod_cli import (
     cutover_module as cutover_module,
     cutover_module_operation as cutover_module_operation,
     delete_unused_base as delete_unused_base,
+    delete_unused_declaration as delete_unused_declaration,
+    delete_unused_declaration_operation as delete_unused_declaration_operation,
     delete_unused_base_operation as delete_unused_base_operation,
     add_parameter_operation as add_parameter_operation,
     dissolve_module as dissolve_module,
