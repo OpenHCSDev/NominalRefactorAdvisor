@@ -388,14 +388,15 @@ class LoopRunner:
     assert "histories" in loop_match.live_outs
     assert any("loop header" in d or "only _forward_greedy" in d for d in loop_match.divergent_branches)
 
-    # `query leverage` keeps `[preview proved]` applied removals strictly ABOVE unproved `[needs design]`
-    # gross shared-work spans, and emits measured_net_loc / estimated_net_loc ONLY on proved items (84610).
+    # `query leverage` ranks by estimated -net LOC first (so high-LOC `[needs design]` architectural
+    # targets rank above smaller `[preview proved]` codemods), while emitting measured_net_loc /
+    # estimated_net_loc ONLY on proved items.
     assert run_query_argv(["leverage", "--json", str(tmp_path)]) == 0
     lev_payload = json.loads(capsys.readouterr().out)
     targets = lev_payload["collapse_targets"]
     sd_idx = next(i for i, t in enumerate(targets) if t["kind"] == "singledispatch_matrix")
     conv_idx = next(i for i, t in enumerate(targets) if t["kind"] == "converter_chain" and t["executable"])
-    assert conv_idx < sd_idx
+    assert sd_idx < conv_idx
     assert targets[sd_idx]["estimated_net_loc"] is None
     assert targets[sd_idx]["gross_shared_work_loc"] > 0
     assert targets[sd_idx]["readiness"] == "needs design"

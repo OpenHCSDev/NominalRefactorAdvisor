@@ -589,14 +589,12 @@ class NetNegativeCollapseItem(CollapseImpactRow):
     def readiness_label(self) -> str:
         return "preview proved" if self.executable else "needs design"
 
-    def rank_key(self) -> tuple[bool, bool, int, int, int, str]:
-        impact = max(-self.estimated_net_loc, 0) + 25 * max(-self.net_classes, 0)
+    def rank_key(self) -> tuple[bool, int, int, bool, str]:
         return (
-            not self.executable,
             bool(self.sibling_refs),
-            -impact,
             self.estimated_net_loc,
             self.net_classes,
+            self.executable,
             self.title,
         )
 
@@ -4579,7 +4577,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             if verb not in allowed_verbs or -net_loc < min_loc or step in seen:
                 return
             seen.add(step)
-            impact = max(-net_loc, 0) + 12 * max(-net_classes, 0) + confidence_bonus
+            impact = max(-net_loc, 0) + confidence_bonus
             candidates.append((phase_order, impact, net_loc, net_classes, verb, step))
 
         # Phase 0: Whole dead-module deletions and empty/re-export dissolutions.
@@ -4837,7 +4835,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
 
         # Pick the highest-leverage candidates across all phases, then order fast collapses
         # and hoists first (`collapse-*`/`merge-*` -> `extract-mixin` -> `delete-member` -> `inline-forwarder`).
-        candidates.sort(key=lambda item: (-item[1], item[2], item[0], item[5]))
+        candidates.sort(key=lambda item: (item[2], item[3], -item[1], item[0], item[5]))
         selected = sorted(
             limit.take(candidates),
             key=lambda item: (item[0], -item[1], item[5]),
@@ -5483,6 +5481,41 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 f"zero-caller suitcase (subclasses={zero_row.subclass_count})",
                 adoption_cmd,
             )
+        for root in bypasses:
+            bypass_count = sum(len(leaf.bypasses) for leaf in root.leaves)
+            est_loc = max(len(root.leaves), bypass_count) * 10
+            base_rec = index.classes_by_fqn.get(root.base)
+            root_loc = (
+                f"{index.relpath(index.module_source_path(base_rec.owner_module))}:{base_rec.start_line}"
+                if base_rec is not None
+                else root.leaves[0].location
+            )
+            examples = ", ".join(leaf.leaf.rsplit(".", 1)[-1] for leaf in root.leaves[:3])
+            _add_collapse(
+                "impl13_leaf_family",
+                f"{root.base.rsplit('.', 1)[-1]} ({len(root.leaves)} bypass leaves)",
+                root_loc,
+                -est_loc,
+                0,
+                f"IMPL-13 MRO bypass family ({len(root.leaves)} leaf pairs; examples=[{examples}])",
+                MroQueryVerb.example_command(
+                    targets=(root.base,), root_override=str(index.root)
+                ),
+                executable=False,
+            )
+        for row in method_clusters:
+            sig = f"{row.method}({', '.join(row.params)})"
+            contract_loc = row.members[0][1] if row.members else str(index.root)
+            _add_collapse(
+                "unrooted_contract",
+                sig,
+                contract_loc,
+                -row.estimated_removable_loc,
+                0,
+                f"unrooted contract across {row.member_count} disjoint classes ({row.module_count} modules)",
+                row.codemod_hint or parallel_paths_cmd,
+                executable=False,
+            )
         collapse_items.sort(key=NetNegativeCollapseItem.rank_key)
 
         zoom_out_root = _suggest_zoom_out_root(index.root, subtrees)
@@ -5570,14 +5603,26 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             )
 
         shown = limit.or_first(1000)
-        exec_total = sum(1 for item in collapse_items if item.executable)
-        spec_total = len(collapse_items) - exec_total
-        shown_collapse = shown.take(collapse_items)
+        with_flags = "".join(f" --with {root}" for root in explicit_with_roots)
+        fast_chain_cmd = (
+            f"nra query leverage {index.root}{with_flags} --emit-chain --fast-only "
+            f"| nra codemod chain --root {index.root}{with_flags} --skip-unproved --plan -"
+        )
+        design_items = [item for item in collapse_items if not item.executable]
+        proved_items = [item for item in collapse_items if item.executable]
+        exec_total = len(proved_items)
+        spec_total = len(design_items)
+        proved_total_net_loc = sum(item.estimated_net_loc for item in proved_items)
+        proved_total_net_cls = sum(item.net_classes for item in proved_items)
+        proved_headline_min_loc = 50
+        proved_headline_items = [
+            item for item in proved_items if -item.estimated_net_loc >= proved_headline_min_loc
+        ][:3]
         lines.append("")
         lines.append(
             f"1. NET-NEGATIVE COLLAPSE TARGETS — DO THESE FIRST "
-            f"(ranked by family impact; {len(collapse_items)} total: "
-            f"{exec_total} preview proved, {spec_total} needs design):"
+            f"(ranked by -net LOC, -cls tiebreaker; {len(collapse_items)} total: "
+            f"{spec_total} needs design, {exec_total} preview proved):"
         )
 
         def _render_collapse_row(item: NetNegativeCollapseItem) -> None:
@@ -5615,8 +5660,20 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             )
             lines.append(f"      {action_label}: {item.next_command}")
 
-        for item in shown_collapse:
-            _render_collapse_row(item)
+        if fast_only:
+            for item in shown.take(collapse_items):
+                _render_collapse_row(item)
+        else:
+            for item in shown.take(design_items):
+                _render_collapse_row(item)
+            if proved_items:
+                cls_summary = f", {proved_total_net_cls:+d} cls" if proved_total_net_cls < 0 else ""
+                lines.append(
+                    f"  [preview proved] {exec_total} preview-proved fast target(s) "
+                    f"(~{proved_total_net_loc:+d} total net LOC{cls_summary}) -> {fast_chain_cmd}"
+                )
+                for item in proved_headline_items:
+                    _render_collapse_row(item)
 
         lines.append("")
         lines.append(
@@ -5704,15 +5761,11 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                     lines.append(f"    {monolith.lines:5d}L ({monolith.declarations:3d} decls, {monolith.scc_count} SCCs, {len(monolith.class_names)} classes) {monolith.file}")
                 lines.append(f"    Next: {members[0].next_command(index.root)}")
         lines.append("")
-        with_flags = "".join(f" --with {root}" for root in explicit_with_roots)
         chain_section_num = 3 if fast_only else 7
         lines.append(
             f"{chain_section_num}. MEGA-BATCH COLLAPSE CHAIN (simultaneous waves + sequential fixpoint rounds):"
         )
-        lines.append(
-            f"  nra query leverage {index.root}{with_flags} --emit-chain --fast-only "
-            f"| nra codemod chain --root {index.root}{with_flags} --skip-unproved --plan -"
-        )
+        lines.append(f"  {fast_chain_cmd}")
 
         return QueryResult.from_lines(
             lines,
@@ -5730,6 +5783,14 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 "subtree_depleted": subtree_depleted,
                 "suggested_parent_root": str(zoom_out_root) if zoom_out_root is not None else "",
                 "collapse_targets": [item.to_payload() for item in shown.take(collapse_items)],
+                "preview_proved_rollup": {
+                    "count": exec_total,
+                    "total_estimated_net_loc": proved_total_net_loc,
+                    "total_net_classes": proved_total_net_cls,
+                    "headline_min_loc": proved_headline_min_loc,
+                    "headline_targets": [item.to_payload() for item in proved_headline_items],
+                    "chain_command": fast_chain_cmd,
+                },
                 "dead_modules": [row.to_payload() for row in shown.take(dead_modules)],
                 "thin_module_inlines": [row.to_payload() for row in shown.take(thin_module_inlines)],
                 "dead_classes": [row.to_payload() for row in shown.take(dead_classes)],
