@@ -1762,6 +1762,143 @@ class RetargetReexportsOperation(RepositorySourceReprovedOperation):
         BooleanPayloadValueCodec(),
         default=True,
     )
+    destination_owner: str | None = codemod_payload_field(
+        OptionalStringPayloadValueCodec(),
+        default=None,
+    )
+
+    @staticmethod
+    def _resolve_module_or_file(
+        snapshot: CodemodSourceSnapshot,
+        spec: str,
+    ) -> str | None:
+        by_module = snapshot.module_import_graph.unique_source_file_for_module_name(spec)
+        if by_module is not None:
+            return by_module.file_path
+        matches = SourcePathResolutionAuthority(
+            requested_path=spec,
+            candidate_set=SourcePathCandidateSet.from_paths(snapshot.source_file_paths),
+        ).matching_paths()
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            raise ValueError(
+                f"destination_owner {spec!r} resolved to multiple indexed source files: {matches!r}"
+            )
+        return None
+
+    @classmethod
+    def _resolve_explicit_owner_spec(
+        cls,
+        snapshot: CodemodSourceSnapshot,
+        raw_spec: str,
+    ) -> tuple[str, str | None]:
+        spec = raw_spec.strip()
+        if not spec:
+            raise ValueError("destination_owner cannot be empty")
+        if ":" in spec:
+            owner_spec, explicit_symbol = spec.rsplit(":", 1)
+            if not explicit_symbol.isidentifier():
+                raise ValueError(
+                    f"destination_owner {raw_spec!r} has invalid symbol name {explicit_symbol!r}"
+                )
+            resolved = cls._resolve_module_or_file(snapshot, owner_spec.strip())
+            if resolved is None:
+                raise ValueError(
+                    f"destination_owner {raw_spec!r} did not resolve to a unique scanned module or file"
+                )
+            return resolved, explicit_symbol
+        direct = cls._resolve_module_or_file(snapshot, spec)
+        if direct is not None:
+            return direct, None
+        if "." in spec:
+            module_part, symbol_part = spec.rsplit(".", 1)
+            if symbol_part.isidentifier():
+                resolved = cls._resolve_module_or_file(snapshot, module_part)
+                if resolved is not None:
+                    return resolved, symbol_part
+        raise ValueError(
+            f"destination_owner {raw_spec!r} did not resolve to a unique scanned module or file"
+        )
+
+    @staticmethod
+    def _resolve_explicit_destination_target(
+        snapshot: CodemodSourceSnapshot,
+        source_path: str,
+        name: str,
+        dest_path: str,
+        target_symbol: str,
+    ) -> tuple[str, str]:
+        if dest_path == source_path:
+            raise ValueError(
+                f"cannot retarget {name!r} from {source_path!r} to itself"
+            )
+        dest_imports, dest_declared = _module_binding_surface(snapshot, dest_path)
+        if target_symbol in dest_declared:
+            return dest_path, target_symbol
+        dest_binding = dest_imports.get(target_symbol)
+        if dest_binding is not None:
+            _kind, owner_module, owner_symbol = _resolve_canonical_import_signature(
+                snapshot, dest_binding[0]
+            )
+            if owner_symbol:
+                owner_file = snapshot.module_import_graph.unique_source_file_for_module_name(
+                    owner_module
+                )
+                if owner_file is not None and owner_file.file_path != source_path:
+                    return owner_file.file_path, owner_symbol
+        raise ValueError(
+            f"cannot retarget {name!r} to {dest_path!r}: {target_symbol!r} is not declared there"
+        )
+
+    def _resolve_explicit_owner_targets(
+        self,
+        snapshot: CodemodSourceSnapshot,
+        source_path: str,
+        explicit_names: tuple[str, ...],
+        imports_by_bound: Mapping[str, tuple[tuple[str, str, str], ModuleImportScope]],
+        declared_names: frozenset[str],
+    ) -> tuple[dict[str, str], dict[str, str], dict[str, ModuleImportScope]]:
+        assert self.destination_owner is not None
+        dest_path, dest_symbol = self._resolve_explicit_owner_spec(
+            snapshot, self.destination_owner
+        )
+        if explicit_names:
+            if dest_symbol is not None and len(explicit_names) != 1:
+                raise ValueError(
+                    f"destination_owner {self.destination_owner!r} specifies symbol {dest_symbol!r}, "
+                    f"which cannot map multiple candidate_names {explicit_names!r}"
+                )
+            target_names = explicit_names
+        elif dest_symbol is not None:
+            target_names = (dest_symbol,)
+        else:
+            raise ValueError(
+                f"destination_owner {self.destination_owner!r} requires explicit candidate_names "
+                "or a symbol suffix (`module:Symbol` or `module.Symbol`)"
+            )
+        owners: dict[str, str] = {}
+        destination_names: dict[str, str] = {}
+        scopes: dict[str, ModuleImportScope] = {}
+        for name in target_names:
+            if name in declared_names:
+                raise ValueError(
+                    f"cannot retarget {name!r} from {source_path!r}: declared locally, not a re-export"
+                )
+            owner_path, owner_symbol = self._resolve_explicit_destination_target(
+                snapshot,
+                source_path,
+                name,
+                dest_path,
+                dest_symbol or name,
+            )
+            owners[name] = owner_path
+            if owner_symbol != name:
+                destination_names[name] = owner_symbol
+            binding = imports_by_bound.get(name)
+            if binding is not None:
+                scopes[name] = binding[1]
+        return owners, destination_names, scopes
 
     def _resolve_reexport_owners(
         self,
@@ -1770,6 +1907,14 @@ class RetargetReexportsOperation(RepositorySourceReprovedOperation):
     ) -> tuple[dict[str, str], dict[str, str], dict[str, ModuleImportScope]]:
         imports_by_bound, declared_names = _module_binding_surface(snapshot, source_path)
         explicit_names = tuple(dict.fromkeys(self.candidate_names))
+        if self.destination_owner is not None:
+            return self._resolve_explicit_owner_targets(
+                snapshot,
+                source_path,
+                explicit_names,
+                imports_by_bound,
+                declared_names,
+            )
         target_names = explicit_names if explicit_names else tuple(imports_by_bound)
         graph = snapshot.module_import_graph
         owners: dict[str, str] = {}
@@ -1786,7 +1931,8 @@ class RetargetReexportsOperation(RepositorySourceReprovedOperation):
             if binding is None:
                 if explicit_names:
                     raise ValueError(
-                        f"cannot retarget {name!r} from {source_path!r}: not a top-level import"
+                        f"cannot retarget {name!r} from {source_path!r}: not a top-level import "
+                        "(pass --to <module-or-file> to retarget an already-broken import)"
                     )
                 continue
             sig, scope = binding
