@@ -8,7 +8,6 @@ import argparse
 from pathlib import Path
 
 from nominal_refactor_advisor.codemod import (
-    ClassFrameProjection,
     GitClassDecorationBindingSource,
     GitDeclarationSource,
     GitGeneratedBindingFamily,
@@ -20,6 +19,7 @@ from nominal_refactor_advisor.codemod import (
     RecordedGitGeneratedClassMove,
     run_codemod,
 )
+from tools.p115_generation_inputs import ROOT_CONFIG_GENERATOR, SECTION_CONFIG_GENERATOR
 
 
 def main() -> None:
@@ -64,16 +64,10 @@ def main() -> None:
     after_support = GitModuleSource(
         str(args.after_support_repository), args.after_support_revision, "src/polystore/config.py"
     )
-    root_projection = ClassFrameProjection(
-        producer_local="new_class", export_local="lazy_global_class", registration_local="target_class"
-    )
-    section_projection = ClassFrameProjection(
-        producer_local="actual_cls", export_local="lazy_class", registration_local="target_config_class"
-    )
-    root_generator = GitGeneratorFunction(generator_module, "_inject_multiple_fields_into_dataclass")
-    section_generator = GitGeneratorFunction(
-        generator_module, "create_global_default_decorator.global_default_decorator.decorator"
-    )
+    root_projection = ROOT_CONFIG_GENERATOR.projection
+    section_projection = SECTION_CONFIG_GENERATOR.projection
+    root_generator = GitGeneratorFunction(generator_module, ROOT_CONFIG_GENERATOR.qualname)
+    section_generator = GitGeneratorFunction(generator_module, SECTION_CONFIG_GENERATOR.qualname)
     selections = (
         ("PipelineConfig", GitDeclarationSource(before, "GlobalPipelineConfig"), after_root, root_generator, root_projection),
         ("LazySourceBindingsConfig", GitDeclarationSource(before, "SourceBindingsConfig"), after_section, section_generator, section_projection),

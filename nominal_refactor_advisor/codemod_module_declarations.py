@@ -409,6 +409,11 @@ class ModuleSymbolTable:
     module: ast.Module
 
     @classmethod
+    def from_parsed_module(cls, parsed: ParsedModule) -> Self:
+        """Project a parsed module through this symbol table's constructor."""
+        return cls(file_path=parsed.file_path, source=parsed.source, module=parsed.module)
+
+    @classmethod
     def indexed(cls, sources: Any, file_path: str) -> Self:
         """The table of one indexed module, read from the snapshot that parsed it."""
 

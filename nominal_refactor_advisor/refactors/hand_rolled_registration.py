@@ -20,7 +20,6 @@ import importlib.util
 import itertools
 from abc import ABC, abstractmethod
 from collections import defaultdict
-from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import ClassVar
 
@@ -1014,19 +1013,7 @@ class HandRolledRegistrationFindingRecipeSynthesizer(
             )
         class_loc = finding.evidence[0]
         snapshot = context.execution_snapshot()
-        enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(
-            class_loc.file_path,
-            class_loc.line,
-            class_loc.line,
-        )
-        target = (
-            SourceRewriteTarget(target_id=enclosing.target_id)
-            if enclosing is not None
-            else SourceRewriteTarget(
-                file_path=class_loc.file_path,
-                target_qualname=class_loc.symbol,
-            )
-        )
+        target = SourceRewriteTarget.from_evidence(snapshot.source_index, class_loc)
         try:
             proof = _prove_hand_rolled_registration(snapshot, target)
             operation = MigrateHandRolledRegistrationOperation(target=target)

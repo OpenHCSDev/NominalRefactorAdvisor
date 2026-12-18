@@ -1311,19 +1311,7 @@ class ManualWireCodecDetector(
         _class_name, method_name = match.group(1), match.group(2)
         loc = finding.evidence[0]
         snapshot = context.execution_snapshot()
-        enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(
-            loc.file_path,
-            loc.line,
-            loc.line,
-        )
-        target = (
-            SourceRewriteTarget(target_id=enclosing.target_id)
-            if enclosing is not None
-            else SourceRewriteTarget(
-                file_path=loc.file_path,
-                target_qualname=loc.symbol,
-            )
-        )
+        target = SourceRewriteTarget.from_evidence(snapshot.source_index, loc)
         try:
             proof = _prove_manual_wire_codec(snapshot, target, method_name)
             operation = DeriveWireRecordOperation(

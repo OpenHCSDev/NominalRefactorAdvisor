@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import ClassVar
 
-from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
+from nominal_refactor_advisor.class_index import CompactIndexedClass
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_payload import (
     PayloadRecordValueCodec,
@@ -750,19 +750,7 @@ class SubclassLookupFamilyFindingRecipeSynthesizer(
         _root_name, lookup_method_name = full_symbol.rsplit(".", 1)
         class_loc = finding.evidence[0]
         snapshot = context.execution_snapshot()
-        enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(
-            class_loc.file_path,
-            class_loc.line,
-            class_loc.line,
-        )
-        target = (
-            SourceRewriteTarget(target_id=enclosing.target_id)
-            if enclosing is not None
-            else SourceRewriteTarget(
-                file_path=class_loc.file_path,
-                target_qualname=class_loc.symbol,
-            )
-        )
+        target = SourceRewriteTarget.from_evidence(snapshot.source_index, class_loc)
         try:
             proof = SubclassLookupToDeclaredFamilyProof.proved(
                 snapshot,

@@ -12,6 +12,7 @@ from typing import (
 from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex
 from nominal_refactor_advisor.codemod_payload import (
     BooleanPayloadValueCodec,
+    ClassNamedDiscriminatorMixin,
     DiscriminatedPayloadRecord,
     OptionalStringArrayPayloadValueCodec,
     PayloadRecordArrayValueCodec,
@@ -33,10 +34,6 @@ from nominal_refactor_advisor.json_reports import (
     json_report_property,
 )
 from nominal_refactor_advisor.models import RefactorFinding
-from nominal_refactor_advisor.registry_identity import (
-    DEFAULT_REGISTRY_KEY_ATTRIBUTE,
-    suffix_trimmed_class_name_registry_key,
-)
 from nominal_refactor_advisor.source_index import (
     AstTargetDigest,
     AstTargetNodeKind,
@@ -45,21 +42,17 @@ from nominal_refactor_advisor.source_index import (
 
 
 @dataclass(frozen=True)
-class CodemodTargetSelector(DiscriminatedPayloadRecord, metaclass=AutoRegisterMeta):
+class CodemodTargetSelector(
+    ClassNamedDiscriminatorMixin,
+    DiscriminatedPayloadRecord,
+    metaclass=AutoRegisterMeta,
+):
     """Semantic selector that resolves to source-index target ids."""
 
     __registry__: ClassVar[dict[str, type[CodemodTargetSelector]]] = {}
-    __registry_key__ = DEFAULT_REGISTRY_KEY_ATTRIBUTE
-    __key_extractor__ = staticmethod(suffix_trimmed_class_name_registry_key)
-    __skip_if_no_key__ = True
     registry_key_suffix: ClassVar[str] = "Selector"
-    registry_key: ClassVar[str]
     discriminator_field_name: ClassVar[str] = "selector"
     discriminator_label: ClassVar[str] = "target selector"
-
-    @classmethod
-    def discriminator_key(cls) -> str:
-        return cls.registry_key
 
     def select(self, context: CodemodSelectorContext) -> CodemodTargetSelection:
         return CodemodTargetSelection(self.target_ids(context))

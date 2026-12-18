@@ -25,7 +25,23 @@ from nominal_refactor_advisor.json_reports import (
     declared_dataclass_field,
     json_report_object,
 )
+from nominal_refactor_advisor.registry_identity import (
+    RegistryProtocolMixin,
+    suffix_trimmed_class_name_registry_key,
+)
 from nominal_refactor_advisor.source_location import SourceLineReference
+
+
+class ClassNamedDiscriminatorMixin(RegistryProtocolMixin):
+    """Class-name registry keys used as payload discriminators."""
+
+    __key_extractor__ = suffix_trimmed_class_name_registry_key
+    registry_key: ClassVar[str]
+
+    @classmethod
+    def discriminator_key(cls) -> str:
+        return cls.registry_key
+
 
 PayloadOwnerT = TypeVar("PayloadOwnerT")
 PayloadValueT = TypeVar("PayloadValueT")
