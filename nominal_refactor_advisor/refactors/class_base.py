@@ -564,6 +564,13 @@ class _PrunedDescendantTarget:
             if base_symbol != hoisted_symbol
         )
 
+    def specialized_hoisted_base_items(self, hoisted_symbol: str) -> tuple[str, ...]:
+        return tuple(
+            item
+            for item, base_symbol in zip(self.header.base_items, self.base_symbols, strict=True)
+            if base_symbol == hoisted_symbol and "[" in item
+        )
+
     def relocated_base_items(
         self,
         *,
@@ -1445,10 +1452,24 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
                 default_rationale=f"Import hoisted base {hoisted_class.name!r}.",
             )
         )
+        specialized_items = tuple(
+            dict.fromkeys(
+                item
+                for pruned in pruned_targets
+                for item in pruned.specialized_hoisted_base_items(hoisted_symbol)
+            )
+        )
+        if len(specialized_items) > 1:
+            raise NeedsInput(
+                f"Hoisting {hoisted_class.name!r} onto {target_class.qualname!r} found conflicting "
+                f"generic specializations across descendants: {', '.join(specialized_items)}",
+                NeededInput.PROOF,
+            )
+        hoisted_base_item = specialized_items[0] if specialized_items else hoisted_class.name
         new_target_base_items = (
-            (hoisted_class.name, *target_header.base_items)
+            (hoisted_base_item, *target_header.base_items)
             if self.prepend
-            else (*target_header.base_items, hoisted_class.name)
+            else (*target_header.base_items, hoisted_base_item)
         )
         verdicts = snapshot.class_overlap_verdicts
         class_index = verdicts.class_index
@@ -1521,9 +1542,9 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
             )
         else:
             new_target_header = (
-                target_header.with_prepended_base(hoisted_class.name)
+                target_header.with_prepended_base(hoisted_base_item)
                 if self.prepend
-                else target_header.with_added_base(hoisted_class.name)
+                else target_header.with_added_base(hoisted_base_item)
             )
         target_header_edits = (
             self._same_file_relocation_edits(

@@ -6510,6 +6510,11 @@ def _compact_indexed_classes(
     )
     module_type_vars = (
         frozenset(_module_type_variable_names(parsed_module))
+        | frozenset(
+            alias_name
+            for alias_name, alias_rhs in _module_type_aliases(parsed_module)
+            if not any(marker in alias_rhs for marker in ("ClassVar", "InitVar", "KW_ONLY"))
+        )
         if include_body_facets
         else frozenset()
     )

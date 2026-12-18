@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from ..module_node_index import ModuleNodeIndex
+
 import ast
 import functools
 from abc import ABC, abstractmethod
@@ -18,6 +20,7 @@ from nominal_refactor_advisor.ast_projection import (
     ShallowAstNodeProbe,
     StatementValues,
 )
+from nominal_refactor_advisor.foreign_family import AttributeAccess, NameExpression
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.audit.family import Family
 from nominal_refactor_advisor.case_root import Case
@@ -1048,6 +1051,33 @@ def _class_opts_out_of_declared_family_registration(class_node: ast.ClassDef) ->
     )
 
 
+def _symbol_discovered_via_subclasses(
+    context: CodemodSelectorContext,
+    ancestor_symbol: str,
+) -> bool:
+    """True when any module in the repository reads `.__subclasses__` on `ancestor_symbol`."""
+
+    short_name = ancestor_symbol.rpartition(".")[2]
+    if not short_name:
+        return False
+    snapshot = context.execution_snapshot()
+    for parsed in snapshot.parsed_modules:
+        if "__subclasses__" not in parsed.source:
+            continue
+        index = parsed.fact(ModuleNodeIndex)
+        for attr in index.attributes_by_attr.get("__subclasses__", ()):
+            value = attr.value
+            for name in NameExpression.within((value,)):
+                if name.id == short_name:
+                    return True
+                if name.id in {"cls", "self"} and parsed.module_name == ancestor_symbol.rpartition(".")[0]:
+                    return True
+            for receiver_attr in AttributeAccess.within((value,)):
+                if receiver_attr.attr == short_name:
+                    return True
+    return False
+
+
 def _class_has_import_time_registration(
     context: CodemodSelectorContext,
     source_module: ParsedModule,
@@ -1058,16 +1088,25 @@ def _class_has_import_time_registration(
     if _class_opts_out_of_declared_family_registration(class_node):
         return False
     symbol = f"{source_module.module_name}.{class_node.name}"
+    order, linearized_ok = _linearized_or_direct_bases(context, symbol)
+    subclasses_discovered_ancestors = frozenset(
+        anc_symbol
+        for anc_symbol in order
+        if (moved_class_defs_by_symbol is None or anc_symbol not in moved_class_defs_by_symbol)
+        and _symbol_discovered_via_subclasses(context, anc_symbol)
+    )
     has_registration = (
         _metaclass_declares_registration(context, source_module, class_node)
         or _symbol_declares_registration(context, symbol)
+        or bool(subclasses_discovered_ancestors)
     )
     if not has_registration:
         return False
     if moved_class_defs_by_symbol is None:
         return True
-    order, linearized_ok = _linearized_or_direct_bases(context, symbol)
     if not order:
+        return True
+    if subclasses_discovered_ancestors:
         return True
     class_index = context.execution_snapshot().class_overlap_verdicts.class_index
     moved_ancestors: list[ast.ClassDef] = []

@@ -21,7 +21,7 @@ import textwrap
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from functools import cached_property
-from typing import Self
+from typing import cast, Self
 
 from nominal_refactor_advisor.codemod_payload import (
     RequiredStringPayloadValueCodec,
@@ -39,7 +39,13 @@ from nominal_refactor_advisor.codemod_source_edits import (
 )
 from nominal_refactor_advisor.ast_tools import ParsedModule, is_docstring_statement
 from nominal_refactor_advisor.codemod_statement_source import AttachedCommentDeletionSource
-from nominal_refactor_advisor.foreign_family import FunctionDefinition, NameExpression, StarredArgument
+from nominal_refactor_advisor.foreign_family import (
+    AssignmentStatement,
+    AttributeAccess,
+    FunctionDefinition,
+    NameExpression,
+    StarredArgument,
+)
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.answered_method import TypedReceiver, name_arguments
@@ -69,6 +75,51 @@ class RemainingRead:
 class DeletedMember(FamilyMember):
     """A member of a class family, deleted from every family class that declares it."""
 
+
+    @staticmethod
+    def _writes_self_member(
+        assignment: AssignmentStatement,
+        self_name: str,
+        member_name: str,
+    ) -> bool:
+        if len(assignment.targets) != 1:
+            return False
+        target = assignment.targets[0]
+        for attr in AttributeAccess.within((target,)):
+            if attr.attr != member_name:
+                return False
+            return any(name.id == self_name for name in NameExpression.within((attr.value,)))
+        return False
+
+    @classmethod
+    def _init_instance_writes(
+        cls,
+        body: ast.ClassDef,
+        member_name: str,
+    ) -> tuple[tuple[ast.FunctionDef | ast.AsyncFunctionDef, tuple[ast.Assign | ast.AnnAssign, ...]], ...]:
+        """Return ``(__init__ FunctionDef, (self.<member> write stmts...))`` pairs declared directly on ``body``."""
+        found: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, tuple[ast.Assign | ast.AnnAssign, ...]]] = []
+        for stmt in FunctionDefinition.within(body.body):
+            if stmt.name != "__init__":
+                continue
+            if not stmt.args.args:
+                continue
+            self_name = stmt.args.args[0].arg
+            writes = tuple(
+                cast(ast.Assign | ast.AnnAssign, assignment.node)
+                for assignment in AssignmentStatement.within(stmt.body)
+                if cls._writes_self_member(assignment, self_name, member_name)
+            )
+            if writes:
+                found.append((cast(ast.FunctionDef | ast.AsyncFunctionDef, stmt), writes))
+        return tuple(found)
+
+    @classmethod
+    def _class_declares_member(cls, body: ast.ClassDef, member_name: str) -> bool:
+        return any(declares(statement, member_name) for statement in body.body) or bool(
+            cls._init_instance_writes(body, member_name)
+        )
+
     @classmethod
     def from_target(cls, snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget, member_name: str) -> Self:
         """The member as the topmost class above (or at) the target that declares it declares it."""
@@ -84,9 +135,13 @@ class DeletedMember(FamilyMember):
         source_class = cls.topmost_declaring(snapshot, named, member_name)
         declaration = next((statement for statement in source_class.node.body if declares(statement, member_name)), None)
         if declaration is None:
+            init_writes = cls._init_instance_writes(source_class.node, member_name)
+            if init_writes:
+                declaration = init_writes[0][1][0]
+        if declaration is None:
             raise NeedsInput(
                 f"deleting needs {member_name!r} declared in the body of {named.qualname!r} or a class "
-                "above it, as a method, property, field or class attribute",
+                "above it, as a method, property, field, class attribute, or `__init__` instance attribute",
                 NeededInput.SOURCE_CHANGE,
             )
         return cls(snapshot, source_class, declaration, member_name)
@@ -119,7 +174,7 @@ class DeletedMember(FamilyMember):
                     snapshot, SourceRewriteTarget.for_symbol(classes[symbol].file_path, classes[symbol].qualname),
                 ),
             )
-            if any(declares(statement, member_name) for statement in ancestor.node.body)
+            if DeletedMember._class_declares_member(ancestor.node, member_name)
         }
         topmost = sorted(
             symbol for symbol in declaring if declaring.keys().isdisjoint(index.ancestor_symbols(symbol))
@@ -135,6 +190,17 @@ class DeletedMember(FamilyMember):
     @property
     def where(self) -> str:
         return f"deleting `{self.symbol}.{self.member_name}`"
+
+    @cached_property
+    def declaring_bodies(self) -> tuple[tuple[str, ast.ClassDef], ...]:
+        base = super().declaring_bodies
+        seen = {id(body) for _fp, body in base}
+        extra = tuple(
+            (file_path, body)
+            for file_path, body in self.family_bodies
+            if id(body) not in seen and self._init_instance_writes(body, self.member_name)
+        )
+        return (*base, *extra)
 
     @cached_property
     def deleted_statements(self) -> dict[ast.ClassDef, tuple[ast.stmt, ...]]:
@@ -159,11 +225,22 @@ class DeletedMember(FamilyMember):
         return tuple(tuple(self.passed(passing.call, passing.where)) for passing in self.field_calls)
 
     @cached_property
+    def deleted_init_statements(self) -> dict[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef], tuple[ast.stmt, ...]]:
+        """Each declaring class's `__init__` instance-field writes to `self.<member_name>`."""
+
+        found: dict[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef], tuple[ast.stmt, ...]] = {}
+        for file_path, body in self.declaring_bodies:
+            for init_fn, writes in self._init_instance_writes(body, self.member_name):
+                found[(file_path, init_fn)] = writes
+        return found
+
+    @cached_property
     def vanishing(self) -> frozenset[object]:
         """Every node the deletion removes: no read inside one outlives it."""
 
         roots: list[ast.AST] = [
             *(statement for statements in self.deleted_statements.values() for statement in statements),
+            *(statement for statements in self.deleted_init_statements.values() for statement in statements),
             *(keyword for keywords in self.dropped_keywords for keyword in keywords),
         ]
         return frozenset(node for root in roots for node in ast.walk(root))
@@ -370,12 +447,25 @@ class DeletedMember(FamilyMember):
         refused: list[ValueError] = []
         for file_path, body in self.declaring_bodies:
             statements = self.deleted_statements[body]
+            if not statements:
+                continue
             deletion = AttachedCommentDeletionSource(self.snapshot.sources_by_file_path[file_path], body, file_path)
             try:
                 spans.setdefault(file_path, []).extend(deletion.replacements_for_statements(statements))
             except ValueError as error:
                 refusal = NeedsInput(
                     f"{self.where} needs {file_path}:{body.lineno} edited by hand: {error}",
+                    NeededInput.SOURCE_CHANGE,
+                )
+                refusal.__cause__ = error
+                refused.append(refusal)
+        for (file_path, init_fn), statements in self.deleted_init_statements.items():
+            deletion = AttachedCommentDeletionSource(self.snapshot.sources_by_file_path[file_path], init_fn, file_path)
+            try:
+                spans.setdefault(file_path, []).extend(deletion.replacements_for_statements(statements))
+            except ValueError as error:
+                refusal = NeedsInput(
+                    f"{self.where} needs {file_path}:{init_fn.lineno} edited by hand: {error}",
                     NeededInput.SOURCE_CHANGE,
                 )
                 refusal.__cause__ = error
