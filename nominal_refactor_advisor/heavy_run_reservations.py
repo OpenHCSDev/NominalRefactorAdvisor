@@ -81,6 +81,7 @@ class AdmissionLane(ABC):
     lane_name: ClassVar[str]
     local_lock_name: ClassVar[str] = "heavy-run.lock"
     priority: ClassVar[int]
+    aging_promotion_seconds: ClassVar[float] = 0.0
     max_jobs: ClassVar[int]
     reserve_share: ClassVar[float]
     min_reserve_kib: ClassVar[int] = 0
@@ -136,20 +137,22 @@ class AdmissionLane(ABC):
         """Host memory available to this lane after applying its reserve floor."""
         return memory.spare_kib_with_reserve(self.reserve_share, self.min_reserve_kib)
 
-    @abstractmethod
-    def counts_growth_of(self, other: AdmissionLane) -> bool:
-        """Whether a live job or lease in `other` counts against this lane's memory budget."""
-        raise NotImplementedError
+    def effective_priority(self, waited_seconds: float) -> float:
+        """Lane priority after wait-time aging so slower lanes never starve indefinitely."""
+        if self.aging_promotion_seconds <= 0.0:
+            return float(self.priority)
+        return max(
+            0.0,
+            float(self.priority) - max(waited_seconds, 0.0) / self.aging_promotion_seconds,
+        )
 
     def shares_slot_pool_with(self, other: AdmissionLane) -> bool:
         """Whether `other` draws from this lane's concurrent-job slot pool."""
         return self == other
 
     def reserved_growth_kib(self, reservations: tuple[MemoryReservation, ...]) -> int:
-        """Total remaining reserved growth across live leases that count against this lane."""
-        return sum(
-            item.remaining_kib for item in reservations if self.counts_growth_of(item.lane)
-        )
+        """Total remaining reserved growth across all live leases on the host memory ledger."""
+        return sum(item.remaining_kib for item in reservations)
 
     def required_budget_kib(self, forecast_kib: int, *, has_active_counted: bool) -> int:
         if not has_active_counted and self.idle_admit_cap_kib > 0:
@@ -169,7 +172,7 @@ class AdmissionLane(ABC):
             return False
         if any(item.channel == channel for item in same_pool):
             return False
-        has_active_counted = any(self.counts_growth_of(item.lane) for item in live)
+        has_active_counted = bool(live)
         required = self.required_budget_kib(forecast_kib, has_active_counted=has_active_counted)
         return self.budget_kib(memory) - self.reserved_growth_kib(live) >= required
 
@@ -179,7 +182,8 @@ class HeavyAuditLane(AdmissionLane):
     """Default lane for full scans and `--diff-base` runs: 1 per repo, max(3.0 GiB, 20%) RAM reserve."""
 
     lane_name: ClassVar[str] = "heavy-audit"
-    priority: ClassVar[int] = 1
+    priority: ClassVar[int] = 2
+    aging_promotion_seconds: ClassVar[float] = 180.0
     max_jobs: ClassVar[int] = 3
     reserve_share: ClassVar[float] = HostMemory.reserve_share
     min_reserve_kib: ClassVar[int] = 3_145_728
@@ -188,8 +192,6 @@ class HeavyAuditLane(AdmissionLane):
     def channel_for(self, repository: str, directory: str) -> str:
         return repository
 
-    def counts_growth_of(self, other: AdmissionLane) -> bool:
-        return True
 
 
 @dataclass(frozen=True)
@@ -220,8 +222,6 @@ class IsolatedWorktreeLane(AdmissionLane):
     def channel_for(self, repository: str, directory: str) -> str:
         return f"{self.channel_prefix}:{Path(directory).resolve()}"
 
-    def counts_growth_of(self, other: AdmissionLane) -> bool:
-        return self.shares_slot_pool_with(other)
 
 
 @dataclass(frozen=True)
@@ -266,6 +266,8 @@ class ResidentDiffLane(IsolatedWorktreeLane):
     """
 
     lane_name: ClassVar[str] = "resident-diff"
+    priority: ClassVar[int] = 1
+    aging_promotion_seconds: ClassVar[float] = 120.0
     channel_prefix: ClassVar[str] = "resident"
     max_jobs: ClassVar[int] = 4
     reserve_share: ClassVar[float] = 0.10

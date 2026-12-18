@@ -638,12 +638,23 @@ class _ResidentPool(_WorkerTarget):
         removed = False
         for idx in range(len(self._pending) - 1, -1, -1):
             pending_job = self._pending[idx]
+            now = time.monotonic()
             caller = pending_job.request.caller
             if caller is not None and caller.is_alive() is False:
                 del self._pending[idx]
                 self._last_reported_ahead.pop(pending_job.job_id, None)
                 self._server.record_cancel_reason(
                     pending_job.job_id, "cancelled: submitting client exited"
+                )
+                self._server._resolve_cancelled(pending_job.job_id)
+                removed = True
+            elif pending_job.queue_expired(now):
+                del self._pending[idx]
+                self._last_reported_ahead.pop(pending_job.job_id, None)
+                self._server.record_cancel_reason(
+                    pending_job.job_id,
+                    f"cancelled: queue deadline exceeded at position {idx + 1} "
+                    f"in lane {pending_job.admission_lane.lane_name}",
                 )
                 self._server._resolve_cancelled(pending_job.job_id)
                 removed = True
@@ -1386,6 +1397,7 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
                     "cancelled: submitting client exited"
                 )
             return {}
+        queue_deadline = heavy.queue_deadline_from(time.monotonic())
         job: RunJob[HeavyRequest, HeavyAnswer] = RunJob(
             execution_id,
             heavy.resource_directory,
@@ -1394,6 +1406,7 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
             heavy.admission_lane,
             heavy.caller if heavy.cancels_on_caller_exit else None,
             admitted_receipt.inputs.module_count,
+            queue_deadline=queue_deadline,
         )
         with self._cancel_lock:
             if (
