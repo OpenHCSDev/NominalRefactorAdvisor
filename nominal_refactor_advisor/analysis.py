@@ -215,6 +215,7 @@ def _collect_missing_module_families(
 
 
 _PREWARM_TRIM_INTERVAL = 128
+_PREWARM_FORK_WAVE_SIZE = 128
 _WORKER_TRANSIENT_AST_MODULE_LIMIT = 128
 
 
@@ -321,18 +322,21 @@ def _prewarm_module_family_tasks(
         with suspend_cyclic_gc():
             tasks.sort(key=lambda item: -len(modules[item[0]].source))
             module_tuple = tuple(modules)
-            if _analysis_process_pool_mp_context() is not None:
-                fork_workers = min(
-                    worker_plan.effective_worker_count,
-                    max(1, len(tasks) // 3)
-                    if len(tasks) < 32
-                    else max(1, len(tasks) // 16),
-                )
-                progress_prefix = f"Prewarming compact projections ({family_count_label})"
+            use_fork_pool = _analysis_process_pool_mp_context() is not None
+            progress_prefix = f"Prewarming compact projections ({family_count_label})"
 
-                def _collect_fork_batch(
-                    batch: Sequence[tuple[int, tuple[type[CollectedFamily], ...]]],
-                ) -> list[
+            def _collect_fork_batch(
+                batch: Sequence[tuple[int, tuple[type[CollectedFamily], ...]]],
+            ) -> list[
+                tuple[
+                    int,
+                    dict[
+                        type[CollectedFamily],
+                        tuple[tuple[object, ...], str | None, int],
+                    ],
+                ]
+            ]:
+                results: list[
                     tuple[
                         int,
                         dict[
@@ -340,85 +344,97 @@ def _prewarm_module_family_tasks(
                             tuple[tuple[object, ...], str | None, int],
                         ],
                     ]
-                ]:
-                    results: list[
-                        tuple[
-                            int,
-                            dict[
-                                type[CollectedFamily],
-                                tuple[tuple[object, ...], str | None, int],
-                            ],
-                        ]
-                    ] = []
-                    for module_index, missing in batch:
-                        mod = module_tuple[module_index]
-                        results.append(
-                            (
-                                module_index,
-                                {
-                                    family: (
-                                        (
-                                            b := mod.family_batch(
-                                                family, skip_disk_cache_read=True
-                                            )
-                                        ).items,
-                                        b.content_signature,
-                                        b.payload_bytes,
-                                    )
-                                    for family in missing
-                                },
-                            )
+                ] = []
+                for module_index, missing in batch:
+                    mod = module_tuple[module_index]
+                    results.append(
+                        (
+                            module_index,
+                            {
+                                family: (
+                                    (
+                                        b := mod.family_batch(
+                                            family, skip_disk_cache_read=True
+                                        )
+                                    ).items,
+                                    b.content_signature,
+                                    b.payload_bytes,
+                                )
+                                for family in missing
+                            },
                         )
-                        mod.release_transient_ast_caches()
-                    flush_family_sqlite_stores()
-                    return results
-
-                collected = _fork_map_batches(
-                    tasks,
-                    fork_workers,
-                    _collect_fork_batch,
-                    progress_label=progress_prefix,
-                    item_label=lambda task: Path(module_tuple[task[0]].file_path).name,
-                )
-            else:
-                collected = worker_plan.map(
-                    _collect_missing_module_families,
-                    tasks,
-                    initializer=_initialize_module_family_prewarm_worker,
-                    initargs=(module_tuple,),
-                )
-            resident_enabled = ResidentRepoStore.is_enabled()
-            ram_batches_to_put: list[tuple[tuple[str, str], ResidentWeightedValue]] = []
-            ram_sigs_to_put: list[tuple[str, str]] = []
-            for module_index, items_by_family in collected:
-                module = modules[module_index]
-                cache = module.collected_family_cache
-                for family, (items, sig, payload_bytes) in items_by_family.items():
-                    module.install_family_batch(
-                        family,
-                        items,
-                        sig,
-                        payload_bytes=payload_bytes,
                     )
-                    if resident_enabled and sig is not None:
-                        cache.collect_resident_batch_entry(
+                    mod.release_transient_ast_caches()
+                flush_family_sqlite_stores()
+                return results
+
+            resident_enabled = ResidentRepoStore.is_enabled()
+            total_waves = (
+                len(tasks) + _PREWARM_FORK_WAVE_SIZE - 1
+            ) // _PREWARM_FORK_WAVE_SIZE
+            for wave_idx, wave_start in enumerate(
+                range(0, len(tasks), _PREWARM_FORK_WAVE_SIZE), start=1
+            ):
+                ExecutionCancelToken.check("prewarm_compact_families")
+                wave_tasks = tasks[wave_start : wave_start + _PREWARM_FORK_WAVE_SIZE]
+                if use_fork_pool:
+                    fork_workers = min(
+                        worker_plan.effective_worker_count,
+                        max(1, len(wave_tasks) // 3)
+                        if len(wave_tasks) < 32
+                        else max(1, len(wave_tasks) // 16),
+                    )
+                    wave_label = (
+                        f"{progress_prefix} (wave {wave_idx}/{total_waves})"
+                        if total_waves > 1
+                        else progress_prefix
+                    )
+                    collected = _fork_map_batches(
+                        wave_tasks,
+                        fork_workers,
+                        _collect_fork_batch,
+                        progress_label=wave_label,
+                        item_label=lambda task: Path(module_tuple[task[0]].file_path).name,
+                    )
+                else:
+                    collected = worker_plan.map(
+                        _collect_missing_module_families,
+                        wave_tasks,
+                        initializer=_initialize_module_family_prewarm_worker,
+                        initargs=(module_tuple,),
+                    )
+                ram_batches_to_put: list[tuple[tuple[str, str], ResidentWeightedValue]] = []
+                ram_sigs_to_put: list[tuple[str, str]] = []
+                for module_index, items_by_family in collected:
+                    module = modules[module_index]
+                    cache = module.collected_family_cache
+                    for family, (items, sig, payload_bytes) in items_by_family.items():
+                        module.install_family_batch(
                             family,
                             items,
                             sig,
-                            ram_batches_to_put,
-                            ram_sigs_to_put,
                             payload_bytes=payload_bytes,
                         )
-            del collected
-            if ram_batches_to_put:
-                ResidentRepoStore.put_family_batches_many(ram_batches_to_put)
-            if ram_sigs_to_put:
-                ResidentRepoStore.put_family_signatures_many(ram_sigs_to_put)
-            del ram_batches_to_put, ram_sigs_to_put
-        flush_family_sqlite_stores()
-        if len(tasks) >= 32:
-            gc.collect()
-            release_process_heap_pages()
+                        if resident_enabled and sig is not None:
+                            cache.collect_resident_batch_entry(
+                                family,
+                                items,
+                                sig,
+                                ram_batches_to_put,
+                                ram_sigs_to_put,
+                                payload_bytes=payload_bytes,
+                            )
+                    items_by_family.clear()
+                del collected
+                if ram_batches_to_put:
+                    ResidentRepoStore.put_family_batches_many(ram_batches_to_put)
+                if ram_sigs_to_put:
+                    ResidentRepoStore.put_family_signatures_many(ram_sigs_to_put)
+                del ram_batches_to_put, ram_sigs_to_put
+                flush_family_sqlite_stores()
+                if total_waves > 1 or len(tasks) >= 32:
+                    gc.collect()
+                    release_process_heap_pages()
         return
 
     progress_prefix = f"Prewarming compact projections ({family_count_label})"

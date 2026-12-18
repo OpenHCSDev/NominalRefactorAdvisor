@@ -407,6 +407,46 @@ def _rewrite_caller_scope(
     return replacements
 
 
+def _annotation_is_nullable(annotation_text: str) -> bool:
+    """Return True when a field type annotation admits ``None``."""
+
+    normalized = annotation_text.strip()
+    if normalized == "None":
+        return True
+    if normalized.startswith(("Optional[", "typing.Optional[")):
+        return True
+    parts = [part.strip() for part in normalized.split("|")]
+    return len(parts) > 1 and "None" in parts
+
+
+def _nullable_field_names(
+    field_names: tuple[str, ...],
+    ann_types: tuple[str, ...],
+) -> tuple[str, ...]:
+    """Return field names whose inferred or declared annotations are nullable."""
+
+    return tuple(
+        fname
+        for fname, ftype in zip(field_names, ann_types, strict=True)
+        if _annotation_is_nullable(ftype)
+    )
+
+
+def _flat_nullable_record_diagnostic(
+    record_name: str,
+    nullable_fields: tuple[str, ...],
+) -> str:
+    """Planner/codemod note for flat nullable return records (not a clean-family completion)."""
+
+    joined = ", ".join(f"`{name}`" for name in nullable_fields)
+    return (
+        f"Note: `{record_name}` is an initial flat-record migration step, not a whole "
+        f"clean-family completion — nullable field(s) {joined} may surface consumer "
+        f"foreign_absence probes until optional behavior is owned by capability mixins "
+        f"or nominal state subclasses."
+    )
+
+
 @dataclass(frozen=True, kw_only=True)
 class IntroduceReturnRecordOperation(RepositorySourceReprovedOperation):
     """Replace a tuple-returning function with a frozen dataclass return record and migrate unpack callers."""
@@ -571,10 +611,16 @@ class IntroduceReturnRecordOperation(RepositorySourceReprovedOperation):
                 if edits:
                     replacements_by_file[file_path].extend(edits)
 
-        rationale = (
-            self.rationale
-            or f"Introduce frozen return record `{self.record_name}` for `{fn_node.name}`."
+        nullable_fields = _nullable_field_names(field_names, ann_types)
+        default_rationale = (
+            f"Introduce frozen return record `{self.record_name}` for `{fn_node.name}`."
         )
+        if nullable_fields:
+            default_rationale = (
+                f"{default_rationale} "
+                f"{_flat_nullable_record_diagnostic(self.record_name, nullable_fields)}"
+            )
+        rationale = self.rationale or default_rationale
         out_edits: list[PhysicalSourceEdit] = []
         for file_path, reps in sorted(replacements_by_file.items()):
             if not reps:

@@ -181,7 +181,7 @@ from nominal_refactor_advisor.codemod_runtime import (
 from nominal_refactor_advisor.codemod_target_selectors import CodemodTargetSelector
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.owner_picks import OwnerPicks
-from nominal_refactor_advisor.finding_fix import FixAnchor, display_path
+from nominal_refactor_advisor.finding_fix import FixAnchor, display_path, findings_matching_stable_id
 from nominal_refactor_advisor.codemod_workflow import (
     CodemodProjectedFindingReport,
     CodemodRefactorGoalReport,
@@ -4485,17 +4485,33 @@ class CodemodFixCliCommand(CodemodSynthesizePlanCliCommand):
         )
 
     def run(self) -> int:
-        try:
-            anchor = FixAnchor.parse(self.args.codemod_fix_at)
-        except ValueError as error:
-            self.parser.error(str(error))
-        at_anchor = anchor.findings_at(self.findings)
-        if not at_anchor:
-            print(
-                f"No finding at {anchor}. Findings in this file: "
-                f"`nra {display_path(anchor.file_path)} --raw-findings`."
-            )
-            return 1
+        raw_target = self.args.codemod_fix_at
+        if raw_target is None:
+            self.parser.error("--codemod-fix-at requires a FILE:LINE anchor or finding stable_id")
+        parsed_anchor = _try_parse_fix_anchor(raw_target)
+        if parsed_anchor is not None:
+            anchor_label = str(parsed_anchor)
+            at_anchor = parsed_anchor.findings_at(self.findings)
+            if not at_anchor:
+                print(
+                    f"No finding at {parsed_anchor}. Findings in this file: "
+                    f"`nra {display_path(parsed_anchor.file_path)} --raw-findings`."
+                )
+                return 1
+        else:
+            anchor_label = raw_target
+            at_anchor = findings_matching_stable_id(self.findings, raw_target)
+            if not at_anchor:
+                print(
+                    f"No finding matching stable_id `{raw_target}`. List findings with "
+                    f"`nra {display_path(self.roots[0])} --raw-findings`."
+                )
+                return 1
+            if len(at_anchor) > 1 and all(f.stable_id != raw_target for f in at_anchor):
+                print(f"{len(at_anchor)} findings match prefix `{raw_target}`; pass a longer stable_id:")
+                for finding in at_anchor:
+                    print(f"  {finding.stable_id}  {self.finding_line(finding).strip()}")
+                return 2
         fixable = codemod_detector_ids()
         detector_ids = tuple(
             dict.fromkeys(
@@ -4505,18 +4521,18 @@ class CodemodFixCliCommand(CodemodSynthesizePlanCliCommand):
             )
         )
         if not detector_ids:
-            print(f"No codemod fixes the finding(s) at {anchor}; fix at the owner:")
+            print(f"No codemod fixes the finding(s) at {anchor_label}; fix at the owner:")
             for finding in at_anchor:
                 print(self.finding_line(finding))
             return 1
         if len(detector_ids) > 1:
-            print(f"{len(at_anchor)} findings at {anchor}; pick one:")
+            print(f"{len(at_anchor)} findings at {anchor_label}; pick one:")
             for finding in at_anchor:
                 print(self.finding_line(finding))
                 print(
                     "      fix: "
                     + (
-                        anchor.command(detector_id=finding.detector_id)
+                        (parsed_anchor.command(detector_id=finding.detector_id) if parsed_anchor is not None else f'nra fix --finding-id {finding.stable_id}')
                         if finding.detector_id in fixable
                         else "no codemod; fix at the owner"
                     )
@@ -6070,15 +6086,31 @@ def run_fix_argv(argv: tuple[str, ...]) -> int:
             "sibling repositories for lockstep cross-repo migrations."
         ),
     )
+    parser.add_argument(
+        "--finding-id",
+        dest="finding_id",
+        default="",
+        help="Target a specific gate/report finding by its stable_id (or unambiguous >=8-char prefix).",
+    )
     parser.add_argument("--json", action="store_true", help="Print the plan JSON alone.")
     args = parser.parse_args(argv)
-    if args.frontier:
+    if args.finding_id:
+        if args.frontier:
+            parser.error("--finding-id cannot be combined with --frontier")
+        malformed = [pick for pick in args.pick if "=" not in pick]
+        if malformed:
+            parser.error(f"--pick takes NAME=VALUE, got {', '.join(malformed)}")
+        root_targets = list(args.targets) if args.targets else ["."]
+        scan_argv = [*root_targets, "--codemod-fix-at", args.finding_id]
+        for pick in args.pick:
+            scan_argv.extend(("--codemod-fix-pick", pick))
+    elif args.frontier:
         if args.pick:
             parser.error("--pick only applies to a single FILE:LINE anchor, not --frontier")
         root_targets = list(args.targets) if args.targets else ["."]
         scan_argv = [*root_targets, "--codemod-synthesize-plan"]
     elif not args.targets:
-        parser.error("FILE:LINE anchor or PATH target(s) required unless --frontier is set")
+        parser.error("FILE:LINE anchor, --finding-id, or PATH target(s) required unless --frontier is set")
     elif len(args.targets) == 1 and _try_parse_fix_anchor(args.targets[0]) is not None:
         anchor = FixAnchor.parse(args.targets[0])
         malformed = [pick for pick in args.pick if "=" not in pick]
