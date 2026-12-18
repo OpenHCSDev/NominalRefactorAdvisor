@@ -61,7 +61,7 @@ def main() -> None:
             GitDeclarationSource(before_manager, 'CustomFunctionManager'), 'CustomFunctionManager'
         ),
         directory_attribute='storage_dir', source_local='code', namespace_local='namespace',
-        support_modules=(before_support, before_bootstrap),
+        return_attribute='func', support_modules=(before_support, before_bootstrap),
     )
     after_family = GitLoadedSourceBindingFamily(
         generator=GitGeneratorFunction(after_manager, 'CustomFunctionManager._prepare_source'),
@@ -70,7 +70,7 @@ def main() -> None:
             GitDeclarationSource(after_manager, 'CustomFunctionManager'), 'CustomFunctionManager'
         ),
         directory_attribute='storage_dir', source_local='code', namespace_local='namespace',
-        support_modules=(after_bootstrap,),
+        return_attribute='func', support_modules=(after_bootstrap,),
     )
     runtime = GitGeneratedBindingRuntime(str(args.python), str(args.workspace), timeout_seconds=150)
     before = GitLoadedSourceBindingSource(before_namespace, before_family, name)

@@ -157,6 +157,7 @@ class LoadedSourceProbeRequest(BindingProbeRequest):
     source_name: str
     source_local: str
     namespace_local: str
+    return_attribute: str
     directory_module: str
     directory_factory: str
     directory_source: str
@@ -360,8 +361,9 @@ class LoadedSourceProbe(BindingProbe[LoadedSourceProbeRequest]):
 
     A private standard user-data environment supplies the captured input file.
     No registration request is replayed and no caller's persisted file is changed.
-    The owned loader must compile its source with inherited future flags, execute
-    it in the projected namespace, and retain that resulting function there.
+    The owned loader must compile its source with inherited future flags and
+    execute it in the projected namespace. Its returned projection identifies
+    the export; the final lazy publication must be that same function object.
     """
 
     executions: dict[int, tuple[dict[str, object], FunctionType]] = field(default_factory=dict)
@@ -470,7 +472,10 @@ class LoadedSourceProbe(BindingProbe[LoadedSourceProbeRequest]):
         function = execution[1]
         if namespace[self.request.source_name] is not function:
             raise ValueError("Loader replaced the function after captured source execution")
-        self.captured[id(function)] = function
+        exported = getattr(value, self.request.return_attribute)
+        if not inspect.isfunction(exported):
+            raise ValueError("Loader's returned projection does not identify a Python function")
+        self.captured[id(exported)] = exported
 
     def load_namespace(self) -> ModuleType:
         directory_module = importlib.import_module(self.request.directory_module)
@@ -492,7 +497,7 @@ class LoadedSourceProbe(BindingProbe[LoadedSourceProbeRequest]):
         module = super().load_namespace()
         exported = getattr(module, self.request.source_name)
         if id(exported) not in self.captured:
-            raise ValueError("Lazy namespace did not return the captured source function")
+            raise ValueError("Lazy namespace did not return the captured loader projection")
         return module
 
     def observations(self, module: ModuleType) -> tuple[GeneratedBindingObservation, ...]:

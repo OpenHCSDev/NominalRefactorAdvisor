@@ -195,6 +195,7 @@ class GitLoadedSourceBindingFamily(GitBindingWitnessFamily):
     directory_attribute: str = codemod_payload_field(RequiredStringPayloadValueCodec())
     source_local: str = codemod_payload_field(RequiredStringPayloadValueCodec())
     namespace_local: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    return_attribute: str = codemod_payload_field(RequiredStringPayloadValueCodec())
 
     def additional_modules(self) -> tuple[GitModuleSource, ...]:
         return (self.directory_factory.declaration.module,)
@@ -208,7 +209,7 @@ class GitLoadedSourceBindingFamily(GitBindingWitnessFamily):
             **asdict(inputs),
             source_file=self.source.path, source_sha256=self.source.sha256,
             source_name=self.source.name, source_local=self.source_local,
-            namespace_local=self.namespace_local,
+            namespace_local=self.namespace_local, return_attribute=self.return_attribute,
             directory_module=directory.module_name,
             directory_factory=self.directory_factory.qualname,
             directory_source=directory.source, directory_sha256=directory.sha256,
