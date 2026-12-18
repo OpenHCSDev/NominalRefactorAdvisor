@@ -30,6 +30,7 @@ from nominal_refactor_advisor.ast_projection import (
     ast_node_covers_line,
 )
 from nominal_refactor_advisor.ast_tools import PythonSourcePathPolicy
+from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.codemod_payload import (
     OptionalStringPayloadValueCodec,
@@ -68,7 +69,6 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.probe_owner import (
     InferredReceiverType,
     ProbeOwnerResolver,
-    ReceiverSpan,
 )
 from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
 from nominal_refactor_advisor.refactors.finding_recipes import PrewarmTypeCheckerMixin

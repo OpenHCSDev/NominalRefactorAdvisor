@@ -18,6 +18,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.foreign_family import NestedScope
 from nominal_refactor_advisor.ast_field_decoders import (
     declared_annotations,
@@ -50,10 +51,7 @@ from nominal_refactor_advisor.codemod_source_edits import (
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.fresh_names import has_numbered_declaration_suffix
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.probe_owner import (
-    MethodOwnerReceiverProof,
-    ReceiverSpan,
-)
+from nominal_refactor_advisor.probe_owner import MethodOwnerReceiverProof
 from nominal_refactor_advisor.local_dataflow import (
     FunctionNode,
     body_bound_names,

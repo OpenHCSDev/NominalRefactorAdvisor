@@ -45,8 +45,8 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceTextGeometry,
     SourceTextSpanReplacement,
 )
+from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.probe_owner import ReceiverSpan
 from nominal_refactor_advisor.refactors.dataclass_projection import (
     DataclassPayloadAuthorityTarget,
 )

@@ -11,6 +11,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import ClassVar, Protocol, cast
 
 from nominal_refactor_advisor.codemod_progress import CodemodProgress
+from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from abc import ABC, abstractmethod
 
@@ -66,7 +67,6 @@ from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.probe_owner import (
     InferredReceiverType,
     ProbeOwnerResolver,
-    ReceiverSpan,
 )
 
 _PROTOCOL_BASES: frozenset[str] = frozenset(

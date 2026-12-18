@@ -38,12 +38,13 @@ from nominal_refactor_advisor.ast_field_decoders import (
 from nominal_refactor_advisor.declared_c3 import BASES_READ_AT_CREATION
 from nominal_refactor_advisor.declared_receivers import TYPED_DECODE_METHODS
 from nominal_refactor_advisor.declared_root import DeclaredRoot
+from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.foreign_family import (
     AssignmentStatement,
     FunctionDefinition,
     NestedScope,
 )
-from nominal_refactor_advisor.probe_owner import InferredReceiverType, ReceiverSpan
+from nominal_refactor_advisor.probe_owner import InferredReceiverType
 from nominal_refactor_advisor.refactors.class_attribute_reads import BasesReaders
 from nominal_refactor_advisor.refactors.class_creation import (
     ClassCreationProof,

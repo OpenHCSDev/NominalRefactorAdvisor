@@ -50,6 +50,7 @@ from nominal_refactor_advisor.ast_tools import (
     ParsedModule,
     PythonSourcePathPolicy,
 )
+from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.foreign_family import (
     FunctionDefinition,
     LiteralSequence,
@@ -140,7 +141,6 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.probe_owner import (
     InferredReceiverType,
     ProbeOwnerResolver,
-    ReceiverSpan,
 )
 from nominal_refactor_advisor.refactor_concepts import TypeTestDispatchConcept
 from nominal_refactor_advisor.refactors.answered_method import (

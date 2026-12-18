@@ -13,7 +13,7 @@ import ast
 from contextlib import contextmanager
 from collections.abc import Iterator, Callable, Iterable, Mapping, Sequence
 from contextlib import nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 import gc
 import signal
@@ -24,7 +24,9 @@ import sys
 import tempfile
 from time import monotonic
 from abc import ABC, abstractmethod
-from typing import Any, ClassVar, cast, TypeVar
+from typing import Annotated, Any, ClassVar, cast, TypeVar
+
+from nominal_refactor_advisor.source_operand_provenance import SnapshotSourceOperand, source_operand_origins
 
 from nominal_refactor_advisor.agent_tasks import CHANGE, render_sections
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, InvocationScope
@@ -1389,7 +1391,7 @@ def cutover_module(
 
 
 def relocate_module_operation(
-    source_path: str | Path,
+    source_path: Annotated[str | Path, SnapshotSourceOperand()],
     destination_path: str | Path,
     *,
     allow_existing_destination: bool = False,
@@ -1404,16 +1406,21 @@ def relocate_module_operation(
     """
 
     if allow_existing_destination:
-        return cutover_module_operation(
+        operation: WholeModuleRelocationOperationABC = cutover_module_operation(
             source_path,
             destination_path,
             rationale=rationale,
         )
-    return RelocateModuleToNewModuleOperation(
-        target=SourceRewriteTarget(file_path=_resolved_posix(source_path)),
-        destination_path=_resolved_posix(destination_path),
-        rationale=rationale,
-    )
+    else:
+        operation = RelocateModuleToNewModuleOperation(
+            target=SourceRewriteTarget(file_path=_resolved_posix(source_path)),
+            destination_path=_resolved_posix(destination_path),
+            rationale=rationale,
+        )
+    return replace(operation, target=replace(
+        operation.target,
+        source_inputs=(*operation.target.source_inputs, *source_operand_origins(relocate_module_operation)),
+    ))
 
 
 def relocate_module(

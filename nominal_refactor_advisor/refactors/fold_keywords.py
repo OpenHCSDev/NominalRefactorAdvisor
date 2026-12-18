@@ -26,12 +26,12 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceSpanEdit,
     SourceTextGeometry,
 )
+from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.foreign_family import AttributeAccess, Statement
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.refactors.field_defaults import ClassFieldDefaults
 from nominal_refactor_advisor.refactors.type_test_dispatch import DispatchKind
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.probe_owner import ReceiverSpan
 
 
 @dataclass(frozen=True)

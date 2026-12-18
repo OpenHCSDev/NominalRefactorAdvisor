@@ -32,8 +32,9 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceTextGeometry,
     SourceTextSpanReplacement,
 )
+from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
-from nominal_refactor_advisor.probe_owner import InferredReceiverType, ReceiverSpan
+from nominal_refactor_advisor.probe_owner import InferredReceiverType
 from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod
 
 

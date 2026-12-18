@@ -25,6 +25,7 @@ from nominal_refactor_advisor.codemod_payload import (
     OptionalStringArrayPayloadValueCodec,
     OptionalStringPayloadValueCodec,
     PayloadRecordValueCodec,
+    PayloadRecordArrayValueCodec,
     PayloadValueCodec,
     RequiredStringPayloadValueCodec,
     codemod_payload_field,
@@ -41,6 +42,7 @@ from nominal_refactor_advisor.source_index import (
     SourceTargetIdentity,
 )
 from nominal_refactor_advisor.source_location import SourceLocation
+from nominal_refactor_advisor.source_operand_provenance import SourceOperandOrigin
 
 
 @dataclass(frozen=True)
@@ -62,6 +64,10 @@ class SourceRewriteTarget(
     file_path: str | None = codemod_payload_field(
         OptionalStringPayloadValueCodec(),
         default=None,
+    )
+
+    source_inputs: tuple[SourceOperandOrigin, ...] = codemod_payload_field(
+        PayloadRecordArrayValueCodec(SourceOperandOrigin), default=()
     )
 
     def __post_init__(self) -> None:

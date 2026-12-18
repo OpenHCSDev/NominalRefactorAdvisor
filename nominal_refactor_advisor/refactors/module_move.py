@@ -19,6 +19,7 @@ from pathlib import Path, PurePosixPath
 from typing import ClassVar, cast
 
 from nominal_refactor_advisor.ast_field_decoders import alias_names
+from nominal_refactor_advisor.source_operand_provenance import SourceOperandOrigin
 from nominal_refactor_advisor.ast_projection import (
     ExpressionReference,
     ShallowAstNodeProbe,
@@ -38,6 +39,7 @@ from nominal_refactor_advisor.refactors.module_move_redirects import (
     _reads_dotted_path,
     _RunOnlyImports,
     _SourceModuleAliasRetargets,
+    _SourceModuleObjectReads,
 )
 from nominal_refactor_advisor.refactors.module_move_registration_wiring import (
     DestinationRegistrationWiring,
@@ -382,9 +384,17 @@ class _ExternalSourceExportUsageProbe(ast.NodeVisitor):
         self,
         source_file: SourceFileDigest,
         source_module_name: str,
+        parsed: ParsedModule,
     ) -> None:
         self._source_file = source_file
         self._source_module_name = source_module_name
+        self._source_namespace_imported = any(
+            True
+            for node in parsed.fact(ModuleImportStatements).imports
+            for _chain in _SourceModuleObjectReads._chains_of(
+                node, source_file.module_path_identity, tuple(source_module_name.split("."))
+            )
+        )
         self.blocker: str = ""
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
@@ -408,7 +418,7 @@ class _ExternalSourceExportUsageProbe(ast.NodeVisitor):
             )
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        if self.blocker:
+        if self.blocker or not self._source_namespace_imported:
             return
         if node.attr == "__all__":
             self.blocker = (
@@ -418,7 +428,7 @@ class _ExternalSourceExportUsageProbe(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Constant(self, node: ast.Constant) -> None:
-        if self.blocker:
+        if self.blocker or not self._source_namespace_imported:
             return
         if node.value == "__all__":
             self.blocker = (
@@ -445,7 +455,9 @@ def _source_export_prune_blocker(
             source_file.module_name, frozenset()
         ):
             continue
-        probe = _ExternalSourceExportUsageProbe(source_file, source_module_name)
+        probe = _ExternalSourceExportUsageProbe(
+            source_file, source_module_name, context.parsed_module_for_source_path(source_file.file_path)
+        )
         probe.visit(module_node)
         if probe.blocker:
             return probe.blocker
@@ -2625,6 +2637,7 @@ class WholeModuleRelocationOperationABC(DestinationModuleOperationABC, RetainedC
             redirect.destinations,
             self.destination_path,
             frozenset(self.retained_calls),
+            self.target.source_inputs,
         )
 
     def source_file_deletions(self, context: CodemodSelectorContext) -> tuple[SourceFileDeletion, ...]:
@@ -3946,6 +3959,7 @@ class _ModuleIdentityStrings:
     owners: Mapping[str, str]
     successor_path: str | None
     retained_calls: frozenset[str] = frozenset()
+    source_inputs: tuple[SourceOperandOrigin, ...] = ()
 
     @property
     def module_pattern(self) -> re.Pattern[str]:
@@ -4118,6 +4132,8 @@ class _ModuleIdentityStrings:
         embedded = _EmbeddedImportFrom(self.source_module_name)
         may_mention = self._source_filter()
         may_mention_value = self._string_value_filter()
+        for origin in self.source_inputs:
+            origin.require_literal_provenance(may_mention_value)
         edits: list[NominalSourceEdit] = []
         for source_file, parsed in FilesReachingModule(context, self.source_module_name):
             file_path = source_file.file_path
@@ -4141,6 +4157,11 @@ class _ModuleIdentityStrings:
                     self._retained_nodes(node_index or parsed.fact(ModuleNodeIndex))
                     if self.retained_calls
                     else frozenset()
+                )
+                retained = retained | frozenset(
+                    node_id
+                    for origin in self.source_inputs
+                    for node_id in origin.retained_nodes(file_path, source, matching_strings)
                 )
                 for node in matching_strings:
                     if id(node) in retained:

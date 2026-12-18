@@ -24,6 +24,7 @@ from functools import cached_property
 from itertools import chain
 from pathlib import Path
 
+from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nra_introspection_trace import IntrospectionTrace
 
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact
@@ -33,7 +34,7 @@ from nominal_refactor_advisor.implementation_identity import (
     declaration_implementation_module_names,
 )
 from nominal_refactor_advisor.json_reports import SemanticRecord, json_report_property
-from nominal_refactor_advisor.probe_owner import ReceiverSpan, ScannedClasses
+from nominal_refactor_advisor.probe_owner import ScannedClasses
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.type_checker_session import (
     ReceiverType,

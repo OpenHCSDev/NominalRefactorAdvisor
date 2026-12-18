@@ -27,6 +27,7 @@ from typing import ClassVar, Generic, TypeVar, cast
 
 from nominal_refactor_advisor.cache_checkout import CheckoutRelocation
 from nominal_refactor_advisor.declared_root import DeclaredRoot
+from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.refactors.target_deletion import (
     EraseDeadCompatibilityOperation,
 )
@@ -52,7 +53,6 @@ from nominal_refactor_advisor.declared_receivers import DeclaredReceiverTyping
 from nominal_refactor_advisor.probe_owner import (
     InferredReceiverType,
     ProbeOwnerContext,
-    ReceiverSpan,
     ScannedClasses,
 )
 from nominal_refactor_advisor.refactors.absent_attribute_probe import FoldAbsentAttributeProbeOperation
