@@ -6,6 +6,7 @@ import argparse
 import ast
 import builtins
 from abc import abstractmethod
+from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 import json
@@ -98,6 +99,8 @@ from nominal_refactor_advisor.query_records import (
 from nominal_refactor_advisor.query_report_rows import QueryPayload
 from nominal_refactor_advisor.query_verbs.analysis import (
     ParallelPathsQueryVerb,
+    _ParallelMethodCluster,
+    _MotifClusterRow,
     _AnyModuleEdgeScope,
     _find_parallel_method_contracts,
     _find_parallel_motif_clusters,
@@ -2693,7 +2696,7 @@ def _find_hollow_enum_collapses(
         rows.append(
             HollowEnumCollapseRow(
                 location=f"{base_rel}:{base_rec.start_line}",
-                estimated_net_loc=-max(est_deleted_loc - len(leaf_recs) - 4, 2),
+                estimated_net_loc=-max(est_deleted_loc + len(leaf_recs) - 4, 2),
                 net_classes=-len(leaf_recs),
                 cls_fqn=base_rec.fqn,
                 local_qualname=base_rec.local_qualname,
@@ -3152,25 +3155,126 @@ class BypassLeaf(QueryPayload):
     bypasses: tuple[str, ...]
 
 
+_THIN_LEAF_MAX_LOC = 15
+_CLASS_DENSE_MIN_CLASSES = 25
+_CLASS_DENSE_MAX_AVG_LOC = 35.0
+_ARCH_GENERATOR_MIN_LOC = 150
+_ARCH_CROSS_LAYER_MIN_LOC = 100
+_ARCH_FAMILY_MIN_THIN_LEAVES = 6
+_ARCH_FAMILY_MIN_THIN_LOC = 120
+_ARCH_FAMILY_MIN_DUP_METHODS = 4
+
+
+@dataclass(frozen=True)
+class ArchitecturalGeneratorRow(QueryPayload):
+    """Rolled-up high-LOC architectural lever across a subsystem, cross-layer axis, or class family."""
+
+    axis: str
+    label: str
+    estimated_loc: int
+    item_count: int
+    class_count: int
+    breakdown: str
+    next_command: str
+
+
 @dataclass(frozen=True)
 class BypassRoot(QueryPayload):
     base: str
     leaves: tuple[BypassLeaf, ...]
+    subclass_count: int = 0
+    total_subclass_loc: int = 0
+    thin_leaf_count: int = 0
+    thin_leaf_loc: int = 0
+    dup_method_copies: int = 0
 
     def to_payload(self) -> dict[str, object]:
         return super().to_payload() | {"leaf_pairs": len(self.leaves)}
 
 
-def _find_impl13_mro_bypasses(
+def _is_non_dunder_method(member: tuple[object, ...]) -> bool:
+    name = str(member[0])
+    return bool(member[5]) and not (name.startswith("__") and name.endswith("__"))
+
+
+def _subpackage_key(rel_path: str) -> str:
+    clean = rel_path.split(":", 1)[0].strip().lstrip("./")
+    if not clean or clean.startswith("/"):
+        return ""
+    parts = [p for p in Path(clean).parts if p not in ("", ".")]
+    if not parts:
+        return ""
+    if parts[-1].endswith(".py"):
+        parts = parts[:-1]
+    if not parts:
+        return Path(clean).stem
+    if parts[0] == "src" and len(parts) >= 3:
+        return "/".join(parts[:3])
+    if len(parts) >= 2:
+        return "/".join(parts[:2])
+    return parts[0]
+
+
+def _collect_family_tax_and_bypasses(
     index: RepositoryQueryIndex,
     subtrees: Sequence[str],
-) -> list[BypassRoot]:
-    """Rank distinct roots while retaining every measured root/leaf bypass pair."""
+) -> tuple[list[BypassRoot], list[ArchitecturalGeneratorRow]]:
+    """Measure per-base nominal tax and IMPL-13 bypasses in one pass over indexed hierarchies."""
     roots: list[BypassRoot] = []
+    family_generators: list[ArchitecturalGeneratorRow] = []
     for cls_rec in index.classes_by_fqn.values():
         subclasses = index.all_subclasses(cls_rec.fqn)
         if len(subclasses) < 3:
             continue
+        scoped_subs = []
+        for sub in subclasses:
+            rel = index.relpath(index.module_source_path(sub.owner_module))
+            if subtrees and not matches_subtrees(rel, subtrees):
+                continue
+            scoped_subs.append(sub)
+        if len(scoped_subs) < 3:
+            continue
+
+        total_loc = 0
+        thin_count = 0
+        thin_loc = 0
+        digest_counts: Counter[tuple[str, str]] = Counter()
+        for sub in scoped_subs:
+            sub_loc = max(sub.stop_line - sub.start_line + 1, 1)
+            total_loc += sub_loc
+            non_dunder_methods = sum(1 for member in sub.members if _is_non_dunder_method(member))
+            if sub_loc <= _THIN_LEAF_MAX_LOC and non_dunder_methods <= 1:
+                thin_count += 1
+                thin_loc += sub_loc
+            for mname, digest in sub.method_digests:
+                digest_counts[(mname, digest)] += 1
+        dup_copies = sum(count - 1 for count in digest_counts.values() if count > 1)
+
+        if (
+            (thin_count >= _ARCH_FAMILY_MIN_THIN_LEAVES and thin_loc >= _ARCH_FAMILY_MIN_THIN_LOC)
+            or dup_copies >= _ARCH_FAMILY_MIN_DUP_METHODS
+        ):
+            parts = [
+                f"{len(scoped_subs)} subclasses",
+                f"{total_loc}L total",
+                f"{thin_count} thin <={_THIN_LEAF_MAX_LOC}L = {thin_loc}L",
+            ]
+            if dup_copies:
+                parts.append(f"{dup_copies} dup method copies")
+            family_generators.append(
+                ArchitecturalGeneratorRow(
+                    axis="class_family",
+                    label=cls_rec.fqn,
+                    estimated_loc=max(thin_loc, dup_copies * 8),
+                    item_count=thin_count,
+                    class_count=len(scoped_subs),
+                    breakdown=", ".join(parts),
+                    next_command=MroQueryVerb.example_command(
+                        targets=(cls_rec.fqn,), root_override=str(index.root),
+                    ),
+                )
+            )
+
         rows = MroQueryVerb._build_subclass_tree_rows(index, cls_rec.fqn, subclasses)
         leaves = []
         for sub, _depth, _parent, _desc, bypasses in rows:
@@ -3181,9 +3285,164 @@ def _find_impl13_mro_bypasses(
                 continue
             leaves.append(BypassLeaf(sub.fqn, f"{rel}:{sub.start_line}", bypasses))
         if leaves:
-            roots.append(BypassRoot(cls_rec.fqn, tuple(leaves)))
-    roots.sort(key=lambda root: (-len(root.leaves), root.base))
-    return roots
+            roots.append(
+                BypassRoot(
+                    cls_rec.fqn,
+                    tuple(leaves),
+                    subclass_count=len(scoped_subs),
+                    total_subclass_loc=total_loc,
+                    thin_leaf_count=thin_count,
+                    thin_leaf_loc=thin_loc,
+                    dup_method_copies=dup_copies,
+                )
+            )
+    roots.sort(key=lambda root: (-len(root.leaves), -root.thin_leaf_loc, root.base))
+    family_generators.sort(key=lambda row: (-row.estimated_loc, -row.class_count, row.label))
+    # Suppress near-identical intermediate bases along the same MRO spine (>=85% overlapping subclasses).
+    deduped_families: list[ArchitecturalGeneratorRow] = []
+    kept_sub_sets: list[frozenset[str]] = []
+    for row in family_generators:
+        sub_fqns = frozenset(sub.fqn for sub in index.all_subclasses(row.label))
+        if any(
+            len(sub_fqns & existing) >= 0.85 * min(len(sub_fqns), len(existing))
+            for existing in kept_sub_sets
+            if sub_fqns and existing
+        ):
+            continue
+        deduped_families.append(row)
+        kept_sub_sets.append(sub_fqns)
+    return roots, deduped_families
+
+
+
+_SUBSYSTEM_ROLLUP_KINDS: frozenset[str] = frozenset(
+    {
+        "dto_overlap",
+        "converter_chain",
+        "motif",
+        "unrooted_contract",
+        "shared_members",
+        "collapse_hollow_to_enum",
+        "collapse_hollow_subclasses",
+        "collapse_mixin",
+        "collapse_phantom_abc",
+        "collapse_wrapper_tower",
+        "collapse_shadow_enum_strategy",
+    }
+)
+
+
+def _build_architectural_generators(
+    index: RepositoryQueryIndex,
+    collapse_items: Sequence[NetNegativeCollapseItem],
+    dto_overlaps: Sequence[DtoOverlapCluster],
+    method_clusters: Sequence[_ParallelMethodCluster],
+    motif_clusters: Sequence[_MotifClusterRow],
+    family_generators: Sequence[ArchitecturalGeneratorRow],
+) -> list[ArchitecturalGeneratorRow]:
+    """Roll up local leverage findings into subsystem, cross-layer, and class-family generators."""
+    sub_loc: Counter[str] = Counter()
+    sub_items: Counter[str] = Counter()
+    sub_cls: Counter[str] = Counter()
+    sub_kinds: dict[str, Counter[str]] = defaultdict(Counter)
+
+    for item in collapse_items:
+        if item.kind not in _SUBSYSTEM_ROLLUP_KINDS:
+            continue
+        pkg = _subpackage_key(item.location)
+        if not pkg:
+            continue
+        loc = max(-item.estimated_net_loc, 0)
+        if loc <= 0:
+            continue
+        sub_loc[pkg] += loc
+        sub_items[pkg] += 1
+        sub_cls[pkg] += max(-item.net_classes, 0)
+        sub_kinds[pkg][item.kind] += 1
+
+    pair_loc: Counter[tuple[str, str]] = Counter()
+    pair_items: Counter[tuple[str, str]] = Counter()
+    pair_kinds: dict[tuple[str, str], Counter[str]] = defaultdict(Counter)
+
+    def _record_cross_layer(kind: str, loc: int, paths: Sequence[str]) -> None:
+        if loc <= 0:
+            return
+        pkgs = sorted({pk for p in paths if (pk := _subpackage_key(p))})
+        if len(pkgs) < 2:
+            return
+        capped = pkgs[:3]
+        for i in range(len(capped)):
+            for j in range(i + 1, len(capped)):
+                pair = (capped[i], capped[j])
+                pair_loc[pair] += loc
+                pair_items[pair] += 1
+                pair_kinds[pair][kind] += 1
+
+    for dto in dto_overlaps:
+        dto_paths = []
+        for fqn in dto.classes:
+            rec = index.classes_by_fqn.get(fqn)
+            if rec is not None:
+                dto_paths.append(index.relpath(index.module_source_path(rec.owner_module)))
+        _record_cross_layer("dto_overlap", dto.estimated_removable_loc, dto_paths)
+
+    for contract in method_clusters:
+        _record_cross_layer(
+            "unrooted_contract",
+            contract.estimated_removable_loc,
+            [loc for _fqn, loc in contract.members],
+        )
+
+    for motif in motif_clusters:
+        _record_cross_layer(
+            "motif",
+            motif.estimated_removable_loc,
+            [loc for _fqn, loc, _callers in motif.members],
+        )
+
+    rows: list[ArchitecturalGeneratorRow] = list(family_generators)
+    for pkg, loc in sub_loc.items():
+        if loc < _ARCH_GENERATOR_MIN_LOC or (sub_items[pkg] < 2 and loc < 200):
+            continue
+        kind_summary = ", ".join(
+            f"{cnt} {kind}" for kind, cnt in sub_kinds[pkg].most_common(4)
+        )
+        rows.append(
+            ArchitecturalGeneratorRow(
+                axis="subsystem",
+                label=pkg,
+                estimated_loc=loc,
+                item_count=sub_items[pkg],
+                class_count=sub_cls[pkg],
+                breakdown=f"{sub_items[pkg]} targets: {kind_summary}",
+                next_command=ParallelPathsQueryVerb.example_command(
+                    root_override=str(index.root), in_subtrees=(pkg,),
+                ),
+            )
+        )
+
+    for (pkg_a, pkg_b), loc in pair_loc.items():
+        if loc < _ARCH_CROSS_LAYER_MIN_LOC or pair_items[(pkg_a, pkg_b)] < 2:
+            continue
+        kind_summary = ", ".join(
+            f"{cnt} {kind}" for kind, cnt in pair_kinds[(pkg_a, pkg_b)].most_common(4)
+        )
+        rows.append(
+            ArchitecturalGeneratorRow(
+                axis="cross_layer",
+                label=f"{pkg_a} <-> {pkg_b}",
+                estimated_loc=loc,
+                item_count=pair_items[(pkg_a, pkg_b)],
+                class_count=0,
+                breakdown=f"{pair_items[(pkg_a, pkg_b)]} clusters: {kind_summary}",
+                next_command=ParallelPathsQueryVerb.example_command(
+                    root_override=str(index.root), in_subtrees=(pkg_a, pkg_b),
+                ),
+            )
+        )
+
+    rows.sort(key=lambda row: (-row.estimated_loc, -row.class_count, row.label))
+    return rows
 
 
 @dataclass(frozen=True)
@@ -3211,6 +3470,11 @@ class LargeModuleRow(QueryPayload):
         graph = ModuleDeclarationGraph.of(mod)
         values = (lines, sum(1 for sym in mod.symbols if "." not in sym.local_qualname),
                   mod.import_name, rel_file, len(graph.sccs), graph.class_names)
+        if (
+            len(graph.class_names) >= _CLASS_DENSE_MIN_CLASSES
+            and (lines / len(graph.class_names)) <= _CLASS_DENSE_MAX_AVG_LOC
+        ):
+            return ClassDenseModule(*values)
         if len(graph.sccs) > 1:
             return MultiSccModule(*values)
         if not graph.sccs:
@@ -3218,6 +3482,15 @@ class LargeModuleRow(QueryPayload):
         if graph.class_names:
             return SingleSccClassModule(*values)
         return SingleSccModule(*values)
+
+
+class ClassDenseModule(LargeModuleRow):
+    heading = "CLASS-DENSE MODULES: collapse nominal class families before slicing"
+
+    def next_command(self, root: Path) -> str:
+        return ParallelPathsQueryVerb.example_command(
+            root_override=str(root), in_subtrees=(self.file,),
+        )
 
 
 class MultiSccModule(LargeModuleRow):
@@ -4996,7 +5269,8 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         dto_overlaps: list[DtoOverlapCluster] = []
         converter_chains: list[ConverterChainRow] = []
         parallel_class_merges: list[ParallelClassMergeRow] = []
-        bypasses = []
+        bypasses: list[BypassRoot] = []
+        family_generators: list[ArchitecturalGeneratorRow] = []
         singledispatch_matrices: list[SingledispatchMatrixRow] = []
         monoliths = []
 
@@ -5073,7 +5347,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             parallel_class_merges = _find_parallel_class_merges(
                 index, subtrees, siblings, dto_overlaps, converter_chains
             )
-            bypasses = _find_impl13_mro_bypasses(index, subtrees)
+            bypasses, family_generators = _collect_family_tax_and_bypasses(index, subtrees)
             monoliths = _find_top_monoliths(index, subtrees, min_lines=min_lines)
 
         parallel_paths_cmd = ParallelPathsQueryVerb.example_command(
@@ -5618,6 +5892,30 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         proved_headline_items = [
             item for item in proved_items if -item.estimated_net_loc >= proved_headline_min_loc
         ][:3]
+        arch_generators = (
+            []
+            if fast_only
+            else _build_architectural_generators(
+                index,
+                collapse_items,
+                dto_overlaps,
+                method_clusters,
+                motif_clusters,
+                family_generators,
+            )
+        )
+        if arch_generators:
+            lines.append("")
+            lines.append(
+                f"0. ARCHITECTURAL GENERATORS — HIGHEST-LOC SUBSYSTEMS, CROSS-LAYER AXES & CLASS FAMILIES "
+                f"({len(arch_generators)}):"
+            )
+            for gen in shown.take(arch_generators):
+                lines.append(
+                    f"  [{gen.axis}] ~{gen.estimated_loc} LOC ({gen.breakdown})  {gen.label}"
+                )
+                lines.append(f"      Inspect: {gen.next_command}")
+
         lines.append("")
         lines.append(
             f"1. NET-NEGATIVE COLLAPSE TARGETS — DO THESE FIRST "
@@ -5742,7 +6040,14 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             lines.append(f"5. IMPL-13 MRO SPECIALIZATION BYPASSES ({len(bypasses)} roots, {leaf_pairs} leaf pairs):")
             for root in shown.take(bypasses):
                 examples = ", ".join(leaf.leaf for leaf in root.leaves[:3])
-                lines.append(f"  {root.base}: {len(root.leaves)} leaf pairs; examples=[{examples}]")
+                dup_note = f", {root.dup_method_copies} dup method copies" if root.dup_method_copies else ""
+                tax_note = (
+                    f" ({root.subclass_count} subclasses, {root.total_subclass_loc}L total, "
+                    f"{root.thin_leaf_count} thin <={_THIN_LEAF_MAX_LOC}L = {root.thin_leaf_loc}L{dup_note})"
+                    if root.subclass_count
+                    else ""
+                )
+                lines.append(f"  {root.base}: {len(root.leaves)} leaf pairs{tax_note}; examples=[{examples}]")
             if bypasses:
                 lines.append("  Next: " + MroQueryVerb.example_command(
                     targets=(bypasses[0].base,), root_override=str(index.root),
@@ -5752,8 +6057,8 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 module_groups.setdefault(type(monolith), []).append(monolith)
             lines.append("")
             lines.append(
-                f"6. LARGE MODULES >= {min_lines}L — PURE FILE CARVES (~0 net LOC; "
-                f"organization only, deletes 0 code) ({len(monoliths)}):"
+                f"6. LARGE MODULES >= {min_lines}L (class-dense modules need family collapse; "
+                f"multi-SCC modules are ~0 net LOC file carves) ({len(monoliths)}):"
             )
             for shape, members in module_groups.items():
                 lines.append(f"  {shape.heading} ({len(members)}):")
@@ -5782,6 +6087,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 "suppressed_low_value_motifs": suppressed_motif_count,
                 "subtree_depleted": subtree_depleted,
                 "suggested_parent_root": str(zoom_out_root) if zoom_out_root is not None else "",
+                "architectural_generators": [row.to_payload() for row in shown.take(arch_generators)],
                 "collapse_targets": [item.to_payload() for item in shown.take(collapse_items)],
                 "preview_proved_rollup": {
                     "count": exec_total,

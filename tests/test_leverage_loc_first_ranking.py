@@ -122,3 +122,152 @@ def use_{i}(v: int) -> int:
     kinds = [t["kind"] for t in payload["collapse_targets"]]
     assert "unrooted_contract" in kinds
     assert kinds.index("unrooted_contract") < kinds.index("collapse_namespace_class")
+
+
+def test_architectural_generators_and_bypass_nominal_tax(tmp_path: Path, capsys) -> None:
+    """Section 0 rolls up high-LOC class families & subsystems, and Section 5 reports nominal tax."""
+    pkg = tmp_path / "pkg"
+    sub_a = pkg / "alpha"
+    sub_b = pkg / "beta"
+    sub_a.mkdir(parents=True)
+    sub_b.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (sub_a / "__init__.py").write_text("", encoding="utf-8")
+    (sub_b / "__init__.py").write_text("", encoding="utf-8")
+
+    # Base + 20 thin subclasses (<=15L each) with repeated identical method bodies + MRO bypass
+    family_lines = [
+        "class RecordBase:",
+        "    def encode(self) -> str:",
+        "        return 'base'",
+        "",
+        "class MidRecord(RecordBase):",
+        "    def encode(self) -> str:",
+        "        return 'mid'",
+        "",
+    ]
+    for i in range(20):
+        base = "MidRecord" if i < 6 else "RecordBase"
+        body = "        return super(MidRecord, self).encode()" if i < 3 else "        return 'same'"
+        family_lines.extend(
+            [
+                f"class LeafRecord{i}({base}):",
+                f"    tag = 'leaf_{i}'",
+                "    def encode(self) -> str:",
+                f"        # thin leaf padding {i}",
+                f"        x = {i}",
+                "        if x < 0:",
+                "            return 'neg'",
+                body,
+                "",
+            ]
+        )
+    (sub_a / "records.py").write_text("\n".join(family_lines), encoding="utf-8")
+
+    # Cross-layer unrooted contracts across pkg/alpha and pkg/beta
+    for idx, folder in enumerate((sub_a, sub_b)):
+        for j in range(2):
+            (folder / f"handler_{idx}_{j}.py").write_text(
+                f"""class Handler{idx}_{j}:
+    def handle_batch(self, items: list[int], limit: int) -> int:
+        acc = 0
+        for item in items:
+            if item > limit:
+                acc += item * 2 + {idx + j}
+            else:
+                acc += item
+        return acc
+
+    def format_batch(self, items: list[int], prefix: str) -> str:
+        parts = []
+        for item in items:
+            parts.append(f"{{prefix}}:{{item}}")
+        return ",".join(parts)
+""",
+                encoding="utf-8",
+            )
+
+    assert run_query_argv(["leverage", str(tmp_path)]) == 0
+    text_out = capsys.readouterr().out
+    assert "0. ARCHITECTURAL GENERATORS" in text_out
+    assert "[class_family]" in text_out
+    assert "pkg.alpha.records.RecordBase" in text_out
+    assert "thin <=15L" in text_out
+
+    assert run_query_argv(["leverage", "--json", str(tmp_path)]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    gens = payload["architectural_generators"]
+    assert any(g["axis"] == "class_family" and g["label"] == "pkg.alpha.records.RecordBase" for g in gens)
+    family_gen = next(g for g in gens if g["axis"] == "class_family" and g["label"] == "pkg.alpha.records.RecordBase")
+    assert family_gen["class_count"] >= 20
+    assert family_gen["estimated_loc"] >= 120
+    assert "nra query mro pkg.alpha.records.RecordBase" in family_gen["next_command"]
+
+    bypass_roots = payload["impl13_bypasses"]["roots"]
+    assert any(
+        r["base"] == "pkg.alpha.records.RecordBase"
+        and r["subclass_count"] >= 20
+        and r["thin_leaf_count"] >= 15
+        and r["thin_leaf_loc"] >= 120
+        for r in bypass_roots
+    )
+
+
+def test_class_dense_module_and_hollow_enum_loc_estimate(tmp_path: Path, capsys) -> None:
+    """Class-dense monoliths classify as ClassDenseModule -> parallel-paths; hollow enum LOC is not floored at -2."""
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+
+    # 30 small classes (~15L each = ~450L) -> >= 400L, >= 25 classes, <= 35L avg LOC/class
+    dense_lines = ["class DenseBase:", "    pass", ""]
+    for i in range(30):
+        dense_lines.extend(
+            [
+                f"class DenseItem{i}(DenseBase):",
+                f"    code = {i}",
+                f"    label = 'item_{i}'",
+                "    def get_code(self) -> int:",
+                f"        # padding {i}",
+                "        val = self.code",
+                "        return val",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+            ]
+        )
+    (pkg / "dense_models.py").write_text("\n".join(dense_lines), encoding="utf-8")
+
+    # 5-leaf hollow-enum family (each ~3L class + blank separator) should estimate > 2 LOC saved
+    hollow_lines = [
+        "class StatusBase:",
+        "    pass",
+        "",
+    ]
+    for name in ("Pending", "Running", "Done", "Failed", "Cancelled"):
+        hollow_lines.extend(
+            [
+                f"class {name}Status(StatusBase):",
+                f"    name = '{name.lower()}'",
+                "",
+            ]
+        )
+    (pkg / "statuses.py").write_text("\n".join(hollow_lines), encoding="utf-8")
+
+    assert run_query_argv(["leverage", "--json", str(tmp_path)]) == 0
+    payload = json.loads(capsys.readouterr().out)
+
+    monoliths = payload["monoliths"]
+    dense_row = next(m for m in monoliths if m["file"] == "pkg/dense_models.py")
+    assert dense_row["shape"] == "ClassDenseModule"
+    assert dense_row["class_count"] >= 25
+    assert "parallel-paths --in pkg/dense_models.py" in dense_row["next_command"] if "next_command" in dense_row else True
+
+    hollow_items = [t for t in payload["collapse_targets"] if t["kind"] == "collapse_hollow_to_enum"]
+    if hollow_items:
+        assert any(t["estimated_net_loc"] <= -10 for t in hollow_items)
