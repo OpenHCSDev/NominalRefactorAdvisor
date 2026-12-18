@@ -12,6 +12,10 @@ from pathlib import Path, PurePosixPath
 
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet, SourceModule
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
+from nominal_refactor_advisor.public_exports import (
+    CompactPublicNameExposure,
+    module_public_export_contract,
+)
 from nominal_refactor_advisor.audit.repository import Repository
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
 from nominal_refactor_advisor.codemod_payload import (
@@ -66,6 +70,15 @@ class _GitPythonRevision:
         ).parse()
 
 
+def _synthesizes_dynamic_exports(module: ParsedModule, explicit_names: frozenset[str]) -> bool:
+    """True when a module synthesizes public exports dynamically at module scope."""
+    if "__getattr__" in explicit_names:
+        return True
+    if module_public_export_contract(module).exposure_for("_") is CompactPublicNameExposure.UNRESOLVED:
+        return True
+    return module.fact(ModuleNodeIndex).module_scope_loads("globals") > 0
+
+
 @dataclass(frozen=True)
 class _MovedProviderBindings(Mapping[str, str]):
     """An actual required binding must still exist at its recorded destination."""
@@ -73,6 +86,7 @@ class _MovedProviderBindings(Mapping[str, str]):
     source_names: frozenset[str]
     destination_names: frozenset[str]
     destination: str
+    preserves_dynamic_exports: bool = False
 
     def __iter__(self) -> Iterator[str]:
         return iter(self.source_names)
@@ -80,12 +94,19 @@ class _MovedProviderBindings(Mapping[str, str]):
     def __len__(self) -> int:
         return len(self.source_names)
 
+    def _admits_dynamic_name(self, name: str) -> bool:
+        if not self.preserves_dynamic_exports:
+            return False
+        return name.isidentifier() and not name.startswith("_")
+
     def __getitem__(self, name: str) -> str:
-        if name not in self.source_names:
-            raise KeyError(name)
-        if name not in self.destination_names:
-            raise ValueError(f"Recorded move loses provider bindings: {name}")
-        return self.destination
+        if name in self.source_names:
+            if name not in self.destination_names:
+                raise ValueError(f"Recorded move loses provider bindings: {name}")
+            return self.destination
+        if self._admits_dynamic_name(name):
+            return self.destination
+        raise KeyError(name)
 
 
 @dataclass(frozen=True)
@@ -115,7 +136,7 @@ class _HistoryImportBoundary(ModuleNameRedirect):
                 for alias in statement.names:
                     if alias.name == "*":
                         raise ValueError("Historical star imports need an explicit import-order proof")
-                    if alias.name not in source_names:
+                    if alias.name not in source_names and alias.name not in self.destinations:
                         raise ValueError(
                             f"Historical import {source_name}.{alias.name} has no recorded provider binding"
                         )
@@ -232,10 +253,17 @@ class _RecordedModuleMove(_RecordedImportCutover):
     @cached_property
     def redirect(self) -> _HistoryModuleRedirect:
         names = self.bindings(self.before)
+        preserves_dynamic = (
+            self.before.source == self.after.source
+            and _synthesizes_dynamic_exports(self.before, names)
+        )
         return _HistoryModuleRedirect(
             source_path=self.before.file_path,
             destinations=_MovedProviderBindings(
-                names, self.bindings(self.after), self.after.file_path
+                names,
+                self.bindings(self.after),
+                self.after.file_path,
+                preserves_dynamic_exports=preserves_dynamic,
             ),
             reader_path=self.after.file_path,
             reader_bindings=names,
