@@ -3199,16 +3199,23 @@ class CollapseConverterChainCodemodVerb(SingleOperationCodemodVerb):
 
     @classmethod
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        raw_file = str(args.target_file)
+        call_line = args.line
+        if call_line is None and not Path(raw_file).exists():
+            stem, _sep, line_part = raw_file.rpartition(":")
+            if stem and line_part.isdigit():
+                raw_file = stem
+                call_line = int(line_part)
         target = (
-            _qualified_rewrite_target(args.target_file, args.target_symbol)
+            _qualified_rewrite_target(raw_file, args.target_symbol)
             if args.target_symbol
-            else SourceRewriteTarget(file_path=str(Path(args.target_file).resolve()))
+            else SourceRewriteTarget(file_path=str(Path(raw_file).resolve()))
         )
         return CollapseConverterChainOperation(
             target=target,
             min_copied_fields=max(int(args.min_fields), 2),
             projector=args.projector,
-            call_line=args.line,
+            call_line=call_line,
         )
 
 

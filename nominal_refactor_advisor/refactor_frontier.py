@@ -6,6 +6,7 @@ from collections.abc import Callable, Sequence
 import hashlib
 from pathlib import Path
 import pickle
+import shlex
 from typing import Self
 
 from nominal_refactor_advisor.amortization import IntrospectionSource, NoTrace
@@ -46,6 +47,7 @@ from nominal_refactor_advisor.query_verbs.shared_members import (
 )
 from nominal_refactor_advisor.query_verbs.state_shapes import (
     _load_file_ast_facts_batch,
+    dto_overlap_hoist_steps,
     find_converter_chains,
     find_dto_overlap_clusters,
     find_state_shape_clusters,
@@ -246,7 +248,7 @@ class RefactorPlanSlice(SemanticRecord):
 
 @dataclass(frozen=True)
 class HorizontalUnificationCandidate(SemanticRecord):
-    """One horizontal false-distinction / unification opportunity surfaced in the frontier."""
+    """One ranked cross-module or DTO/state-shape horizontal unification opportunity."""
 
     kind: str
     title: str
@@ -255,12 +257,14 @@ class HorizontalUnificationCandidate(SemanticRecord):
     command: str
     detail: str
 
+    def is_executable_preview(self) -> bool:
+        return self.command.lstrip().startswith("nra codemod ")
+
     def headline(self) -> str:
         return (
             f"[{self.kind}] {self.title}: ~-{self.estimated_removable_loc} prod LOC "
             f"across {self.member_count} member(s) — {self.detail}"
         )
-
 
 def _callers_digest_for_scopes(
     index: RepositoryQueryIndex,
@@ -491,20 +495,33 @@ def collect_horizontal_unification_candidates(
         _record(*entry)
 
     def _dto_entries() -> tuple[tuple[str, str, int, int, str, str], ...]:
+        dto_rows = find_dto_overlap_clusters(index, subtrees, target_filter="")
+        import_cache: dict[str, frozenset[str]] = {}
+        used_names = {rec.short_name for rec in index.classes_by_fqn.values()}
+        proved_steps = {
+            id(dto_item): step
+            for dto_item, _verb, step in dto_overlap_hoist_steps(
+                index, dto_rows, import_cache=import_cache, used_names=used_names
+            )
+        }
         return tuple(
             (
                 "dto_overlap",
                 ", ".join(c.rsplit(".", 1)[-1] for c in dto_row.classes[:3]),
                 dto_row.estimated_removable_loc,
                 len(dto_row.classes),
-                "nra query parallel-paths .",
+                (
+                    shlex.join(("nra", "codemod", *proved_steps[id(dto_row)]))
+                    if id(dto_row) in proved_steps
+                    else "nra query parallel-paths ."
+                ),
                 f"jaccard={dto_row.jaccard:.2f}, {len(dto_row.shared_fields)} shared typed field(s)",
             )
-            for dto_row in find_dto_overlap_clusters(index, subtrees, target_filter="")
+            for dto_row in dto_rows
         )
 
     for entry in _cached_unification_stage(
-        "dto_overlap", root_text, code, subtrees_key, dto_digest, _dto_entries
+        "dto_overlap_v2", root_text, code, subtrees_key, dto_digest, _dto_entries
     ):
         _record(*entry)
 
@@ -519,14 +536,22 @@ def collect_horizontal_unification_candidates(
                 conv_row.converter.rsplit(".", 1)[-1],
                 conv_row.estimated_removable_loc,
                 len(conv_row.copied_fields),
-                "nra query parallel-paths .",
+                (
+                    f"nra codemod collapse-converter-chain {index.relpath(conv_row.file_path)} {conv_row.local_qualname}"
+                    if conv_row.executable and conv_row.file_path and conv_row.local_qualname
+                    else (
+                        f"nra query symbol {conv_row.local_qualname} ."
+                        if conv_row.local_qualname
+                        else "nra query parallel-paths ."
+                    )
+                ),
                 f"{conv_row.source_type} -> {conv_row.target_type.rsplit('.', 1)[-1]} ({len(conv_row.copied_fields)} copied fields)",
             )
             for conv_row in find_converter_chains(index, subtrees, target_filter="")
         )
 
     for entry in _cached_unification_stage(
-        "converter_chain", root_text, code, subtrees_key, converter_digest, _converter_entries
+        "converter_chain_v2", root_text, code, subtrees_key, converter_digest, _converter_entries
     ):
         _record(*entry)
 
@@ -577,10 +602,24 @@ def collect_horizontal_unification_candidates(
     ):
         _record(*entry)
 
-    candidates.sort(
-        key=lambda item: (-item.estimated_removable_loc, -item.member_count, item.title)
-    )
-    return tuple(candidates[:limit])
+    def _frontier_sort_key(
+        item: HorizontalUnificationCandidate,
+    ) -> tuple[int, int, int, str]:
+        return (
+            -item.estimated_removable_loc,
+            0 if item.is_executable_preview() else 1,
+            -item.member_count,
+            item.title,
+        )
+
+    candidates.sort(key=_frontier_sort_key)
+    top_slice = list(candidates[:limit])
+    if len(candidates) > limit and not any(c.is_executable_preview() for c in top_slice):
+        first_exec = next((c for c in candidates[limit:] if c.is_executable_preview()), None)
+        if first_exec is not None and top_slice:
+            top_slice[-1] = first_exec
+            top_slice.sort(key=_frontier_sort_key)
+    return tuple(top_slice)
 
 
 def _unification_cache_path(
@@ -594,7 +633,7 @@ def _unification_cache_path(
         f"unification-v1\0{root_text}\0{prod_digest}\0{code}\0{limit}".encode("utf-8"),
         digest_size=16,
     ).hexdigest()
-    return cache_dir / "unification-frontier" / token[:2] / f"{token}.pkl"
+    return cache_dir / "unification-frontier-v2" / token[:2] / f"{token}.pkl"
 
 
 def collect_horizontal_unification_candidates_for_root(
@@ -836,14 +875,28 @@ class RefactorPlanFrontier(SemanticRecord):
     def markdown_summary_lines(self) -> tuple[str, ...]:
         lines: list[str] = []
         if self.unification_candidates:
+            exec_cands = [c for c in self.unification_candidates if c.is_executable_preview()]
+            spec_cands = [c for c in self.unification_candidates if not c.is_executable_preview()]
             lines.append(
                 "   - Compression / Unification (-LOC) "
-                f"({len(self.unification_candidates)} horizontal cluster(s), "
+                f"({len(self.unification_candidates)} horizontal cluster(s): "
+                f"{len(exec_cands)} executable, {len(spec_cands)} speculative; "
                 f"~-{self.total_estimated_unification_loc} estimated prod LOC):"
             )
-            for candidate in self.unification_candidates:
-                lines.append(f"     - {candidate.headline()}")
-                lines.append(f"       Inspect/unify: `{candidate.command}`")
+            if exec_cands:
+                lines.append(
+                    f"     Executable 1-Command Previews ({len(exec_cands)} proved):"
+                )
+                for candidate in exec_cands:
+                    lines.append(f"     - {candidate.headline()}")
+                    lines.append(f"       Preview (1-command codemod): `{candidate.command}`")
+            if spec_cands:
+                lines.append(
+                    f"     Speculative Unification Leads ({len(spec_cands)} unproved — inspect manually):"
+                )
+                for candidate in spec_cands:
+                    lines.append(f"     - {candidate.headline()}")
+                    lines.append(f"       Inspect/unify: `{candidate.command}`")
         compression = self.compression_slices
         hygiene = self.hygiene_slices
         if compression:

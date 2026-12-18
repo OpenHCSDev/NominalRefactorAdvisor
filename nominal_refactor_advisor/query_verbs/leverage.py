@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import shlex
+
 import argparse
 import ast
 import builtins
@@ -570,11 +572,13 @@ class NetNegativeCollapseItem(CollapseImpactRow):
     next_command: str
     sibling_refs: int = 0
     sibling_repos: tuple[str, ...] = ()
+    executable: bool = False
 
-    def rank_key(self) -> tuple[int, int, int, int, str]:
+    def rank_key(self) -> tuple[int, int, int, int, int, str]:
+        exec_bucket = 0 if self.executable else 1
         ready_bucket = 0 if self.sibling_refs == 0 else 1
         impact = max(-self.estimated_net_loc, 0) + 25 * max(-self.net_classes, 0)
-        return (ready_bucket, -impact, self.estimated_net_loc, self.net_classes, self.title)
+        return (exec_bucket, ready_bucket, -impact, self.estimated_net_loc, self.net_classes, self.title)
 
 
 def _module_reaches(
@@ -4701,7 +4705,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                     1,
                     conv_step,
                     verb="collapse-converter-chain",
-                    net_loc=-max(len(conv.copied_fields), 3),
+                    net_loc=-max(conv.estimated_removable_loc, 1),
                     net_classes=0,
                     confidence_bonus=13,
                 )
@@ -5049,9 +5053,12 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             *,
             sibling_refs: int = 0,
             sibling_repos: tuple[str, ...] = (),
+            executable: bool | None = None,
         ) -> None:
             if -estimated_net_loc < min_net_loc:
                 return
+            is_codemod = next_command.lstrip().startswith("nra codemod ")
+            resolved_exec = is_codemod if executable is None else (executable and is_codemod)
             collapse_items.append(
                 NetNegativeCollapseItem(
                     location,
@@ -5063,6 +5070,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                     next_command,
                     sibling_refs=sibling_refs,
                     sibling_repos=sibling_repos,
+                    executable=resolved_exec,
                 )
             )
 
@@ -5163,36 +5171,74 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 sibling_refs=sib_refs,
                 sibling_repos=sib_repos,
             )
+        dto_import_cache: dict[str, frozenset[str]] = {}
+        dto_used_names = {rec.short_name for rec in index.classes_by_fqn.values()}
+        proved_dto_steps = {
+            id(dto_item): (verb, step)
+            for dto_item, verb, step in dto_overlap_hoist_steps(
+                index,
+                dto_overlaps,
+                import_cache=dto_import_cache,
+                used_names=dto_used_names,
+            )
+        }
         for dto in dto_overlaps:
             if dto.estimated_removable_loc <= 0:
                 continue
             short_types = ", ".join(c.rsplit(".", 1)[-1] for c in dto.classes[:4])
+            proved_dto = proved_dto_steps.get(id(dto))
+            if proved_dto is not None:
+                dto_verb, dto_step = proved_dto
+                dto_cmd = shlex.join(
+                    ("nra", "codemod", dto_verb, "--root", str(index.root), *dto_step[1:])
+                )
+                dto_net_classes = 0 if dto_verb == "adopt-mixin" else 1
+                dto_exec = True
+            else:
+                dto_cmd = parallel_paths_cmd
+                dto_net_classes = 0
+                dto_exec = False
             _add_collapse(
                 "dto_overlap",
                 short_types,
                 dto.location,
                 -dto.estimated_removable_loc,
-                -(len(dto.classes) - 1),
+                dto_net_classes,
                 f"jaccard={dto.jaccard:.2f}, {len(dto.shared_fields)} shared fields",
-                parallel_paths_cmd,
+                dto_cmd,
+                executable=dto_exec,
             )
         for conv in converter_chains:
             if conv.estimated_removable_loc <= 0:
                 continue
-            conv_next = (
-                f"nra codemod collapse-converter-chain --root {index.root} "
-                f"{index.relpath(conv.file_path)} {conv.local_qualname}"
-                if conv.file_path and conv.local_qualname
-                else parallel_paths_cmd
-            )
+            if conv.chain_step():
+                conv_next = (
+                    f"nra codemod collapse-converter-chain --root {index.root} "
+                    f"{index.relpath(conv.file_path)} {conv.local_qualname}"
+                )
+                conv_detail = (
+                    f"proved: {conv.source_type} -> {conv.target_type.rsplit('.', 1)[-1]} "
+                    f"({len(conv.copied_fields)} copied fields)"
+                )
+            else:
+                conv_next = (
+                    f"nra query symbol --root {index.root} {conv.local_qualname}"
+                    if conv.local_qualname
+                    else parallel_paths_cmd
+                )
+                conv_detail = (
+                    f"speculative lead: {conv.source_type} -> {conv.target_type.rsplit('.', 1)[-1]} "
+                    f"({len(conv.copied_fields)} copied fields)"
+                )
             _add_collapse(
                 "converter_chain",
                 conv.converter.rsplit(".", 1)[-1],
                 conv.location,
                 -conv.estimated_removable_loc,
                 0,
-                f"{conv.source_type} -> {conv.target_type.rsplit('.', 1)[-1]} ({len(conv.copied_fields)} copied fields)",
+                conv_detail,
                 conv_next,
+                executable=conv.executable,
             )
         for ph in phantom_abc_collapses:
             sib_refs, sib_repos = sibling_catalog.for_class(
@@ -5438,12 +5484,19 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             )
 
         shown = limit.or_first(1000)
+        exec_total = sum(1 for item in collapse_items if item.executable)
+        spec_total = len(collapse_items) - exec_total
+        shown_collapse = shown.take(collapse_items)
+        shown_exec = [item for item in shown_collapse if item.executable]
+        shown_spec = [item for item in shown_collapse if not item.executable]
         lines.append("")
         lines.append(
             f"1. NET-NEGATIVE COLLAPSE TARGETS — DO THESE FIRST "
-            f"(classes < 0 / LOC << 0; {len(collapse_items)} total):"
+            f"(classes < 0 / LOC << 0; {len(collapse_items)} total: "
+            f"{exec_total} executable, {spec_total} speculative):"
         )
-        for item in shown.take(collapse_items):
+
+        def _render_collapse_row(item: NetNegativeCollapseItem, *, action_label: str) -> None:
             cls_tag = f"{item.net_classes:+d} cls, " if item.net_classes < 0 else ""
             sib_tag = (
                 (
@@ -5458,7 +5511,18 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 f"  [{item.kind}] {cls_tag}~{item.estimated_net_loc:+d} net LOC  "
                 f"{item.title} ({item.location}){sib_tag} — {item.detail}"
             )
-            lines.append(f"      Next: {item.next_command}")
+            lines.append(f"      {action_label}: {item.next_command}")
+
+        if shown_exec:
+            lines.append(f"  Executable 1-command codemod previews ({exec_total} proved):")
+            for item in shown_exec:
+                _render_collapse_row(item, action_label="Preview")
+        if shown_spec:
+            lines.append(
+                f"  Speculative compression leads ({spec_total} unproved — inspect before refactoring):"
+            )
+            for item in shown_spec:
+                _render_collapse_row(item, action_label="Inspect")
 
         lines.append("")
         lines.append(

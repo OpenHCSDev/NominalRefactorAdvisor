@@ -30,6 +30,27 @@ from typing import ClassVar
 from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
+from nominal_refactor_advisor.ast_field_decoders import (
+    declared_annotations,
+    optional_values,
+)
+from nominal_refactor_advisor.refactors.converter_chain import (
+    _has_kw_splat,
+    _is_class_only_local,
+    _is_instance_method,
+    _iter_named_keywords,
+    _load_module_default_context,
+    _LocalBindingCollector,
+    _node_end_line,
+    collect_class_body_field_facts,
+    collect_loaded_names,
+    collect_scope_rebindings,
+    extract_annotation_base,
+    extract_field_projection,
+    extract_pure_attr_chain,
+    iter_simple_ann_assigns,
+    resolve_omitted_dataclass_field_defaults,
+)
 from nominal_refactor_advisor.query_records import (
     DeclareAccess,
     ReadAccess,
@@ -768,22 +789,26 @@ class ConverterChainRow(QueryReportRow):
     estimated_removable_loc: int
     file_path: str = ""
     local_qualname: str = ""
+    executable: bool = False
 
     def chain_step(self) -> tuple[str, ...] | None:
-        if not self.file_path or not self.local_qualname:
+        if not all((self.executable, self.file_path, self.local_qualname)):
             return None
         return ("collapse-converter-chain", self.file_path, self.local_qualname)
 
     def lines(self) -> list[str]:
+        tag = "proved" if self.executable else "speculative lead"
         out = [
-            f"  [converter_chain] {self.converter} ({self.location}): {self.source_type} -> {self.target_type}  "
+            f"  [converter_chain ({tag})] {self.converter} ({self.location}): {self.source_type} -> {self.target_type}  "
             f"({len(self.copied_fields)} copied field(s), ~-{self.estimated_removable_loc} prod LOC)",
             f"    fields: {', '.join(self.copied_fields[:8])}",
         ]
-        if self.file_path and self.local_qualname:
+        if self.chain_step():
             out.append(
-                f"    Next: nra codemod collapse-converter-chain {self.file_path} {self.local_qualname}"
+                f"    Preview: nra codemod collapse-converter-chain {self.file_path} {self.local_qualname}"
             )
+        elif self.local_qualname:
+            out.append(f"    Inspect: nra query symbol {self.local_qualname}")
         return out
 
 
@@ -1017,56 +1042,35 @@ def find_dto_overlap_clusters(
     return rows
 
 
-def _unquote_string_literal(raw: str) -> str:
-    if len(raw) < 2:
-        return ""
-    quote = raw[0]
-    if quote in ("'", '"') and raw[-1] == quote:
-        return raw[1:-1]
-    return ""
-
-
-class _ExprInfoVisitor(ast.NodeVisitor):
-    """Extract target name or forwarded source var from an AST expr without type switches."""
-
-    def __init__(self) -> None:
-        self.leaf_name: str = ""
-        self.forwarded_source: str = ""
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.leaf_name = node.id
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.leaf_name = node.attr
-        inner = _ExprInfoVisitor()
-        inner.visit(node.value)
-        if inner.leaf_name:
-            self.forwarded_source = inner.leaf_name
-
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        inner = _ExprInfoVisitor()
-        inner.visit(node.value)
-        key = _unquote_string_literal(ast.unparse(node.slice).strip())
-        if inner.leaf_name and key:
-            self.forwarded_source = inner.leaf_name
-
-
 _NonlocalFact = tuple[str, tuple[str, ...], tuple[str, ...], int]
-_ConverterCallFact = tuple[int, str, int, int, str, str, tuple[str, ...]]
+_ConverterCallFact = tuple[
+    int,
+    str,
+    int,
+    int,
+    tuple[str, ...],
+    tuple[str, ...],
+    bool,
+    tuple[str, ...],
+    tuple[str, ...],
+    tuple[str, ...],
+    bool,
+    bool,
+    tuple[str, ...],
+]
 _FileAstFacts = tuple[tuple[_NonlocalFact, ...], tuple[_ConverterCallFact, ...]]
 _FILE_AST_FACTS_MEMO: dict[tuple[str, str, int, int], _FileAstFacts] = {}
 
 
 def _extract_file_ast_facts(source_path: str, import_name: str) -> _FileAstFacts:
-    """Parse one source file once to extract nonlocal closure facts and candidate converter calls."""
     try:
-        source = Path(source_path).read_text(encoding="utf-8")
-        tree = ast.parse(source)
+        source_text = Path(source_path).read_text(encoding="utf-8")
+        tree = ast.parse(source_text)
     except (OSError, SyntaxError, UnicodeDecodeError):
-        return (), ()
+        return ((), ())
 
     nonlocal_facts: tuple[_NonlocalFact, ...] = ()
-    if "nonlocal " in source:
+    if "nonlocal " in source_text:
         nl_visitor = _NonlocalVisitor([import_name], {})
         nl_visitor.walk_body(tree.body)
         nonlocal_facts = tuple(
@@ -1082,7 +1086,6 @@ def _extract_file_ast_facts(source_path: str, import_name: str) -> _FileAstFacts
 def _load_file_ast_facts_batch(
     modules: Sequence[tuple[str, str]],
 ) -> dict[str, _FileAstFacts]:
-    """Stat-validated SQLite + in-memory cache of per-file AST facts for state_shapes queries."""
     if not modules:
         return {}
     result: dict[str, _FileAstFacts] = {}
@@ -1105,7 +1108,7 @@ def _load_file_ast_facts_batch(
 
     cache_dir = default_query_index_cache_dir()
     cache_dir.mkdir(parents=True, exist_ok=True)
-    db_path = cache_dir / "state_shapes_ast_v1.sqlite"
+    db_path = cache_dir / "state_shapes_ast_v3.sqlite"
     with sqlite3.connect(db_path) as conn:
         conn.execute("PRAGMA synchronous=OFF")
         conn.execute("PRAGMA journal_mode=WAL")
@@ -1123,12 +1126,12 @@ def _load_file_ast_facts_batch(
         for offset in range(0, len(paths_only), chunk_size):
             chunk = paths_only[offset : offset + chunk_size]
             placeholders = ",".join("?" for _ in chunk)
-            for row in conn.execute(
+            for spath, imp, mt, sz, blob in conn.execute(
                 f"SELECT source_path, import_name, mtime_ns, size, payload "
                 f"FROM file_facts WHERE source_path IN ({placeholders})",
                 chunk,
             ):
-                db_rows[row[0]] = (row[1], row[2], row[3], row[4])
+                db_rows[spath] = (imp, mt, sz, blob)
 
         to_store: list[tuple[str, str, int, int, bytes]] = []
         for key in need_db:
@@ -1138,7 +1141,15 @@ def _load_file_ast_facts_batch(
                 facts: _FileAstFacts = pickle.loads(db_row[3])
             else:
                 facts = _extract_file_ast_facts(src_path, import_name)
-                to_store.append((src_path, import_name, mtime_ns, size, pickle.dumps(facts, protocol=pickle.HIGHEST_PROTOCOL)))
+                to_store.append(
+                    (
+                        src_path,
+                        import_name,
+                        mtime_ns,
+                        size,
+                        pickle.dumps(facts, protocol=pickle.HIGHEST_PROTOCOL),
+                    )
+                )
             if len(_FILE_AST_FACTS_MEMO) >= 8192:
                 _FILE_AST_FACTS_MEMO.clear()
             _FILE_AST_FACTS_MEMO[key] = facts
@@ -1155,22 +1166,28 @@ def _load_file_ast_facts_batch(
 
 
 class _RawConverterCallScanner(ast.NodeVisitor):
-    """Extracts candidate keyword-forwarding calls per function independent of DTO registry."""
+    """Extract pure field-forwarding constructor calls per function with local source type hints."""
 
     def __init__(self, *, import_name: str, min_fields: int = 2) -> None:
         self._import_name = import_name
         self._min_fields = min_fields
-        self._owner_cls: str = ""
+        self._class_stack: list[str] = []
+        self._class_node_stack: list[ast.ClassDef] = []
         self._active_fn: ast.FunctionDef | ast.AsyncFunctionDef | None = None
         self._active_fn_id: int = 0
         self._next_fn_id: int = 0
+        self._self_param: str = ""
+        self._param_types: dict[str, tuple[str, ...]] = {}
+        self._local_bindings: _LocalBindingCollector = _LocalBindingCollector()
+        self._local_shadowed: tuple[str, ...] = ()
         self.facts: list[_ConverterCallFact] = []
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        prev = self._owner_cls
-        self._owner_cls = node.name
+        self._class_stack.append(node.name)
+        self._class_node_stack.append(node)
         self.generic_visit(node)
-        self._owner_cls = prev
+        self._class_node_stack.pop()
+        self._class_stack.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self._scan_function(node)
@@ -1179,53 +1196,290 @@ class _RawConverterCallScanner(ast.NodeVisitor):
         self._scan_function(node)
 
     def _scan_function(self, fn: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        prev_fn, prev_id = self._active_fn, self._active_fn_id
+        prev_state = (
+            self._active_fn,
+            self._active_fn_id,
+            self._self_param,
+            self._param_types,
+            self._local_bindings,
+            self._local_shadowed,
+        )
         self._next_fn_id += 1
         self._active_fn = fn
         self._active_fn_id = self._next_fn_id
+
+        all_params = (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)
+        in_cls = bool(self._class_stack and all_params)
+        self._self_param = all_params[0].arg if in_cls and _is_instance_method(fn) else ""
+        param_types: dict[str, tuple[str, ...]] = {}
+        for param in all_params:
+            for ann_expr in declared_annotations(param):
+                ann = extract_annotation_base(ann_expr)
+                if ann:
+                    param_types[param.arg] = ann
+        self._param_types = param_types
+        self_field_elems = (
+            collect_class_body_field_facts(self._class_node_stack[-1]).field_iterable_elems
+            if self._class_node_stack and self._self_param
+            else {}
+        )
+        bindings = _LocalBindingCollector.collect_for_function(
+            fn,
+            self_param=self._self_param,
+            self_field_iterable_elems=self_field_elems,
+        )
+        self._local_bindings = bindings
+        shadowed = {*(p.arg for p in all_params), *bindings.assigned_names}
+        self._local_shadowed = tuple(sorted(shadowed))
+
         self.generic_visit(fn)
-        self._active_fn, self._active_fn_id = prev_fn, prev_id
+        (
+            self._active_fn,
+            self._active_fn_id,
+            self._self_param,
+            self._param_types,
+            self._local_bindings,
+            self._local_shadowed,
+        ) = prev_state
 
     def visit_Call(self, node: ast.Call) -> None:
         fn = self._active_fn
-        if fn is None or len(node.keywords) < self._min_fields:
+        if fn is not None and len(node.keywords) >= self._min_fields:
+            self._record_call_if_converter(fn, node)
+        self.generic_visit(node)
+
+    def _resolve_root_type_parts(self, root_name: str, lineno: int) -> tuple[str, ...]:
+        loop_t = self._local_bindings.loop_var_type_at(root_name, lineno)
+        if loop_t:
+            return loop_t
+        param_t = self._param_types.get(root_name)
+        if param_t:
+            return param_t
+        ann_t = self._local_bindings.annotated_vars.get(root_name)
+        return ann_t if ann_t else self._local_bindings.assigned_calls.get(root_name, ())
+
+    def _record_call_if_converter(
+        self,
+        fn: ast.FunctionDef | ast.AsyncFunctionDef,
+        node: ast.Call,
+    ) -> None:
+        callee_parts = extract_pure_attr_chain(node.func)
+        if not callee_parts:
             return
-        func_info = _ExprInfoVisitor()
-        func_info.visit(node.func)
-        leaf_name = func_info.leaf_name
-        if not leaf_name:
-            return
-        by_src: dict[str, list[str]] = defaultdict(list)
-        for kw in node.keywords:
-            kw_name = kw.arg or ""
-            if not kw_name:
+        has_pos_or_splat = bool(node.args) or _has_kw_splat(node.keywords)
+        by_src: dict[tuple[tuple[str, ...], bool], list[tuple[str, ast.keyword]]] = defaultdict(list)
+        named_pairs = _iter_named_keywords(node.keywords)
+        named_kw_names = [name for name, _kw in named_pairs]
+        for kw_name, kw in named_pairs:
+            proj = extract_field_projection(kw.value)
+            if proj is None:
                 continue
-            val_info = _ExprInfoVisitor()
-            val_info.visit(kw.value)
-            if val_info.forwarded_source:
-                by_src[val_info.forwarded_source].append(kw_name)
+            src_parts, field_name, is_sub = proj
+            if field_name == kw_name:
+                by_src[(src_parts, is_sub)].append((kw_name, kw))
         if not by_src:
             return
-        src_var, copied = max(by_src.items(), key=lambda kv: len(kv[1]))
-        if len(copied) < self._min_fields:
+        (src_parts, is_sub), copied_pairs = max(by_src.items(), key=lambda item: len(item[1]))
+        if len(copied_pairs) < self._min_fields:
             return
+
+        copied_lines: set[int] = set()
+        for _name, kw in copied_pairs:
+            copied_lines.update(range(kw.lineno, _node_end_line(kw) + 1))
+        copy_span_loc = max(len(copied_lines) - 1, 1)
+
+        owner_cls = ".".join(self._class_stack)
         conv_fqn = (
-            f"{self._import_name}.{self._owner_cls}.{fn.name}"
-            if self._owner_cls
+            f"{self._import_name}.{owner_cls}.{fn.name}"
+            if owner_cls
             else f"{self._import_name}.{fn.name}"
         )
-        source_label = self._owner_cls if src_var == "self" and self._owner_cls else src_var
+        root_name = src_parts[0]
+        is_self_root = bool(self._self_param and root_name == self._self_param)
+        root_type_parts = (
+            tuple(self._class_stack)
+            if is_self_root
+            else self._resolve_root_type_parts(root_name, node.lineno)
+        )
+        copied_names = tuple(dict.fromkeys(name for name, _ in copied_pairs))
+        copied_set = frozenset(copied_names)
+        override_names = tuple(name for name in named_kw_names if name not in copied_set)
         self.facts.append(
             (
                 self._active_fn_id,
                 conv_fqn,
-                fn.lineno,
-                fn.end_lineno or fn.lineno,
-                leaf_name,
-                source_label,
-                tuple(copied),
+                node.lineno,
+                copy_span_loc,
+                callee_parts,
+                src_parts,
+                is_self_root,
+                root_type_parts,
+                copied_names,
+                override_names,
+                is_sub,
+                has_pos_or_splat,
+                self._local_shadowed,
             )
         )
+
+
+def _resolve_class_parts_in_module(
+    index: RepositoryQueryIndex,
+    import_name: str,
+    mod_bindings: dict[str, str],
+    parts: tuple[str, ...],
+    *,
+    is_self: bool = False,
+) -> str:
+    if not parts:
+        return ""
+    if is_self:
+        cand = f"{import_name}.{'.'.join(parts)}"
+        return cand if cand in index.classes_by_fqn else ""
+    head = parts[0]
+    if len(parts) == 1:
+        same_mod = f"{import_name}.{head}"
+        if same_mod in index.classes_by_fqn:
+            return same_mod
+        bound = mod_bindings.get(head, "")
+        return bound if bound in index.classes_by_fqn else ""
+    if head in mod_bindings:
+        cand = f"{mod_bindings[head]}.{'.'.join(parts[1:])}"
+        if cand in index.classes_by_fqn:
+            return cand
+    direct = ".".join(parts)
+    if direct in index.classes_by_fqn:
+        return direct
+    rel_cand = f"{import_name}.{direct}"
+    return rel_cand if rel_cand in index.classes_by_fqn else ""
+
+
+def _ordered_dataclass_field_owners_on_mro(
+    index: RepositoryQueryIndex, cls_fqn: str
+) -> tuple[tuple[str, str], ...]:
+    owners: dict[str, str] = {}
+    for anc in reversed(index.c3_mro(cls_fqn)):
+        rec = index.classes_by_fqn.get(anc)
+        if rec is not None and rec.is_dataclass_class:
+            for df in rec.dataclass_fields:
+                owners[df[0]] = anc
+    return tuple(owners.items())
+
+
+def _all_dataclass_fields_on_mro(index: RepositoryQueryIndex, cls_fqn: str) -> frozenset[str]:
+    return frozenset(name for name, _owner in _ordered_dataclass_field_owners_on_mro(index, cls_fqn))
+
+
+def _is_imported_non_class_root(
+    index: RepositoryQueryIndex,
+    mod_bindings: Mapping[str, str],
+    root_name: str,
+    *,
+    has_local_type: bool,
+) -> bool:
+    if has_local_type or root_name not in mod_bindings:
+        return False
+    return mod_bindings[root_name] not in index.classes_by_fqn
+
+
+def _prove_converter_call_executable(
+    index: RepositoryQueryIndex,
+    *,
+    target_source_path: str,
+    target_import_name: str,
+    proved_target_fqn: str,
+    target_fqn: str,
+    source_fqn: str,
+    copied_names: tuple[str, ...],
+    override_names: tuple[str, ...],
+    copy_span_loc: int,
+    min_copied_fields: int,
+    is_sub: bool,
+    has_pos_or_splat: bool,
+    local_shadowed: tuple[str, ...],
+    mod_bindings: dict[str, str],
+    has_project_dataclass: bool,
+) -> tuple[bool, int]:
+    if is_sub or has_pos_or_splat:
+        return (False, copy_span_loc)
+    if not source_fqn or proved_target_fqn != target_fqn:
+        return (False, copy_span_loc)
+    target_rec = index.classes_by_fqn.get(target_fqn)
+    source_rec = index.classes_by_fqn.get(source_fqn)
+    if target_rec is None or source_rec is None:
+        return (False, copy_span_loc)
+    if not target_rec.is_dataclass_class or not source_rec.is_dataclass_class:
+        return (False, copy_span_loc)
+    if any(m[0] == "__init__" for m in target_rec.members) or any(
+        m[0] == "__init__" for m in source_rec.members
+    ):
+        return (False, copy_span_loc)
+    target_sig = index.dataclass_init_signature(target_fqn)
+    source_sig = index.dataclass_init_signature(source_fqn)
+    if target_sig is None or source_sig is None:
+        return (False, copy_span_loc)
+    target_init_fields = target_sig.accepted_keywords
+    source_all_fields = _all_dataclass_fields_on_mro(index, source_fqn) | source_sig.accepted_keywords
+    shared_fields = source_all_fields & target_init_fields
+    copied_set = frozenset(copied_names)
+    override_set = frozenset(override_names)
+    if not copied_set.issubset(shared_fields) or not override_set.issubset(target_init_fields):
+        return (False, copy_span_loc)
+
+    same_type = source_fqn == target_fqn
+    if not same_type and not has_project_dataclass:
+        return (False, copy_span_loc)
+    proj_mod, proj_fn = (
+        ("dataclasses", "replace")
+        if same_type
+        else ("python_introspect", "project_dataclass")
+    )
+    shadowed_set = frozenset(local_shadowed)
+    if proj_fn in shadowed_set:
+        return (False, copy_span_loc)
+    existing_binding = mod_bindings.get(proj_fn)
+    if existing_binding is not None and existing_binding != f"{proj_mod}.{proj_fn}":
+        return (False, copy_span_loc)
+
+    omitted_set = (
+        target_init_fields - (copied_set | override_set)
+        if same_type
+        else shared_fields - (copied_set | override_set)
+    )
+    adjusted_loc = copy_span_loc
+    if omitted_set:
+        field_owners = _ordered_dataclass_field_owners_on_mro(index, target_fqn)
+        omitted_specs: list[tuple[str, str, str, str]] = []
+        for fname, owner_fqn in field_owners:
+            if fname not in omitted_set:
+                continue
+            owner_rec = index.classes_by_fqn.get(owner_fqn)
+            if owner_rec is None:
+                return (False, copy_span_loc)
+            owner_path = index.module_source_path(owner_rec.owner_module)
+            omitted_specs.append(
+                (fname, owner_path, owner_rec.owner_module, owner_rec.local_qualname)
+            )
+        if len(omitted_specs) != len(omitted_set):
+            return (False, copy_span_loc)
+        target_ctx = _load_module_default_context(target_source_path, target_import_name)
+        if target_ctx is None:
+            return (False, copy_span_loc)
+        runtime_only_bindings = {k: v[0] for k, v in target_ctx.top_imports.items()}
+        resolved_defs, _reason = resolve_omitted_dataclass_field_defaults(
+            omitted_specs,
+            copied_count=len(copied_names),
+            min_copied_fields=min_copied_fields,
+            target_file_path=target_source_path,
+            target_runtime_bindings=runtime_only_bindings,
+            target_top_defs=target_ctx.top_defs,
+            local_shadowed=shadowed_set,
+        )
+        if resolved_defs is None:
+            return (False, copy_span_loc)
+        adjusted_loc = max(copy_span_loc - len(resolved_defs), 1)
+
+    return (True, adjusted_loc)
 
 
 def find_converter_chains(
@@ -1235,7 +1489,6 @@ def find_converter_chains(
     target_filter: str = "",
     min_copied_fields: int = 3,
 ) -> list[ConverterChainRow]:
-    """Detect functions/methods that construct a DTO by copying >=3 fields from a source object."""
     dto_short_names: dict[str, str] = {}
     for fqn, record in index.classes_by_fqn.items():
         if _dto_typed_fields(index, fqn):
@@ -1244,6 +1497,7 @@ def find_converter_chains(
     if not dto_short_names:
         return []
 
+    has_proj = index_has_project_dataclass(index)
     subtrees_tuple = tuple(subtrees)
     call_sites_by_path = index.call_sites_by_path
     scoped_modules: list[tuple[str, str, str]] = []
@@ -1256,7 +1510,6 @@ def find_converter_chains(
             continue
         scoped_modules.append((mod.source_path, mod.import_name, rel_path))
 
-    rows: list[ConverterChainRow] = []
     if min_copied_fields < 2:
         calls_by_path: dict[str, tuple[_ConverterCallFact, ...]] = {}
         for src_path, import_name, _rel in scoped_modules:
@@ -1274,42 +1527,139 @@ def find_converter_chains(
         )
         calls_by_path = {src_path: facts_by_path[src_path][1] for src_path, _imp, _rel in scoped_modules}
 
+    rows: list[ConverterChainRow] = []
     for src_path, import_name, rel_path in scoped_modules:
-        matched_fns: set[int] = set()
-        for fn_id, conv_fqn, fn_lineno, fn_end_lineno, leaf_name, source_label, copied in calls_by_path[src_path]:
-            if fn_id in matched_fns or len(copied) < min_copied_fields:
+        mod_rec = index.modules_by_name.get(import_name)
+        mod_bindings = dict(mod_rec.top_import_bindings) if mod_rec is not None else {}
+        candidates_by_fn: dict[int, list[ConverterChainRow]] = defaultdict(list)
+
+        for (
+            fn_id,
+            conv_fqn,
+            call_lineno,
+            copy_span_loc,
+            callee_parts,
+            src_parts,
+            is_self_root,
+            root_type_parts,
+            copied_names,
+            override_names,
+            is_sub,
+            has_pos_or_splat,
+            local_shadowed,
+        ) in calls_by_path[src_path]:
+            if len(copied_names) < min_copied_fields:
                 continue
-            target_fqn = dto_short_names.get(leaf_name)
-            if target_fqn is None:
+            leaf_name = callee_parts[-1]
+            proved_target_fqn = _resolve_class_parts_in_module(
+                index, import_name, mod_bindings, callee_parts
+            )
+            target_fqn = proved_target_fqn or dto_short_names.get(leaf_name, "")
+            if not target_fqn:
                 continue
-            if target_filter and not (
-                target_filter in conv_fqn
-                or target_filter in target_fqn
-                or target_filter in source_label
+            if _is_imported_non_class_root(
+                index,
+                mod_bindings,
+                src_parts[0],
+                has_local_type=bool(is_self_root or root_type_parts),
             ):
                 continue
-            matched_fns.add(fn_id)
-            est_loc = max(fn_end_lineno - fn_lineno + 1, len(copied) + 2)
+
+            root_cls_fqn = _resolve_class_parts_in_module(
+                index, import_name, mod_bindings, root_type_parts, is_self=is_self_root
+            )
+            if root_cls_fqn and len(src_parts) > 1:
+                chain = f"@T:{root_cls_fqn}|" + "|".join(f".{attr}" for attr in src_parts[1:])
+                resolved_chain = index.resolve_receiver_chain(chain)
+                source_fqn = resolved_chain if resolved_chain in index.classes_by_fqn else ""
+            else:
+                source_fqn = root_cls_fqn
+
+            source_rec = index.classes_by_fqn.get(source_fqn) if source_fqn else None
+            if source_rec is not None:
+                source_label = source_rec.short_name
+            elif is_self_root and root_type_parts:
+                source_label = root_type_parts[-1]
+            else:
+                source_label = ".".join(src_parts)
+
+            if target_filter and not any(
+                target_filter in s for s in (conv_fqn, target_fqn, source_label)
+            ):
+                continue
+
+            is_exec, effective_loc = _prove_converter_call_executable(
+                index,
+                target_source_path=src_path,
+                target_import_name=import_name,
+                proved_target_fqn=proved_target_fqn,
+                target_fqn=target_fqn,
+                source_fqn=source_fqn,
+                copied_names=copied_names,
+                override_names=override_names,
+                copy_span_loc=copy_span_loc,
+                min_copied_fields=min_copied_fields,
+                is_sub=is_sub,
+                has_pos_or_splat=has_pos_or_splat,
+                local_shadowed=local_shadowed,
+                mod_bindings=mod_bindings,
+                has_project_dataclass=has_proj,
+            )
             local_qn = conv_fqn.removeprefix(f"{import_name}.")
-            rows.append(
+            candidates_by_fn[fn_id].append(
                 ConverterChainRow(
-                    location=f"{rel_path}:{fn_lineno}",
+                    location=f"{rel_path}:{call_lineno}",
                     converter=conv_fqn,
                     source_type=source_label,
                     target_type=target_fqn,
-                    copied_fields=copied,
-                    estimated_removable_loc=est_loc,
+                    copied_fields=copied_names,
+                    estimated_removable_loc=effective_loc,
                     file_path=src_path,
                     local_qualname=local_qn,
+                    executable=is_exec,
                 )
             )
 
-    rows.sort(key=lambda r: (-r.estimated_removable_loc, -len(r.copied_fields), r.location))
+        for fn_rows in candidates_by_fn.values():
+            proved_rows = [r for r in fn_rows if r.executable]
+            if proved_rows:
+                best = max(
+                    proved_rows,
+                    key=lambda r: (r.estimated_removable_loc, len(r.copied_fields)),
+                )
+                total_loc = sum(r.estimated_removable_loc for r in proved_rows)
+                rows.append(
+                    ConverterChainRow(
+                        location=best.location,
+                        converter=best.converter,
+                        source_type=best.source_type,
+                        target_type=best.target_type,
+                        copied_fields=best.copied_fields,
+                        estimated_removable_loc=total_loc,
+                        file_path=best.file_path,
+                        local_qualname=best.local_qualname,
+                        executable=True,
+                    )
+                )
+            else:
+                best_spec = max(
+                    fn_rows,
+                    key=lambda r: (r.estimated_removable_loc, len(r.copied_fields)),
+                )
+                rows.append(best_spec)
+
+    rows.sort(
+        key=lambda r: (
+            0 if r.executable else 1,
+            -r.estimated_removable_loc,
+            -len(r.copied_fields),
+            r.location,
+        )
+    )
     return rows
 
 
 def index_has_project_dataclass(index: RepositoryQueryIndex) -> bool:
-    """True when `python_introspect` is imported in `index` or declared in pyproject.toml."""
     for mod in index.modules:
         if any(
             target == "python_introspect" or target.startswith("python_introspect.")
@@ -1339,23 +1689,139 @@ def converter_chain_step(
     *,
     has_project_dataclass: bool,
 ) -> tuple[str, ...] | None:
-    """Emit a `collapse-converter-chain` argv tuple when the converter is viable in `index`."""
-    step = row.chain_step()
-    if step is None:
+    del index, has_project_dataclass
+    return row.chain_step()
+
+
+_DtoFieldCanonicalSig = tuple[str, str, tuple[tuple[str, str], ...], bool]
+
+
+def _canonical_dto_field_signatures(
+    index: RepositoryQueryIndex,
+    cls_fqn: str,
+) -> dict[str, _DtoFieldCanonicalSig]:
+    rec = index.classes_by_fqn.get(cls_fqn)
+    if rec is None:
+        return {}
+    src_path = index.module_source_path(rec.owner_module)
+    if not src_path:
+        return {}
+    ctx = _load_module_default_context(src_path, rec.owner_module)
+    if ctx is None:
+        return {}
+    cls_node = ctx.classes_by_qualname.get(rec.local_qualname)
+    if cls_node is None:
+        return {}
+    mod_rec = index.modules_by_name.get(rec.owner_module)
+    tc_bindings = dict(mod_rec.top_import_bindings) if mod_rec is not None else {}
+    cls_locals = collect_scope_rebindings(cls_node.body)
+    df_by_name = {df[0]: df for df in rec.dataclass_fields}
+
+    result: dict[str, _DtoFieldCanonicalSig] = {}
+    for fname, stmt in iter_simple_ann_assigns(cls_node.body):
+        if fname not in df_by_name:
+            continue
+        annotation = stmt.annotation
+        rhs_vals = optional_values(stmt)
+        ann_src = ast.unparse(annotation)
+        val_src = ast.unparse(rhs_vals[0]) if rhs_vals else ""
+        free_ids = collect_loaded_names(annotation, *rhs_vals)
+        resolved_syms: dict[str, str] = {}
+        blocked_local = False
+        for ident in free_ids:
+            if _is_class_only_local(ident, cls_locals, ctx):
+                blocked_local = True
+                break
+            if ident in ctx.top_imports:
+                resolved_syms[ident] = ctx.top_imports[ident][0]
+            elif ident in tc_bindings:
+                resolved_syms[ident] = tc_bindings[ident]
+            elif ident in ctx.top_defs:
+                resolved_syms[ident] = f"{ctx.module_name}.{ident}"
+            else:
+                resolved_syms[ident] = f"builtin:{ident}"
+        if blocked_local:
+            continue
+        df_default = df_by_name[fname][2]
+        has_pos_default = bool(val_src) and "kw_only=True" not in df_default
+        result[fname] = (
+            ann_src,
+            val_src,
+            tuple(sorted(resolved_syms.items())),
+            has_pos_default,
+        )
+    return result
+
+
+def _select_provable_dto_hoist_group(
+    index: RepositoryQueryIndex,
+    bucket_classes: Sequence[str],
+    candidate_names: Sequence[str],
+    *,
+    min_shared: int,
+) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
+    sigs_by_cls = {c: _canonical_dto_field_signatures(index, c) for c in bucket_classes}
+    eligible = [c for c in sorted(bucket_classes) if len(sigs_by_cls[c]) >= min_shared]
+    if len(eligible) < 2:
         return None
-    target_rec = index.classes_by_fqn.get(row.target_type)
-    if target_rec is None or not target_rec.is_dataclass_class:
+
+    def _valid_for_group(
+        group_cls: tuple[str, ...], fields_tuple: tuple[str, ...]
+    ) -> bool:
+        if len(fields_tuple) < min_shared:
+            return False
+        field_set = frozenset(fields_tuple)
+        for cls_fqn in group_cls:
+            rec = index.classes_by_fqn[cls_fqn]
+            if not rec.kw_only_default:
+                hoisted_has_pos_default = any(
+                    sigs_by_cls[cls_fqn][fn][3] for fn in fields_tuple
+                )
+                if hoisted_has_pos_default:
+                    retains_required_pos = any(
+                        df[0] not in field_set and not df[2]
+                        for df in rec.dataclass_fields
+                    )
+                    if retains_required_pos:
+                        return False
+        return True
+
+    def _common_identical_fields(group_cls: tuple[str, ...]) -> tuple[str, ...]:
+        first = sigs_by_cls[group_cls[0]]
+        common: list[str] = []
+        for fname in candidate_names:
+            sig0 = first.get(fname)
+            if sig0 is None:
+                continue
+            if all(sigs_by_cls[other].get(fname) == sig0 for other in group_cls[1:]):
+                common.append(fname)
+        return tuple(common)
+
+    all_tuple = tuple(eligible)
+    all_fields = _common_identical_fields(all_tuple)
+    if _valid_for_group(all_tuple, all_fields):
+        return (all_tuple, all_fields)
+
+    best_pair_or_group: tuple[tuple[int, int], tuple[str, ...], tuple[str, ...]] | None = None
+    for cls_a, cls_b in combinations(eligible, 2):
+        shared_ab = _common_identical_fields((cls_a, cls_b))
+        if len(shared_ab) < min_shared:
+            continue
+        sig_a = sigs_by_cls[cls_a]
+        expanded = tuple(
+            c
+            for c in eligible
+            if all(sigs_by_cls[c].get(fn) == sig_a[fn] for fn in shared_ab)
+        )
+        if not _valid_for_group(expanded, shared_ab):
+            continue
+        score = (len(shared_ab) * (len(expanded) - 1), len(expanded))
+        if best_pair_or_group is None or score > best_pair_or_group[0]:
+            best_pair_or_group = (score, expanded, shared_ab)
+
+    if best_pair_or_group is None:
         return None
-    if target_rec.member_named("__init__") is not None:
-        return None
-    owner_fqn = row.converter.rsplit(".", 1)[0]
-    owner_rec = index.classes_by_fqn.get(owner_fqn)
-    if owner_rec is not None and row.source_type == owner_rec.short_name:
-        if not owner_rec.is_dataclass_class:
-            return None
-    if row.source_type == target_rec.short_name or has_project_dataclass:
-        return step
-    return None
+    return (best_pair_or_group[1], best_pair_or_group[2])
 
 
 def dto_overlap_hoist_steps(
@@ -1366,20 +1832,18 @@ def dto_overlap_hoist_steps(
     used_names: set[str],
     min_shared: int = 3,
 ) -> list[tuple[DtoOverlapCluster, str, tuple[str, ...]]]:
-    """Emit `(cluster, verb, step_args)` for overlapping dataclass DTOs via `adopt-mixin` or `extract-mixin`."""
     results: list[tuple[DtoOverlapCluster, str, tuple[str, ...]]] = []
     claimed_classes: set[str] = set()
     for dto in dto_overlaps:
-        shared_names = tuple(
+        candidate_names = tuple(
             label.split(":", 1)[0].strip()
             for label in dto.shared_fields
             if label.split(":", 1)[0].strip()
         )
-        if len(shared_names) < min_shared:
+        if len(candidate_names) < min_shared:
             continue
-        shared_set = frozenset(shared_names)
-        # Keep top-level standard dataclasses in a single frozen-compatibility bucket that directly declare all shared fields.
-        by_frozen: dict[bool, list[str]] = defaultdict(list)
+        candidate_set = frozenset(candidate_names)
+        by_dc_mode: dict[tuple[bool, bool], list[str]] = defaultdict(list)
         for cls_fqn in dto.classes:
             if cls_fqn in claimed_classes:
                 continue
@@ -1389,14 +1853,25 @@ def dto_overlap_hoist_steps(
             if not rec.is_dataclass_class or "." in rec.local_qualname:
                 continue
             own_field_names = {df[0] for df in rec.dataclass_fields}
-            if not shared_set.issubset(own_field_names):
+            if len(own_field_names & candidate_set) < min_shared:
                 continue
-            by_frozen[rec.is_frozen].append(cls_fqn)
-        group = max(by_frozen.values(), key=len, default=[])
-        if len(group) < 2:
+            by_dc_mode[(rec.is_frozen, rec.kw_only_default)].append(cls_fqn)
+
+        selected_group: tuple[tuple[str, ...], tuple[str, ...]] | None = None
+        for bucket in sorted(by_dc_mode.values(), key=len, reverse=True):
+            if len(bucket) < 2:
+                continue
+            picked = _select_provable_dto_hoist_group(
+                index, bucket, candidate_names, min_shared=min_shared
+            )
+            if picked is not None:
+                selected_group = picked
+                break
+        if selected_group is None:
             continue
-        group_tuple = tuple(sorted(group))
-        # Prefer zero-new-class `adopt-mixin` when one member already owns ONLY those exact shared fields.
+        group_tuple, shared_names = selected_group
+        shared_set = frozenset(shared_names)
+
         pure_owner: str | None = None
         for fqn in group_tuple:
             rec = index.classes_by_fqn[fqn]
@@ -1415,18 +1890,6 @@ def dto_overlap_hoist_steps(
                 & other_mods
             ):
                 continue
-            if not rec.kw_only_default and any(bool(df[2]) for df in rec.dataclass_fields):
-                blocks_positional_order = any(
-                    not index.classes_by_fqn[other].kw_only_default
-                    and any(
-                        df[0] not in shared_set and not df[2]
-                        for df in index.classes_by_fqn[other].dataclass_fields
-                    )
-                    for other in group_tuple
-                    if other != fqn
-                )
-                if blocks_positional_order:
-                    continue
             pure_owner = fqn
             break
         if pure_owner is not None:
