@@ -107,7 +107,7 @@ class WorkloadMemoryCost(HeavyJobMemoryCost):
         repo_measured = self.repository_cost.measured_kib()
         if repo_measured <= 0:
             return cold_floor
-        return max(parent_resident_kib * 6 // 5, min(repo_measured, cold_floor))
+        return max(parent_resident_kib * 6 // 5, repo_measured, cold_floor)
 
     def _propagated_costs(self) -> tuple[HeavyJobMemoryCost, ...]:
         return (self.repository_cost,) if self.shares_repo_peak else ()
