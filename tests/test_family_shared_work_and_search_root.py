@@ -388,21 +388,23 @@ class LoopRunner:
     assert "histories" in loop_match.live_outs
     assert any("loop header" in d or "only _forward_greedy" in d for d in loop_match.divergent_branches)
 
-    # `query leverage` ranks the high-payoff `[needs design]` singledispatch matrix ABOVE the tiny
-    # 2-LOC `[preview proved]` converter edit, and emits measured_net_loc ONLY on proved items!
+    # `query leverage` keeps `[preview proved]` applied removals strictly ABOVE unproved `[needs design]`
+    # gross shared-work spans, and emits measured_net_loc / estimated_net_loc ONLY on proved items (84610).
     assert run_query_argv(["leverage", "--json", str(tmp_path)]) == 0
     lev_payload = json.loads(capsys.readouterr().out)
     targets = lev_payload["collapse_targets"]
     sd_idx = next(i for i, t in enumerate(targets) if t["kind"] == "singledispatch_matrix")
     conv_idx = next(i for i, t in enumerate(targets) if t["kind"] == "converter_chain" and t["executable"])
-    assert sd_idx < conv_idx
+    assert conv_idx < sd_idx
+    assert targets[sd_idx]["estimated_net_loc"] is None
+    assert targets[sd_idx]["gross_shared_work_loc"] > 0
     assert targets[sd_idx]["readiness"] == "needs design"
     assert targets[sd_idx]["measured_net_loc"] is None
     assert targets[sd_idx]["shared_work_loc"] >= 20
     assert targets[conv_idx]["readiness"] == "preview proved"
     assert targets[conv_idx]["measured_net_loc"] < 0
 
-    # `query parallel-paths` reports the region match & Thm 4.7 proved shared region on LoopRunner
+    # `query parallel-paths` reports the region match & Thm 4.7 candidate shared statement region on LoopRunner
     assert run_query_argv(["parallel-paths", "--json", str(tmp_path)]) == 0
     pp_payload = json.loads(capsys.readouterr().out)
     loop_motifs = [
@@ -412,4 +414,4 @@ class LoopRunner:
     assert len(loop_motifs) == 1
     assert loop_motifs[0]["estimated_removable_loc"] >= 14
     assert loop_motifs[0]["region_match"] is not None
-    assert "proved shared region" in loop_motifs[0]["downstream"]
+    assert "candidate shared statement region" in loop_motifs[0]["downstream"]

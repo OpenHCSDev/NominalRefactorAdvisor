@@ -365,6 +365,7 @@ def _prewarm_module_family_tasks(
                         )
                     )
                     mod.release_transient_ast_caches()
+                    mod.release_family_batches()
                 flush_family_sqlite_stores()
                 return results
 
@@ -452,6 +453,8 @@ def _prewarm_module_family_tasks(
                     for family in missing:
                         module.family_batch(family, skip_disk_cache_read=True)
                     module.release_transient_ast_caches()
+                    if total_tasks >= 32:
+                        module.release_family_batches()
                     now = time.monotonic()
                     if completed == total_tasks or now - last_progress >= 0.5:
                         last_progress = now

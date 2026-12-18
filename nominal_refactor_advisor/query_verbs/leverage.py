@@ -588,17 +588,25 @@ class NetNegativeCollapseItem(CollapseImpactRow):
     def readiness_label(self) -> str:
         return "preview proved" if self.executable else "needs design"
 
-    def rank_key(self) -> tuple[int, int, int, int, int, str]:
-        ready_bucket = 0 if self.sibling_refs == 0 else 1
+    def rank_key(self) -> tuple[bool, bool, int, int, int, str]:
         impact = max(-self.estimated_net_loc, 0) + 25 * max(-self.net_classes, 0)
-        exec_tiebreak = 0 if self.executable else 1
-        return (ready_bucket, -impact, self.estimated_net_loc, self.net_classes, exec_tiebreak, self.title)
+        return (
+            not self.executable,
+            bool(self.sibling_refs),
+            -impact,
+            self.estimated_net_loc,
+            self.net_classes,
+            self.title,
+        )
 
     def to_payload(self) -> dict[str, object]:
         base = super().to_payload()
         base["readiness"] = self.readiness_label
         base["measured_net_loc"] = self.estimated_net_loc if self.executable else None
+        base["estimated_net_loc"] = self.estimated_net_loc if self.executable else None
         base["shared_work_loc"] = -self.estimated_net_loc
+        if not self.executable:
+            base["gross_shared_work_loc"] = -self.estimated_net_loc
         if self.repeated_statements:
             base["repeated_statements"] = self.repeated_statements
         if self.source_spans:
