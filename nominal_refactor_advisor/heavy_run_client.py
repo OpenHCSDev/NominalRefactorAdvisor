@@ -69,10 +69,10 @@ class HeavyRun:
     """Heavy runs this thread/process is inside: a heavy entry point called within one runs inline."""
 
     @classmethod
-    def lock_path(cls) -> Path:
+    def lock_path(cls, lock_name: str = lock_name) -> Path:
         home = advisor_cache_layout.persistent_cache_home()
         home.mkdir(parents=True, exist_ok=True)
-        return home / cls.lock_name
+        return home / lock_name
 
     @classmethod
     def holding(cls) -> bool:
@@ -90,13 +90,13 @@ class HeavyRun:
 
     @classmethod
     @contextmanager
-    def held(cls) -> Iterator[None]:
-        """The host lock, for a heavy run no server admitted (`RunsHere`)."""
+    def held(cls, lock_name: str = lock_name) -> Iterator[None]:
+        """The host lock for `lock_name`, for a heavy run no server admitted (`RunsHere`)."""
         if cls._depth.get() > 0:
             with cls.entered():
                 yield
             return
-        with cls.lock_path().open("a+", encoding="utf-8") as lock:
+        with cls.lock_path(lock_name).open("a+", encoding="utf-8") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -382,7 +382,10 @@ class RunsHere(HeavyOutcome):
         print(f"nra: {self.reason}; running in this process instead", file=sys.stderr, flush=True)
         journal = ReceiptJournal.default()
         journal.change(self.request.operation, lambda receipt: receipt.submitted())
-        with HeavyRun.held(), journal.read_inputs(self.request.operation).activated():
+        with (
+            HeavyRun.held(self.request.admission_lane.local_lock_name),
+            journal.read_inputs(self.request.operation).activated(),
+        ):
             answer = HeavyAnswer.capture(own)
         journal.change(self.request.operation, lambda receipt: receipt.local_completed(answer))
         return answer.replay()
