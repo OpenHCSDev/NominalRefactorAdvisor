@@ -6539,9 +6539,11 @@ class IncrementalAnalysisCacheResolver:
         skip_families: frozenset[type[CollectedFamily]] = frozenset(),
         extra_full_context_families: tuple[type[CollectedFamily], ...] = (),
     ) -> None:
+        module_context = self._modules
+        if self._analysis_workers <= 1 and len(module_context) >= 128:
+            detector_types = ()
         if not detector_types and not extra_full_context_families:
             return
-        module_context = self._modules
         report_scope = self._report_scope
         report_modules: tuple[ParsedModule, ...] | None = None
         full_context_users_by_family: dict[type[CollectedFamily], int] = {}

@@ -23,10 +23,13 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import json
+import os
 import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,6 +48,58 @@ def _git(root: Path, *args: str) -> str:
     ).stdout.strip()
 
 
+_ORIGIN_HOOK_SOURCE = """import atexit, json, os, sys
+from pathlib import Path
+
+def _record_origins() -> None:
+    out_path = os.environ.get("NRA_VERIFY_ORIGINS_FILE", "")
+    tracked_raw = os.environ.get("NRA_VERIFY_TRACKED_MODULES", "")
+    if not out_path or not tracked_raw:
+        return
+    tracked = set(json.loads(tracked_raw))
+    origins: dict[str, str] = {}
+    for name, module in list(sys.modules.items()):
+        if name not in tracked or module is None:
+            continue
+        mod_file = module.__dict__.get("__file__")
+        if mod_file and str(mod_file):
+            origins[name] = str(Path(str(mod_file)).resolve())
+    Path(out_path).write_text(json.dumps(origins), encoding="utf-8")
+
+atexit.register(_record_origins)
+"""
+
+
+@dataclass(frozen=True)
+class ImportedModuleOrigin:
+    """One tracked module imported by a verify probe and the resolved file it loaded from."""
+
+    module_name: str
+    origin: Path
+
+
+def _edited_module_names(repo_root: Path, base_commit: str) -> frozenset[str]:
+    """Return dotted module names for Python files changed since `base_commit`."""
+    diff_out = _git(repo_root, "diff", "--name-only", base_commit, "--", "*.py")
+    if not diff_out:
+        return frozenset()
+    source_bases = tuple(base.resolve() for base in DeclaredRoot.source_bases(repo_root))
+    names: set[str] = set()
+    for rel in diff_out.splitlines():
+        if not rel.strip():
+            continue
+        full = (repo_root / rel).resolve()
+        for source_base in source_bases:
+            if full.is_relative_to(source_base):
+                rel_mod = full.relative_to(source_base)
+                parts = list(rel_mod.with_suffix("").parts)
+                if parts and parts[-1] == "__init__":
+                    parts = parts[:-1]
+                if parts:
+                    names.add(".".join(parts))
+    return frozenset(names)
+
+
 @dataclass(frozen=True)
 class ProbeRun:
     """One probe's observable result in one tree."""
@@ -53,18 +108,62 @@ class ProbeRun:
     returncode: int
     stdout: str
     stderr: str
+    imported_origins: tuple[ImportedModuleOrigin, ...] = ()
 
     @classmethod
-    def of(cls, tree: Path, command: Sequence[str], *, other_tree: Path) -> ProbeRun:
+    def of(
+        cls,
+        tree: Path,
+        command: Sequence[str],
+        *,
+        other_tree: Path,
+        tracked_modules: frozenset[str] = frozenset(),
+    ) -> ProbeRun:
         """Run `command` in `tree` with that tree's sources first on `PYTHONPATH`; inherited
         entries inside `other_tree` are dropped, so the base never imports the head's code."""
         environment = ChildSearchPath(
             tuple(DeclaredRoot.source_bases(tree)), excluded=(other_tree,)
         ).environment()
+        is_python_probe = bool(command) and Path(command[0]).name.startswith("python")
+        if tracked_modules and is_python_probe:
+            with tempfile.TemporaryDirectory(prefix="nra-verify-origins-") as hook_dir:
+                hook_root = Path(hook_dir)
+                (hook_root / "sitecustomize.py").write_text(_ORIGIN_HOOK_SOURCE, encoding="utf-8")
+                origins_file = hook_root / "origins.json"
+                existing_py_path = environment.get("PYTHONPATH", "")
+                environment["PYTHONPATH"] = (
+                    f"{hook_root}{os.pathsep}{existing_py_path}"
+                    if existing_py_path
+                    else str(hook_root)
+                )
+                environment["NRA_VERIFY_ORIGINS_FILE"] = str(origins_file)
+                environment["NRA_VERIFY_TRACKED_MODULES"] = json.dumps(sorted(tracked_modules))
+                completed = subprocess.run(
+                    command, cwd=tree, env=environment, capture_output=True, text=True, check=False
+                )
+                recorded: tuple[ImportedModuleOrigin, ...] = ()
+                if origins_file.is_file():
+                    raw_origins: dict[str, str] = json.loads(
+                        origins_file.read_text(encoding="utf-8")
+                    )
+                    recorded = tuple(
+                        ImportedModuleOrigin(name, Path(origin_str))
+                        for name, origin_str in sorted(raw_origins.items())
+                    )
+                return cls(tree, completed.returncode, completed.stdout, completed.stderr, recorded)
         completed = subprocess.run(
             command, cwd=tree, env=environment, capture_output=True, text=True, check=False
         )
         return cls(tree, completed.returncode, completed.stdout, completed.stderr)
+
+    def outside_tree_origins(self, expected_root: Path) -> tuple[ImportedModuleOrigin, ...]:
+        """Return tracked modules that loaded from outside `expected_root`."""
+        resolved_root = expected_root.resolve()
+        return tuple(
+            item
+            for item in self.imported_origins
+            if not item.origin.resolve().is_relative_to(resolved_root)
+        )
 
     def observed(self, tree_root: Path, shown_as: Path) -> list[str]:
         """Stdout and exit status, with `tree_root` written as `shown_as`: the base tree's path is
@@ -156,12 +255,26 @@ def run_verify_argv(argv: Sequence[str]) -> int:
     copied = base.copy_untracked((*_BUILD_ARTIFACT_GLOBS, *args.copy))
     relative = head.relative_to(base.root)
     to_run = probe_command(args.probe, command)
-    base_run = ProbeRun.of(base.path / relative, to_run, other_tree=base.root)
-    head_run = ProbeRun.of(head, to_run, other_tree=base.path)
+    tracked_modules = _edited_module_names(base.root, base.commit)
+    base_run = ProbeRun.of(
+        base.path / relative, to_run, other_tree=base.root, tracked_modules=tracked_modules
+    )
+    head_run = ProbeRun.of(
+        head, to_run, other_tree=base.path, tracked_modules=tracked_modules
+    )
     print(f"nra verify: {shlex.join(to_run)}")
     print(f"  base {args.diff_base} = {base.commit[:12]} at {base.path}")
     if copied:
         print(f"  copied {len(copied)} untracked build artifact(s) into the base tree")
+    base_mismatches = base_run.outside_tree_origins(base.path)
+    head_mismatches = head_run.outside_tree_origins(base.root)
+    if base_mismatches or head_mismatches:
+        print("  origin mismatch (probe imported edited module(s) outside expected tree):")
+        for item in base_mismatches:
+            print(f"    base: {item.module_name} -> {item.origin} (expected under {base.path})")
+        for item in head_mismatches:
+            print(f"    head: {item.module_name} -> {item.origin} (expected under {base.root})")
+        return 1
     base_observed = base_run.observed(base.path, base.root)
     head_observed = head_run.observed(base.root, base.root)
     if base_observed == head_observed:
