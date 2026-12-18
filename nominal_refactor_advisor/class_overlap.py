@@ -1110,6 +1110,29 @@ class ClassOverlapCandidate(ScoredByReceipts):
             for shared in self.overlap.shared
         )
 
+    @property
+    def is_uncertified_concept_score(self) -> bool:
+        """Whether concept receipts give non-positive log-odds (<= 0.50 confidence),
+        meaning equal field/value spellings do not certify shared denotation."""
+
+        return self.log_odds <= 0.0
+
+    @property
+    def is_inherited_spelling_coincidence(self) -> bool:
+        """Whether an overlap across separate families with no shared consumer
+        and no shared concrete method rests on at most one directly declared
+        name plus inherited base/framework attributes."""
+
+        if len(self.owned_shared_names) > 1:
+            return False
+        if any(shared.kind.is_concrete_method for shared in self.overlap.shared):
+            return False
+        return not any(
+            receipt.kind
+            in (OverlapReceiptKind.SAME_FAMILY, OverlapReceiptKind.SHARED_CONSUMER)
+            for receipt in self.receipts
+        )
+
     def append_if_reportable(
         self, out: list[ClassOverlapCandidate]
     ) -> None:
@@ -1119,6 +1142,8 @@ class ClassOverlapCandidate(ScoredByReceipts):
             self.offered is None
             and not self.python_forbids_inheritance
             and not self.is_disconnected_package_coincidence
+            and not self.is_uncertified_concept_score
+            and not self.is_inherited_spelling_coincidence
         ):
             out.append(self)
 
