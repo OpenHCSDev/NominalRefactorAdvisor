@@ -1110,7 +1110,7 @@ def _measure_changed_modules(
 
 
 @dataclass(frozen=True)
-class StructuralCouplingDelta(CodeSizeDelta, DataclassJsonReport):
+class StructuralCouplingDelta(CodeSizeDelta):
     """Honest structural-coupling deltas on changed files alongside NEW/GONE counts."""
 
     none_check_delta: int = 0
@@ -2484,7 +2484,7 @@ def run_class_zero_audit(
 
 
 @dataclass(frozen=True)
-class UnverifiedZeroCallerCandidate:
+class UnverifiedZeroCallerCandidate(DataclassJsonReport):
     """New capability method with 0 callers in a partial-scope subset."""
 
     location: str

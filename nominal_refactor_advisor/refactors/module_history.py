@@ -56,13 +56,18 @@ class _GitPythonRevision:
     def paths(self) -> frozenset[str]:
         return self.repository.python_paths(self.revision, ".")
 
+    @cached_property
+    def root(self) -> Path:
+        return self.repository.path / ".nra-git-source" / self.revision
+
     @cache
     def identity(self, relative: str) -> PythonModulePathIdentity:
         directory = PurePosixPath(relative).parent
         while str(directory / PACKAGE_INIT_FILE_NAME) in self.paths:
             directory = directory.parent
-        root = self.repository.path / ".nra-git-source" / self.revision
-        return PythonModulePathIdentity.from_import_root(root / relative, root / directory)
+        return PythonModulePathIdentity.from_import_root(
+            self.root / relative, self.root / directory
+        )
 
     def module(self, relative: str) -> ParsedModule:
         return SourceModule.from_path_identity(
@@ -436,6 +441,12 @@ class GitModuleSource(CodemodPayloadRecord):
     def parsed_module(self) -> ParsedModule:
         return _GitPythonRevision(Repository(Path(self.repository)), self.revision).module(self.path)
 
+    def import_root_relative(self) -> Path:
+        """The import root within a materialized copy of this Git tree."""
+
+        revision = _GitPythonRevision(Repository(Path(self.repository)), self.revision)
+        return revision.identity(self.path).declared_import_root.relative_to(revision.root)
+
 
 @dataclass(frozen=True)
 class RecordedGitModuleMove(CodemodPayloadRecord):
@@ -502,12 +513,21 @@ class RecordedGitDeclarationMove(CodemodPayloadRecord):
 
 
 @dataclass(frozen=True)
-class _RecordedDeclarationCutover(_RecordedImportCutover):
-    declarations: tuple[RecordedGitDeclarationMove, ...]
+class RecordedGitBindingCutover:
+    """One already-proved named binding cutover, shared by history witnesses."""
+
+    before: GitModuleSource
+    after: GitModuleSource
+    name: str
+
+
+@dataclass(frozen=True)
+class _RecordedBindingCutover(_RecordedImportCutover):
+    declarations: tuple[RecordedGitBindingCutover, ...]
 
     @cached_property
     def provider_modules(self) -> tuple[ParsedModule, ...]:
-        return (self.before, *(move.after.module.parsed_module() for move in self.declarations))
+        return (self.before, *(move.after.parsed_module() for move in self.declarations))
 
     @property
     def destination_module_names(self) -> frozenset[str]:
@@ -518,40 +538,36 @@ class _RecordedDeclarationCutover(_RecordedImportCutover):
         return _HistoryImportBoundary(
             source_path=self.before.file_path,
             destinations={
-                move.before.name: module.file_path
+                move.name: module.file_path
                 for move, module in zip(self.declarations, self.provider_modules[1:], strict=True)
             },
         )
 
 
 @dataclass(frozen=True, kw_only=True)
-class ReconcileGitDeclarationImportsOperation(RecordedModuleImportsOperation):
-    """Repair selected historical imports, leaving every unselected binding alone.
+class RecordedBindingImportsOperation(RecordedModuleImportsOperation):
+    """Shared selective import surgery after each witness proves its bindings."""
 
-    Records declare same-name declaration cutovers, not arbitrary execution or
-    registration equivalence. Whole-module imports retain their existing owner;
-    historical stars still require an explicit import-order proof.
-    """
-
-    moves: tuple[RecordedGitDeclarationMove, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(RecordedGitDeclarationMove)
-    )
+    @abstractmethod
+    def binding_cutovers(self) -> tuple[RecordedGitBindingCutover, ...]:
+        raise NotImplementedError
 
     def recorded_moves(
         self, callers: tuple[ParsedModule, ...], metadata: tuple[str, ...] = ()
-    ) -> tuple[_RecordedDeclarationCutover, ...]:
-        if not self.moves:
-            raise ValueError("Declaration reconciliation requires explicit recorded declaration moves")
-        grouped: dict[GitModuleSource, list[RecordedGitDeclarationMove]] = {}
+    ) -> tuple[_RecordedBindingCutover, ...]:
+        moves = self.binding_cutovers()
+        if not moves:
+            raise ValueError("Binding reconciliation requires explicit recorded cutovers")
+        grouped: dict[GitModuleSource, list[RecordedGitBindingCutover]] = {}
         selected: set[tuple[GitModuleSource, str]] = set()
-        for move in self.moves:
-            key = (move.before.module, move.before.name)
+        for move in moves:
+            key = (move.before, move.name)
             if key in selected:
-                raise ValueError(f"Recorded declaration {move.before.name!r} has multiple cutovers")
+                raise ValueError(f"Recorded binding {move.name!r} has multiple cutovers")
             selected.add(key)
-            grouped.setdefault(move.before.module, []).append(move)
+            grouped.setdefault(move.before, []).append(move)
         return tuple(
-            _RecordedDeclarationCutover(before.parsed_module(), tuple(declarations))
+            _RecordedBindingCutover(before.parsed_module(), tuple(declarations))
             for before, declarations in grouped.items()
         )
 
@@ -568,3 +584,18 @@ class ReconcileGitDeclarationImportsOperation(RecordedModuleImportsOperation):
                 previous = destinations.setdefault(module.module_name, identity)
                 if previous != identity:
                     raise ValueError("Recorded declaration destinations have ambiguous package identities or revisions")
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReconcileGitDeclarationImportsOperation(RecordedBindingImportsOperation):
+    """Reconcile source declarations; generated or imported names remain invalid."""
+
+    moves: tuple[RecordedGitDeclarationMove, ...] = codemod_payload_field(
+        PayloadRecordArrayValueCodec(RecordedGitDeclarationMove)
+    )
+
+    def binding_cutovers(self) -> tuple[RecordedGitBindingCutover, ...]:
+        return tuple(
+            RecordedGitBindingCutover(move.before.module, move.after.module, move.before.name)
+            for move in self.moves
+        )

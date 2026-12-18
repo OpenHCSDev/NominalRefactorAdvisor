@@ -8,6 +8,8 @@ CompactClassFamilyIndex, and SymbolDependencyGraph:
 
 from __future__ import annotations
 
+from nominal_refactor_advisor.report_text import HeadlineReport
+
 from collections.abc import Mapping
 from nominal_refactor_advisor.stratum_contract import StratumGraph
 
@@ -22,6 +24,7 @@ from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.models import RefactorFinding
+from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.query_ast_probes import _bare_name_id, _is_property_decorator
@@ -79,7 +82,7 @@ def _graph_maps(
 
 
 @dataclass(frozen=True)
-class CoRelocationCluster:
+class CoRelocationCluster(DataclassJsonReport, HeadlineReport):
     """Closed sibling cluster left behind in source_package after moving modules to target_package."""
 
     source_package: str
@@ -507,7 +510,7 @@ def _collect_indirection_seams(tree: ast.Module) -> tuple[set[str], set[str]]:
 
 
 @dataclass(frozen=True)
-class SeamGrowthComparison:
+class SeamGrowthComparison(DataclassJsonReport, HeadlineReport):
     """Flags diffs that cut import edges by adding indirection seams instead of relocating."""
 
     caller_path: str
@@ -881,7 +884,7 @@ def compute_layer_import_edges(
 
 
 @dataclass(frozen=True)
-class TransitiveTaintHub:
+class TransitiveTaintHub(DataclassJsonReport):
     """One bottleneck hub module explaining transitive taint from `from_label` to `to_label`."""
 
     hub_module: str
@@ -902,7 +905,7 @@ class TransitiveTaintHub:
 
 
 @dataclass(frozen=True)
-class TransitiveTaintReport:
+class TransitiveTaintReport(DataclassJsonReport):
     """Transitive taint bottleneck summary: which hubs taint `from_label` with `to_label`."""
 
     from_label: str
@@ -1047,7 +1050,7 @@ def compute_transitive_taint(
 
 
 @dataclass(frozen=True)
-class CleanSiblingCluster:
+class CleanSiblingCluster(DataclassJsonReport):
     """Sibling modules in a package that already have 0 transitive edges to a forbidden layer."""
 
     package_prefix: str
