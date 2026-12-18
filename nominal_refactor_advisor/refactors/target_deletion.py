@@ -4,7 +4,7 @@ import ast
 from abc import abstractmethod
 from dataclasses import dataclass
 from collections.abc import Sequence
-from typing import ClassVar
+from typing import cast, ClassVar
 
 from nominal_refactor_advisor.ast_projection import LoadContextProbe
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
@@ -13,6 +13,7 @@ from nominal_refactor_advisor.codemod_architecture_guards import (
     ForbiddenAttributeArchitectureGuardConstraint,
     ForbiddenCallArchitectureGuardConstraint,
 )
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_payload import (
     PayloadRecordValueCodec,
@@ -252,6 +253,310 @@ class DeleteTargetOperation(TargetDeletionOperationABC):
     ) -> tuple[ArchitectureGuardRule, ...]:
         del context
         return ()
+
+_SAFE_DECLARATION_DECORATORS = frozenset(
+    {
+        "dataclass",
+        "final",
+        "runtime_checkable",
+        "total_ordering",
+        "unique",
+        "verify",
+        "lru_cache",
+        "cache",
+        "overload",
+        "deprecated",
+        "override",
+    }
+)
+_SAFE_CLASS_METACLASSES = frozenset({"ABCMeta", "type"})
+_UNSAFE_REGISTRATION_METACLASSES = frozenset({"AutoRegisterMeta"})
+
+
+class _SimpleExprTailVisitor(ast.NodeVisitor):
+    """Extract the trailing identifier from a Name, Attribute, Call, or Subscript expression."""
+
+    def __init__(self) -> None:
+        self.tail: str = ""
+
+    def visit_Name(self, node: ast.Name) -> None:
+        self.tail = node.id
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        self.tail = node.attr
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self.visit(node.func)
+
+    def visit_Subscript(self, node: ast.Subscript) -> None:
+        self.visit(node.value)
+
+
+def _expr_tail_name(expr: ast.expr) -> str:
+    visitor = _SimpleExprTailVisitor()
+    visitor.visit(expr)
+    return visitor.tail
+
+
+class _SameModuleSymbolRefVisitor(ast.NodeVisitor):
+    """Find references to `symbol_name` in a module outside `excluded_node`."""
+
+    def __init__(self, symbol_name: str, excluded_node: ast.AST) -> None:
+        self._symbol_name = symbol_name
+        self._excluded_node = excluded_node
+        self.lines: list[int] = []
+
+    def visit(self, node: ast.AST) -> None:
+        if node is self._excluded_node:
+            return
+        super().visit(node)
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if node.id == self._symbol_name:
+            self.lines.append(node.lineno)
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        is_dunder_all = any(
+            _expr_tail_name(target) == "__all__" for target in node.targets
+        )
+        if is_dunder_all:
+            collector = _DunderAllExportCollector(self._symbol_name)
+            collector.visit(node.value)
+            if collector.matched:
+                self.lines.append(node.lineno)
+        self.generic_visit(node)
+
+
+class _DunderAllExportCollector(ast.NodeVisitor):
+    """Check whether an `__all__` value expression exports `symbol_name`."""
+
+    def __init__(self, symbol_name: str) -> None:
+        self._symbol_name = symbol_name
+        self.matched = False
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        if node.value == self._symbol_name:
+            self.matched = True
+
+
+class _CrossModuleSymbolRefVisitor(ast.NodeVisitor):
+    """Find imports or attribute accesses of `target_module.symbol_name` in another module."""
+
+    def __init__(self, target_module: str, symbol_name: str) -> None:
+        self._target_module = target_module
+        self._target_tail = target_module.rsplit(".", maxsplit=1)[-1]
+        self._symbol_name = symbol_name
+        self._module_aliases: set[str] = set()
+        self.lines: list[int] = []
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        mod = node.module or ""
+        matches_module = (
+            mod == self._target_module
+            or mod.endswith(f".{self._target_tail}")
+            or (node.level > 0 and (not mod or mod == self._target_tail))
+        )
+        if matches_module:
+            for alias in node.names:
+                if alias.name == self._symbol_name or alias.name == "*":
+                    self.lines.append(node.lineno)
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            if alias.name == self._target_module:
+                bound = alias.asname or alias.name.split(".", maxsplit=1)[0]
+                self._module_aliases.add(bound)
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if node.attr == self._symbol_name and _expr_tail_name(node.value) in (
+            self._module_aliases | {self._target_tail}
+        ):
+            self.lines.append(node.lineno)
+        self.generic_visit(node)
+
+
+class _DeclarationHeaderInspector(ast.NodeVisitor):
+    """Collect decorators and custom metaclasses on one declaration node without descending."""
+
+    def __init__(self) -> None:
+        self.unsafe_decorators: list[str] = []
+        self.unsafe_metaclasses: list[str] = []
+
+    def _record_decorators(self, decorators: Sequence[ast.expr]) -> None:
+        for dec in decorators:
+            dec_name = _expr_tail_name(dec)
+            if dec_name not in _SAFE_DECLARATION_DECORATORS:
+                self.unsafe_decorators.append(dec_name or ast.unparse(dec))
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._record_decorators(node.decorator_list)
+        for kw in node.keywords:
+            if kw.arg == "metaclass":
+                meta_name = _expr_tail_name(kw.value)
+                if meta_name not in _SAFE_CLASS_METACLASSES:
+                    self.unsafe_metaclasses.append(meta_name or ast.unparse(kw.value))
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._record_decorators(node.decorator_list)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._record_decorators(node.decorator_list)
+
+
+def _check_declaration_registration_effects(
+    target_node: ast.AST,
+    target_qualname: str,
+    target_symbol: str,
+    snapshot: CodemodSourceSnapshot,
+) -> None:
+    """Refuse deletion when decorators, metaclasses, or `__init_subclass__` may register the symbol."""
+
+    inspector = _DeclarationHeaderInspector()
+    inspector.visit(target_node)
+    unsafe_decorators = inspector.unsafe_decorators
+    unsafe_metaclasses = inspector.unsafe_metaclasses
+
+    if unsafe_decorators:
+        dec_list = ", ".join(f"@{name}" for name in dict.fromkeys(unsafe_decorators))
+        raise NeedsInput(
+            f"`{target_qualname}` has decorator(s) {dec_list} that may have registration or "
+            "runtime side effects; verify no registry depends on it or use `DeleteTargetOperation` explicitly",
+            NeededInput.PROOF,
+        )
+    if unsafe_metaclasses:
+        meta_list = ", ".join(dict.fromkeys(unsafe_metaclasses))
+        raise NeedsInput(
+            f"`{target_qualname}` declares custom metaclass `{meta_list}` which may have "
+            "registration side effects",
+            NeededInput.PROOF,
+        )
+
+    overlap_index = snapshot.overlap_class_index
+    target_indexed = overlap_index.classes_by_symbol.get(target_symbol)
+    if target_indexed is None:
+        return
+
+    visited: set[str] = set()
+    frontier = list(target_indexed.resolved_base_symbols)
+    while frontier:
+        base_sym = frontier.pop()
+        if base_sym in visited:
+            continue
+        visited.add(base_sym)
+        base_tail = base_sym.rsplit(".", maxsplit=1)[-1]
+        if base_tail in _UNSAFE_REGISTRATION_METACLASSES:
+            raise NeedsInput(
+                f"`{target_qualname}` inherits registration base `{base_sym}` which may "
+                "register subclasses at class-creation time",
+                NeededInput.PROOF,
+            )
+        base_cls = overlap_index.classes_by_symbol.get(base_sym)
+        if base_cls is None:
+            continue
+        if base_cls.declares_autoregister_meta or base_cls.is_registration_authority:
+            raise NeedsInput(
+                f"`{target_qualname}` inherits registration authority `{base_sym}` "
+                "(potential class-creation registration side effect)",
+                NeededInput.PROOF,
+            )
+        if "__init_subclass__" in base_cls.method_names:
+            raise NeedsInput(
+                f"`{target_qualname}` inherits `{base_sym}` which defines `__init_subclass__` "
+                "(potential class-creation registration side effect)",
+                NeededInput.PROOF,
+            )
+        frontier.extend(base_cls.resolved_base_symbols)
+
+
+def _find_declaration_references(
+    target_node: ast.AST,
+    target_file: str,
+    target_module: str,
+    target_qualname: str,
+    target_symbol: str,
+    snapshot: CodemodSourceSnapshot,
+) -> tuple[str, ...]:
+    """Collect `file:line` references to `target_symbol` across the repository snapshot."""
+
+    refs: list[str] = []
+    parsed_by_path = {mod.file_path: mod for mod in snapshot.parsed_modules}
+    target_parsed = parsed_by_path.get(target_file)
+    if target_parsed is not None:
+        same_visitor = _SameModuleSymbolRefVisitor(target_qualname, target_node)
+        same_visitor.visit(target_parsed.module)
+        for line in sorted(set(same_visitor.lines)):
+            refs.append(f"{target_file}:{line}")
+
+    overlap_index = snapshot.overlap_class_index
+    for candidate_symbol, candidate_cls in overlap_index.classes_by_symbol.items():
+        if candidate_symbol == target_symbol:
+            continue
+        if target_symbol in candidate_cls.resolved_base_symbols:
+            refs.append(f"{candidate_cls.file_path}:{candidate_cls.line} (subclass {candidate_cls.qualname})")
+
+    for file_path in sorted(parsed_by_path):
+        if file_path == target_file:
+            continue
+        other_mod = parsed_by_path[file_path]
+        if target_qualname not in other_mod.source:
+            continue
+        cross_visitor = _CrossModuleSymbolRefVisitor(target_module, target_qualname)
+        cross_visitor.visit(other_mod.module)
+        for line in sorted(set(cross_visitor.lines)):
+            refs.append(f"{file_path}:{line}")
+
+    return tuple(dict.fromkeys(refs))
+
+
+@dataclass(frozen=True, kw_only=True)
+class DeleteUnusedDeclarationOperation(DeleteTargetOperation):
+    """Delete an unreferenced top-level declaration (including decorated dataclasses) after checking indexed refs and registration effects."""
+
+    source_dependency_scope: ClassVar[CodemodSourceDependencyScope] = (
+        CodemodSourceDependencyScope.REPOSITORY
+    )
+
+    def source_edits(
+        self,
+        context: CodemodSelectorContext,
+    ) -> tuple[NominalSourceEdit, ...]:
+        target_identifier, digest = self.target_digest(context)
+        if "." in digest.qualname:
+            raise NeedsInput(
+                f"delete_unused_declaration requires a module-level declaration; got {digest.qualname!r} "
+                "(use `delete-member` for class members)",
+                NeededInput.PROOF,
+            )
+        target_node = context.ast_target_nodes_by_id[target_identifier]
+        snapshot = context.execution_snapshot()
+        parsed_by_path = {mod.file_path: mod for mod in snapshot.parsed_modules}
+        target_parsed = parsed_by_path.get(digest.file_path)
+        target_module = target_parsed.module_name if target_parsed is not None else digest.file_path
+        target_symbol = f"{target_module}.{digest.qualname}"
+
+        _check_declaration_registration_effects(
+            target_node,
+            digest.qualname,
+            target_symbol,
+            snapshot,
+        )
+        references = _find_declaration_references(
+            target_node,
+            digest.file_path,
+            target_module,
+            digest.qualname,
+            target_symbol,
+            snapshot,
+        )
+        if references:
+            sample = ", ".join(references[:5])
+            suffix = f" (+{len(references) - 5} more)" if len(references) > 5 else ""
+            raise NeedsInput(
+                f"`{digest.qualname}` still has {len(references)} indexed reference(s): {sample}{suffix}",
+                NeededInput.PROOF,
+            )
+        return super().source_edits(context)
+
 
 
 @dataclass(frozen=True, kw_only=True)

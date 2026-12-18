@@ -147,6 +147,7 @@ from nominal_refactor_advisor.refactors.binding_rename import (
     RenameTopLevelBindingAuthorityOperation,
     RenameTopLevelDeclarationAuthorityOperation,
 )
+from nominal_refactor_advisor.refactors.target_deletion import DeleteUnusedDeclarationOperation
 from nominal_refactor_advisor.refactors.class_base import (
     DeleteUnusedBaseOperation,
     HoistSharedBaseOperation,
@@ -1986,6 +1987,46 @@ def drop_restated_bases(
     )
 
 
+def delete_unused_declaration_operation(
+    target_path: str | Path,
+    target_symbol: str,
+    *,
+    rationale: str = "",
+) -> DeleteUnusedDeclarationOperation:
+    """Build a guarded operation deleting an unreferenced top-level declaration (including decorated dataclasses)."""
+
+    return DeleteUnusedDeclarationOperation(
+        target=_qualified_rewrite_target(target_path, target_symbol),
+        rationale=rationale,
+    )
+
+
+def delete_unused_declaration(
+    target_path: str | Path,
+    target_symbol: str,
+    *,
+    paths: str | Path | Iterable[str | Path] = ".",
+    apply: bool = False,
+    include_tests: bool = True,
+    auto_context: bool = True,
+    context_roots: Iterable[str | Path] = (),
+    exclude_paths: Iterable[str | Path] = (),
+    snapshot: CodemodSourceSnapshot | None = None,
+) -> CodemodExecutionResult:
+    """Delete an unreferenced top-level declaration (including decorated leaves) after verifying zero indexed refs and no registration effects."""
+
+    return run_codemod(
+        delete_unused_declaration_operation(target_path, target_symbol),
+        paths=paths,
+        apply=apply,
+        include_tests=include_tests,
+        auto_context=auto_context,
+        context_roots=context_roots,
+        exclude_paths=exclude_paths,
+        snapshot=snapshot,
+    )
+
+
 def delete_unused_base_operation(
     target_path: str | Path,
     target_class: str,
@@ -2929,6 +2970,23 @@ class DissolveCodemodVerb(SingleOperationCodemodVerb):
             successor_path=args.successor,
             peer_paths=tuple(args.peer),
         )
+
+
+class DeleteUnusedDeclarationCodemodVerb(SingleOperationCodemodVerb):
+    verb_name = "delete-unused-declaration"
+    help_text = (
+        "Delete an unreferenced top-level declaration (including decorated dataclasses) "
+        "after verifying zero indexed references and no registration side effects"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target_file", help="Python file containing the unused declaration")
+        parser.add_argument("target_symbol", help="Top-level class, function, or symbol name to delete")
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return delete_unused_declaration_operation(args.target_file, args.target_symbol)
 
 
 class DeleteDeadModuleCodemodVerb(SingleOperationCodemodVerb):
