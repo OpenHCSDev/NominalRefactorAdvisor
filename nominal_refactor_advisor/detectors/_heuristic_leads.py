@@ -253,18 +253,75 @@ class RepeatedLiteralRosterLeadDetector(
         (ObservationTag.PARTIAL_VIEW,),
     )
 
+    @staticmethod
+    def _is_declarative_data_document(module: ParsedModule) -> bool:
+        """Whether a module consists solely of imports, an optional docstring, and top-level data assignments."""
+
+        index = module.syntax_index
+        assignments: set[ast.AST] = {
+            *(node for _, node in index.indexed_nodes_of_type(ast.Assign)),
+            *(node for _, node in index.indexed_nodes_of_type(ast.AnnAssign)),
+        }
+        allowed: set[ast.AST] = assignments | {
+            *(node for _, node in index.indexed_nodes_of_type(ast.Import)),
+            *(node for _, node in index.indexed_nodes_of_type(ast.ImportFrom)),
+        }
+        body = (
+            module.module.body[1:]
+            if ast.get_docstring(module.module, clean=False) is not None
+            else module.module.body
+        )
+        return any(stmt in assignments for stmt in body) and all(stmt in allowed for stmt in body)
+
+    @staticmethod
+    def _is_single_assignment_data_payload(
+        is_data_doc: bool,
+        entries: list[tuple[SourceLocation, int, bool]],
+    ) -> bool:
+        """Whether every repeated site is nested inside the same single top-level data assignment."""
+
+        if not is_data_doc:
+            return False
+        if not all(is_nested for _, _, is_nested in entries):
+            return False
+        return len({stmt_idx for _, stmt_idx, _ in entries}) == 1
+
+    @staticmethod
+    def _enclosing_top_stmt_index(
+        module: ParsedModule,
+        node: ast.AST,
+        top_stmt_indices: dict[ast.stmt, int],
+    ) -> tuple[int, bool]:
+        """Return `(top_stmt_index, is_nested_payload)` for `node` in `module`."""
+
+        parent_by_node = module.syntax_index.parent_by_node
+        current: ast.AST = node
+        hops = 0
+        while True:
+            parent = parent_by_node.get(current)
+            if parent is None:
+                return (-1, False)
+            if parent in top_stmt_indices:
+                return (top_stmt_indices[parent], hops >= 1)
+            current = parent
+            hops += 1
+
     def _findings_for_module(
         self, module: ParsedModule, config: DetectorConfig
     ) -> list[RefactorFinding]:
         index = module.syntax_index
+        is_data_doc = self._is_declarative_data_document(module)
+        top_stmt_indices = {
+            stmt: stmt_idx for stmt_idx, stmt in enumerate(module.module.body)
+        }
         literal_slices = {
             sub.slice
             for _sub_index, sub in index.indexed_nodes_of_type(ast.Subscript)
             if ExpressionReference.decoded(sub.value).terminal_name == "Literal"
         }
-        groups: dict[tuple[str, tuple[str, ...]], list[SourceLocation]] = defaultdict(
-            list
-        )
+        groups: dict[
+            tuple[str, tuple[str, ...]], list[tuple[SourceLocation, int, bool]]
+        ] = defaultdict(list)
         for node_index, node in sorted(
             (
                 *index.indexed_nodes_of_type(ast.Set),
@@ -290,22 +347,32 @@ class RepeatedLiteralRosterLeadDetector(
                     continue
                 literals = tuple(sorted(literals))
             kind = type(node).__name__
+            stmt_idx, is_nested_payload = self._enclosing_top_stmt_index(
+                module, node, top_stmt_indices
+            )
             groups[(kind, literals)].append(
-                SourceLocation(
-                    module.file_path, node.lineno, index.lexical_symbol(node_index)
+                (
+                    SourceLocation(
+                        module.file_path, node.lineno, index.lexical_symbol(node_index)
+                    ),
+                    stmt_idx,
+                    is_nested_payload,
                 )
             )
         findings: list[RefactorFinding] = []
-        for (kind, literals), sites in groups.items():
-            if len(sites) < 2:
+        for (kind, literals), entries in groups.items():
+            if len(entries) < 2:
                 continue
+            if self._is_single_assignment_data_payload(is_data_doc, entries):
+                continue
+            sites = tuple(loc for loc, _, _ in entries)
             findings.append(
                 self.build_finding(
                     f"{module.path} repeats {kind} literals {literals} at original "
                     f"source lines {tuple(site.line for site in sites)}; classify as "
                     "family, capability, schema or unrelated and collapse into one "
                     "declared owner or constant.",
-                    tuple(sites),
+                    sites,
                     metrics=RepeatedLiteralRosterMetrics(
                         site_count=len(sites),
                         module_name=module.module_name,

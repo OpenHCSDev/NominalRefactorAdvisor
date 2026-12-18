@@ -16,6 +16,8 @@ import re
 import sys
 import tomllib
 from abc import ABC, abstractmethod
+
+from metaclass_registry import AutoRegisterMeta
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -1977,6 +1979,54 @@ class ModuleReferenceFacts:
         )
 
 
+
+
+class _PathAttrVisitor(ast.NodeVisitor):
+    def matches(self, node: ast.AST) -> bool:
+        return bool(self.visit(node))
+
+    def generic_visit(self, node: ast.AST) -> bool:
+        del node
+        return False
+
+    def visit_Attribute(self, node: ast.Attribute) -> bool:
+        return node.attr == "path"
+
+
+_PATH_ATTR_VISITOR = _PathAttrVisitor()
+
+
+class PathJoinMethod(ABC, metaclass=AutoRegisterMeta):
+    """One attribute-call form that builds a child path under a candidate root."""
+
+    __registry__: ClassVar[dict[object, type[PathJoinMethod]]] = {}
+    __registry_key__ = "attr"
+    __skip_if_no_key__ = True
+    attr: ClassVar[str]
+
+    @classmethod
+    @abstractmethod
+    def matches(cls, node: ast.Attribute, arg_count: int) -> bool:
+        raise NotImplementedError
+
+
+class _JoinpathMethod(PathJoinMethod):
+    attr = "joinpath"
+
+    @classmethod
+    def matches(cls, node: ast.Attribute, arg_count: int) -> bool:
+        del node
+        return arg_count >= 1
+
+
+class _OsPathJoinMethod(PathJoinMethod):
+    attr = "join"
+
+    @classmethod
+    def matches(cls, node: ast.Attribute, arg_count: int) -> bool:
+        return arg_count >= 2 and _PATH_ATTR_VISITOR.matches(node.value)
+
+
 class ModuleReferenceFamily(ShapeFamily[ModuleReferenceFacts]):
     item_type = ModuleReferenceFacts
     DOTTED_NAME = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+")
@@ -2061,11 +2111,12 @@ class ModuleReferenceFamily(ShapeFamily[ModuleReferenceFacts]):
         referenced: dict[str, int] = {}
         for name, line in used:
             referenced[name] = min(line, referenced.get(name, line))
-        texts = tuple(
-            node.value
+        string_constants: dict[ast.AST, str] = {
+            node: node.value
             for _node_index, node in index.indexed_nodes_of_type(ast.Constant)
             if isinstance(node.value, str)
-        )
+        }
+        texts = tuple(string_constants.values())
         named = {text for text in texts if cls.DOTTED_NAME.fullmatch(text)}
         named.update(name for text in texts for name in cls.code_imports(text))
         if cls._module_uses_dynamic_import(parsed_module, referenced):
@@ -2127,7 +2178,12 @@ class ModuleReferenceFamily(ShapeFamily[ModuleReferenceFacts]):
                 enumerated=tuple(
                     sorted(enumerated, key=lambda walk: (walk.package, walk.recursive))
                 ),
-                paths=tuple(sorted({text for text in texts if cls.is_path(text)})),
+                paths=tuple(
+                    sorted(
+                        {text for text in texts if cls.is_path(text)}
+                        | cls._path_join_paths(index, string_constants)
+                    )
+                ),
             )
         ]
 
@@ -2141,6 +2197,90 @@ class ModuleReferenceFamily(ShapeFamily[ModuleReferenceFacts]):
             and not any(character.isspace() for character in text)
             and (text.endswith(".py") or "/" in text)
         )
+
+    @staticmethod
+    def _is_path_segment(text: str) -> bool:
+        """A single relative path segment joined via `Path / 'dir'` or `join(..., 'dir')`."""
+
+        return (
+            bool(text)
+            and text not in (".", "..")
+            and "://" not in text
+            and not any(character.isspace() for character in text)
+        )
+
+    _PATH_CTOR_NAMES: ClassVar[frozenset[str]] = frozenset({"Path", "PurePath", "PosixPath"})
+
+    @classmethod
+    def _path_join_paths(
+        cls,
+        index: ModuleSyntaxIndex,
+        string_constants: dict[ast.AST, str],
+    ) -> set[str]:
+        """Relative directory or file paths assembled via `Path / 'seg'` or `join`/`Path` calls."""
+
+        found: set[str] = set()
+        div_ops = {node for _i, node in index.indexed_nodes_of_type(ast.Div)}
+        div_by_node = {
+            node: node
+            for _i, node in index.indexed_nodes_of_type(ast.BinOp)
+            if node.op in div_ops
+        }
+        ctor_callees: set[ast.AST] = {
+            *(node for _i, node in index.indexed_nodes_of_type(ast.Name) if node.id in cls._PATH_CTOR_NAMES),
+            *(node for _i, node in index.indexed_nodes_of_type(ast.Attribute) if node.attr in cls._PATH_CTOR_NAMES),
+        }
+        join_names = cls._PATH_CTOR_NAMES | frozenset({_OsPathJoinMethod.attr})
+        join_attrs = cls._PATH_CTOR_NAMES | frozenset(
+            method_cls.attr for method_cls in PathJoinMethod.__registry__.values()
+        )
+        join_callees: set[ast.AST] = {
+            *(node for _i, node in index.indexed_nodes_of_type(ast.Name) if node.id in join_names),
+            *(node for _i, node in index.indexed_nodes_of_type(ast.Attribute) if node.attr in join_attrs),
+        }
+        ctor_calls_by_node = {
+            node: node
+            for _i, node in index.indexed_nodes_of_type(ast.Call)
+            if node.func in ctor_callees
+        }
+        for binop in div_by_node.values():
+            right_seg = string_constants.get(binop.right)
+            if right_seg is None or not cls._is_path_segment(right_seg):
+                continue
+            segments = [right_seg]
+            cursor: ast.expr = binop.left
+            while True:
+                if cursor in div_by_node:
+                    inner = div_by_node[cursor]
+                    seg = string_constants.get(inner.right)
+                    if seg is None or not cls._is_path_segment(seg):
+                        break
+                    segments.append(seg)
+                    cursor = inner.left
+                    continue
+                if cursor in ctor_calls_by_node:
+                    call = ctor_calls_by_node[cursor]
+                    if call.args:
+                        base_seg = string_constants.get(call.args[0])
+                        if base_seg is not None and cls._is_path_segment(base_seg):
+                            segments.append(base_seg)
+                break
+            segments.reverse()
+            for start in range(len(segments)):
+                found.add("/".join(segments[start:]))
+        for _i, call in index.indexed_nodes_of_type(ast.Call):
+            if call.func not in join_callees:
+                continue
+            call_segments: list[str] = []
+            for arg in call.args:
+                seg = string_constants.get(arg)
+                if seg is not None and cls._is_path_segment(seg):
+                    call_segments.append(seg)
+                else:
+                    call_segments.clear()
+            for start in range(len(call_segments)):
+                found.add("/".join(call_segments[start:]))
+        return found
 
     @staticmethod
     def code_imports(text: str) -> Iterator[str]:

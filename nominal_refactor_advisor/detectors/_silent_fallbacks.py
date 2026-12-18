@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
 
-from metaclass_registry import AutoRegisterMeta
+from ..restated_fact_observations import PathJoinMethod
 
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
@@ -240,37 +240,6 @@ class _DerivedChildPathExprVisitor(ast.NodeVisitor):
         return _JoinCallableVisitor(len(node.args)).matches(node.func)
 
 
-class _PathJoinMethod(ABC, metaclass=AutoRegisterMeta):
-    """One attribute-call form that builds a child path under a candidate root."""
-
-    __registry__: ClassVar[dict[object, type[_PathJoinMethod]]] = {}
-    __registry_key__ = "attr"
-    __skip_if_no_key__ = True
-    attr: ClassVar[str]
-
-    @classmethod
-    @abstractmethod
-    def matches(cls, node: ast.Attribute, arg_count: int) -> bool:
-        raise NotImplementedError
-
-
-class _JoinpathMethod(_PathJoinMethod):
-    attr = "joinpath"
-
-    @classmethod
-    def matches(cls, node: ast.Attribute, arg_count: int) -> bool:
-        del node
-        return arg_count >= 1
-
-
-class _OsPathJoinMethod(_PathJoinMethod):
-    attr = "join"
-
-    @classmethod
-    def matches(cls, node: ast.Attribute, arg_count: int) -> bool:
-        return arg_count >= 2 and _PATH_ATTR_VISITOR.matches(node.value)
-
-
 class _JoinCallableVisitor(ast.NodeVisitor):
     """Match `.joinpath(child, ...)` and `*.path.join(root, child, ...)` callables."""
 
@@ -285,20 +254,8 @@ class _JoinCallableVisitor(ast.NodeVisitor):
         return False
 
     def visit_Attribute(self, node: ast.Attribute) -> bool:
-        handler = _PathJoinMethod.__registry__.get(node.attr)
+        handler = PathJoinMethod.__registry__.get(node.attr)
         return handler is not None and handler.matches(node, self._arg_count)
-
-
-class _PathAttrVisitor(ast.NodeVisitor):
-    def matches(self, node: ast.AST) -> bool:
-        return bool(self.visit(node))
-
-    def generic_visit(self, node: ast.AST) -> bool:
-        del node
-        return False
-
-    def visit_Attribute(self, node: ast.Attribute) -> bool:
-        return node.attr == "path"
 
 
 class _NameIdVisitor(ast.NodeVisitor):
@@ -333,7 +290,6 @@ class _AttrReceiverVisitor(ast.NodeVisitor):
 
 
 _DERIVED_CHILD_PATH_EXPR = _DerivedChildPathExprVisitor()
-_PATH_ATTR_VISITOR = _PathAttrVisitor()
 _NAME_ID_VISITOR = _NameIdVisitor()
 _DERIVED_ITERABLE_VISITOR = _DerivedIterableVisitor()
 _ATTR_RECEIVER_VISITOR = _AttrReceiverVisitor()
