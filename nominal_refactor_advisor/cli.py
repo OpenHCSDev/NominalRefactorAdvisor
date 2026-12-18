@@ -1512,10 +1512,10 @@ class JsonFindingPayloadEnvelope(DataclassJsonReport):
         field_name="plans",
         default=(),
     )
-
-    @json_report_property()
-    def plan_frontier(self) -> RefactorPlanFrontier:
-        return RefactorPlanFrontier.from_plans(self.plan_payload)
+    plan_frontier: RefactorPlanFrontier = json_report_field(
+        field_name="plan_frontier",
+        default_factory=lambda: RefactorPlanFrontier.from_plans(()),
+    )
 
     @json_report_property()
     def finding_payload_mode(self) -> JsonFindingPayloadMode:
@@ -1750,12 +1750,31 @@ class JsonPayloadBuilder:
     payload_sections: JsonPayloadSections = JsonPayloadProfile.full.sections
     raw_findings: bool = False
     scan_status: JsonScanStatus | None = None
+    repo_root: Path | None = None
 
     def build(self) -> JsonObject:
         payload_started = perf_counter()
         sections = self.payload_sections
         finding_tuple = tuple(self.findings)
         summary = FindingSummary.from_findings(finding_tuple)
+        frontier_root = self.repo_root
+        if frontier_root is None and self.modules.modules:
+            frontier_root = Path(
+                os.path.commonpath(
+                    [str(Path(module.file_path).resolve().parent) for module in self.modules.modules]
+                )
+            )
+        frontier = (
+            RefactorPlanFrontier.from_source_context(
+                finding_tuple,
+                self.plans,
+                frontier_root,
+                modules=self.modules,
+                source_snapshot=self.source_snapshot,
+            )
+            if frontier_root is not None and (finding_tuple or self.plans)
+            else RefactorPlanFrontier.from_plans(tuple(self.plans))
+        )
         payload = json_report_object(
             JsonFindingPayloadEnvelope(
                 summary=summary,
@@ -1765,6 +1784,7 @@ class JsonPayloadBuilder:
                     sections.finding_payload_mode,
                 ),
                 plan_payload=tuple(self.plans),
+                plan_frontier=frontier,
             )
         )
         if summary.pattern_counts:
@@ -5904,6 +5924,7 @@ def _scan_main(
                         semantic_descent_source=semantic_descent_source,
                         payload_sections=json_payload_profile.sections,
                         raw_findings=args.raw_findings,
+                        repo_root=root,
                     )
                 ).build(),
                 indent=2,

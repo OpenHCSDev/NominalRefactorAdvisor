@@ -218,6 +218,17 @@ class RefactorRecipeOperation(
         return context.target_node_for_rewrite_target(self.target)
 
 
+    def factoring_follow_ups(
+        self,
+        *,
+        net_loc_delta: int,
+        classes_delta: int,
+    ) -> tuple[str, ...]:
+        """Next-step factoring guidance when an operation prepares structure rather than deleting LOC."""
+        _ = (net_loc_delta, classes_delta)
+        return ()
+
+
 @dataclass(frozen=True, kw_only=True)
 class SourcePayloadOperation(RefactorRecipeOperation):
     """Recipe operation whose declaration owns required Python source text."""

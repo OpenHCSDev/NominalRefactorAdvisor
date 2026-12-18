@@ -30,6 +30,7 @@ from nominal_refactor_advisor.analysis import default_detector_types_for_analysi
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
 from nominal_refactor_advisor.runtime_subclasses import runtime_subclasses
 from nominal_refactor_advisor.finding_fix import FixAnchor
+from nominal_refactor_advisor.ast_tools import ParsedModuleSet
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.query_callers import (
     DirectCallEdge,
@@ -847,6 +848,59 @@ class RefactorPlanFrontier(SemanticRecord):
             ),),
             lookahead=lookahead,
             unification_candidates=resolved_unification,
+        )
+
+    @classmethod
+    def from_source_context(
+        cls,
+        findings: Sequence[RefactorFinding],
+        plans: Sequence[RefactorPlan],
+        repo_root: Path,
+        *,
+        modules: ParsedModuleSet,
+        source_snapshot: CodemodSourceSnapshot | None = None,
+        query_index: RepositoryQueryIndex | None = None,
+        analysis_cache_dir: Path | None = None,
+    ) -> Self:
+        """Build a source-backed frontier with codemod assessments and unification leads."""
+        unification = collect_horizontal_unification_candidates_for_root(
+            repo_root,
+            query_index=query_index,
+            analysis_cache_dir=analysis_cache_dir,
+        )
+        unique_findings = list(
+            {finding.stable_id: finding for finding in findings}.values()
+        )
+        if not unique_findings:
+            return cls.from_plans(tuple(plans), unification_candidates=unification)
+        covered_ids = codemod_detector_ids()
+        codemod_candidates = tuple(
+            finding
+            for finding in unique_findings
+            if finding.detector_id in covered_ids
+            and FixAnchor.of_finding(finding) is not None
+        )
+        executions: tuple[RefactorFrontierExecution, ...] = ()
+        if codemod_candidates and modules.modules:
+            snapshot = (
+                source_snapshot
+                if source_snapshot is not None
+                else CodemodSourceSnapshot.from_modules(
+                    modules,
+                    codemod_candidates,
+                    writable_roots=(repo_root,),
+                )
+            )
+            executions = (
+                RefactorFrontierExecution(
+                    snapshot=snapshot,
+                    plan=snapshot.plan_from_findings(codemod_candidates),
+                ),
+            )
+        return cls.from_plans(
+            tuple(plans),
+            executions=executions,
+            unification_candidates=unification,
         )
 
     @classmethod
