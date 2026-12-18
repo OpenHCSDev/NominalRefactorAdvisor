@@ -63,7 +63,24 @@ class _GitPythonRevision:
 
     @cached_property
     def root(self) -> Path:
-        return self.repository.path / ".nra-git-source" / self.revision
+        return Repository.virtual_source_root(self.repository.path, self.revision)
+
+    @cache
+    def module_path_for_import_name(self, import_name: str) -> str | None:
+        suffix = import_name.replace(".", "/")
+        module_tail = f"{suffix}.py"
+        package_tail = f"{suffix}/{PACKAGE_INIT_FILE_NAME}"
+        matches = tuple(
+            relative
+            for relative in self.paths
+            if (
+                relative in (module_tail, package_tail)
+                or relative.endswith(f"/{module_tail}")
+                or relative.endswith(f"/{package_tail}")
+            )
+            and self.identity(relative).import_name == import_name
+        )
+        return matches[0] if len(matches) == 1 else None
 
     @cache
     def identity(self, relative: str) -> PythonModulePathIdentity:
@@ -80,6 +97,15 @@ class _GitPythonRevision:
         ).parse()
 
 
+_NAMESPACE_DEPENDENT_NAMES: frozenset[str] = frozenset({
+    "__name__",
+    "__package__",
+    "__file__",
+    "__spec__",
+    "__path__",
+})
+
+
 def _synthesizes_dynamic_exports(module: ParsedModule, explicit_names: frozenset[str]) -> bool:
     """True when a module synthesizes public exports dynamically at module scope."""
     if "__getattr__" in explicit_names:
@@ -87,6 +113,17 @@ def _synthesizes_dynamic_exports(module: ParsedModule, explicit_names: frozenset
     if module_public_export_contract(module).exposure_for("_") is CompactPublicNameExposure.UNRESOLVED:
         return True
     return module.fact(ModuleNodeIndex).module_scope_loads("globals") > 0
+
+
+def _has_namespace_dependent_exports(before: ParsedModule, after: ParsedModule) -> bool:
+    """True when moving the module can change what dynamic exports it synthesizes."""
+    index = before.fact(ModuleNodeIndex)
+    if any(index.names(name) for name in _NAMESPACE_DEPENDENT_NAMES):
+        return True
+    package_changed = before.module_name.rpartition(".")[0] != after.module_name.rpartition(".")[0]
+    if package_changed and any(statement.level > 0 for statement in index.import_froms()):
+        return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -292,6 +329,7 @@ class _RecordedModuleMove(_RecordedImportCutover):
         preserves_dynamic = (
             self.before.source == self.after.source
             and _synthesizes_dynamic_exports(self.before, names)
+            and not _has_namespace_dependent_exports(self.before, self.after)
         )
         return _HistoryModuleRedirect(
             source_path=self.before.file_path,
@@ -640,15 +678,111 @@ class RecordedBindingImportsOperation(RecordedModuleImportsOperation):
 
 
 @dataclass(frozen=True, kw_only=True)
-class ReconcileGitDeclarationImportsOperation(RecordedBindingImportsOperation):
-    """Reconcile source declarations; generated or imported names remain invalid."""
+class _DirectGitBindingImportsOperation(RecordedBindingImportsOperation):
+    """Shared binding_cutovers projection for direct Git binding move records."""
 
-    moves: tuple[RecordedGitDeclarationMove, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(RecordedGitDeclarationMove)
-    )
+    moves: tuple[RecordedGitDeclarationMove | RecordedGitReexportMove, ...]
 
     def binding_cutovers(self) -> tuple[RecordedGitBindingCutover, ...]:
         return tuple(
             RecordedGitBindingCutover(move.before.module, move.after.module, move.before.name)
             for move in self.moves
         )
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReconcileGitDeclarationImportsOperation(_DirectGitBindingImportsOperation):
+    """Reconcile source declarations; generated or imported names remain invalid."""
+
+    moves: tuple[RecordedGitDeclarationMove, ...] = codemod_payload_field(
+        PayloadRecordArrayValueCodec(RecordedGitDeclarationMove)
+    )
+
+
+def _reexport_import_step(
+    module: GitModuleSource,
+    name: str,
+    revision: _GitPythonRevision,
+) -> tuple[GitModuleSource, str]:
+    table = module.binding_table()
+    if table.binding_statements(name):
+        raise ValueError(f"Recorded re-export {module.path}:{name} has non-import bindings")
+    parsed = module.parsed_module()
+    body_ids = frozenset(id(stmt) for stmt in parsed.module.body)
+    matches = tuple(
+        (statement, alias.name)
+        for statement in parsed.fact(ModuleNodeIndex).import_froms()
+        if id(statement) in body_ids
+        for alias in statement.names
+        if alias.name != "*" and (alias.asname or alias.name) == name
+    )
+    if len(matches) != 1:
+        raise ValueError(f"Recorded re-export {module.path}:{name} needs one explicit top-level from-import")
+    statement, imported_name = matches[0]
+    target_module_name = parsed.module_path_identity.resolve_import_from_module(
+        imported_module=statement.module,
+        level=statement.level,
+    )
+    if target_module_name is None:
+        raise ValueError(f"Recorded re-export {module.path}:{name} has an unresolved relative import")
+    target_path = revision.module_path_for_import_name(target_module_name)
+    if target_path is None:
+        raise ValueError(
+            f"Recorded re-export target {target_module_name!r} is not uniquely tracked in {module.revision}"
+        )
+    return (
+        GitModuleSource(repository=module.repository, revision=module.revision, path=target_path),
+        imported_name,
+    )
+
+
+@dataclass(frozen=True)
+class GitReexportSource(CodemodPayloadRecord):
+    """An immutable re-export binding proved by following its from-import chain to a declaration."""
+
+    module: GitModuleSource = codemod_payload_field(PayloadRecordValueCodec(GitModuleSource))
+    name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+
+    def __post_init__(self) -> None:
+        if self.name in self.module.binding_table().declared_names:
+            raise ValueError(
+                f"Recorded re-export {self.name!r} is declared directly by {self.module.path!r}; "
+                "use GitDeclarationSource"
+            )
+        _ = self.resolved_declaration
+
+    @cached_property
+    def resolved_declaration(self) -> GitDeclarationSource:
+        revision = _GitPythonRevision(Repository(Path(self.module.repository)), self.module.revision)
+        visited: set[tuple[str, str]] = set()
+        current_module = self.module
+        current_name = self.name
+        while True:
+            key = (current_module.path, current_name)
+            if key in visited:
+                raise ValueError(f"Recorded re-export {self.module.path}:{self.name} has a cyclic import chain")
+            visited.add(key)
+            current_module, current_name = _reexport_import_step(current_module, current_name, revision)
+            if current_name in current_module.binding_table().declared_names:
+                return GitDeclarationSource(module=current_module, name=current_name)
+
+
+@dataclass(frozen=True)
+class RecordedGitReexportMove(CodemodPayloadRecord):
+    """An explicit cutover from a proved immutable re-export to its destination declaration."""
+
+    before: GitReexportSource = codemod_payload_field(PayloadRecordValueCodec(GitReexportSource))
+    after: GitDeclarationSource = codemod_payload_field(PayloadRecordValueCodec(GitDeclarationSource))
+
+    def __post_init__(self) -> None:
+        if self.before.name != self.after.name:
+            raise ValueError("Recorded import cutovers require the same binding name")
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReconcileGitReexportImportsOperation(_DirectGitBindingImportsOperation):
+    """Reconcile callers of proved immutable re-exports without relaxing GitDeclarationSource."""
+
+    moves: tuple[RecordedGitReexportMove, ...] = codemod_payload_field(
+        PayloadRecordArrayValueCodec(RecordedGitReexportMove)
+    )

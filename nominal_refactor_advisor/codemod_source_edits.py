@@ -39,6 +39,7 @@ from typing import (
     cast,
 )
 
+from nominal_refactor_advisor.audit.repository import Repository
 from nominal_refactor_advisor.ast_field_decoders import (
     declared_annotations,
     statement_start_line,
@@ -3038,7 +3039,9 @@ class CodemodSourceRevision(CodemodPayloadRecord):
     ) -> None:
         source_path = Path(self.file_path) if path is None else path
         if not source_path.exists():
-            current_source = None
+            current_source = (
+                Repository.virtual_source_text(source_path) if path is None else None
+            )
         elif source_path.is_file():
             current_source = read_source_text(source_path, encoding=encoding)
         else:

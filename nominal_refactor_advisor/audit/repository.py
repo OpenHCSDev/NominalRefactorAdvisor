@@ -14,7 +14,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import cache, cached_property
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import ClassVar, Self
 
 from nominal_refactor_advisor.audit.family import Family
@@ -46,9 +46,36 @@ class Commit:
                      for sha, time, subject in (line.split("\x00", 2),))
 
 
+GIT_SOURCE_VIRTUAL_DIR = ".nra-git-source"
+
+
 @dataclass(frozen=True)
 class Repository:
     path: Path
+
+    @classmethod
+    def virtual_source_root(cls, repository_path: Path, revision: str) -> Path:
+        return repository_path / GIT_SOURCE_VIRTUAL_DIR / revision
+
+    @classmethod
+    def virtual_source_text(cls, path: Path) -> str | None:
+        """Read immutable Git blob text for a `.nra-git-source/<rev>/<rel>` virtual path."""
+        parts = path.parts
+        if GIT_SOURCE_VIRTUAL_DIR not in parts:
+            return None
+        marker_index = parts.index(GIT_SOURCE_VIRTUAL_DIR)
+        if marker_index + 2 >= len(parts):
+            return None
+        repo_path = Path(*parts[:marker_index])
+        revision = parts[marker_index + 1]
+        relative = PurePosixPath(*parts[marker_index + 2 :]).as_posix()
+        try:
+            repository = cls(repo_path)
+            if relative not in repository.python_paths(revision, "."):
+                return None
+            return repository.source(revision, relative)
+        except (OSError, RuntimeError, ValueError):
+            return None
 
     def _run(self, *args: str, input: bytes = b"") -> bytes:
         """Git's output for one command, as bytes; a failing command fails loud."""

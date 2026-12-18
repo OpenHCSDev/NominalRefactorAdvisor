@@ -735,10 +735,13 @@ from nominal_refactor_advisor.refactors.module_history import (
     GitModuleBindingSource as GitModuleBindingSource,
     GitClassDecorationBindingSource as GitClassDecorationBindingSource,
     GitModuleSource as GitModuleSource,
+    GitReexportSource as GitReexportSource,
     RecordedGitDeclarationMove as RecordedGitDeclarationMove,
     RecordedGitModuleMove as RecordedGitModuleMove,
+    RecordedGitReexportMove as RecordedGitReexportMove,
     ReconcileGitDeclarationImportsOperation as ReconcileGitDeclarationImportsOperation,
     ReconcileGitModuleImportsOperation as ReconcileGitModuleImportsOperation,
+    ReconcileGitReexportImportsOperation as ReconcileGitReexportImportsOperation,
     ReplayGitModuleImportsOperation as ReplayGitModuleImportsOperation,
 )
 from nominal_refactor_advisor.refactors.module_move import (
