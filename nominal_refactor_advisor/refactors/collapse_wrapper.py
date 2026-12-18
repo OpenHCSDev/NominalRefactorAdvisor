@@ -21,6 +21,7 @@ from abc import ABC, abstractmethod
 import ast
 from pathlib import Path
 import builtins
+import dataclasses
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field as dataclass_field
 import re
@@ -248,6 +249,7 @@ class _WrapperAstProbe(_CollapseAstProbe):
         self._seq_elts: tuple[ast.expr, ...] = ()
         self._blocks: tuple[list[ast.stmt], ...] = ()
         self._collect_blocks = False
+        self._is_exec_stmt = True
 
     def name_id(self, node: ast.AST) -> str:
         return super().name_id(node) or ""
@@ -305,6 +307,7 @@ class _WrapperAstProbe(_CollapseAstProbe):
         self.visit(node)
         return self._subscript_slice
 
+
     def sequence_elts(self, node: ast.AST) -> tuple[ast.expr, ...]:
         self._seq_elts = ()
         self.visit(node)
@@ -316,6 +319,11 @@ class _WrapperAstProbe(_CollapseAstProbe):
         self.visit(node)
         self._collect_blocks = False
         return self._blocks
+
+    def is_runtime_executable_stmt(self, stmt: ast.stmt) -> bool:
+        self._is_exec_stmt = True
+        self.visit(stmt)
+        return self._is_exec_stmt
 
     def visit_Name(self, node: ast.Name) -> None:
         super().visit_Name(node)
@@ -346,25 +354,49 @@ class _WrapperAstProbe(_CollapseAstProbe):
         if self._follow_call:
             self.visit(node.func)
 
+    def visit_Import(self, node: ast.Import) -> None:
+        del node
+        self._is_exec_stmt = False
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        super().visit_ImportFrom(node)
+        self._is_exec_stmt = False
+
+    def visit_TypeAlias(self, node: ast.TypeAlias) -> None:
+        del node
+        self._is_exec_stmt = False
+
+    def visit_Pass(self, node: ast.Pass) -> None:
+        del node
+        self._is_exec_stmt = False
+
+    def visit_Expr(self, node: ast.Expr) -> None:
+        super().visit_Expr(node)
+        self._is_exec_stmt = not _WrapperAstProbe().is_constant(node.value)
+
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         super().visit_FunctionDef(node)
         self._is_func = True
         self._sync_func = node
+        self._is_exec_stmt = False
         if self._collect_blocks:
             self._blocks = (node.body,)
 
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         super().visit_AsyncFunctionDef(node)
         self._is_func = True
+        self._is_exec_stmt = False
         if self._collect_blocks:
             self._blocks = (node.body,)
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         super().visit_ClassDef(node)
+        self._is_exec_stmt = False
         if self._collect_blocks:
             self._blocks = (node.body,)
 
     def visit_If(self, node: ast.If) -> None:
+        self._is_exec_stmt = _WrapperAstProbe().decorator_simple_name(node.test) != "TYPE_CHECKING"
         if self._collect_blocks:
             self._blocks = (node.body, node.orelse)
 
@@ -406,6 +438,11 @@ class _WrapperAstProbe(_CollapseAstProbe):
 
     def visit_Assign(self, node: ast.Assign) -> None:
         self._assign = node
+        self._is_exec_stmt = _expr_contains_call(node.value)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        super().visit_AnnAssign(node)
+        self._is_exec_stmt = bool(node.value and _expr_contains_call(node.value))
 
     def visit_List(self, node: ast.List) -> None:
         self._seq_elts = tuple(node.elts)
@@ -969,6 +1006,91 @@ def _bind_init_call(
     return self_name, bound
 
 
+_MUTATING_CONTAINER_METHODS: frozenset[str] = frozenset(
+    {
+        "add",
+        "append",
+        "appendleft",
+        "clear",
+        "difference_update",
+        "discard",
+        "extend",
+        "extendleft",
+        "insert",
+        "intersection_update",
+        "pop",
+        "popitem",
+        "popleft",
+        "remove",
+        "reverse",
+        "rotate",
+        "setdefault",
+        "sort",
+        "symmetric_difference_update",
+        "update",
+    }
+)
+
+
+def _root_self_attr_name(expr: ast.expr, self_name: str) -> str | None:
+    """Return `<attr>` if `expr` is a chained attribute/subscript rooted at `<self_name>.<attr>`."""
+
+    probe = _WrapperAstProbe()
+    cur: ast.expr = expr
+    while True:
+        attr = probe.as_attribute(cur)
+        if attr is not None:
+            if probe.name_id(attr.value) == self_name:
+                return attr.attr
+            cur = attr.value
+            continue
+        sub_val = probe.subscript_value(cur)
+        if sub_val is not None:
+            cur = sub_val
+            continue
+        return None
+
+
+def _expr_contains_call(expr: ast.expr) -> bool:
+    probe = _WrapperAstProbe()
+    return any(probe.as_call(node) is not None for node in ast.walk(expr))
+
+
+def _lifted_insertion_line_before_top_level_exec(
+    caller_mod: ast.Module,
+    caller_edit_end_line: int,
+) -> int | None:
+    """Return the 1-based start line of the first top-level runtime-executable statement
+    occurring after the caller's enclosing top-level statement, or `None` if appending at EOF is safe.
+    """
+
+    caller_top_end_line = caller_edit_end_line
+    for stmt in caller_mod.body:
+        s_ln = statement_start_line(stmt)
+        e_ln = _node_end_line(stmt)
+        if s_ln <= caller_edit_end_line <= e_ln:
+            caller_top_end_line = e_ln
+            break
+    probe = _WrapperAstProbe()
+    for stmt in caller_mod.body:
+        s_ln = statement_start_line(stmt)
+        if s_ln <= caller_top_end_line:
+            continue
+        if probe.is_runtime_executable_stmt(stmt):
+            return s_ln
+    return None
+
+
+def _is_dataclass_default_factory_field(value: ast.expr) -> bool:
+    probe = _WrapperAstProbe()
+    call = probe.as_call(value)
+    if call is None:
+        return False
+    if probe.decorator_simple_name(call.func) != dataclasses.field.__name__:
+        return False
+    return "default_factory" in CallKeywords.of(call.keywords).by_name
+
+
 class _WrapperBodyInspector(ast.NodeVisitor):
     """Inspect a wrapper class body for self-attr writes, super() calls, mangled names, and self-construction."""
 
@@ -980,6 +1102,7 @@ class _WrapperBodyInspector(ast.NodeVisitor):
         self.self_constructs = False
         self.init_self_writes: set[str] = set()
         self.method_self_writes: set[str] = set()
+        self.mutable_default_factory_fields: set[str] = set()
         self.all_self_attrs: set[str] = set()
         self._in_init = False
         self._self_name = "self"
@@ -1007,6 +1130,9 @@ class _WrapperBodyInspector(ast.NodeVisitor):
                 tname = probe.name_id(ann.target)
                 if tname and _is_name_mangled(tname):
                     self.has_mangled = True
+                if tname and ann.value:
+                    if _is_dataclass_default_factory_field(ann.value):
+                        self.mutable_default_factory_fields.add(tname)
                 self.visit(stmt)
                 continue
             assign = probe.as_assign(stmt)
@@ -1052,6 +1178,26 @@ class _WrapperBodyInspector(ast.NodeVisitor):
                     self.has_class_introspection = True
         elif callee == self.wrapper_name or (self._cls_name and callee == self._cls_name):
             self.self_constructs = True
+        if self._in_non_init_method():
+            func_attr = probe.as_attribute(node.func)
+            if func_attr is not None and func_attr.attr in _MUTATING_CONTAINER_METHODS:
+                self._record_chained_self_write(func_attr.value)
+        self.generic_visit(node)
+
+    def _in_non_init_method(self) -> bool:
+        return bool(self._self_name) and not self._in_init
+
+    def _record_chained_self_write(self, expr: ast.expr) -> None:
+        root_attr = _root_self_attr_name(expr, self._self_name)
+        if root_attr is not None:
+            self.method_self_writes.add(root_attr)
+
+    def has_ephemeral_blocking_state(self) -> bool:
+        return bool(self.method_self_writes or self.mutable_default_factory_fields)
+
+    def visit_Subscript(self, node: ast.Subscript) -> None:
+        if self._in_non_init_method() and _WrapperAstProbe().is_write_ctx(node.ctx):
+            self._record_chained_self_write(node.value)
         self.generic_visit(node)
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
@@ -1067,6 +1213,8 @@ class _WrapperBodyInspector(ast.NodeVisitor):
                     self.init_self_writes.add(node.attr)
                 else:
                     self.method_self_writes.add(node.attr)
+        elif self._in_non_init_method() and probe.is_write_ctx(node.ctx):
+            self._record_chained_self_write(node.value)
         self.generic_visit(node)
 
 
@@ -2256,10 +2404,21 @@ class _EphemeralHelperCollapsePlan(_WrapperCollapsePlan):
             else:
                 merged_ranges.append((s_ln, e_ln, reps))
 
-        append_lifted_at_eof = (
+        insert_lifted_into_caller = (
             self.dest_file_path != self.wrapper.file_path
             and self.dest_file_path == self.caller_file_path
         )
+        insert_before_line: int | None = None
+        if insert_lifted_into_caller:
+            caller_parsed_for_pos = {m.file_path: m for m in snapshot.parsed_modules}[
+                self.caller_file_path
+            ]
+            max_caller_edit_end = max((e_ln for _, e_ln, _ in merged_ranges), default=0)
+            insert_before_line = _lifted_insertion_line_before_top_level_exec(
+                caller_parsed_for_pos.module,
+                max_caller_edit_end,
+            )
+        append_lifted_at_eof = insert_lifted_into_caller and insert_before_line is None
         eof_line = len(caller_lines)
         eof_handled = False
         for s_ln, e_ln, reps in merged_ranges:
@@ -2276,7 +2435,29 @@ class _EphemeralHelperCollapsePlan(_WrapperCollapsePlan):
                     rationale=rationale,
                 )
             )
-        if append_lifted_at_eof and not eof_handled:
+        if insert_before_line is not None:
+            leading_sep: tuple[str, ...] = ()
+            if insert_before_line > 1 and caller_lines[insert_before_line - 2].strip():
+                leading_sep = ("\n", "\n")
+            lifted_block = list(combined_lifted)
+            if lifted_block and not lifted_block[-1].endswith("\n"):
+                lifted_block[-1] = f"{lifted_block[-1]}\n"
+            edits.append(
+                SourceSpanEdit.from_replacement_lines(
+                    file_path=self.caller_file_path,
+                    start_line=insert_before_line,
+                    end_line=insert_before_line,
+                    replacement_lines=(
+                        *leading_sep,
+                        *lifted_block,
+                        "\n",
+                        "\n",
+                        caller_lines[insert_before_line - 1],
+                    ),
+                    rationale=rationale,
+                )
+            )
+        elif append_lifted_at_eof and not eof_handled:
             tail = caller_lines[-1] if caller_lines else ""
             if tail and not tail.endswith("\n"):
                 tail = f"{tail}\n"
@@ -3207,6 +3388,12 @@ def _build_ephemeral_helper_plan(
             "outside `__init__`; ephemeral wrapper lift requires read-only state.",
             NeededInput.PROOF,
         )
+    if inspector.mutable_default_factory_fields:
+        raise NeedsInput(
+            f"`{wrapper.qualname}` owns per-instance default_factory fields "
+            f"{sorted(inspector.mutable_default_factory_fields)}; stateful owners are not ephemeral wrappers.",
+            NeededInput.PROOF,
+        )
 
     catalog = _wrapper_member_catalog(wrapper.node)
     if not catalog.methods:
@@ -3888,7 +4075,7 @@ def screen_single_caller_wrapper_candidate(
                 if checker.ok:
                     return OwnerDelegateCollapseMode(attr_name=attr_name)
 
-    if inspector.method_self_writes or _class_has_post_init(wrapper_node):
+    if inspector.has_ephemeral_blocking_state() or _class_has_post_init(wrapper_node):
         return None
     for fn_node in catalog.methods.values():
         if any(_decorator_simple_name(d) not in _EPHEMERAL_METHOD_DECORATORS for d in fn_node.decorator_list):
