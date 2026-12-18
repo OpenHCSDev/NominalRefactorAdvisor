@@ -485,7 +485,20 @@ class ExtractMixin(NewBaseClassOverlapMoveABC):
 
     @classmethod
     def overlap_owner_candidates(cls, first, second, caller: ClassOverlapVerdicts, extractable: tuple[SharedClassBodyDeclaration, ...]):
-        return caller.owner_question(first, second, tuple((shared.name for shared in extractable)), {shared.name: shared.kind.shared_receipt.weight for shared in extractable}).candidates()
+        owned = tuple(
+            shared
+            for shared in extractable
+            if shared.first_owner.symbol == first.symbol
+            and shared.second_owner.symbol == second.symbol
+        )
+        if not owned:
+            return ()
+        return caller.owner_question(
+            first,
+            second,
+            tuple(shared.name for shared in owned),
+            {shared.name: shared.kind.shared_receipt.weight for shared in owned},
+        ).candidates()
 
 
 FEW_SHARED_DECLARATIONS = 3
@@ -1194,12 +1207,14 @@ class ClassOverlapMetrics(FindingMetrics, ScoredByReceipts):
     shared_declaration_names: tuple[str, ...]
     confidence_score: float
     receipts: tuple[Receipt, ...]
+    inherited_declaration_names: tuple[str, ...] = ()
     owner_candidates: tuple[OwnerCandidate, ...] = ()
     owner_pick: PickedOwner | None = None
     """The picker's choice among `owner_candidates`, from a picks file (#67)."""
 
     @classmethod
     def of(cls, candidate: ClassOverlapCandidate) -> ClassOverlapMetrics:
+        inherited = candidate.inherited_names
         return cls(
             shape=candidate.shape,
             move=candidate.move,
@@ -1210,6 +1225,9 @@ class ClassOverlapMetrics(FindingMetrics, ScoredByReceipts):
             shared_declaration_names=candidate.shared_names,
             confidence_score=round(candidate.confidence, 4),
             receipts=candidate.receipts,
+            inherited_declaration_names=tuple(
+                name for name in candidate.shared_names if name in inherited
+            ),
             owner_candidates=candidate.owner_candidates,
         )
 
@@ -1691,29 +1709,11 @@ class ClassOverlapVerdicts(DeclaredC3):
                 != cur_cls.class_decorators_are_promotion_safe
             ):
                 return False
-            old_dc = old_cls.dataclass_declaration
-            cur_dc = cur_cls.dataclass_declaration
-            if type(old_dc) is not type(cur_dc):
-                return False
-            if isinstance(old_dc, CompactDataclassDeclaration) and isinstance(
-                cur_dc, CompactDataclassDeclaration
+            if (
+                old_cls.dataclass_declaration.semantics_key()
+                != cur_cls.dataclass_declaration.semantics_key()
             ):
-                if (
-                    old_dc.runtime_declaration != cur_dc.runtime_declaration
-                    or len(old_dc.failures) != len(cur_dc.failures)
-                    or any(
-                        a.violation != b.violation
-                        for a, b in zip(old_dc.failures, cur_dc.failures, strict=True)
-                    )
-                    or old_dc.frozenness != cur_dc.frozenness
-                    or len(old_dc.fields) != len(cur_dc.fields)
-                    or any(
-                        (a.name, a.role, a.binding, a.declaration_call)
-                        != (b.name, b.role, b.binding, b.declaration_call)
-                        for a, b in zip(old_dc.fields, cur_dc.fields, strict=True)
-                    )
-                ):
-                    return False
+                return False
             old_in = sym in base_bodies.classes_by_symbol
             cur_in = sym in classes
             if old_in != cur_in:

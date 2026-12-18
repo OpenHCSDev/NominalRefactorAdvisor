@@ -84,6 +84,7 @@ from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactModuleClassProjection,
     CompactModuleClassProjectionFamily,
+    repository_settled_projections,
     build_compact_class_family_index,
 )
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet
@@ -233,6 +234,27 @@ def _parsed_modules_from_source_mapping(
         module_path_authority.source_module(Path(file_path), source).parse()
         for file_path, source in sorted(source_by_path.items())
     )
+
+
+def _invalidates_unchanged_field_settlement(
+    parent_by_path: Mapping[str, CompactModuleClassProjection],
+    updated_by_path: Mapping[str, CompactModuleClassProjection],
+    parsed_modules: tuple[ParsedModule, ...],
+) -> bool:
+    """True when changed/removed modules altered cross-module field wrappers, constants, or star imports."""
+    current_paths = {mod.file_path for mod in parsed_modules}
+    removed = tuple(proj for path, proj in parent_by_path.items() if path not in current_paths)
+    old_changed = tuple(parent_by_path[path] for path in updated_by_path if path in parent_by_path)
+    new_changed = tuple(updated_by_path.values())
+    if any(p.star_import_origins for p in (*new_changed, *old_changed, *removed)):
+        return True
+    old_wrappers = tuple(w for p in (*old_changed, *removed) for w in p.field_declaration_wrappers)
+    new_wrappers = tuple(w for p in new_changed for w in p.field_declaration_wrappers)
+    if old_wrappers != new_wrappers:
+        return True
+    old_constants = tuple(c for p in (*old_changed, *removed) for c in p.field_declaration_constants)
+    new_constants = tuple(c for p in new_changed for c in p.field_declaration_constants)
+    return old_constants != new_constants
 
 
 @dataclass(frozen=True)
@@ -619,10 +641,15 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
             for mod in self.parsed_modules
         ):
             return None
-        return tuple(
+        if _invalidates_unchanged_field_settlement(
+            parent_by_path, updated_by_path, self.parsed_modules
+        ):
+            return None
+        merged = tuple(
             updated_by_path.get(mod.file_path) or parent_by_path[mod.file_path]
             for mod in self.parsed_modules
         )
+        return repository_settled_projections(merged)
 
     @cached_property
     def compact_class_projections(self) -> tuple[CompactModuleClassProjection, ...]:
@@ -630,7 +657,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
 
         reused = self._incremental_class_projections(
             parent_cache_keys=("compact_class_projections",),
-            collect=CompactModuleClassProjectionFamily.collect_modules,
+            collect=CompactModuleClassProjectionFamily.collect_raw_modules,
         )
         if reused is not None:
             return reused
@@ -840,7 +867,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
             return self.compact_class_projections
         reused = self._incremental_class_projections(
             parent_cache_keys=("compact_class_projections", "overlap_class_projections"),
-            collect=CompactModuleClassProjectionFamily.collect_overlap_modules,
+            collect=CompactModuleClassProjectionFamily.collect_raw_overlap_modules,
         )
         if reused is not None:
             return reused

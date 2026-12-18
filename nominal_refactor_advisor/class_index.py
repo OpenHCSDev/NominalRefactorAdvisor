@@ -553,6 +553,25 @@ class CompactDataclassFacet(ABC):
     def declared_by(self) -> str:
         """What declares the class, in a reason's words."""
 
+    def semantics_key(self) -> tuple[object, ...]:
+        """Line-number-independent semantic identity for incremental projection reuse."""
+
+        return (
+            type(self),
+            self.runtime_declaration,
+            tuple(failure.violation for failure in self.failures),
+            self.frozenness,
+            tuple(
+                (
+                    declared_field.name,
+                    declared_field.role,
+                    declared_field.binding,
+                    declared_field.declaration_call,
+                )
+                for declared_field in self.fields
+            ),
+        )
+
     def with_settled_field_declarations(self, index: FieldDeclarationIndex) -> Self:
         settled = tuple(member.settled(index) for member in self.fields)
         if settled == self.fields:
@@ -7112,11 +7131,11 @@ class CompactModuleClassProjectionFamily(AstFreeCollectedFamily[CompactModuleCla
 
     @classmethod
     @ScanCache.scope()
-    def collect_modules(
+    def collect_raw_modules(
         cls,
         parsed_modules: Iterable[ParsedModule],
     ) -> tuple[CompactModuleClassProjection, ...]:
-        """Collect the single module projection declared by this family."""
+        """Collect per-module class projections without cross-module repository settling."""
 
         modules = tuple(parsed_modules)
         uncached = tuple(
@@ -7126,8 +7145,40 @@ class CompactModuleClassProjectionFamily(AstFreeCollectedFamily[CompactModuleCla
         )
         if uncached:
             CollectedFamilyCacheContext.preload_family_batches(uncached, cls)
-        return repository_settled_projections(
-            tuple(cls._required_module_projection(module) for module in modules)
+        return tuple(cls._required_module_projection(module) for module in modules)
+
+    @classmethod
+    @ScanCache.scope()
+    def collect_modules(
+        cls,
+        parsed_modules: Iterable[ParsedModule],
+    ) -> tuple[CompactModuleClassProjection, ...]:
+        """Collect the single module projection declared by this family."""
+
+        return repository_settled_projections(cls.collect_raw_modules(parsed_modules))
+
+    @classmethod
+    @ScanCache.scope()
+    def collect_raw_overlap_modules(
+        cls,
+        parsed_modules: Iterable[ParsedModule],
+    ) -> tuple[CompactModuleClassProjection, ...]:
+        """Collect overlap-sufficient per-module projections without repository settling."""
+
+        modules = tuple(parsed_modules)
+        uncached = tuple(
+            module
+            for module in modules
+            if module.cached_family_batch(cls) is None
+            and module.existing_fact(ModuleClassOverlapProjection) is None
+        )
+        if uncached:
+            CollectedFamilyCacheContext.preload_family_batches(uncached, cls)
+        return tuple(
+            cls._required_module_projection(module)
+            if module.cached_family_batch(cls) is not None
+            else module.fact(ModuleClassOverlapProjection).projection
+            for module in modules
         )
 
     @classmethod
@@ -7139,23 +7190,7 @@ class CompactModuleClassProjectionFamily(AstFreeCollectedFamily[CompactModuleCla
         """Collect overlap-sufficient projections: reuse already-cached full module
         projections and derive only overlap facets for uncached virtual modules."""
 
-        modules = tuple(parsed_modules)
-        uncached = tuple(
-            module
-            for module in modules
-            if module.cached_family_batch(cls) is None
-            and module.existing_fact(ModuleClassOverlapProjection) is None
-        )
-        if uncached:
-            CollectedFamilyCacheContext.preload_family_batches(uncached, cls)
-        return repository_settled_projections(
-            tuple(
-                cls._required_module_projection(module)
-                if module.cached_family_batch(cls) is not None
-                else module.fact(ModuleClassOverlapProjection).projection
-                for module in modules
-            )
-        )
+        return repository_settled_projections(cls.collect_raw_overlap_modules(parsed_modules))
 
     @classmethod
     def header_core_projections(
@@ -8727,7 +8762,10 @@ class FieldDeclarationIndex:
 
     def native_root(self, reference: CompactNominalReference, module_name: str) -> bool:
         qualified_name = reference.settled_qualified_name(self.classes, module_name)
-        return qualified_name is not None and NativeMroBase.for_qualified_name(qualified_name) is not None
+        return qualified_name is not None and (
+            NativeMroBase.for_qualified_name(qualified_name) is not None
+            or qualified_name in ("typing.Generic", "typing_extensions.Generic")
+        )
 
     def keeps_type_call(
         self, reference: CompactNominalReference, module_name: str, pending: frozenset[str]
