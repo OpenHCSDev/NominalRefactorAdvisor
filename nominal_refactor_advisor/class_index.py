@@ -1955,6 +1955,11 @@ class CompactIndexedClass(CompactClassHeader):
     enum_declaration: PythonEnumDeclarationFacet = NoEnumDeclaration()
     body_declarations: tuple[ClassBodyDeclarationDigest, ...] = ()
 
+    @cached_property
+    def body_declaration_names(self) -> frozenset[str]:
+        """Names declared directly in this class body."""
+        return frozenset(declaration.name for declaration in self.body_declarations)
+
     def line_span(self) -> tuple[int, int] | None:
         return None if self.end_line is None else (self.line, self.end_line)
 

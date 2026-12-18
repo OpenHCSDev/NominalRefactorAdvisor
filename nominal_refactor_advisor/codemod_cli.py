@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import argparse
 import ast
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import contextmanager
+from collections.abc import Iterator, Callable, Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from functools import cached_property
 import gc
+import signal
+import threading
 import json
 import shlex
 from pathlib import Path
@@ -22,7 +25,7 @@ import sys
 import tempfile
 from time import monotonic
 from abc import ABC, abstractmethod
-from typing import ClassVar, cast
+from typing import Any, ClassVar, cast
 
 from nominal_refactor_advisor.agent_tasks import CHANGE, render_sections
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, InvocationScope
@@ -531,6 +534,10 @@ class _ChainTimeBudget:
     def is_exhausted(self) -> bool:
         return False
 
+    def mark_interrupted(self, signum: int) -> None:
+        """Record an external interruption signal (no-op on non-interruptible budgets)."""
+        del signum
+
     def summary(self) -> str:
         return "unbounded"
 
@@ -551,6 +558,64 @@ class _BoundedChainTimeBudget(_ChainTimeBudget):
 
     def summary(self) -> str:
         return f"{monotonic() - self.started:.1f}s >= {self.max_seconds:.1f}s"
+
+
+class _InterruptibleChainBudget(_ChainTimeBudget):
+    """Wrap any chain budget so SIGINT/SIGTERM stops new work and keeps proved steps."""
+
+    def __init__(self, inner: _ChainTimeBudget) -> None:
+        self._inner = inner
+        self._interrupted_signal: int | None = None
+
+    def mark_interrupted(self, signum: int | None = None) -> None:
+        self._interrupted_signal = signum if signum is not None else signal.SIGINT
+
+    @property
+    def interrupted(self) -> bool:
+        return self._interrupted_signal is not None
+
+    def is_exhausted(self) -> bool:
+        return self._interrupted_signal is not None or self._inner.is_exhausted()
+
+    def summary(self) -> str:
+        if self._interrupted_signal is not None:
+            try:
+                sig_name = signal.Signals(self._interrupted_signal).name
+            except ValueError:
+                sig_name = f"signal {self._interrupted_signal}"
+            return f"interrupted by {sig_name}"
+        return self._inner.summary()
+
+    @contextmanager
+    def catching_interrupts(self) -> Iterator[None]:
+        """Convert the first SIGINT/SIGTERM into a clean budget exhaustion."""
+
+        previous: dict[int, Any] = {}
+
+        def _handle(signum: int, _frame: object) -> None:
+            if self._interrupted_signal is not None:
+                prev = previous.get(signum)
+                signal.signal(signum, signal.SIG_DFL if prev is None else prev)
+                raise KeyboardInterrupt
+            self.mark_interrupted(signum)
+            CodemodProgress.phase(
+                f"received {self.summary()}; keeping already-proved step(s) and stopping after current check"
+            )
+
+        for sig_num in (int(signal.SIGINT), int(signal.SIGTERM)):
+            try:
+                previous[sig_num] = signal.getsignal(sig_num)
+                signal.signal(sig_num, _handle)
+            except (ValueError, OSError):
+                pass
+        try:
+            yield
+        finally:
+            for sig_num, prev in previous.items():
+                try:
+                    signal.signal(sig_num, signal.SIG_DFL if prev is None else prev)
+                except (ValueError, OSError):
+                    pass
 
 
 @dataclass(frozen=True)
@@ -716,12 +781,24 @@ def _execute_disjoint_waves(
                 if declared_paths and not declared_paths.isdisjoint(wave_touched):
                     deferred.append(item)
                     continue
+            derivation_checkpoint = active_snapshot.operation_derivation_checkpoint()
             try:
                 preflight = doc.preflight(active_snapshot)
                 preflight.report.require_clean()
                 preflight.validate_rewrites()
                 touched = preflight.touched_file_paths
+            except KeyboardInterrupt:
+                active_snapshot.evict_operation_derivations_since(derivation_checkpoint)
+                budget.mark_interrupted(int(signal.SIGINT))
+                budget_exhausted = True
+                deferred.extend(pending[idx:])
+                CodemodProgress.phase(
+                    f"round {round_index} wave {wave_num + 1}: interrupted during step "
+                    f"{idx + 1}/{len(pending)}; keeping {len(wave_entries)} ready step(s)"
+                )
+                break
             except _WAVE_SKIPPABLE_ERRORS as exc:
+                active_snapshot.evict_operation_derivations_since(derivation_checkpoint)
                 _record_skip(item, exc)
                 continue
 
@@ -729,6 +806,7 @@ def _execute_disjoint_waves(
                 wave_entries.append((item, preflight))
                 wave_touched.update(touched)
             else:
+                active_snapshot.evict_operation_derivations_since(derivation_checkpoint)
                 deferred.append(item)
 
         if not wave_entries:
@@ -4298,11 +4376,12 @@ class ChainCodemodVerb(CodemodCliVerb):
         )
         if max_rounds < 1:
             raise ValueError("--rounds must be >= 1")
-        budget: _ChainTimeBudget = (
+        base_budget: _ChainTimeBudget = (
             _ChainTimeBudget()
             if args.max_seconds is None
             else _BoundedChainTimeBudget.of(args.max_seconds)
         )
+        budget = _InterruptibleChainBudget(base_budget)
         fixpoint_mode = bool(args.fixpoint) or max_rounds > 1
         if not any((args.skip_unproved, fixpoint_mode, args.max_seconds is not None)):
             return super().execute_on_snapshot(args, snapshot, apply=apply)
@@ -4393,131 +4472,132 @@ class ChainCodemodVerb(CodemodCliVerb):
                 )
 
             round_tokens: Sequence[Sequence[str]] = initial_tokens
-            for round_idx in range(1, max_rounds + 1):
-                if round_idx > 1:
-                    if budget.is_exhausted():
-                        budget_exhausted = True
-                        CodemodProgress.phase(
-                            f"fixpoint stopped before round {round_idx}/{max_rounds}: "
-                            f"wall-time budget reached ({budget.summary()}); "
-                            f"committing {len(proved_operations)} proved step(s)"
-                        )
-                        break
-                    CodemodProgress.phase(
-                        f"fixpoint round {round_idx}/{max_rounds}: re-discovering cascading targets"
-                    )
-                    plan = LeverageQueryVerb.collect_chain_plan(
-                        _load_current_query_index(),
-                        subtrees=subtrees,
-                        min_net_loc=min_net_loc,
-                        limit=round_limit,
-                        exclude_step_keys=frozenset(attempted_step_keys),
-                    )
-                    discovered_steps = plan.steps
-                    del plan
-                    release_process_heap_pages()
-                    if not discovered_steps:
-                        CodemodProgress.phase(
-                            f"fixpoint reached after round {rounds_executed}: 0 new targets"
-                        )
-                        break
-                    round_tokens = discovered_steps
-
-                attempted_step_keys.update(tuple(tokens) for tokens in round_tokens)
-                items = _parse_chain_step_items(
-                    round_tokens, verbs_by_name, start_index=next_step_index
-                )
-                next_step_index += len(items)
-                round_started = monotonic()
-                CodemodProgress.phase(
-                    f"round {round_idx}/{max_rounds}: evaluating {len(items)} step(s)"
-                )
-                outcome = _execute_disjoint_waves(
-                    items,
-                    active_snapshot,
-                    anchor_snapshot=snapshot,
-                    round_index=round_idx,
-                    skipped_steps=skipped_steps,
-                    budget=budget,
-                )
-                if not outcome.proved_operations:
-                    if round_idx == 1:
-                        if outcome.budget_exhausted:
-                            raise ValueError(
-                                f"chain stopped at wall-time budget ({budget.summary()}) "
-                                f"with 0 proved steps ({len(skipped_steps)} skipped, "
-                                f"{outcome.remaining_step_count} pending)"
+        with budget.catching_interrupts():
+                for round_idx in range(1, max_rounds + 1):
+                    if round_idx > 1:
+                        if budget.is_exhausted():
+                            budget_exhausted = True
+                            CodemodProgress.phase(
+                                f"fixpoint stopped before round {round_idx}/{max_rounds}: "
+                                f"wall-time budget reached ({budget.summary()}); "
+                                f"committing {len(proved_operations)} proved step(s)"
                             )
-                        details = "; ".join(
-                            f"step {s.step_index} ({s.verb_name}): {s.error}"
-                            for s in skipped_steps
+                            break
+                        CodemodProgress.phase(
+                            f"fixpoint round {round_idx}/{max_rounds}: re-discovering cascading targets"
                         )
-                        raise ValueError(
-                            f"chain --skip-unproved proved 0 of {len(items)} step(s): {details}"
+                        plan = LeverageQueryVerb.collect_chain_plan(
+                            _load_current_query_index(),
+                            subtrees=subtrees,
+                            min_net_loc=min_net_loc,
+                            limit=round_limit,
+                            exclude_step_keys=frozenset(attempted_step_keys),
                         )
-                    if outcome.budget_exhausted:
+                        discovered_steps = plan.steps
+                        del plan
+                        release_process_heap_pages()
+                        if not discovered_steps:
+                            CodemodProgress.phase(
+                                f"fixpoint reached after round {rounds_executed}: 0 new targets"
+                            )
+                            break
+                        round_tokens = discovered_steps
+
+                    attempted_step_keys.update(tuple(tokens) for tokens in round_tokens)
+                    items = _parse_chain_step_items(
+                        round_tokens, verbs_by_name, start_index=next_step_index
+                    )
+                    next_step_index += len(items)
+                    round_started = monotonic()
+                    CodemodProgress.phase(
+                        f"round {round_idx}/{max_rounds}: evaluating {len(items)} step(s)"
+                    )
+                    outcome = _execute_disjoint_waves(
+                        items,
+                        active_snapshot,
+                        anchor_snapshot=snapshot,
+                        round_index=round_idx,
+                        skipped_steps=skipped_steps,
+                        budget=budget,
+                    )
+                    if not outcome.proved_operations:
+                        if round_idx == 1:
+                            if outcome.budget_exhausted:
+                                raise ValueError(
+                                    f"chain stopped at wall-time budget ({budget.summary()}) "
+                                    f"with 0 proved steps ({len(skipped_steps)} skipped, "
+                                    f"{outcome.remaining_step_count} pending)"
+                                )
+                            details = "; ".join(
+                                f"step {s.step_index} ({s.verb_name}): {s.error}"
+                                for s in skipped_steps
+                            )
+                            raise ValueError(
+                                f"chain --skip-unproved proved 0 of {len(items)} step(s): {details}"
+                            )
+                        if outcome.budget_exhausted:
+                            budget_exhausted = True
+                            remaining_step_count = outcome.remaining_step_count
+                            break
+                        CodemodProgress.phase(
+                            f"fixpoint reached after round {rounds_executed}: "
+                            f"0 of {len(items)} newly discovered step(s) proved"
+                        )
+                        break
+
+                    proved_operations.extend(outcome.proved_operations)
+                    stage_reports.extend(outcome.stage_reports)
+                    waves_executed += outcome.waves_executed
+                    rounds_executed += 1
+                    active_snapshot = outcome.active_snapshot
+                    cumulative_changed_paths.update(outcome.changed_file_paths)
+                    cumulative_deleted_paths.update(outcome.deleted_file_paths)
+                    cumulative_changed_paths.difference_update(outcome.deleted_file_paths)
+                    CodemodProgress.phase(
+                        f"round {round_idx}/{max_rounds} done: "
+                        f"+{len(outcome.proved_operations)} proved (total {len(proved_operations)}), "
+                        f"{outcome.waves_executed} wave(s), {len(skipped_steps)} skipped "
+                        f"({monotonic() - round_started:.1f}s)"
+                    )
+                    if outcome.budget_exhausted or budget.is_exhausted():
                         budget_exhausted = True
                         remaining_step_count = outcome.remaining_step_count
                         break
-                    CodemodProgress.phase(
-                        f"fixpoint reached after round {rounds_executed}: "
-                        f"0 of {len(items)} newly discovered step(s) proved"
+
+                    if round_idx < max_rounds:
+                        active_snapshot.release_transient_caches(release_module_caches=True)
+                        gc.collect()
+                        release_process_heap_pages()
+
+                if not budget_exhausted and not args.no_prune_imports:
+                    active_snapshot, cleanup_waves = _run_chain_cleanup_passes(
+                        base_snapshot=snapshot,
+                        active_snapshot=active_snapshot,
+                        changed_paths=cumulative_changed_paths,
+                        deleted_paths=cumulative_deleted_paths,
+                        proved_operations=proved_operations,
+                        stage_reports=stage_reports,
+                        round_index=rounds_executed,
+                        budget=budget,
                     )
-                    break
+                    waves_executed += cleanup_waves
 
-                proved_operations.extend(outcome.proved_operations)
-                stage_reports.extend(outcome.stage_reports)
-                waves_executed += outcome.waves_executed
-                rounds_executed += 1
-                active_snapshot = outcome.active_snapshot
-                cumulative_changed_paths.update(outcome.changed_file_paths)
-                cumulative_deleted_paths.update(outcome.deleted_file_paths)
-                cumulative_changed_paths.difference_update(outcome.deleted_file_paths)
-                CodemodProgress.phase(
-                    f"round {round_idx}/{max_rounds} done: "
-                    f"+{len(outcome.proved_operations)} proved (total {len(proved_operations)}), "
-                    f"{outcome.waves_executed} wave(s), {len(skipped_steps)} skipped "
-                    f"({monotonic() - round_started:.1f}s)"
-                )
-                if outcome.budget_exhausted or budget.is_exhausted():
-                    budget_exhausted = True
-                    remaining_step_count = outcome.remaining_step_count
-                    break
-
-                if round_idx < max_rounds:
-                    active_snapshot.release_transient_caches(release_module_caches=True)
-                    gc.collect()
-                    release_process_heap_pages()
-
-            if not budget_exhausted and not args.no_prune_imports:
-                active_snapshot, cleanup_waves = _run_chain_cleanup_passes(
+                combined_sequence = _as_sequence(proved_operations)
+                combined_sim = combined_sequence.materialize_proved_stages(
+                    stage_reports=tuple(stage_reports),
                     base_snapshot=snapshot,
-                    active_snapshot=active_snapshot,
-                    changed_paths=cumulative_changed_paths,
-                    deleted_paths=cumulative_deleted_paths,
-                    proved_operations=proved_operations,
-                    stage_reports=stage_reports,
-                    round_index=rounds_executed,
-                    budget=budget,
+                    final_snapshot=active_snapshot,
+                    check_cycles=True,
                 )
-                waves_executed += cleanup_waves
-
-            combined_sequence = _as_sequence(proved_operations)
-            combined_sim = combined_sequence.materialize_proved_stages(
-                stage_reports=tuple(stage_reports),
-                base_snapshot=snapshot,
-                final_snapshot=active_snapshot,
-                check_cycles=True,
-            )
-            if cls.enforce_net_negative(args):
-                net_delta = _diff_net_loc_delta(
-                    combined_sim.unified_diff(snapshot.sources_by_file_path)
-                )
-                if net_delta >= 0:
-                    raise ValueError(
-                        f"transaction net LOC delta is {net_delta:+d} "
-                        "(requires < 0 under --verify-net-negative)"
+                if cls.enforce_net_negative(args):
+                    net_delta = _diff_net_loc_delta(
+                        combined_sim.unified_diff(snapshot.sources_by_file_path)
                     )
+                    if net_delta >= 0:
+                        raise ValueError(
+                            f"transaction net LOC delta is {net_delta:+d} "
+                            "(requires < 0 under --verify-net-negative)"
+                        )
         return _CodemodCliExecution(
             operations=tuple(proved_operations),
             result=_execution_result(
