@@ -1246,6 +1246,41 @@ def _resolve_symbol_from_parts(
     return class_index.class_for(local_nested)
 
 
+_NON_DATACLASS_FIELD_WRAPPERS: frozenset[str] = frozenset({"ClassVar", "InitVar"})
+
+
+@singledispatch
+def _is_non_field_annotation_expr(expr: ast.AST) -> bool:
+    parts = extract_pure_attr_chain(expr)
+    return bool(parts) and parts[-1] in _NON_DATACLASS_FIELD_WRAPPERS
+
+
+@_is_non_field_annotation_expr.register
+def _is_non_field_subscript(expr: ast.Subscript) -> bool:
+    parts = extract_pure_attr_chain(expr.value)
+    return bool(parts) and parts[-1] in _NON_DATACLASS_FIELD_WRAPPERS
+
+
+@singledispatch
+def _is_explicit_non_init_field_call(
+    rhs: ast.AST,
+    top_imports: Mapping[str, tuple[str, str]],
+) -> bool:
+    del rhs, top_imports
+    return False
+
+
+@_is_explicit_non_init_field_call.register
+def _check_call_non_init(
+    rhs: ast.Call,
+    top_imports: Mapping[str, tuple[str, str]],
+) -> bool:
+    if not _is_dataclasses_field_callee(extract_pure_attr_chain(rhs.func), top_imports):
+        return False
+    kw_map = {k: kw.value for k, kw in _iter_named_keywords(rhs.keywords)}
+    return _DC_INIT_KW in kw_map and ast.unparse(kw_map[_DC_INIT_KW]).strip() != "True"
+
+
 def _init_and_all_dataclass_fields(
     class_index: CompactClassFamilyIndex,
     cls_rec: CompactIndexedClass,
@@ -1283,17 +1318,59 @@ def _init_and_all_dataclass_fields(
         return None, f"`{cls_rec.qualname}` declares no standard dataclass fields"
     all_names: set[str] = set()
     init_names: set[str] = set()
-    ordered_owners: list[tuple[str, str]] = []
+    ordered_by_name: dict[str, str] = {}
     for name, owner_sym, decl in fields_seq:
         all_names.add(name)
-        ordered_owners.append((name, owner_sym))
+        ordered_by_name[name] = owner_sym
         try:
             takes_init = decl.role.takes_init_parameter(f"`{cls_rec.symbol}`'s field `{name}`")
         except NeedsInput as exc:
             return None, str(exc)
         if takes_init:
             init_names.add(name)
-    return (frozenset(all_names), frozenset(init_names), tuple(ordered_owners)), ""
+
+    # Supplement constant-defaulted annotated dataclass fields omitted by `contributes_semantic_field`
+    mro_order: list[str] = []
+    seen_syms: set[str] = set()
+
+    def _collect_mro(sym: str) -> None:
+        if sym in seen_syms:
+            return
+        seen_syms.add(sym)
+        rec = class_index.class_for(sym)
+        if rec is None:
+            return
+        for base_sym in reversed(rec.resolved_base_symbols):
+            _collect_mro(base_sym)
+        mro_order.append(sym)
+
+    _collect_mro(cls_rec.symbol)
+    for anc_sym in mro_order:
+        anc_rec = class_index.class_for(anc_sym)
+        if anc_rec is None:
+            continue
+        try:
+            anc_rec.dataclass_declaration.require_standard("standard dataclass ancestor")
+        except NotStandardDataclass:
+            continue
+        ctx = _load_module_default_context(anc_rec.file_path, anc_rec.module_name)
+        if ctx is None:
+            continue
+        anc_node = ctx.classes_by_qualname.get(anc_rec.qualname)
+        if anc_node is None:
+            continue
+        for fname, ann_stmt in iter_simple_ann_assigns(anc_node.body):
+            if _is_non_field_annotation_expr(ann_stmt.annotation):
+                continue
+            all_names.add(fname)
+            ordered_by_name[fname] = anc_sym
+            rhs_vals = optional_values(ann_stmt)
+            if rhs_vals and _is_explicit_non_init_field_call(rhs_vals[0], ctx.top_imports):
+                init_names.discard(fname)
+            else:
+                init_names.add(fname)
+
+    return (frozenset(all_names), frozenset(init_names), tuple(ordered_by_name.items())), ""
 
 
 def _snapshot_has_python_introspect(snapshot: CodemodSourceSnapshot) -> bool:

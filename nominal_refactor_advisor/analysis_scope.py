@@ -257,6 +257,11 @@ class AnalysisPathScope:
         return self.analysis_roots[0]
 
     @property
+    def selected_report_roots(self) -> tuple[Path, ...]:
+        """Focused `report_roots` when narrowed, otherwise `analysis_roots`."""
+        return self.report_roots or self.analysis_roots
+
+    @property
     def has_report_filter(self) -> bool:
         return bool(self.report_roots)
 

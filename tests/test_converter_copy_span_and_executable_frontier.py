@@ -176,9 +176,13 @@ def curate_untyped(raw_source) -> TargetRunSpec:
 
     assert run_query_argv(["leverage", str(tmp_path)]) == 0
     text_out = capsys.readouterr().out
-    assert "Executable 1-command codemod previews" in text_out
-    assert "Speculative compression leads" in text_out
-    assert "collapse-converter-chain" not in text_out.split("Speculative compression leads", 1)[1]
+    assert "[preview proved] [converter_chain]" in text_out
+    assert "[needs design] [converter_chain]" in text_out
+    needs_design_lines = [
+        ln for ln in text_out.splitlines() if "[needs design]" in ln or "curate_untyped" in ln
+    ]
+    assert all("net LOC" not in ln for ln in needs_design_lines)
+    assert "collapse-converter-chain pkg/models.py curate_untyped" not in text_out
 
     assert run_query_argv(["leverage", "--json", str(tmp_path)]) == 0
     json_out = capsys.readouterr().out

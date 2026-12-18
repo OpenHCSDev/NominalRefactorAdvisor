@@ -2731,7 +2731,9 @@ class ParsedCliExecutionOptions(CliExecutionOptions):
             json_enabled=args.json, payload_profile=profile,
         )
         mode = CodemodExecutionMode.from_namespace(args, parser)
-        sequence = (invocation.selected_command_type or CliCommand).scan_plan_sequence(args)
+        selected_cmd = invocation.selected_command_type or CliCommand
+        selected_cmd.validate_invocation(invocation)
+        sequence = selected_cmd.scan_plan_sequence(args)
         config = DetectorConfig.from_namespace(args)
         policy = PythonSourcePathPolicy.for_roots(
             (*invocation.requested_paths, *args.context_roots),
@@ -2916,10 +2918,12 @@ class CliArguments(ParsedAnalysisInvocation):
         missing = [str(path) for path in self.requested_paths if not path.exists()]
         if missing:
             self.parser.error(f"scan paths do not exist: {', '.join(missing)}")
+        selected = CliCommand.selected_type(self.parser, self.args)
+        auto_context = True if selected is None else selected.expands_sibling_context
         return AnalysisPathScope.from_requested_roots(
             self.requested_paths,
             tuple(ExecutionWorkingDirectory.resolve(path) for path in self.args.context_roots),
-            auto_context=True,
+            auto_context=auto_context,
         )
 
     @property
@@ -3085,6 +3089,13 @@ class CliCommand(CliArguments, metaclass=AutoRegisterMeta):
     def supports_plan_output(cls) -> bool:
         """Return whether this command can write `--codemod-plan-out`."""
         return False
+
+    expands_sibling_context: ClassVar[bool] = True
+
+    @classmethod
+    def validate_invocation(cls, invocation: CliArguments) -> None:
+        """Validate command-specific invocation invariants before daemon queue admission."""
+        del invocation
 
 
 @dataclass(frozen=True)
@@ -3305,12 +3316,28 @@ class ClassZeroCliCommand(CliReportCommand):
 
 
 class SingleRootReportCliCommand(CliReportCommand):
-    """Report commands whose input is one prepared repository root."""
+    """Report commands whose input is one selected report root."""
+
+    command_id: ClassVar[str]
+    expands_sibling_context: ClassVar[bool] = False
+
+    @classmethod
+    def validate_invocation(cls, invocation: CliArguments) -> None:
+        single_root_mode_authority_require(
+            invocation.parser,
+            invocation.path_scope.selected_report_roots,
+            "--" + cls.command_id.replace("_", "-"),
+        )
 
     @property
     def root(self) -> Path:
-        single_root_mode_authority_require(self.parser, self.path_scope.analysis_roots, "--" + self.command_id.replace("_", "-"))
-        return self.path_scope.primary_analysis_root
+        selected_roots = self.path_scope.selected_report_roots
+        single_root_mode_authority_require(
+            self.parser,
+            selected_roots,
+            "--" + self.command_id.replace("_", "-"),
+        )
+        return selected_roots[0]
 
 
 class ScanPredictionCliCommand(SingleRootReportCliCommand):
