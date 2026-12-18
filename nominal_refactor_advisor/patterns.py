@@ -2319,6 +2319,21 @@ class PatternId(IntEnum):
             CapabilityTag.NOMINAL_IDENTITY,
         ),
     )
+    CONSTANT_KEY_DEFERRED_CALLBACK_OVERWRITE = (
+        176,
+        "Repeated Constant-Key Deferred Callback Overwrite",
+        (
+            "Do not register multiple distinct deferred callbacks under the same constant "
+            "string key in a single-slot dict store when each write may represent a separate "
+            "occurrence that must survive until drain; keep constant keys for true latest-state "
+            "snapshots and give occurrence-oriented callbacks a unique per-call token or explicit "
+            "queue semantics."
+        ),
+        (
+            CapabilityTag.NOMINAL_IDENTITY,
+            CapabilityTag.PROVENANCE,
+        ),
+    )
 
     is_micro_split: bool
 

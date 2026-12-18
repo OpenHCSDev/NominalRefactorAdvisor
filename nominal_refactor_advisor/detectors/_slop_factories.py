@@ -19,6 +19,7 @@ from abc import abstractmethod
 from collections import defaultdict
 from collections.abc import Mapping, Callable, Sequence
 from dataclasses import dataclass
+from functools import singledispatch
 from enum import Enum, IntEnum, StrEnum
 from pathlib import Path
 from typing import Protocol
@@ -119,6 +120,7 @@ class SlopFactoryModuleProjection(FastSlottedState):
     instantiations: tuple[ClassInstantiationRecord, ...]
     open_extension_symbols: tuple[str, ...]
     direct_value_references: tuple[tuple[str, str], ...] = ()
+    substantive_class_symbols: tuple[str, ...] = ()
 
 
 def _base_simple_name(base: ast.expr) -> str:
@@ -167,6 +169,98 @@ def _has_open_extension_keyword(stmt: ast.ClassDef) -> bool:
         kw.arg in _OPEN_EXTENSION_KEYWORDS and _is_true_constant(kw.value)
         for kw in stmt.keywords
     )
+
+
+_HOLLOW_MAX_BODY_STMTS = 3
+_HOLLOW_MAX_BODY_SPAN_LINES = 10
+
+
+@singledispatch
+def _is_str_literal_value(_value: object) -> bool:
+    return False
+
+
+@_is_str_literal_value.register(str)
+def _is_str_literal_value_str(_value: str) -> bool:
+    return True
+
+
+@singledispatch
+def _is_str_constant_expr(_expr: ast.expr) -> bool:
+    return False
+
+
+@_is_str_constant_expr.register(ast.Constant)
+def _is_str_constant_expr_const(expr: ast.Constant) -> bool:
+    return _is_str_literal_value(expr.value)
+
+
+@singledispatch
+def _is_docstring_stmt(_stmt: ast.stmt) -> bool:
+    return False
+
+
+@_is_docstring_stmt.register(ast.Expr)
+def _is_docstring_stmt_expr(stmt: ast.Expr) -> bool:
+    return _is_str_constant_expr(stmt.value)
+
+
+@singledispatch
+def _node_is_control_or_comprehension(_node: ast.AST) -> bool:
+    return False
+
+
+@_node_is_control_or_comprehension.register(ast.If)
+@_node_is_control_or_comprehension.register(ast.For)
+@_node_is_control_or_comprehension.register(ast.AsyncFor)
+@_node_is_control_or_comprehension.register(ast.While)
+@_node_is_control_or_comprehension.register(ast.Try)
+@_node_is_control_or_comprehension.register(ast.TryStar)
+@_node_is_control_or_comprehension.register(ast.Match)
+@_node_is_control_or_comprehension.register(ast.With)
+@_node_is_control_or_comprehension.register(ast.AsyncWith)
+@_node_is_control_or_comprehension.register(ast.ListComp)
+@_node_is_control_or_comprehension.register(ast.DictComp)
+@_node_is_control_or_comprehension.register(ast.SetComp)
+@_node_is_control_or_comprehension.register(ast.GeneratorExp)
+@_node_is_control_or_comprehension.register(ast.FunctionDef)
+@_node_is_control_or_comprehension.register(ast.AsyncFunctionDef)
+def _node_is_control_or_comprehension_hit(_node: ast.AST) -> bool:
+    return True
+
+
+def _method_has_substantive_body(method: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    body = list(method.body)
+    if body and _is_docstring_stmt(body[0]):
+        body = body[1:]
+    if not body:
+        return False
+    if len(body) > _HOLLOW_MAX_BODY_STMTS:
+        return True
+    start_line = body[0].lineno
+    end_line = body[-1].end_lineno or body[-1].lineno
+    if end_line - start_line >= _HOLLOW_MAX_BODY_SPAN_LINES:
+        return True
+    return any(
+        _node_is_control_or_comprehension(node)
+        for stmt in body
+        for node in ast.walk(stmt)
+    )
+
+
+@singledispatch
+def _stmt_is_substantive_method(_stmt: ast.stmt) -> bool:
+    return False
+
+
+@_stmt_is_substantive_method.register(ast.FunctionDef)
+@_stmt_is_substantive_method.register(ast.AsyncFunctionDef)
+def _stmt_is_substantive_method_fn(stmt: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    return _method_has_substantive_body(stmt)
+
+
+def _class_has_substantive_method(cls_node: ast.ClassDef) -> bool:
+    return any(_stmt_is_substantive_method(stmt) for stmt in cls_node.body)
 
 
 def _called_simple_name(call: ast.Call) -> str:
@@ -296,6 +390,7 @@ class SlopFactoryModuleFamily(CollectedFamily[SlopFactoryModuleProjection]):
         wrappers: list[DelegatingWrapperCandidateRecord] = []
         instantiations: list[ClassInstantiationRecord] = []
         open_ext: list[str] = []
+        substantive_classes: list[str] = []
 
         def visit_body(statements: Sequence[ast.stmt], class_stack: tuple[str, ...]) -> None:
             for stmt in statements:
@@ -304,6 +399,8 @@ class SlopFactoryModuleFamily(CollectedFamily[SlopFactoryModuleProjection]):
                     class_symbol = f"{parsed_module.module_name}.{'.'.join(next_stack)}"
                     if _has_open_extension_keyword(stmt):
                         open_ext.append(class_symbol)
+                    if _class_has_substantive_method(stmt):
+                        substantive_classes.append(class_symbol)
                     candidate = _wrapper_candidate_from_class(
                         stmt,
                         class_symbol=class_symbol,
@@ -424,7 +521,7 @@ class SlopFactoryModuleFamily(CollectedFamily[SlopFactoryModuleProjection]):
                 self.visit(node.value)
 
         _RuntimeClassRefVisitor().visit(parsed_module.module)
-        if not any((wrappers, instantiations, open_ext, direct_refs)):
+        if not any((wrappers, instantiations, open_ext, direct_refs, substantive_classes)):
             return []
         return [
             SlopFactoryModuleProjection(
@@ -434,6 +531,7 @@ class SlopFactoryModuleFamily(CollectedFamily[SlopFactoryModuleProjection]):
                 instantiations=tuple(instantiations),
                 open_extension_symbols=tuple(open_ext),
                 direct_value_references=tuple(sorted(direct_refs)),
+                substantive_class_symbols=tuple(substantive_classes),
             )
         ]
 
@@ -732,8 +830,11 @@ def _is_excluded_classitis_base(
 def _is_hollow_leaf_subclass(
     child: CompactIndexedClass,
     class_index: CompactClassFamilyIndex,
+    substantive_class_symbols: frozenset[str] = frozenset(),
 ) -> bool:
     if child.is_abstract or child.dataclass_declaration != NoDataclassDeclaration():
+        return False
+    if child.symbol in substantive_class_symbols:
         return False
     if class_index.children_by_symbol.get(child.symbol):
         return False
@@ -767,7 +868,9 @@ class HorizontalSubclassExplosionDetector(_SlopFactoryDetector):
         projections: Sequence[SlopFactoryModuleProjection],
         in_scope_paths: frozenset[str],
     ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
-        del projections
+        substantive_symbols = frozenset(
+            sym for proj in projections for sym in proj.substantive_class_symbols
+        )
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
         for sym in sorted(class_index.classes_by_symbol):
             cls = class_index.classes_by_symbol[sym]
@@ -787,7 +890,7 @@ class HorizontalSubclassExplosionDetector(_SlopFactoryDetector):
             hollow = [
                 child_cls
                 for child_cls in direct_concrete
-                if _is_hollow_leaf_subclass(child_cls, class_index)
+                if _is_hollow_leaf_subclass(child_cls, class_index, substantive_symbols)
             ]
             if len(hollow) < _CLASSITIS_MIN_HOLLOW_SUBCLASSES:
                 continue
