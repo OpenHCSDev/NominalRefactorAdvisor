@@ -1766,9 +1766,9 @@ class _ModuleTopLevelImportMap(AstNodeVisitor):
         for alias in node.names:
             local = alias.asname or alias.name.split(".", 1)[0]
             line = (
-                f"import {alias.name}"
+                f"import {alias.name}\n"
                 if not alias.asname
-                else f"import {alias.name} as {alias.asname}"
+                else f"import {alias.name} as {alias.asname}\n"
             )
             self.import_lines[local] = (alias.name, line)
 
@@ -1780,9 +1780,9 @@ class _ModuleTopLevelImportMap(AstNodeVisitor):
                 continue
             local = alias.asname or alias.name
             line = (
-                f"from {node.module} import {alias.name}"
+                f"from {node.module} import {alias.name}\n"
                 if not alias.asname
-                else f"from {node.module} import {alias.name} as {alias.asname}"
+                else f"from {node.module} import {alias.name} as {alias.asname}\n"
             )
             self.import_lines[local] = (node.module, line)
 
