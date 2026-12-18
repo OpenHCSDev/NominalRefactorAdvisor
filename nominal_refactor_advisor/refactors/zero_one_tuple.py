@@ -39,6 +39,7 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceTextGeometry,
     SourceTextSpanReplacement,
 )
+from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.lexical_bindings import (
     LEXICAL_SCOPE_BINDING_AUTHORITY,
     ScopeBindingCollector,
@@ -46,10 +47,7 @@ from nominal_refactor_advisor.lexical_bindings import (
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.probe_owner import (
-    MethodOwnerReceiverProof,
-    ReceiverSpan,
-)
+from nominal_refactor_advisor.probe_owner import MethodOwnerReceiverProof
 from nominal_refactor_advisor.refactors.constant_subtype_answer import (
     _contains_super_call,
     _statement_full_line_span,

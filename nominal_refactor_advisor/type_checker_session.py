@@ -87,10 +87,10 @@ from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.semantic_algebra import DirectedGraph
 from nominal_refactor_advisor.submission_inputs import SubmittedModule, SubmittedSourceCorpus
+from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.probe_owner import (
     FailedReceiverType,
     InferredReceiverType,
-    ReceiverSpan,
     ReceiverType,
 )
 

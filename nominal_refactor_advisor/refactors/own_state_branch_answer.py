@@ -23,6 +23,7 @@ from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference
 from nominal_refactor_advisor.ast_tools import AstParentIndex, ParsedModule
 from nominal_refactor_advisor.audit.family import Family
+from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.class_index import (
     PROPERTY_DECORATORS,
@@ -53,7 +54,6 @@ from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.probe_owner import (
     ProbeOwnerResolver,
-    ReceiverSpan,
     ReceiverType,
 )
 from nominal_refactor_advisor.refactors.class_creation import installed_class_node

@@ -39,6 +39,7 @@ from nominal_refactor_advisor.refactors.module_move_redirects import (
     _reads_dotted_path,
     _RunOnlyImports,
     _SourceModuleAliasRetargets,
+    _SourceModuleObjectReads,
 )
 from nominal_refactor_advisor.refactors.module_move_registration_wiring import (
     DestinationRegistrationWiring,
@@ -383,9 +384,17 @@ class _ExternalSourceExportUsageProbe(ast.NodeVisitor):
         self,
         source_file: SourceFileDigest,
         source_module_name: str,
+        parsed: ParsedModule,
     ) -> None:
         self._source_file = source_file
         self._source_module_name = source_module_name
+        self._source_namespace_imported = any(
+            True
+            for node in parsed.fact(ModuleImportStatements).imports
+            for _chain in _SourceModuleObjectReads._chains_of(
+                node, source_file.module_path_identity, tuple(source_module_name.split("."))
+            )
+        )
         self.blocker: str = ""
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
@@ -409,7 +418,7 @@ class _ExternalSourceExportUsageProbe(ast.NodeVisitor):
             )
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        if self.blocker:
+        if self.blocker or not self._source_namespace_imported:
             return
         if node.attr == "__all__":
             self.blocker = (
@@ -419,7 +428,7 @@ class _ExternalSourceExportUsageProbe(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Constant(self, node: ast.Constant) -> None:
-        if self.blocker:
+        if self.blocker or not self._source_namespace_imported:
             return
         if node.value == "__all__":
             self.blocker = (
@@ -446,7 +455,9 @@ def _source_export_prune_blocker(
             source_file.module_name, frozenset()
         ):
             continue
-        probe = _ExternalSourceExportUsageProbe(source_file, source_module_name)
+        probe = _ExternalSourceExportUsageProbe(
+            source_file, source_module_name, context.parsed_module_for_source_path(source_file.file_path)
+        )
         probe.visit(module_node)
         if probe.blocker:
             return probe.blocker

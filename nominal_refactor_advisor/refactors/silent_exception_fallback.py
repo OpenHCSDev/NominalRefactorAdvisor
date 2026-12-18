@@ -47,9 +47,9 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceTextGeometry,
     SourceTextSpanReplacement,
 )
+from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.probe_owner import ReceiverSpan
 from nominal_refactor_advisor.refactors.direct_attribute_access import (
     name_is_shadowed_in_scope,
     verify_guaranteed_receiver_attribute,

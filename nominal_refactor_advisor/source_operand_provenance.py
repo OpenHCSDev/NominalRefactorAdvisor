@@ -12,16 +12,17 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 from types import CodeType
-from typing import Annotated, ClassVar, get_args, get_origin, get_type_hints
+from typing import Annotated, ClassVar, cast, get_args, get_origin, get_type_hints
 from weakref import WeakValueDictionary
 
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
-    RequiredIntegerPayloadValueCodec,
+    PayloadRecordValueCodec,
     RequiredStringPayloadValueCodec,
     codemod_payload_field,
 )
 from nominal_refactor_advisor.generated_binding_probe import BindingProbe
+from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 
 
@@ -34,21 +35,18 @@ class SnapshotSourceOperand:
 class SourceOperandOrigin(CodemodPayloadRecord):
     """One argument of an actual owned invocation, pinned to its source text."""
 
-    file_path: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    span: ReceiverSpan = codemod_payload_field(PayloadRecordValueCodec(ReceiverSpan))
     source_sha256: str = codemod_payload_field(RequiredStringPayloadValueCodec())
     factory_file: str = codemod_payload_field(RequiredStringPayloadValueCodec())
     factory_sha256: str = codemod_payload_field(RequiredStringPayloadValueCodec())
     factory_qualname: str = codemod_payload_field(RequiredStringPayloadValueCodec())
     parameter: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
-    column: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
-    end_line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
-    end_column: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
 
     def require_literal_provenance(self, related: Callable[[str], bool]) -> None:
         """An unscanned wrapper cannot hide an unresolved source dependency."""
-        document = _OriginalSourceDocument.current(Path(self.file_path))
-        argument = document.arguments.get((self.line, self.end_line, self.column, self.end_column))
+        span = self.span
+        document = _OriginalSourceDocument.current(Path(span.file_path))
+        argument = document.arguments.get((span.line, span.end_line, span.column, span.end_column))
         if argument is None:
             raise NeedsInput("Source operand needs its original argument expression", NeededInput.PROOF)
         literals = tuple(
@@ -57,7 +55,7 @@ class SourceOperandOrigin(CodemodPayloadRecord):
         )
         if not literals:
             raise NeedsInput("Source operand needs def-use provenance before rewriting related literals", NeededInput.PROOF)
-        self.retained_nodes(self.file_path, document.source.decode("utf-8"), literals)
+        self.retained_nodes(span.file_path, document.source.decode("utf-8"), literals)
 
     def retained_nodes(
         self,
@@ -65,7 +63,7 @@ class SourceOperandOrigin(CodemodPayloadRecord):
         source: str,
         candidates: tuple[ast.Constant, ...],
     ) -> frozenset[int]:
-        if Path(file_path).resolve().as_posix() != self.file_path:
+        if Path(file_path).resolve().as_posix() != self.span.file_path:
             return frozenset()
         if _OriginalSourceDocument.current(Path(self.factory_file)).digest != self.factory_sha256:
             raise NeedsInput("Source operand evidence needs the original factory source", NeededInput.PROOF)
@@ -73,9 +71,7 @@ class SourceOperandOrigin(CodemodPayloadRecord):
             raise NeedsInput("Original source-operand evidence needs the unchanged recipe text", NeededInput.PROOF)
         nodes = frozenset(
             id(node) for node in candidates
-            if node.end_lineno is not None and node.end_col_offset is not None
-            and (self.line, self.column) <= (node.lineno, node.col_offset)
-            and (node.end_lineno, node.end_col_offset) <= (self.end_line, self.end_column)
+            if self.span.contains(ReceiverSpan.of(file_path, node))
         )
         if candidates and not nodes:
             raise NeedsInput("Source operand needs def-use provenance before rewriting related literals", NeededInput.PROOF)
@@ -190,7 +186,7 @@ def source_operand_origins(function: object) -> tuple[SourceOperandOrigin, ...]:
     if any(isinstance(node, ast.Starred) for node in call.args) or any(keyword.arg is None for keyword in call.keywords):
         raise NeedsInput("Source operand capture needs unpacked-argument provenance", NeededInput.PROOF)
     binding = inspect.signature(function).bind(
-        *call.args, **{keyword.arg: keyword.value for keyword in call.keywords if keyword.arg is not None}
+        *call.args, **{cast(str, keyword.arg): keyword.value for keyword in call.keywords}
     )
     annotations = get_type_hints(function, include_extras=True)
     result: list[SourceOperandOrigin] = []
@@ -198,13 +194,11 @@ def source_operand_origins(function: object) -> tuple[SourceOperandOrigin, ...]:
         if get_origin(annotation) is not Annotated or not any(isinstance(item, SnapshotSourceOperand) for item in get_args(annotation)[1:]):
             continue
         argument = binding.arguments.get(name)
-        if not isinstance(argument, ast.expr) or argument.end_lineno is None or argument.end_col_offset is None:
+        if not isinstance(argument, ast.expr):
             raise NeedsInput("Source operand capture needs an explicit source argument", NeededInput.PROOF)
         result.append(SourceOperandOrigin(
-            file_path=str(path), source_sha256=document.digest,
+            span=ReceiverSpan.of(str(path), argument), source_sha256=document.digest,
             factory_file=str(factory_document.path), factory_sha256=factory_document.digest,
             factory_qualname=function.__qualname__, parameter=name,
-            line=argument.lineno, column=argument.col_offset,
-            end_line=argument.end_lineno, end_column=argument.end_col_offset,
         ))
     return tuple(result)

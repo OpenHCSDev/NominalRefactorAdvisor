@@ -34,41 +34,12 @@ from nominal_refactor_advisor.declared_receivers import (
     ReceiverPath,
     ReceiverPathBuilder,
 )
+from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.lexical_bindings import (
     LEXICAL_SCOPE_BINDING_AUTHORITY,
     ScopeBindingCollector,
 )
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-
-
-@dataclass(frozen=True)
-class ReceiverSpan:
-    """Where a probe's receiver expression is, as the type checker addresses it."""
-
-    file_path: str
-    line: int
-    column: int
-    end_line: int
-    end_column: int
-
-    @classmethod
-    def of(cls, file_path: str, node: ast.expr) -> ReceiverSpan:
-        return cls(
-            file_path,
-            node.lineno,
-            node.col_offset,
-            node.end_lineno or node.lineno,
-            node.end_col_offset or node.col_offset,
-        )
-
-    @property
-    def location(self) -> str:
-        """`file:line:column:end_line:end_column`, one-based columns, end inclusive."""
-
-        return (
-            f"{self.file_path}:{self.line}:{self.column + 1}:"
-            f"{self.end_line}:{self.end_column}"
-        )
 
 
 @dataclass(frozen=True)
@@ -905,23 +876,22 @@ class MethodOwnerReceiverProof:
 
 
 __all__ = (
-    "DeclaredFamilyProbeOwner",
-    "DeclaredPathProbeOwner",
-    "EnclosingClassScope",
-    "ExternalProbeOwner",
-    "FailedReceiverType",
-    "InferredReceiverType",
-    "MethodOwnerReceiverProof",
-    "NoEnclosingClassScope",
-    "ProbeOwner",
-    "ProbeOwnerContext",
-    "ProbeOwnerResolver",
-    "ReceiverSpan",
-    "ReceiverType",
-    "ResolvedProbeOwner",
-    "ScannedClasses",
-    "ScannedEnclosingClassScope",
-    "TypeCheckerProbeOwner",
-    "UndeclaredProbeOwner",
-    "UnresolvedProbeOwner",
+    'DeclaredFamilyProbeOwner',
+    'DeclaredPathProbeOwner',
+    'EnclosingClassScope',
+    'ExternalProbeOwner',
+    'FailedReceiverType',
+    'InferredReceiverType',
+    'MethodOwnerReceiverProof',
+    'NoEnclosingClassScope',
+    'ProbeOwner',
+    'ProbeOwnerContext',
+    'ProbeOwnerResolver',
+    'ReceiverType',
+    'ResolvedProbeOwner',
+    'ScannedClasses',
+    'ScannedEnclosingClassScope',
+    'TypeCheckerProbeOwner',
+    'UndeclaredProbeOwner',
+    'UnresolvedProbeOwner',
 )
