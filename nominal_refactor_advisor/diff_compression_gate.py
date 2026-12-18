@@ -7,14 +7,14 @@ from nominal_refactor_advisor.report_text import LineReport
 import ast
 import subprocess
 import tomllib
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.cache_checkout import relative_posix_path
-from nominal_refactor_advisor.models import RefactorFinding
+from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
@@ -69,6 +69,70 @@ class ChangedCodeSizeDelta(CodeSizeDelta):
     """Exact net code-size and class-count delta across changed Python files."""
 
     added_classes: tuple[tuple[str, str, int], ...] = ()
+
+    def detect_thin_leaf_creation(
+        self,
+        *,
+        repo_root: Path,
+        head_modules: Sequence[ParsedModule],
+    ) -> tuple[ThinLeafCreationRecord, ...]:
+        """Flag newly minted thin leaf subclasses/DTOs added to an already-dense family."""
+        if self.class_delta <= 0 or not self.added_classes:
+            return ()
+
+        added_keys: frozenset[tuple[str, str]] = frozenset(
+            (rel, name) for rel, name, _ in self.added_classes
+        )
+        all_shapes: list[_ClassShape] = []
+        subclassed_names: set[str] = set()
+
+        for mod in head_modules:
+            rel = relative_posix_path(mod.resolved_file_path, repo_root)
+            if _is_test_relpath(rel):
+                continue
+            collector = _ClassShapeCollector(rel)
+            collector.visit(mod.module)
+            for shape in collector.shapes:
+                all_shapes.append(shape)
+                subclassed_names.update(shape.bases)
+
+        existing_by_base: dict[str, list[_ClassShape]] = {}
+        existing_thin_dc_by_rel: dict[str, list[_ClassShape]] = {}
+        added_shapes: list[_ClassShape] = []
+
+        for shape in all_shapes:
+            if (shape.location.file_path, shape.location.symbol) in added_keys:
+                added_shapes.append(shape)
+                continue
+            if shape.location.symbol in subclassed_names:
+                continue
+            for base in shape.non_excluded_bases:
+                existing_by_base.setdefault(base, []).append(shape)
+            if shape.is_standalone_thin_dataclass:
+                existing_thin_dc_by_rel.setdefault(shape.location.file_path, []).append(shape)
+
+        records: list[ThinLeafCreationRecord] = []
+        for shape in added_shapes:
+            if shape.location.symbol in subclassed_names or not shape.is_thin_candidate:
+                continue
+            match = _match_dense_family(shape, existing_by_base, existing_thin_dc_by_rel)
+            if match is None:
+                continue
+            family_owner, family_kind, sib_count, thin_count = match
+            records.append(
+                ThinLeafCreationRecord(
+                    rel_path=shape.location.file_path,
+                    line=shape.location.line,
+                    symbol=shape.location.symbol,
+                    family_owner=family_owner,
+                    family_kind=family_kind,
+                    existing_sibling_count=sib_count,
+                    thin_sibling_count=thin_count,
+                    data_field_count=shape.data_field_count,
+                    class_delta=self.class_delta,
+                )
+            )
+        return tuple(records)
 
 
 def compute_changed_code_size_delta(
@@ -1014,3 +1078,208 @@ def detect_generalization_tax(
                 )
             )
     return tuple(records)
+
+
+_THIN_LEAF_DENSE_FAMILY_MIN_SIBLINGS = 4
+_THIN_LEAF_MIN_THIN_SIBLINGS = 2
+_THIN_LEAF_DENSE_MODULE_DATACLASS_MIN = 6
+_THIN_LEAF_MAX_DATA_FIELDS = 2
+_NON_DATA_ANNOTATION_NAMES: frozenset[str] = frozenset({"ClassVar", "Literal"})
+_THIN_LEAF_EXCLUDED_BASES: frozenset[str] = frozenset(
+    {
+        "object",
+        "ABC",
+        "Generic",
+        "Protocol",
+        "Enum",
+        "IntEnum",
+        "StrEnum",
+        "Flag",
+        "IntFlag",
+        "Exception",
+        "BaseException",
+        "TypedDict",
+        "NamedTuple",
+    }
+)
+
+
+@dataclass(frozen=True)
+class ThinLeafCreationRecord(_LocatedGateRecord):
+    """Evidence that a diff minted a new thin subclass/DTO into an already-dense family."""
+
+    family_owner: str
+    family_kind: str
+    existing_sibling_count: int
+    thin_sibling_count: int
+    data_field_count: int
+    class_delta: int
+
+
+@dataclass(frozen=True)
+class _ClassShape:
+    location: SourceLocation
+    bases: tuple[str, ...]
+    non_excluded_bases: tuple[str, ...]
+    is_thin: bool
+    is_thin_candidate: bool
+    is_standalone_thin_dataclass: bool
+    data_field_count: int
+
+
+class _TrivialReturnExprVisitor(ast.NodeVisitor):
+    """Check whether a return expression is a simple literal/name/attribute/constant tuple."""
+
+    def __init__(self) -> None:
+        self.trivial = False
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        self.trivial = True
+
+    def visit_Name(self, node: ast.Name) -> None:
+        self.trivial = True
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        self.trivial = True
+
+    def visit_Tuple(self, node: ast.Tuple) -> None:
+        if not node.elts:
+            self.trivial = True
+            return
+        for elt in node.elts:
+            sub = _TrivialReturnExprVisitor()
+            sub.visit(elt)
+            if not sub.trivial:
+                self.trivial = False
+                return
+        self.trivial = True
+
+
+class _TrivialStmtVisitor(ast.NodeVisitor):
+    """Classify a single method-body statement as trivial or behavioral."""
+
+    def __init__(self) -> None:
+        self.trivial = False
+        self.is_docstring = False
+
+    def visit_Pass(self, node: ast.Pass) -> None:
+        self.trivial = True
+
+    def visit_Expr(self, node: ast.Expr) -> None:
+        probe = _TrivialReturnExprVisitor()
+        probe.visit(node.value)
+        if probe.trivial:
+            self.trivial = True
+            self.is_docstring = True
+
+    def visit_Return(self, node: ast.Return) -> None:
+        children = list(ast.iter_child_nodes(node))
+        if not children:
+            self.trivial = True
+            return
+        probe = _TrivialReturnExprVisitor()
+        probe.visit(children[0])
+        self.trivial = probe.trivial
+
+
+def _is_trivial_method_body(body: Sequence[ast.stmt]) -> bool:
+    meaningful: list[ast.stmt] = []
+    for idx, stmt in enumerate(body):
+        v = _TrivialStmtVisitor()
+        v.visit(stmt)
+        if idx == 0 and v.is_docstring:
+            continue
+        meaningful.append(stmt)
+    if not meaningful:
+        return True
+    if len(meaningful) > 1:
+        return False
+    only = _TrivialStmtVisitor()
+    only.visit(meaningful[0])
+    return only.trivial
+
+
+class _ClassBodyShapeVisitor(ast.NodeVisitor):
+    """Inspect direct body statements of one class without descending into nested classes."""
+
+    def __init__(self) -> None:
+        self.data_field_count = 0
+        self.non_trivial_method_count = 0
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        if _expr_tail_name(node.annotation) in _NON_DATA_ANNOTATION_NAMES:
+            return
+        self.data_field_count += 1
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        if not _is_trivial_method_body(node.body):
+            self.non_trivial_method_count += 1
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        if not _is_trivial_method_body(node.body):
+            self.non_trivial_method_count += 1
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        return
+
+
+class _ClassShapeCollector(ast.NodeVisitor):
+    """Collect structural shapes for all classes declared in one module."""
+
+    def __init__(self, rel_path: str) -> None:
+        self._rel_path = rel_path
+        self.shapes: list[_ClassShape] = []
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        bases = tuple(name for b in node.bases if (name := _expr_tail_name(b)))
+        non_excluded = tuple(b for b in bases if b not in _THIN_LEAF_EXCLUDED_BASES)
+        has_excluded_base = any(b in _THIN_LEAF_EXCLUDED_BASES for b in bases)
+        is_dc = any(_expr_tail_name(dec) == "dataclass" for dec in node.decorator_list)
+        body_visitor = _ClassBodyShapeVisitor()
+        for stmt in node.body:
+            body_visitor.visit(stmt)
+        is_thin = (
+            body_visitor.non_trivial_method_count == 0
+            and body_visitor.data_field_count <= _THIN_LEAF_MAX_DATA_FIELDS
+        )
+        self.shapes.append(
+            _ClassShape(
+                location=SourceLocation(self._rel_path, node.lineno, node.name),
+                bases=bases,
+                non_excluded_bases=non_excluded,
+                is_thin=is_thin,
+                is_thin_candidate=is_thin and not has_excluded_base,
+                is_standalone_thin_dataclass=is_thin and is_dc and not non_excluded,
+                data_field_count=body_visitor.data_field_count,
+            )
+        )
+        self.generic_visit(node)
+
+
+def _match_dense_family(
+    shape: _ClassShape,
+    existing_by_base: Mapping[str, Sequence[_ClassShape]],
+    existing_thin_dc_by_rel: Mapping[str, Sequence[_ClassShape]],
+) -> tuple[str, str, int, int] | None:
+    if shape.non_excluded_bases:
+        best: tuple[str, str, int, int] | None = None
+        for base in shape.non_excluded_bases:
+            siblings = existing_by_base.get(base, ())
+            if len(siblings) < _THIN_LEAF_DENSE_FAMILY_MIN_SIBLINGS:
+                continue
+            thin_count = sum(1 for sib in siblings if sib.is_thin)
+            if thin_count < _THIN_LEAF_MIN_THIN_SIBLINGS:
+                continue
+            if best is None or len(siblings) > best[2]:
+                best = (base, "dense_subclass_family", len(siblings), thin_count)
+        return best
+    if shape.is_standalone_thin_dataclass:
+        existing_dc = existing_thin_dc_by_rel.get(shape.location.file_path, ())
+        if len(existing_dc) >= _THIN_LEAF_DENSE_MODULE_DATACLASS_MIN:
+            return (
+                shape.location.file_path,
+                "dense_module_dataclass_family",
+                len(existing_dc),
+                len(existing_dc),
+            )
+    return None

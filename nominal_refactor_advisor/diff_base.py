@@ -135,6 +135,7 @@ from nominal_refactor_advisor.diff_report_grouping import (
 from nominal_refactor_advisor.diff_compression_gate import (
     CrossRepoProdNetLoc,
     GeneralizationTaxRecord,
+    ThinLeafCreationRecord,
     compute_cross_repo_prod_net_loc,
     detect_generalization_tax,
     AutoFixPlanCoverage,
@@ -3857,6 +3858,39 @@ class GeneralizationTax(_LocatedGateFinding):
         )
 
 
+@dataclass(frozen=True)
+class ThinLeafCreation(_LocatedGateFinding):
+    """Finding emitted when a diff mints a new thin leaf subclass/DTO into an already-dense family."""
+
+    record: ThinLeafCreationRecord
+
+    pattern_id = PatternId.THIN_LEAF_CREATION
+    detector_id = "thin_leaf_creation"
+    title = "Thin-leaf creation: new thin subclass/DTO minted into an already-dense family"
+    why = (
+        "Minting another thin leaf class (0-2 data fields, no non-trivial methods) into an "
+        "already-dense family grows classitis at PR creation time when an Enum variant or "
+        "optional field on the existing owner carries the same information (IMPL-13)."
+    )
+    capability_gap = "Enum variant or optional field on the existing owner instead of a new thin leaf class"
+    relation_context = (
+        "newly added thin leaf class in changed files whose parent family already has >=4 siblings "
+        "(or >=6 thin @dataclass leaves in the same module) while net class count grew"
+    )
+    capability_tags = (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.PROVENANCE)
+    observation_tags = (ObservationTag.PARTIAL_VIEW,)
+
+    @property
+    def summary(self) -> str:
+        rec = self.record
+        return (
+            f"Minted thin leaf `{rec.symbol}` ({rec.data_field_count} field(s)) "
+            f"into dense family `{rec.family_owner}` ({rec.existing_sibling_count} existing sibling(s), "
+            f"{rec.thin_sibling_count} thin; net classes {rec.class_delta:+d}). "
+            "Prefer an Enum variant or optional field on the existing owner rather than adding another thin leaf."
+        )
+
+
 
 def newly_introduced_type_widening_findings(
     *,
@@ -5840,11 +5874,23 @@ def run_diff_base_analysis(
                     ).finding()
                     for rec in gen_tax_records
                 )
+                thin_leaf_records = size_delta.detect_thin_leaf_creation(
+                    repo_root=repo_root,
+                    head_modules=head_modules,
+                )
+                thin_leaf_findings: tuple[RefactorFinding, ...] = tuple(
+                    ThinLeafCreation(
+                        location=SourceLocation(rec.rel_path, rec.line, rec.symbol),
+                        record=rec,
+                    ).finding()
+                    for rec in thin_leaf_records
+                )
                 extra_diff_findings = (
                     *cycle_findings,
                     *widening_findings,
                     *split_findings,
                     *gen_tax_findings,
+                    *thin_leaf_findings,
                     *adoption_gate_findings,
                     *orphaned_reader_findings,
                     *stale_read_findings,
