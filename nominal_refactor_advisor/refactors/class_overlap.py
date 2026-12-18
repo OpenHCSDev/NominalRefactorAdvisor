@@ -77,13 +77,9 @@ from nominal_refactor_advisor.ast_tools import (
 from nominal_refactor_advisor.class_body import ProvedClassBodyDeclaration
 from nominal_refactor_advisor.class_index import (
     PER_CLASS_NAMES,
-    BoundNominalReference,
     ClassBodyDeclarationKind,
     CompactClassFamilyIndex,
-    CompactDataclassFieldRole,
     CompactIndexedClass,
-    CompactNominalBinding,
-    CompactNominalBindingKind,
     module_import_aliases,
     native_identity,
 )
@@ -3181,42 +3177,10 @@ class ComposedAncestry:
     def construction_index(self) -> CompactClassFamilyIndex:
         """Project the composed declarations through the existing constructor index."""
 
-        original = self.c3.class_index
-        declaration = self.composer.facts
-        owners = tuple(owner.symbol for owner in self.owners)
-        references = tuple(
-            BoundNominalReference(
-                (owner.name,),
-                CompactNominalBinding(
-                    owner.symbol, CompactNominalBindingKind.LOCAL_DECLARATION
-                ),
-            )
-            for owner in self.owners
-        )
-        facet = declaration.dataclass_declaration.require_standard(
-            "Composed construction requires a standard dataclass"
-        )
-        projected = replace(
-            declaration,
-            declared_base_names=(*owners, *declaration.declared_base_names),
-            base_references=(*references, *declaration.base_references),
-            resolved_base_symbols=(*owners, *declaration.resolved_base_symbols),
-            direct_base_count=len(owners) + declaration.direct_base_count,
-            base_key_type_names=(
-                *(None for _owner in owners), *declaration.base_key_type_names
-            ),
-            subscripted_base_positions=tuple(
-                position + len(owners) for position in declaration.subscripted_base_positions
-            ),
-            dataclass_declaration=replace(
-                facet,
-                fields=tuple(
-                    field for field in facet.fields if field.name not in self.deleted
-                ),
-            ),
-        )
-        return CompactClassFamilyIndex(
-            {**original.classes_by_symbol, declaration.symbol: projected}
+        return self.c3.class_index.with_composed_dataclass(
+            self.composer.symbol,
+            tuple(owner.symbol for owner in self.owners),
+            self.deleted,
         )
 
     def preserves_construction(self) -> bool:
@@ -3230,7 +3194,7 @@ class ComposedAncestry:
         original = self.c3.class_index
         if any(
             field.name in self.deleted
-            and field.role is CompactDataclassFieldRole.KEYWORD_ONLY_SENTINEL
+            and field.role.is_keyword_only_sentinel
             for field in self.composer.facts.dataclass_declaration.fields
         ):
             return False
@@ -3259,11 +3223,11 @@ class ComposedAncestry:
             if tuple(
                 name
                 for name, field in before.items()
-                if field.role is CompactDataclassFieldRole.INIT_ONLY
+                if field.role.is_init_only
             ) != tuple(
                 name
                 for name, field in after.items()
-                if field.role is CompactDataclassFieldRole.INIT_ONLY
+                if field.role.is_init_only
             ):
                 return False
             for name in self.deleted:
