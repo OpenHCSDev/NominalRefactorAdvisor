@@ -51,6 +51,7 @@ from nominal_refactor_advisor.query_records import (
     QuerySymbolRecord,
     ReferenceSiteTuple,
     ResolvedFieldAccessTuple,
+    SELF_TYPE_SENTINEL,
     _CALLABLE_MEMBER_KINDS,
     iterated_type,
     mapping_value_type,
@@ -1186,8 +1187,10 @@ class RepositoryQueryIndex(_QueryIndexScope):
         memo[cls_fqn] = merged
         for anc_fqn in reversed(self.c3_mro(cls_fqn)):
             for member_name, val_t, elem_t in self._own_member_types(anc_fqn):
+                bound_val = cls_fqn if val_t == SELF_TYPE_SENTINEL else val_t
+                bound_elem = cls_fqn if elem_t == SELF_TYPE_SENTINEL else elem_t
                 prev_val, prev_elem = merged.get(member_name, ("", ""))
-                merged[member_name] = (val_t or prev_val, elem_t or prev_elem)
+                merged[member_name] = (bound_val or prev_val, bound_elem or prev_elem)
         return merged
 
     def descriptor_value_type(self, cls_fqn: str) -> str:

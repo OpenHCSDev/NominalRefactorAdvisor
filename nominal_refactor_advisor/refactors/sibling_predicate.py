@@ -428,10 +428,14 @@ class _ClassBodyCollector(ast.NodeVisitor):
     def __init__(self) -> None:
         self._prefix: list[str] = []
         self.classes: list[tuple[str, list[ast.FunctionDef | ast.AsyncFunctionDef]]] = []
+        self.class_bases: dict[str, tuple[str, ...]] = {}
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self._prefix.append(node.name)
         qualname = ".".join(self._prefix)
+        self.class_bases[qualname] = tuple(
+            ast.unparse(base).rsplit(".", 1)[-1] for base in node.bases
+        )
         methods: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
         method_collector = _DirectMethodCollector(methods)
         for stmt in node.body:

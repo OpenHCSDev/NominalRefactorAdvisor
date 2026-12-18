@@ -66,6 +66,7 @@ from nominal_refactor_advisor.query_records import (
     _MEMBER_ROSTER_ATTR_NAMES,
     _NON_CLASS_TYPE_NAMES,
     _SIGNATURE_KEEPING_DECORATORS,
+    SELF_TYPE_SENTINEL,
     _TYPE_WRAPPER_NAMES,
     ArgvBuilderTuple,
     CallArgTuple,
@@ -131,23 +132,27 @@ class _AnnotationTypeProbe(ShallowAstNodeProbe):
 
     def visit_Constant(self, node: ast.Constant) -> None:
         for raw in _constant_str_values(node):
-            self.result = self._collector._type_from_string_annotation(raw)
+            self.result = self._collector._raw_type_from_string_annotation(raw)
 
     def visit_Name(self, node: ast.Name) -> None:
-        if node.id == "Self":
-            self.result = self._collector._current_class_fqn()
+        if node.id == SELF_TYPE_SENTINEL:
+            self.result = SELF_TYPE_SENTINEL
         else:
             self.result = self._collector._resolve_type_symbol(node.id)
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.result = self._collector._resolve_type_symbol(_dotted_name(node))
+        dotted = _dotted_name(node)
+        if dotted.rsplit(".", 1)[-1] == SELF_TYPE_SENTINEL:
+            self.result = SELF_TYPE_SENTINEL
+        else:
+            self.result = self._collector._resolve_type_symbol(dotted)
 
     def visit_BinOp(self, node: ast.BinOp) -> None:
         op_probe = _BitOrOpProbe()
         op_probe.visit(node.op)
         if not op_probe.is_bitor:
             return
-        self.result = self._collector._union_type((node.left, node.right))
+        self.result = self._collector._raw_union_type((node.left, node.right))
 
     def visit_Subscript(self, node: ast.Subscript) -> None:
         base_tail = _dotted_name(node.value).rsplit(".", 1)[-1]
@@ -156,18 +161,18 @@ class _AnnotationTypeProbe(ShallowAstNodeProbe):
                 seq = _SequenceEltsProbe()
                 seq.visit(node.slice)
                 if seq.elts:
-                    self.result = self._collector._type_from_annotation(seq.elts[0])
+                    self.result = self._collector._raw_type_from_annotation(seq.elts[0])
                     return
-            self.result = self._collector._type_from_annotation(node.slice)
+            self.result = self._collector._raw_type_from_annotation(node.slice)
             return
         if base_tail == "Union":
             seq = _SequenceEltsProbe()
             seq.visit(node.slice)
-            self.result = self._collector._union_type(seq.elts)
+            self.result = self._collector._raw_union_type(seq.elts)
             return
         if base_tail in _CONTAINER_ELEMENT_WRAPPERS:
             return
-        self.result = self._collector._type_from_annotation(node.value)
+        self.result = self._collector._raw_type_from_annotation(node.value)
 
 
 class _AnnotationElemTypeProbe(ShallowAstNodeProbe):
@@ -695,7 +700,7 @@ class _ClassBodyPrecollectProbe(ShallowAstNodeProbe):
             self._collector._current_class_fqn(), {}
         )[node.name] = node
         for ret_ann in declared_annotations(node):
-            val_t = self._collector._type_from_annotation(ret_ann)
+            val_t = self._collector._raw_type_from_annotation(ret_ann)
             elem_t = self._collector._elem_type_from_annotation(ret_ann)
             if val_t or elem_t:
                 self._member_types[node.name] = (val_t, elem_t)
@@ -1190,6 +1195,14 @@ class _ReferenceAndFieldCollector(ForLoopVisitor, ComprehensionVisitor, AstNodeV
         }
         return next(iter(types)) if len(types) == 1 else ""
 
+    def _raw_union_type(self, members: Sequence[ast.expr]) -> str:
+        types = {
+            self._raw_type_from_annotation(member)
+            for member in members
+            if ast.unparse(member) != "None"
+        }
+        return next(iter(types)) if len(types) == 1 else ""
+
     def _local_method_value_types(
         self, cls_fqn: str, attr: str
     ) -> tuple[str, str]:
@@ -1222,26 +1235,35 @@ class _ReferenceAndFieldCollector(ForLoopVisitor, ComprehensionVisitor, AstNodeV
                 ).get("__call__", ("", ""))
         return value_types
 
+    @staticmethod
+    def _bind_self_type(type_name: str, cls_fqn: str) -> str:
+        return cls_fqn if type_name == SELF_TYPE_SENTINEL else type_name
+
     def _lookup_local_class_member_val(self, cls_fqn: str, attr: str) -> str:
         """The value read from a field, descriptor, property or decorated callable."""
         if attr in self._class_method_declarations.get(cls_fqn, {}):
             value = self._local_method_value_types(cls_fqn, attr)[0]
         else:
             value = self._class_member_types.get(cls_fqn, {}).get(attr, ("", ""))[0]
+        value = self._bind_self_type(value, cls_fqn)
         bound = self._lookup_local_class_member_call_val(value, "__get__")
         return bound or value
 
     def _lookup_local_class_member_elem(self, cls_fqn: str, attr: str) -> str:
         if attr in self._class_method_declarations.get(cls_fqn, {}):
-            return self._local_method_value_types(cls_fqn, attr)[1]
-        return self._class_member_types.get(cls_fqn, {}).get(attr, ("", ""))[1]
+            value = self._local_method_value_types(cls_fqn, attr)[1]
+        else:
+            value = self._class_member_types.get(cls_fqn, {}).get(attr, ("", ""))[1]
+        return self._bind_self_type(value, cls_fqn)
 
     def _lookup_local_class_member_call_val(self, cls_fqn: str, attr: str) -> str:
         """Only an invocation consumes the method's return annotation."""
-        return self._class_member_types.get(cls_fqn, {}).get(attr, ("", ""))[0]
+        value = self._class_member_types.get(cls_fqn, {}).get(attr, ("", ""))[0]
+        return self._bind_self_type(value, cls_fqn)
 
     def _lookup_local_class_member_call_elem(self, cls_fqn: str, attr: str) -> str:
-        return self._class_member_types.get(cls_fqn, {}).get(attr, ("", ""))[1]
+        value = self._class_member_types.get(cls_fqn, {}).get(attr, ("", ""))[1]
+        return self._bind_self_type(value, cls_fqn)
 
     def _resolve_head(self, name: str) -> str:
         if name in self._local_imports:
@@ -1271,7 +1293,7 @@ class _ReferenceAndFieldCollector(ForLoopVisitor, ComprehensionVisitor, AstNodeV
             return f"{self._module_name}.{dotted}"
         return dotted if _looks_like_class_identifier(tail) else ""
 
-    def _type_from_string_annotation(self, text: str) -> str:
+    def _raw_type_from_string_annotation(self, text: str) -> str:
         stripped = text.strip()
         if not stripped or len(stripped) > 160:
             return ""
@@ -1279,7 +1301,13 @@ class _ReferenceAndFieldCollector(ForLoopVisitor, ComprehensionVisitor, AstNodeV
             parsed = ast.parse(stripped, mode="eval")
         except SyntaxError:
             return ""
-        return self._type_from_annotation(parsed.body)
+        return self._raw_type_from_annotation(parsed.body)
+
+    def _type_from_string_annotation(self, text: str) -> str:
+        return self._bind_self_type(
+            self._raw_type_from_string_annotation(text),
+            self._current_class_fqn(),
+        )
 
     def _elem_type_from_string_annotation(self, text: str) -> str:
         stripped = text.strip()
@@ -1291,10 +1319,16 @@ class _ReferenceAndFieldCollector(ForLoopVisitor, ComprehensionVisitor, AstNodeV
             return ""
         return self._elem_type_from_annotation(parsed.body)
 
-    def _type_from_annotation(self, ann: ast.expr) -> str:
+    def _raw_type_from_annotation(self, ann: ast.expr) -> str:
         probe = _AnnotationTypeProbe(self)
         probe.visit(ann)
         return probe.result
+
+    def _type_from_annotation(self, ann: ast.expr) -> str:
+        return self._bind_self_type(
+            self._raw_type_from_annotation(ann),
+            self._current_class_fqn(),
+        )
 
     def _elem_type_from_annotation(self, ann: ast.expr) -> str:
         probe = _AnnotationElemTypeProbe(self)

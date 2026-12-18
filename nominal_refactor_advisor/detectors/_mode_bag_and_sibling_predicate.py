@@ -433,6 +433,21 @@ class RepeatedSiblingPredicateDetector(PerModuleIssueDetector):
         collector = _ClassBodyCollector()
         collector.visit(module.module)
         findings: list[RefactorFinding] = []
+        class_names = {qualname for qualname, _ in collector.classes}
+        emitted_class_keys: set[tuple[str, str]] = set()
+        family_hits: dict[tuple[str, str], dict[str, tuple[int, str, str]]] = defaultdict(dict)
+
+        def _family_root(qualname: str) -> str:
+            cur = qualname
+            seen: set[str] = set()
+            while cur not in seen:
+                seen.add(cur)
+                parents = [b for b in collector.class_bases.get(cur, ()) if b in class_names]
+                if not parents:
+                    return cur
+                cur = parents[0]
+            return cur
+
         for class_qualname, methods in collector.classes:
             by_key: dict[str, dict[str, tuple[int, str]]] = defaultdict(dict)
             for method in methods:
@@ -440,10 +455,17 @@ class RepeatedSiblingPredicateDetector(PerModuleIssueDetector):
                     if method.name not in by_key[key]:
                         by_key[key][method.name] = (lineno, display)
             class_symbol = f"{module.module_name}.{class_qualname}"
+            root = _family_root(class_qualname)
             for key in sorted(by_key):
                 matched_methods = by_key[key]
+                first_method, (first_line, first_disp) = min(
+                    matched_methods.items(), key=lambda item: (item[1][0], item[0])
+                )
+                if class_qualname not in family_hits[(root, key)]:
+                    family_hits[(root, key)][class_qualname] = (first_line, first_method, first_disp)
                 if len(matched_methods) < _MIN_SIBLING_PREDICATE_METHODS:
                     continue
+                emitted_class_keys.add((root, key))
                 ordered = sorted(matched_methods.items(), key=lambda item: item[1][0])
                 method_names = ", ".join(name for name, _ in ordered)
                 display_expr = ordered[0][1][1]
@@ -478,4 +500,28 @@ class RepeatedSiblingPredicateDetector(PerModuleIssueDetector):
                         f"{class_qualname} {display_expr!r} <helper_name>`)."
                     )
                 findings.append(self.build_finding(summary, evidence))
+
+        for (root, key), class_map in sorted(family_hits.items()):
+            if (root, key) in emitted_class_keys or len(class_map) < 2:
+                continue
+            ordered_classes = sorted(class_map.items(), key=lambda item: (item[1][0], item[0]))
+            display_expr = ordered_classes[0][1][2]
+            root_symbol = f"{module.module_name}.{root}"
+            sites_label = ", ".join(
+                f"{cls_name}.{method_name}" for cls_name, (_ln, method_name, _d) in ordered_classes[:5]
+            )
+            evidence = tuple(
+                SourceLocation(
+                    file_path=module.file_path,
+                    line=lineno,
+                    symbol=f"{module.module_name}.{cls_name}.{method_name}",
+                )
+                for cls_name, (lineno, method_name, _disp) in ordered_classes[:6]
+            )
+            summary = (
+                f"`{root_symbol}` family repeats non-trivial predicate `{display_expr}` across "
+                f"{len(ordered_classes)} family classes ({sites_label}); hoist one shared "
+                f"predicate helper onto `{root_symbol}`."
+            )
+            findings.append(self.build_finding(summary, evidence))
         return findings
