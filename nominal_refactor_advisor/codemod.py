@@ -165,6 +165,7 @@ from nominal_refactor_advisor.refactors.sibling_predicate import (
 from nominal_refactor_advisor.refactors.horizontal_collapse import (
     CollapseHollowSubclassesOperation as CollapseHollowSubclassesOperation,
     MergeParallelClassesOperation as MergeParallelClassesOperation,
+    ParallelBoundaryReplacement as ParallelBoundaryReplacement,
 )
 from nominal_refactor_advisor.refactors.erased_decode_record import (
     TypeErasedDecodeRecordOperation as TypeErasedDecodeRecordOperation,
