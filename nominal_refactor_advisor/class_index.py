@@ -11,6 +11,7 @@ from __future__ import annotations
 import ast
 import builtins
 import copy
+import dataclasses
 import hashlib
 import inspect
 import re
@@ -1534,6 +1535,12 @@ class CompactDataclassFieldRole(StrEnum):
         """Whether this annotation is a `dataclasses.KW_ONLY` syntax sentinel rather than a member."""
 
         return self is CompactDataclassFieldRole.KEYWORD_ONLY_SENTINEL
+
+    @property
+    def is_init_only(self) -> bool:
+        """Whether this field is an InitVar rather than stored instance state."""
+
+        return self is CompactDataclassFieldRole.INIT_ONLY
 
     @property
     def has_known_field_position(self) -> bool:
@@ -3637,6 +3644,59 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
     """Repository inheritance graph reconstructed from compact declarations."""
 
     _has_duplicate_symbols: bool = field(default=False, repr=False, compare=False)
+
+    def with_composed_dataclass(
+        self,
+        composer_symbol: str,
+        owner_symbols: tuple[str, ...],
+        removed_fields: frozenset[str],
+    ) -> Self:
+        """Project inherited field owners without changing the composer's decorator.
+
+        This is a declaration projection, not a construction proof. Callers
+        still compare constructor binding and establish that field order is
+        unobserved before applying the corresponding source edits.
+        """
+
+        declaration = self.classes_by_symbol[composer_symbol]
+        references = tuple(
+            BoundNominalReference(
+                (self.classes_by_symbol[symbol].simple_name,),
+                CompactNominalBinding(
+                    symbol, CompactNominalBindingKind.LOCAL_DECLARATION
+                ),
+            )
+            for symbol in owner_symbols
+        )
+        facet = declaration.dataclass_declaration.require_standard(
+            "Composed construction requires a standard dataclass"
+        )
+        projected = replace(
+            declaration,
+            declared_base_names=(*owner_symbols, *declaration.declared_base_names),
+            base_references=(*references, *declaration.base_references),
+            resolved_base_symbols=(
+                *owner_symbols, *declaration.resolved_base_symbols
+            ),
+            direct_base_count=len(owner_symbols) + declaration.direct_base_count,
+            base_key_type_names=(
+                *(None for _owner in owner_symbols), *declaration.base_key_type_names
+            ),
+            subscripted_base_positions=tuple(
+                position + len(owner_symbols)
+                for position in declaration.subscripted_base_positions
+            ),
+            dataclass_declaration=replace(
+                facet,
+                fields=tuple(
+                    field for field in facet.fields if field.name not in removed_fields
+                ),
+            ),
+        )
+        return replace(
+            self,
+            classes_by_symbol={**self.classes_by_symbol, composer_symbol: projected},
+        )
 
     @cached_property
     def creation(self) -> ClassCreationOrderProof:
@@ -7840,7 +7900,10 @@ def _dataclass_field_role(
     type_checking_import_aliases: Mapping[str, str] = _EMPTY_STR_MAPPING,
     module_literal_constants: frozenset[str] = frozenset(),
 ) -> CompactDataclassFieldRole:
-    annotation_root = _dataclass_role_reference(statement.annotation)
+    annotation = module_binding_snapshot.annotation_mode.dataclass_field_annotation(
+        statement.annotation
+    )
+    annotation_root = _dataclass_role_reference(annotation)
     qualified_annotation = (
         None
         if annotation_root is None
@@ -9011,13 +9074,25 @@ class FieldDeclarationIndex:
 
 
 def _dataclass_role_reference(annotation: ast.expr) -> ast.expr | None:
-    """Return only a top-level reference that can alter dataclass field role."""
+    """Return the reference dataclasses checks for a field-role annotation."""
 
     if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
-        try:
-            annotation = ast.parse(annotation.value, mode="eval").body
-        except SyntaxError:
-            return annotation
+        # dataclasses checks the leading identifier of a stored string, not
+        # the type expression or its forward references. Use its parser so
+        # unions, quoted expressions and parentheses have the same meaning.
+        identifier_pattern = cast(
+            re.Pattern[str], vars(dataclasses)["_MODULE_IDENTIFIER_RE"]
+        )
+        match = identifier_pattern.match(annotation.value)
+        if match is None:
+            return None
+        module_name, name = match.groups()
+        reference = ast.Name(id=module_name or name, ctx=ast.Load())
+        return (
+            reference
+            if module_name is None
+            else ast.Attribute(value=reference, attr=name, ctx=ast.Load())
+        )
     if isinstance(annotation, ast.Subscript):
         return annotation.value
     return annotation if isinstance(annotation, ast.Name | ast.Attribute) else None

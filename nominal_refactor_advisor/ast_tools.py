@@ -1654,6 +1654,11 @@ class ModuleAnnotationEvaluationMode(Case):
         visitor.visit_eager_variable_annotation(node)
 
     @classmethod
+    def dataclass_field_annotation(cls, annotation: ast.expr) -> ast.expr:
+        """Project the annotation representation used for dataclass field roles."""
+        return annotation
+
+    @classmethod
     def new_module_prelude(cls) -> str:
         """Derive source that preserves this policy from its native declarations."""
         return "".join(feature.import_source for feature in cls.native_features)
@@ -1717,6 +1722,10 @@ class Stringized(ModuleAnnotationEvaluationMode):
     native_features = (NativeLanguageFeature(__future__.annotations),)
     stores_variable_annotations_at_definition = True
     annotations_execute_at_declaration = False
+
+    @classmethod
+    def dataclass_field_annotation(cls, annotation: ast.expr) -> ast.expr:
+        return ast.Constant(value=ast.unparse(annotation))
 
     @classmethod
     def visit_variable_annotation(
@@ -5823,6 +5832,21 @@ class ModuleSyntaxIndex:
     def node_membership(self) -> frozenset[ast.AST]:
         """Actual nodes of this tree, shared by source-ownership checks."""
         return frozenset(self.depth_first_nodes)
+
+    @cached_property
+    def statement_nodes(self) -> frozenset[ast.stmt]:
+        """Statement membership shared by enclosing-statement queries."""
+
+        return frozenset(self.instances_of(ast.stmt))
+
+    def enclosing_statement(self, node: ast.AST) -> ast.stmt:
+        """The nearest statement containing a node from this indexed tree."""
+
+        statements = self.statement_nodes
+        parents = self.parent_by_node
+        while node not in statements:
+            node = parents[node]
+        return cast(ast.stmt, node)
 
     @cached_property
     def named_scope_children(

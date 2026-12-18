@@ -78,6 +78,7 @@ from nominal_refactor_advisor.class_body import ProvedClassBodyDeclaration
 from nominal_refactor_advisor.class_index import (
     PER_CLASS_NAMES,
     ClassBodyDeclarationKind,
+    CompactClassFamilyIndex,
     CompactIndexedClass,
     module_import_aliases,
     native_identity,
@@ -1214,6 +1215,12 @@ class ClassReferenceSite:
     def location(self) -> str:
         return f"{self.file_path}:{self.source.line_of(self.node)}"
 
+    @property
+    def enclosing_statement(self) -> ast.stmt:
+        """The statement in the same parsed source that contains this read."""
+
+        return self.source.parsed_module.syntax_index.enclosing_statement(self.node)
+
 
 @dataclass(frozen=True)
 class KeywordBinders:
@@ -2117,7 +2124,11 @@ class ClassReferenceSites:
             raise NeedsInput(
                 f"{site.location} passes `{ast.unparse(site.node)}` on as a value"
                 + ("" if received is None else f" to `{ast.unparse(received[0].func)}`")
-                + "; how its callers bind fields is unproved", NeededInput.PROOF
+                + "; how its callers bind fields is unproved\n"
+                + f"Location basis: codemod source snapshot {self.snapshot.source_state_id}; "
+                + "the line refers to staged source, not a live-file lookup.\n"
+                + f"Enclosing statement: {ast.unparse(site.enclosing_statement)}",
+                NeededInput.PROOF,
             )
 
 
@@ -3158,6 +3169,78 @@ class ComposedAncestry:
         )
         return tuple(ancestry.values())
 
+    @cached_property
+    def construction_index(self) -> CompactClassFamilyIndex:
+        """Project the composed declarations through the existing constructor index."""
+
+        return self.c3.class_index.with_composed_dataclass(
+            self.composer.symbol,
+            tuple(owner.symbol for owner in self.owners),
+            self.deleted,
+        )
+
+    def preserves_construction(self) -> bool:
+        """Keep positional binding when only inert keyword-only fields move.
+
+        The normal constructor authority checks every descendant, including
+        field overrides. InitVar order and default-factory execution must not
+        change merely because a class's stored field order changes.
+        """
+
+        original = self.c3.class_index
+        if any(
+            field.name in self.deleted
+            and field.role.is_keyword_only_sentinel
+            for field in self.composer.facts.dataclass_declaration.fields
+        ):
+            return False
+        projected = self.construction_index
+        family = (
+            self.composer.symbol,
+            *original.descendant_symbols(self.composer.symbol),
+        )
+        for symbol in family:
+            before_mro = original.declared_mro_type(symbol)
+            after_mro = projected.declared_mro_type(symbol)
+            if before_mro is None or after_mro is None:
+                return False
+            before = original.dataclass_fields(before_mro)
+            after = projected.dataclass_fields(after_mro)
+            if {
+                name: (field.role, field.binding) for name, field in before.items()
+            } != {
+                name: (field.role, field.binding) for name, field in after.items()
+            }:
+                return False
+            if proved_construction_parameters(
+                self.snapshot, symbol
+            ) != projected.construction_parameters(symbol):
+                return False
+            if tuple(
+                name
+                for name, field in before.items()
+                if field.role.is_init_only
+            ) != tuple(
+                name
+                for name, field in after.items()
+                if field.role.is_init_only
+            ):
+                return False
+            for name in self.deleted:
+                field = before.get(name)
+                if field is None:
+                    continue
+                if field.binds_by_position(symbol):
+                    return False
+                call = field.declaration_call
+                if call is not None and (
+                    call.callee != "dataclasses.field"
+                    or call.splats
+                    or "default_factory" in call.keywords
+                ):
+                    return False
+        return True
+
     def require_super_lookups(
         self,
         subject_qualname: str,
@@ -3521,6 +3604,9 @@ class ClassComposition:
             (self.owner,),
             owner_fields,
         ):
+            return None
+        if self.composed.preserves_construction():
+            KeywordOnlyComposition(self.snapshot, restating).require_field_order_safety()
             return None
         if self.owner.option("kw_only") != "True":
             raise NeedsInput(
@@ -4193,6 +4279,15 @@ class KeywordOnlyComposition:
         )
 
     def require(self) -> None:
+        self.require_field_order_safety()
+        ClassReferenceSites(
+            self.snapshot, frozenset(self.family)
+        ).require_keyword_construction()
+        require_no_positional_self_construction(self.snapshot, self.family)
+
+    def require_field_order_safety(self) -> None:
+        """Field ordering remains unobserved even when constructor binding stays intact."""
+
         for symbol in self.family:
             member = OverlapClass.for_symbol(self.snapshot, symbol)
             if member.option("order") == "True":
@@ -4201,10 +4296,6 @@ class KeywordOnlyComposition:
                 raise NeedsInput(
                     f"`{member.qualname}` declares its own construction surface", NeededInput.PROOF
                 )
-        ClassReferenceSites(
-            self.snapshot, frozenset(self.family)
-        ).require_keyword_construction()
-        require_no_positional_self_construction(self.snapshot, self.family)
         self.require_no_field_order_digest()
         self.snapshot.class_overlap_verdicts.field_order_reads.require_unread((self.composer.symbol,))
 
