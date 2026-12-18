@@ -291,6 +291,48 @@ class CollapsedMembers:
     members: tuple[FamilyLiteralSite, ...]
 
 
+def _has_coercion_collision(sites: Sequence[FamilyLiteralSite]) -> bool:
+    """Whether any builtin coercion maps two distinct literal types in `sites` to the same value."""
+    if len({type(site.value) for site in sites}) <= 1:
+        return False
+    for coercion_fn in _COERCIONS.values():
+        buckets: dict[tuple[type, Literal], set[type]] = defaultdict(set)
+        for member in sites:
+            try:
+                result = coercion_fn(member.value)
+            except (TypeError, ValueError):
+                continue
+            buckets[(type(result), result)].add(type(member.value))
+        if any(len(types) > 1 for types in buckets.values()):
+            return True
+    return False
+
+
+def _mro_owned_sites(
+    class_index: CompactClassFamilyIndex,
+    literals: dict[tuple[str, str], FamilyLiteralSite],
+    candidates: Sequence[FamilyLiteralSite],
+    attr: str,
+) -> Iterator[FamilyLiteralSite]:
+    """Filter candidate sites to those whose MRO lookup binds the member itself.
+
+    Every caller tests for >= 2 distinct scalar value types across members;
+    a subset of a single-type candidate set cannot have >= 2 types, so skip
+    MRO construction completely when all candidates share one scalar type.
+    """
+    if not _has_coercion_collision(candidates):
+        return
+    authority = class_index.declared_mro_authority
+    for site in candidates:
+        member = site.class_symbol
+        for owner in authority.lookup_prefix(member):
+            owner_site = literals.get((owner.symbol, attr))
+            if owner_site is not None:
+                if owner.symbol == member:
+                    yield owner_site
+                break
+
+
 def _member_values(
     class_index: CompactClassFamilyIndex,
     literals: dict[tuple[str, str], FamilyLiteralSite],
@@ -299,16 +341,12 @@ def _member_values(
 ) -> Iterator[FamilyLiteralSite]:
     """Each concrete member's literal for `attr`, the nearest one its MRO binds."""
 
-    authority = class_index.declared_mro_authority
-    for member in (root, *class_index.descendant_symbols(root)):
-        if (member, attr) not in literals:
-            continue
-        for owner in authority.lookup_prefix(member):
-            site = literals.get((owner.symbol, attr))
-            if site is not None:
-                if owner.symbol == member:
-                    yield site
-                break
+    candidates = [
+        site
+        for member in (root, *class_index.descendant_symbols(root))
+        if (site := literals.get((member, attr))) is not None
+    ]
+    yield from _mro_owned_sites(class_index, literals, candidates, attr)
 
 
 def _collapses(
@@ -323,32 +361,45 @@ def _collapses(
     )
     if not active_attrs:
         return
+    literals_by_attr: dict[str, list[FamilyLiteralSite]] = defaultdict(list)
+    for module in modules:
+        for site in module.sites:
+            if site.name in active_attrs:
+                literals_by_attr[site.name].append(site)
+    colliding_active_attrs = frozenset(
+        attr for attr, sites in literals_by_attr.items() if _has_coercion_collision(sites)
+    )
+    if not colliding_active_attrs:
+        return
     literals = {
         (site.class_symbol, site.name): site
-        for module in modules
-        for site in module.sites
-        if site.name in active_attrs
+        for attr in colliding_active_attrs
+        for site in literals_by_attr[attr]
     }
-    declared = {
-        *literals,
-        *(
-            (site.class_symbol, site.name)
-            for module in modules
-            for site in module.kinds
-            if site.name in active_attrs
-        ),
-    }
+    declared_by_attr: dict[str, set[str]] = defaultdict(set)
+    for class_symbol, attr in literals:
+        declared_by_attr[attr].add(class_symbol)
+    for module in modules:
+        for kind_site in module.kinds:
+            if kind_site.name in colliding_active_attrs:
+                declared_by_attr[kind_site.name].add(kind_site.class_symbol)
     authority = class_index.declared_mro_authority
     roots: dict[str, list[str]] = defaultdict(list)
-    for class_symbol, attr in sorted(declared):
-        if class_symbol not in class_index.classes_by_symbol:
-            continue
-        inherited = any(
-            (ancestor.symbol, attr) in declared
-            for ancestor in authority.lookup_prefix(class_symbol)[1:]
-        )
-        if not inherited:
-            roots[attr].append(class_symbol)
+    for attr in sorted(colliding_active_attrs):
+        attr_symbols = declared_by_attr[attr]
+        for class_symbol in sorted(attr_symbols):
+            if class_symbol not in class_index.classes_by_symbol:
+                continue
+            ancestors = class_index.ancestor_symbols(class_symbol)
+            if ancestors and any(anc in attr_symbols for anc in ancestors):
+                inherited = any(
+                    ancestor.symbol in attr_symbols
+                    for ancestor in authority.lookup_prefix(class_symbol)[1:]
+                )
+            else:
+                inherited = False
+            if not inherited:
+                roots[attr].append(class_symbol)
     symbols_by_leaf: dict[str, set[str]] = defaultdict(set)
     for symbol in class_index.classes_by_symbol:
         symbols_by_leaf[symbol.rpartition(".")[2]].add(symbol)
@@ -675,24 +726,30 @@ class FamilyMemberFlattenedToBuiltinDetector(CompactClassIndexMultiProjectionDet
                         ):
                             for site in mod_proj.sites:
                                 lineage_literals[(site.class_symbol, site.name)] = site
-            for root in candidate_roots:
-                for attr in target_literal_attrs:
-                    member_sites = tuple(
-                        _member_values(class_index, lineage_literals, root, attr)
-                    )
-                    if len({type(member.value) for member in member_sites}) <= 1:
-                        continue
-                    for coercion_fn in _COERCIONS.values():
-                        buckets: dict[tuple[type, Literal], set[type]] = defaultdict(set)
-                        for member in member_sites:
-                            try:
-                                result = coercion_fn(member.value)
-                            except (TypeError, ValueError):
-                                continue
-                            buckets[(type(result), result)].add(type(member.value))
-                        if any(len(types) > 1 for types in buckets.values()):
+            sites_by_symbol: dict[str, list[FamilyLiteralSite]] = defaultdict(list)
+            for site in lineage_literals.values():
+                if site.name in target_literal_attrs:
+                    sites_by_symbol[site.class_symbol].append(site)
+            with suspend_cyclic_gc():
+                for root in candidate_roots:
+                    sites_by_attr: dict[str, list[FamilyLiteralSite]] = defaultdict(list)
+                    for member in (root, *class_index.descendant_symbols(root)):
+                        member_lit_sites = sites_by_symbol.get(member)
+                        if not member_lit_sites:
+                            continue
+                        for site in member_lit_sites:
+                            if site.name not in collapsing_attrs:
+                                sites_by_attr[site.name].append(site)
+                    for attr, raw_sites in sites_by_attr.items():
+                        if attr in collapsing_attrs:
+                            continue
+                        if not _has_coercion_collision(raw_sites):
+                            continue
+                        member_sites = tuple(
+                            _mro_owned_sites(class_index, lineage_literals, raw_sites, attr)
+                        )
+                        if _has_coercion_collision(member_sites):
                             collapsing_attrs.add(attr)
-                            break
 
         if not target_coercions and not collapsing_attrs:
             return []
