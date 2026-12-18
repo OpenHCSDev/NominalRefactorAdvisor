@@ -53,6 +53,53 @@ from nominal_refactor_advisor.public_exports import (
 from nominal_refactor_advisor.source_index import AstTargetDigest
 
 
+_QUALIFIED_ENTRY_POINT_RE = re.compile(r"^[A-Za-z_][\w.]*:[A-Za-z_][\w.]*$")
+
+
+def _module_imports_module(parsed_module: ParsedModule, target_module_name: str) -> bool:
+    """Whether `parsed_module` statically imports `target_module_name` (including
+    `from pkg import mod` or relative `from . import mod`)."""
+
+    if not target_module_name:
+        return False
+    syntax_index = parsed_module.syntax_index
+    import_stmts: list[ast.Import | ast.ImportFrom] = [
+        stmt for _, stmt in syntax_index.indexed_nodes_of_type(ast.Import)
+    ]
+    import_stmts.extend(
+        stmt for _, stmt in syntax_index.indexed_nodes_of_type(ast.ImportFrom)
+    )
+    for stmt in import_stmts:
+        for _, qualified in ImportBoundNameProjection(stmt).qualified_origins(
+            parsed_module.module_path_identity
+        ):
+            if qualified == target_module_name:
+                return True
+    return False
+
+
+def _is_symbol_string_surface(
+    value: str,
+    target_name: str,
+    name_pattern: re.Pattern[str],
+) -> bool:
+    """Whether a string literal is a plausible Python symbol, qualname, or type
+    expression naming `target_name` rather than unrelated prose."""
+
+    stripped = value.strip()
+    if not stripped or not name_pattern.search(stripped):
+        return False
+    if stripped == target_name:
+        return True
+    if ":" in stripped and _QUALIFIED_ENTRY_POINT_RE.fullmatch(stripped):
+        return True
+    try:
+        ast.parse(stripped, mode="eval")
+    except SyntaxError:
+        return False
+    return True
+
+
 def _trimmed_surface_excerpt(text: str, *, limit: int = 120) -> str:
     compact = " ".join(text.split())
     if len(compact) <= limit:
@@ -529,6 +576,19 @@ class DeclarationAuthorityModuleRenameProof:
     direct_references: tuple[ast.Name, ...]
     qualified_references: tuple[ast.Attribute, ...]
     annotation_references: tuple[StringizedAnnotationSurface, ...]
+
+    def record_consumer_path(self, consumer_paths: set[str]) -> None:
+        surfaces = (
+            self.declaration,
+            self.imports,
+            self.public_exports,
+            self.stable_public_exports,
+            self.direct_references,
+            self.qualified_references,
+            self.annotation_references,
+        )
+        if any(surfaces):
+            consumer_paths.add(self.module.file_path)
 
     @classmethod
     def require(
@@ -1126,8 +1186,17 @@ class DeclarationAuthorityRenameProof:
             for module in modules
             for reference in (*module.public_exports, *module.stable_public_exports)
         )
+        consumer_module_paths: set[str] = {target.source_module.file_path}
+        for module in modules:
+            module.record_consumer_path(consumer_module_paths)
+        target_module_name = target.source_module.module_name
         for parsed_module in parsed_modules:
             surface = parsed_module.fact(_ModuleDynamicNameSurfaceIndex)
+            is_bound_module = (
+                parsed_module.file_path in consumer_module_paths
+                or (bool(target_module_name) and target_module_name in surface.identifier_text)
+                or _module_imports_module(parsed_module, target_module_name)
+            )
             spelled = target_name in surface.identifier_text
             if not spelled:
                 if target_name not in surface.non_source_strings_joined:
@@ -1135,7 +1204,11 @@ class DeclarationAuthorityRenameProof:
                 for node in surface.non_source_strings:
                     if (
                         isinstance(node.value, str)
-                        and name_pattern.search(node.value)
+                        and (
+                            is_bound_module
+                            or (bool(target_module_name) and target_module_name in node.value)
+                        )
+                        and _is_symbol_string_surface(node.value, target_name, name_pattern)
                         and id(node) not in annotation_literal_ids
                         and id(node) not in public_export_literal_ids
                     ):
@@ -1144,11 +1217,13 @@ class DeclarationAuthorityRenameProof:
                             f"authority {target_name!r} has a string name surface"
                         )
                 continue
+            if not is_bound_module:
+                continue
             for node in surface.str_constants:
                 if (
                     isinstance(node.value, str)
                     and target_name in node.value
-                    and name_pattern.search(node.value)
+                    and _is_symbol_string_surface(node.value, target_name, name_pattern)
                     and id(node) not in annotation_literal_ids
                     and id(node) not in public_export_literal_ids
                 ):
