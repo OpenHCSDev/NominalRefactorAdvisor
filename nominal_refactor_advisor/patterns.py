@@ -2335,6 +2335,20 @@ class PatternId(IntEnum):
         ),
     )
 
+    THIN_LEAF_CREATION = _pattern(
+        stable_id=177,
+        display_name="Thin-Leaf Class Creation in Dense Family (Classitis Birth Gate)",
+        required_relation=(
+            "Do not mint new thin subclasses or DTOs (0-2 data fields, no non-trivial "
+            "methods) into an already-dense family when an Enum variant or optional field "
+            "on the existing owner carries the same information (IMPL-13)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.NOMINAL_IDENTITY,
+            CapabilityTag.PROVENANCE,
+        ),
+    )
+
     is_micro_split: bool
 
     def __new__(
