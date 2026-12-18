@@ -724,6 +724,8 @@ from nominal_refactor_advisor.refactors.generated_binding_history import (
 )
 from nominal_refactor_advisor.refactors.module_history import (
     GitDeclarationSource as GitDeclarationSource,
+    GitModuleBindingSource as GitModuleBindingSource,
+    GitClassDecorationBindingSource as GitClassDecorationBindingSource,
     GitModuleSource as GitModuleSource,
     RecordedGitDeclarationMove as RecordedGitDeclarationMove,
     RecordedGitModuleMove as RecordedGitModuleMove,

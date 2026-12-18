@@ -6,7 +6,7 @@ import ast
 import builtins
 from abc import ABC, abstractmethod
 from collections import defaultdict, deque
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from itertools import takewhile
@@ -452,12 +452,17 @@ class ModuleSymbolTable:
         """The names `module` declares itself; an import binds a name another owns."""
         return frozenset(cls.ordered_declared_names_of(module))
 
+    @cached_property
+    def binding_statements_by_name(self) -> Mapping[str, tuple[ast.stmt, ...]]:
+        """Index each module statement once, preserving its binding order."""
+        grouped: dict[str, list[ast.stmt]] = {}
+        for statement in self.module.body:
+            for name in dict.fromkeys(self.bound_names_for_statement(statement)):
+                grouped.setdefault(name, []).append(statement)
+        return {name: tuple(statements) for name, statements in grouped.items()}
+
     def binding_statements(self, name: str) -> tuple[ast.stmt, ...]:
-        return tuple(
-            statement
-            for statement in self.module.body
-            if name in self.bound_names_for_statement(statement)
-        )
+        return self.binding_statements_by_name.get(name, ())
 
     def eager_reads_before(self, names: frozenset[str], line: int) -> tuple[str, ...]:
         """The top-level statements above `line` that read one of `names` when the

@@ -9,6 +9,9 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from functools import cache, cached_property
 from pathlib import Path, PurePosixPath
+from typing import ClassVar
+
+from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet, SourceModule
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
@@ -20,6 +23,7 @@ from nominal_refactor_advisor.audit.repository import Repository
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
+    DiscriminatedPayloadRecord,
     PayloadRecordArrayValueCodec,
     PayloadRecordValueCodec,
     RequiredStringPayloadValueCodec,
@@ -43,6 +47,10 @@ from nominal_refactor_advisor.refactors.module_move_sibling_data import (
     project_manifests_governing,
 )
 from nominal_refactor_advisor.source_identity import PACKAGE_INIT_FILE_NAME
+from nominal_refactor_advisor.registry_identity import (
+    DEFAULT_REGISTRY_KEY_ATTRIBUTE,
+    suffix_trimmed_class_name_registry_key,
+)
 
 
 @dataclass(frozen=True)
@@ -438,8 +446,16 @@ class GitModuleSource(CodemodPayloadRecord):
         object.__setattr__(self, "revision", revision)
         object.__setattr__(self, "path", str(path))
 
+    @cache
     def parsed_module(self) -> ParsedModule:
         return _GitPythonRevision(Repository(Path(self.repository)), self.revision).module(self.path)
+
+    @cache
+    def binding_table(self) -> ModuleSymbolTable:
+        parsed = self.parsed_module()
+        return ModuleSymbolTable(
+            file_path=parsed.file_path, source=parsed.source, module=parsed.module
+        )
 
     def import_root_relative(self) -> Path:
         """The import root within a materialized copy of this Git tree."""
@@ -481,23 +497,71 @@ class ReconcileGitModuleImportsOperation(RecordedModuleImportsOperation):
 
 
 @dataclass(frozen=True)
-class GitDeclarationSource(CodemodPayloadRecord):
-    """One declaration owned by an immutable Git module, not an imported alias."""
+class GitModuleBindingSource(DiscriminatedPayloadRecord, metaclass=AutoRegisterMeta):
+    """An immutable module and the named binding whose source is checked."""
+
+    __registry__: ClassVar[dict[str, type[GitModuleBindingSource]]] = {}
+    __registry_key__ = DEFAULT_REGISTRY_KEY_ATTRIBUTE
+    __key_extractor__ = staticmethod(suffix_trimmed_class_name_registry_key)
+    __skip_if_no_key__ = True
+    registry_key_suffix: ClassVar[str] = "Source"
+    registry_key: ClassVar[str]
+    discriminator_field_name: ClassVar[str] = "binding"
+    discriminator_label: ClassVar[str] = "Git module binding"
+
+    @classmethod
+    def discriminator_key(cls) -> str:
+        return cls.registry_key
 
     module: GitModuleSource = codemod_payload_field(PayloadRecordValueCodec(GitModuleSource))
     name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
 
+    @abstractmethod
+    def __post_init__(self) -> None: ...
+
+
+@dataclass(frozen=True)
+class GitDeclarationSource(GitModuleBindingSource):
+    """One declaration owned by an immutable Git module, not an imported alias."""
+
     def __post_init__(self) -> None:
         parsed = self.module.parsed_module()
-        table = ModuleSymbolTable(
-            file_path=parsed.file_path, source=parsed.source, module=parsed.module
-        )
+        table = self.module.binding_table()
         if self.name not in table.declared_names:
             raise ValueError(
                 f"Recorded declaration {self.name!r} is not owned by {parsed.module_name!r}"
             )
         if len(table.binding_statements(self.name)) != 1:
             raise ValueError(f"Recorded declaration {parsed.module_name}.{self.name} is ambiguous")
+
+
+@dataclass(frozen=True)
+class GitClassDecorationBindingSource(GitModuleBindingSource):
+    """A class definition followed by explicit unary self-decoration bindings.
+
+    This records the source chain, not decorator semantics. A generated-binding
+    endpoint must still observe its pinned generator and final class identity.
+    """
+
+    def __post_init__(self) -> None:
+        bindings = self.module.binding_table().binding_statements(self.name)
+        match bindings:
+            case (ast.ClassDef(name=declared_name), *decorations) if declared_name == self.name and decorations:
+                for statement in decorations:
+                    match statement:
+                        case ast.Assign(
+                            targets=[ast.Name(id=target)],
+                            value=ast.Call(args=[ast.Name(id=source)], keywords=[]),
+                        ) if target == source == self.name:
+                            continue
+                        case _:
+                            raise ValueError(
+                                f"Recorded class binding {self.name!r} is not a unary self-decoration chain"
+                            )
+            case _:
+                raise ValueError(
+                    f"Recorded class binding {self.name!r} needs one class definition and explicit self-decoration"
+                )
 
 
 @dataclass(frozen=True)

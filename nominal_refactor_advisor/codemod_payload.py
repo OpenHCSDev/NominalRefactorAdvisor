@@ -291,6 +291,11 @@ class DiscriminatedPayloadRecord(CodemodPayloadRecord):
     discriminator_label: ClassVar[str]
 
     @classmethod
+    def payload_value_codec(cls) -> PayloadRecordValueCodec[Self]:
+        """Decode this family through its discriminator, including abstract roots."""
+        return PayloadRecordValueCodec(cls)
+
+    @classmethod
     def record_type_for_discriminator(cls, discriminator: str) -> type[Self]:
         """Resolve a registered nominal descendant for one wire key."""
 

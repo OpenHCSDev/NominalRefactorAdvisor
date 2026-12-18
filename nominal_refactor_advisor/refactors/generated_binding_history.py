@@ -37,6 +37,7 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.json_reports import JsonObject, JsonValue
 from nominal_refactor_advisor.refactors.module_history import (
     GitDeclarationSource,
+    GitModuleBindingSource,
     GitModuleSource,
     RecordedBindingImportsOperation,
     RecordedGitBindingCutover,
@@ -275,7 +276,7 @@ class GitObservedBindingSource(CodemodPayloadRecord):
 @dataclass(frozen=True, kw_only=True)
 class GitGeneratedClassBindingSource(GitObservedBindingSource):
     published_namespace: GitModuleSource = codemod_payload_field(PayloadRecordValueCodec(GitModuleSource))
-    producer: GitDeclarationSource = codemod_payload_field(PayloadRecordValueCodec(GitDeclarationSource))
+    producer: GitModuleBindingSource = codemod_payload_field(GitModuleBindingSource.payload_value_codec())
     family: GitGeneratedBindingFamily = codemod_payload_field(PayloadRecordValueCodec(GitGeneratedBindingFamily))
     name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
 
