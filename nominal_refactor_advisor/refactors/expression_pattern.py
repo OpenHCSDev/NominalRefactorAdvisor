@@ -328,7 +328,17 @@ class _CompiledExpressionPattern:
         self,
         geometry: SourceTextGeometry,
         bindings: dict[str, ast.expr],
+        *,
+        line_indentation: str = "",
     ) -> str:
+        template = self.replacement_source
+        if line_indentation and "\n" in template:
+            first, *rest = template.splitlines(keepends=True)
+            template = first + "".join(
+                f"{line_indentation}{line}" if line.strip() else line
+                for line in rest
+            )
+
         def _substitute(match: re.Match[str]) -> str:
             var = match.group(1)
             bound_node = bindings[var]
@@ -338,7 +348,7 @@ class _CompiledExpressionPattern:
                 return f"({snippet})"
             return snippet
 
-        return _METAVAR_RE.sub(_substitute, self.replacement_source)
+        return _METAVAR_RE.sub(_substitute, template)
 
 
 class _LocalBindingVisitor(ast.NodeVisitor):
@@ -446,14 +456,21 @@ class _ProducerScopedPatternScanner(_PatternScanner):
         return ident is not None and ident in bound_locals
 
 
-class _NameNodeCollector(ast.NodeVisitor):
-    """Collects all `ast.Name` nodes inside a subtree."""
+def _line_indentation_for_offset(source: str, offset: int) -> str:
+    line_start = source.rfind("\n", 0, offset) + 1
+    indent_end = line_start
+    while indent_end < len(source) and source[indent_end] in (" ", "\t"):
+        indent_end += 1
+    return source[line_start:indent_end]
 
-    def __init__(self) -> None:
-        self.nodes: list[ast.Name] = []
 
-    def visit_Name(self, node: ast.Name) -> None:
-        self.nodes.append(node)
+def _expr_span(node: ast.expr) -> tuple[int, int, int, int]:
+    return (
+        node.lineno,
+        node.col_offset,
+        node.end_lineno or node.lineno,
+        node.end_col_offset or node.col_offset,
+    )
 
 
 def _prune_unused_imports_for_matches(
@@ -462,38 +479,20 @@ def _prune_unused_imports_for_matches(
     introduced_names: frozenset[str],
     rationale: str,
 ) -> list[ModuleImportMutation]:
-    replaced_node_ids: set[int] = set()
-    kept_capture_ids: set[int] = set()
-    removed_names: set[str] = set()
-
-    for matched_expr, bindings in matches:
-        for sub in ast.walk(matched_expr):
-            replaced_node_ids.add(id(sub))
-        for bound_expr in bindings.values():
-            for sub in ast.walk(bound_expr):
-                kept_capture_ids.add(id(sub))
-
-    collector = _NameNodeCollector()
-    collector.visit(parsed.module)
-    outside_names: set[str] = set(introduced_names)
-    for node in collector.nodes:
-        node_id = id(node)
-        if node_id in replaced_node_ids and node_id not in kept_capture_ids:
-            removed_names.add(node.id)
-        else:
-            outside_names.add(node.id)
-
-    obsolete = removed_names - outside_names
-    if not obsolete:
-        return []
+    replaced_spans = tuple(_expr_span(expr) for expr, _bindings in matches)
+    kept_capture_spans = tuple(
+        _expr_span(bound_node)
+        for _expr, bindings in matches
+        for bound_node in bindings.values()
+    )
     return [
-        ModuleImportMutation.remove_bound_names(
+        ModuleImportMutation.prune_for_expression_replacements(
             file_path=parsed.file_path,
-            names=names,
-            scope=scope,
+            replaced_spans=replaced_spans,
+            kept_capture_spans=kept_capture_spans,
+            introduced_names=introduced_names,
             rationale=rationale,
         )
-        for scope, names in ModuleImportScope.bound_in(parsed.module, obsolete)
     ]
 
 
@@ -508,88 +507,79 @@ def _end_position(node: ast.stmt) -> tuple[int, int]:
     return node.end_lineno or node.lineno, node.end_col_offset or 0
 
 
-@dataclass(frozen=True)
-class _DeadDeletes:
-    """The `del name` statements a rewrite makes dead: a `del` of one name the replacement
-    reads later in the same scope, which no original code reads after the `del` and nothing
-    rebinds before the replacement reads it. Each one is removed with the rewrite (`pass`
-    where it is its block's only statement); any other `del` stays."""
+def _dead_deletes_index(parsed: ParsedModule) -> ModuleNodeIndex:
+    return parsed.fact(ModuleNodeIndex)
 
-    parsed: ParsedModule
-    geometry: SourceTextGeometry
-    matches: list[_Match]
-    read_names: frozenset[str]
 
-    @property
-    def index(self) -> ModuleNodeIndex:
-        return self.parsed.fact(ModuleNodeIndex)
-
-    def reading_scope(self, expression: ast.expr) -> ast.AST | None:
-        """The scope whose variables the replacement at `expression` reads: its own, past
+def _dead_deletes_reading_scope(parsed: ParsedModule, expression: ast.expr) -> ast.AST | None:
+    """The scope whose variables the replacement at `expression` reads: its own, past
         any comprehension that runs where it is written."""
 
-        scope = self.index.scope_of(expression)
-        while scope is not None and next(EagerComprehension.within((scope,)), None) is not None:
-            scope = self.index.scope_of(scope)
-        return scope
+    scope = _dead_deletes_index(parsed).scope_of(expression)
+    while scope is not None and next(EagerComprehension.within((scope,)), None) is not None:
+        scope = _dead_deletes_index(parsed).scope_of(scope)
+    return scope
 
-    def deletes_of_read_names(self) -> Iterator[tuple[ast.Delete, str]]:
-        """Each `del name` of one name alone, the name one the replacement reads."""
 
-        for deleted in DeleteStatement.within(ast.walk(self.parsed.module)):
-            statement = cast(ast.Delete, deleted)
-            names = [target.id for target in NameExpression.within(statement.targets)]
-            if len(statement.targets) == len(names) == 1 and names[0] in self.read_names:
-                yield statement, names[0]
+def _dead_deletes_deletes_of_read_names(parsed: ParsedModule, read_names: frozenset[str]) -> Iterator[tuple[ast.Delete, str]]:
+    """Each `del name` of one name alone, the name one the replacement reads."""
 
-    def removals(self) -> list[SourceTextSpanReplacement]:
-        replaced: set[int] = set()
-        kept: set[int] = set()
-        for matched, bindings in self.matches:
-            replaced.update(id(sub) for sub in ast.walk(matched))
-            for bound in bindings.values():
-                kept.update(id(sub) for sub in ast.walk(bound))
-        blocks = StatementBlocks.of(self.parsed.module)
-        found: list[SourceTextSpanReplacement] = []
-        for statement, name in self.deletes_of_read_names():
-            scope = self.index.scope_of(statement)
-            after = _end_position(statement)
-            reads = sorted(
-                _position(matched)
-                for matched, _bindings in self.matches
-                if self.reading_scope(matched) is scope and _position(matched) >= after
-            )
-            if not reads:
-                continue
-            original = [
-                node
-                for node in self.index.names(name)
-                if _position(node) > after
-                and (id(node) not in replaced or id(node) in kept)
-                and self.index.binder_of(node, name) is scope
-            ]
-            if any(
-                _position(node) < reads[0] or LoadContextProbe.is_load_context(node.ctx)
-                for node in original
-            ):
-                continue
-            removal = self.removal(statement, blocks)
-            if removal is not None:
-                found.append(removal)
-        return found
+    for deleted in DeleteStatement.within(ast.walk(parsed.module)):
+        statement = cast(ast.Delete, deleted)
+        names = [target.id for target in NameExpression.within(statement.targets)]
+        if len(statement.targets) == len(names) == 1 and names[0] in read_names:
+            yield statement, names[0]
 
-    def removal(self, statement: ast.stmt, blocks: StatementBlocks) -> SourceTextSpanReplacement | None:
-        """The statement's line removed, when the statement is all its line holds."""
 
-        line = self.geometry.source.splitlines()[statement.lineno - 1]
-        if statement.lineno != statement.end_lineno or line.strip() != ast.get_source_segment(
-            self.geometry.source, statement
-        ):
-            return None
-        start, end = self.geometry.line_span_offsets(statement.lineno, statement.lineno)
-        return SourceTextSpanReplacement.from_offsets(
-            start_offset=start, end_offset=end, replacement_source="".join(blocks.emptied(statement)),
+def _dead_deletes_removals(parsed: ParsedModule, geometry: SourceTextGeometry, matches: list[_Match], read_names: frozenset[str]) -> list[SourceTextSpanReplacement]:
+    replaced: set[int] = set()
+    kept: set[int] = set()
+    for matched, bindings in matches:
+        replaced.update(id(sub) for sub in ast.walk(matched))
+        for bound in bindings.values():
+            kept.update(id(sub) for sub in ast.walk(bound))
+    blocks = StatementBlocks.of(parsed.module)
+    found: list[SourceTextSpanReplacement] = []
+    for statement, name in _dead_deletes_deletes_of_read_names(parsed, read_names):
+        scope = _dead_deletes_index(parsed).scope_of(statement)
+        after = _end_position(statement)
+        reads = sorted(
+            _position(matched)
+            for matched, _bindings in matches
+            if _dead_deletes_reading_scope(parsed, matched) is scope and _position(matched) >= after
         )
+        if not reads:
+            continue
+        original = [
+            node
+            for node in _dead_deletes_index(parsed).names(name)
+            if _position(node) > after
+            and (id(node) not in replaced or id(node) in kept)
+            and _dead_deletes_index(parsed).binder_of(node, name) is scope
+        ]
+        if any(
+            _position(node) < reads[0] or LoadContextProbe.is_load_context(node.ctx)
+            for node in original
+        ):
+            continue
+        removal = _dead_deletes_removal(geometry, statement, blocks)
+        if removal is not None:
+            found.append(removal)
+    return found
+
+
+def _dead_deletes_removal(geometry: SourceTextGeometry, statement: ast.stmt, blocks: StatementBlocks) -> SourceTextSpanReplacement | None:
+    """The statement's line removed, when the statement is all its line holds."""
+
+    line = geometry.source.splitlines()[statement.lineno - 1]
+    if statement.lineno != statement.end_lineno or line.strip() != ast.get_source_segment(
+        geometry.source, statement
+    ):
+        return None
+    start, end = geometry.line_span_offsets(statement.lineno, statement.lineno)
+    return SourceTextSpanReplacement.from_offsets(
+        start_offset=start, end_offset=end, replacement_source="".join(blocks.emptied(statement)),
+    )
 
 
 def _imported_binding_names(import_source: str) -> tuple[frozenset[str], bool]:
@@ -727,14 +717,20 @@ class ReplaceExpressionPatternOperation(RepositorySourceReprovedOperation):
                 SourceTextSpanReplacement.from_offsets(
                     start_offset=start,
                     end_offset=end,
-                    replacement_source=compiled.render(geometry, bindings),
+                    replacement_source=compiled.render(
+                        geometry,
+                        bindings,
+                        line_indentation=_line_indentation_for_offset(
+                            geometry.source, start
+                        ),
+                    ),
                 )
                 for expr, bindings in matches
                 for start, end in (geometry.required_node_offsets(expr),)
             ]
             if self.drop_dead_del:
                 replacements.extend(
-                    _DeadDeletes(parsed, geometry, matches, compiled.introduced_names).removals()
+                    _dead_deletes_removals(parsed, geometry, matches, compiled.introduced_names)
                 )
             ordered = sorted(replacements, key=lambda item: (item.start_offset, item.end_offset))
             edits.append(
