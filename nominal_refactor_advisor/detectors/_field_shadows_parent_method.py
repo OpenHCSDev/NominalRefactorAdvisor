@@ -57,7 +57,8 @@ class FieldShadowsParentMethodSite:
             f"`{self.subclass_qualname}.{self.member_name}` ({self.member_kind_label}) "
             f"shadows ancestor {ancestor_kind} `{self.ancestor_qualname}.{self.member_name}` "
             f"(causes `TypeError: ... is not callable` on method dispatch); rename the field "
-            f"or the ancestor method (e.g. `nra codemod rename-member`){suffix}"
+            f"or the ancestor method (`nra codemod rename-member --shadow-only "
+            f"{self.subclass_file_path} {self.subclass_qualname} {self.member_name} <new_name>`){suffix}"
         )
 
     def evidence(self) -> tuple[SourceLocation, ...]:

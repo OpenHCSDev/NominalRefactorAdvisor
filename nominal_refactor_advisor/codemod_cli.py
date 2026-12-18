@@ -150,6 +150,7 @@ from nominal_refactor_advisor.refactors.module_collapse import (
     DeleteDeadModuleOperation,
     InlineThinModuleOperation,
     PruneUnusedImportsOperation,
+    reexport_blocked_unused_imports,
     RetargetReexportsOperation,
     is_package_entry_path,
     module_is_declaration_empty,
@@ -2342,6 +2343,17 @@ class CodemodCliVerb(CodemodArguments, ABC):
         return _CodemodCliExecution(operations=operations, result=result)
 
     @classmethod
+    def emit_post_run_hints(
+        cls,
+        args: argparse.Namespace,
+        result: CodemodExecutionResult,
+        cwd: Path,
+        *,
+        emit: Callable[[str], object] = print,
+    ) -> None:
+        del args, result, cwd, emit
+
+    @classmethod
     def materialize_stdin_argv(
         cls, argv: Sequence[str], args: argparse.Namespace
     ) -> tuple[tuple[str, ...], Path] | None:
@@ -2627,6 +2639,34 @@ class PruneUnusedImportsCodemodVerb(SingleOperationCodemodVerb):
         return prune_unused_imports_operation(
             args.source,
             candidate_names=_split_symbol_list(args.names),
+        )
+
+    @classmethod
+    def emit_post_run_hints(
+        cls,
+        args: argparse.Namespace,
+        result: CodemodExecutionResult,
+        cwd: Path,
+        *,
+        emit: Callable[[str], object] = print,
+    ) -> None:
+        resolved = result.snapshot.resolve_source_paths((args.source,))
+        if not resolved:
+            return
+        source_path = next(iter(resolved))
+        blocked = reexport_blocked_unused_imports(
+            result.snapshot,
+            source_path,
+            candidate_names=_split_symbol_list(args.names),
+        )
+        if not blocked:
+            return
+        names_arg = ",".join(blocked)
+        rel_source = _relative_display(source_path, cwd)
+        emit(
+            f"HINT: kept re-exported unused import(s) {', '.join(blocked)} "
+            f"(imported by downstream consumers); retarget with: "
+            f"nra codemod retarget-reexports {rel_source} --names {names_arg}"
         )
 
 
@@ -4568,6 +4608,7 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
         print(rewrite_line)
     for audit_line in format_string_audit_lines(string_refs, cwd=cwd):
         print(audit_line)
+    verb_cls.emit_post_run_hints(args, result, cwd)
     if result.budget_exhausted:
         print(
             f"BUDGET REACHED: committed {len(operations)} proved stage(s); "
