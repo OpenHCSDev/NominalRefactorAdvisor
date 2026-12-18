@@ -49,6 +49,7 @@ from nominal_refactor_advisor.heavy_run_messages import (
     HeavyRequest,
     code_identity,
 )
+from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.operation_receipts import HeavyOutcome, ReceiptJournal
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
 
@@ -67,6 +68,10 @@ class HeavyRun:
     lock_name: ClassVar[str] = "heavy-run.lock"
     _depth: ClassVar[ContextVar[int]] = ContextVar("nra_heavy_run_depth", default=0)
     """Heavy runs this thread/process is inside: a heavy entry point called within one runs inline."""
+    _operation: ClassVar[ContextVar[OperationIdentity | None]] = ContextVar(
+        "nra_heavy_run_operation",
+        default=None,
+    )
 
     @classmethod
     def lock_path(cls, lock_name: str = lock_name) -> Path:
@@ -79,13 +84,20 @@ class HeavyRun:
         return cls._depth.get() > 0
 
     @classmethod
+    def active_operation(cls) -> OperationIdentity | None:
+        return cls._operation.get()
+
+    @classmethod
     @contextmanager
-    def entered(cls) -> Iterator[None]:
+    def entered(cls, *, operation: OperationIdentity | None = None) -> Iterator[None]:
         """Inside a heavy run already admitted: the server's worker, or the holder of `held`."""
         token = cls._depth.set(cls._depth.get() + 1)
+        op_token = cls._operation.set(operation) if operation is not None else None
         try:
             yield
         finally:
+            if op_token is not None:
+                cls._operation.reset(op_token)
             cls._depth.reset(token)
 
     @classmethod

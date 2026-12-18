@@ -114,7 +114,7 @@ def _run_in_this_process(request: HeavyRequest) -> HeavyAnswer:
     sys.argv = ["nra", *request.argv]
     try:
         os.chdir(request.cwd)
-        with HeavyRun.entered(), ReceiptJournal.default().read_inputs(request.operation).activated():
+        with HeavyRun.entered(operation=request.operation), ReceiptJournal.default().read_inputs(request.operation).activated():
             return HeavyAnswer.capture(request.invoke)
     finally:
         sys.argv = saved_argv
@@ -126,7 +126,7 @@ def _run_in_resident_process(request: HeavyRequest) -> HeavyAnswer:
     with (
         ExecutionWorkingDirectory.activated(request.cwd),
         ExecutionArgv.activated(request.argv),
-        HeavyRun.entered(),
+        HeavyRun.entered(operation=request.operation),
         ReceiptJournal.default().read_inputs(request.operation).activated(),
     ):
         return HeavyAnswer.capture(request.invoke)

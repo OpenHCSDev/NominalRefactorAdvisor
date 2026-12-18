@@ -78,6 +78,9 @@ from nominal_refactor_advisor.codemod_preflight import (
     CodemodOperationPreflightError,
     CodemodPlanPreflightError,
 )
+from nominal_refactor_advisor.cache_paths import advisor_cache_layout
+from nominal_refactor_advisor.heavy_run_client import HeavyRun
+from nominal_refactor_advisor.operation_receipts import ReceiptJournal, RetainedPreviewPatch
 from nominal_refactor_advisor.codemod_runtime import (
     CodemodPlanRoot,
     CodemodPlanDocument,
@@ -5005,6 +5008,35 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
         roots=roots,
     )
     string_refs = string_outcome.remaining_references
+    active_operation = HeavyRun.active_operation()
+    preview_patch_path: Path | None = None
+    dry_run_clean = not result.applied and result.is_clean
+    has_edits = bool(created or modified or deleted)
+    if dry_run_clean and has_edits:
+        preview_label = (
+            operations[0].operation_key()
+            if len(operations) == 1
+            else verb_cls.verb_name
+        )
+        preview_patch = RetainedPreviewPatch.from_sources(
+            operation_label=preview_label,
+            unified_diff=result.unified_diff(),
+            before_sources=result.snapshot.sources_by_file_path,
+            after_sources=result.simulation.simulation.rewritten_sources,
+            created_paths=created,
+            modified_paths=modified,
+            deleted_paths=deleted,
+        )
+        if active_operation is not None:
+            target_patch_path = ReceiptJournal.default().preview_patch_path(active_operation)
+        else:
+            target_patch_path = (
+                advisor_cache_layout.persistent_cache_home()
+                / "preview-patches"
+                / f"{preview_patch.content_digest()[:16]}.json"
+            )
+        preview_patch_path = preview_patch.save(target_patch_path)
+
     if options.json:
         payload: dict[str, object] = {
             "ok": result.is_clean,
@@ -5054,6 +5086,10 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
         if internal_errors:
             payload["internal_error_count"] = len(internal_errors)
             payload["internal_errors"] = [step.to_dict() for step in internal_errors]
+        if preview_patch_path is not None:
+            payload["preview_patch_path"] = str(preview_patch_path)
+        if active_operation is not None:
+            payload["operation"] = active_operation.hex
         if options.diff:
             payload["unified_diff"] = result.unified_diff()
         print(json.dumps(payload, indent=2))
@@ -5113,7 +5149,15 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
                 file=sys.stderr,
             )
     if not result.applied:
-        print("Re-run with --apply to write these edits.")
+        if preview_patch_path is not None:
+            print(f"Saved validated preview patch: {preview_patch_path}")
+        if active_operation is not None and preview_patch_path is not None:
+            print(
+                f"Inspect diff: nra operation {active_operation.hex} --show-diff | "
+                f"Apply without re-proving: nra operation {active_operation.hex} --apply"
+            )
+        else:
+            print("Re-run with --apply to write these edits.")
     if options.diff:
         diff_text = result.unified_diff()
         if diff_text:

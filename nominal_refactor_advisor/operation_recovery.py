@@ -28,6 +28,7 @@ from nominal_refactor_advisor.heavy_run_messages import HeavyAnswer, HeavyReques
 from nominal_refactor_advisor.heavy_run_client import HeavyRunClient, HeavyRunConfig
 from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.operation_receipts import (
+    RetainedPreviewPatch,
     OriginalCapacity,
     ReceiptJournal,
     RunReceipt,
@@ -165,6 +166,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     action = parser.add_mutually_exclusive_group()
     action.add_argument('--show-output', action='store_true', help='Print the recorded CLI output and return its exit code; execute nothing')
     action.add_argument('--show-request', action='store_true', help='Print source generated from the retained request; execute nothing')
+    action.add_argument('--show-diff', action='store_true', help='Print the retained validated preview unified diff; execute nothing')
+    action.add_argument('--apply', action='store_true', help='Apply the retained validated preview patch after verifying every file sha256; execute no proof')
     action.add_argument('--cancel', action='store_true', help='Cancel the original execution and return only with removal/reaping proof; never resubmit')
     action.add_argument('--capacity', action='store_true', help='Read the original endpoint, memory forecast and host reservations; execute nothing')
     parser.add_argument('--wait', type=_wait_seconds, metavar='SECONDS', help='Bound original observation or cancellation to SECONDS; never submit a request')
@@ -178,6 +181,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             arguments.append('--show-output')
         if args.show_request:
             arguments.append('--show-request')
+        if args.show_diff:
+            arguments.append('--show-diff')
+        if args.apply:
+            arguments.append('--apply')
         if args.cancel:
             arguments.append('--cancel')
         if args.capacity:
@@ -192,6 +199,33 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         command[0] = str(owner.python)
         return subprocess.run(command).returncode
+    if args.show_diff:
+        try:
+            patch = RetainedPreviewPatch.load(journal.preview_patch_path(args.operation))
+        except (FileNotFoundError, ValueError, OSError) as error:
+            print(f'nra: {error}', file=sys.stderr, flush=True)
+            return 1
+        if patch.unified_diff:
+            print(
+                patch.unified_diff,
+                end='' if patch.unified_diff.endswith('\n') else '\n',
+                flush=True,
+            )
+        return 0
+    if args.apply:
+        try:
+            patch = RetainedPreviewPatch.load(journal.preview_patch_path(args.operation))
+            created, modified, deleted = patch.apply()
+        except (FileNotFoundError, ValueError, OSError) as error:
+            print(f'nra: {error}', file=sys.stderr, flush=True)
+            return 1
+        print(
+            f'APPLIED retained preview patch from operation {args.operation.hex} '
+            f'({patch.operation_label}): {len(created)} created, '
+            f'{len(modified)} modified, {len(deleted)} deleted',
+            flush=True,
+        )
+        return 0
     with ExitStack() as observation:
         observer_exit = 0
         capacity: OriginalCapacity | None = None
