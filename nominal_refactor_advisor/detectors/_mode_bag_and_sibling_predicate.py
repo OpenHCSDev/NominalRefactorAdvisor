@@ -457,7 +457,8 @@ class RepeatedSiblingPredicateDetector(PerModuleIssueDetector):
                 summary = (
                     f"`{class_symbol}` repeats non-trivial predicate `{display_expr}` across "
                     f"{len(ordered)} sibling methods ({method_names}); extract one shared "
-                    "predicate helper or lift it onto a shared policy base."
+                    f"predicate helper (`nra codemod extract-predicate {module.file_path} "
+                    f"{class_qualname} {display_expr!r} <helper_name>`)."
                 )
                 findings.append(self.build_finding(summary, evidence))
         return findings

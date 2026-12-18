@@ -146,6 +146,9 @@ from nominal_refactor_advisor.refactors.member_delete import DeleteClassMemberOp
 from nominal_refactor_advisor.refactors.member_rename import (
     RenameClassMemberOperation,
 )
+from nominal_refactor_advisor.refactors.extract_predicate import (
+    ExtractPredicateOperation,
+)
 from nominal_refactor_advisor.refactors.module_collapse import (
     DeleteDeadModuleOperation,
     InlineThinModuleOperation,
@@ -1379,6 +1382,23 @@ def prune_unused_imports_operation(
         target=SourceRewriteTarget(file_path=_resolved_posix(source_path)),
         candidate_names=tuple(dict.fromkeys(candidate_names)),
         rationale=rationale,
+    )
+
+
+def extract_predicate_operation(
+    source_path: str | Path,
+    class_qualname: str,
+    predicate_expr: str,
+    helper_name: str,
+    *,
+    method_names: Sequence[str] = (),
+) -> ExtractPredicateOperation:
+    return ExtractPredicateOperation(
+        target=SourceRewriteTarget(file_path=_resolved_posix(source_path)),
+        class_qualname=class_qualname,
+        predicate_expr=predicate_expr,
+        helper_name=helper_name,
+        method_names=tuple(method_names),
     )
 
 
@@ -2667,6 +2687,37 @@ class PruneUnusedImportsCodemodVerb(SingleOperationCodemodVerb):
             f"HINT: kept re-exported unused import(s) {', '.join(blocked)} "
             f"(imported by downstream consumers); retarget with: "
             f"nra codemod retarget-reexports {rel_source} --names {names_arg}"
+        )
+
+
+class ExtractPredicateCodemodVerb(SingleOperationCodemodVerb):
+    verb_name = "extract-predicate"
+    help_text = (
+        "Extract a repeated boolean predicate across sibling methods on one class "
+        "into one named class-local helper preserving argument bindings and short-circuit order"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("source", help="Python module file path containing the class")
+        parser.add_argument("class_name", help="Class name or dotted qualname")
+        parser.add_argument("predicate", help="Python boolean predicate expression to extract")
+        parser.add_argument("helper_name", help="Name of the new class-local predicate helper")
+        parser.add_argument(
+            "--methods",
+            action="append",
+            default=[],
+            help="Optional comma-separated or repeatable sibling method names to rewrite",
+        )
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return extract_predicate_operation(
+            args.source,
+            args.class_name,
+            args.predicate,
+            args.helper_name,
+            method_names=_split_symbol_list(args.methods),
         )
 
 

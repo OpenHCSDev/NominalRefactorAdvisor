@@ -241,3 +241,84 @@ def test_p152_base_classvar_discriminant_or_noop_optout(tmp_path: Path) -> None:
         BaseClassVarDiscriminantOrNoopOptOutDetector(),
     )
     assert len(clean) == 0
+
+
+def test_p148_facade_counts_constructor_assignments_and_inherited_dataclass_fields(
+    tmp_path: Path,
+) -> None:
+    ctor_state = _scan(
+        tmp_path / "ctor_state",
+        {
+            "mod.py": (
+                "class Rows:\n"
+                "    def weight_terms(self, w: object) -> object: return w\n"
+                "    def readings(self, w: object) -> object: return w\n\n"
+                "class DeferredResult:\n"
+                "    def __init__(self, total: object, rows: Rows, weights: object) -> None:\n"
+                "        self.total = total\n"
+                "        self._rows = rows\n"
+                "        self._weights = weights\n"
+                "    def weight_terms(self) -> object:\n"
+                "        return self._rows.weight_terms(self._weights)\n"
+                "    def readings(self) -> object:\n"
+                "        return self._rows.readings(self._weights)\n"
+            )
+        },
+        SingleOwnerPassthroughFacadeDetector(),
+    )
+    assert len(ctor_state) == 1
+    assert "no independent state" not in ctor_state[0].summary
+    assert "`total`" in ctor_state[0].summary
+    assert "`_weights`" in ctor_state[0].summary
+
+    inherited_dc = _scan(
+        tmp_path / "inherited_dc",
+        {
+            "mod.py": (
+                "from dataclasses import dataclass\n\n"
+                "class Engine:\n"
+                "    def start(self) -> None: ...\n"
+                "    def stop(self) -> None: ...\n\n"
+                "@dataclass\n"
+                "class BaseCarrier:\n"
+                "    messages: str\n\n"
+                "@dataclass\n"
+                "class ChildFacade(BaseCarrier):\n"
+                "    engine: Engine\n"
+                "    def run_start(self) -> None:\n"
+                "        self.engine.start()\n"
+                "    def run_stop(self) -> None:\n"
+                "        self.engine.stop()\n"
+            )
+        },
+        SingleOwnerPassthroughFacadeDetector(),
+    )
+    assert len(inherited_dc) == 1
+    assert "no independent state" not in inherited_dc[0].summary
+    assert "`messages`" in inherited_dc[0].summary
+
+    inherited_over_cap = _scan(
+        tmp_path / "inherited_over_cap",
+        {
+            "mod.py": (
+                "from dataclasses import dataclass\n\n"
+                "class Engine:\n"
+                "    def start(self) -> None: ...\n"
+                "    def stop(self) -> None: ...\n\n"
+                "@dataclass\n"
+                "class RichBase:\n"
+                "    a: int\n"
+                "    b: int\n"
+                "    c: int\n\n"
+                "@dataclass\n"
+                "class RichChild(RichBase):\n"
+                "    engine: Engine\n"
+                "    def run_start(self) -> None:\n"
+                "        self.engine.start()\n"
+                "    def run_stop(self) -> None:\n"
+                "        self.engine.stop()\n"
+            )
+        },
+        SingleOwnerPassthroughFacadeDetector(),
+    )
+    assert len(inherited_over_cap) == 0
