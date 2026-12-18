@@ -175,6 +175,11 @@ class CallExpression(ForeignFamily):
 
     members = (ast.Call,)
 
+    func: ast.expr
+    args: list[ast.expr]
+    keywords: list[ast.keyword]
+    lineno: int
+
 
 class ElementComprehension(ForeignFamily):
     """A comprehension yielding one element per item: list, set or generator."""

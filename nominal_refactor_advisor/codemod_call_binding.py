@@ -23,6 +23,7 @@ from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.native_compilation import NativeFunctionExecution
 from nominal_refactor_advisor.product_flow import CompactFunctionDeclaration
+from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from nominal_refactor_advisor.product_flow_authority import (
     PLAIN_CALLABLE_SIGNATURE_AUTHORITY,
     CallableSignatureAuthority,
@@ -1064,12 +1065,14 @@ class ChangedCallBindingProof:
             return False
         return owner_symbol == module_name and call_line < earliest_line
 
-    @staticmethod
     def _require_non_escaping_method_fallback(
+        self,
+        module: ParsedModule,
         resolution: CompactFunctionCallResolution,
         non_escaping_method_names: frozenset[str],
+        call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]],
         error: Exception,
-    ) -> CompactFunctionDeclaration:
+    ) -> tuple[CompactFunctionDeclaration, ...]:
         resolved = resolution.resolved_call
         if resolved is not None:
             declaration = resolved.resolved_target.declaration
@@ -1083,10 +1086,113 @@ class ChangedCallBindingProof:
                     resolution.call.arguments.keywords,
                 )
                 if binding.is_exact:
-                    return declaration
+                    return (declaration,)
+        if non_escaping_method_names:
+            call_node = self._call_node_for_resolution(module, resolution, call_nodes_cache)
+            if call_node is not None:
+                attr = next(AttributeAccess.within((call_node.func,)), None)
+                if attr is not None and attr.attr in non_escaping_method_names:
+                    matching = tuple(
+                        decl
+                        for symbol in self.changed_symbols
+                        if symbol.rsplit(".", 1)[-1] == attr.attr
+                        and (decl := self.after.function_declarations_by_symbol.get(symbol))
+                        is not None
+                    )
+                    if matching and all(
+                        decl.binding_kind.implicit_parameter_count == 1
+                        for decl in matching
+                    ):
+                        try:
+                            for decl in matching:
+                                decl.call_signature.bind(
+                                    resolution.call.arguments.positional,
+                                    resolution.call.arguments.keywords,
+                                ).require_exact()
+                        except ValueError:
+                            pass
+                        else:
+                            return matching
         raise ValueError(
             f"{resolution.context.file_path}:{resolution.call.line}: {error}"
         ) from error
+
+    @staticmethod
+    def _call_node_for_resolution(
+        module: ParsedModule,
+        resolution: CompactFunctionCallResolution,
+        call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]],
+    ) -> ast.Call | None:
+        call_map = call_nodes_cache.get(module.file_path)
+        if call_map is None:
+            call_map = _module_calls_by_line(module.module)
+            call_nodes_cache[module.file_path] = call_map
+        target_span = resolution.call.source_span
+        for call_node in call_map.get(resolution.call.line, ()):
+            if SourceByteSpan.require_node(call_node) == target_span:
+                return call_node
+        return None
+
+    @staticmethod
+    def _is_super_call_node(
+        call_node: ast.Call | CallExpression,
+        bound_names: frozenset[str],
+        changed_leaf_names: frozenset[str],
+    ) -> bool:
+        if "super" in bound_names or "super" in changed_leaf_names:
+            return False
+        name = next(NameExpression.within((call_node.func,)), None)
+        return name is not None and name.id == "super"
+
+    def _resolve_super_method_declarations(
+        self,
+        module: ParsedModule,
+        resolution: CompactFunctionCallResolution,
+        changed_leaf_names: frozenset[str],
+        bound_names_cache: dict[str, frozenset[str]],
+        call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]],
+    ) -> tuple[CompactFunctionDeclaration, ...]:
+        call_node = self._call_node_for_resolution(module, resolution, call_nodes_cache)
+        if call_node is None:
+            return ()
+        attr = next(AttributeAccess.within((call_node.func,)), None)
+        if attr is None:
+            return ()
+        receiver_call = next(CallExpression.within((attr.value,)), None)
+        if receiver_call is None:
+            return ()
+        bound_names = bound_names_cache.get(module.file_path)
+        if bound_names is None:
+            bound_names = _module_bound_names(module.module)
+            bound_names_cache[module.file_path] = bound_names
+        if not self._is_super_call_node(receiver_call, bound_names, changed_leaf_names):
+            return ()
+        owner_symbol = resolution.context.owner_symbol
+        if "." not in owner_symbol:
+            return ()
+        enclosing_class_symbol = owner_symbol.rsplit(".", 1)[0]
+        classes = self.after.class_index.classes_by_symbol
+        ancestors = tuple(
+            symbol
+            for symbol in self.after.class_index.ancestor_symbols(enclosing_class_symbol)
+            if symbol in classes and attr.attr in classes[symbol].member_binding_names
+        )
+        if not ancestors:
+            return ()
+        matched: list[CompactFunctionDeclaration] = []
+        for ancestor in ancestors:
+            decl = self.after.function_declarations_by_symbol.get(f"{ancestor}.{attr.attr}")
+            if decl is None or decl.binding_kind.implicit_parameter_count != 1:
+                return ()
+            try:
+                decl.call_signature.bind(
+                    resolution.call.arguments.positional,
+                    resolution.call.arguments.keywords,
+                ).require_exact()
+            except ValueError:
+                return ()
+            matched.append(decl)
+        return tuple(matched)
 
     def _non_escaping_changed_method_names(
         self,
@@ -1126,22 +1232,25 @@ class ChangedCallBindingProof:
     def _is_provably_unrelated_non_escaping_method_call(
         self,
         module: ParsedModule,
-        line: int,
+        resolution: CompactFunctionCallResolution,
         non_escaping_method_names: frozenset[str],
         call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]],
     ) -> bool:
-        """True when every call on ``line`` statically targets an attribute or name
+        """True when the resolved call statically targets an attribute or name
         outside ``non_escaping_method_names`` and cannot dispatch to a changed method."""
         if not non_escaping_method_names:
             return False
-        call_map = call_nodes_cache.get(module.file_path)
-        if call_map is None:
-            call_map = _module_calls_by_line(module.module)
-            call_nodes_cache[module.file_path] = call_map
-        calls_on_line = call_map.get(line)
-        if not calls_on_line:
-            return False
-        for call_node in calls_on_line:
+        exact = self._call_node_for_resolution(module, resolution, call_nodes_cache)
+        if exact is not None:
+            target_calls: tuple[ast.Call, ...] = (exact,)
+        else:
+            calls_on_line = call_nodes_cache.get(module.file_path, {}).get(
+                resolution.call.line
+            )
+            if not calls_on_line:
+                return False
+            target_calls = calls_on_line
+        for call_node in target_calls:
             attr = next(AttributeAccess.within((call_node.func,)), None)
             if attr is not None:
                 if attr.attr in non_escaping_method_names:
@@ -1261,7 +1370,7 @@ class ChangedCallBindingProof:
                 continue
             if self._is_provably_unrelated_non_escaping_method_call(
                 module,
-                call.line,
+                resolution,
                 non_escaping_method_names,
                 call_nodes_cache,
             ):
@@ -1282,11 +1391,23 @@ class ChangedCallBindingProof:
                     environment, context, call
                 )
             except (TypeError, ValueError) as error:
-                declarations = (
-                    self._require_non_escaping_method_fallback(
-                        resolution, non_escaping_method_names, error
-                    ),
+                super_declarations = self._resolve_super_method_declarations(
+                    module,
+                    resolution,
+                    changed_leaf_names,
+                    bound_names_cache,
+                    call_nodes_cache,
                 )
+                if super_declarations:
+                    declarations = super_declarations
+                else:
+                    declarations = self._require_non_escaping_method_fallback(
+                        module,
+                        resolution,
+                        non_escaping_method_names,
+                        call_nodes_cache,
+                        error,
+                    )
             bound_source_symbols.update(
                 declaration.identity.symbol for declaration in declarations
             )
@@ -1306,6 +1427,7 @@ class ChangedCallBindingProof:
             change
             for change in self.parameter_changes
             if change.symbol not in attribute_escaped_pure_renames
+            and change.symbol.rsplit(".", 1)[-1] not in non_escaping_method_names
         )
         if family_changes:
             self.require_call_family(
