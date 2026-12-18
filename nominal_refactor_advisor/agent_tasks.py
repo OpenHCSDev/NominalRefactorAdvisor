@@ -69,7 +69,7 @@ CHANGE = AgentTaskSection(
         AgentTask("Run a multi-step codemod chain atomically over one parse", "nra codemod chain --plan plan.json --apply --drop-failing"),
         AgentTask("Collapse hollow subclasses, hollow-to-enum, namespace bags, phantom ABCs", "nra codemod collapse-hollow-subclasses | collapse-hollow-to-enum | collapse-namespace-class | collapse-phantom-abc"),
         AgentTask("Push enum switches & shadow enums onto the owning Enum", "nra codemod push-enum-switch | collapse-shadow-enum-strategy"),
-        AgentTask("Collapse hand-copied dataclass converter chains (replace/project_dataclass)", "nra codemod collapse-converter-chain FILE Qualname --apply"),
+        AgentTask("Collapse dataclass converter chains while preserving target constructors", "nra codemod collapse-converter-chain FILE Qualname --apply"),
         AgentTask("Collapse single-caller wrapper/mixin; inline thin or delete dead module", "nra codemod collapse-single-caller-wrapper | collapse-mixin | inline-thin-module | delete-dead-module"),
         AgentTask("Merge structurally parallel classes across files", "nra codemod merge-parallel-classes ..."),
         AgentTask("Fix one finding (any `fix:` line points here)", "nra fix FILE:LINE --apply"),

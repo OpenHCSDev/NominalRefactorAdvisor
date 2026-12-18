@@ -17,7 +17,6 @@ from dataclasses import dataclass, field
 from functools import cached_property
 import gc
 import signal
-import threading
 import json
 import shlex
 from pathlib import Path
@@ -3318,7 +3317,7 @@ class CollapseConverterChainCodemodVerb(SingleOperationCodemodVerb):
     verb_name = "collapse-converter-chain"
     help_text = (
         "Collapse hand-copied dataclass converter chains (`Target(a=src.a, b=src.b, c=src.c, ...)`) "
-        "into `dataclasses.replace` (same type) or `python_introspect.project_dataclass` (cross type)"
+        "into projection that preserves the declared target constructor"
     )
 
     @classmethod
@@ -3339,7 +3338,7 @@ class CollapseConverterChainCodemodVerb(SingleOperationCodemodVerb):
         parser.add_argument(
             "--projector",
             default=None,
-            help="Optional cross-type projector helper as `module.path:function_name` (default: python_introspect:project_dataclass)",
+            help="Optional constructor projector (target, source, **overrides) as `module.path:function_name`",
         )
         parser.add_argument(
             "--line",

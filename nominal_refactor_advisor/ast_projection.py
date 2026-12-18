@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import ast
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import ClassVar, Final, Generic, Self, TypeVar, cast
 
 from nominal_refactor_advisor.declared_family import ForeignAdapter
@@ -13,6 +13,41 @@ from nominal_refactor_advisor.value_expression import (
     CompactValueExpression,
     UnassignedValueExpression,
 )
+
+
+class ForLoopVisitor(ast.NodeVisitor, ABC):
+    """Visit loop nodes in the order supplied by their scope owner."""
+
+    @abstractmethod
+    def _loop_nodes(self, node: ast.For | ast.AsyncFor, /) -> Iterable[ast.AST]: ...
+
+    def visit_For(self, node: ast.For | ast.AsyncFor) -> None:
+        for child in self._loop_nodes(node):
+            self.visit(child)
+
+    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
+        self.visit_For(node)
+
+
+class ComprehensionVisitor(ABC):
+    """Dispatch all standard comprehension forms to their scope owner."""
+
+    @abstractmethod
+    def _visit_comprehension(
+        self, generators: Sequence[ast.comprehension], payloads: Sequence[ast.expr], /
+    ) -> None: ...
+
+    def visit_ListComp(self, node: ast.ListComp) -> None:
+        self._visit_comprehension(node.generators, (node.elt,))
+
+    def visit_SetComp(self, node: ast.SetComp) -> None:
+        self._visit_comprehension(node.generators, (node.elt,))
+
+    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
+        self._visit_comprehension(node.generators, (node.elt,))
+
+    def visit_DictComp(self, node: ast.DictComp) -> None:
+        self._visit_comprehension(node.generators, (node.key, node.value))
 
 
 EXIT_STATEMENT_NODES: Final = (ast.Return, ast.Raise)

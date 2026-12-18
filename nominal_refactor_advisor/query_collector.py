@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import ClassVar
 
@@ -15,7 +15,13 @@ from nominal_refactor_advisor.ast_field_decoders import (
     import_modules,
     optional_values,
 )
-from nominal_refactor_advisor.ast_projection import AstNodeVisitor, ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import (
+    AstNodeVisitor,
+    ComprehensionVisitor,
+    ExpressionReference,
+    ForLoopVisitor,
+    ShallowAstNodeProbe,
+)
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.lexical_scopes import ScopeBindingProjection
 from nominal_refactor_advisor.query_ast_probes import (
@@ -1051,7 +1057,7 @@ class _NestedFunctionDeclaration:
     node: ast.FunctionDef | ast.AsyncFunctionDef
 
 
-class _ReferenceAndFieldCollector(AstNodeVisitor):
+class _ReferenceAndFieldCollector(ForLoopVisitor, ComprehensionVisitor, AstNodeVisitor):
     """Single-pass AST collector for cross-module refs, typed field accesses, calls, rosters, and argv builders."""
 
     @classmethod
@@ -1545,25 +1551,17 @@ class _ReferenceAndFieldCollector(AstNodeVisitor):
             self._pop_type_frame()
         self._loop_depth -= len(generators)
 
-    def _visit_for_loop(self, node: ast.For | ast.AsyncFor) -> None:
-        self.visit(node.iter)
+    def _loop_nodes(self, node: ast.For | ast.AsyncFor) -> Iterable[ast.AST]:
+        yield node.iter
         self._loop_depth += 1
         self._push_type_frame()
         self._bind_loop_target(node.target, node.iter)
-        self.visit(node.target)
+        yield node.target
         self._mark_leading_docstring(node.body)
-        for stmt in node.body:
-            self.visit(stmt)
+        yield from node.body
         self._pop_type_frame()
-        for stmt in node.orelse:
-            self.visit(stmt)
+        yield from node.orelse
         self._loop_depth -= 1
-
-    def visit_For(self, node: ast.For) -> None:
-        self._visit_for_loop(node)
-
-    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
-        self._visit_for_loop(node)
 
     def visit_While(self, node: ast.While) -> None:
         self._loop_depth += 1
@@ -1882,18 +1880,6 @@ class _ReferenceAndFieldCollector(AstNodeVisitor):
         )
         self._record_argv_sequence(node, kind="list_argv")
         self.generic_visit(node)
-
-    def visit_ListComp(self, node: ast.ListComp) -> None:
-        self._visit_comprehension(node.generators, (node.elt,))
-
-    def visit_SetComp(self, node: ast.SetComp) -> None:
-        self._visit_comprehension(node.generators, (node.elt,))
-
-    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
-        self._visit_comprehension(node.generators, (node.elt,))
-
-    def visit_DictComp(self, node: ast.DictComp) -> None:
-        self._visit_comprehension(node.generators, (node.key, node.value))
 
     def visit_Import(self, node: ast.Import) -> None:
         if self._scope_stack:
