@@ -719,6 +719,11 @@ from nominal_refactor_advisor.refactors.generated_binding_history import (
     GitGeneratedBindingRuntime as GitGeneratedBindingRuntime,
     GitGeneratedClassBindingSource as GitGeneratedClassBindingSource,
     GitGeneratorFunction as GitGeneratorFunction,
+    GitLoadedSourceBindingFamily as GitLoadedSourceBindingFamily,
+    GitLoadedSourceBindingSource as GitLoadedSourceBindingSource,
+    RecordedFunctionSource as RecordedFunctionSource,
+    RecordedGitLoadedSourceMove as RecordedGitLoadedSourceMove,
+    ReconcileGitLoadedSourceImportsOperation as ReconcileGitLoadedSourceImportsOperation,
     RecordedGitGeneratedClassMove as RecordedGitGeneratedClassMove,
     ReconcileGitGeneratedClassImportsOperation as ReconcileGitGeneratedClassImportsOperation,
 )
