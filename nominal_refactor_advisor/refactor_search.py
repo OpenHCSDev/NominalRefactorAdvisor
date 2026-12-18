@@ -223,6 +223,10 @@ class SearchMove(SemanticRecord, ABC):
         end state when it is widened."""
         raise NotImplementedError
 
+    def capped_entry(self) -> tuple[CappedMove, ...]:
+        """Return `(self,)` when this move was skipped due to `budget.max_targets`."""
+        return ()
+
     @abstractmethod
     def off_front(self, front: tuple[ScoredMove, ...]) -> tuple[str, ...]:
         """What a report says about this move when it is not on the front."""
@@ -260,6 +264,17 @@ class UnscoredMove(SearchMove):
 
     def off_front(self, front: tuple[ScoredMove, ...]) -> tuple[str, ...]:
         return (f"not played {self.concept}: {self.reason}",)
+
+
+@dataclass(frozen=True)
+class CappedMove(UnscoredMove):
+    """A concept skipped because its live target count exceeded `budget.max_targets`."""
+
+    target_count: int
+    max_targets: int
+
+    def capped_entry(self) -> tuple[CappedMove, ...]:
+        return (self,)
 
 
 @dataclass(frozen=True)
@@ -445,6 +460,24 @@ class SearchTurn(SemanticRecord):
                 key=lambda move: move.front_order,
             )
         )
+
+    @json_report_property()
+    def capped_concepts(self) -> tuple[CappedMove, ...]:
+        """Concepts skipped solely because their live targets exceeded `budget.max_targets`."""
+
+        return tuple(
+            capped for move in self.moves for capped in move.capped_entry()
+        )
+
+    @json_report_property()
+    def frontier_status(self) -> str:
+        """Distinguish an empty frontier with capped concepts from an exhausted subtree."""
+
+        if self.front:
+            return "moves_available"
+        if self.capped_concepts:
+            return "capped_unexplored"
+        return "exhausted"
 
 
 @dataclass(frozen=True)
@@ -1081,8 +1114,11 @@ class RefactorSearch:
         if not targets:
             return UnscoredMove(key, "no targets")
         if targets > self.budget.max_targets:
-            return UnscoredMove(
-                key, f"{targets} targets exceed the per-concept cap of {self.budget.max_targets}"
+            return CappedMove(
+                key,
+                f"{targets} targets exceed the per-concept cap of {self.budget.max_targets}",
+                target_count=targets,
+                max_targets=self.budget.max_targets,
             )
         return None
 

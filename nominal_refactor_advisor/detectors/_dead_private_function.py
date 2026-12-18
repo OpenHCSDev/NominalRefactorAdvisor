@@ -14,6 +14,7 @@ from typing import cast
 import re
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from functools import singledispatch
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import (
@@ -75,11 +76,70 @@ from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 
 
+_TRIVIAL_BASE_NAMES: frozenset[str] = frozenset(
+    {
+        "object",
+        "ABC",
+        "Generic",
+        "NamedTuple",
+        "TypedDict",
+        "Enum",
+        "IntEnum",
+        "StrEnum",
+        "Flag",
+        "IntFlag",
+        "Exception",
+        "BaseException",
+    }
+)
+
+
+@singledispatch
+def _base_class_simple_name(expr: ast.AST) -> str:
+    return ""
+
+
+@_base_class_simple_name.register
+def _(expr: ast.Name) -> str:
+    return expr.id
+
+
+@_base_class_simple_name.register
+def _(expr: ast.Attribute) -> str:
+    return expr.attr
+
+
+@_base_class_simple_name.register
+def _(expr: ast.Subscript) -> str:
+    return _base_class_simple_name(expr.value)
+
+
+def _non_trivial_base_names(bases: Sequence[ast.expr]) -> tuple[str, ...]:
+    names = {
+        simple
+        for base in bases
+        if (simple := _base_class_simple_name(base))
+        and simple not in _TRIVIAL_BASE_NAMES
+    }
+    return tuple(sorted(names))
+
+
 @dataclass(frozen=True)
 class PrivateNameReads:
-    """Private identifier reads (`_*`) collected from one scanned module."""
+    """Private identifier reads (`_*`) and class inheritance headers collected from one scanned module."""
 
     names: frozenset[str]
+    defined_classes: frozenset[str] = frozenset()
+    class_bases: tuple[tuple[str, tuple[str, ...]], ...] = ()
+
+
+@dataclass(frozen=True)
+class _PrivateMethodScanContext:
+    """Joined private-name reads and scanned class inheritance closure for `DeadPrivateMethodDetector`."""
+
+    referenced_names: frozenset[str]
+    defined_classes: frozenset[str]
+    classes_with_external_base: frozenset[str]
 
 
 class _PrivateNameReferenceProbe(ast.NodeVisitor):
@@ -87,6 +147,15 @@ class _PrivateNameReferenceProbe(ast.NodeVisitor):
 
     def __init__(self) -> None:
         self.names: set[str] = set()
+        self.defined_classes: set[str] = set()
+        self.class_bases: list[tuple[str, tuple[str, ...]]] = []
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self.defined_classes.add(node.name)
+        bases = _non_trivial_base_names(node.bases)
+        if bases:
+            self.class_bases.append((node.name, bases))
+        self.generic_visit(node)
 
     def visit_Name(self, node: ast.Name) -> None:
         if node.id.startswith("_"):
@@ -144,16 +213,17 @@ def _is_private_method_candidate(fn: FunctionDefinition) -> bool:
 
 def _collect_private_methods(
     body: Sequence[ast.stmt], prefix: str = ""
-) -> list[tuple[str, FunctionDefinition]]:
-    """Collect direct private method declarations on non-Protocol classes."""
-    found: list[tuple[str, FunctionDefinition]] = []
+) -> list[tuple[str, FunctionDefinition, tuple[str, ...]]]:
+    """Collect direct private method declarations on non-Protocol classes with non-trivial direct bases."""
+    found: list[tuple[str, FunctionDefinition, tuple[str, ...]]] = []
     for cls_node in ClassDefinition.within(body):
         if _is_protocol_class_def(cls_node):
             continue
         qualname = f"{prefix}.{cls_node.name}" if prefix else cls_node.name
+        direct_bases = _non_trivial_base_names(cls_node.bases)
         for fn in FunctionDefinition.within(cls_node.body):
             if _is_private_method_candidate(fn):
-                found.append((qualname, fn))
+                found.append((qualname, fn, direct_bases))
         found.extend(_collect_private_methods(cls_node.body, qualname))
     return found
 
@@ -167,7 +237,11 @@ class DeadPrivateFunctionSiteFamily(ScanSiteFamily[RestatingSite, PrivateNameRea
     def facts(cls, parsed_module: ParsedModule) -> PrivateNameReads:
         probe = _PrivateNameReferenceProbe()
         probe.visit(parsed_module.module)
-        return PrivateNameReads(frozenset(probe.names))
+        return PrivateNameReads(
+            frozenset(probe.names),
+            frozenset(probe.defined_classes),
+            tuple(probe.class_bases),
+        )
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
@@ -197,7 +271,7 @@ class DeadPrivateMethodSiteFamily(ScanSiteFamily[RestatingSite, PrivateNameReads
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         if is_test_module_path(parsed_module.file_path):
             return
-        for class_qualname, fn_node in _collect_private_methods(
+        for class_qualname, fn_node, direct_bases in _collect_private_methods(
             parsed_module.module.body
         ):
             name = fn_node.name
@@ -206,7 +280,7 @@ class DeadPrivateMethodSiteFamily(ScanSiteFamily[RestatingSite, PrivateNameReads
                 cast(ast.stmt, fn_node),
                 f"{class_qualname}.{name}",
                 name,
-                (class_qualname, name),
+                (class_qualname, name, *direct_bases),
             )
 
 
@@ -420,7 +494,7 @@ class DeadPrivateFunctionDetector(
 
 
 class DeadPrivateMethodDetector(
-    ScanJoinedEscapeDetector[RestatingSite, PrivateNameReads, frozenset[str]],
+    ScanJoinedEscapeDetector[RestatingSite, PrivateNameReads, _PrivateMethodScanContext],
     PrimaryEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
     RefactorConcept,
@@ -428,8 +502,43 @@ class DeadPrivateMethodDetector(
     """Unreferenced non-dunder private method (`def _*`) with zero references across the scan."""
 
     module_projection_family = DeadPrivateMethodSiteFamily
-    joined = DeadPrivateFunctionDetector.joined
-    restates = DeadPrivateFunctionDetector.restates
+
+    def joined(
+        self, modules: Sequence[ScanModule[RestatingSite, PrivateNameReads]]
+    ) -> _PrivateMethodScanContext:
+        referenced: set[str] = set()
+        defined: set[str] = set()
+        bases_by_class: dict[str, set[str]] = {}
+        for module in modules:
+            referenced.update(module.facts.names)
+            defined.update(module.facts.defined_classes)
+            for cls_name, bases in module.facts.class_bases:
+                bases_by_class.setdefault(cls_name, set()).update(bases)
+        external: set[str] = {
+            cls_name
+            for cls_name, base_set in bases_by_class.items()
+            if any(base not in defined for base in base_set)
+        }
+        changed = True
+        while changed:
+            changed = False
+            for cls_name, base_set in bases_by_class.items():
+                if cls_name not in external and any(base in external for base in base_set):
+                    external.add(cls_name)
+                    changed = True
+        return _PrivateMethodScanContext(
+            referenced_names=frozenset(referenced),
+            defined_classes=frozenset(defined),
+            classes_with_external_base=frozenset(external),
+        )
+
+    def restates(self, site: RestatingSite, context: _PrivateMethodScanContext) -> bool:
+        if site.group in context.referenced_names:
+            return False
+        for base_name in site.detail[2:]:
+            if base_name not in context.defined_classes or base_name in context.classes_with_external_base:
+                return False
+        return True
 
     restated = RestatedFact(
         fact="The private method has zero references (attribute reads, name loads, imports, or string literals) anywhere in the scanned repository: dead code left behind after refactoring.",
@@ -447,7 +556,7 @@ class DeadPrivateMethodDetector(
     )
 
     def describe(
-        self, sites: Sequence[RestatingSite], context: frozenset[str]
+        self, sites: Sequence[RestatingSite], context: _PrivateMethodScanContext
     ) -> str:
         del context
         listed = _listed(f"`{site.symbol}`" for site in sites)

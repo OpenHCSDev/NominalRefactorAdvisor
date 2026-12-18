@@ -380,8 +380,9 @@ class _MotifClusterRow(_ClusterRow):
             if has_proved_region:
                 spans_preview = ", ".join(self.region_match.member_spans[:3])
                 return (
-                    f"downstream effects=[{eff_label}]; proved shared region ({spans_preview}): "
-                    "one role on parallel paths, unify (Thm 4.7)"
+                    f"downstream effects=[{eff_label}]; candidate shared statement region ({spans_preview}): "
+                    "region match alone does not prove net deletion — verify parent/hooks/state diff "
+                    "and measured net LOC before unifying (Thm 4.7)"
                 )
             if not reached:
                 return (
