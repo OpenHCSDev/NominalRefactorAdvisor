@@ -6501,13 +6501,17 @@ class IncrementalAnalysisCacheResolver:
             in entry.detector_type.compact_projection_families()
             for entry in missing_entries
         )
-        full_repo_families_list: list[type[CollectedFamily]] = [
-            family
-            for entry in missing_entries
-            if not entry.focused_scope_detector
-            for family in entry.detector_type.compact_projection_families()
-            if not self._is_focused_report_local_family(family)
-        ]
+        full_repo_families_list: list[type[CollectedFamily]] = (
+            []
+            if self._skip_bulk_serial_prewarm(module_context)
+            else [
+                family
+                for entry in missing_entries
+                if not entry.focused_scope_detector
+                for family in entry.detector_type.compact_projection_families()
+                if not self._is_focused_report_local_family(family)
+            ]
+        )
         if needs_class_context:
             full_repo_families_list.append(CompactModuleClassProjectionFamily)
         full_repo_families = tuple(dict.fromkeys(full_repo_families_list))
@@ -6532,6 +6536,12 @@ class IncrementalAnalysisCacheResolver:
     def _is_focused_report_local_family(family: type[CollectedFamily]) -> bool:
         return bool(family.focused_report_local_only)
 
+    def _skip_bulk_serial_prewarm(
+        self,
+        module_context: ParsedModuleSet,
+    ) -> bool:
+        return self._analysis_workers <= 1 and len(module_context) >= 128
+
     def _prewarm_focused_detector_families(
         self,
         detector_types: Sequence[type[IssueDetector]],
@@ -6540,7 +6550,7 @@ class IncrementalAnalysisCacheResolver:
         extra_full_context_families: tuple[type[CollectedFamily], ...] = (),
     ) -> None:
         module_context = self._modules
-        if self._analysis_workers <= 1 and len(module_context) >= 128:
+        if self._skip_bulk_serial_prewarm(module_context):
             detector_types = ()
         if not detector_types and not extra_full_context_families:
             return

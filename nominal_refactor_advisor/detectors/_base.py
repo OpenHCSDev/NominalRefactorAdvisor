@@ -1287,11 +1287,10 @@ class CompactModuleProjectionDetectorMixin(
         *,
         same_report_roots: bool,
     ) -> tuple[type[CollectedFamily], ...]:
+        _ = same_report_roots
         if not cls.cache_granularity.is_repository_global:
             return ()
-        if same_report_roots or cls.allows_unfocused_global_shard():
-            return cls.compact_projection_families()
-        return ()
+        return cls.compact_projection_families()
 
     @classmethod
     def report_scope_can_promote(

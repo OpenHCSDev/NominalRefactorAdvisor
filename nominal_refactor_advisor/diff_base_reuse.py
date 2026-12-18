@@ -245,10 +245,24 @@ def carry_forward_pure_compact_detector_findings(
         )
         if diff_modules:
             CollectedFamilyCacheContext.preload_families_batches(diff_modules, families)
+    target_differing_pairs = tuple(
+        pair
+        for pair in differing_pairs
+        if any(
+            module is not None
+            and target_scope.includes_report_file_path(module.resolved_file_path)
+            for module in pair
+        )
+    )
     clean_families = frozenset(
         family
         for family in families
-        if _family_items_match_across_diff(family, differing_pairs)
+        if _family_items_match_across_diff(
+            family,
+            target_differing_pairs
+            if family.focused_report_local_only
+            else differing_pairs,
+        )
     )
     unchanged_ids = frozenset(
         detector_id
