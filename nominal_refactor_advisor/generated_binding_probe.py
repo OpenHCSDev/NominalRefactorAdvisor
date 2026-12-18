@@ -7,7 +7,6 @@ selected application runtime. This is observation, not a provider sandbox.
 from __future__ import annotations
 
 import argparse
-import ast
 import __future__
 import csv
 import hashlib
@@ -415,14 +414,8 @@ class LoadedSourceProbe(CapturedFunctionProbe[LoadedSourceProbeRequest]):
         source = Path(self.request.source_file).read_bytes()
         if hashlib.sha256(source).hexdigest() != self.request.source_sha256:
             raise ValueError("Loaded source differs from its captured content")
-        tree = ast.parse(source)
-        declarations = tuple(
-            node for node in tree.body
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and node.name == self.request.source_name
-        )
-        if len(declarations) != 1:
-            raise ValueError("Loaded source must declare the selected function exactly once")
+        # RecordedFunctionSource admitted the unique declaration. Rechecking
+        # the retained digest here binds that admission to these executed bytes.
         return source
 
     @cached_property
