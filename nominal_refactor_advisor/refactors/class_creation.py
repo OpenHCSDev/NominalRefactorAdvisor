@@ -22,6 +22,7 @@ expression it could not prove.
 from __future__ import annotations
 
 import ast
+from nominal_refactor_advisor.refactors.class_attribute_reads import _AstReadShapeVisitor
 import inspect
 import types
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -3276,70 +3277,178 @@ class CreationReads:
                 case (
                     ast.comprehension(
                         target=ast.Name(id=visited),
-                        ifs=[
-                            ast.Call(
-                                func=ast.Name() as check_fn,
-                                args=[ast.Name(id=tested), filter_expr],
-                                keywords=[],
-                            )
-                        ],
+                        ifs=ifs,
                         is_async=0,
                     ),
-                    ast.GeneratorExp(elt=ast.Name(id=kept), generators=[_])
-                    | ast.ListComp(elt=ast.Name(id=kept), generators=[_])
-                    | ast.SetComp(elt=ast.Name(id=kept), generators=[_]),
-                ) if tested == visited == kept and self.is_builtin(check_fn, "builtins.issubclass"):
+                    ast.GeneratorExp(elt=elt, generators=[_])
+                    | ast.ListComp(elt=elt, generators=[_])
+                    | ast.SetComp(elt=elt, generators=[_]),
+                ) if ifs:
+                    filter_expr, extra_guards = self._extract_subclass_filter_exprs(ifs, visited)
+                    if filter_expr is None:
+                        return False
+                    elt_attrs = self._collect_visited_attrs((elt, *extra_guards), visited)
+                    if elt_attrs is None:
+                        return False
                     owner = self.code.owner
                     if owner is None:
                         return False
                     filter_symbol = self.proof.resolved(owner, filter_expr, self.proof.module_end(owner))
                     if filter_symbol is None:
                         return False
-                    self.proof.require_subclass_walk_kept(filter_symbol, frozenset(), attribute, self)
+                    self.proof.require_subclass_walk_kept(filter_symbol, elt_attrs, attribute, self)
                     return True
             return False
-        match walk:
-            case ast.For(
-                target=ast.Name(id=visited),
-                body=[
-                    ast.If(
-                        test=ast.Call(
-                            func=ast.Name() as check_fn,
-                            args=[ast.Name(id=tested), filter_expr],
-                            keywords=[],
-                        ),
-                        body=if_body,
-                        orelse=[],
-                    )
-                ],
-                orelse=[],
-            ) if tested == visited and self.is_builtin(check_fn, "builtins.issubclass"):
-                pass
-            case _:
-                return False
-        assert isinstance(walk, ast.For)
+        if walk is None:
+            return False
+        for_walk = _AstReadShapeVisitor.for_of(walk)
+        if for_walk is None or for_walk.orelse:
+            return False
+        loop_var = _AstReadShapeVisitor.name_of(for_walk.target)
+        if loop_var is None:
+            return False
+        extracted = self._extract_subclass_loop_body(for_walk.body, loop_var)
+        if extracted is None:
+            return False
+        filter_expr, extra_guards, if_body = extracted
+        if filter_expr is None:
+            return False
         owner = self.code.owner
         if owner is None:
             return False
         filter_symbol = self.proof.resolved(owner, filter_expr, self.proof.module_end(owner))
         if filter_symbol is None:
             return False
-        if (leaked := self._leaked_loop_read(walk, (visited,))) is not None:
+        if (leaked := self._leaked_loop_read(for_walk, (loop_var,))) is not None:
             self.refuse(leaked, "reads what the subclass-filtered MRO walk left behind")
-        read_attrs: set[str] = set()
-        for stmt in if_body:
-            for node in ast.walk(stmt):
-                if isinstance(node, ast.Name) and node.id == visited:
-                    node_parent = self.parents.get(node)
-                    match node_parent:
-                        case ast.Attribute(value=v, attr=attr) if v is node and attr in INTROSPECTION:
-                            return False
-                        case ast.Attribute(value=v, attr=attr) if v is node:
-                            read_attrs.add(attr)
-                        case ast.Call(func=ast.Name() as fn, args=[v], keywords=[]) if v is node and self.is_builtin(fn, "builtins.vars"):
-                            return False
-        self.proof.require_subclass_walk_kept(filter_symbol, frozenset(read_attrs), attribute, self)
+        read_attrs = self._collect_visited_attrs((*extra_guards, *if_body), loop_var)
+        if read_attrs is None:
+            return False
+        self.proof.require_subclass_walk_kept(filter_symbol, read_attrs, attribute, self)
         return True
+
+    def _issubclass_target_expr(self, conjunct: ast.expr, visited: str) -> ast.expr | None:
+        call_parts = _AstReadShapeVisitor.call_of(conjunct)
+        if call_parts is None:
+            return None
+        check_fn, args, keywords = call_parts
+        if keywords or len(args) != 2:
+            return None
+        fn_name = _AstReadShapeVisitor.name_node_of(check_fn)
+        if fn_name is None or _AstReadShapeVisitor.name_of(args[0]) != visited:
+            return None
+        return args[1] if self.is_builtin(fn_name, "builtins.issubclass") else None
+
+    def _extract_subclass_filter_exprs(
+        self,
+        exprs: Sequence[ast.expr],
+        visited: str,
+    ) -> tuple[ast.expr | None, tuple[ast.expr, ...]]:
+        conjuncts: list[ast.expr] = []
+        for expr in exprs:
+            and_vals = _AstReadShapeVisitor.boolop_and_of(expr)
+            if and_vals is not None:
+                conjuncts.extend(and_vals)
+            else:
+                conjuncts.append(expr)
+        filter_expr: ast.expr | None = None
+        extra: list[ast.expr] = []
+        for conjunct in conjuncts:
+            if filter_expr is None:
+                found_target = self._issubclass_target_expr(conjunct, visited)
+                if found_target is not None:
+                    filter_expr = found_target
+                    continue
+            extra.append(conjunct)
+        return (filter_expr, tuple(extra))
+
+    def _extract_subclass_loop_body(
+        self,
+        body: Sequence[ast.stmt],
+        visited: str,
+    ) -> tuple[ast.expr | None, tuple[ast.expr, ...], Sequence[ast.stmt]] | None:
+        """Recognize either `if issubclass(c, Target) [and ...]: ...` or
+        leading `if not issubclass(c, Target): continue` / `if not <role>: continue` guards."""
+
+        extra_guards: list[ast.expr] = []
+        filter_expr: ast.expr | None = None
+        for index, stmt in enumerate(body):
+            if_parts = _AstReadShapeVisitor.if_of(stmt)
+            if if_parts is None:
+                break
+            test, if_body, orelse = if_parts
+            if orelse:
+                break
+            if _AstReadShapeVisitor.is_single_continue(if_body):
+                negated = _AstReadShapeVisitor.unary_not_of(test)
+                if negated is not None:
+                    found, more = self._extract_subclass_filter_exprs((negated,), visited)
+                    if found is not None and filter_expr is None:
+                        filter_expr = found
+                        extra_guards.extend(more)
+                        continue
+                extra_guards.append(test)
+                continue
+            if index == len(body) - 1:
+                found, more = self._extract_subclass_filter_exprs((test,), visited)
+                if found is not None and filter_expr is None:
+                    filter_expr = found
+                    extra_guards.extend(more)
+                    return (filter_expr, tuple(extra_guards), if_body)
+                if filter_expr is not None:
+                    extra_guards.append(test)
+                    return (filter_expr, tuple(extra_guards), if_body)
+            break
+        if filter_expr is not None:
+            return (filter_expr, tuple(extra_guards), body)
+        return None
+
+    def _is_vars_call_on(self, node_parent: ast.AST, target_node: ast.AST) -> bool:
+        call_parts = _AstReadShapeVisitor.call_of(node_parent)
+        if call_parts is None:
+            return False
+        fn, args, kw = call_parts
+        if kw or len(args) != 1:
+            return False
+        if args[0] is not target_node:
+            return False
+        fn_name = _AstReadShapeVisitor.name_node_of(fn)
+        return fn_name is not None and self.is_builtin(fn_name, "builtins.vars")
+
+    def _collect_visited_attrs(
+        self,
+        nodes: Sequence[ast.AST],
+        visited: str,
+    ) -> frozenset[str] | None:
+        read_attrs: set[str] = set()
+        for root in nodes:
+            for node in ast.walk(root):
+                if _AstReadShapeVisitor.name_of(node) != visited:
+                    continue
+                node_parent = self.parents.get(node)
+                if node_parent is None:
+                    continue
+                attr_pair = _AstReadShapeVisitor.attr_of(node_parent)
+                if attr_pair is not None and attr_pair[0] is node:
+                    attr = attr_pair[1]
+                    if attr == "__dict__":
+                        grand = self.parents.get(node_parent)
+                        checked = (
+                            _AstReadShapeVisitor.dict_membership_attr(grand, node_parent)
+                            if grand is not None
+                            else None
+                        )
+                        if checked is not None:
+                            read_attrs.add(checked)
+                            continue
+                        return None
+                    if attr in INTROSPECTION:
+                        return None
+                    read_attrs.add(attr)
+                    continue
+                if self._is_vars_call_on(node_parent, node):
+                    return None
+        return frozenset(read_attrs)
 
     def reversed_type_filtered_dict_walk(self, attribute: ast.Attribute) -> bool:
         """`for base in reversed(cls.__mro__): d.update({k: v for k, v in base.__dict__.items() if isinstance(v, T)})`."""

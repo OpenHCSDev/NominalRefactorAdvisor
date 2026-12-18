@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from nominal_refactor_advisor.codemod_composed_imports import ModuleTree
+
 import ast
 import tomllib
 from abc import ABC, abstractmethod
@@ -690,6 +692,73 @@ class _DirectGitBindingImportsOperation(RecordedBindingImportsOperation):
         )
 
 
+def discover_historical_declaration_moves(
+    snapshot: CodemodSourceSnapshot,
+    *,
+    repository: Path,
+    before_revision: str,
+    after_revision: str = "HEAD",
+) -> tuple[RecordedGitDeclarationMove, ...]:
+    """Inventory imported names missing from their current provider module, confirm
+    they were declared at `before_revision`, and emit unambiguous 1-to-1 moves to
+    their current declaring module in `after_revision`."""
+
+    repo_root = repository.resolve()
+    repo = Repository(repo_root)
+    before_tree = _GitPythonRevision(repo, before_revision)
+    after_tree = _GitPythonRevision(repo, after_revision)
+    current_tree = ModuleTree(snapshot.parsed_modules)
+
+    unresolved_pairs: set[tuple[str, str]] = set()
+    for parsed in snapshot.parsed_modules:
+        for item in current_tree.unresolved(parsed):
+            unresolved_pairs.add((item.module, item.name))
+    if not unresolved_pairs:
+        return ()
+
+    current_owners: dict[str, list[str]] = {}
+    for parsed in snapshot.parsed_modules:
+        module_path = parsed.path.resolve()
+        try:
+            rel_path = module_path.relative_to(repo_root).as_posix()
+        except ValueError:
+            continue
+        if after_tree.module_path_for_import_name(parsed.module_name) != rel_path:
+            continue
+        for declared_name in ModuleSymbolTable.from_parsed_module(parsed).declared_names:
+            current_owners.setdefault(declared_name, []).append(rel_path)
+
+    discovered: list[RecordedGitDeclarationMove] = []
+    for old_module_name, name in sorted(unresolved_pairs):
+        owners = current_owners.get(name, ())
+        if len(owners) != 1:
+            continue
+        before_path = before_tree.module_path_for_import_name(old_module_name)
+        if before_path is None or before_path == owners[0]:
+            continue
+        before_module = GitModuleSource(
+            repository=str(repo_root),
+            revision=before_revision,
+            path=before_path,
+        )
+        if name not in before_module.binding_table().declared_names:
+            continue
+        after_module = GitModuleSource(
+            repository=str(repo_root),
+            revision=after_revision,
+            path=owners[0],
+        )
+        if name not in after_module.binding_table().declared_names:
+            continue
+        discovered.append(
+            RecordedGitDeclarationMove(
+                before=GitDeclarationSource(module=before_module, name=name),
+                after=GitDeclarationSource(module=after_module, name=name),
+            )
+        )
+    return tuple(discovered)
+
+
 @dataclass(frozen=True, kw_only=True)
 class ReconcileGitDeclarationImportsOperation(_DirectGitBindingImportsOperation):
     """Reconcile source declarations; generated or imported names remain invalid."""
@@ -697,6 +766,26 @@ class ReconcileGitDeclarationImportsOperation(_DirectGitBindingImportsOperation)
     moves: tuple[RecordedGitDeclarationMove, ...] = codemod_payload_field(
         PayloadRecordArrayValueCodec(RecordedGitDeclarationMove)
     )
+
+    @classmethod
+    def from_unresolved_imports(
+        cls,
+        snapshot: CodemodSourceSnapshot,
+        *,
+        caller_root: str,
+        repository: Path,
+        before_revision: str,
+        after_revision: str = "HEAD",
+    ) -> ReconcileGitDeclarationImportsOperation:
+        return cls(
+            caller_root=caller_root,
+            moves=discover_historical_declaration_moves(
+                snapshot,
+                repository=repository,
+                before_revision=before_revision,
+                after_revision=after_revision,
+            )
+        )
 
 
 def _reexport_import_step(
