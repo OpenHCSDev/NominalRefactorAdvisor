@@ -20,6 +20,7 @@ All four detectors are 100% structural and generic over any Python codebase:
 from __future__ import annotations
 
 import ast
+import re
 from abc import abstractmethod
 from collections import defaultdict
 from collections.abc import Callable, Sequence
@@ -28,7 +29,15 @@ from enum import Enum, IntEnum, StrEnum
 from pathlib import Path
 from typing import NamedTuple, Protocol
 
-from nominal_refactor_advisor.ast_projection import StatementValues
+from nominal_refactor_advisor.ast_field_decoders import ParameterAnnotations
+from nominal_refactor_advisor.ast_projection import (
+    AstNodeVisitor,
+    CallKeywords,
+    ExpressionReference,
+    LoadContextProbe,
+    StatementValues,
+    single_name_targets,
+)
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
     CollectedFamilyCacheContext,
@@ -226,6 +235,9 @@ class IdenBoundaryModuleProjection(FastSlottedState):
     unit_scope_sites: tuple[UnitScopeConflationSiteRecord, ...]
     reflected_owner_symbols: frozenset[str] = frozenset()
     projected_target_names: frozenset[str] = frozenset()
+    replace_kwarg_writes: tuple[tuple[str, frozenset[str]], ...] = ()
+    class_field_type_names: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    branched_attr_sites: tuple[tuple[str, str, SourceLocation], ...] = ()
 
 
 def _base_simple_name(expr: ast.expr) -> str:
@@ -711,13 +723,193 @@ def _collect_dict_reads_in_function(
     ]
 
 
-def _extract_branched_attr_names(
-    test_expr: ast.expr, file_path: str, out: list[tuple[str, SourceLocation]]
+_TYPING_WRAPPER_NAMES = frozenset(
+    {
+        "None",
+        "Optional",
+        "Union",
+        "Any",
+        "Final",
+        "ClassVar",
+        "Annotated",
+        "Sequence",
+        "Mapping",
+        "MutableMapping",
+        "MutableSequence",
+        "Iterable",
+        "Iterator",
+        "Callable",
+        "Literal",
+        "Tuple",
+        "List",
+        "Dict",
+        "Set",
+        "FrozenSet",
+        "Collection",
+        "Type",
+        "Generic",
+        "Protocol",
+        "Self",
+    }
+)
+_NOMINAL_TYPE_NAME_RE = re.compile(r"\b_?[A-Z][A-Za-z0-9_]*\b")
+_REPLACE_CALL_ARITY: dict[str, int] = {"replace": 1, "_replace": 0}
+
+
+def _is_nominal_type_name(name: str) -> bool:
+    stripped = name.lstrip("_")
+    return bool(stripped) and stripped[0].isupper() and name not in _TYPING_WRAPPER_NAMES
+
+
+def _annotation_type_names(annotation: ast.expr) -> tuple[str, ...]:
+    names = [
+        match
+        for match in _NOMINAL_TYPE_NAME_RE.findall(ast.unparse(annotation))
+        if _is_nominal_type_name(match)
+    ]
+    return tuple(dict.fromkeys(names))
+
+
+def _single_annotation_type(annotation: ast.expr) -> str:
+    names = _annotation_type_names(annotation)
+    return names[0] if len(names) == 1 else ""
+
+
+def _call_result_type_name(expr: ast.expr) -> str:
+    called = ExpressionReference.decoded(expr).called_name
+    if called in ("parse_args", "parse_known_args"):
+        return "Namespace"
+    return called if _is_nominal_type_name(called) else ""
+
+
+def _resolve_expr_type(
+    expr: ast.expr,
+    local_types: dict[str, str],
+    class_attr_types: dict[str, str],
+) -> str:
+    ref = ExpressionReference.decoded(expr)
+    ident = ref.identifier
+    if ident:
+        if ident in local_types:
+            return local_types[ident]
+        return ident if _is_nominal_type_name(ident) else ""
+    chain = ref.attribute_chain or ()
+    if len(chain) == 2 and chain[0] == "self":
+        return class_attr_types.get(chain[1], "")
+    return _call_result_type_name(expr)
+
+
+class _BranchedAttrLoadVisitor(AstNodeVisitor):
+    """Collect loaded attribute accesses inside a branch test expression."""
+
+    def __init__(
+        self,
+        file_path: str,
+        local_types: dict[str, str],
+        class_attr_types: dict[str, str],
+        out: list[tuple[str, str, SourceLocation]],
+    ) -> None:
+        self._file_path = file_path
+        self._local_types = local_types
+        self._class_attr_types = class_attr_types
+        self._out = out
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        is_dunder = node.attr.startswith("__") and node.attr.endswith("__")
+        if not is_dunder and LoadContextProbe.is_load_context(node.ctx):
+            recv_type = _resolve_expr_type(node.value, self._local_types, self._class_attr_types)
+            self._out.append(
+                (node.attr, recv_type, SourceLocation(self._file_path, node.lineno, node.attr))
+            )
+        self.generic_visit(node)
+
+
+class _ScopeBoundaryFactsVisitor(AstNodeVisitor):
+    """Collect local type hints, replace() calls, and branch tests within one scope."""
+
+    def __init__(self, initial_types: dict[str, str]) -> None:
+        self.local_types: dict[str, str] = dict(initial_types)
+        self.calls: list[ast.Call] = []
+        self.branch_tests: list[ast.expr] = []
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        ident = ExpressionReference.decoded(node.target).identifier
+        if ident:
+            ann_type = _single_annotation_type(node.annotation)
+            if ann_type:
+                self.local_types[ident] = ann_type
+        self.generic_visit(node)
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        inferred = _call_result_type_name(node.value)
+        if inferred:
+            for tgt in single_name_targets(node):
+                self.local_types[tgt.id] = inferred
+        self.generic_visit(node)
+
+    def _visit_loop(self, node: ast.For | ast.AsyncFor) -> None:
+        tgt_id = ExpressionReference.decoded(node.target).identifier
+        iter_id = ExpressionReference.decoded(node.iter).identifier
+        if tgt_id and iter_id in self.local_types:
+            self.local_types.setdefault(tgt_id, self.local_types[iter_id])
+        self.generic_visit(node)
+
+    def visit_For(self, node: ast.For) -> None:
+        self._visit_loop(node)
+
+    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
+        self._visit_loop(node)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self.calls.append(node)
+        self.generic_visit(node)
+
+    def visit_If(self, node: ast.If) -> None:
+        self.branch_tests.append(node.test)
+        self.generic_visit(node)
+
+    def visit_IfExp(self, node: ast.IfExp) -> None:
+        self.branch_tests.append(node.test)
+        self.generic_visit(node)
+
+    def visit_While(self, node: ast.While) -> None:
+        self.branch_tests.append(node.test)
+        self.generic_visit(node)
+
+
+def _record_scope_boundary_facts(
+    root_node: ast.AST,
+    file_path: str,
+    initial_types: dict[str, str],
+    class_attr_types: dict[str, str],
+    replace_kwarg_writes: list[tuple[str, frozenset[str]]],
+    branched_attr_sites: list[tuple[str, str, SourceLocation]],
 ) -> None:
-    for node in fast_ast_nodes(test_expr):
-        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
-            if not (node.attr.startswith("__") and node.attr.endswith("__")):
-                out.append((node.attr, SourceLocation(file_path, node.lineno, node.attr)))
+    visitor = _ScopeBoundaryFactsVisitor(initial_types)
+    visitor.visit(root_node)
+    for call in visitor.calls:
+        kw_names = frozenset(CallKeywords.of(call.keywords).names)
+        if not kw_names:
+            continue
+        func_ref = ExpressionReference.decoded(call.func)
+        callee_name = func_ref.terminal_name or ""
+        expected_arity = _REPLACE_CALL_ARITY.get(callee_name)
+        if expected_arity is None or len(call.args) != expected_arity:
+            continue
+        resolved = ""
+        if call.args:
+            resolved = _resolve_expr_type(call.args[0], visitor.local_types, class_attr_types)
+        else:
+            chain = func_ref.attribute_chain or ()
+            if len(chain) == 2:
+                resolved = visitor.local_types.get(chain[0], "")
+        simple = resolved.rpartition(".")[2] if resolved else ""
+        replace_kwarg_writes.append((simple, kw_names))
+    attr_visitor = _BranchedAttrLoadVisitor(
+        file_path, visitor.local_types, class_attr_types, branched_attr_sites
+    )
+    for test_expr in visitor.branch_tests:
+        attr_visitor.visit(test_expr)
 
 
 def _collect_class_info(
@@ -730,6 +922,8 @@ def _collect_class_info(
     carrier_classes: list[CarrierClassRecord],
     class_bool_flags: list[ClassBoolFlagRecord],
     reflected_owner_symbols: set[str],
+    class_field_type_names: list[tuple[str, tuple[str, ...]]],
+    class_attr_types_by_symbol: dict[str, dict[str, str]],
 ) -> bool:
     base_names = {_base_simple_name(base) for base in stmt.bases}
     is_dataclass = _is_dataclass_decorated(stmt.decorator_list)
@@ -741,6 +935,8 @@ def _collect_class_info(
     instance_fields: list[str] = []
     annotated_fields: list[str] = []
     optional_none_fields: set[str] = set()
+    field_type_names: list[str] = []
+    attr_types: dict[str, str] = {}
     uses_reflection = False
 
     for item in stmt.body:
@@ -761,6 +957,10 @@ def _collect_class_info(
             elif not (name.startswith("__") and name.endswith("__")):
                 instance_fields.append(name)
                 annotated_fields.append(name)
+                ann_types = _annotation_type_names(item.annotation)
+                field_type_names.extend(ann_types)
+                if len(ann_types) == 1:
+                    attr_types[name] = ann_types[0]
                 if _is_none_constant(item.value):
                     optional_none_fields.add(name)
         elif isinstance(item, ast.Assign) and len(item.targets) == 1:
@@ -797,6 +997,10 @@ def _collect_class_info(
                 break
     if uses_reflection:
         reflected_owner_symbols.add(class_symbol)
+    if field_type_names:
+        class_field_type_names.append((class_symbol, tuple(dict.fromkeys(field_type_names))))
+    if attr_types:
+        class_attr_types_by_symbol[class_symbol] = attr_types
 
     if is_nominal_record and len(instance_fields) >= _MIN_RECORD_SCHEMA_FIELDS:
         nominal_schemas.append(
@@ -852,13 +1056,20 @@ class IdenBoundaryModuleFamily(CollectedFamily[IdenBoundaryModuleProjection]):
         reflected_class_names: set[str] = set()
         reflected_owner_symbols: set[str] = set()
         projected_target_names: set[str] = set()
-        branched_attr_names: list[tuple[str, SourceLocation]] = []
+        replace_kwarg_writes: list[tuple[str, frozenset[str]]] = []
+        class_field_type_names: list[tuple[str, tuple[str, ...]]] = []
+        class_attr_types_by_symbol: dict[str, dict[str, str]] = {}
+        branched_attr_sites: list[tuple[str, str, SourceLocation]] = []
 
         def visit_body(
             statements: Sequence[ast.stmt],
             class_stack: tuple[str, ...],
             inside_record_class: bool,
         ) -> None:
+            enclosing_sym = (
+                f"{parsed_module.module_name}.{'.'.join(class_stack)}" if class_stack else ""
+            )
+            enclosing_attr_types = class_attr_types_by_symbol.get(enclosing_sym, {})
             for stmt in statements:
                 if isinstance(stmt, ast.ClassDef):
                     next_stack = (*class_stack, stmt.name)
@@ -872,10 +1083,20 @@ class IdenBoundaryModuleFamily(CollectedFamily[IdenBoundaryModuleProjection]):
                         carrier_classes=carrier_classes,
                         class_bool_flags=class_bool_flags,
                         reflected_owner_symbols=reflected_owner_symbols,
+                        class_field_type_names=class_field_type_names,
+                        class_attr_types_by_symbol=class_attr_types_by_symbol,
                     )
                     visit_body(stmt.body, next_stack, is_rec)
                 elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     stmt_nodes = fast_ast_nodes(stmt)
+                    initial_types: dict[str, str] = {}
+                    if enclosing_sym:
+                        initial_types["self"] = enclosing_sym
+                        initial_types["cls"] = enclosing_sym
+                    for param in ParameterAnnotations.of((*stmt.args.posonlyargs, *stmt.args.args, *stmt.args.kwonlyargs)).annotated:
+                        ann_type = _single_annotation_type(param.annotation)
+                        if ann_type:
+                            initial_types[param.arg] = ann_type
                     dict_read_groups.extend(
                         _collect_dict_reads_in_function(
                             stmt, stmt_nodes, parsed_module.file_path, inside_record_class
@@ -887,6 +1108,14 @@ class IdenBoundaryModuleFamily(CollectedFamily[IdenBoundaryModuleProjection]):
                     emission_calls.extend(
                         _collect_emission_calls(stmt, stmt_nodes, parsed_module.file_path)
                     )
+                    _record_scope_boundary_facts(
+                        stmt,
+                        parsed_module.file_path,
+                        initial_types,
+                        enclosing_attr_types,
+                        replace_kwarg_writes,
+                        branched_attr_sites,
+                    )
                     is_init = bool(class_stack) and stmt.name == "__init__"
                     if not is_init:
                         for sub in stmt_nodes:
@@ -896,6 +1125,15 @@ class IdenBoundaryModuleFamily(CollectedFamily[IdenBoundaryModuleProjection]):
                                 for tgt in sub.targets:
                                     if isinstance(tgt, ast.Attribute):
                                         non_init_attr_writes.add(tgt.attr)
+                else:
+                    _record_scope_boundary_facts(
+                        stmt,
+                        parsed_module.file_path,
+                        {},
+                        enclosing_attr_types,
+                        replace_kwarg_writes,
+                        branched_attr_sites,
+                    )
 
         visit_body(parsed_module.module.body, (), False)
 
@@ -907,8 +1145,6 @@ class IdenBoundaryModuleFamily(CollectedFamily[IdenBoundaryModuleProjection]):
                 val = node.value
                 if isinstance(val, str) and val and len(val) <= 64 and " " not in val:
                     string_literals.add(val)
-            elif isinstance(node, (ast.If, ast.IfExp, ast.While)):
-                _extract_branched_attr_names(node.test, parsed_module.file_path, branched_attr_names)
             elif isinstance(node, ast.Call):
                 called = _base_simple_name(node.func)
                 if called in _REFLECTION_CALL_NAMES and node.args:
@@ -936,10 +1172,13 @@ class IdenBoundaryModuleFamily(CollectedFamily[IdenBoundaryModuleProjection]):
                 string_literals=frozenset(string_literals),
                 reflected_class_names=frozenset(reflected_class_names),
                 class_bool_flags=tuple(class_bool_flags),
-                branched_attr_names=tuple(branched_attr_names),
+                branched_attr_names=tuple((attr, loc) for attr, _recv, loc in branched_attr_sites),
                 unit_scope_sites=unit_scope_sites,
                 reflected_owner_symbols=frozenset(reflected_owner_symbols),
                 projected_target_names=frozenset(projected_target_names),
+                replace_kwarg_writes=tuple(replace_kwarg_writes),
+                class_field_type_names=tuple(class_field_type_names),
+                branched_attr_sites=tuple(branched_attr_sites),
             )
         ]
 
@@ -1145,21 +1384,35 @@ class _CarrierFieldBoundaryDetector(_IdenBoundaryDetector):
         class_index: CompactClassFamilyIndex,
         reflected_owner_symbols: frozenset[str],
         reflected_names: frozenset[str],
+        field_type_names_by_symbol: dict[str, tuple[str, ...]],
     ) -> frozenset[str]:
         direct: set[str] = set(reflected_owner_symbols)
+        symbols_by_simple: dict[str, list[str]] = defaultdict(list)
         for sym in class_index.classes_by_symbol:
-            if sym.rpartition(".")[2] in reflected_names:
+            simple = sym.rpartition(".")[2]
+            symbols_by_simple[simple].append(sym)
+            if simple in reflected_names:
                 direct.add(sym)
         if not direct:
             return frozenset()
-        reflected_down: set[str] = set(direct)
-        for sym in direct:
+        effective: set[str] = set(direct)
+        work: list[str] = list(direct)
+        while work:
+            sym = work.pop()
             if sym in class_index.classes_by_symbol:
-                reflected_down.update(class_index.descendant_symbols(sym))
-        effective: set[str] = set(reflected_down)
-        for sym in reflected_down:
-            if sym in class_index.classes_by_symbol:
-                effective.update(class_index.ancestor_symbols(sym))
+                for rel in class_index.descendant_symbols(sym):
+                    if rel not in effective:
+                        effective.add(rel)
+                        work.append(rel)
+                for rel in class_index.ancestor_symbols(sym):
+                    if rel not in effective:
+                        effective.add(rel)
+                        work.append(rel)
+            for type_name in field_type_names_by_symbol.get(sym, ()):
+                for target_sym in symbols_by_simple.get(type_name, ()):
+                    if target_sym not in effective:
+                        effective.add(target_sym)
+                        work.append(target_sym)
         return frozenset(effective)
 
     @staticmethod
@@ -1200,15 +1453,21 @@ class _CarrierFieldBoundaryDetector(_IdenBoundaryDetector):
     ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
         reflected_names: set[str] = set()
         reflected_owner_symbols: set[str] = set()
+        field_type_names_by_symbol: dict[str, tuple[str, ...]] = {}
         for proj in projections:
             reflected_names.update(proj.reflected_class_names)
             reflected_owner_symbols.update(proj.reflected_owner_symbols)
+            for owner_sym, type_names in proj.class_field_type_names:
+                field_type_names_by_symbol[owner_sym] = type_names
         for proj in projections:
             for carrier in proj.carrier_classes:
                 if carrier.uses_reflection or carrier.location.symbol in reflected_names:
                     reflected_owner_symbols.add(carrier.carrier_symbol)
         effective_reflected = self._effective_reflected_symbols(
-            class_index, frozenset(reflected_owner_symbols), frozenset(reflected_names)
+            class_index,
+            frozenset(reflected_owner_symbols),
+            frozenset(reflected_names),
+            field_type_names_by_symbol,
         )
         projected_reads = self._projected_field_reads_by_module(class_index, projections)
         return self._match_carrier_specs(
@@ -1264,6 +1523,7 @@ class DroppedCarrierFieldDetector(_CarrierFieldBoundaryDetector):
         schemas_by_simple_name: dict[str, list[NominalSchemaRecord]] = defaultdict(list)
         opt_none_by_symbol: dict[str, frozenset[str]] = {}
         passed_kwargs_by_record: dict[str, set[str]] = defaultdict(set)
+        untyped_replace_kwargs: set[str] = set()
 
         for proj in projections:
             all_reads.update(proj.attr_load_reads)
@@ -1279,6 +1539,11 @@ class DroppedCarrierFieldDetector(_CarrierFieldBoundaryDetector):
                 opt_none_by_symbol[schema.schema_symbol] = schema.optional_none_fields
             for call in proj.emission_calls:
                 passed_kwargs_by_record[call.record_name].update(call.passed_kwargs)
+            for target_name, kw_names in proj.replace_kwarg_writes:
+                if target_name:
+                    passed_kwargs_by_record[target_name].update(kw_names)
+                else:
+                    untyped_replace_kwargs.update(kw_names)
 
 
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
@@ -1346,12 +1611,16 @@ class DroppedCarrierFieldDetector(_CarrierFieldBoundaryDetector):
                 if len(schemas) != 1:
                     continue
                 schema = schemas[0]
-                populated = passed_kwargs_by_record.get(call.record_name, set())
+                populated: set[str] = set(passed_kwargs_by_record.get(call.record_name, ()))
                 inherited_opt: set[str] = set(schema.optional_none_fields)
                 for anc_sym in class_index.ancestor_symbols(schema.schema_symbol):
                     inherited_opt.update(opt_none_by_symbol.get(anc_sym, ()))
+                    populated.update(passed_kwargs_by_record.get(anc_sym.rpartition(".")[2], ()))
+                for desc_sym in class_index.descendant_symbols(schema.schema_symbol):
+                    populated.update(passed_kwargs_by_record.get(desc_sym.rpartition(".")[2], ()))
+                populated_anywhere = populated | all_writes | untyped_replace_kwargs
                 for opt_field in sorted(inherited_opt):
-                    if opt_field in populated or opt_field in all_writes:
+                    if opt_field in populated_anywhere:
                         continue
                     if opt_field in proj.string_literals:
                         continue
@@ -1444,12 +1713,16 @@ class BooleanCapabilityPatchDetector(_IdenBoundaryDetector):
         in_scope_paths: frozenset[str],
     ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
         flags_by_class: dict[str, dict[str, ClassBoolFlagRecord]] = defaultdict(dict)
-        branch_sites_by_attr: dict[str, list[SourceLocation]] = defaultdict(list)
+        branch_sites_by_attr: dict[str, list[tuple[str, SourceLocation]]] = defaultdict(list)
         for proj in projections:
             for rec in proj.class_bool_flags:
                 flags_by_class[rec.owner_symbol][rec.flag_name] = rec
-            for attr, loc in proj.branched_attr_names:
-                branch_sites_by_attr[attr].append(loc)
+            if proj.branched_attr_sites:
+                for attr, recv_type, loc in proj.branched_attr_sites:
+                    branch_sites_by_attr[attr].append((recv_type, loc))
+            else:
+                for attr, loc in proj.branched_attr_names:
+                    branch_sites_by_attr[attr].append(("", loc))
 
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
         for base_sym in sorted(flags_by_class):
@@ -1459,9 +1732,15 @@ class BooleanCapabilityPatchDetector(_IdenBoundaryDetector):
             base_cls = class_index.classes_by_symbol.get(base_sym)
             if base_cls is None or is_test_module_path(base_cls.file_path):
                 continue
+            family_symbols = {base_sym, *descendants}
+            family_simple_names = {sym.rpartition(".")[2] for sym in family_symbols}
 
             for flag_name, base_flag in sorted(flags_by_class[base_sym].items()):
-                branch_locs = branch_sites_by_attr.get(flag_name, ())
+                branch_locs = [
+                    loc
+                    for recv_type, loc in branch_sites_by_attr.get(flag_name, ())
+                    if recv_type in family_symbols or recv_type in family_simple_names
+                ]
                 if not branch_locs:
                     continue
                 flipped_subs = [
