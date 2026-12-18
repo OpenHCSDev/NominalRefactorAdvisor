@@ -256,6 +256,11 @@ class CompactCallBinding(ABC, Generic[CallValueT]):
     ) -> CompactBoundCallArgument[CallValueT] | None:
         raise NotImplementedError
 
+    @abstractmethod
+    def require_exact(self) -> ExactCompactCallBinding[CallValueT]:
+        """Return this exact binding or raise ValueError for a binding violation."""
+        raise NotImplementedError
+
 
 @dataclass(frozen=True)
 class ExactCompactCallBinding(CompactCallBinding[CallValueT]):
@@ -281,6 +286,9 @@ class ExactCompactCallBinding(CompactCallBinding[CallValueT]):
             None,
         )
 
+    def require_exact(self) -> ExactCompactCallBinding[CallValueT]:
+        return self
+
 
 @dataclass(frozen=True)
 class ViolatedCompactCallBinding(CompactCallBinding[CallValueT]):
@@ -297,6 +305,9 @@ class ViolatedCompactCallBinding(CompactCallBinding[CallValueT]):
     def argument_for(self, parameter_name: str) -> None:
         del parameter_name
         return None
+
+    def require_exact(self) -> ExactCompactCallBinding[CallValueT]:
+        raise ValueError(f"call binding violated: {self.violation_kind.value}")
 
 
 @dataclass(frozen=True)

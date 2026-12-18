@@ -4057,14 +4057,15 @@ class AddParamCodemodVerb(SingleOperationCodemodVerb):
 class IntroduceParamObjectCodemodVerb(SingleOperationCodemodVerb):
     verb_name = "introduce-param-object"
     help_text = (
-        "Convert a free function into a frozen dataclass parameter object + method, "
-        "delete the old free function with zero shims, and rewrite all proved callers"
+        "Convert a free function or Class.method family into a frozen dataclass parameter object "
+        "(supporting overrides, super() calls, and preserved non-promoted --param arguments) "
+        "and rewrite all proved callers"
     )
 
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("target_path", help="Python file declaring the free function")
-        parser.add_argument("function_name", help="Top-level function name to replace")
+        parser.add_argument("target_path", help="Python file declaring the free function or Class.method")
+        parser.add_argument("function_name", help="Top-level function name or Class.method qualname")
         parser.add_argument("class_name", help="Name of the new dataclass parameter object")
         parser.add_argument(
             "--method",
