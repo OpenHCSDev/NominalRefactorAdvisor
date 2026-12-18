@@ -210,6 +210,7 @@ class FacadeCandidateRecord(FastSlottedState):
     delegating_method_count: int
     has_independent_mutable_state: bool
     is_excluded_hierarchy: bool
+    other_state_fields: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -528,6 +529,7 @@ def _extract_facade_candidate(
         delegating_method_count=delegating_count,
         has_independent_mutable_state=has_independent_state,
         is_excluded_hierarchy=False,
+        other_state_fields=tuple(name for name in fields if name != owner_field),
     )
 
 
@@ -1159,7 +1161,9 @@ class SingleOwnerPassthroughFacadeDetector(
             for inst in sm.instantiations:
                 inst_by_name[inst.called_name].append(inst.location)
 
-        eligible: list[tuple[FacadeCandidateRecord, CompactIndexedClass, float]] = []
+        eligible: list[
+            tuple[FacadeCandidateRecord, CompactIndexedClass, float, tuple[str, ...]]
+        ] = []
         facade_owner_by_symbol: dict[str, tuple[str, str]] = {}
         for mod in seal_mods:
             for cand in mod.facade_candidates:
@@ -1180,11 +1184,19 @@ class SingleOwnerPassthroughFacadeDetector(
                 owner_cls = _is_repo_nominal_class(cand.owner_type_name, class_index)
                 if owner_cls is None:
                     continue
+                extra_fields = list(cand.other_state_fields)
+                dc_fields = class_index.standard_dataclass_fields(cand.class_symbol)
+                if dc_fields is not None:
+                    for fname, _owner_sym, _decl in dc_fields:
+                        if fname != cand.owner_field_name and fname not in extra_fields:
+                            extra_fields.append(fname)
+                if 1 + len(extra_fields) > _MAX_FACADE_FIELDS:
+                    continue
                 facade_owner_by_symbol[cand.class_symbol] = (cand.simple_name, owner_cls.symbol)
-                eligible.append((cand, owner_cls, ratio))
+                eligible.append((cand, owner_cls, ratio, tuple(extra_fields)))
 
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
-        for cand, owner_cls, ratio in eligible:
+        for cand, owner_cls, ratio, extra_state_fields in eligible:
             hop_chain: list[str] = [cand.simple_name, owner_cls.simple_name]
             seen_syms: set[str] = {cand.class_symbol, owner_cls.symbol}
             cur_sym = owner_cls.symbol
@@ -1214,11 +1226,16 @@ class SingleOwnerPassthroughFacadeDetector(
             )
             if _path_outside_scope(involved, in_scope_paths):
                 continue
+            if extra_state_fields:
+                extra_list = ", ".join(f"`{name}`" for name in extra_state_fields)
+                state_clause = f"alongside independent state field(s) ({extra_list})"
+            else:
+                state_clause = "with no independent state"
             if is_multi_hop:
                 chain_str = " -> ".join(hop_chain)
                 summary = (
                     f"Multi-hop pass-through chain `{chain_str}`: `{cand.simple_name}` holds "
-                    f"`{cand.owner_field_name}: {cand.owner_type_name}` with no independent state "
+                    f"`{cand.owner_field_name}: {cand.owner_type_name}` {state_clause} "
                     f"({cand.delegating_method_count}/{cand.non_dunder_method_count} methods delegate, "
                     f"{len(call_sites)} call site(s)): collapse intermediate pass-through hop(s) "
                     "directly onto the underlying authority."
@@ -1226,7 +1243,7 @@ class SingleOwnerPassthroughFacadeDetector(
             elif is_high_forwarder_host and len(call_sites) > _MAX_FACADE_CALL_SITES:
                 summary = (
                     f"High-forwarder-ratio pass-through host `{cand.simple_name}` holds "
-                    f"`{cand.owner_field_name}: {cand.owner_type_name}` with no independent state "
+                    f"`{cand.owner_field_name}: {cand.owner_type_name}` {state_clause} "
                     f"({cand.delegating_method_count}/{cand.non_dunder_method_count} methods delegate, "
                     f"{len(call_sites)} call site(s)): fold forwarding methods onto the owner or "
                     "expose the owner directly."
@@ -1234,7 +1251,7 @@ class SingleOwnerPassthroughFacadeDetector(
             else:
                 summary = (
                     f"Pass-through facade `{cand.simple_name}` holds `{cand.owner_field_name}: "
-                    f"{cand.owner_type_name}` with no independent state ({cand.delegating_method_count}/"
+                    f"{cand.owner_type_name}` {state_clause} ({cand.delegating_method_count}/"
                     f"{cand.non_dunder_method_count} methods delegate, {len(call_sites)} call site(s)): "
                     "fold these methods onto the owner or extract a real stateful collaborator."
                 )
