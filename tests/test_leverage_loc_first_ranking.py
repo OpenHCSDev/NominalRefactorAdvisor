@@ -300,3 +300,142 @@ def test_class_dense_module_and_hollow_enum_loc_estimate(tmp_path: Path, capsys)
     hollow_items = [t for t in payload["collapse_targets"] if t["kind"] == "collapse_hollow_to_enum"]
     if hollow_items:
         assert any(t["estimated_net_loc"] <= -10 for t in hollow_items)
+
+
+def test_higher_level_classitis_nuking_passes(tmp_path: Path, capsys) -> None:
+    """Verify all 5 higher-level classitis passes: quotient/newtype, parallel hierarchies, strict nominal, MRO spine, and registry generator."""
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+
+    # 1 + 5: Subclass-per-entry registry base with 14 zero-method attribute-bag subclasses (only 1 isinstance-tested)
+    reg_lines = [
+        "class SpecBase:",
+        "    label: str = ''",
+        "    description: str = ''",
+        "",
+    ]
+    for i in range(14):
+        reg_lines.extend(
+            [
+                f"class Entry{i}Spec(SpecBase):",
+                f"    label = 'entry_{i}'",
+                f"    description = 'desc_{i}'",
+                "",
+            ]
+        )
+    (pkg / "specs.py").write_text("\n".join(reg_lines), encoding="utf-8")
+
+    # Consumer module: only Entry0Spec is isinstance-checked (strict nominal); Entry1Spec is merely constructed (erasure-safe)
+    (pkg / "consumer.py").write_text(
+        """from pkg.specs import Entry0Spec, Entry1Spec
+
+def check(obj: object) -> bool:
+    _ = Entry1Spec()
+    return isinstance(obj, Entry0Spec)
+""",
+        encoding="utf-8",
+    )
+
+    # 1a: Single-field wrapper family (10 subclasses wrapping `value: str`)
+    sf_lines = ["class TokenBase:", "    pass", ""]
+    for i in range(10):
+        sf_lines.extend(
+            [
+                f"class Token{i}Value(TokenBase):",
+                "    value: str = ''",
+                "",
+            ]
+        )
+    (pkg / "tokens.py").write_text("\n".join(sf_lines), encoding="utf-8")
+
+    # 2: Disjoint parallel hierarchies (ActionCommand <-> ActionResult across 7 paired concepts)
+    par_lines = [
+        "class ActionCommand:",
+        "    def run(self) -> str:",
+        "        return ''",
+        "",
+        "class ActionResult:",
+        "    ok: bool = True",
+        "",
+    ]
+    concepts = ("Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot", "Golf", "Hotel", "India", "Juliet")
+    for name in concepts:
+        par_lines.extend(
+            [
+                f"class {name}JobCommand(ActionCommand):",
+                f"    verb = '{name.lower()}'",
+                "    def run(self) -> str:",
+                "        x = self.verb",
+                "        y = x.upper()",
+                "        z = y.strip()",
+                "        return z",
+                "",
+                f"class {name}JobResult(ActionResult):",
+                f"    tag = '{name.lower()}'",
+                "    code: int = 0",
+                "    detail: str = ''",
+                "    note: str = ''",
+                "    status: str = 'ok'",
+                "    extra: str = ''",
+                "    payload: str = ''",
+                "    source: str = ''",
+                "",
+            ]
+        )
+    (pkg / "parallel.py").write_text("\n".join(par_lines), encoding="utf-8")
+
+    # 4: Unreferenced pass-through MRO spine (4 single-child / empty intermediate layers under SpineRoot)
+    spine_lines = [
+        "class SpineRoot:",
+        "    def ping(self) -> int:",
+        "        return 1",
+        "",
+    ]
+    prev = "SpineRoot"
+    for i in range(4):
+        cur = f"SpineMid{i}"
+        spine_lines.extend(
+            [
+                f"class {cur}({prev}):",
+                '    """Pass-through layer.',
+                f"    line 2 for {i}",
+                f"    line 3 for {i}",
+                f"    line 4 for {i}",
+                f"    line 5 for {i}",
+                f"    line 6 for {i}",
+                f"    line 7 for {i}",
+                f"    line 8 for {i}",
+                f"    line 9 for {i}",
+                '    """',
+                "    pass",
+                "",
+            ]
+        )
+        prev = cur
+    spine_lines.extend([f"class SpineLeaf({prev}):", "    pass", ""])
+    (pkg / "spine.py").write_text("\n".join(spine_lines), encoding="utf-8")
+
+    assert run_query_argv(["leverage", "--json", "--limit", "0", str(tmp_path)]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    gens = payload["architectural_generators"]
+
+    # Pass #5 + #3: SpecBase proposes replace_subclass_registry_with_spec_table with strict_nominal_leaf_count == 1
+    spec_gen = next(g for g in gens if g["axis"] == "class_family" and g["label"] == "pkg.specs.SpecBase")
+    assert spec_gen["strict_nominal_leaf_count"] == 1
+    assert spec_gen["proposed_design"]["move"] == "replace_subclass_registry_with_spec_table"
+    assert spec_gen["proposed_design"]["confidence"] >= 0.70
+
+    # Pass #1a: TokenBase proposes collapse_single_field_wrappers_to_newtype
+    tok_gen = next(g for g in gens if g["axis"] == "class_family" and g["label"] == "pkg.tokens.TokenBase")
+    assert tok_gen["proposed_design"]["move"] == "collapse_single_field_wrappers_to_newtype"
+
+    # Pass #2: ActionCommand <-> ActionResult detected as parallel_hierarchy
+    par_gens = [g for g in gens if g["axis"] == "parallel_hierarchy"]
+    assert any("ActionCommand" in g["label"] and "ActionResult" in g["label"] for g in par_gens)
+    assert any(g["proposed_design"]["move"] == "collapse_parallel_hierarchy" for g in par_gens)
+
+    # Pass #4: SpineRoot detected as mro_spine
+    spine_gens = [g for g in gens if g["axis"] == "mro_spine" and g["label"] == "pkg.spine.SpineRoot"]
+    assert spine_gens
+    assert spine_gens[0]["proposed_design"]["move"] == "contract_mro_spine"
