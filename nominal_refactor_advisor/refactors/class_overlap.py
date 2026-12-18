@@ -2781,7 +2781,7 @@ class ComposedAncestry:
             return frozenset()
         if (native := namespace_read_native(symbol)) is not None:
             return native_declared_names(native)
-        declared = frozenset(declaration.name for declaration in self.c3.declared(symbol).body_declarations)
+        declared = self.c3.declared(symbol).body_declaration_names
         if composed:
             if symbol == self.composer.symbol:
                 return declared - self.deleted

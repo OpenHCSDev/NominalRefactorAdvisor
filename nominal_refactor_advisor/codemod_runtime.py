@@ -499,6 +499,19 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
         self.__dict__.pop("product_flow_repository", None)
         object.__setattr__(self, "_retained_product_flow_repository", None)
 
+    def operation_derivation_checkpoint(self) -> frozenset[Hashable]:
+        """Snapshot the currently cached operation-derivation keys for rollback."""
+        return frozenset(self._operation_derivations.keys())
+
+    def evict_operation_derivations_since(
+        self,
+        checkpoint: frozenset[Hashable],
+    ) -> None:
+        """Drop operation derivations cached after `checkpoint` (e.g. a skipped or deferred preflight)."""
+        for key in tuple(self._operation_derivations):
+            if key not in checkpoint:
+                self._operation_derivations.pop(key, None)
+
     def release_transient_caches(
         self,
         *,
@@ -1334,30 +1347,57 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
         )
 
 
+    @staticmethod
+    def _referenced_import_modules_for_parsed(parsed: ParsedModule) -> frozenset[str]:
+        referenced: set[str] = set()
+        identity = parsed.module_path_identity
+        for statement in parsed.fact(ModuleImportStatements).imports:
+            if isinstance(statement, ast.Import):
+                for alias in statement.names:
+                    parts = alias.name.split(".")
+                    for length in range(1, len(parts) + 1):
+                        referenced.add(".".join(parts[:length]))
+            elif isinstance(statement, ast.ImportFrom):
+                resolved = identity.resolve_import_from_module(
+                    imported_module=statement.module,
+                    level=statement.level,
+                )
+                if resolved is None:
+                    continue
+                referenced.add(resolved)
+                for alias in statement.names:
+                    if alias.name != "*":
+                        referenced.add(f"{resolved}.{alias.name}")
+        return frozenset(referenced)
+
+    @cached_property
+    def _referenced_import_modules_by_path(self) -> dict[str, frozenset[str]]:
+        parent = self._parent_snapshot
+        if parent is not None:
+            parent_map = parent._referenced_import_modules_by_path
+            updated = dict(parent_map)
+            current_paths = self._parsed_modules_by_file_path
+            for removed in parent_map.keys() - current_paths.keys():
+                updated.pop(removed, None)
+            for path in self._changed_from_parent:
+                parsed = current_paths.get(path)
+                if parsed is None:
+                    updated.pop(path, None)
+                else:
+                    updated[path] = self._referenced_import_modules_for_parsed(parsed)
+            return updated
+        return {
+            parsed.file_path: self._referenced_import_modules_for_parsed(parsed)
+            for parsed in self.parsed_modules
+        }
+
     @cached_property
     def _all_referenced_import_modules(self) -> frozenset[str]:
         """Every module name (including prefixes and submodule targets) named by any
         import statement anywhere in this snapshot (top-level, guarded, or local)."""
         referenced: set[str] = set()
-        for parsed in self.parsed_modules:
-            identity = parsed.module_path_identity
-            for statement in parsed.fact(ModuleImportStatements).imports:
-                if isinstance(statement, ast.Import):
-                    for alias in statement.names:
-                        parts = alias.name.split(".")
-                        for length in range(1, len(parts) + 1):
-                            referenced.add(".".join(parts[:length]))
-                elif isinstance(statement, ast.ImportFrom):
-                    resolved = identity.resolve_import_from_module(
-                        imported_module=statement.module,
-                        level=statement.level,
-                    )
-                    if resolved is None:
-                        continue
-                    referenced.add(resolved)
-                    for alias in statement.names:
-                        if alias.name != "*":
-                            referenced.add(f"{resolved}.{alias.name}")
+        for names in self._referenced_import_modules_by_path.values():
+            referenced.update(names)
         return frozenset(referenced)
 
     @cached_property
