@@ -7,6 +7,7 @@ import dis
 import hashlib
 import inspect
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
@@ -16,7 +17,7 @@ from weakref import WeakValueDictionary
 
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
-    IntegerPayloadValueCodec,
+    RequiredIntegerPayloadValueCodec,
     RequiredStringPayloadValueCodec,
     codemod_payload_field,
 )
@@ -39,10 +40,24 @@ class SourceOperandOrigin(CodemodPayloadRecord):
     factory_sha256: str = codemod_payload_field(RequiredStringPayloadValueCodec())
     factory_qualname: str = codemod_payload_field(RequiredStringPayloadValueCodec())
     parameter: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    line: int = codemod_payload_field(IntegerPayloadValueCodec())
-    column: int = codemod_payload_field(IntegerPayloadValueCodec())
-    end_line: int = codemod_payload_field(IntegerPayloadValueCodec())
-    end_column: int = codemod_payload_field(IntegerPayloadValueCodec())
+    line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
+    column: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
+    end_line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
+    end_column: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
+
+    def require_literal_provenance(self, related: Callable[[str], bool]) -> None:
+        """An unscanned wrapper cannot hide an unresolved source dependency."""
+        document = _OriginalSourceDocument.current(Path(self.file_path))
+        argument = document.arguments.get((self.line, self.end_line, self.column, self.end_column))
+        if argument is None:
+            raise NeedsInput("Source operand needs its original argument expression", NeededInput.PROOF)
+        literals = tuple(
+            node for node in ast.walk(argument)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and related(node.value)
+        )
+        if not literals:
+            raise NeedsInput("Source operand needs def-use provenance before rewriting related literals", NeededInput.PROOF)
+        self.retained_nodes(self.file_path, document.source.decode("utf-8"), literals)
 
     def retained_nodes(
         self,
@@ -121,7 +136,15 @@ class _OriginalSourceDocument:
         return result
 
     @cached_property
-    def positions(self) -> dict[tuple[str, int, bytes], dict[int, dis.Positions]]:
+    def arguments(self) -> dict[tuple[int, int | None, int, int | None], ast.expr]:
+        return {
+            (argument.lineno, argument.end_lineno, argument.col_offset, argument.end_col_offset): argument
+            for call in self.calls.values()
+            for argument in (*call.args, *(keyword.value for keyword in call.keywords))
+        }
+
+    @cached_property
+    def positions(self) -> dict[tuple[str, int, bytes], dict[int, dis.Positions | None]]:
         return {
             key: {item.offset: item.positions for item in dis.get_instructions(code, show_caches=True)}
             for key, code in self.scopes.items()
@@ -152,8 +175,7 @@ def source_operand_origins(function: object) -> tuple[SourceOperandOrigin, ...]:
         raise NeedsInput("Source operand capture needs the original caller", NeededInput.PROOF)
     path = Path(caller.f_code.co_filename)
     if not path.is_file():
-        # An interactive/generated caller supplies no physical recipe to edit.
-        return ()
+        raise NeedsInput("Source operand capture needs the original physical caller source", NeededInput.PROOF)
     path = path.resolve()
     document = _OriginalSourceDocument.current(path)
     document.require_code(caller.f_code)

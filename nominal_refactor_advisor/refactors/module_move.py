@@ -4121,6 +4121,8 @@ class _ModuleIdentityStrings:
         embedded = _EmbeddedImportFrom(self.source_module_name)
         may_mention = self._source_filter()
         may_mention_value = self._string_value_filter()
+        for origin in self.source_inputs:
+            origin.require_literal_provenance(may_mention_value)
         edits: list[NominalSourceEdit] = []
         for source_file, parsed in FilesReachingModule(context, self.source_module_name):
             file_path = source_file.file_path
