@@ -3165,8 +3165,17 @@ _ARCH_FAMILY_MIN_THIN_LOC = 120
 _ARCH_FAMILY_MIN_DUP_METHODS = 4
 
 
+@dataclass(frozen=True, kw_only=True)
+class _NominalLeafSplit(QueryPayload):
+    """Thin-leaf nominal-use split shared by class-family generators and bypass roots."""
+
+    zero_nominal_leaf_count: int = 0
+    zero_nominal_leaf_loc: int = 0
+    nominal_contract_leaf_count: int = 0
+
+
 @dataclass(frozen=True)
-class ArchitecturalGeneratorRow(QueryPayload):
+class ArchitecturalGeneratorRow(_NominalLeafSplit):
     """Rolled-up high-LOC architectural lever across a subsystem, cross-layer axis, or class family."""
 
     axis: str
@@ -3179,7 +3188,7 @@ class ArchitecturalGeneratorRow(QueryPayload):
 
 
 @dataclass(frozen=True)
-class BypassRoot(QueryPayload):
+class BypassRoot(_NominalLeafSplit):
     base: str
     leaves: tuple[BypassLeaf, ...]
     subclass_count: int = 0
@@ -3190,6 +3199,30 @@ class BypassRoot(QueryPayload):
 
     def to_payload(self) -> dict[str, object]:
         return super().to_payload() | {"leaf_pairs": len(self.leaves)}
+
+
+def _has_external_nominal_use(
+    index: RepositoryQueryIndex,
+    cls_rec: QueryClassRecord,
+    cache: dict[str, bool],
+) -> bool:
+    """True when `cls_rec` is subclassed, type-tested, or referenced outside its defining module."""
+    cached = cache.get(cls_rec.fqn)
+    if cached is not None:
+        return cached
+    if index.all_subclasses(cls_rec.fqn):
+        cache[cls_rec.fqn] = True
+        return True
+    sub_path = str(index.module_source_path(cls_rec.owner_module))
+    has_nominal = False
+    for ref_path, ref_line, _scope, role, _expr in index.references_to(cls_rec.fqn, short_name=""):
+        if ref_path == sub_path and cls_rec.start_line <= ref_line <= cls_rec.stop_line:
+            continue
+        if role == "type_test" or (role == "reference" and ref_path != sub_path):
+            has_nominal = True
+            break
+    cache[cls_rec.fqn] = has_nominal
+    return has_nominal
 
 
 def _is_non_dunder_method(member: tuple[object, ...]) -> bool:
@@ -3222,6 +3255,7 @@ def _collect_family_tax_and_bypasses(
     """Measure per-base nominal tax and IMPL-13 bypasses in one pass over indexed hierarchies."""
     roots: list[BypassRoot] = []
     family_generators: list[ArchitecturalGeneratorRow] = []
+    nominal_use_cache: dict[str, bool] = {}
     for cls_rec in index.classes_by_fqn.values():
         subclasses = index.all_subclasses(cls_rec.fqn)
         if len(subclasses) < 3:
@@ -3238,6 +3272,9 @@ def _collect_family_tax_and_bypasses(
         total_loc = 0
         thin_count = 0
         thin_loc = 0
+        zero_nominal_count = 0
+        zero_nominal_loc = 0
+        nominal_contract_count = 0
         digest_counts: Counter[tuple[str, str]] = Counter()
         for sub in scoped_subs:
             sub_loc = max(sub.stop_line - sub.start_line + 1, 1)
@@ -3246,18 +3283,31 @@ def _collect_family_tax_and_bypasses(
             if sub_loc <= _THIN_LEAF_MAX_LOC and non_dunder_methods <= 1:
                 thin_count += 1
                 thin_loc += sub_loc
+                if _has_external_nominal_use(index, sub, nominal_use_cache):
+                    nominal_contract_count += 1
+                else:
+                    zero_nominal_count += 1
+                    zero_nominal_loc += sub_loc
             for mname, digest in sub.method_digests:
                 digest_counts[(mname, digest)] += 1
         dup_copies = sum(count - 1 for count in digest_counts.values() if count > 1)
 
         if (
-            (thin_count >= _ARCH_FAMILY_MIN_THIN_LEAVES and thin_loc >= _ARCH_FAMILY_MIN_THIN_LOC)
+            (zero_nominal_count >= _ARCH_FAMILY_MIN_THIN_LEAVES and zero_nominal_loc >= _ARCH_FAMILY_MIN_THIN_LOC)
             or dup_copies >= _ARCH_FAMILY_MIN_DUP_METHODS
         ):
+            pct_zero = (100 * zero_nominal_count // thin_count) if thin_count else 0
+            thin_detail = (
+                f"{thin_count} thin <={_THIN_LEAF_MAX_LOC}L = {thin_loc}L "
+                f"({zero_nominal_count} = {zero_nominal_loc}L w/ 0 ext nominal use [{pct_zero}%], "
+                f"{nominal_contract_count} typed/tested)"
+                if thin_count
+                else f"0 thin <={_THIN_LEAF_MAX_LOC}L"
+            )
             parts = [
                 f"{len(scoped_subs)} subclasses",
                 f"{total_loc}L total",
-                f"{thin_count} thin <={_THIN_LEAF_MAX_LOC}L = {thin_loc}L",
+                thin_detail,
             ]
             if dup_copies:
                 parts.append(f"{dup_copies} dup method copies")
@@ -3265,13 +3315,16 @@ def _collect_family_tax_and_bypasses(
                 ArchitecturalGeneratorRow(
                     axis="class_family",
                     label=cls_rec.fqn,
-                    estimated_loc=max(thin_loc, dup_copies * 8),
-                    item_count=thin_count,
+                    estimated_loc=max(zero_nominal_loc, dup_copies * 8),
+                    item_count=zero_nominal_count,
                     class_count=len(scoped_subs),
                     breakdown=", ".join(parts),
                     next_command=MroQueryVerb.example_command(
                         targets=(cls_rec.fqn,), root_override=str(index.root),
                     ),
+                    zero_nominal_leaf_count=zero_nominal_count,
+                    zero_nominal_leaf_loc=zero_nominal_loc,
+                    nominal_contract_leaf_count=nominal_contract_count,
                 )
             )
 
@@ -3293,6 +3346,9 @@ def _collect_family_tax_and_bypasses(
                     total_subclass_loc=total_loc,
                     thin_leaf_count=thin_count,
                     thin_leaf_loc=thin_loc,
+                    zero_nominal_leaf_count=zero_nominal_count,
+                    zero_nominal_leaf_loc=zero_nominal_loc,
+                    nominal_contract_leaf_count=nominal_contract_count,
                     dup_method_copies=dup_copies,
                 )
             )
@@ -6041,9 +6097,14 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             for root in shown.take(bypasses):
                 examples = ", ".join(leaf.leaf for leaf in root.leaves[:3])
                 dup_note = f", {root.dup_method_copies} dup method copies" if root.dup_method_copies else ""
+                zero_note = (
+                    f" [{root.zero_nominal_leaf_count} = {root.zero_nominal_leaf_loc}L w/ 0 ext nominal use]"
+                    if root.thin_leaf_count
+                    else ""
+                )
                 tax_note = (
                     f" ({root.subclass_count} subclasses, {root.total_subclass_loc}L total, "
-                    f"{root.thin_leaf_count} thin <={_THIN_LEAF_MAX_LOC}L = {root.thin_leaf_loc}L{dup_note})"
+                    f"{root.thin_leaf_count} thin <={_THIN_LEAF_MAX_LOC}L = {root.thin_leaf_loc}L{zero_note}{dup_note})"
                     if root.subclass_count
                     else ""
                 )
