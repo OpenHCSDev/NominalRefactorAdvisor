@@ -347,11 +347,11 @@ class GitGeneratedClassBindingSource(GitObservedBindingSource):
         return self.producer.name
 
 
-@dataclass(frozen=True)
-class GitFactoryReturnBindingSource(GitObservedBindingSource):
-    namespace: GitModuleSource = codemod_payload_field(PayloadRecordValueCodec(GitModuleSource))
-    family: GitFactoryReturnBindingFamily = codemod_payload_field(PayloadRecordValueCodec(GitFactoryReturnBindingFamily))
-    name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+class NamespaceGeneratorBindingMixin:
+    """Published namespace and generator identity of an observed binding."""
+
+    namespace: GitModuleSource
+    family: GitBindingWitnessFamily
 
     @property
     def module(self) -> GitModuleSource:
@@ -367,7 +367,20 @@ class GitFactoryReturnBindingSource(GitObservedBindingSource):
 
 
 @dataclass(frozen=True)
-class GitLoadedSourceBindingSource(GitObservedBindingSource):
+class GitFactoryReturnBindingSource(
+    NamespaceGeneratorBindingMixin,
+    GitObservedBindingSource,
+):
+    namespace: GitModuleSource = codemod_payload_field(PayloadRecordValueCodec(GitModuleSource))
+    family: GitFactoryReturnBindingFamily = codemod_payload_field(PayloadRecordValueCodec(GitFactoryReturnBindingFamily))
+    name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+
+
+@dataclass(frozen=True)
+class GitLoadedSourceBindingSource(
+    NamespaceGeneratorBindingMixin,
+    GitObservedBindingSource,
+):
     namespace: GitModuleSource = codemod_payload_field(PayloadRecordValueCodec(GitModuleSource))
     family: GitLoadedSourceBindingFamily = codemod_payload_field(PayloadRecordValueCodec(GitLoadedSourceBindingFamily))
     name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
@@ -375,18 +388,6 @@ class GitLoadedSourceBindingSource(GitObservedBindingSource):
     def __post_init__(self) -> None:
         if self.name != self.family.source.name:
             raise ValueError("Loaded source witness must select its captured function")
-
-    @property
-    def module(self) -> GitModuleSource:
-        return self.namespace
-
-    @property
-    def producer_name(self) -> str:
-        return self.family.generator.qualname
-
-    @property
-    def producer_module(self) -> GitModuleSource:
-        return self.family.generator.module
 
 
 class RecordedObservedBindingMove(CodemodPayloadRecord):

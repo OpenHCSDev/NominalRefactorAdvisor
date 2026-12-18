@@ -6072,6 +6072,9 @@ class CreateMixinOperation(RelocationStep, RepositorySourceReprovedOperation):
         if self.home_module is None or not self.composers:
             return None
         mixin = self.declared(self.creation(snapshot))
+        home = snapshot.module_import_graph.unique_source_file_for_module_name(self.home_module)
+        if home is not None and home.file_path == mixin.file_path:
+            return None
         return relocation_to(snapshot, mixin, self.home_module, self.moved_with(snapshot, mixin))
 
     def moved_with(
