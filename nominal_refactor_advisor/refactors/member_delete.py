@@ -17,6 +17,7 @@ construction whose positional arguments reach the field and would shift.
 from __future__ import annotations
 
 import ast
+import textwrap
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from functools import cached_property
@@ -206,6 +207,7 @@ class DeletedMember(FamilyMember):
 
         yield from self.attribute_reads()
         yield from self.string_reads()
+        yield from self.embedded_code_reads()
         yield from self.class_scope_reads()
         yield from self.positional_shifts()
 
@@ -308,6 +310,28 @@ class DeletedMember(FamilyMember):
             for constant in self.spellings(parsed):
                 yield RemainingRead(parsed.file_path, constant.lineno, f"reads the enum member by its name {self.member_name!r}")
 
+
+    def embedded_code_reads(self) -> Iterator[RemainingRead]:
+        """Embedded Python code strings (such as subprocess ``-c`` scripts) that reference
+        the removed member by attribute access or dynamic attribute lookup."""
+
+        reachable = self._family_reachable_file_paths
+        for parsed in self.snapshot.parsed_modules:
+            if reachable is not None and parsed.file_path not in reachable:
+                continue
+            if self.member_name not in parsed.source:
+                continue
+            for constant in parsed.fact(ModuleNodeIndex).string_constants:
+                raw = str(constant.value)
+                if constant in self.vanishing or self.member_name not in raw:
+                    continue
+                if _embedded_code_references_member(raw, self.member_name):
+                    yield RemainingRead(
+                        parsed.file_path,
+                        constant.lineno,
+                        f"embedded Python string references {self.member_name!r}",
+                        proven=False,
+                    )
     def class_scope_reads(self) -> Iterator[RemainingRead]:
         """A declaring class body that reads the member in its own scope, or binds it other
         than by a declaration the deletion removes."""
@@ -411,3 +435,41 @@ class DeleteClassMemberOperation(RepositorySourceReprovedOperation):
                 rationale=rationale,
             ))
         return tuple(edits)
+
+
+class _EmbeddedMemberReferenceVisitor(ast.NodeVisitor):
+    """AST visitor detecting attribute or dynamic-lookup references inside embedded Python strings."""
+
+    def __init__(self, member_name: str) -> None:
+        self.member_name = member_name
+        self.found = False
+        self._lookup_name_nodes: set[ast.AST] = set()
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if node.attr == self.member_name:
+            self.found = True
+            return
+        self.generic_visit(node)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self._lookup_name_nodes.update(name_arguments(node))
+        self.generic_visit(node)
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        if node in self._lookup_name_nodes and node.value == self.member_name:
+            self.found = True
+
+
+def _embedded_code_references_member(raw: str, member_name: str) -> bool:
+    if "." not in raw and "(" not in raw:
+        return False
+    snippet = textwrap.dedent(raw).strip()
+    if not snippet:
+        return False
+    try:
+        tree = ast.parse(snippet)
+    except SyntaxError:
+        return False
+    visitor = _EmbeddedMemberReferenceVisitor(member_name)
+    visitor.visit(tree)
+    return visitor.found
