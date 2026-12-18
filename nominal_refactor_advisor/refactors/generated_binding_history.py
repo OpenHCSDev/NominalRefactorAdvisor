@@ -1,0 +1,341 @@
+"""Reconcile observed generated exports without weakening declaration history."""
+
+from __future__ import annotations
+
+import hashlib
+import inspect
+import subprocess
+from abc import ABC, abstractmethod
+from dataclasses import asdict, dataclass
+from functools import cached_property
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from nominal_refactor_advisor import generated_binding_probe
+from nominal_refactor_advisor.audit.repository import Repository
+from nominal_refactor_advisor.codemod_payload import (
+    CodemodPayloadRecord,
+    PayloadRecordArrayValueCodec,
+    PayloadRecordValueCodec,
+    RequiredIntegerPayloadValueCodec,
+    RequiredStringPayloadValueCodec,
+    codemod_payload_field,
+)
+from nominal_refactor_advisor.generated_binding_probe import (
+    BindingProbeInputs,
+    BindingProbeRequest,
+    FactoryReturnProbeRequest,
+    GeneratedBindingObservation,
+    GeneratedBindingProbeRequest,
+    ImportedModuleSource,
+)
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from nominal_refactor_advisor.refactors.module_history import (
+    GitDeclarationSource,
+    GitModuleSource,
+    RecordedBindingImportsOperation,
+    RecordedGitBindingCutover,
+)
+from nominal_refactor_advisor.runtime_install import RuntimeBuildSettings
+
+
+@dataclass(frozen=True)
+class GitGeneratorFunction(CodemodPayloadRecord):
+    """An owned function scope, including nested scopes, at an immutable commit."""
+
+    module: GitModuleSource = codemod_payload_field(PayloadRecordValueCodec(GitModuleSource))
+    qualname: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+
+    def __post_init__(self) -> None:
+        functions = tuple(
+            ".".join(scope.names)
+            for scope in self.module.parsed_module().syntax_index.scopes
+            if scope.owner_node_index in scope.function_node_indices
+        )
+        if functions.count(self.qualname) != 1:
+            raise ValueError(f"Recorded generator scope {self.qualname!r} is not uniquely declared")
+        root_name = self.qualname.partition(".")[0]
+        if functions.count(root_name) != 1:
+            raise ValueError("Generator observation requires an owned module-level function root")
+        GitDeclarationSource(self.module, root_name)
+
+
+@dataclass(frozen=True)
+class GitBindingInitializer(CodemodPayloadRecord):
+    """An explicit startup call rooted in an immutable owned declaration."""
+
+    declaration: GitDeclarationSource = codemod_payload_field(PayloadRecordValueCodec(GitDeclarationSource))
+    qualname: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+
+    def __post_init__(self) -> None:
+        if self.qualname.partition(".")[0] != self.declaration.name:
+            raise ValueError("Initializer must be rooted in its owned source declaration")
+
+
+def _imported_source(source: GitModuleSource, path: Path, calls: tuple[str, ...] = ()) -> ImportedModuleSource:
+    module = source.parsed_module()
+    return ImportedModuleSource(
+        module.module_name, str(path), hashlib.sha256(module.source.encode()).hexdigest(), calls
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class GitBindingWitnessFamily(CodemodPayloadRecord, ABC):
+    generator: GitGeneratorFunction = codemod_payload_field(PayloadRecordValueCodec(GitGeneratorFunction))
+    support_modules: tuple[GitModuleSource, ...] = codemod_payload_field(
+        PayloadRecordArrayValueCodec(GitModuleSource), default=()
+    )
+    initializers: tuple[GitBindingInitializer, ...] = codemod_payload_field(
+        PayloadRecordArrayValueCodec(GitBindingInitializer), default=()
+    )
+
+    def additional_modules(self) -> tuple[GitModuleSource, ...]:
+        return ()
+
+    def sources(self, namespace: GitModuleSource) -> tuple[GitModuleSource, ...]:
+        return (
+            namespace, self.generator.module, *self.additional_modules(),
+            *self.support_modules, *(item.declaration.module for item in self.initializers),
+        )
+
+    @abstractmethod
+    def request(self, inputs: BindingProbeInputs, paths: tuple[Path, ...]) -> BindingProbeRequest: ...
+
+
+@dataclass(frozen=True, kw_only=True)
+class GitGeneratedBindingFamily(GitBindingWitnessFamily):
+    """Class exports observed with a producer and registration owner in one frame."""
+
+    registration_owner: GitDeclarationSource = codemod_payload_field(PayloadRecordValueCodec(GitDeclarationSource))
+    producer_local: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    export_local: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    registration_local: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+
+    def additional_modules(self) -> tuple[GitModuleSource, ...]:
+        return (self.registration_owner.module,)
+
+    def request(self, inputs: BindingProbeInputs, paths: tuple[Path, ...]) -> BindingProbeRequest:
+        owner = _imported_source(self.registration_owner.module, paths[2])
+        return GeneratedBindingProbeRequest(
+            **asdict(inputs),
+            producer_local=self.producer_local, export_local=self.export_local,
+            registration_local=self.registration_local,
+            registration_module=owner.module_name, registration_name=self.registration_owner.name,
+            registration_source=owner.source, registration_sha256=owner.sha256,
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class GitFactoryReturnBindingFamily(GitBindingWitnessFamily):
+    """Function exports whose objects are observed returns of the owned factory.
+
+    Returned functions must use nested code compiled from that immutable factory
+    and its real module globals; an arbitrary imported function is not a witness.
+    """
+
+    def request(self, inputs: BindingProbeInputs, paths: tuple[Path, ...]) -> BindingProbeRequest:
+        return FactoryReturnProbeRequest(**asdict(inputs))
+
+
+@dataclass(frozen=True)
+class GitGeneratedBindingRuntime(CodemodPayloadRecord):
+    """An explicit application interpreter and private immutable-source workspace."""
+
+    python_executable: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    workspace: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    timeout_seconds: int = codemod_payload_field(RequiredIntegerPayloadValueCodec(), default=120)
+
+    def __post_init__(self) -> None:
+        if self.timeout_seconds <= 0:
+            raise ValueError("Generated binding observation needs a positive process timeout")
+        if not Path(self.python_executable).is_file():
+            raise ValueError("Generated binding observation needs an existing Python executable")
+
+    def require_private_workspace(self, roots: tuple[str, ...]) -> None:
+        workspace = Path(self.workspace).resolve()
+        for root in roots:
+            if workspace.is_relative_to(Path(root).resolve()):
+                raise ValueError("Generated binding workspace must be outside caller/provider trees")
+
+    @cached_property
+    def observations_by_family(self) -> dict[
+        tuple[GitModuleSource, GitBindingWitnessFamily], tuple[GeneratedBindingObservation, ...]
+    ]:
+        return {}
+
+    def observe(self, namespace: GitModuleSource, family: GitBindingWitnessFamily) -> tuple[GeneratedBindingObservation, ...]:
+        key = (namespace, family)
+        if key not in self.observations_by_family:
+            self.observations_by_family[key] = self.observe_uncached(namespace, family)
+        return self.observations_by_family[key]
+
+    def observe_uncached(self, namespace: GitModuleSource, family: GitBindingWitnessFamily) -> tuple[GeneratedBindingObservation, ...]:
+        sources = family.sources(namespace)
+        self.require_private_workspace(tuple(source.repository for source in sources))
+        workspace = Path(self.workspace).resolve()
+        workspace.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(prefix="generated-bindings-", dir=workspace) as temporary:
+            root = Path(temporary)
+            trees: dict[str, tuple[str, Path]] = {}
+            import_roots: dict[str, None] = {}
+            materialized: list[Path] = []
+            for source in sources:
+                previous = trees.get(source.repository)
+                if previous is None:
+                    tree = root / str(len(trees))
+                    tree.mkdir()
+                    Repository(Path(source.repository)).extract(source.revision, tree)
+                    trees[source.repository] = (source.revision, tree)
+                else:
+                    revision, tree = previous
+                    if revision != source.revision:
+                        raise ValueError("One binding witness cannot load two revisions of a repository")
+                import_roots[str(tree / source.import_root_relative())] = None
+                materialized.append(tree / source.path)
+            first_support = 2 + len(family.additional_modules())
+            first_initializer = first_support + len(family.support_modules)
+            support = tuple(
+                _imported_source(source, path).argument()
+                for source, path in zip(
+                    family.support_modules, materialized[first_support:first_initializer], strict=True
+                )
+            ) + tuple(
+                _imported_source(item.declaration.module, path, (item.qualname,)).argument()
+                for item, path in zip(family.initializers, materialized[first_initializer:], strict=True)
+            )
+            target = _imported_source(namespace, materialized[0])
+            generator = _imported_source(family.generator.module, materialized[1])
+            request = family.request(BindingProbeInputs(
+                module_name=target.module_name, module_source=target.source, module_sha256=target.sha256,
+                generator_module=generator.module_name, generator_qualname=family.generator.qualname,
+                generator_source=generator.source, generator_sha256=generator.sha256,
+                output_path=str(root / "observed-exports.csv"),
+                import_roots=tuple(import_roots), support_sources=support,
+            ), tuple(materialized))
+            command = (self.python_executable, "-B", inspect.getfile(generated_binding_probe), *request.arguments())
+            try:
+                RuntimeBuildSettings(command_timeout=self.timeout_seconds).run(command, cwd=root)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+                raise NeedsInput(
+                    f"Generated binding observation needs a runnable recorded environment: {error}",
+                    NeededInput.PROOF,
+                ) from error
+            return GeneratedBindingObservation.read(Path(request.output_path))
+
+
+class GitObservedBindingSource(CodemodPayloadRecord, ABC):
+    name: str
+    family: GitBindingWitnessFamily
+
+    @property
+    @abstractmethod
+    def module(self) -> GitModuleSource: ...
+
+    @property
+    @abstractmethod
+    def producer_name(self) -> str: ...
+
+    def require_binding(self, runtime: GitGeneratedBindingRuntime) -> None:
+        matches = tuple(
+            observation for observation in runtime.observe(self.module, self.family)
+            if observation.name == self.name and observation.producer_name == self.producer_name
+        )
+        if len(matches) != 1:
+            raise NeedsInput(
+                f"Recorded generator does not prove export {self.name!r} from producer {self.producer_name!r}",
+                NeededInput.PROOF,
+            )
+
+
+@dataclass(frozen=True)
+class GitGeneratedClassBindingSource(GitObservedBindingSource):
+    producer: GitDeclarationSource = codemod_payload_field(PayloadRecordValueCodec(GitDeclarationSource))
+    family: GitGeneratedBindingFamily = codemod_payload_field(PayloadRecordValueCodec(GitGeneratedBindingFamily))
+    name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+
+    @property
+    def module(self) -> GitModuleSource:
+        return self.producer.module
+
+    @property
+    def producer_name(self) -> str:
+        return self.producer.name
+
+
+@dataclass(frozen=True)
+class GitFactoryReturnBindingSource(GitObservedBindingSource):
+    namespace: GitModuleSource = codemod_payload_field(PayloadRecordValueCodec(GitModuleSource))
+    family: GitFactoryReturnBindingFamily = codemod_payload_field(PayloadRecordValueCodec(GitFactoryReturnBindingFamily))
+    name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+
+    @property
+    def module(self) -> GitModuleSource:
+        return self.namespace
+
+    @property
+    def producer_name(self) -> str:
+        return self.family.generator.qualname
+
+
+class RecordedObservedBindingMove(CodemodPayloadRecord):
+    before: GitObservedBindingSource
+    after: GitObservedBindingSource
+
+    def __post_init__(self) -> None:
+        if self.before.name != self.after.name:
+            raise ValueError("Generated binding reconciliation requires the same export name")
+
+    def binding_cutover(self, runtime: GitGeneratedBindingRuntime) -> RecordedGitBindingCutover:
+        self.before.require_binding(runtime)
+        self.after.require_binding(runtime)
+        return RecordedGitBindingCutover(self.before.module, self.after.module, self.before.name)
+
+
+@dataclass(frozen=True)
+class RecordedGitGeneratedClassMove(RecordedObservedBindingMove):
+    before: GitGeneratedClassBindingSource = codemod_payload_field(PayloadRecordValueCodec(GitGeneratedClassBindingSource))
+    after: GitGeneratedClassBindingSource = codemod_payload_field(PayloadRecordValueCodec(GitGeneratedClassBindingSource))
+
+
+@dataclass(frozen=True)
+class RecordedGitFactoryReturnMove(RecordedObservedBindingMove):
+    before: GitFactoryReturnBindingSource = codemod_payload_field(PayloadRecordValueCodec(GitFactoryReturnBindingSource))
+    after: GitFactoryReturnBindingSource = codemod_payload_field(PayloadRecordValueCodec(GitFactoryReturnBindingSource))
+
+
+@dataclass(frozen=True, kw_only=True)
+class ObservedBindingImportsOperation(RecordedBindingImportsOperation):
+    @property
+    @abstractmethod
+    def moves(self) -> tuple[RecordedObservedBindingMove, ...]: ...
+
+    runtime: GitGeneratedBindingRuntime = codemod_payload_field(PayloadRecordValueCodec(GitGeneratedBindingRuntime))
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        self.runtime.require_private_workspace((self.caller_root,))
+
+    def binding_cutovers(self) -> tuple[RecordedGitBindingCutover, ...]:
+        return tuple(move.binding_cutover(self.runtime) for move in self.moves)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReconcileGitGeneratedClassImportsOperation(ObservedBindingImportsOperation):
+    """Reconcile witnessed class exports, preserving strict source declarations.
+
+    Records declare intended cutovers. Observation proves availability in the
+    selected runtime, not arbitrary provider execution equivalence.
+    """
+
+    moves: tuple[RecordedGitGeneratedClassMove, ...] = codemod_payload_field(
+        PayloadRecordArrayValueCodec(RecordedGitGeneratedClassMove), default=()
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReconcileGitFactoryReturnImportsOperation(ObservedBindingImportsOperation):
+    """Reconcile function exports witnessed at immutable factory returns."""
+
+    moves: tuple[RecordedGitFactoryReturnMove, ...] = codemod_payload_field(
+        PayloadRecordArrayValueCodec(RecordedGitFactoryReturnMove), default=()
+    )

@@ -706,6 +706,19 @@ from nominal_refactor_advisor.lexical_bindings import (
     ImportFromModuleName as ImportFromModuleName,
 )
 from nominal_refactor_advisor.lexical_scopes import FunctionBindingProjection
+from nominal_refactor_advisor.refactors.generated_binding_history import (
+    GitBindingInitializer as GitBindingInitializer,
+    GitFactoryReturnBindingFamily as GitFactoryReturnBindingFamily,
+    GitFactoryReturnBindingSource as GitFactoryReturnBindingSource,
+    RecordedGitFactoryReturnMove as RecordedGitFactoryReturnMove,
+    ReconcileGitFactoryReturnImportsOperation as ReconcileGitFactoryReturnImportsOperation,
+    GitGeneratedBindingFamily as GitGeneratedBindingFamily,
+    GitGeneratedBindingRuntime as GitGeneratedBindingRuntime,
+    GitGeneratedClassBindingSource as GitGeneratedClassBindingSource,
+    GitGeneratorFunction as GitGeneratorFunction,
+    RecordedGitGeneratedClassMove as RecordedGitGeneratedClassMove,
+    ReconcileGitGeneratedClassImportsOperation as ReconcileGitGeneratedClassImportsOperation,
+)
 from nominal_refactor_advisor.refactors.module_history import (
     GitDeclarationSource as GitDeclarationSource,
     GitModuleSource as GitModuleSource,

@@ -308,6 +308,30 @@ name-presence check and batches snapshot traversal through the DSL. A plan may
 establish an exact destination import before requesting descent; the later
 stage re-proves the reference against that projected source.
 
+**Historical generated exports.** ``GitDeclarationSource`` remains a strict
+owned-source declaration: a generated or imported name is not admitted by its
+spelling. ``ReconcileGitGeneratedClassImportsOperation`` instead consumes
+``RecordedGitGeneratedClassMove`` records. Each endpoint names its source
+producer and ``GitGeneratedBindingFamily``: an immutable generator scope,
+registration owner, and local object projections. The observer checks the final
+namespace objects and actual producer/registration identities; transient exports
+do not become historical bindings. ``ReconcileGitFactoryReturnImportsOperation``
+uses a separate ``GitFactoryReturnBindingFamily`` witness for functions emitted
+by a factory. Returns must have nested code compiled from the recorded factory
+and its actual module globals, not merely matching names.
+
+``GitGeneratedBindingRuntime`` selects the application interpreter and a private
+workspace outside all caller/provider trees. It materializes immutable Git
+sources, runs a standard-library-only observer, and shares named import surgery
+with declaration reconciliation. Explicit frozen support modules and
+``GitBindingInitializer`` startup calls establish a historical runtime without
+patching application sources or the selected environment. Observation failures
+remain ``NeededInput.PROOF``. Records declare intended cutovers; these witnesses
+prove export availability in that runtime, not universal provider behavior or
+scientific equivalence. Whole-module imports, unselected bindings and star-import
+proof obligations retain their existing rules. The read-only P115 recipes in
+``tools/p115_generated_*_preview.py`` exercise actual provider/consumer sources.
+
 ``FunctionNominalParameterBindingAuthority.receiver_field_annotations`` owns
 constructor assignment evidence; ``receiver_field_type_names`` derives nominal
 instance types from those same annotations, not a second field-binding store. An unresolved
