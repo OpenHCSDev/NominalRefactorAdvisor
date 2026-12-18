@@ -181,6 +181,9 @@ from nominal_refactor_advisor.foreign_family import AssignmentStatement, ImportF
 from nominal_refactor_advisor.refactors.parameter_object import (
     IntroduceParameterObjectOperation,
 )
+from nominal_refactor_advisor.refactors.return_record import (
+    IntroduceReturnRecordOperation,
+)
 from nominal_refactor_advisor.refactors.parameter_addition import AddParameterOperation
 from nominal_refactor_advisor.refactors.parameter_rename import (
     RenameFunctionParameterOperation,
@@ -3905,6 +3908,40 @@ class IntroduceParamObjectCodemodVerb(SingleOperationCodemodVerb):
             consumer_import=args.consumer_import,
             frozen=not bool(args.mutable),
             parameters=_split_symbol_list(args.param),
+        )
+
+
+class ReturnRecordCodemodVerb(SingleOperationCodemodVerb):
+    verb_name = "return-record"
+    help_text = (
+        "Replace a tuple-returning function with a frozen dataclass return record "
+        "and migrate unpack callers"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("source", help="Source Python module containing the function")
+        parser.add_argument("function_name", help="Target function or method qualname")
+        parser.add_argument("record_name", help="New frozen dataclass return record name")
+        parser.add_argument(
+            "--fields",
+            required=True,
+            help="Comma-separated field names matching the returned tuple arity",
+        )
+        parser.add_argument(
+            "--binding-name",
+            default="",
+            help="Preferred local variable name for callers receiving the return record",
+        )
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        fields = tuple(part.strip() for part in str(args.fields).split(",") if part.strip())
+        return IntroduceReturnRecordOperation(
+            target=_qualified_rewrite_target(args.source, args.function_name),
+            record_name=str(args.record_name),
+            field_names=fields,
+            binding_name=str(args.binding_name),
         )
 
 

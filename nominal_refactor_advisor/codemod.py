@@ -283,6 +283,9 @@ from nominal_refactor_advisor.refactors.member_rename import (
 from nominal_refactor_advisor.refactors.parameter_object import (
     IntroduceParameterObjectOperation as IntroduceParameterObjectOperation,
 )
+from nominal_refactor_advisor.refactors.return_record import (
+    IntroduceReturnRecordOperation as IntroduceReturnRecordOperation,
+)
 from nominal_refactor_advisor.refactors.parameter_addition import (
     AddParameterOperation as AddParameterOperation,
 )
