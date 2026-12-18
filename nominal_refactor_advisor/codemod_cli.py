@@ -25,7 +25,7 @@ import sys
 import tempfile
 from time import monotonic
 from abc import ABC, abstractmethod
-from typing import Any, ClassVar, cast
+from typing import Any, ClassVar, cast, TypeVar
 
 from nominal_refactor_advisor.agent_tasks import CHANGE, render_sections
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, InvocationScope
@@ -244,6 +244,7 @@ class CodemodExecutionResult:
     applied: bool
     written_paths: tuple[str, ...]
     skipped_steps: tuple[SkippedCodemodStep, ...] = ()
+    internal_errors: tuple[SkippedCodemodStep, ...] = ()
     waves_executed: int = 0
     rounds_executed: int = 0
     budget_exhausted: bool = False
@@ -255,6 +256,11 @@ class CodemodExecutionResult:
         deleted = self.deleted_file_paths
         mode = "APPLIED" if self.applied else "DRY-RUN"
         skipped = f", skipped={len(self.skipped_steps)}" if self.skipped_steps else ""
+        internal = (
+            f", internal_errors={len(self.internal_errors)}"
+            if self.internal_errors
+            else ""
+        )
         waves = f", waves={self.waves_executed}" if self.waves_executed else ""
         rounds = f", rounds={self.rounds_executed}" if self.rounds_executed else ""
         budget_part = (
@@ -266,13 +272,13 @@ class CodemodExecutionResult:
             f"CodemodExecutionResult({mode}, is_clean={self.is_clean}, "
             f"stages={len(self.sequence.documents)}{waves}{rounds}, "
             f"created={len(created)}, modified={len(modified)}, deleted={len(deleted)}, "
-            f"written={len(self.written_paths)}{skipped}{budget_part}, "
+            f"written={len(self.written_paths)}{skipped}{internal}{budget_part}, "
             f"classes_delta={self.classes_delta:+d}, net_loc_delta={self.net_loc_delta:+d})"
         )
 
     @property
     def is_clean(self) -> bool:
-        return self.simulation.is_clean
+        return self.simulation.is_clean and not self.internal_errors
 
     @property
     def changed_file_paths(self) -> tuple[str, ...]:
@@ -633,6 +639,9 @@ class _WaveBatchOutcome:
     remaining_step_count: int = 0
 
 
+_WaveStepValueT = TypeVar("_WaveStepValueT")
+
+
 def _execute_disjoint_waves(
     items: Sequence[_WaveStepSpec],
     snapshot: CodemodSourceSnapshot,
@@ -640,6 +649,7 @@ def _execute_disjoint_waves(
     anchor_snapshot: CodemodSourceSnapshot | None = None,
     round_index: int = 1,
     skipped_steps: list[SkippedCodemodStep],
+    internal_errors: list[SkippedCodemodStep] | None = None,
     budget: _ChainTimeBudget = _ChainTimeBudget(),
     preflight_heartbeat_seconds: float = 5.0,
 ) -> _WaveBatchOutcome:
@@ -675,6 +685,36 @@ def _execute_disjoint_waves(
                 error=str(exc),
             )
         )
+
+    def _record_internal_error(item: _WaveStepSpec, exc: Exception) -> None:
+        if internal_errors is None:
+            raise exc
+        step_index, verb_name, _builder = item
+        CodemodProgress.phase(
+            f"round {round_index}: INTERNAL ERROR in step {step_index} ({verb_name}) "
+            f"[{type(exc).__name__}]: {exc}"
+        )
+        internal_errors.append(
+            SkippedCodemodStep(
+                step_index=step_index,
+                verb_name=verb_name,
+                error_type=type(exc).__name__,
+                error=str(exc),
+            )
+        )
+
+    def _call_step_guarded(
+        item: _WaveStepSpec,
+        action: Callable[[], _WaveStepValueT],
+    ) -> tuple[bool, _WaveStepValueT | None]:
+        try:
+            return True, action()
+        except _WAVE_SKIPPABLE_ERRORS as exc:
+            _record_skip(item, exc)
+            return False, None
+        except Exception as exc:
+            _record_internal_error(item, exc)
+            return False, None
 
     def _commit_single_stage(
         preflight: CodemodPlanDocumentPreflight,
@@ -731,12 +771,10 @@ def _execute_disjoint_waves(
                 last_heartbeat = now
 
             _step_index, verb_name, build_documents = item
-            try:
-                docs = build_documents(active_snapshot)
-            except _WAVE_SKIPPABLE_ERRORS as exc:
-                _record_skip(item, exc)
-                continue
-            if not docs:
+            built_ok, docs = _call_step_guarded(
+                item, lambda: build_documents(active_snapshot)
+            )
+            if not built_ok or not docs:
                 continue
             if len(docs) > 1:
                 if wave_entries:
@@ -746,10 +784,10 @@ def _execute_disjoint_waves(
                 CodemodProgress.phase(
                     f"round {round_index} wave {wave_num}: multi-stage `{verb_name}` ({len(docs)} sub-stages)"
                 )
-                try:
-                    multi_sim = CodemodPlanSequence(documents=docs).simulate(active_snapshot)
-                except _WAVE_SKIPPABLE_ERRORS as exc:
-                    _record_skip(item, exc)
+                multi_ok, multi_sim = _call_step_guarded(
+                    item, lambda: CodemodPlanSequence(documents=docs).simulate(active_snapshot)
+                )
+                if not multi_ok or multi_sim is None:
                     continue
                 candidate = multi_sim.final_snapshot
                 proved_documents.extend(docs)
@@ -801,6 +839,10 @@ def _execute_disjoint_waves(
                 active_snapshot.evict_operation_derivations_since(derivation_checkpoint)
                 _record_skip(item, exc)
                 continue
+            except Exception as exc:
+                active_snapshot.evict_operation_derivations_since(derivation_checkpoint)
+                _record_internal_error(item, exc)
+                continue
 
             if not wave_entries or touched.isdisjoint(wave_touched):
                 wave_entries.append((item, preflight))
@@ -835,21 +877,27 @@ def _execute_disjoint_waves(
             else:
                 live_entries = []
                 rebuilt_touched: set[str] = set()
+                def _rebuild_entry(
+                    entry_item: _WaveStepSpec,
+                ) -> CodemodPlanDocumentPreflight | None:
+                    rebuilt_docs = entry_item[2](active_snapshot)
+                    if not rebuilt_docs:
+                        return None
+                    if len(rebuilt_docs) > 1:
+                        deferred.append(entry_item)
+                        return None
+                    rebuilt_pf = rebuilt_docs[0].preflight(active_snapshot)
+                    rebuilt_pf.report.require_clean()
+                    rebuilt_pf.validate_rewrites()
+                    return rebuilt_pf
+
                 for entry_item, _old_preflight in entries:
-                    try:
-                        rebuilt_docs = entry_item[2](active_snapshot)
-                        if not rebuilt_docs:
-                            continue
-                        if len(rebuilt_docs) > 1:
-                            deferred.append(entry_item)
-                            continue
-                        rebuilt_pf = rebuilt_docs[0].preflight(active_snapshot)
-                        rebuilt_pf.report.require_clean()
-                        rebuilt_pf.validate_rewrites()
-                        rebuilt_files = rebuilt_pf.touched_file_paths
-                    except _WAVE_SKIPPABLE_ERRORS as exc:
-                        _record_skip(entry_item, exc)
+                    rebuilt_ok, rebuilt_pf = _call_step_guarded(
+                        entry_item, lambda: _rebuild_entry(entry_item)
+                    )
+                    if not rebuilt_ok or rebuilt_pf is None:
                         continue
+                    rebuilt_files = rebuilt_pf.touched_file_paths
                     if live_entries and not rebuilt_files.isdisjoint(rebuilt_touched):
                         deferred.append(entry_item)
                         continue
@@ -881,6 +929,20 @@ def _execute_disjoint_waves(
                 mid = len(live_entries) // 2
                 CodemodProgress.phase(
                     f"round {round_index} wave {wave_num}: combined wave conflict "
+                    f"({type(wave_exc).__name__}); bisecting {len(live_entries)} -> {mid}+{len(live_entries) - mid}"
+                )
+                _commit_wave_group(live_entries[:mid], group_base)
+                _commit_wave_group(live_entries[mid:], group_base)
+                return
+            except Exception as wave_exc:
+                if internal_errors is None:
+                    raise
+                if len(live_entries) == 1:
+                    _record_internal_error(live_entries[0][0], wave_exc)
+                    return
+                mid = len(live_entries) // 2
+                CodemodProgress.phase(
+                    f"round {round_index} wave {wave_num}: combined wave internal error "
                     f"({type(wave_exc).__name__}); bisecting {len(live_entries)} -> {mid}+{len(live_entries) - mid}"
                 )
                 _commit_wave_group(live_entries[:mid], group_base)
@@ -2350,6 +2412,7 @@ def _execution_result(
     *,
     apply: bool,
     skipped_steps: tuple[SkippedCodemodStep, ...] = (),
+    internal_errors: tuple[SkippedCodemodStep, ...] = (),
     waves_executed: int = 0,
     rounds_executed: int = 0,
     budget_exhausted: bool = False,
@@ -2363,6 +2426,7 @@ def _execution_result(
         applied=apply,
         written_paths=written_paths,
         skipped_steps=skipped_steps,
+        internal_errors=internal_errors,
         waves_executed=waves_executed,
         rounds_executed=rounds_executed,
         budget_exhausted=budget_exhausted,
@@ -2375,6 +2439,7 @@ class _CodemodCliExecution:
     operations: tuple[RefactorRecipeOperation, ...]
     result: CodemodExecutionResult
     skipped_steps: tuple[SkippedCodemodStep, ...] = ()
+    internal_errors: tuple[SkippedCodemodStep, ...] = ()
 
 
 class CodemodCliVerb(CodemodArguments, ABC):
@@ -4407,6 +4472,7 @@ class ChainCodemodVerb(CodemodCliVerb):
         proved_operations: list[RefactorRecipeOperation] = []
         stage_reports: list[CodemodPlanSequenceStageReport] = []
         skipped_steps: list[SkippedCodemodStep] = []
+        internal_errors: list[SkippedCodemodStep] = []
         attempted_step_keys: set[tuple[str, ...]] = set()
         waves_executed = 0
         rounds_executed = 0
@@ -4518,6 +4584,7 @@ class ChainCodemodVerb(CodemodCliVerb):
                         anchor_snapshot=snapshot,
                         round_index=round_idx,
                         skipped_steps=skipped_steps,
+                        internal_errors=internal_errors,
                         budget=budget,
                     )
                     if not outcome.proved_operations:
@@ -4528,10 +4595,14 @@ class ChainCodemodVerb(CodemodCliVerb):
                                     f"with 0 proved steps ({len(skipped_steps)} skipped, "
                                     f"{outcome.remaining_step_count} pending)"
                                 )
-                            details = "; ".join(
+                            details_parts = [
+                                f"step {s.step_index} ({s.verb_name}) [INTERNAL {s.error_type}]: {s.error}"
+                                for s in internal_errors
+                            ] + [
                                 f"step {s.step_index} ({s.verb_name}): {s.error}"
                                 for s in skipped_steps
-                            )
+                            ]
+                            details = "; ".join(details_parts)
                             raise ValueError(
                                 f"chain --skip-unproved proved 0 of {len(items)} step(s): {details}"
                             )
@@ -4606,12 +4677,14 @@ class ChainCodemodVerb(CodemodCliVerb):
                 combined_sim,
                 apply=apply,
                 skipped_steps=tuple(skipped_steps),
+                internal_errors=tuple(internal_errors),
                 waves_executed=waves_executed,
                 rounds_executed=rounds_executed,
                 budget_exhausted=budget_exhausted,
                 remaining_step_count=remaining_step_count,
             ),
             skipped_steps=tuple(skipped_steps),
+            internal_errors=tuple(internal_errors),
         )
 
 
@@ -4642,6 +4715,7 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
             operations = execution.operations
             result = execution.result
             skipped_steps = execution.skipped_steps
+            internal_errors = execution.internal_errors
     except (
         CodemodOperationPreflightError,
         CodemodPlanPreflightError,
@@ -4707,6 +4781,9 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
         if skipped_steps:
             payload["skipped_step_count"] = len(skipped_steps)
             payload["skipped_steps"] = [step.to_dict() for step in skipped_steps]
+        if internal_errors:
+            payload["internal_error_count"] = len(internal_errors)
+            payload["internal_errors"] = [step.to_dict() for step in internal_errors]
         if options.diff:
             payload["unified_diff"] = result.unified_diff()
         print(json.dumps(payload, indent=2))
@@ -4750,6 +4827,13 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
         for step in skipped_steps:
             print(
                 f"  ! step {step.step_index} ({step.verb_name}) [{step.error_type}]: {step.error}"
+            )
+    if internal_errors:
+        print(f"INTERNAL ERRORS ({len(internal_errors)} step(s)):", file=sys.stderr)
+        for step in internal_errors:
+            print(
+                f"  ! step {step.step_index} ({step.verb_name}) [{step.error_type}]: {step.error}",
+                file=sys.stderr,
             )
     if not result.applied:
         print("Re-run with --apply to write these edits.")

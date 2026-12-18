@@ -133,7 +133,7 @@ class SourceReprovedOperation(RefactorRecipeOperation):
             return derivation()
         except CodemodOperationPreflightError:
             raise
-        except (TypeError, ValueError) as error:
+        except ValueError as error:
             raise self.failed_preflight(error) from error
 
     def simulation_reports(
@@ -185,7 +185,7 @@ class SourceReprovedOperation(RefactorRecipeOperation):
         return super().declared_architecture_guard_rules(context)
 
     def failed_preflight(
-        self, error: TypeError | ValueError
+        self, error: ValueError
     ) -> CodemodOperationPreflightError:
         detail = SourceReproofDiagnostic.from_error(self.target, error)
         stopped = CodemodOperationPreflightError(
