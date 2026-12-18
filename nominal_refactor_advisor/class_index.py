@@ -11,6 +11,7 @@ from __future__ import annotations
 import ast
 import builtins
 import copy
+import dataclasses
 import hashlib
 import inspect
 import re
@@ -7840,7 +7841,14 @@ def _dataclass_field_role(
     type_checking_import_aliases: Mapping[str, str] = _EMPTY_STR_MAPPING,
     module_literal_constants: frozenset[str] = frozenset(),
 ) -> CompactDataclassFieldRole:
-    annotation_root = _dataclass_role_reference(statement.annotation)
+    annotation = statement.annotation
+    mode = module_binding_snapshot.annotation_mode
+    if (
+        mode.stores_variable_annotations_at_definition
+        and not mode.annotations_execute_at_declaration
+    ):
+        annotation = ast.Constant(value=ast.unparse(annotation))
+    annotation_root = _dataclass_role_reference(annotation)
     qualified_annotation = (
         None
         if annotation_root is None
@@ -9011,13 +9019,22 @@ class FieldDeclarationIndex:
 
 
 def _dataclass_role_reference(annotation: ast.expr) -> ast.expr | None:
-    """Return only a top-level reference that can alter dataclass field role."""
+    """Return the reference dataclasses checks for a field-role annotation."""
 
     if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
-        try:
-            annotation = ast.parse(annotation.value, mode="eval").body
-        except SyntaxError:
-            return annotation
+        # dataclasses checks the leading identifier of a stored string, not
+        # the type expression or its forward references. Use its parser so
+        # unions, quoted expressions and parentheses have the same meaning.
+        match = dataclasses._MODULE_IDENTIFIER_RE.match(annotation.value)
+        if match is None:
+            return None
+        module_name, name = match.groups()
+        reference = ast.Name(id=module_name or name, ctx=ast.Load())
+        return (
+            reference
+            if module_name is None
+            else ast.Attribute(value=reference, attr=name, ctx=ast.Load())
+        )
     if isinstance(annotation, ast.Subscript):
         return annotation.value
     return annotation if isinstance(annotation, ast.Name | ast.Attribute) else None
