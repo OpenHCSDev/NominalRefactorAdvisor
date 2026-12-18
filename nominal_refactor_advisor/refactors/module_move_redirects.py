@@ -828,6 +828,21 @@ class RelocationNameRedirect(ModuleNameRedirect):
 
 
 @dataclass(frozen=True)
+class InertRelocationNameRedirect(RelocationNameRedirect):
+    """A partial relocation that moves no import-time side effects or registrations."""
+
+    def run_import_edits(
+        self,
+        import_graph: SourceModuleImportGraph,
+        run_only: _RunOnlyImports,
+        source_module_name: str,
+        source: str,
+    ) -> tuple[NominalSourceEdit, ...]:
+        del import_graph, run_only, source_module_name, source
+        return ()
+
+
+@dataclass(frozen=True)
 class WholeModuleNameRedirect(RelocationNameRedirect):
     """The destination replaces the entire provider, including its initialization."""
 
@@ -921,6 +936,20 @@ class _PackageHeadConflictProbe(ast.NodeVisitor):
                 self.has_conflict = True
 
 
+def _noqa_only_suffix(trailing: str) -> str:
+    """Keep only a `# noqa...` directive when splitting a run-only import line."""
+    stripped = trailing.lstrip()
+    if not stripped.startswith("#"):
+        return ""
+    body = stripped[1:].lstrip()
+    if not body.lower().startswith("noqa"):
+        return ""
+    leading_ws = trailing[: len(trailing) - len(stripped)]
+    next_hash = body.find("#")
+    directive = body if next_hash == -1 else body[:next_hash].rstrip()
+    return f"{leading_ws}# {directive}"
+
+
 @dataclass(frozen=True)
 class _RunOnlyImports:
     """The bare `import pkg.module` statements of one file taken only to run the
@@ -985,18 +1014,25 @@ class _RunOnlyImports:
                     f"{self.file_path!r}:{statement.lineno} imports {module_name!r} "
                     "only to run it, and it runs nothing now"
                 )
+            original_names = tuple(ast.unparse(alias) for alias in statement.names)
+            if names == original_names:
+                continue
             start, end = geometry.required_node_offsets(statement)
             indent = " " * statement.col_offset
             line_end = source.find("\n", end)
-            trailing = source[end : len(source) if line_end == -1 else line_end]
-            separator = (
-                f"{trailing}\n{indent}" if trailing.lstrip().startswith("#") else f"\n{indent}"
+            end_with_trailing = len(source) if line_end == -1 else line_end
+            trailing = source[end:end_with_trailing]
+            extra_suffix = _noqa_only_suffix(trailing)
+            comment_anchor = module_name if module_name in names else names[-1]
+            rendered_lines = tuple(
+                f"import {name}{trailing if name == comment_anchor else extra_suffix}"
+                for name in names
             )
-            replacement_source = separator.join(f"import {name}" for name in names)
+            replacement_source = f"\n{indent}".join(rendered_lines)
             replacements.append(
                 SourceTextSpanReplacement.from_offsets(
                     start_offset=start,
-                    end_offset=end,
+                    end_offset=end_with_trailing,
                     replacement_source=replacement_source,
                 )
             )
