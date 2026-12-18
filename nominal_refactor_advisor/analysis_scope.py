@@ -188,13 +188,17 @@ class AnalysisPathScope:
         context_roots: tuple[Path, ...] = (),
         *,
         auto_context: bool = True,
+        include_tests: bool = False,
     ) -> AnalysisPathScope:
         requested_roots, context_roots = (
             tuple(lexical_absolute_path(root) for root in group)
             for group in (requested_roots, context_roots)
         )
         resolved_requested = (
-            AnalysisContextRootResolver(requested_roots).context_roots()
+            AnalysisContextRootResolver(
+                requested_roots,
+                include_tests=include_tests,
+            ).context_roots()
             if auto_context
             else requested_roots
         )
@@ -364,12 +368,12 @@ _IGNORED_SIBLING_PACKAGE_DIRS: frozenset[str] = frozenset(
         "references",
         "results",
         "scratch",
-        "test",
-        "tests",
         "transcripts",
         "venv",
     }
 )
+
+_TEST_SIBLING_DIRS: frozenset[str] = frozenset({"test", "tests"})
 
 
 def _string_tuple(value: object) -> tuple[str, ...]:
@@ -380,10 +384,13 @@ def _string_tuple(value: object) -> tuple[str, ...]:
     return ()
 
 
-def _is_ignored_sibling_dir(name: str) -> bool:
-    if name in _IGNORED_SIBLING_PACKAGE_DIRS:
+def _is_ignored_sibling_dir(name: str, *, include_tests: bool = False) -> bool:
+    lowered = name.lower()
+    if name.startswith("."):
         return True
-    return name.startswith(".") or name.endswith(".egg-info")
+    if not include_tests and lowered in _TEST_SIBLING_DIRS:
+        return True
+    return lowered in _IGNORED_SIBLING_PACKAGE_DIRS or lowered.endswith(".egg-info")
 
 
 def _contains_python_sources(directory: Path, *, max_depth: int = 2) -> bool:
@@ -516,12 +523,16 @@ class AnalysisContextRootResolver:
     """Infer global context roots for focused file or subpackage scans."""
 
     requested_roots: tuple[Path, ...]
+    include_tests: bool = False
 
     def context_roots(self) -> tuple[Path, ...]:
         return self._dedupe(
             resolved
             for root in self.requested_roots
-            for resolved in self.context_roots_for_path(root)
+            for resolved in self.context_roots_for_path(
+                root,
+                include_tests=self.include_tests,
+            )
         )
 
     @staticmethod
@@ -571,9 +582,17 @@ class AnalysisContextRootResolver:
         return cls._ascend_namespace_packages(context_root)
 
     @classmethod
-    def context_roots_for_path(cls, target: Path) -> tuple[Path, ...]:
+    def context_roots_for_path(
+        cls,
+        target: Path,
+        *,
+        include_tests: bool = False,
+    ) -> tuple[Path, ...]:
         context_root = cls.context_root_for_path(target)
-        return (context_root, *cls._sibling_package_roots(context_root))
+        return (
+            context_root,
+            *cls._sibling_package_roots(context_root, include_tests=include_tests),
+        )
 
     @classmethod
     def _discover_container_siblings(
@@ -582,6 +601,7 @@ class AnalysisContextRootResolver:
         *,
         skip: Path,
         repo_root: Path,
+        include_tests: bool = False,
     ) -> list[Path]:
         find_cfg = _SetuptoolsFindConfig.for_container(repo_root, container)
         siblings: list[Path] = []
@@ -593,7 +613,10 @@ class AnalysisContextRootResolver:
             if child == skip or not child.is_dir():
                 continue
             name = child.name
-            if _is_ignored_sibling_dir(name) or find_cfg.excludes(name):
+            allow_test_sibling = include_tests and name.lower() in _TEST_SIBLING_DIRS
+            if _is_ignored_sibling_dir(name, include_tests=include_tests):
+                continue
+            if find_cfg.excludes(name) and not allow_test_sibling:
                 continue
             if (child / ".git").exists():
                 continue
@@ -604,7 +627,12 @@ class AnalysisContextRootResolver:
         return siblings
 
     @classmethod
-    def _sibling_package_roots(cls, context_root: Path) -> tuple[Path, ...]:
+    def _sibling_package_roots(
+        cls,
+        context_root: Path,
+        *,
+        include_tests: bool = False,
+    ) -> tuple[Path, ...]:
         container = context_root.parent
         if container == context_root or not container.is_dir():
             return ()
@@ -615,16 +643,25 @@ class AnalysisContextRootResolver:
             repo_root = container.parent
             return (
                 *cls._discover_container_siblings(
-                    container, skip=context_root, repo_root=repo_root
+                    container,
+                    skip=context_root,
+                    repo_root=repo_root,
+                    include_tests=include_tests,
                 ),
                 *cls._discover_container_siblings(
-                    repo_root, skip=container, repo_root=repo_root
+                    repo_root,
+                    skip=container,
+                    repo_root=repo_root,
+                    include_tests=include_tests,
                 ),
             )
         if (container / ".git").exists() or (container / "pyproject.toml").is_file():
             return tuple(
                 cls._discover_container_siblings(
-                    container, skip=context_root, repo_root=container
+                    container,
+                    skip=context_root,
+                    repo_root=container,
+                    include_tests=include_tests,
                 )
             )
         return ()

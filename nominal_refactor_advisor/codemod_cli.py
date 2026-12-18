@@ -189,22 +189,102 @@ from nominal_refactor_advisor.refactors.parameter_rename import (
 
 
 
+class _SkippedCodemodClassification:
+    """Shared refusal classification for skipped chain steps and skip groups."""
+
+    verb_name: str
+    needed_inputs: tuple[NeededInput, ...]
+
+    @property
+    def primary_need(self) -> NeededInput:
+        return self.needed_inputs[0] if self.needed_inputs else NeededInput.UNTYPED
+
+    @property
+    def bucket(self) -> str:
+        return self.primary_need.bucket
+
+    @property
+    def supplied_by(self) -> str:
+        return self.primary_need.supplied_by
+
+    @property
+    def unlock_action(self) -> str:
+        return self.primary_need.action
+
+    @property
+    def needed_input_values(self) -> tuple[str, ...]:
+        return tuple(need.value for need in self.needed_inputs) or (NeededInput.UNTYPED.value,)
+
+    def _classification_dict(self) -> dict[str, object]:
+        return {
+            "verb_name": self.verb_name,
+            "bucket": self.bucket,
+            "needed_inputs": list(self.needed_input_values),
+            "supplied_by": self.supplied_by,
+        }
+
+
 @dataclass(frozen=True)
-class SkippedCodemodStep:
-    """One codemod stage skipped under `skip_unproved=True` after failing proof."""
+class SkippedCodemodStep(_SkippedCodemodClassification):
+    """One chain step skipped under ``--skip-unproved`` after preflight refusal."""
 
     step_index: int
     verb_name: str
     error_type: str
     error: str
+    needed_inputs: tuple[NeededInput, ...] = ()
 
     def to_dict(self) -> dict[str, object]:
         return {
             "step_index": self.step_index,
-            "verb": self.verb_name,
             "error_type": self.error_type,
             "error": self.error,
+            **self._classification_dict(),
         }
+
+
+@dataclass(frozen=True)
+class SkippedCodemodGroup(_SkippedCodemodClassification):
+    """Batch-level grouping of skipped chain steps by refusal bucket and needed input."""
+
+    verb_name: str
+    needed_inputs: tuple[NeededInput, ...]
+    step_indices: tuple[int, ...]
+
+    @property
+    def step_count(self) -> int:
+        return len(self.step_indices)
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            **self._classification_dict(),
+            "step_count": self.step_count,
+            "step_indices": list(self.step_indices),
+            "unlock_action": self.unlock_action,
+        }
+
+    @classmethod
+    def group_steps(
+        cls,
+        steps: Sequence[SkippedCodemodStep],
+    ) -> tuple[SkippedCodemodGroup, ...]:
+        grouped: dict[tuple[str, tuple[NeededInput, ...], str], list[SkippedCodemodStep]] = {}
+        for step in steps:
+            needs = step.needed_inputs or (NeededInput.UNTYPED,)
+            key = (step.bucket, needs, step.verb_name)
+            grouped.setdefault(key, []).append(step)
+        groups = [
+            cls(
+                verb_name=verb_name,
+                needed_inputs=needs,
+                step_indices=tuple(step.step_index for step in members),
+            )
+            for (_bucket, needs, verb_name), members in grouped.items()
+        ]
+        groups.sort(
+            key=lambda g: (-g.step_count, g.bucket, g.verb_name, g.needed_input_values)
+        )
+        return tuple(groups)
 
 
 def _release_superseded_snapshot_caches(
@@ -408,6 +488,7 @@ def snapshot_from_paths(
         requested_roots,
         explicit_context,
         auto_context=auto_context,
+        include_tests=include_tests,
     )
     analysis_roots = (
         scope.analysis_roots
@@ -683,6 +764,7 @@ def _execute_disjoint_waves(
                 verb_name=verb_name,
                 error_type=type(exc).__name__,
                 error=str(exc),
+                needed_inputs=NeedsInput.needs_of(exc),
             )
         )
 
@@ -4063,6 +4145,7 @@ class CodemodInvocation(ParsedAnalysisInvocation):
             tuple(Path(root) for root in self.roots),
             tuple(Path(root) for root in self.execution_options.context_roots),
             auto_context=self.execution_options.auto_context,
+            include_tests=self.execution_options.source_policy.include_tests,
         )
 
 
@@ -4786,7 +4869,9 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
         if string_refs:
             payload["remaining_string_references"] = [ref.to_dict() for ref in string_refs]
         if skipped_steps:
+            skip_groups = SkippedCodemodGroup.group_steps(skipped_steps)
             payload["skipped_step_count"] = len(skipped_steps)
+            payload["skip_groups"] = [group.to_dict() for group in skip_groups]
             payload["skipped_steps"] = [step.to_dict() for step in skipped_steps]
         if internal_errors:
             payload["internal_error_count"] = len(internal_errors)
@@ -4830,7 +4915,14 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
             f"{result.remaining_step_count} pending step(s) left unstarted (re-run to continue)."
         )
     if skipped_steps:
-        print(f"SKIPPED {len(skipped_steps)} unproved step(s):")
+        skip_groups = SkippedCodemodGroup.group_steps(skipped_steps)
+        print(f"SKIPPED {len(skipped_steps)} unproved step(s) in {len(skip_groups)} group(s):")
+        for group in skip_groups:
+            needs_label = ",".join(group.needed_input_values)
+            print(
+                f"  * [{group.bucket} | {needs_label}] {group.verb_name}: "
+                f"{group.step_count} step(s) {list(group.step_indices)} — {group.unlock_action}"
+            )
         for step in skipped_steps:
             print(
                 f"  ! step {step.step_index} ({step.verb_name}) [{step.error_type}]: {step.error}"
