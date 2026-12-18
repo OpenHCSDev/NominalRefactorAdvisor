@@ -36,8 +36,8 @@ from nominal_refactor_advisor.query_verbs.base import SubtreeScopedQueryVerb
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
-_DYNAMIC_ATTRIBUTE_HOOKS = frozenset({"__getattr__", "__getattribute__", "__setattr__"})
-"""Members that let instances answer or gain attributes no declaration names."""
+_DYNAMIC_ATTRIBUTE_HOOKS = frozenset({"__getattr__", "__getattribute__"})
+"""Members that let instances answer attribute reads no declaration names."""
 
 _TYPE_OBJECT_MEMBERS = frozenset(
     name for name in dir(type) if not (name.startswith("__") and name.endswith("__"))

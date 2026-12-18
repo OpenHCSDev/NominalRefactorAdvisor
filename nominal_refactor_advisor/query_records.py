@@ -119,6 +119,8 @@ _SIGNATURE_KEEPING_DECORATORS: frozenset[str] = frozenset(
 )
 """Decorators that leave a function's parameters as written; any other may wrap them."""
 """Member kinds whose plain attribute read is a callable, not the value its call returns."""
+SELF_TYPE_SENTINEL = "Self"
+"""Placeholder in method return types resolved to the receiver class via `class_member_types`."""
 _MAPPING_VALUE_MARK = "{"
 """Prefix on a mapping's element type: `dict[str, X]` records `{X`. Indexing it or reading
 `.values()`/`.items()` gives `X`; iterating it gives the keys, which carry no recorded type."""
