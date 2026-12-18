@@ -35,6 +35,7 @@ def test_heavy_run_client_runs_locally_when_package_is_outside_installed_runtime
     assert type(outcome) is RunsHere
     assert "source checkout" in outcome.reason
     assert "deadbeef1234" in outcome.reason
+    assert outcome.result(lambda: 0) == 0
 
 
 def test_probe_run_records_and_flags_outside_tree_module_origin(tmp_path: Path) -> None:

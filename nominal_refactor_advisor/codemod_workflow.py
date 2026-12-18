@@ -3694,6 +3694,7 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
                         branch_summaries = tuple(
                             (
                                 branch_number,
+                                branch.finding_ids,
                                 branch.assessment,
                                 bool(
                                     branch.document_simulation.simulation.changed_file_paths
@@ -3737,7 +3738,7 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
             FindingRecipeSynthesisReport,
             bool,
             tuple[FindingRecipeTrajectoryObstacle, ...],
-            tuple[tuple[int, FindingRecipeSetAssessment, bool, str, CodemodPlanDocument], ...],
+            tuple[tuple[int, tuple[str, ...], FindingRecipeSetAssessment, bool, str, CodemodPlanDocument], ...],
         ]:
             reader, pid = preplanned.pop(source_state_id)
             buf = bytearray()
@@ -3827,8 +3828,8 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
                         rebuilt_plan = FindingRecipePlan(
                             document=pre_document,
                             trajectory_frontier=FindingRecipeTrajectoryFrontier(
+                                budget=budget.recipe_frontier,
                                 branches=(),
-                                complete=frontier_complete,
                                 obstacles=frontier_obstacles,
                             ),
                             report=pre_report,
@@ -3847,6 +3848,7 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
                     rebuilt_branches: list[FindingRecipeTrajectoryBranch] = []
                     for (
                         branch_number,
+                        branch_finding_ids,
                         branch_assessment,
                         has_changes,
                         after_state_id,
@@ -3870,8 +3872,9 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
                         )
                         rebuilt_branches.append(
                             FindingRecipeTrajectoryBranch(
-                                assessment=branch_assessment,
                                 document_simulation=simulation,
+                                finding_ids=branch_finding_ids,
+                                assessment=branch_assessment,
                             )
                         )
                     total_branch_count = len(branch_summaries)
@@ -3879,8 +3882,8 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
                         rebuilt_plan = FindingRecipePlan(
                             document=pre_document,
                             trajectory_frontier=FindingRecipeTrajectoryFrontier(
+                                budget=budget.recipe_frontier,
                                 branches=tuple(rebuilt_branches),
-                                complete=frontier_complete,
                                 obstacles=frontier_obstacles,
                             ),
                             report=pre_report,
@@ -4293,6 +4296,7 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
                                     branch_summaries = tuple(
                                         (
                                             branch_number,
+                                            branch.finding_ids,
                                             branch.assessment,
                                             bool(
                                                 branch.document_simulation.simulation.changed_file_paths

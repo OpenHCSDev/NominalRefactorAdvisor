@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import ast
 from contextlib import contextmanager
+from contextvars import ContextVar
 from collections.abc import Iterator, Callable, Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
@@ -411,8 +412,36 @@ class CodemodExecutionResult:
         return after_count - before_count
 
 
+_ACTIVE_CODEMOD_ROOTS: ContextVar[tuple[Path, ...]] = ContextVar(
+    "_ACTIVE_CODEMOD_ROOTS",
+    default=(),
+)
+
+
+@contextmanager
+def _codemod_path_roots(roots: Sequence[Path]) -> Iterator[None]:
+    resolved_roots = tuple(root.resolve() for root in roots)
+    token = _ACTIVE_CODEMOD_ROOTS.set(resolved_roots)
+    try:
+        yield
+    finally:
+        _ACTIVE_CODEMOD_ROOTS.reset(token)
+
+
 def _resolved_posix(path: str | Path) -> str:
-    return Path(path).resolve().as_posix()
+    candidate = Path(path)
+    if candidate.is_absolute():
+        return candidate.resolve().as_posix()
+    active_roots = _ACTIVE_CODEMOD_ROOTS.get()
+    for root in active_roots:
+        rooted = root / candidate
+        if rooted.exists():
+            return rooted.resolve().as_posix()
+    if len(active_roots) == 1:
+        only_root = active_roots[0]
+        if only_root.is_dir() and not candidate.exists():
+            return (only_root / candidate).resolve().as_posix()
+    return candidate.resolve().as_posix()
 
 
 def _normalize_roots(paths: str | Path | Iterable[str | Path]) -> tuple[Path, ...]:
@@ -613,7 +642,10 @@ def _verb_step_builder(
     step_args: argparse.Namespace,
 ) -> _StepDocBuilder:
     def _build(snapshot: CodemodSourceSnapshot) -> tuple[CodemodPlanDocument, ...]:
-        return _as_sequence(step_verb.build_operations(step_args, snapshot)).documents
+        if _ACTIVE_CODEMOD_ROOTS.get():
+            return _as_sequence(step_verb.build_operations(step_args, snapshot)).documents
+        with _codemod_path_roots(snapshot.writable_roots):
+            return _as_sequence(step_verb.build_operations(step_args, snapshot)).documents
 
     return _build
 
@@ -2574,7 +2606,13 @@ class CodemodCliVerb(CodemodArguments, ABC):
         *,
         apply: bool,
     ) -> _CodemodCliExecution:
-        operations = cls.build_operations(args, snapshot)
+        path_roots = (
+            tuple(Path(root) for root in args.root)
+            if args.root
+            else snapshot.writable_roots
+        )
+        with _codemod_path_roots(path_roots):
+            operations = cls.build_operations(args, snapshot)
         if cls.enforce_net_negative(args):
             preview = run_codemod(operations, apply=False, snapshot=snapshot)
             net_delta = _diff_net_loc_delta(preview.unified_diff())
@@ -2718,7 +2756,7 @@ class MoveCodemodVerb(_MovedModuleStringAuditMixin, MoveArguments, SingleOperati
         roots: Sequence[str],
     ) -> dict[str, str]:
         old_names = moved_module_names_for_result(snapshot, result.deleted_file_paths)
-        new_name = infer_module_name_for_path(Path(args.destination), roots)
+        new_name = infer_module_name_for_path(Path(_resolved_posix(args.destination)), roots)
         return {old_name: new_name for old_name in old_names if new_name}
 
     @classmethod
@@ -2741,8 +2779,8 @@ class MovePackageCodemodVerb(_MovedModuleStringAuditMixin, MovePackageArguments,
         result: CodemodExecutionResult,
         roots: Sequence[str],
     ) -> dict[str, str]:
-        src_dir = Path(args.source_dir).resolve()
-        dst_dir = Path(args.destination_dir).resolve()
+        src_dir = Path(_resolved_posix(args.source_dir))
+        dst_dir = Path(_resolved_posix(args.destination_dir))
         mapping: dict[str, str] = {}
         old_pkg = infer_module_name_for_path(src_dir, roots)
         new_pkg = infer_module_name_for_path(dst_dir, roots)
@@ -3515,7 +3553,7 @@ class PushEnumSwitchCodemodVerb(SingleOperationCodemodVerb):
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
         return PushEnumSwitchToOwnerOperation(
             target=_qualified_rewrite_target(args.enum_file, args.enum_class),
-            consumer_file_path=str(Path(args.consumer_file).resolve()),
+            consumer_file_path=_resolved_posix(args.consumer_file),
             switch_line=args.switch_line,
             method_name=args.method,
         )
@@ -4650,9 +4688,15 @@ class ChainCodemodVerb(CodemodCliVerb):
             if first is None
             else InstalledModule.in_repo(first.path.resolve())
         )
+        chain_path_roots = (
+            tuple(Path(root) for root in args.root)
+            if args.root
+            else snapshot.writable_roots
+        )
         with (
             ScanCache.scope(),
             repo_ctx,
+            _codemod_path_roots(chain_path_roots),
         ):
             has_explicit_steps = args.plan is not None or bool(args.step)
             if has_explicit_steps:

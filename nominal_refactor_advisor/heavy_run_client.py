@@ -221,6 +221,14 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
         A failed or disconnected admitted execution never becomes a second local run.
         """
 
+        CoordinatorLifetime.running().refreshed().require_admission()
+        journal = ReceiptJournal.default()
+        journal.prepare(request)
+        print(
+            f"nra: operation {request.operation.hex}; recover with nra operation {request.operation.hex}",
+            file=sys.stderr,
+            flush=True,
+        )
         runtime = RuntimeRef.running()
         manifest = runtime.manifest
         package_root = Path(__file__).resolve().parent
@@ -230,14 +238,6 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
                 f"{runtime.root} (revision {manifest.revision[:12]})",
                 request,
             )
-        CoordinatorLifetime.running().refreshed().require_admission()
-        journal = ReceiptJournal.default()
-        journal.prepare(request)
-        print(
-            f"nra: operation {request.operation.hex}; recover with nra operation {request.operation.hex}",
-            file=sys.stderr,
-            flush=True,
-        )
         client = cls(request=request)
         try:
             try:
