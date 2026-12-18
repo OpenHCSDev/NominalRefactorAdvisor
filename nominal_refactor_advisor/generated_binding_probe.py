@@ -120,7 +120,12 @@ class BindingProbeRequest(BindingProbeInputs, ABC):
 
 
 @dataclass(frozen=True, kw_only=True)
-class ClassFrameProjection:
+class FrameProjection:
+    """String fields selecting actual runtime objects at an observation boundary."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class ClassFrameProjection(FrameProjection):
     """Names selecting producer, export and registration objects in one frame."""
 
     producer_local: str
@@ -145,27 +150,33 @@ class GeneratedBindingProbeRequest(BindingProbeRequest, ClassFrameProjection):
 @dataclass(frozen=True, kw_only=True)
 class FactoryReturnProbeRequest(BindingProbeRequest):
     def execute(self) -> tuple[GeneratedBindingObservation, ...]:
-        return FactoryReturnProbe(self).run()
+        return FactoryReturnProbe(request=self).run()
 
 
 @dataclass(frozen=True, kw_only=True)
-class LoadedSourceProbeRequest(BindingProbeRequest):
+class LoadedSourceFrameProjection(FrameProjection):
+    """The source, namespace, returned function and input-directory selections."""
+
+    source_local: str
+    namespace_local: str
+    return_attribute: str
+    directory_attribute: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class LoadedSourceProbeRequest(BindingProbeRequest, LoadedSourceFrameProjection):
     """A declared function loaded from captured source into a lazy namespace."""
 
     source_file: str
     source_sha256: str
     source_name: str
-    source_local: str
-    namespace_local: str
-    return_attribute: str
     directory_module: str
     directory_factory: str
     directory_source: str
     directory_sha256: str
-    directory_attribute: str
 
     def execute(self) -> tuple[GeneratedBindingObservation, ...]:
-        return LoadedSourceProbe(self).run()
+        return LoadedSourceProbe(request=self).run()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -331,10 +342,22 @@ class GeneratedBindingProbe(BindingProbe[GeneratedBindingProbeRequest]):
         )
 
 
-@dataclass
-class FactoryReturnProbe(BindingProbe[FactoryReturnProbeRequest]):
+@dataclass(kw_only=True)
+class CapturedFunctionProbe[RequestT: BindingProbeRequest](BindingProbe[RequestT]):
+    """Function exports retaining their actual published object identities."""
+
     captured: dict[int, FunctionType] = field(default_factory=dict)
 
+    def observations(self, module: ModuleType) -> tuple[GeneratedBindingObservation, ...]:
+        return tuple(
+            GeneratedBindingObservation.from_request(self.request, name, self.request.generator_qualname)
+            for name, value in sorted(vars(module).items())
+            if id(value) in self.captured
+        )
+
+
+@dataclass(kw_only=True)
+class FactoryReturnProbe(CapturedFunctionProbe[FactoryReturnProbeRequest]):
     @cached_property
     def nested_codes(self) -> frozenset[CodeType]:
         return frozenset(self.code_scopes(self.generator_code)[1:])
@@ -347,16 +370,9 @@ class FactoryReturnProbe(BindingProbe[FactoryReturnProbeRequest]):
             raise ValueError("Factory return is not backed by its immutable nested source")
         self.captured[id(function)] = function
 
-    def observations(self, module: ModuleType) -> tuple[GeneratedBindingObservation, ...]:
-        return tuple(
-            GeneratedBindingObservation.from_request(self.request, name, self.request.generator_qualname)
-            for name, value in sorted(vars(module).items())
-            if id(value) in self.captured
-        )
 
-
-@dataclass
-class LoadedSourceProbe(BindingProbe[LoadedSourceProbeRequest]):
+@dataclass(kw_only=True)
+class LoadedSourceProbe(CapturedFunctionProbe[LoadedSourceProbeRequest]):
     """Observe actual source execution and the final published function identity.
 
     A private standard user-data environment supplies the captured input file.
@@ -367,7 +383,6 @@ class LoadedSourceProbe(BindingProbe[LoadedSourceProbeRequest]):
     """
 
     executions: dict[int, tuple[dict[str, object], FunctionType]] = field(default_factory=dict)
-    captured: dict[int, FunctionType] = field(default_factory=dict)
     compiled_sources: dict[str, CodeType] = field(default_factory=dict)
 
     def _completed(self, code: CodeType, offset: int, value: object) -> None:
@@ -499,13 +514,6 @@ class LoadedSourceProbe(BindingProbe[LoadedSourceProbeRequest]):
         if id(exported) not in self.captured:
             raise ValueError("Lazy namespace did not return the captured loader projection")
         return module
-
-    def observations(self, module: ModuleType) -> tuple[GeneratedBindingObservation, ...]:
-        return tuple(
-            GeneratedBindingObservation.from_request(self.request, name, self.request.generator_qualname)
-            for name, value in sorted(vars(module).items())
-            if id(value) in self.captured
-        )
 
     def run(self) -> tuple[GeneratedBindingObservation, ...]:
         home = Path(self.request.output_path).resolve().parent / "input-home"

@@ -2,18 +2,19 @@
 
 from __future__ import annotations
 
-import ast
 import hashlib
 import inspect
 import subprocess
 from abc import abstractmethod
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, fields
 from functools import cached_property
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import cast
 
 from nominal_refactor_advisor import generated_binding_probe
+from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.audit.repository import Repository
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
 from nominal_refactor_advisor.codemod_payload import (
@@ -30,6 +31,8 @@ from nominal_refactor_advisor.generated_binding_probe import (
     BindingProbeInputs,
     BindingProbeRequest,
     ClassFrameProjection,
+    FrameProjection,
+    LoadedSourceFrameProjection,
     FactoryReturnProbeRequest,
     LoadedSourceProbeRequest,
     GeneratedBindingObservation,
@@ -108,24 +111,28 @@ class GitBindingWitnessFamily(CodemodPayloadRecord):
     def request(self, inputs: BindingProbeInputs, paths: Mapping[GitModuleSource, Path], producer: GitModuleSource) -> BindingProbeRequest: ...
 
 
-class ClassFrameProjectionCodec(PayloadValueCodec[ClassFrameProjection]):
-    """The standard-library frame record owns this boundary's exact field set."""
+@dataclass(frozen=True)
+class FrameProjectionCodec[ProjectionT: FrameProjection](PayloadValueCodec[ProjectionT]):
+    """A standard-library projection owns this boundary's string fields."""
 
-    def read(self, payload: Mapping[str, JsonValue], field_name: str) -> ClassFrameProjection:
+    record_type: type[ProjectionT]
+
+    def read(self, payload: Mapping[str, JsonValue], field_name: str) -> ProjectionT:
         value = ObjectPayloadValueCodec().read(payload, field_name)
-        names = tuple(item.name for item in fields(ClassFrameProjection))
+        names = tuple(item.name for item in fields(self.record_type))
         if set(value) != set(names):
-            raise ValueError("Class frame projection fields differ from their declaration")
-        return ClassFrameProjection(**{
+            raise ValueError("Frame projection fields differ from their declaration")
+        constructor = cast(Callable[..., ProjectionT], self.record_type)
+        return constructor(**{
             name: RequiredStringPayloadValueCodec().read(value, name) for name in names
         })
 
     def serialize(self, value: object) -> JsonValue:
-        if not isinstance(value, ClassFrameProjection):
-            raise TypeError("Expected a class frame projection")
+        if not isinstance(value, self.record_type):
+            raise TypeError("Expected the declared frame projection")
         return JsonObject({
             item.name: RequiredStringPayloadValueCodec().serialize(getattr(value, item.name))
-            for item in fields(ClassFrameProjection)
+            for item in fields(self.record_type)
         })
 
 
@@ -134,7 +141,7 @@ class GitGeneratedBindingFamily(GitBindingWitnessFamily):
     """Class exports observed with a producer and registration owner in one frame."""
 
     registration_owner: GitDeclarationSource = codemod_payload_field(PayloadRecordValueCodec(GitDeclarationSource))
-    projection: ClassFrameProjection = codemod_payload_field(ClassFrameProjectionCodec())
+    projection: ClassFrameProjection = codemod_payload_field(FrameProjectionCodec(ClassFrameProjection))
 
     def additional_modules(self) -> tuple[GitModuleSource, ...]:
         return (self.registration_owner.module,)
@@ -177,7 +184,7 @@ class RecordedFunctionSource(CodemodPayloadRecord):
         if hashlib.sha256(source).hexdigest() != self.sha256:
             raise ValueError("Recorded function source differs from its captured content")
         bindings = ModuleSymbolTable.from_source(str(path), source.decode("utf-8")).binding_statements(self.name)
-        if len(bindings) != 1 or not isinstance(bindings[0], (ast.FunctionDef, ast.AsyncFunctionDef)):
+        if len(bindings) != 1 or not isinstance(bindings[0], FunctionDefinition):
             raise ValueError("Captured function must have one owned source declaration, not an alias")
         object.__setattr__(self, "path", str(path))
 
@@ -192,10 +199,7 @@ class GitLoadedSourceBindingFamily(GitBindingWitnessFamily):
 
     source: RecordedFunctionSource = codemod_payload_field(PayloadRecordValueCodec(RecordedFunctionSource))
     directory_factory: GitBindingInitializer = codemod_payload_field(PayloadRecordValueCodec(GitBindingInitializer))
-    directory_attribute: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    source_local: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    namespace_local: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    return_attribute: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    projection: LoadedSourceFrameProjection = codemod_payload_field(FrameProjectionCodec(LoadedSourceFrameProjection))
 
     def additional_modules(self) -> tuple[GitModuleSource, ...]:
         return (self.directory_factory.declaration.module,)
@@ -206,14 +210,12 @@ class GitLoadedSourceBindingFamily(GitBindingWitnessFamily):
             paths[self.directory_factory.declaration.module],
         )
         return LoadedSourceProbeRequest(
-            **asdict(inputs),
+            **asdict(inputs), **asdict(self.projection),
             source_file=self.source.path, source_sha256=self.source.sha256,
-            source_name=self.source.name, source_local=self.source_local,
-            namespace_local=self.namespace_local, return_attribute=self.return_attribute,
+            source_name=self.source.name,
             directory_module=directory.module_name,
             directory_factory=self.directory_factory.qualname,
             directory_source=directory.source, directory_sha256=directory.sha256,
-            directory_attribute=self.directory_attribute,
         )
 
 
@@ -347,11 +349,10 @@ class GitGeneratedClassBindingSource(GitObservedBindingSource):
         return self.producer.name
 
 
-class NamespaceGeneratorBindingMixin:
+class NamespaceGeneratorBindingMixin(GitObservedBindingSource):
     """Published namespace and generator identity of an observed binding."""
 
     namespace: GitModuleSource
-    family: GitBindingWitnessFamily
 
     @property
     def module(self) -> GitModuleSource:
@@ -367,20 +368,14 @@ class NamespaceGeneratorBindingMixin:
 
 
 @dataclass(frozen=True)
-class GitFactoryReturnBindingSource(
-    NamespaceGeneratorBindingMixin,
-    GitObservedBindingSource,
-):
+class GitFactoryReturnBindingSource(NamespaceGeneratorBindingMixin):
     namespace: GitModuleSource = codemod_payload_field(PayloadRecordValueCodec(GitModuleSource))
     family: GitFactoryReturnBindingFamily = codemod_payload_field(PayloadRecordValueCodec(GitFactoryReturnBindingFamily))
     name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
 
 
 @dataclass(frozen=True)
-class GitLoadedSourceBindingSource(
-    NamespaceGeneratorBindingMixin,
-    GitObservedBindingSource,
-):
+class GitLoadedSourceBindingSource(NamespaceGeneratorBindingMixin):
     namespace: GitModuleSource = codemod_payload_field(PayloadRecordValueCodec(GitModuleSource))
     family: GitLoadedSourceBindingFamily = codemod_payload_field(PayloadRecordValueCodec(GitLoadedSourceBindingFamily))
     name: str = codemod_payload_field(RequiredStringPayloadValueCodec())

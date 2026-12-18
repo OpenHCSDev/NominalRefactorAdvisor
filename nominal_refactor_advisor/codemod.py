@@ -16,6 +16,9 @@ from typing import (
 )
 
 
+from nominal_refactor_advisor.generated_binding_probe import (
+    LoadedSourceFrameProjection as LoadedSourceFrameProjection,
+)
 from nominal_refactor_advisor.refactors.mapping_observation import (
     RequireDictionaryCopyMappingOperation as RequireDictionaryCopyMappingOperation,
 )

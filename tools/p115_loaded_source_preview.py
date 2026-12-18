@@ -3,7 +3,7 @@
 import argparse
 from pathlib import Path
 
-from nominal_refactor_advisor.codemod import GitModuleSource, run_codemod
+from nominal_refactor_advisor.codemod import GitModuleSource, LoadedSourceFrameProjection, run_codemod
 from nominal_refactor_advisor.refactors.generated_binding_history import (
     GitBindingInitializer,
     GitDeclarationSource,
@@ -15,6 +15,28 @@ from nominal_refactor_advisor.refactors.generated_binding_history import (
     RecordedGitLoadedSourceMove,
     ReconcileGitLoadedSourceImportsOperation,
 )
+
+
+def binding_source(
+    namespace: GitModuleSource,
+    manager: GitModuleSource,
+    source: RecordedFunctionSource,
+    support_modules: tuple[GitModuleSource, ...],
+) -> GitLoadedSourceBindingSource:
+    """The custom manager owns the same source-loading contract at both commits."""
+    family = GitLoadedSourceBindingFamily(
+        generator=GitGeneratorFunction(manager, 'CustomFunctionManager._prepare_source'),
+        source=source,
+        directory_factory=GitBindingInitializer(
+            GitDeclarationSource(manager, 'CustomFunctionManager'), 'CustomFunctionManager'
+        ),
+        projection=LoadedSourceFrameProjection(
+            directory_attribute='storage_dir', source_local='code',
+            namespace_local='namespace', return_attribute='func',
+        ),
+        support_modules=support_modules,
+    )
+    return GitLoadedSourceBindingSource(namespace, family, source.name)
 
 
 def main() -> None:
@@ -54,27 +76,17 @@ def main() -> None:
     before_bootstrap = GitModuleSource(str(args.consumer), 'v0.8.10', 'openhcs/__init__.py')
     after_bootstrap = GitModuleSource(str(args.consumer), args.support_revision, 'openhcs/__init__.py')
     name = 'component_preserving_nuclei_3d'
-    before_family = GitLoadedSourceBindingFamily(
-        generator=GitGeneratorFunction(before_manager, 'CustomFunctionManager._prepare_source'),
-        source=RecordedFunctionSource(str(args.before_source), args.before_sha256, name),
-        directory_factory=GitBindingInitializer(
-            GitDeclarationSource(before_manager, 'CustomFunctionManager'), 'CustomFunctionManager'
-        ),
-        directory_attribute='storage_dir', source_local='code', namespace_local='namespace',
-        return_attribute='func', support_modules=(before_support, before_bootstrap),
+    before = binding_source(
+        before_namespace, before_manager,
+        RecordedFunctionSource(str(args.before_source), args.before_sha256, name),
+        (before_support, before_bootstrap),
     )
-    after_family = GitLoadedSourceBindingFamily(
-        generator=GitGeneratorFunction(after_manager, 'CustomFunctionManager._prepare_source'),
-        source=RecordedFunctionSource(str(args.after_source), args.after_sha256, name),
-        directory_factory=GitBindingInitializer(
-            GitDeclarationSource(after_manager, 'CustomFunctionManager'), 'CustomFunctionManager'
-        ),
-        directory_attribute='storage_dir', source_local='code', namespace_local='namespace',
-        return_attribute='func', support_modules=(after_bootstrap,),
+    after = binding_source(
+        after_namespace, after_manager,
+        RecordedFunctionSource(str(args.after_source), args.after_sha256, name),
+        (after_bootstrap,),
     )
     runtime = GitGeneratedBindingRuntime(str(args.python), str(args.workspace), timeout_seconds=150)
-    before = GitLoadedSourceBindingSource(before_namespace, before_family, name)
-    after = GitLoadedSourceBindingSource(after_namespace, after_family, name)
     for binding in (before, after):
         binding.require_binding(runtime)
         print('OBSERVED', binding.module.path, binding.name, flush=True)
