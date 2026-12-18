@@ -12,6 +12,11 @@ from functools import cached_property
 from types import MappingProxyType
 
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact
+from nominal_refactor_advisor.foreign_family import (
+    AttributeAccess,
+    CallExpression,
+    NameExpression,
+)
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from nominal_refactor_advisor.codemod_semantics import CodemodPreflightStatus
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
@@ -22,6 +27,7 @@ from nominal_refactor_advisor.product_flow_authority import (
     PLAIN_CALLABLE_SIGNATURE_AUTHORITY,
     CallableSignatureAuthority,
     CompactFunctionCallIdentity,
+    CompactFunctionCallResolution,
     ProductFlowRepository,
     SourceProductFlowRepository,
 )
@@ -184,6 +190,7 @@ class _ModuleBoundNamesAndCallsVisitor(ast.NodeVisitor):
     def __init__(self) -> None:
         self.bound: set[str] = set()
         self.calls_by_line: dict[int, list[ast.Call]] = {}
+        self.constants: set[object] = set()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self.bound.add(node.name)
@@ -208,6 +215,9 @@ class _ModuleBoundNamesAndCallsVisitor(ast.NodeVisitor):
     def visit_Call(self, node: ast.Call) -> None:
         self.calls_by_line.setdefault(node.lineno, []).append(node)
         self.generic_visit(node)
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        self.constants.add(node.value)
 
     def visit_Name(self, node: ast.Name) -> None:
         ctx_check = _WriteCtxVisitor()
@@ -1055,6 +1065,97 @@ class ChangedCallBindingProof:
         return owner_symbol == module_name and call_line < earliest_line
 
     @staticmethod
+    def _require_non_escaping_method_fallback(
+        resolution: CompactFunctionCallResolution,
+        non_escaping_method_names: frozenset[str],
+        error: Exception,
+    ) -> CompactFunctionDeclaration:
+        resolved = resolution.resolved_call
+        if resolved is not None:
+            declaration = resolved.resolved_target.declaration
+            leaf_name = declaration.identity.symbol.rsplit(".", 1)[-1]
+            if (
+                declaration.binding_kind.implicit_parameter_count == 1
+                and leaf_name in non_escaping_method_names
+            ):
+                binding = resolved.call_signature.bind(
+                    resolution.call.arguments.positional,
+                    resolution.call.arguments.keywords,
+                )
+                if binding.is_exact:
+                    return declaration
+        raise ValueError(
+            f"{resolution.context.file_path}:{resolution.call.line}: {error}"
+        ) from error
+
+    def _non_escaping_changed_method_names(
+        self,
+        modules_by_path: Mapping[str, ParsedModule],
+        changed_leaf_names: frozenset[str],
+    ) -> frozenset[str]:
+        """Return changed method leaf names when every changed declaration is a
+        non-dunder class method that never escapes as a first-class value or
+        dynamic attribute lookup in the snapshot."""
+        if not self.changed_symbols or not changed_leaf_names:
+            return frozenset()
+        for symbol in self.changed_symbols:
+            declaration = self.after.function_declarations_by_symbol.get(symbol)
+            if declaration is None or declaration.binding_kind.implicit_parameter_count != 1:
+                return frozenset()
+        if any(name.startswith("__") and name.endswith("__") for name in changed_leaf_names):
+            return frozenset()
+        dynamic_lookup_names = frozenset({"getattr", "setattr", "__getattribute__"})
+        for module in modules_by_path.values():
+            tree = module.module
+            visitor = _ModuleBoundNamesAndCallsVisitor()
+            visitor.visit(tree)
+            if not visitor.constants.isdisjoint(changed_leaf_names):
+                return frozenset()
+            call_funcs: set[int] = set()
+            for calls_on_line in visitor.calls_by_line.values():
+                for call_node in calls_on_line:
+                    call_funcs.add(id(call_node.func))
+                    callee_name = next(NameExpression.within((call_node.func,)), None)
+                    if callee_name is not None and callee_name.id in dynamic_lookup_names:
+                        return frozenset()
+            for attr in AttributeAccess.within(ast.walk(tree)):
+                if attr.attr in changed_leaf_names and id(attr) not in call_funcs:
+                    return frozenset()
+        return changed_leaf_names
+
+    def _is_provably_unrelated_non_escaping_method_call(
+        self,
+        module: ParsedModule,
+        line: int,
+        non_escaping_method_names: frozenset[str],
+        call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]],
+    ) -> bool:
+        """True when every call on ``line`` statically targets an attribute or name
+        outside ``non_escaping_method_names`` and cannot dispatch to a changed method."""
+        if not non_escaping_method_names:
+            return False
+        call_map = call_nodes_cache.get(module.file_path)
+        if call_map is None:
+            call_map = _module_calls_by_line(module.module)
+            call_nodes_cache[module.file_path] = call_map
+        calls_on_line = call_map.get(line)
+        if not calls_on_line:
+            return False
+        for call_node in calls_on_line:
+            attr = next(AttributeAccess.within((call_node.func,)), None)
+            if attr is not None:
+                if attr.attr in non_escaping_method_names:
+                    return False
+                continue
+            name = next(NameExpression.within((call_node.func,)), None)
+            if name is not None:
+                if name.id in non_escaping_method_names:
+                    return False
+                continue
+            return False
+        return True
+
+    @staticmethod
     def _is_provably_unrelated_builtin_call(
         module: ParsedModule,
         line: int,
@@ -1130,6 +1231,9 @@ class ChangedCallBindingProof:
         )
         same_module_earliest_line = self._same_module_earliest_changed_line()
         nested_summaries = self._nested_escape_summary_by_file(modules)
+        non_escaping_method_names = self._non_escaping_changed_method_names(
+            modules, changed_leaf_names
+        )
         bound_names_cache: dict[str, frozenset[str]] = {}
         call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]] = {}
         bound_source_symbols: set[str] = set()
@@ -1155,6 +1259,13 @@ class ChangedCallBindingProof:
                 call_nodes_cache,
             ):
                 continue
+            if self._is_provably_unrelated_non_escaping_method_call(
+                module,
+                call.line,
+                non_escaping_method_names,
+                call_nodes_cache,
+            ):
+                continue
             if (
                 nested_summary := nested_summaries.get(context.file_path)
             ) is not None and self._is_unreachable_nested_call(
@@ -1171,9 +1282,11 @@ class ChangedCallBindingProof:
                     environment, context, call
                 )
             except (TypeError, ValueError) as error:
-                raise ValueError(
-                    f"{context.file_path}:{call.line}: {error}"
-                ) from error
+                declarations = (
+                    self._require_non_escaping_method_fallback(
+                        resolution, non_escaping_method_names, error
+                    ),
+                )
             bound_source_symbols.update(
                 declaration.identity.symbol for declaration in declarations
             )

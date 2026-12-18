@@ -605,7 +605,7 @@ class NetNegativeCollapseItem(CollapseImpactRow):
         base = super().to_payload()
         base["readiness"] = self.readiness_label
         base["measured_net_loc"] = self.estimated_net_loc if self.executable else None
-        base["estimated_net_loc"] = self.estimated_net_loc if self.executable else None
+        base["estimated_net_loc"] = self.estimated_net_loc
         base["shared_work_loc"] = -self.estimated_net_loc
         if not self.executable:
             base["gross_shared_work_loc"] = -self.estimated_net_loc
