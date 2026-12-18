@@ -1682,14 +1682,16 @@ def retarget_reexports_operation(
     *,
     candidate_names: Iterable[str] = (),
     prune_source: bool = True,
+    destination_owner: str | Path | None = None,
     rationale: str = "",
 ) -> RetargetReexportsOperation:
-    """Build a partial re-export retargeting operation."""
+    """Build a partial re-export (or explicit broken-import) retargeting operation."""
 
     return RetargetReexportsOperation(
         target=SourceRewriteTarget(file_path=_resolved_posix(source_path)),
         candidate_names=tuple(dict.fromkeys(candidate_names)),
         prune_source=prune_source,
+        destination_owner=None if destination_owner is None else str(destination_owner),
         rationale=rationale,
     )
 
@@ -3145,6 +3147,15 @@ class RetargetReexportsCodemodVerb(SingleOperationCodemodVerb):
             help="Optional comma-separated or repeatable re-exported names to retarget (default: all in-repo re-exports)",
         )
         parser.add_argument(
+            "--to",
+            dest="destination_owner",
+            default=None,
+            help=(
+                "Optional declaring owner for already-broken imports "
+                "(`pkg.mod`, `pkg.mod:Symbol`, `pkg.mod.Symbol`, or `file.py[:Symbol]`)"
+            ),
+        )
+        parser.add_argument(
             "--keep-source-imports",
             action="store_true",
             default=False,
@@ -3157,6 +3168,7 @@ class RetargetReexportsCodemodVerb(SingleOperationCodemodVerb):
             args.source,
             candidate_names=_split_symbol_list(args.names),
             prune_source=not bool(args.keep_source_imports),
+            destination_owner=args.destination_owner,
         )
 
 
