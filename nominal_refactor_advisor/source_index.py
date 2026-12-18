@@ -449,6 +449,13 @@ class SourceIndex(DataclassJsonReport):
         )
 
     @cached_property
+    def file_by_path(self) -> dict[str, SourceFileDigest]:
+        return UniqueIdentityIndexAuthority.declarations_by_handle(
+            self.files,
+            lambda item: item.file_path,
+        )
+
+    @cached_property
     def evidence_by_id(self) -> dict[str, EvidenceDigest]:
         return UniqueIdentityIndexAuthority.declarations_by_handle(
             self.evidence,

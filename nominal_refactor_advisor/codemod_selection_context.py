@@ -57,6 +57,7 @@ from nominal_refactor_advisor.source_index import (
     AstTargetNodeIndex,
     AstTargetNodeKind,
     IndexedSourceAuthority,
+    SourceFileDigest,
 )
 from nominal_refactor_advisor.source_location import SourceLocation
 
@@ -335,10 +336,28 @@ class CodemodSelectorContext(IndexedSourceAuthority, ABC):
             return None
         return self.module_nodes_by_file_path.get(resolved_path)
 
+    @cached_property
+    def _source_path_candidates(self) -> SourcePathCandidateSet:
+        return SourcePathCandidateSet.from_paths(tuple(self.source_index.file_by_path))
+
+    def source_file_for_path(self, source_path: str) -> SourceFileDigest | None:
+        """Resolve a source path to its indexed file without building the import graph."""
+
+        exact_match = self.source_index.file_by_path.get(source_path)
+        if exact_match is not None:
+            return exact_match
+        resolved_path = SourcePathResolutionAuthority(
+            requested_path=source_path,
+            candidate_set=self._source_path_candidates,
+        ).optional_path()
+        if resolved_path is None:
+            return None
+        return self.source_index.file_by_path.get(resolved_path)
+
     def parsed_module_for_source_path(self, source_path: str) -> ParsedModule:
         """Resolve one current module with its canonical source identity."""
 
-        source_file = self.module_import_graph.source_file_for_path(source_path)
+        source_file = self.source_file_for_path(source_path)
         if source_file is None:
             raise ValueError(f"Source module {source_path!r} is unavailable")
         cache = self._parsed_modules_by_file_path
