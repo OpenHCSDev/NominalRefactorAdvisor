@@ -634,13 +634,20 @@ class SubmittedSourceRoot(SourceRoot):
         admitted = SourceRoot.admit(root)
         if admitted.resolved_root != enclosing.resolved_root / relative:
             return None
+        # Nested git repositories/submodules and gitignored subtrees maintain
+        # their own file rosters outside the enclosing repository's git index.
+        ancestor = root
+        while ancestor != enclosing.root:
+            if (ancestor / ".git").exists():
+                return None
+            ancestor = ancestor.parent
         raw: tuple[PythonModulePathIdentity, ...]
         if root in enclosing._identities_by_path:
             raw = (enclosing._identities_by_path[root],)
         elif root in enclosing._identities_by_directory:
             raw = enclosing._identities_by_directory[root]
         else:
-            raw = ()
+            return None
         analysis_root = root.parent if stat.S_ISREG(admitted.mode) else root
         identities_list: list[PythonModulePathIdentity] = []
         package_dirs: dict[Path, bool] = {}

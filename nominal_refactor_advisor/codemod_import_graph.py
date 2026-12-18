@@ -258,10 +258,7 @@ class SourceModuleImportGraph:
 
     @cached_property
     def source_file_by_path(self) -> dict[str, SourceFileDigest]:
-        return {
-            source_file.file_path: source_file
-            for source_file in self.source_index.files
-        }
+        return self.source_index.file_by_path
 
     @cached_property
     def source_path_candidates(self) -> SourcePathCandidateSet:
