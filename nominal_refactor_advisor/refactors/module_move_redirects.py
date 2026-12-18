@@ -7,7 +7,7 @@ import re
 from abc import ABC, abstractmethod
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import product
 from pathlib import Path, PurePosixPath
 from typing import ClassVar, cast
@@ -90,6 +90,17 @@ class ModuleNameRedirect:
 
     source_path: str
     destinations: Mapping[str, str]
+    destination_names: Mapping[str, str] = field(default_factory=dict, kw_only=True)
+
+    def _remapped_alias(self, alias: ast.alias) -> ast.alias:
+        target_name = self.destination_names.get(alias.name, alias.name)
+        if target_name == alias.name:
+            return alias
+        bound_name = alias.asname or alias.name
+        return ast.alias(
+            name=target_name,
+            asname=None if bound_name == target_name else bound_name,
+        )
 
     @property
     def whole_module_home(self) -> str | None:
@@ -445,7 +456,11 @@ class ModuleNameRedirect:
                 ).source.strip()
                 for destination_path in sorted({self.destinations[alias.name] for alias in moved})
                 for owned in (
-                    tuple(alias for alias in moved if self.destinations[alias.name] == destination_path),
+                    tuple(
+                        self._remapped_alias(alias)
+                        for alias in moved
+                        if self.destinations[alias.name] == destination_path
+                    ),
                 )
             ]
             if kept:
@@ -717,7 +732,9 @@ class ModuleNameRedirect:
 
         for destination_path in sorted({self.destinations[alias.name] for alias in aliases}):
             owned = tuple(
-                alias for alias in aliases if self.destinations[alias.name] == destination_path
+                self._remapped_alias(alias)
+                for alias in aliases
+                if self.destinations[alias.name] == destination_path
             )
             yield ModuleImportMutation.from_source(
                 file_path=consumer_path,

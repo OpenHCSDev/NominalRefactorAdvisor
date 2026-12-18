@@ -720,6 +720,46 @@ def _prunable_top_level_import_bindings(
     return {scope: tuple(dict.fromkeys(names)) for scope, names in by_scope.items()}
 
 
+def reexport_blocked_unused_imports(
+    snapshot: CodemodSourceSnapshot,
+    source_path: str,
+    candidate_names: tuple[str, ...] = (),
+) -> tuple[str, ...]:
+    """Return unused top-level imported bound names in `source_path` that
+    `PruneUnusedImportsOperation` keeps alive solely because downstream modules
+    import them from `source_path`."""
+
+    parsed = snapshot.parsed_module_for_source_path(source_path)
+    downstream = snapshot.names_imported_from_module(source_path, parsed.module_name)
+    if not downstream:
+        return ()
+    protected = _referenced_names_outside_imports(parsed.module) | _explicit_all_names(
+        parsed.module
+    )
+    allowed = frozenset(candidate_names) if candidate_names else None
+    source_lines = tuple(parsed.source.splitlines())
+    blocked: list[str] = []
+    for scope in ModuleImportScope:
+        for stmt in scope.import_statements(parsed.module):
+            if _is_future_import_stmt(stmt) or _statement_has_suppression_comment(
+                source_lines, stmt
+            ):
+                continue
+            projection = ImportBoundNameProjection(stmt)
+            for alias in stmt.names:
+                if alias.name == "*":
+                    continue
+                if bool(alias.asname) and alias.asname == alias.name:
+                    continue
+                bound = projection.alias_bound_name(alias)
+                if bound not in downstream or bound in protected:
+                    continue
+                if allowed is not None and bound not in allowed:
+                    continue
+                blocked.append(bound)
+    return tuple(dict.fromkeys(blocked))
+
+
 def newly_unused_import_names(
     *,
     before_mod: ParsedModule,
@@ -1727,12 +1767,13 @@ class RetargetReexportsOperation(RepositorySourceReprovedOperation):
         self,
         snapshot: CodemodSourceSnapshot,
         source_path: str,
-    ) -> tuple[dict[str, str], dict[str, ModuleImportScope]]:
+    ) -> tuple[dict[str, str], dict[str, str], dict[str, ModuleImportScope]]:
         imports_by_bound, declared_names = _module_binding_surface(snapshot, source_path)
         explicit_names = tuple(dict.fromkeys(self.candidate_names))
         target_names = explicit_names if explicit_names else tuple(imports_by_bound)
         graph = snapshot.module_import_graph
         owners: dict[str, str] = {}
+        destination_names: dict[str, str] = {}
         scopes: dict[str, ModuleImportScope] = {}
         for name in target_names:
             if name in declared_names:
@@ -1756,13 +1797,6 @@ class RetargetReexportsOperation(RepositorySourceReprovedOperation):
                         f"cannot retarget {name!r} from {source_path!r}: imports module object, not a symbol"
                     )
                 continue
-            if owner_symbol != name:
-                if explicit_names:
-                    raise ValueError(
-                        f"cannot retarget aliased re-export {name!r} -> "
-                        f"{owner_module}.{owner_symbol} in {source_path!r}"
-                    )
-                continue
             owner_file = graph.unique_source_file_for_module_name(owner_module)
             if owner_file is None or owner_file.file_path == source_path:
                 if explicit_names:
@@ -1772,8 +1806,10 @@ class RetargetReexportsOperation(RepositorySourceReprovedOperation):
                     )
                 continue
             owners[name] = owner_file.file_path
+            if owner_symbol != name:
+                destination_names[name] = owner_symbol
             scopes[name] = scope
-        return owners, scopes
+        return owners, destination_names, scopes
 
     def _source_prune_edits(
         self,
@@ -1820,11 +1856,17 @@ class RetargetReexportsOperation(RepositorySourceReprovedOperation):
         snapshot: CodemodSourceSnapshot,
     ) -> tuple[NominalSourceEdit, ...]:
         source_path = self.required_source_path(snapshot, self.operation_key())
-        owners, scopes = self._resolve_reexport_owners(snapshot, source_path)
+        owners, destination_names, scopes = self._resolve_reexport_owners(
+            snapshot, source_path
+        )
         if not owners:
             return ()
         edits: list[NominalSourceEdit] = list(
-            ModuleNameRedirect(source_path, owners).consumer_edits(
+            ModuleNameRedirect(
+                source_path,
+                owners,
+                destination_names=destination_names,
+            ).consumer_edits(
                 snapshot,
                 excluded_paths=frozenset({source_path}),
             )
