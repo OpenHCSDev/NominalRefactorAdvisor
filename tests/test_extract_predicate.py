@@ -172,3 +172,66 @@ def test_repeated_sibling_predicate_detector_prescribes_extract_predicate(tmp_pa
     assert len(findings) == 1
     assert "nra codemod extract-predicate" in findings[0].summary
     assert "CheckpointingMode" in findings[0].summary
+
+
+def test_extract_predicate_refuses_when_optional_narrowing_would_be_lost(tmp_path: Path) -> None:
+    """Reproduces DeviceHardwareEnvelope (82614): guard narrows Optional for following dereferences."""
+    _write(tmp_path, "pkg/__init__.py", "")
+    mod = _write(
+        tmp_path,
+        "pkg/env.py",
+        """
+        class DeviceHardwareEnvelope:
+            def micro_rows(self) -> int:
+                if self.stage._hardware_envelope is None or self.device.type != "cuda":
+                    return 1
+                return self.stage._hardware_envelope.state.micro_rows
+
+            def patch_budget(self) -> int:
+                if self.stage._hardware_envelope is None or self.device.type != "cuda":
+                    return 0
+                return self.stage._hardware_envelope.total_vram_bytes(self.device)
+        """,
+    )
+    op = extract_predicate_operation(
+        mod,
+        "DeviceHardwareEnvelope",
+        'self.stage._hardware_envelope is None or self.device.type != "cuda"',
+        "_uses_cpu_limits",
+    )
+    with pytest.raises(ValueError, match="lose Optional/type narrowing"):
+        run_codemod(op, paths=(tmp_path,), apply=False)
+
+
+def test_sibling_predicate_detector_advises_returning_narrowed_value_not_bool_codemod() -> None:
+    import ast
+    from nominal_refactor_advisor.ast_tools import ParsedModule
+    from nominal_refactor_advisor.detectors._base import DetectorConfig
+    from nominal_refactor_advisor.detectors._mode_bag_and_sibling_predicate import (
+        RepeatedSiblingPredicateDetector,
+    )
+
+    src = (
+        "class DeviceHardwareEnvelope:\n"
+        "    def micro_rows(self) -> int:\n"
+        "        if self.stage._hardware_envelope is None or self.device.type != 'cuda':\n"
+        "            return 1\n"
+        "        return self.stage._hardware_envelope.state.micro_rows\n"
+        "\n"
+        "    def patch_budget(self) -> int:\n"
+        "        if self.stage._hardware_envelope is None or self.device.type != 'cuda':\n"
+        "            return 0\n"
+        "        return self.stage._hardware_envelope.total_vram_bytes(self.device)\n"
+        "\n"
+        "    def reserve(self) -> int:\n"
+        "        if self.stage._hardware_envelope is None or self.device.type != 'cuda':\n"
+        "            return 0\n"
+        "        return self.stage._hardware_envelope.reserve_bytes\n"
+    )
+    parsed = ParsedModule(path=Path("pkg/env.py"), module_name="pkg.env", module=ast.parse(src), source=src)
+    findings = RepeatedSiblingPredicateDetector()._findings_for_module(
+        parsed, DetectorConfig()
+    )
+    assert len(findings) == 1
+    assert "returns the narrowed value" in findings[0].summary
+    assert "nra codemod extract-predicate" not in findings[0].summary
