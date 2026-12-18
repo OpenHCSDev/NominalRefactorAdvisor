@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ast
+from functools import singledispatch
 import symtable
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import cast
 
@@ -263,6 +265,236 @@ def _ordered_free_load_names(expr: ast.expr) -> tuple[str, ...]:
     return tuple(collector.names)
 
 
+
+
+def _ast_key(node: ast.AST) -> str:
+    return ast.dump(node, include_attributes=False)
+
+
+@singledispatch
+def _is_none_literal(_node: ast.expr) -> bool:
+    return False
+
+
+@_is_none_literal.register(ast.Constant)
+def _is_none_literal_const(node: ast.Constant) -> bool:
+    return node.value is None
+
+
+@singledispatch
+def _is_identity_cmp(_op: ast.cmpop) -> bool:
+    return False
+
+
+@_is_identity_cmp.register(ast.Is)
+@_is_identity_cmp.register(ast.IsNot)
+def _is_identity_cmp_hit(_op: ast.Is | ast.IsNot) -> bool:
+    return True
+
+
+@singledispatch
+def _is_isinstance_name(_expr: ast.expr) -> bool:
+    return False
+
+
+@_is_isinstance_name.register(ast.Name)
+def _is_isinstance_name_ident(expr: ast.Name) -> bool:
+    return expr.id == "isinstance"
+
+
+@singledispatch
+def _record_narrowing_target(_node: ast.AST, _targets: dict[str, str]) -> None:
+    return
+
+
+@_record_narrowing_target.register(ast.Compare)
+def _record_narrowing_compare(node: ast.Compare, targets: dict[str, str]) -> None:
+    if len(node.ops) != 1 or len(node.comparators) != 1:
+        return
+    if not _is_identity_cmp(node.ops[0]):
+        return
+    left, right = node.left, node.comparators[0]
+    if _is_none_literal(right) and not _is_none_literal(left):
+        targets[_ast_key(left)] = ast.unparse(left)
+    elif _is_none_literal(left) and not _is_none_literal(right):
+        targets[_ast_key(right)] = ast.unparse(right)
+
+
+@_record_narrowing_target.register(ast.Call)
+def _record_narrowing_call(node: ast.Call, targets: dict[str, str]) -> None:
+    if node.args and _is_isinstance_name(node.func):
+        subject = node.args[0]
+        targets[_ast_key(subject)] = ast.unparse(subject)
+
+
+def _collect_narrowing_targets(predicate_ast: ast.expr) -> dict[str, str]:
+    targets: dict[str, str] = {}
+    for node in ast.walk(predicate_ast):
+        _record_narrowing_target(node, targets)
+    return targets
+
+
+@singledispatch
+def _deref_base(_node: ast.AST) -> tuple[ast.expr, int] | None:
+    return None
+
+
+@_deref_base.register(ast.Attribute)
+@_deref_base.register(ast.Subscript)
+def _deref_base_value(node: ast.Attribute | ast.Subscript) -> tuple[ast.expr, int] | None:
+    return (node.value, node.lineno)
+
+
+@_deref_base.register(ast.Call)
+def _deref_base_call(node: ast.Call) -> tuple[ast.expr, int] | None:
+    return (node.func, node.lineno)
+
+
+def _find_deref_hit(
+    stmts: Sequence[ast.stmt],
+    target_dumps: dict[str, str],
+) -> tuple[int, str] | None:
+    best: tuple[int, str] | None = None
+    for stmt in stmts:
+        for node in ast.walk(stmt):
+            pair = _deref_base(node)
+            if pair is None:
+                continue
+            base, lineno = pair
+            label = target_dumps.get(_ast_key(base))
+            if label is not None and (best is None or lineno < best[0]):
+                best = (lineno, label)
+    return best
+
+
+@singledispatch
+def _is_exit_stmt(_stmt: ast.stmt) -> bool:
+    return False
+
+
+@_is_exit_stmt.register(ast.Return)
+@_is_exit_stmt.register(ast.Raise)
+@_is_exit_stmt.register(ast.Continue)
+@_is_exit_stmt.register(ast.Break)
+def _is_exit_stmt_hit(_stmt: ast.stmt) -> bool:
+    return True
+
+
+def _exits_block(stmts: list[ast.stmt]) -> bool:
+    return bool(stmts) and _is_exit_stmt(stmts[-1])
+
+
+@singledispatch
+def _unwrap_not(_expr: ast.expr) -> ast.expr | None:
+    return None
+
+
+@_unwrap_not.register(ast.UnaryOp)
+def _unwrap_not_unary(expr: ast.UnaryOp) -> ast.expr | None:
+    return expr.operand if _is_not_op(expr.op) else None
+
+
+@singledispatch
+def _is_not_op(_op: ast.unaryop) -> bool:
+    return False
+
+
+@_is_not_op.register(ast.Not)
+def _is_not_op_hit(_op: ast.Not) -> bool:
+    return True
+
+
+def _test_matches_dump(test: ast.expr, target_dump: str) -> bool:
+    if _ast_key(test) == target_dump:
+        return True
+    unwrapped = _unwrap_not(test)
+    return unwrapped is not None and _ast_key(unwrapped) == target_dump
+
+
+@singledispatch
+def _nested_stmt_lists(_stmt: ast.stmt) -> tuple[list[ast.stmt], ...]:
+    return ()
+
+
+@_nested_stmt_lists.register(ast.If)
+@_nested_stmt_lists.register(ast.For)
+@_nested_stmt_lists.register(ast.AsyncFor)
+@_nested_stmt_lists.register(ast.While)
+def _nested_stmt_lists_branch(
+    stmt: ast.If | ast.For | ast.AsyncFor | ast.While,
+) -> tuple[list[ast.stmt], ...]:
+    return tuple(part for part in (stmt.body, stmt.orelse) if part)
+
+
+@_nested_stmt_lists.register(ast.With)
+@_nested_stmt_lists.register(ast.AsyncWith)
+def _nested_stmt_lists_with(stmt: ast.With | ast.AsyncWith) -> tuple[list[ast.stmt], ...]:
+    return (stmt.body,) if stmt.body else ()
+
+
+@_nested_stmt_lists.register(ast.Try)
+@_nested_stmt_lists.register(ast.TryStar)
+def _nested_stmt_lists_try(stmt: ast.Try | ast.TryStar) -> tuple[list[ast.stmt], ...]:
+    parts = [part for part in (stmt.body, stmt.orelse, stmt.finalbody) if part]
+    parts.extend(handler.body for handler in stmt.handlers if handler.body)
+    return tuple(parts)
+
+
+@singledispatch
+def _as_if_stmt(_stmt: ast.stmt) -> ast.If | None:
+    return None
+
+
+@_as_if_stmt.register(ast.If)
+def _as_if_stmt_hit(stmt: ast.If) -> ast.If | None:
+    return stmt
+
+
+def _scan_block_for_narrowing_loss(
+    stmts: list[ast.stmt],
+    predicate_dump: str,
+    target_dumps: dict[str, str],
+    method_name: str,
+    out: list[tuple[str, int, str]],
+) -> None:
+    for idx, stmt in enumerate(stmts):
+        if_stmt = _as_if_stmt(stmt)
+        if if_stmt is not None and _test_matches_dump(if_stmt.test, predicate_dump):
+            guarded: list[ast.stmt] = []
+            if _exits_block(if_stmt.body):
+                guarded.extend(stmts[idx + 1 :])
+            else:
+                guarded.extend(if_stmt.body)
+            if if_stmt.orelse:
+                guarded.extend(if_stmt.orelse)
+            hit = _find_deref_hit(guarded, target_dumps)
+            if hit is not None:
+                out.append((method_name, hit[0], hit[1]))
+                return
+        for child_body in _nested_stmt_lists(stmt):
+            _scan_block_for_narrowing_loss(
+                child_body, predicate_dump, target_dumps, method_name, out
+            )
+
+
+def narrowing_loss_sites(
+    predicate_ast: ast.expr,
+    methods: Sequence[ast.FunctionDef | ast.AsyncFunctionDef],
+) -> list[tuple[str, int, str]]:
+    """Return `(method_name, deref_line, narrowed_expr)` sites where extracting `predicate_ast`
+    into a `-> bool` helper would break static Optional/type narrowing for following dereferences."""
+    targets = _collect_narrowing_targets(predicate_ast)
+    if not targets:
+        return []
+    predicate_dump = _ast_key(predicate_ast)
+    losses: list[tuple[str, int, str]] = []
+    for method in methods:
+        _scan_block_for_narrowing_loss(
+            method.body, predicate_dump, targets, method.name, losses
+        )
+    return losses
+
+
 class _PredicateExprMatcher(ast.NodeVisitor):
     """Find non-overlapping AST expression nodes matching a target normalized AST dump."""
 
@@ -455,6 +687,19 @@ class ExtractPredicateOperation(RepositorySourceReprovedOperation):
             raise ValueError(
                 f"expected at least 2 sibling methods on {self.class_qualname!r} "
                 f"matching {self.predicate_expr!r}, found {len(matched_methods)}"
+            )
+
+        narrowing_losses = narrowing_loss_sites(predicate_ast, matched_methods)
+        if narrowing_losses:
+            sites = ", ".join(
+                f"{m_name}:{line} dereferences `{expr}`"
+                for m_name, line, expr in narrowing_losses
+            )
+            narrowed_expr = narrowing_losses[0][2]
+            raise ValueError(
+                f"extracting {self.predicate_expr!r} into a `-> bool` helper would lose "
+                f"Optional/type narrowing ({sites}); instead extract a helper that returns the "
+                f"narrowed value `{narrowed_expr}` (or `None`) so callers keep static narrowing"
             )
 
         free_names = _ordered_free_load_names(predicate_ast)

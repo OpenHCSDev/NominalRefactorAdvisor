@@ -28,6 +28,7 @@ from nominal_refactor_advisor.detectors._base import (
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.refactors.extract_predicate import narrowing_loss_sites
 from nominal_refactor_advisor.refactors.sibling_predicate import (
     _AstMatchProbe,
     _ClassBodyCollector,
@@ -454,11 +455,27 @@ class RepeatedSiblingPredicateDetector(PerModuleIssueDetector):
                     )
                     for method_name, (lineno, _disp) in ordered[:6]
                 )
-                summary = (
-                    f"`{class_symbol}` repeats non-trivial predicate `{display_expr}` across "
-                    f"{len(ordered)} sibling methods ({method_names}); extract one shared "
-                    f"predicate helper (`nra codemod extract-predicate {module.file_path} "
-                    f"{class_qualname} {display_expr!r} <helper_name>`)."
+                methods_by_name = {m.name: m for m in methods}
+                matched_method_nodes = [
+                    methods_by_name[name] for name, _ in ordered if name in methods_by_name
+                ]
+                narrowing_losses = narrowing_loss_sites(
+                    ast.parse(display_expr, mode="eval").body, matched_method_nodes
                 )
+                if narrowing_losses:
+                    narrowed_expr = narrowing_losses[0][2]
+                    summary = (
+                        f"`{class_symbol}` repeats Optional/type-narrowing guard `{display_expr}` "
+                        f"across {len(ordered)} sibling methods ({method_names}); a `-> bool` "
+                        f"helper would lose static narrowing for `{narrowed_expr}` — extract a "
+                        f"helper that returns the narrowed value (or `None`) instead."
+                    )
+                else:
+                    summary = (
+                        f"`{class_symbol}` repeats non-trivial predicate `{display_expr}` across "
+                        f"{len(ordered)} sibling methods ({method_names}); extract one shared "
+                        f"predicate helper (`nra codemod extract-predicate {module.file_path} "
+                        f"{class_qualname} {display_expr!r} <helper_name>`)."
+                    )
                 findings.append(self.build_finding(summary, evidence))
         return findings

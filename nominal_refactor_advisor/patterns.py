@@ -2305,6 +2305,21 @@ class PatternId(IntEnum):
         ),
     )
 
+    REPEATED_SEQUENCE_INDEX_IN_LOOP = _pattern(
+        stable_id=175,
+        display_name="Repeated Linear Sequence `.index(...)` Lookup Inside Loop or Comprehension",
+        required_relation=(
+            "Do not call `<sequence>.index(item)` on a loop-invariant sequence inside a loop or "
+            "comprehension over a related sequence (O(N*M) scan); reuse an existing item-to-slot "
+            "index map beside it or build a single `{item: i for i, item in enumerate(sequence)}` "
+            "lookup dict once before the loop."
+        ),
+        witness_capabilities=(
+            CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
+            CapabilityTag.NOMINAL_IDENTITY,
+        ),
+    )
+
     is_micro_split: bool
 
     def __new__(
