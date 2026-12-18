@@ -33,7 +33,12 @@ from nominal_refactor_advisor.submission_inputs import (
     _run_git,
 )
 from nominal_refactor_advisor.planner import build_refactor_plans
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
+from nominal_refactor_advisor.detectors._near_duplicate_sibling_template import (
+    TemplateBlockRecord,
+)
 from nominal_refactor_advisor.refactor_frontier import (
+    RefactorFrontierExecution,
     RefactorPlanFrontier,
     collect_horizontal_unification_candidates_for_root,
     codemod_detector_ids,
@@ -1778,12 +1783,55 @@ def _build_partial_base_cluster_callouts(
     return tuple(callouts)
 
 
+def _template_owner_class_symbol(
+    symbol: str,
+    class_index: CompactClassFamilyIndex,
+) -> str:
+    """Return the owning repo class FQN for a template method symbol, or '' for module-level helpers."""
+    owner, _, _ = symbol.rpartition(".")
+    if owner in class_index.classes_by_symbol:
+        return owner
+    return ""
+
+
+def _share_template_family_ancestry(
+    added_owner: str,
+    untouched_owner: str,
+    class_index: CompactClassFamilyIndex,
+) -> bool:
+    """True when two template sites belong to the same repo-local class family (or either is module-level)."""
+    if not added_owner or not untouched_owner:
+        return True
+    if added_owner == untouched_owner:
+        return True
+    added_lineage = {added_owner, *class_index.ancestor_symbols(added_owner)}
+    untouched_lineage = {untouched_owner, *class_index.ancestor_symbols(untouched_owner)}
+    shared_repo_ancestors = (added_lineage & untouched_lineage) & class_index.classes_by_symbol.keys()
+    return bool(shared_repo_ancestors)
+
+
+def _matches_added_template_helper(
+    untouched_block: TemplateBlockRecord,
+    added_entries: Sequence[tuple[str, TemplateBlockRecord, str]],
+    class_index: CompactClassFamilyIndex,
+) -> bool:
+    """True when `untouched_block` structurally duplicates an added helper within the same template family."""
+    untouched_owner = _template_owner_class_symbol(untouched_block.location.symbol, class_index)
+    for _, added_block, added_owner in added_entries:
+        if not _share_template_family_ancestry(added_owner, untouched_owner, class_index):
+            continue
+        if added_block.shares_structure_with(untouched_block):
+            return True
+    return False
+
+
 def _build_partial_template_helper_callouts(
     head_modules: ParsedModuleSet,
     base_modules: ParsedModuleSet,
     *,
     repo_root: Path,
     changed_file_set: frozenset[str],
+    class_index_holder: _HeadClassFamilyIndexHolder,
     relocated: _RelocatedSymbols | None = None,
 ) -> tuple[PartialTemplateHelperSweepCallout, ...]:
     """Surface untouched inline-template sibling modules when a diff adds a new template helper."""
@@ -1801,7 +1849,7 @@ def _build_partial_template_helper_callouts(
         _relative_posix(mod.file_path, repo_root): mod for mod in base_modules.modules
     }
     reloc_fqns = relocated.head_to_base_fqns if relocated is not None else {}
-    added_helpers_by_pkg: dict[str, list[str]] = defaultdict(list)
+    added_blocks_by_pkg: dict[str, list[tuple[str, TemplateBlockRecord]]] = defaultdict(list)
     for mod in changed_head:
         if "." not in mod.module_name:
             continue
@@ -1822,12 +1870,17 @@ def _build_partial_template_helper_callouts(
                     top_fqn = f"{mod.module_name}.{short_sym.split('.', 1)[0]}"
                     if block.location.symbol in reloc_fqns or top_fqn in reloc_fqns:
                         continue
-                    added_helpers_by_pkg[pkg].append(short_sym)
-    if not added_helpers_by_pkg:
+                    added_blocks_by_pkg[pkg].append((short_sym, block))
+    if not added_blocks_by_pkg:
         return ()
 
+    class_index = class_index_holder.index()
     callouts: list[PartialTemplateHelperSweepCallout] = []
-    for pkg, helpers in sorted(added_helpers_by_pkg.items()):
+    for pkg, helper_blocks in sorted(added_blocks_by_pkg.items()):
+        added_entries = tuple(
+            (short_sym, block, _template_owner_class_symbol(block.location.symbol, class_index))
+            for short_sym, block in helper_blocks
+        )
         untouched_sites: list[str] = []
         for mod in sorted(head_modules.modules, key=lambda item: item.file_path):
             if "." not in mod.module_name or mod.module_name.rsplit(".", 1)[0] != pkg:
@@ -1840,6 +1893,8 @@ def _build_partial_template_helper_callouts(
                 for block in proj.template_blocks:
                     if block.location.symbol in seen_syms:
                         continue
+                    if not _matches_added_template_helper(block, added_entries, class_index):
+                        continue
                     seen_syms.add(block.location.symbol)
                     short_sym = block.location.symbol.removeprefix(f"{mod.module_name}.")
                     untouched_sites.append(f"`{rel}:{block.location.line}` `{short_sym}`")
@@ -1847,7 +1902,7 @@ def _build_partial_template_helper_callouts(
             callouts.append(
                 PartialTemplateHelperSweepCallout(
                     package_name=pkg,
-                    added_helpers=tuple(dict.fromkeys(helpers)),
+                    added_helpers=tuple(dict.fromkeys(short_sym for short_sym, _ in helper_blocks)),
                     untouched_template_sites=tuple(untouched_sites),
                 )
             )
@@ -1971,6 +2026,7 @@ def _build_partial_family_sweep_callouts(
         base_modules,
         repo_root=repo_root,
         changed_file_set=changed_file_set,
+        class_index_holder=class_index_holder,
         relocated=relocated,
     )
     if not head_modules or not _has_touched_non_test_class(
@@ -2245,6 +2301,9 @@ def resolve_detector_ids_for_class_tokens(
     return tuple(sorted(resolved))
 
 
+_EMPTY_FRONTIER = RefactorPlanFrontier.from_plans(())
+
+
 @dataclass(frozen=True)
 class ClassCompleteAuditReport(DataclassJsonReport):
     """Whole-package survivor audit for pattern classes touched by a diff or `--class`."""
@@ -2263,7 +2322,11 @@ class ClassCompleteAuditReport(DataclassJsonReport):
             for detector_id in self.checked_detector_ids
         )
 
-    def format_markdown_lines(self) -> list[str]:
+    def format_markdown_lines(
+        self,
+        *,
+        frontier: RefactorPlanFrontier = _EMPTY_FRONTIER,
+    ) -> list[str]:
         lines: list[str] = []
         if self.survivors:
             lines.append("")
@@ -2281,7 +2344,7 @@ class ClassCompleteAuditReport(DataclassJsonReport):
                     f"- [P{finding.pattern_id.value} {finding.detector_id}] "
                     f"`{where}` {symbol}— {finding.summary}"
                 )
-                lines.append(_fix_line(finding))
+                lines.append(_fix_line(finding, frontier=frontier))
         elif self.checked_detector_ids:
             lines.append("")
             lines.append(
@@ -2737,7 +2800,8 @@ class DiffBaseReport(DataclassJsonReport):
             if promoted is not None:
                 lines.append(promoted)
         touched_recipes = _touched_file_recipes_callout(
-            (*self.new_findings, *self.touched_symbol_existing)
+            (*self.new_findings, *self.touched_symbol_existing),
+            frontier=self.refactor_frontier,
         )
         if touched_recipes is not None:
             lines.append(touched_recipes)
@@ -2747,7 +2811,7 @@ class DiffBaseReport(DataclassJsonReport):
             lines.append("")
             lines.append("No changed Python files to analyze.")
             if self.class_complete is not None:
-                lines.extend(self.class_complete.format_markdown_lines())
+                lines.extend(self.class_complete.format_markdown_lines(frontier=self.refactor_frontier))
             return "\n".join(lines)
         lines.extend(
             self.structural_delta.format_lines(gone_count=len(self.gone_findings))
@@ -2904,7 +2968,7 @@ class DiffBaseReport(DataclassJsonReport):
                 self.unlocked_cascade_findings, key=finding_leverage_sort_key
             ):
                 lines.append(_finding_line(finding))
-                lines.append(_fix_line(finding))
+                lines.append(_fix_line(finding, frontier=self.refactor_frontier))
         if self.unverified_zero_caller_candidates:
             scanned_n = self.unverified_zero_caller_candidates[0].scanned_module_count
             roots_label = ", ".join(f"`{root}`" for root in self.uncovered_context_roots)
@@ -2922,7 +2986,7 @@ class DiffBaseReport(DataclassJsonReport):
                     f"run `nra query symbol {cand.symbol}` or pass `--context-root` to verify repo-wide callers."
                 )
         if self.class_complete is not None:
-            lines.extend(self.class_complete.format_markdown_lines())
+            lines.extend(self.class_complete.format_markdown_lines(frontier=self.refactor_frontier))
         if self.partial_class_survivors:
             detector_list = ", ".join(
                 sorted({f.detector_id for f in self.partial_class_survivors})
@@ -2939,7 +3003,7 @@ class DiffBaseReport(DataclassJsonReport):
                 self.partial_class_survivors, key=finding_leverage_sort_key
             ):
                 lines.append(_finding_line(finding))
-                lines.append(_fix_line(finding))
+                lines.append(_fix_line(finding, frontier=self.refactor_frontier))
             lines.append(
                 f"  -> Blocking `--fail-on-new` (scoped to touched hierarchy/subgraph). "
                 f"Verify repo-wide: `nra --class {detector_list} --expect-zero .`"
@@ -2961,7 +3025,7 @@ class DiffBaseReport(DataclassJsonReport):
                 self.touched_symbol_existing, key=finding_leverage_sort_key
             ):
                 lines.append(_finding_line(finding))
-                lines.append(_fix_line(finding))
+                lines.append(_fix_line(finding, frontier=self.refactor_frontier))
         if self.gone_findings:
             lines.append("")
             lines.append(f"## GONE ({len(self.gone_findings)})")
@@ -2981,7 +3045,7 @@ class DiffBaseReport(DataclassJsonReport):
                 lines.append(f"### Structural NEW ({len(structural_sorted)})")
             for finding in structural_sorted:
                 lines.append(_finding_line(finding))
-                lines.append(_fix_line(finding))
+                lines.append(_fix_line(finding, frontier=self.refactor_frontier))
             type_groups = group_type_and_name_cascades(type_cascade_new)
             if type_cascade_new:
                 if len(type_cascade_new) >= 2 and len(type_groups) < len(type_cascade_new):
@@ -2993,7 +3057,7 @@ class DiffBaseReport(DataclassJsonReport):
                         type_cascade_new, key=finding_leverage_sort_key
                     ):
                         lines.append(_finding_line(finding))
-                        lines.append(_fix_line(finding))
+                        lines.append(_fix_line(finding, frontier=self.refactor_frontier))
             lines.extend(format_compact_new_summary(structural_sorted, type_groups))
         return "\n".join(lines)
 
@@ -3157,14 +3221,18 @@ def _batch_fix_banner(findings: Sequence[RefactorFinding]) -> str | None:
 
 def _touched_file_recipes_callout(
     findings: Sequence[RefactorFinding],
+    *,
+    frontier: RefactorPlanFrontier = _EMPTY_FRONTIER,
 ) -> str | None:
-    """Top-of-report 1-line callout when touched files have deterministic codemod recipes."""
+    """Top-of-report 1-line callout when touched files have proved deterministic codemod recipes."""
 
     covered_ids = codemod_detector_ids()
     covered = [
         finding
         for finding in findings
-        if finding.detector_id in covered_ids and FixAnchor.of_finding(finding) is not None
+        if finding.detector_id in covered_ids
+        and FixAnchor.of_finding(finding) is not None
+        and not frontier.is_assessed_unproved(finding)
     ]
     if not covered:
         return None
@@ -3185,7 +3253,11 @@ def _touched_file_recipes_callout(
     )
 
 
-def _fix_line(finding: RefactorFinding) -> str:
+def _fix_line(
+    finding: RefactorFinding,
+    *,
+    frontier: RefactorPlanFrontier = _EMPTY_FRONTIER,
+) -> str:
     """The command that fixes `finding`, ready to paste, with blast-radius scope
     so doing the global factoring is visibly faster than a local workaround."""
 
@@ -3202,6 +3274,13 @@ def _fix_line(finding: RefactorFinding) -> str:
             f"  fix [{scope}]: no 1-command codemod for `{finding.detector_id}` yet; "
             f"factor it at its owning class/module"
         )
+    if frontier.is_assessed_unproved(finding):
+        reason = frontier.refusal_summary_for(finding)
+        detail = f" ({reason})" if reason else ""
+        return (
+            f"  fix [design lead — {scope}]: no proved 1-command codemod for this site{detail}; "
+            f"factor it at its owning class/module"
+        )
     label = (
         f"1-command global refactor — {scope}"
         if sites > 1 or files > 1
@@ -3210,11 +3289,11 @@ def _fix_line(finding: RefactorFinding) -> str:
     return f"  fix [{label}]: `{anchor.command()}` (preview, then add `--apply`)"
 
 
-
 def _build_diff_refactor_frontier(
     actionable_findings: tuple[RefactorFinding, ...],
     repo_root: Path,
     *,
+    head_modules: ParsedModuleSet,
     query_index: RepositoryQueryIndex | None = None,
     analysis_cache_dir: Path | None = None,
 ) -> RefactorPlanFrontier:
@@ -3228,8 +3307,28 @@ def _build_diff_refactor_frontier(
     )
     if not unique_findings:
         return RefactorPlanFrontier.from_plans((), unification_candidates=unification)
+    covered_ids = codemod_detector_ids()
+    codemod_candidates = tuple(
+        finding
+        for finding in unique_findings
+        if finding.detector_id in covered_ids and FixAnchor.of_finding(finding) is not None
+    )
+    executions: tuple[RefactorFrontierExecution, ...] = ()
+    if codemod_candidates and head_modules.modules:
+        snapshot = CodemodSourceSnapshot.from_modules(
+            head_modules,
+            codemod_candidates,
+            writable_roots=(repo_root,),
+        )
+        executions = (
+            RefactorFrontierExecution(
+                snapshot=snapshot,
+                plan=snapshot.plan_from_findings(codemod_candidates),
+            ),
+        )
     return RefactorPlanFrontier.from_plans(
         build_refactor_plans(unique_findings, repo_root),
+        executions=executions,
         unification_candidates=unification,
     )
 
@@ -5762,6 +5861,7 @@ def run_diff_base_analysis(
                         diff_frontier := _build_diff_refactor_frontier(
                             (*new_findings, *partial_class_survivors, *touched_symbol_existing),
                             repo_root,
+                            head_modules=head_modules,
                             query_index=head_query_index,
                             analysis_cache_dir=head_analysis_cache_dir,
                         )

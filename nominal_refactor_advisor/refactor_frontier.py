@@ -180,6 +180,37 @@ class RefactorFrontierExecution(SemanticRecord):
             if (anchor := FixAnchor.of_finding(record.finding)) is not None
         )
 
+    @property
+    def proved_ready_finding_ids(self) -> frozenset[str]:
+        """Stable IDs of findings that have a selected, unblocked ready codemod recipe."""
+        if self.plan.application_blocked:
+            return frozenset()
+        selected = frozenset(recipe.recipe_id for recipe in self.plan.document.recipes)
+        return frozenset(
+            record.finding_id
+            for record in self.plan.report.records
+            if record.recipe_id in selected
+        )
+
+    @property
+    def assessed_finding_ids(self) -> frozenset[str]:
+        """Stable IDs of all findings evaluated by this execution's codemod planner."""
+        return frozenset(record.finding_id for record in self.plan.report.records)
+
+    def refusal_summary_for(self, finding_id: str) -> str:
+        """Concise single-line reason when `finding_id` was evaluated and not proved ready."""
+        for record in self.plan.report.records:
+            if record.finding_id != finding_id:
+                continue
+            prompt = record.need_prompt
+            if prompt is not None:
+                prompt_lines = prompt.lines()
+                if prompt_lines:
+                    return prompt_lines[0].strip()
+            if self.plan.application_blocked and self.plan.application_block_reason:
+                return self.plan.application_block_reason
+        return ""
+
     def markdown_summary_lines(self) -> tuple[str, ...]:
         commands = self.ready_fix_commands
         lines = [
@@ -751,6 +782,36 @@ class RefactorPlanFrontier(SemanticRecord):
 
     def has_high_leverage_moves(self) -> bool:
         return bool(self.frontier_slices or self.unification_candidates)
+
+    @property
+    def proved_ready_finding_ids(self) -> frozenset[str]:
+        return frozenset(
+            finding_id
+            for execution in self.executions
+            for finding_id in execution.proved_ready_finding_ids
+        )
+
+    @property
+    def assessed_finding_ids(self) -> frozenset[str]:
+        return frozenset(
+            finding_id
+            for execution in self.executions
+            for finding_id in execution.assessed_finding_ids
+        )
+
+    def is_assessed_unproved(self, finding: RefactorFinding) -> bool:
+        """True when this frontier's codemod planner evaluated `finding` and proved no ready recipe."""
+        return (
+            finding.stable_id in self.assessed_finding_ids
+            and finding.stable_id not in self.proved_ready_finding_ids
+        )
+
+    def refusal_summary_for(self, finding: RefactorFinding) -> str:
+        for execution in self.executions:
+            summary = execution.refusal_summary_for(finding.stable_id)
+            if summary:
+                return summary
+        return ""
 
     def has_displayable_content(self) -> bool:
         return bool(self.plans or self.lookahead or self.unification_candidates)

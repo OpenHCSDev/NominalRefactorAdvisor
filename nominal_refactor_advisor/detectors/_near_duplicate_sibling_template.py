@@ -69,6 +69,18 @@ class TemplateBlockRecord(FastSlottedState):
     location: SourceLocation
     clauses: tuple[str, ...]
 
+    def shares_structure_with(self, other: TemplateBlockRecord) -> bool:
+        """True when two template blocks share enough normalized clauses to be copies of one template."""
+        if not self.clauses or not other.clauses:
+            return False
+        left_set = frozenset(self.clauses)
+        right_set = frozenset(other.clauses)
+        shared_count = len(left_set & right_set)
+        if shared_count < _MIN_SHARED_CLAUSES:
+            return False
+        containment = shared_count / min(len(left_set), len(right_set))
+        return containment >= _MIN_TEMPLATE_CONTAINMENT or shared_count >= _STRONG_SHARED_CLAUSES
+
 
 @dataclass(frozen=True, slots=True)
 class SiblingMethodBodyRecord(FastSlottedState):
