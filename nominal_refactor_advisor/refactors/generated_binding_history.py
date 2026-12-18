@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import inspect
 import subprocess
@@ -14,6 +15,7 @@ from tempfile import TemporaryDirectory
 
 from nominal_refactor_advisor import generated_binding_probe
 from nominal_refactor_advisor.audit.repository import Repository
+from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
     PayloadRecordArrayValueCodec,
@@ -171,8 +173,12 @@ class RecordedFunctionSource(CodemodPayloadRecord):
 
     def __post_init__(self) -> None:
         path = Path(self.path).resolve()
-        if hashlib.sha256(path.read_bytes()).hexdigest() != self.sha256:
+        source = path.read_bytes()
+        if hashlib.sha256(source).hexdigest() != self.sha256:
             raise ValueError("Recorded function source differs from its captured content")
+        bindings = ModuleSymbolTable.from_source(str(path), source.decode("utf-8")).binding_statements(self.name)
+        if len(bindings) != 1 or not isinstance(bindings[0], (ast.FunctionDef, ast.AsyncFunctionDef)):
+            raise ValueError("Captured function must have one owned source declaration, not an alias")
         object.__setattr__(self, "path", str(path))
 
 

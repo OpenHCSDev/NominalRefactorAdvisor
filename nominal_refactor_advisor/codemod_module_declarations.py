@@ -409,6 +409,11 @@ class ModuleSymbolTable:
     module: ast.Module
 
     @classmethod
+    def from_source(cls, file_path: str, source: str) -> Self:
+        """Decode a captured source text into its owned module binding table."""
+        return cls(file_path, source, ast.parse(source, filename=file_path))
+
+    @classmethod
     def from_parsed_module(cls, parsed: ParsedModule) -> Self:
         """Project a parsed module through this symbol table's constructor."""
         return cls(file_path=parsed.file_path, source=parsed.source, module=parsed.module)
