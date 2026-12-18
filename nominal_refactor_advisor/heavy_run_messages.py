@@ -20,7 +20,16 @@ from pathlib import Path
 from pycodify import Assignment, generate_python_source
 from zmqruntime.messages import ExecutionRecord, ProcessIdentity
 
-from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, SubmittedAnalysisPathScope
+from nominal_refactor_advisor.analysis_scope import (
+    AnalysisPathScope,
+    SubmittedAnalysisPathScope,
+)
+from nominal_refactor_advisor.installed_source import InstalledModule
+from nominal_refactor_advisor.submission_inputs import (
+    SubmittedDiffInputs,
+    SubmittedInputReceipt,
+    SubmittedSourceCorpus,
+)
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.exit_status import ExitStatus
 from nominal_refactor_advisor.heavy_run_reservations import (
@@ -30,12 +39,6 @@ from nominal_refactor_advisor.heavy_run_reservations import (
 )
 from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.declared_root import DeclaredRoot
-from nominal_refactor_advisor.submission_inputs import (
-    SubmittedDiffInputs,
-    SubmittedInputReceipt,
-    SubmittedSourceCorpus,
-)
-from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.resident_store import (
     ContextStreamCapture,
     ExecutionCancelled,
@@ -70,6 +73,19 @@ class AdmittedInLane:
         return HeavyAuditLane()
 
 
+
+
+def _env_queue_timeout_seconds() -> float | None:
+    raw = os.environ.get("NRA_QUEUE_TIMEOUT_SECONDS", "").strip()
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        return None
+    return value if value > 0.0 else None
+
+
 @dataclass(frozen=True)
 class HeavyRequest(AdmittedInLane, ABC):
     """One heavy `nra` invocation: its arguments after `nra`, where it ran, the code it expects."""
@@ -80,11 +96,17 @@ class HeavyRequest(AdmittedInLane, ABC):
     code: str = field(default_factory=code_identity)
     operation: OperationIdentity = field(default_factory=OperationIdentity.new)
     caller: ProcessIdentity = field(default_factory=ProcessIdentity.current)
+    queue_timeout_seconds: float | None = field(default_factory=lambda: _env_queue_timeout_seconds())
 
     @property
     def cancels_on_caller_exit(self) -> bool:
         """Whether a dead submitting client cancels this job before or during execution."""
         return False
+
+    def queue_deadline_from(self, now: float) -> float | None:
+        if self.queue_timeout_seconds is None:
+            return None
+        return now + self.queue_timeout_seconds
 
     def caller_exited(self) -> bool:
         return self.caller.is_alive() is False

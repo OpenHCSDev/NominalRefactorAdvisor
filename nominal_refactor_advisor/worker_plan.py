@@ -26,7 +26,6 @@ from typing import ClassVar, Self, TypeVar, cast
 from psutil import NoSuchProcess
 from zmqruntime.messages import ProcessIdentity
 
-from nominal_refactor_advisor.ast_tools import flush_family_sqlite_stores
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.heavy_run_progress import StructuralProgress
 from nominal_refactor_advisor.heavy_run_reservations import HeavyAuditLane, HostMemory
@@ -126,7 +125,7 @@ def _fork_map_batches(
         single_results = run_batch(tuple(items)) if items else []
         if parent_task is not None:
             parent_task()
-        flush_family_sqlite_stores()
+        _flush_loaded_family_sqlite_stores()
         return single_results
     effective_parent_batch_count = 0 if parent_task is not None else parent_batch_count
     first_child_offset = max(1, parent_batch_count) if parent_task is not None else effective_parent_batch_count
@@ -222,12 +221,12 @@ def _fork_map_batches(
                 try:
                     try:
                         worker_results = _run_dynamic(offset)
-                        flush_family_sqlite_stores()
+                        _flush_loaded_family_sqlite_stores()
                         payload = pickle.dumps(
                             (True, worker_results, _child_private_kib(parent_rss_kib))
                         )
                     except BaseException:  # noqa: BLE001
-                        flush_family_sqlite_stores()
+                        _flush_loaded_family_sqlite_stores()
                         payload = pickle.dumps((False, traceback.format_exc(), 0))
                     os.close(work_r)
                     with os.fdopen(writer, "wb") as out:
@@ -245,7 +244,7 @@ def _fork_map_batches(
             chunk_results.extend(_run_dynamic(0))
         os.close(work_r)
         work_r_open = False
-        flush_family_sqlite_stores()
+        _flush_loaded_family_sqlite_stores()
 
         with selectors.DefaultSelector() as selector:
             for fd in children:
@@ -751,3 +750,9 @@ class ReceivingAnalysisWorkerPlan(DetectorAnalysisWorkerPlan):
     @property
     def parent_batch_count(self) -> int:
         return int(not self.uses_process_pool)
+
+
+def _flush_loaded_family_sqlite_stores() -> None:
+    ast_tools_module = sys.modules.get(f"{__package__}.ast_tools")
+    if ast_tools_module is not None:
+        ast_tools_module.flush_family_sqlite_stores()

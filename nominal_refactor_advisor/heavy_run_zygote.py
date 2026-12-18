@@ -26,6 +26,8 @@ A supported exact workload retains its own high-water mark; unsupported reader
 
 from __future__ import annotations
 
+import time
+
 import gc
 import os
 import select
@@ -100,6 +102,11 @@ class QueuedJob[Request]:
     admission_lane: AdmissionLane = HeavyAuditLane()
     cancel_on_caller_exit: ProcessIdentity | None = None
     module_count: int = 0
+    submitted_at: float = field(default_factory=time.monotonic)
+    queue_deadline: float | None = None
+
+    def queue_expired(self, now: float) -> bool:
+        return self.queue_deadline is not None and now >= self.queue_deadline
 
     def caller_exited(self) -> bool:
         return (
@@ -420,11 +427,7 @@ class JobAdmission[Request]:
         if not self.has_slot(job, forecast_kib):
             return False
         lane = job.effective_lane(forecast_kib)
-        counted = [
-            running
-            for running in self.running.values()
-            if lane.counts_growth_of(running.lane)
-        ]
+        counted = tuple(self.running.values())
         growth = sum(running.remaining_growth_kib() for running in counted)
         required = lane.required_budget_kib(forecast_kib, has_active_counted=bool(counted))
         return lane.budget_kib(HostMemory.read()) - growth >= required
@@ -437,12 +440,18 @@ class JobAdmission[Request]:
         """The waiting job to start now, prioritizing faster lanes and serving channels round-robin;
         the caller starts it before asking again."""
 
+        now = time.monotonic()
         order = {channel: index for index, channel in enumerate(self.served)}
         candidates = [
             (job, (cost := forecast(job)), (lane := job.effective_lane(cost)), job.channel_for(lane))
             for job in self.waiting
         ]
-        candidates.sort(key=lambda item: (item[2].priority, order.get(item[3], -1)))
+        candidates.sort(
+            key=lambda item: (
+                item[2].effective_priority(now - item[0].submitted_at),
+                order.get(item[3], -1),
+            )
+        )
         for job, cost, lane, channel in candidates:
             if self.admits(job, cost) and reserve(job, lane, cost):
                 self.waiting.remove(job)
@@ -451,6 +460,19 @@ class JobAdmission[Request]:
                 self.served.append(channel)
                 return job, lane, cost
         return None
+
+    def expire_waiters(self, now: float) -> tuple[tuple[QueuedJob[Request], int], ...]:
+        """Remove and return waiting jobs whose queue deadline has elapsed, with 1-based queue positions."""
+        expired: list[tuple[QueuedJob[Request], int]] = []
+        kept: deque[QueuedJob[Request]] = deque()
+        for position, job in enumerate(self.waiting, start=1):
+            if job.queue_expired(now):
+                expired.append((job, position))
+            else:
+                kept.append(job)
+        if expired:
+            self.waiting = kept
+        return tuple(expired)
 
 
 class ZygoteReplyTarget[Answer](ABC):
@@ -920,13 +942,23 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
         return poller, targets
 
     def _reap_disconnected_callers(self) -> None:
-        """Cancel queued or running workspace-mutating jobs whose submitting client exited."""
+        """Cancel queued or running jobs whose submitting client exited or queue deadline elapsed."""
         for queued in list(self.admission.waiting):
             if queued.caller_exited():
                 self.admission.waiting.remove(queued)
                 self.server.send(
                     FinishedJob(queued.job_id, self.failed("cancelled: submitting client exited"))
                 )
+        for queued, position in self.admission.expire_waiters(time.monotonic()):
+            self.server.send(
+                FinishedJob(
+                    queued.job_id,
+                    self.failed(
+                        f"cancelled: queue deadline exceeded at position {position} "
+                        f"in lane {queued.admission_lane.lane_name}"
+                    ),
+                )
+            )
         for running in list(self.admission.running.values()):
             if running.job.caller_exited():
                 self._kill_and_reap(running)
