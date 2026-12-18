@@ -38,8 +38,11 @@ class NeededInput(StrEnum):
         "source_overhaul",
         (
             "Fix the owning family, ABC, or boundary directly in the target "
-            "repository in one coherent overhaul: delete every restated branch, "
-            "compat shim, and silent fallback; never defer or salami-slice."
+            "repository in one coherent overhaul: trace callers rather than "
+            "treating internal constructor signatures or call sites as fixed "
+            "contracts, migrate or delete internal calls in the same change, "
+            "and delete every restated branch, compat shim, and silent "
+            "fallback; never defer or salami-slice."
         ),
     )
     PROOF = (

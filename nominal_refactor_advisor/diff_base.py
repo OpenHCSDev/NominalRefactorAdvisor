@@ -3348,8 +3348,9 @@ def _fix_line(
         reason = frontier.refusal_summary_for(finding)
         detail = f" ({reason})" if reason else ""
         return (
-            f"  fix [design lead — {scope}]: no proved 1-command codemod for this site{detail}; "
-            f"factor it at its owning class/module"
+            f"  fix [design lead — {scope}]: manual overhaul required — 1-command codemod skipped, "
+            f"not a design veto{detail}; trace callers and factor at the owning class/module "
+            f"(internal signatures/call sites can change or be removed)"
         )
     label = (
         f"1-command global refactor — {scope}"

@@ -572,7 +572,7 @@ class ClassOverlapDetectorABC(
                 f"{restating} restate {declarations_summary}; "
                 f"concept score {candidate.confidence:.2f} (uncalibrated) from: "
                 f"{concept}. Move {candidate.move.value}: "
-                + (f"refused: {refusals}." if refusals else "permitted.")
+                + (f"codemod-only block: {refusals} (not a design veto — trace callers; internal signatures can change or be removed)." if refusals else "permitted.")
                 + (
                     " Owner to pick, confidence uncalibrated (see metrics.owner_candidates): "
                     + "; ".join(
@@ -581,9 +581,9 @@ class ClassOverlapDetectorABC(
                             ""
                             if owner.permitted
                             else (
-                                " (keyword-cure: "
+                                " (codemod keyword-cure: "
                                 if owner.keyword_cure
-                                else " (refused: "
+                                else " (codemod-only block: "
                             )
                             + ", ".join(
                                 dict.fromkeys(receipt.kind.value for receipt in owner.refusals)
