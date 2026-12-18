@@ -6,9 +6,12 @@ Dispatches every `QueryVerb` the `query_verbs` package registers over `Repositor
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
+import re
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from functools import lru_cache
 from pathlib import Path
 from typing import Never
 
@@ -26,6 +29,69 @@ from nominal_refactor_advisor.query_root import add_option, normalize
 from nominal_refactor_advisor.query_options import configure
 from nominal_refactor_advisor.query_verbs.base import QueryVerb
 from nominal_refactor_advisor.source_identity import SourceRoot
+
+_VALUE_TAKING_GLOBAL_FLAGS: frozenset[str] = frozenset({"--root", "--cache-dir", "--with"})
+_VERB_NAME_PATTERN = re.compile(
+    r'^\s*verb_name(?:\s*:[^=]+)?\s*=\s*["\']([^"\']+)["\']',
+    re.MULTILINE,
+)
+
+
+@lru_cache(maxsize=1)
+def _query_verb_module_index() -> dict[str, str]:
+    """Map each `QueryVerb.verb_name` to its module path without importing verb modules."""
+
+    package_name = QueryVerb.__registry_config__.discovery_package
+    if not package_name:
+        return {}
+    verbs_dir = Path(__file__).resolve().parent / "query_verbs"
+    mapping: dict[str, str] = {}
+    for module_path in sorted(verbs_dir.glob("*.py")):
+        source = module_path.read_text(encoding="utf-8")
+        for match in _VERB_NAME_PATTERN.finditer(source):
+            mapping[match.group(1)] = f"{package_name}.{module_path.stem}"
+    return mapping
+
+
+def resolve_query_verb(verb_name: str) -> type[QueryVerb] | None:
+    """Load only the module declaring `verb_name`, avoiding full query-verb discovery."""
+
+    loaded = dict.get(QueryVerb.__registry__, verb_name)
+    if loaded is not None:
+        return loaded
+    module_name = _query_verb_module_index().get(verb_name)
+    if module_name is None:
+        return None
+    importlib.import_module(module_name)
+    return dict.get(QueryVerb.__registry__, verb_name)
+
+
+def _extract_requested_verb(argv: Sequence[str]) -> str | None:
+    """Return the first positional verb token in `argv`, or None when top-level help is requested."""
+
+    idx = 0
+    while idx < len(argv):
+        token = argv[idx]
+        if token in ("-h", "--help"):
+            return None
+        if token in _VALUE_TAKING_GLOBAL_FLAGS:
+            idx += 2
+            continue
+        if token.startswith("-"):
+            idx += 1
+            continue
+        return token
+    return None
+
+
+def _verbs_for_argv(argv: Sequence[str]) -> dict[str, type[QueryVerb]]:
+    requested = _extract_requested_verb(argv)
+    if requested is not None:
+        verb_cls = resolve_query_verb(requested)
+        if verb_cls is not None:
+            return {verb_cls.verb_name: verb_cls}
+    return registered_query_verbs()
+
 
 def registered_query_verbs() -> dict[str, type[QueryVerb]]:
     return dict(sorted(QueryVerb.__registry__.items()))
@@ -59,6 +125,7 @@ _QUERY_HELP_DESCRIPTION = (
 
 
 def _build_query_parser(
+    verbs: Mapping[str, type[QueryVerb]],
     *,
     parser_cls: type[argparse.ArgumentParser] = argparse.ArgumentParser,
 ) -> argparse.ArgumentParser:
@@ -72,7 +139,7 @@ def _build_query_parser(
     configure(parser)
 
     subparsers = parser.add_subparsers(dest="verb", metavar="VERB")
-    for verb_name, verb_cls in registered_query_verbs().items():
+    for verb_name, verb_cls in verbs.items():
         sub = subparsers.add_parser(
             verb_name,
             help=verb_cls.help_text,
@@ -89,9 +156,9 @@ def parse_query_argv(
 ) -> tuple[type[QueryVerb], argparse.Namespace]:
     """Parse `nra query` argv without exiting and resolve its `QueryVerb` class."""
 
-    parser = _build_query_parser(parser_cls=_ProgrammaticQueryArgumentParser)
+    verbs = _verbs_for_argv(argv)
+    parser = _build_query_parser(verbs, parser_cls=_ProgrammaticQueryArgumentParser)
     args = parser.parse_args(list(argv))
-    verbs = registered_query_verbs()
     verb_cls = verbs.get(args.verb or "")
     if verb_cls is None:
         raise ValueError(f"Unknown query verb: {args.verb!r}")
@@ -166,13 +233,13 @@ def execute_query_with_index(
 def run_query_argv(argv: Sequence[str]) -> int:
     """Execute `nra query ...` from CLI argv and print result to stdout."""
 
-    parser = _build_query_parser()
     if not argv:
-        parser.print_help()
+        _build_query_parser(registered_query_verbs()).print_help()
         return 0
 
+    verbs = _verbs_for_argv(argv)
+    parser = _build_query_parser(verbs)
     args = parser.parse_args(list(argv))
-    verbs = registered_query_verbs()
     verb_cls = verbs.get(args.verb or "")
     if not verb_cls:
         parser.print_help()
