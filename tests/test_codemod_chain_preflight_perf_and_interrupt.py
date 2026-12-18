@@ -66,3 +66,105 @@ def test_interruptible_chain_budget_stops_and_keeps_proved_steps(tmp_path: Path)
     assert outcome.remaining_step_count == 1
     assert budget.interrupted is True
     assert "SIGTERM" in budget.summary()
+
+
+def test_compact_indexed_class_body_declaration_names_works_with_slots(tmp_path: Path) -> None:
+    """Slotted CompactIndexedClass must compute and cache body_declaration_names without __dict__."""
+    from nominal_refactor_advisor.class_index import CompactIndexedClass
+
+    (tmp_path / "m.py").write_text(
+        "class Foo:\n"
+        "    x: int = 1\n"
+        "    def bar(self) -> int:\n"
+        "        return self.x\n",
+        encoding="utf-8",
+    )
+    parsed = parse_python_modules(tmp_path)
+    snap = CodemodSourceSnapshot.from_modules(parsed)
+    cls = snap.compact_class_index.classes_by_symbol["m.Foo"]
+    assert isinstance(cls, CompactIndexedClass)
+    assert not hasattr(cls, "__dict__")
+    first = cls.body_declaration_names
+    second = cls.body_declaration_names
+    assert first == frozenset({"x", "bar"})
+    assert first is second
+
+
+def test_execute_disjoint_waves_separates_internal_errors_from_skipped_steps(tmp_path: Path) -> None:
+    """Internal bugs (e.g. TypeError) must go to internal_errors, never skipped_steps."""
+    from nominal_refactor_advisor.codemod_cli import SkippedCodemodStep
+
+    (tmp_path / "m.py").write_text("x = 1\n", encoding="utf-8")
+    parsed = parse_python_modules(tmp_path)
+    snap = CodemodSourceSnapshot.from_modules(parsed)
+
+    def unproved_step(_s: CodemodSourceSnapshot) -> tuple[object, ...]:
+        raise ValueError("precondition unproved")
+
+    def buggy_step(_s: CodemodSourceSnapshot) -> tuple[object, ...]:
+        raise TypeError("internal slots bug")
+
+    skipped: list[SkippedCodemodStep] = []
+    internal: list[SkippedCodemodStep] = []
+    _execute_disjoint_waves(
+        [
+            (1, "extract-mixin", unproved_step),  # type: ignore[list-item]
+            (2, "extract-mixin", buggy_step),  # type: ignore[list-item]
+        ],
+        snap,
+        skipped_steps=skipped,
+        internal_errors=internal,
+    )
+    assert [s.step_index for s in skipped] == [1]
+    assert [s.error_type for s in skipped] == ["ValueError"]
+    assert [s.step_index for s in internal] == [2]
+    assert [s.error_type for s in internal] == ["TypeError"]
+
+    # Without an internal_errors sink, unexpected TypeError must propagate directly.
+    try:
+        _execute_disjoint_waves(
+            [(1, "extract-mixin", buggy_step)],  # type: ignore[list-item]
+            snap,
+            skipped_steps=[],
+        )
+    except TypeError as exc:
+        assert "internal slots bug" in str(exc)
+    else:
+        raise AssertionError("Expected TypeError to propagate when internal_errors is None")
+
+
+def test_source_reproved_operation_does_not_swallow_type_error() -> None:
+    """SourceReprovedOperation.required_reproof must convert ValueError, not TypeError."""
+    from dataclasses import dataclass
+    from nominal_refactor_advisor.codemod_reproof import (
+        CodemodOperationPreflightError,
+        SourceReprovedOperation,
+    )
+
+    @dataclass(frozen=True)
+    class _DummyOp(SourceReprovedOperation):
+        def operation_key(self) -> str:
+            return "dummy"
+
+        def source_edits_from_snapshot(self, snapshot: object) -> tuple[object, ...]:
+            return ()
+
+    def _raise_value() -> object:
+        raise ValueError("unproved")
+
+    def _raise_type() -> object:
+        raise TypeError("bug")
+
+    try:
+        _DummyOp().required_reproof(_raise_value)
+    except CodemodOperationPreflightError as exc:
+        assert "unproved" in str(exc)
+    else:
+        raise AssertionError("Expected CodemodOperationPreflightError for ValueError")
+
+    try:
+        _DummyOp().required_reproof(_raise_type)
+    except TypeError as exc:
+        assert "bug" in str(exc)
+    else:
+        raise AssertionError("Expected TypeError to propagate directly")
