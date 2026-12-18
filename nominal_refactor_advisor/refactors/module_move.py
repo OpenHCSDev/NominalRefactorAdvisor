@@ -29,6 +29,7 @@ from nominal_refactor_advisor.refactors.module_move_redirects import (
     _NOQA_F401_RE,
     FilesReachingModule,
     ModuleNameRedirect,
+    InertRelocationNameRedirect,
     RelocationNameRedirect,
     WholeModuleNameRedirect,
     _DestinationOwners,
@@ -738,7 +739,12 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
                 reader_module=destination_module_name,
             )
         )
-        name_redirect = RelocationNameRedirect(
+        redirect_cls = (
+            RelocationNameRedirect
+            if needs_registration_wiring
+            else InertRelocationNameRedirect
+        )
+        name_redirect = redirect_cls(
             source_path=request.source_path,
             destinations={
                 **cls._removed_binding_owners(
