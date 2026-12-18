@@ -6994,20 +6994,20 @@ class IncrementalAnalysisCacheResolver:
                 evaluated.append(self._run_serial_contextual_global_entry(entry))
                 retired = ctx_retire_by_index.get(idx, ())
                 for family in retired:
-                    for module in module_context.modules:
+                    for module in self._modules.modules:
                         module.release_family_batch(family)
-                if large_repo_ctx and (
+                if len(self._modules.modules) >= 128 and (
                     retired
-                    or _trim_worker_transient_ast_caches(module_context.modules)
+                    or _trim_worker_transient_ast_caches(self._modules.modules)
                 ):
                     _trim_worker_transient_ast_caches(
-                        module_context.modules,
+                        self._modules.modules,
                         min_parsed_modules=1,
                     )
                     gc.collect()
                     release_process_heap_pages()
-            if large_repo_ctx and _trim_worker_transient_ast_caches(
-                module_context.modules,
+            if len(self._modules.modules) >= 128 and _trim_worker_transient_ast_caches(
+                self._modules.modules,
                 min_parsed_modules=1,
             ):
                 gc.collect()
