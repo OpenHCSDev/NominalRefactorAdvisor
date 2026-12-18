@@ -219,6 +219,16 @@ def keep_types() -> tuple[type, type]:
     assert family_gen["nominal_contract_leaf_count"] >= 4
     assert family_gen["zero_nominal_leaf_count"] >= 10
     assert family_gen["zero_nominal_leaf_loc"] >= 80
+    assert "Proposed design (p=" in text_out
+    assert family_gen["proposed_design"] is not None
+    assert 0.35 <= family_gen["proposed_design"]["confidence"] <= 0.95
+    assert family_gen["proposed_design"]["move"] == "collapse_zero_use_leaves_to_data_or_enum"
+    needs_design_items = [
+        item for item in payload["collapse_targets"]
+        if item["kind"] in ("impl13_leaf_family", "unrooted_contract")
+    ]
+    assert needs_design_items
+    assert all(item.get("proposed_design") for item in needs_design_items)
 
     bypass_roots = payload["impl13_bypasses"]["roots"]
     assert any(

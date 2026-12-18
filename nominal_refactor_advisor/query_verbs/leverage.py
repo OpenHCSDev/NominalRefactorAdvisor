@@ -587,7 +587,136 @@ class DispatchSwitchRow(QueryPayload):
 
 
 @dataclass(frozen=True)
-class NetNegativeCollapseItem(CollapseImpactRow):
+class DesignProposal(QueryPayload):
+    """Heuristic, graph-backed target design suggestion for a needs-design leverage row."""
+
+    move: str
+    confidence: float
+    summary: str
+
+    def format_line(self) -> str:
+        return f"Proposed design (p={self.confidence:.2f}, uncalibrated): {self.summary}"
+
+    @classmethod
+    def for_template_fallback(
+        cls,
+        *,
+        executable: bool,
+        common_owner: str,
+        differing_hooks: tuple[str, ...],
+        caller_count: int,
+    ) -> DesignProposal | None:
+        if executable:
+            return None
+        if not common_owner and not differing_hooks:
+            return None
+        score = round(
+            min(
+                0.88,
+                0.45
+                + (0.15 if common_owner else 0.0)
+                + 0.08 * min(len(differing_hooks), 3)
+                + 0.04 * min(caller_count, 3),
+            ),
+            2,
+        )
+        owner_part = f" onto {common_owner}" if common_owner else " into a shared template"
+        hooks_part = (
+            f" parameterizing {', '.join(differing_hooks[:3])}"
+            if differing_hooks
+            else ""
+        )
+        return cls(
+            move="hoist_template_to_common_owner",
+            confidence=score,
+            summary=f"hoist shared logic{owner_part}{hooks_part}",
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class _ProposedDesignMixin(QueryPayload):
+    """Shared optional design-proposal carrier for leverage rows."""
+
+    proposed_design: DesignProposal | None = None
+
+    def append_proposal_line(self, lines: list[str]) -> None:
+        if self.proposed_design is not None:
+            lines.append(f"      {self.proposed_design.format_line()}")
+
+
+def _propose_family_design(
+    base_fqn: str,
+    *,
+    subclass_count: int,
+    thin_leaf_count: int,
+    zero_nominal_leaf_count: int,
+    zero_nominal_leaf_loc: int,
+    nominal_contract_leaf_count: int,
+    dup_method_copies: int,
+    bypass_pair_count: int = 0,
+) -> DesignProposal:
+    """Rank a target family refactor and uncalibrated heuristic score from MRO + reference graph ratios."""
+    short_base = base_fqn.rsplit(".", 1)[-1]
+    zero_ratio = zero_nominal_leaf_count / max(thin_leaf_count, 1)
+    thin_ratio = thin_leaf_count / max(subclass_count, 1)
+    dup_pressure = min(1.0, dup_method_copies / max(subclass_count * 0.5, 1.0))
+    bypass_pressure = min(1.0, bypass_pair_count / max(subclass_count * 0.5, 1.0))
+    dup_tail = f"; hoist {dup_method_copies} dup method copies" if dup_method_copies >= 4 else ""
+
+    if zero_nominal_leaf_count >= 6 and zero_ratio >= 0.60:
+        score = round(min(0.95, 0.45 + 0.35 * zero_ratio + 0.15 * thin_ratio), 2)
+        keep = (
+            f"; keep {nominal_contract_leaf_count} externally typed/tested subclasses"
+            if nominal_contract_leaf_count
+            else ""
+        )
+        return DesignProposal(
+            move="collapse_zero_use_leaves_to_data_or_enum",
+            confidence=score,
+            summary=(
+                f"collapse {zero_nominal_leaf_count} zero-use leaves (~{zero_nominal_leaf_loc}L) "
+                f"into data/enum/factory on {short_base}{keep}{dup_tail}"
+            ),
+        )
+    if dup_method_copies >= 8 and dup_method_copies * 8 >= zero_nominal_leaf_loc:
+        score = round(min(0.92, 0.45 + 0.35 * dup_pressure + 0.12 * zero_ratio), 2)
+        leaf_tail = (
+            f", then collapse {zero_nominal_leaf_count} zero-use thin leaves (~{zero_nominal_leaf_loc}L)"
+            if zero_nominal_leaf_count >= 6
+            else ""
+        )
+        return DesignProposal(
+            move="hoist_shared_methods_to_base",
+            confidence=score,
+            summary=f"hoist {dup_method_copies} duplicated method copies onto {short_base}{leaf_tail}",
+        )
+    if zero_nominal_leaf_count >= 6:
+        score = round(
+            min(0.90, 0.40 + 0.30 * zero_ratio + 0.15 * thin_ratio + 0.05 * bypass_pressure),
+            2,
+        )
+        return DesignProposal(
+            move="split_nominal_contracts_from_data_leaves",
+            confidence=score,
+            summary=(
+                f"split {short_base}: collapse {zero_nominal_leaf_count} zero-use leaves "
+                f"(~{zero_nominal_leaf_loc}L) into data/registry while keeping "
+                f"{nominal_contract_leaf_count} typed/tested contracts{dup_tail}"
+            ),
+        )
+    score = round(min(0.85, 0.40 + 0.35 * bypass_pressure + 0.10 * dup_pressure), 2)
+    return DesignProposal(
+        move="route_bypass_leaves_through_base",
+        confidence=score,
+        summary=(
+            f"route {bypass_pair_count} IMPL-13 bypass leaf pairs through {short_base} "
+            f"template/hooks instead of overriding ancestor methods directly"
+        ),
+    )
+
+
+@dataclass(frozen=True)
+class NetNegativeCollapseItem(CollapseImpactRow, _ProposedDesignMixin):
     """One ranked net-negative collapse or shared-work family target (`classes < 0` or `LOC << 0`)."""
 
     kind: str
@@ -3338,7 +3467,7 @@ class _NominalLeafSplit(QueryPayload):
 
 
 @dataclass(frozen=True)
-class ArchitecturalGeneratorRow(_NominalLeafSplit):
+class ArchitecturalGeneratorRow(_NominalLeafSplit, _ProposedDesignMixin):
     """Rolled-up high-LOC architectural lever across a subsystem, cross-layer axis, or class family."""
 
     axis: str
@@ -3488,6 +3617,15 @@ def _collect_family_tax_and_bypasses(
                     zero_nominal_leaf_count=zero_nominal_count,
                     zero_nominal_leaf_loc=zero_nominal_loc,
                     nominal_contract_leaf_count=nominal_contract_count,
+                    proposed_design=_propose_family_design(
+                        cls_rec.fqn,
+                        subclass_count=len(scoped_subs),
+                        thin_leaf_count=thin_count,
+                        zero_nominal_leaf_count=zero_nominal_count,
+                        zero_nominal_leaf_loc=zero_nominal_loc,
+                        nominal_contract_leaf_count=nominal_contract_count,
+                        dup_method_copies=dup_copies,
+                    ),
                 )
             )
 
@@ -5627,11 +5765,18 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             common_owner: str = "",
             differing_hooks: tuple[str, ...] = (),
             caller_count: int = 0,
+            proposed_design: DesignProposal | None = None,
         ) -> None:
             if -estimated_net_loc < min_net_loc:
                 return
             is_codemod = next_command.lstrip().startswith("nra codemod ")
             resolved_exec = is_codemod if executable is None else (executable and is_codemod)
+            resolved_proposal = proposed_design or DesignProposal.for_template_fallback(
+                executable=resolved_exec,
+                common_owner=common_owner,
+                differing_hooks=differing_hooks,
+                caller_count=caller_count,
+            )
             collapse_items.append(
                 NetNegativeCollapseItem(
                     location,
@@ -5649,6 +5794,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                     common_owner=common_owner,
                     differing_hooks=differing_hooks,
                     caller_count=caller_count,
+                    proposed_design=resolved_proposal,
                 )
             )
 
@@ -6042,6 +6188,16 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                     targets=(root.base,), root_override=str(index.root)
                 ),
                 executable=False,
+                proposed_design=_propose_family_design(
+                    root.base,
+                    subclass_count=root.subclass_count,
+                    thin_leaf_count=root.thin_leaf_count,
+                    zero_nominal_leaf_count=root.zero_nominal_leaf_count,
+                    zero_nominal_leaf_loc=root.zero_nominal_leaf_loc,
+                    nominal_contract_leaf_count=root.nominal_contract_leaf_count,
+                    dup_method_copies=root.dup_method_copies,
+                    bypass_pair_count=len(root.leaves),
+                ),
             )
         for row in method_clusters:
             sig = f"{row.method}({', '.join(row.params)})"
@@ -6055,6 +6211,17 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 f"unrooted contract across {row.member_count} disjoint classes ({row.module_count} modules)",
                 row.codemod_hint or parallel_paths_cmd,
                 executable=False,
+                proposed_design=DesignProposal(
+                    move="extract_shared_protocol_or_base",
+                    confidence=round(
+                        min(0.90, 0.45 + 0.08 * min(row.member_count, 5) + 0.05 * min(row.module_count, 3)),
+                        2,
+                    ),
+                    summary=(
+                        f"declare a shared base/protocol owning `{sig}` across "
+                        f"{row.member_count} disjoint classes in {row.module_count} modules"
+                    ),
+                ),
             )
         collapse_items.sort(key=NetNegativeCollapseItem.rank_key)
 
@@ -6181,6 +6348,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 lines.append(
                     f"  [{gen.axis}] ~{gen.estimated_loc} LOC ({gen.breakdown})  {gen.label}"
                 )
+                gen.append_proposal_line(lines)
                 lines.append(f"      Inspect: {gen.next_command}")
 
         lines.append("")
@@ -6223,6 +6391,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 f"  [{item.readiness_label}] [{item.kind}] {size_tag}  "
                 f"{item.title} ({item.location}){sib_tag}{meta_str} — {item.detail}"
             )
+            item.append_proposal_line(lines)
             lines.append(f"      {action_label}: {item.next_command}")
 
         if fast_only:
