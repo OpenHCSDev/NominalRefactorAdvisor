@@ -398,6 +398,9 @@ class ClassMemberPromotionTargets(CodemodSourceSnapshot):
                     binding_snapshot,
                     class_bound_names,
                     source_lines=source_lines,
+                    admit_mro_pickle_hooks=ClassMemberMoveProofContext.is_plain_mro_class(
+                        class_target
+                    ),
                 )
                 if profile.hazards:
                     return profile.failure_at(
@@ -1610,6 +1613,7 @@ class ClassMethodPromotionStatement(ClassMemberPromotionStatement):
                 source_lines=context.source_lines,
                 admitted_decorators=context.admitted_decorators,
                 admit_zero_arg_super=context.admit_zero_arg_super,
+                admit_mro_pickle_hooks=context.admit_mro_pickle_hooks,
             ).hazards
         ))
         if hazards:
@@ -1638,6 +1642,16 @@ class ClassMemberMoveProofContext(SourceTextGeometry):
     admit_zero_arg_super: bool = False
     """Whether zero-argument `super().<attr>` calls are admitted because the caller's
     subsequent `ComposedAncestry.require_super_lookups` proves every composer's chain."""
+    admit_mro_pickle_hooks: bool = False
+    """Whether MRO-inherited pickle protocol hooks are admitted because both source and
+    destination are plain undecorated classes without a custom metaclass keyword."""
+
+    @staticmethod
+    def is_plain_mro_class(target: ResolvedClassTarget) -> bool:
+        """True when the class statement has no decorators and no custom metaclass keyword."""
+        if target.node.decorator_list:
+            return False
+        return not any(keyword.arg == "metaclass" for keyword in target.node.keywords)
 
     def into_new_abc(self) -> Self:
         """The destination is a new class `ABCMeta` creates, which nothing instantiates
@@ -1673,6 +1687,10 @@ class ClassMemberMoveProofContext(SourceTextGeometry):
                 .fact(ClassLineBindingSnapshots)
                 .snapshots[target.node.lineno]
                 for target in (source_class, destination_class)
+            ),
+            admit_mro_pickle_hooks=(
+                cls.is_plain_mro_class(source_class)
+                and cls.is_plain_mro_class(destination_class)
             ),
         )
 

@@ -138,6 +138,8 @@ class MethodPromotionInspection:
     source_lines: tuple[str, ...]
     admitted_decorators: frozenset[str]
     """What each decorator may resolve to and still promote onto the receiving class."""
+    admit_mro_pickle_hooks: bool = False
+    """Whether MRO-inherited pickle protocol hooks are admitted for plain classes."""
 
 
 @dataclass(frozen=True)
@@ -335,9 +337,25 @@ def _has_custom_method_decorator(inspection: MethodPromotionInspection) -> bool:
     )
 
 
+MRO_LOOKUP_PICKLE_HOOKS: frozenset[str] = frozenset(
+    {
+        "__getstate__",
+        "__setstate__",
+        "__getnewargs__",
+        "__getnewargs_ex__",
+        "__reduce__",
+        "__reduce_ex__",
+    }
+)
+
+
 def _is_direct_namespace_sensitive(inspection: MethodPromotionInspection) -> bool:
     name = inspection.method.name
-    return name.startswith("__") and name.endswith("__")
+    if not (name.startswith("__") and name.endswith("__")):
+        return False
+    if inspection.admit_mro_pickle_hooks and name in MRO_LOOKUP_PICKLE_HOOKS:
+        return False
+    return True
 
 
 def _is_pure_constant_default(expression: ast.expr) -> bool:
@@ -420,7 +438,9 @@ class MethodPromotionHazard(StrEnum):
         "direct_namespace_sensitive_method",
         _is_direct_namespace_sensitive,
         "prove preservation of the directly declared class namespace and generated methods; "
-        "every dunder declaration needs this independently of its body or super() calls",
+        "MRO-inherited pickle hooks (__getstate__, __setstate__, __getnewargs__, "
+        "__getnewargs_ex__, __reduce__, __reduce_ex__) are admitted automatically on plain "
+        "undecorated classes without a custom metaclass keyword",
     )
     EVALUATED_DEFAULT = (
         "evaluated_default",
@@ -483,6 +503,7 @@ class ClassMethodPromotionSafetyProfile:
         source_lines: tuple[str, ...],
         admitted_decorators: frozenset[str] = PROMOTABLE_METHOD_DECORATOR_IDENTITIES,
         admit_zero_arg_super: bool = False,
+        admit_mro_pickle_hooks: bool = False,
     ) -> ClassMethodPromotionSafetyProfile:
         inspection = MethodPromotionInspection(
             method,
@@ -490,6 +511,7 @@ class ClassMethodPromotionSafetyProfile:
             class_bound_names,
             source_lines,
             admitted_decorators,
+            admit_mro_pickle_hooks,
         )
         return cls(
             ClassScopeDependency.from_node(method, admit_zero_arg_super=admit_zero_arg_super)
