@@ -46,6 +46,7 @@ class SourceOperandOrigin(CodemodPayloadRecord):
         """An unscanned wrapper cannot hide an unresolved source dependency."""
         span = self.span
         document = _OriginalSourceDocument.current(Path(span.file_path))
+        self._require_source_digest(document.digest)
         argument = document.arguments.get((span.line, span.end_line, span.column, span.end_column))
         if argument is None:
             raise NeedsInput("Source operand needs its original argument expression", NeededInput.PROOF)
@@ -55,7 +56,12 @@ class SourceOperandOrigin(CodemodPayloadRecord):
         )
         if not literals:
             raise NeedsInput("Source operand needs def-use provenance before rewriting related literals", NeededInput.PROOF)
-        self.retained_nodes(span.file_path, document.source.decode("utf-8"), literals)
+
+    def _require_source_digest(self, source_digest: str) -> None:
+        if _OriginalSourceDocument.current(Path(self.factory_file)).digest != self.factory_sha256:
+            raise NeedsInput("Source operand evidence needs the original factory source", NeededInput.PROOF)
+        if source_digest != self.source_sha256:
+            raise NeedsInput("Original source-operand evidence needs the unchanged recipe text", NeededInput.PROOF)
 
     def retained_nodes(
         self,
@@ -65,10 +71,7 @@ class SourceOperandOrigin(CodemodPayloadRecord):
     ) -> frozenset[int]:
         if Path(file_path).resolve().as_posix() != self.span.file_path:
             return frozenset()
-        if _OriginalSourceDocument.current(Path(self.factory_file)).digest != self.factory_sha256:
-            raise NeedsInput("Source operand evidence needs the original factory source", NeededInput.PROOF)
-        if hashlib.sha256(source.encode()).hexdigest() != self.source_sha256:
-            raise NeedsInput("Original source-operand evidence needs the unchanged recipe text", NeededInput.PROOF)
+        self._require_source_digest(hashlib.sha256(source.encode()).hexdigest())
         nodes = frozenset(
             id(node) for node in candidates
             if self.span.contains(ReceiverSpan.of(file_path, node))
