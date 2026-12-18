@@ -1323,22 +1323,31 @@ class EnclosingScope:
 _EMPTY_ENCLOSING_SCOPE = EnclosingScope(frozenset(), {})
 
 
-def _matched_subject(ancestors: Sequence[ast.AST]) -> str:
-    """The value a class pattern tests: the match subject, or a part of it.
+def _matched_subject_and_reading(
+    ancestors: Sequence[ast.AST], resolver: TypeArgumentResolver
+) -> tuple[str, SubjectReading]:
+    """The value a class pattern tests: the match subject key and its subject reading.
 
     A pattern nested inside another class, sequence or mapping pattern tests an
     attribute or element of the subject, so it is keyed apart from the top-level
-    patterns of the same match.
+    patterns of the same match and keeps the default `SubjectReading()`.
     """
 
     parts: list[str] = []
-    for ancestor in reversed(ancestors):
+    for index in range(len(ancestors) - 1, -1, -1):
+        ancestor = ancestors[index]
         match ancestor:
             case ast.MatchClass() | ast.MatchSequence() | ast.MatchMapping():
                 parts.append(f"{ancestor.lineno}:{ancestor.col_offset}")
             case ast.Match(subject=subject):
-                return ast.dump(subject) + "".join(f"@{part}" for part in parts)
-    return "@".join(parts)
+                group = ast.dump(subject) + "".join(f"@{part}" for part in parts)
+                reading = (
+                    SubjectReading()
+                    if parts
+                    else _subject_reading(subject, ancestors[: index + 1], resolver)
+                )
+                return group, reading
+    return "@".join(parts), SubjectReading()
 
 
 
@@ -2081,12 +2090,14 @@ def type_test_shapes(parsed_module: ParsedModule) -> Iterator[TypeTestShape]:
         ancestors = index.ancestor_nodes(node_index)
         name = resolver.qualified_class_at(pattern.cls, ancestors)
         if name is not None and name.rpartition(".")[0]:
+            group, reading = _matched_subject_and_reading(ancestors, resolver)
             yield TypeTestShape(
                 file_path=parsed_module.file_path,
                 lineno=pattern.lineno,
                 symbol=index.lexical_symbol(node_index),
-                group=_matched_subject(ancestors),
+                group=group,
                 detail=(name,),
+                reading=reading,
             )
     for node_index, comparison in index.indexed_nodes_of_type(ast.Compare):
         match comparison:
