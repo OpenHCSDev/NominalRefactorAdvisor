@@ -20,8 +20,10 @@ from nominal_refactor_advisor.ast_tools import (
     ParsedModule,
 )
 from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
+    CompactModuleClassProjection,
     CompactModuleClassProjectionFamily,
+    build_compact_class_family_index,
+    repository_settled_projections,
 )
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
 from nominal_refactor_advisor.compound_classitis import find_wrapper_tower_candidates
@@ -97,7 +99,6 @@ from nominal_refactor_advisor.query_report_rows import QueryPayload
 from nominal_refactor_advisor.query_verbs.analysis import (
     ParallelPathsQueryVerb,
     _AnyModuleEdgeScope,
-    _CrossModuleEdgeScope,
     _find_parallel_method_contracts,
     _find_parallel_motif_clusters,
 )
@@ -3815,29 +3816,32 @@ def _find_wrapper_tower_collapses(
 ) -> list[WrapperTowerCollapseRow]:
     """Find linear compound-name wrapper towers collapsible to flat multiple inheritance."""
     sibling_used_fqns, sibling_used_names = _collect_sibling_referenced_symbols(siblings)
-    parsed_modules: list[ParsedModule] = []
+    projs: list[CompactModuleClassProjection] = []
+    family_cache_dir = InstalledModule.current_family_cache_dir()
     for mod in index.modules:
         src_path = Path(index.module_source_path(mod.import_name))
-        try:
-            source = src_path.read_text(encoding="utf-8")
-            tree = ast.parse(source)
-        except (OSError, UnicodeDecodeError, SyntaxError):
-            continue
-        parsed_modules.append(
-            ParsedModule(
+        source = index.module_source_snapshot(mod.import_name).source_text.text
+        cache_context = CollectedFamilyCacheContext.from_source(
+            path=src_path,
+            module_name=mod.import_name,
+            source=source,
+            family_cache_dir=family_cache_dir,
+        )
+        module_projections = cache_context.load_items(CompactModuleClassProjectionFamily)
+        if module_projections is None:
+            parsed = ParsedModule(
                 path=src_path,
                 module_name=mod.import_name,
-                module=tree,
+                module=ast.parse(source, filename=str(src_path)),
                 source=source,
             )
-        )
-    if not parsed_modules:
+            module_projections = tuple(CompactModuleClassProjectionFamily.collect(parsed))
+            cache_context.store_items(CompactModuleClassProjectionFamily, module_projections)
+        projs.extend(module_projections)
+    if not projs:
         return []
-    class_index = CompactClassFamilyIndex.from_modules(tuple(parsed_modules))
-    projs = tuple(
-        proj for pm in parsed_modules for proj in CompactModuleClassProjectionFamily.collect(pm)
-    )
-    verdicts = ClassOverlapVerdicts(projs, class_index)
+    class_index = build_compact_class_family_index(repository_settled_projections(tuple(projs)))
+    verdicts = ClassOverlapVerdicts(tuple(projs), class_index)
     candidates = find_wrapper_tower_candidates(
         class_index,
         class_uses=verdicts.uses,
