@@ -2484,7 +2484,7 @@ def run_class_zero_audit(
 
 
 @dataclass(frozen=True)
-class UnverifiedZeroCallerCandidate:
+class UnverifiedZeroCallerCandidate(DataclassJsonReport):
     """New capability method with 0 callers in a partial-scope subset."""
 
     location: str
