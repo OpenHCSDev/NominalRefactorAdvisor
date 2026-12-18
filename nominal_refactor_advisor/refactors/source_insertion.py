@@ -72,6 +72,52 @@ class CreateFileOperation(SourcePayloadOperation):
 
 
 @dataclass(frozen=True, kw_only=True)
+class CreateAuthoredModuleOperation(CreateFileOperation):
+    """Create a genuine new authored Python module in an admitted package home
+    with optional source provenance, without requiring a temporary holder."""
+
+    package_home: str = codemod_payload_field(EmptyDefaultStringPayloadValueCodec(), default="")
+    source_provenance: str = codemod_payload_field(EmptyDefaultStringPayloadValueCodec(), default="")
+
+    def source_file_creations(
+        self,
+        context: CodemodSelectorContext,
+    ) -> tuple[SourceFileCreation, ...]:
+        if self.target.file_path is None:
+            raise ValueError("create_authored_module requires file_path")
+        file_path = self.target.file_path
+        existing_paths = {sf.file_path for sf in context.source_index.files}
+
+        try:
+            ast.parse(self.source, filename=file_path)
+        except SyntaxError as exc:
+            raise NeedsInput(
+                f"authored module source for {file_path!r} has syntax error: {exc}",
+                NeededInput.SOURCE_CHANGE,
+            ) from exc
+        parent_dir = file_path.rpartition("/")[0]
+        if parent_dir:
+            admitted_siblings = [
+                path
+                for path in existing_paths
+                if path.rpartition("/")[0] == parent_dir
+            ]
+            if not admitted_siblings:
+                raise NeedsInput(
+                    f"package home directory {parent_dir!r} for {file_path!r} is not an admitted package in the repository",
+                    NeededInput.SOURCE_CHANGE,
+                )
+        if self.package_home:
+            expected_suffix = self.package_home.replace(".", "/")
+            if not (parent_dir == expected_suffix or parent_dir.endswith("/" + expected_suffix)):
+                raise NeedsInput(
+                    f"target path {file_path!r} does not match declared package_home {self.package_home!r}",
+                    NeededInput.SOURCE_CHANGE,
+                )
+        return super().source_file_creations(context)
+
+
+@dataclass(frozen=True, kw_only=True)
 class TargetAdjacentInsertionOperationABC(SourceReprovedOperation):
     """Source-proved insertion adjacent to one indexed declaration."""
 

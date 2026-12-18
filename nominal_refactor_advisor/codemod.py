@@ -145,6 +145,15 @@ from nominal_refactor_advisor.refactors.collapse_wrapper import (
 from nominal_refactor_advisor.refactors.converter_chain import (
     CollapseConverterChainOperation as CollapseConverterChainOperation,
 )
+from nominal_refactor_advisor.refactors.hidden_imports import (
+    NormalizeRelativeImportsOperation as NormalizeRelativeImportsOperation,
+    PromoteHiddenImportsOperation as PromoteHiddenImportsOperation,
+    PromoteLocalImportsOperation as PromoteLocalImportsOperation,
+)
+from nominal_refactor_advisor.refactors.source_insertion import (
+    CreateAuthoredModuleOperation as CreateAuthoredModuleOperation,
+    CreateFileOperation as CreateFileOperation,
+)
 from nominal_refactor_advisor.refactors.sibling_predicate import (
     ExtractSiblingPredicateHelperOperation as ExtractSiblingPredicateHelperOperation,
 )
