@@ -31,6 +31,7 @@ from nominal_refactor_advisor.ast_tools import (
     ParsedModule,
     SourceModule,
 )
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
 from nominal_refactor_advisor.class_families.parsed_index import (
     ClassFamilyIndex,
     ModuleClassReferenceResolver,
@@ -251,13 +252,24 @@ class CodemodSelectorContext(IndexedSourceAuthority, ABC):
             raise ValueError("Class-family selector requires ClassFamilyIndex")
         return self.class_family_index
 
-    def class_symbol_for(self, *, file_path: str, qualname: str) -> str | None:
-        index = (
+    def _active_class_index(self) -> ClassFamilyIndex | CompactClassFamilyIndex:
+        return (
             self.class_family_index
             if self.class_family_index is not None
             else self.execution_snapshot().overlap_class_index
         )
-        return index.symbol_for(file_path=file_path, qualname=qualname)
+
+    def class_symbol_for(self, *, file_path: str, qualname: str) -> str | None:
+        return self._active_class_index().symbol_for(
+            file_path=file_path,
+            qualname=qualname,
+        )
+
+    def competing_class_files_for(self, *, file_path: str, qualname: str) -> tuple[str, ...]:
+        return self._active_class_index().competing_file_paths_for(
+            file_path=file_path,
+            qualname=qualname,
+        )
 
     @cached_property
     def ast_target_nodes_by_id(
@@ -545,9 +557,20 @@ class ResolvedClassTarget(AstTargetDigest):
 
     def required_symbol(self, context: CodemodSelectorContext) -> str:
         symbol = self.symbol_in(context)
-        if symbol is None:
-            raise ValueError(f"Class {self.qualname!r} is absent from the family index")
-        return symbol
+        if symbol is not None:
+            return symbol
+        competing = context.competing_class_files_for(
+            file_path=self.file_path,
+            qualname=self.qualname,
+        )
+        if competing:
+            providers = ", ".join(competing)
+            raise ValueError(
+                f"Class {self.qualname!r} at {self.file_path!r} was shadowed in the family index "
+                f"by competing physical provider root(s): {providers} "
+                "(pass exclude_paths=(...) to drop duplicate mirrors/vendored copies while keeping caller roots)"
+            )
+        raise ValueError(f"Class {self.qualname!r} is absent from the family index")
 
     @property
     def dataclass_argument_sources(self) -> tuple[str, ...] | None:

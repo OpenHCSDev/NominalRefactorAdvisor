@@ -744,6 +744,22 @@ class RefactorPlanFrontier(SemanticRecord):
         ))
 
     @json_report_property()
+    def redesign_guidance(self) -> tuple[str, ...]:
+        notes: list[str] = []
+        if any(c.is_executable_preview() for c in self.unification_candidates) or self.executions:
+            notes.append(
+                "Executable recipes prove they preserve today's wiring (constructors and call sites); "
+                "that does not mean today's wiring is required—delete wrappers or calls directly "
+                "when an ownership or data-flow redesign is cleaner."
+            )
+        if any(not c.is_executable_preview() for c in self.unification_candidates):
+            notes.append(
+                "Large manual unification groups often pay off via an ownership/data-flow redesign "
+                "that deletes constructors and call sites outright rather than choosing small automatic folds."
+            )
+        return tuple(notes)
+
+    @json_report_property()
     def unassessed_finding_ids(self) -> tuple[str, ...]:
         assessed = frozenset(
             record.finding_id
@@ -1014,6 +1030,8 @@ class RefactorPlanFrontier(SemanticRecord):
                 for candidate in spec_cands:
                     lines.append(f"     - {candidate.headline()}")
                     lines.append(f"       Inspect/unify: `{candidate.command}`")
+            for note in self.redesign_guidance:
+                lines.append(f"     Guidance: {note}")
         compression = self.compression_slices
         hygiene = self.hygiene_slices
         if compression:

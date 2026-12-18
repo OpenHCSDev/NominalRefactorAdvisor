@@ -30,7 +30,8 @@ from nominal_refactor_advisor.query_ast import (
     compile_summary_request,
 )
 from nominal_refactor_advisor.query_compilation import (
-    CompiledModuleSummary,
+    ForeignSyntaxSkip,
+    ModuleCompilationOutcome,
     ModuleSummary,
     ModuleSummaryInput,
     ModuleSummaryPreparation,
@@ -441,7 +442,7 @@ class _ModuleSummaries:
     ) -> tuple[ModuleSummaryPreparation, ...]:
         return tuple(source.prepare_summary(self, roots) for source in sources)
 
-    def worker_compiler(self) -> Callable[[PendingModuleSummary], CompiledModuleSummary]:
+    def worker_compiler(self) -> Callable[[PendingModuleSummary], ModuleCompilationOutcome]:
         return compile_summary_request
 
     def publish_compiled(self, summary: ModuleSummary, syntax: bytes) -> None:
@@ -458,6 +459,13 @@ class _ModuleSummaries:
         self, preparations: Sequence[ModuleSummaryPreparation],
     ) -> tuple[ModuleSummary, ...]:
         """Only misses enter the bounded worker plan; publish in one batched transaction."""
+        compiled, _skipped = self.complete_with_skips(preparations)
+        return tuple(preparation.finish(compiled) for preparation in preparations)
+
+    def complete_with_skips(
+        self, preparations: Sequence[ModuleSummaryPreparation],
+    ) -> tuple[dict[SummaryInput, ModuleSummary], tuple[ForeignSyntaxSkip, ...]]:
+        """Compile pending misses, recording non-Python-3 foreign syntax files cleanly."""
         requests = {
             request.inputs: request
             for preparation in preparations
@@ -467,7 +475,7 @@ class _ModuleSummaries:
             f"Summaries: {len(preparations)} modules; {len(requests)} need compilation"
         )
         if not requests:
-            return tuple(preparation.finish({}) for preparation in preparations)
+            return {}, ()
         self.before_parallel_compile()
         plan = ReceivingAnalysisWorkerPlan(
             0,
@@ -477,15 +485,27 @@ class _ModuleSummaries:
         )
         results = plan.map(self.worker_compiler(), requests.values())
         compiled: dict[SummaryInput, ModuleSummary] = {}
-        for request, result in zip(requests.values(), results, strict=True):
-            summary = result.summary
-            request.inputs.verify_compiled(summary, result.syntax)
-            self.publish_compiled(summary, result.syntax)
+        skipped: list[ForeignSyntaxSkip] = []
+
+        def _on_compiled(
+            request: PendingModuleSummary,
+            summary: ModuleSummary,
+            syntax: bytes,
+        ) -> None:
+            request.inputs.verify_compiled(summary, syntax)
+            self.publish_compiled(summary, syntax)
             self.compiled_count += 1
             self.parsed_count += request.parsed_source_count
             compiled[request.inputs] = summary
+
+        for request, result in zip(requests.values(), results, strict=True):
+            result.record_into(
+                request,
+                on_compiled=_on_compiled,
+                on_skipped=skipped.append,
+            )
         self.flush_published()
-        return tuple(preparation.finish(compiled) for preparation in preparations)
+        return compiled, tuple(skipped)
 
     def report_reads(self) -> None:
         """Nonpersistent queries perform no cached record reads."""

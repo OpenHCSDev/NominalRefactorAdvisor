@@ -32,6 +32,8 @@ from nominal_refactor_advisor.python_module_identity import PythonImportNamespac
 from nominal_refactor_advisor.query_compilation import (
     ModuleSummary,
     CompiledModuleSummary,
+    ForeignSyntaxSkip,
+    ModuleCompilationOutcome,
     PendingModuleSummary,
     SummaryInput,
 )
@@ -1346,9 +1348,16 @@ class _ModuleSyntaxFacts(_FirstUseIndex, _RuntimeClassBases):
     """Original use positions and dynamic class bases share one syntax walk."""
 
 
-def compile_summary_request(request: PendingModuleSummary) -> CompiledModuleSummary:
+def compile_summary_request(request: PendingModuleSummary) -> ModuleCompilationOutcome:
     """Prepare syntax and facts in one worker."""
-    inputs, source_text, syntax, tree = request.prepare()
+    try:
+        inputs, source_text, syntax, tree = request.prepare()
+    except SyntaxError as error:
+        return ForeignSyntaxSkip(
+            source_path=error.filename or request.display_source_path,
+            lineno=error.lineno,
+            reason=error.msg or "invalid syntax",
+        )
     summary = _summarize_module(inputs, tree, source_text)
     return CompiledModuleSummary(summary=summary, syntax=syntax)
 

@@ -271,6 +271,13 @@ class ModuleSummaryPreparation(ABC):
     @abstractmethod
     def finish(self, compiled: Mapping[SummaryInput, ModuleSummary]) -> ModuleSummary: ...
 
+    @abstractmethod
+    def deliver_to(
+        self,
+        compiled: Mapping[SummaryInput, ModuleSummary],
+        on_summary: Callable[[ModuleSummary], None],
+    ) -> None: ...
+
 
 @dataclass(frozen=True)
 class PositionedModuleSummary(ModuleSummaryPreparation, QuerySourceSnapshot):
@@ -296,14 +303,31 @@ class PendingModuleSummary(PositionedModuleSummary):
     def pending(self) -> tuple[PendingModuleSummary, ...]:
         return (self,)
 
+    @property
+    @abstractmethod
+    def display_source_path(self) -> str: ...
+
     def finish(self, compiled: Mapping[SummaryInput, ModuleSummary]) -> ModuleSummary:
         return compiled[self.inputs]
+
+    def deliver_to(
+        self,
+        compiled: Mapping[SummaryInput, ModuleSummary],
+        on_summary: Callable[[ModuleSummary], None],
+    ) -> None:
+        summary = compiled.get(self.inputs)
+        if summary is not None:
+            on_summary(summary)
 
 
 @dataclass(frozen=True)
 class ModuleSummaryRequest(PendingModuleSummary):
     inputs: ModuleSummaryInput
     syntax: bytes
+
+    @property
+    def display_source_path(self) -> str:
+        return self.inputs.import_name
 
     def prepare(self) -> tuple[ModuleSummaryInput, QuerySourceText, bytes, ast.Module]:
         return self.inputs, self.source_text, self.syntax, self.inputs.decode_tree(self.syntax)
@@ -318,6 +342,10 @@ class SourceModuleSummaryRequest(PendingModuleSummary):
     inputs: SourceSummaryInput
     source_path: str
 
+    @property
+    def display_source_path(self) -> str:
+        return self.source_path
+
     def prepare(self) -> tuple[SourceSummaryInput, QuerySourceText, bytes, ast.Module]:
         if query_runtime_identity() != self.inputs.interpreter:
             raise ValueError("Worker interpreter differs from admitted source context")
@@ -325,12 +353,56 @@ class SourceModuleSummaryRequest(PendingModuleSummary):
         return self.inputs, self.source_text, b"", tree
 
 
+class ModuleCompilationOutcome(ABC):
+    """Result of compiling one pending query module summary."""
+
+    @abstractmethod
+    def record_into(
+        self,
+        request: PendingModuleSummary,
+        *,
+        on_compiled: Callable[[PendingModuleSummary, ModuleSummary, bytes], None],
+        on_skipped: Callable[[ForeignSyntaxSkip], None],
+    ) -> None: ...
+
+
 @dataclass(frozen=True)
-class CompiledModuleSummary:
+class ForeignSyntaxSkip(ModuleCompilationOutcome):
+    """A discovered .py file that could not be parsed as Python 3 syntax (e.g. Python 2 / Jython)."""
+
+    source_path: str
+    lineno: int | None
+    reason: str
+
+    def format_notice(self) -> str:
+        location = f"{self.source_path}:{self.lineno}" if self.lineno is not None else self.source_path
+        return f"{location} ({self.reason})"
+
+    def record_into(
+        self,
+        request: PendingModuleSummary,
+        *,
+        on_compiled: Callable[[PendingModuleSummary, ModuleSummary, bytes], None],
+        on_skipped: Callable[[ForeignSyntaxSkip], None],
+    ) -> None:
+        on_skipped(self)
+
+
+@dataclass(frozen=True)
+class CompiledModuleSummary(ModuleCompilationOutcome):
     """The worker returns facts with any caller-captured syntax certificate."""
 
     summary: ModuleSummary
     syntax: bytes
+
+    def record_into(
+        self,
+        request: PendingModuleSummary,
+        *,
+        on_compiled: Callable[[PendingModuleSummary, ModuleSummary, bytes], None],
+        on_skipped: Callable[[ForeignSyntaxSkip], None],
+    ) -> None:
+        on_compiled(request, self.summary, self.syntax)
 
 
 @dataclass(frozen=True)
@@ -350,6 +422,13 @@ class ModuleSummary(PositionedModuleSummary):
 
     def finish(self, compiled: Mapping[SummaryInput, ModuleSummary]) -> ModuleSummary:
         return self
+
+    def deliver_to(
+        self,
+        compiled: Mapping[SummaryInput, ModuleSummary],
+        on_summary: Callable[[ModuleSummary], None],
+    ) -> None:
+        on_summary(self)
 
     def at_source(self, source_path: str, *, mtime_ns: int, byte_size: int) -> QueryModuleRecord:
         return self.record_factory(source_path=source_path, mtime_ns=mtime_ns, byte_size=byte_size)

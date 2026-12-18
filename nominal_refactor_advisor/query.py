@@ -187,18 +187,36 @@ def run_query_argv(argv: Sequence[str]) -> int:
         parser.error(str(error))
     with QueryProgress.run():
         cache_dir_override = Path(args.cache_dir) if args.cache_dir else None
-        index = RepositoryQueryIndex.load(
-            root_path,
-            include_tests=bool(args.include_tests),
-            use_cache=not bool(args.no_cache),
-            cache_dir=cache_dir_override,
+        try:
+            index = RepositoryQueryIndex.load(
+                root_path,
+                include_tests=bool(args.include_tests),
+                use_cache=not bool(args.no_cache),
+                cache_dir=cache_dir_override,
+            )
+            siblings = load_sibling_indexes(
+                args.with_roots,
+                include_tests=bool(args.include_tests),
+                use_cache=not bool(args.no_cache),
+                cache_dir=cache_dir_override,
+            )
+        except (ValueError, OSError, SyntaxError) as error:
+            parser.error(str(error))
+        skipped_foreign = (
+            *index.skipped_foreign_syntax,
+            *(
+                item
+                for sibling in siblings
+                for item in sibling.skipped_foreign_syntax
+            ),
         )
-        siblings = load_sibling_indexes(
-            args.with_roots,
-            include_tests=bool(args.include_tests),
-            use_cache=not bool(args.no_cache),
-            cache_dir=cache_dir_override,
-        )
+        if skipped_foreign:
+            print(
+                f"[nra query] skipped {len(skipped_foreign)} non-Python-3 file(s) with foreign syntax "
+                f"(e.g. {skipped_foreign[0].format_notice()}); "
+                "pass --root <owned_file_or_dir> to scope to owned sources",
+                file=sys.stderr,
+            )
         QueryProgress.phase(f"Resolving {args.verb} query")
         result = execute_query_with_index(index, verb_cls, args, siblings)
 
