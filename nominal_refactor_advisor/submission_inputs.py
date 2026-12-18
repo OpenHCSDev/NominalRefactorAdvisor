@@ -26,6 +26,7 @@ from typing import ClassVar
 from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, SubmittedAnalysisPathScope
+from nominal_refactor_advisor.heavy_run_envelope import ActivatedCorpus, SubmittedInputReceipt as SubmittedInputReceipt
 from nominal_refactor_advisor.resident_store import ExecutionWorkingDirectory
 from nominal_refactor_advisor.ast_tools import (
     FileStat,
@@ -705,17 +706,7 @@ class SubmittedSourceRoot(SourceRoot):
 
 
 @dataclass(frozen=True)
-class SubmittedInputReceipt:
-    """Small derived status metadata; transitions do not rewrite source bytes."""
-
-    roots: tuple[Path, ...]
-    module_count: int
-    source_bytes: int
-    workload_digest: str = ""
-
-
-@dataclass(frozen=True)
-class SubmittedSourceCorpus(PythonModuleInputs):
+class SubmittedSourceCorpus(PythonModuleInputs, ActivatedCorpus):
     """Complete primary/context reader rosters, sharing one copy of each source."""
 
     root_sources: tuple[SubmittedSourceRoot, ...]

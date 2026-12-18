@@ -8,6 +8,7 @@ import sys
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
+from nominal_refactor_advisor.sdk_environment import ACTIVE_VIRTUAL_ENV
 from functools import lru_cache
 from importlib.machinery import PathFinder
 from pathlib import Path
@@ -63,9 +64,7 @@ class InstalledModule:
     _repo_root: ClassVar[ContextVar[Path | None]] = ContextVar(
         "installed_module_repo_root", default=None
     )
-    _virtual_env: ClassVar[ContextVar[str | None]] = ContextVar(
-        "installed_module_virtual_env", default=None
-    )
+    _virtual_env: ClassVar[ContextVar[str | None]] = ACTIVE_VIRTUAL_ENV
     _family_items_cache: ClassVar[
         dict[
             tuple[str, type[CollectedFamily[object]], bool, Path | None, str | None, Path | None],

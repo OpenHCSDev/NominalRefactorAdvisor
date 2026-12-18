@@ -2,12 +2,31 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+
+
+ACTIVE_VIRTUAL_ENV: ContextVar[str | None] = ContextVar(
+    "installed_module_virtual_env", default=None
+)
+
+
+@contextmanager
+def with_virtual_env(virtual_env: str | None) -> Iterator[None]:
+    """Use `virtual_env`'s site-packages for external module lookup within this scope."""
+
+    token = ACTIVE_VIRTUAL_ENV.set(virtual_env)
+    try:
+        yield
+    finally:
+        ACTIVE_VIRTUAL_ENV.reset(token)
 
 
 @dataclass(frozen=True)

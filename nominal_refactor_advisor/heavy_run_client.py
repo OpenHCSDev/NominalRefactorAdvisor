@@ -43,14 +43,14 @@ from zmqruntime.messages import (
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.heavy_run_lifetime import CoordinatorLifetime
-from nominal_refactor_advisor.heavy_run_messages import (
-    AnalysisInvocation,
+from nominal_refactor_advisor.heavy_run_envelope import (
     HeavyAnswer,
     HeavyRequest,
+    HeavyRequestOwner,
     code_identity,
 )
 from nominal_refactor_advisor.operation_identity import OperationIdentity
-from nominal_refactor_advisor.operation_receipts import HeavyOutcome, ReceiptJournal
+from nominal_refactor_advisor.operation_journal import HeavyOutcome, OperationJournal
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
 
 
@@ -234,7 +234,7 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
         """
 
         CoordinatorLifetime.running().refreshed().require_admission()
-        journal = ReceiptJournal.default()
+        journal = OperationJournal.default()
         journal.prepare(request)
         print(
             f"nra: operation {request.operation.hex}; recover with nra operation {request.operation.hex}",
@@ -338,7 +338,7 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
         client: HeavyRunClient,
         execution_id: str,
         request: HeavyRequest,
-        journal: ReceiptJournal,
+        journal: OperationJournal,
     ) -> HeavyOutcome:
         """Cancel the admitted execution on the server so worker + slot + memory are reaped."""
         on_main = threading.current_thread() is threading.main_thread()
@@ -392,18 +392,18 @@ class RunsHere(HeavyOutcome):
     def result(self, own: Callable[[], int]) -> int:
         CoordinatorLifetime.running().refreshed().require_admission()
         print(f"nra: {self.reason}; running in this process instead", file=sys.stderr, flush=True)
-        journal = ReceiptJournal.default()
+        journal = OperationJournal.default()
         journal.change(self.request.operation, lambda receipt: receipt.submitted())
         with (
             HeavyRun.held(self.request.admission_lane.local_lock_name),
-            journal.read_inputs(self.request.operation).activated(),
+            journal.read_activated_inputs(self.request.operation).activated(),
         ):
             answer = HeavyAnswer.capture(own)
         journal.change(self.request.operation, lambda receipt: receipt.local_completed(answer))
         return answer.replay()
 
 
-def heavy_run[Invocation: AnalysisInvocation](
+def heavy_run[Invocation: HeavyRequestOwner](
     run: Callable[[Invocation], int],
 ) -> Callable[[Invocation], int]:
     """Run an entry point through the host server with its owner's declared input scope."""
