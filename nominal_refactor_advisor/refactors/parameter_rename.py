@@ -5,6 +5,7 @@ and every proved keyword call site in the repository, optionally updating its ty
 from __future__ import annotations
 
 import ast
+from nominal_refactor_advisor.codemod_call_binding import _module_calls_by_line
 import keyword as keyword_module
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -489,11 +490,33 @@ def _top_level_function_call_replacements(
             )
 
 
+
+def _proved_member_call_targets(
+    snapshot: CodemodSourceSnapshot,
+    uses: tuple[AnsweredUse, ...],
+) -> dict[tuple[str, SourceByteSpan], ast.Call]:
+    calls_by_file: dict[str, dict[int, tuple[ast.Call, ...]]] = {}
+    targets: dict[tuple[str, SourceByteSpan], ast.Call] = {}
+    for use in uses:
+        by_line = calls_by_file.get(use.file_path)
+        if by_line is None:
+            by_line = _module_calls_by_line(
+                snapshot.parsed_module_for_source_path(use.file_path).module
+            )
+            calls_by_file[use.file_path] = by_line
+        for call_node in by_line.get(use.attribute.lineno, ()):
+            if call_node.func is use.attribute:
+                targets[(use.file_path, SourceByteSpan.require_node(use.attribute))] = call_node
+                break
+    return targets
+
+
 def _method_call_keyword_replacements(
     answered: AnsweredMethod,
     initializer_declarations: frozenset[FunctionNode],
     member_receivers: frozenset[tuple[str, SourceByteSpan]],
-    member_targets: frozenset[tuple[str, SourceByteSpan]],
+    member_targets: Mapping[tuple[str, SourceByteSpan], ast.Call],
+    target_qualname: str,
     parameter_name: str,
     new_name: str,
     geometries: dict[str, SourceTextGeometry],
@@ -521,28 +544,47 @@ def _method_call_keyword_replacements(
         try:
             authority: CallAuthority
             environment = repository.native_reference_environment(parsed)
-            if (
-                resolution.context.file_path,
-                resolution.call.target_use.source_span,
-            ) in member_targets:
-                authority = environment.call_authority(
-                    resolution.context, resolution.call
+            proved_member_call = member_targets.get(
+                (
+                    resolution.context.file_path,
+                    resolution.call.target_use.source_span,
                 )
+            )
+            call_node: ast.Call
+            if proved_member_call is not None:
+                try:
+                    authority = environment.call_authority(
+                        resolution.context, resolution.call
+                    )
+                    bound_declarations = authority.require_signature_binding()
+                except ValueError:
+                    call_node = proved_member_call
+                    call_target_qualname = target_qualname
+                else:
+                    if not any(
+                        name == parameter_name
+                        for declaration in bound_declarations
+                        for _, name, _ in declaration.call_signature.binding_interface
+                    ):
+                        continue
+                    call_node = authority.node
+                    call_target_qualname = bound_declarations[0].identity.qualname
             elif initializer_declarations:
                 initializer = resolution.target_resolution.initializer_signature_call(
                     environment, resolution.context, resolution.call
                 )
                 if initializer is None or initializer.initializer.node not in initializer_declarations:
                     continue
-                authority = initializer
+                bound_declarations = initializer.require_signature_binding()
+                if not any(
+                    name == parameter_name
+                    for declaration in bound_declarations
+                    for _, name, _ in declaration.call_signature.binding_interface
+                ):
+                    continue
+                call_node = initializer.node
+                call_target_qualname = bound_declarations[0].identity.qualname
             else:
-                continue
-            bound_declarations = authority.require_signature_binding()
-            if not any(
-                name == parameter_name
-                for declaration in bound_declarations
-                for _, name, _ in declaration.call_signature.binding_interface
-            ):
                 continue
         except ValueError as error:
             raise NeedsInput(
@@ -553,8 +595,8 @@ def _method_call_keyword_replacements(
         _collect_call_keyword_replacements(
             parsed.file_path,
             geometry_for(snapshot, geometries, parsed.file_path),
-            authority.node,
-            bound_declarations[0].identity.qualname,
+            call_node,
+            call_target_qualname,
             parameter_name,
             new_name,
             out,
@@ -781,10 +823,8 @@ class RenameFunctionParameterOperation(
                         (use.file_path, SourceByteSpan.require_node(use.attribute.value))
                         for use in uses
                     ),
-                    frozenset(
-                        (use.file_path, SourceByteSpan.require_node(use.attribute))
-                        for use in uses
-                    ),
+                    _proved_member_call_targets(snapshot, uses),
+                    target.qualname,
                     self.parameter_name,
                     self.new_name,
                     geometries,

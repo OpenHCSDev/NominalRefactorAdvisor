@@ -397,7 +397,7 @@ class LoopRunner:
     sd_idx = next(i for i, t in enumerate(targets) if t["kind"] == "singledispatch_matrix")
     conv_idx = next(i for i, t in enumerate(targets) if t["kind"] == "converter_chain" and t["executable"])
     assert sd_idx < conv_idx
-    assert targets[sd_idx]["estimated_net_loc"] is None
+    assert targets[sd_idx]["estimated_net_loc"] == -targets[sd_idx]["shared_work_loc"]
     assert targets[sd_idx]["gross_shared_work_loc"] > 0
     assert targets[sd_idx]["readiness"] == "needs design"
     assert targets[sd_idx]["measured_net_loc"] is None
