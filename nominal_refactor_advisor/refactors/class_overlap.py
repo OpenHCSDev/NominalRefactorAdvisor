@@ -6060,7 +6060,7 @@ class CreateMixinOperation(RelocationStep, RepositorySourceReprovedOperation):
         """The mixin where the first step declares it, beside the anchor."""
 
         qualname = ".".join((*creation.anchor.qualname.split(".")[:-1], self.mixin_name))
-        return SourceRewriteTarget(file_path=self.target.file_path, qualname=qualname)
+        return SourceRewriteTarget(file_path=creation.anchor.file_path, qualname=qualname)
 
     def relocation(
         self, snapshot: CodemodSourceSnapshot
@@ -6072,6 +6072,9 @@ class CreateMixinOperation(RelocationStep, RepositorySourceReprovedOperation):
         if self.home_module is None or not self.composers:
             return None
         mixin = self.declared(self.creation(snapshot))
+        home = snapshot.module_import_graph.unique_source_file_for_module_name(self.home_module)
+        if home is not None and home.file_path == mixin.file_path:
+            return None
         return relocation_to(snapshot, mixin, self.home_module, self.moved_with(snapshot, mixin))
 
     def moved_with(

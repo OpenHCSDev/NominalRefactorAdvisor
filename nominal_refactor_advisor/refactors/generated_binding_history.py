@@ -6,14 +6,17 @@ import hashlib
 import inspect
 import subprocess
 from abc import abstractmethod
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, fields
 from functools import cached_property
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import cast
 
 from nominal_refactor_advisor import generated_binding_probe
+from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.audit.repository import Repository
+from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
     PayloadRecordArrayValueCodec,
@@ -28,7 +31,10 @@ from nominal_refactor_advisor.generated_binding_probe import (
     BindingProbeInputs,
     BindingProbeRequest,
     ClassFrameProjection,
+    FrameProjection,
+    LoadedSourceFrameProjection,
     FactoryReturnProbeRequest,
+    LoadedSourceProbeRequest,
     GeneratedBindingObservation,
     GeneratedBindingProbeRequest,
     ImportedModuleSource,
@@ -47,7 +53,7 @@ from nominal_refactor_advisor.runtime_install import RuntimeBuildSettings
 
 @dataclass(frozen=True)
 class GitGeneratorFunction(CodemodPayloadRecord):
-    """An owned function scope, including nested scopes, at an immutable commit."""
+    """A function scope under an owned module declaration at an immutable commit."""
 
     module: GitModuleSource = codemod_payload_field(PayloadRecordValueCodec(GitModuleSource))
     qualname: str = codemod_payload_field(RequiredStringPayloadValueCodec())
@@ -60,10 +66,7 @@ class GitGeneratorFunction(CodemodPayloadRecord):
         )
         if functions.count(self.qualname) != 1:
             raise ValueError(f"Recorded generator scope {self.qualname!r} is not uniquely declared")
-        root_name = self.qualname.partition(".")[0]
-        if functions.count(root_name) != 1:
-            raise ValueError("Generator observation requires an owned module-level function root")
-        GitDeclarationSource(self.module, root_name)
+        GitDeclarationSource(self.module, self.qualname.partition(".")[0])
 
 
 @dataclass(frozen=True)
@@ -108,24 +111,28 @@ class GitBindingWitnessFamily(CodemodPayloadRecord):
     def request(self, inputs: BindingProbeInputs, paths: Mapping[GitModuleSource, Path], producer: GitModuleSource) -> BindingProbeRequest: ...
 
 
-class ClassFrameProjectionCodec(PayloadValueCodec[ClassFrameProjection]):
-    """The standard-library frame record owns this boundary's exact field set."""
+@dataclass(frozen=True)
+class FrameProjectionCodec[ProjectionT: FrameProjection](PayloadValueCodec[ProjectionT]):
+    """A standard-library projection owns this boundary's string fields."""
 
-    def read(self, payload: Mapping[str, JsonValue], field_name: str) -> ClassFrameProjection:
+    record_type: type[ProjectionT]
+
+    def read(self, payload: Mapping[str, JsonValue], field_name: str) -> ProjectionT:
         value = ObjectPayloadValueCodec().read(payload, field_name)
-        names = tuple(item.name for item in fields(ClassFrameProjection))
+        names = tuple(item.name for item in fields(self.record_type))
         if set(value) != set(names):
-            raise ValueError("Class frame projection fields differ from their declaration")
-        return ClassFrameProjection(**{
+            raise ValueError("Frame projection fields differ from their declaration")
+        constructor = cast(Callable[..., ProjectionT], self.record_type)
+        return constructor(**{
             name: RequiredStringPayloadValueCodec().read(value, name) for name in names
         })
 
     def serialize(self, value: object) -> JsonValue:
-        if not isinstance(value, ClassFrameProjection):
-            raise TypeError("Expected a class frame projection")
+        if not isinstance(value, self.record_type):
+            raise TypeError("Expected the declared frame projection")
         return JsonObject({
             item.name: RequiredStringPayloadValueCodec().serialize(getattr(value, item.name))
-            for item in fields(ClassFrameProjection)
+            for item in fields(self.record_type)
         })
 
 
@@ -134,7 +141,7 @@ class GitGeneratedBindingFamily(GitBindingWitnessFamily):
     """Class exports observed with a producer and registration owner in one frame."""
 
     registration_owner: GitDeclarationSource = codemod_payload_field(PayloadRecordValueCodec(GitDeclarationSource))
-    projection: ClassFrameProjection = codemod_payload_field(ClassFrameProjectionCodec())
+    projection: ClassFrameProjection = codemod_payload_field(FrameProjectionCodec(ClassFrameProjection))
 
     def additional_modules(self) -> tuple[GitModuleSource, ...]:
         return (self.registration_owner.module,)
@@ -161,6 +168,55 @@ class GitFactoryReturnBindingFamily(GitBindingWitnessFamily):
 
     def request(self, inputs: BindingProbeInputs, paths: Mapping[GitModuleSource, Path], producer: GitModuleSource) -> BindingProbeRequest:
         return FactoryReturnProbeRequest(**asdict(inputs))
+
+
+@dataclass(frozen=True)
+class RecordedFunctionSource(CodemodPayloadRecord):
+    """A persisted function input captured by content, independently of Git."""
+
+    path: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    sha256: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+
+    def __post_init__(self) -> None:
+        path = Path(self.path).resolve()
+        source = path.read_bytes()
+        if hashlib.sha256(source).hexdigest() != self.sha256:
+            raise ValueError("Recorded function source differs from its captured content")
+        bindings = ModuleSymbolTable.from_source(str(path), source.decode("utf-8")).binding_statements(self.name)
+        if len(bindings) != 1 or not isinstance(bindings[0], FunctionDefinition):
+            raise ValueError("Captured function must have one owned source declaration, not an alias")
+        object.__setattr__(self, "path", str(path))
+
+
+@dataclass(frozen=True, kw_only=True)
+class GitLoadedSourceBindingFamily(GitBindingWitnessFamily):
+    """Lazy exports observed while the pinned loader executes captured source.
+
+    The directory factory supplies storage under a private user-data home. The
+    observer executes the ordinary lazy import, never a registration request.
+    """
+
+    source: RecordedFunctionSource = codemod_payload_field(PayloadRecordValueCodec(RecordedFunctionSource))
+    directory_factory: GitBindingInitializer = codemod_payload_field(PayloadRecordValueCodec(GitBindingInitializer))
+    projection: LoadedSourceFrameProjection = codemod_payload_field(FrameProjectionCodec(LoadedSourceFrameProjection))
+
+    def additional_modules(self) -> tuple[GitModuleSource, ...]:
+        return (self.directory_factory.declaration.module,)
+
+    def request(self, inputs: BindingProbeInputs, paths: Mapping[GitModuleSource, Path], producer: GitModuleSource) -> BindingProbeRequest:
+        directory = _imported_source(
+            self.directory_factory.declaration.module,
+            paths[self.directory_factory.declaration.module],
+        )
+        return LoadedSourceProbeRequest(
+            **asdict(inputs), **asdict(self.projection),
+            source_file=self.source.path, source_sha256=self.source.sha256,
+            source_name=self.source.name,
+            directory_module=directory.module_name,
+            directory_factory=self.directory_factory.qualname,
+            directory_source=directory.source, directory_sha256=directory.sha256,
+        )
 
 
 @dataclass(frozen=True)
@@ -293,11 +349,10 @@ class GitGeneratedClassBindingSource(GitObservedBindingSource):
         return self.producer.name
 
 
-@dataclass(frozen=True)
-class GitFactoryReturnBindingSource(GitObservedBindingSource):
-    namespace: GitModuleSource = codemod_payload_field(PayloadRecordValueCodec(GitModuleSource))
-    family: GitFactoryReturnBindingFamily = codemod_payload_field(PayloadRecordValueCodec(GitFactoryReturnBindingFamily))
-    name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+class NamespaceGeneratorBindingMixin(GitObservedBindingSource):
+    """Published namespace and generator identity of an observed binding."""
+
+    namespace: GitModuleSource
 
     @property
     def module(self) -> GitModuleSource:
@@ -310,6 +365,24 @@ class GitFactoryReturnBindingSource(GitObservedBindingSource):
     @property
     def producer_module(self) -> GitModuleSource:
         return self.family.generator.module
+
+
+@dataclass(frozen=True)
+class GitFactoryReturnBindingSource(NamespaceGeneratorBindingMixin):
+    namespace: GitModuleSource = codemod_payload_field(PayloadRecordValueCodec(GitModuleSource))
+    family: GitFactoryReturnBindingFamily = codemod_payload_field(PayloadRecordValueCodec(GitFactoryReturnBindingFamily))
+    name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+
+
+@dataclass(frozen=True)
+class GitLoadedSourceBindingSource(NamespaceGeneratorBindingMixin):
+    namespace: GitModuleSource = codemod_payload_field(PayloadRecordValueCodec(GitModuleSource))
+    family: GitLoadedSourceBindingFamily = codemod_payload_field(PayloadRecordValueCodec(GitLoadedSourceBindingFamily))
+    name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+
+    def __post_init__(self) -> None:
+        if self.name != self.family.source.name:
+            raise ValueError("Loaded source witness must select its captured function")
 
 
 class RecordedObservedBindingMove(CodemodPayloadRecord):
@@ -336,6 +409,12 @@ class RecordedGitGeneratedClassMove(RecordedObservedBindingMove):
 class RecordedGitFactoryReturnMove(RecordedObservedBindingMove):
     before: GitFactoryReturnBindingSource = codemod_payload_field(PayloadRecordValueCodec(GitFactoryReturnBindingSource))
     after: GitFactoryReturnBindingSource = codemod_payload_field(PayloadRecordValueCodec(GitFactoryReturnBindingSource))
+
+
+@dataclass(frozen=True)
+class RecordedGitLoadedSourceMove(RecordedObservedBindingMove):
+    before: GitLoadedSourceBindingSource = codemod_payload_field(PayloadRecordValueCodec(GitLoadedSourceBindingSource))
+    after: GitLoadedSourceBindingSource = codemod_payload_field(PayloadRecordValueCodec(GitLoadedSourceBindingSource))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -373,4 +452,13 @@ class ReconcileGitFactoryReturnImportsOperation(ObservedBindingImportsOperation)
 
     moves: tuple[RecordedGitFactoryReturnMove, ...] = codemod_payload_field(
         PayloadRecordArrayValueCodec(RecordedGitFactoryReturnMove), default=()
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReconcileGitLoadedSourceImportsOperation(ObservedBindingImportsOperation):
+    """Reconcile lazy exports witnessed from captured persisted function source."""
+
+    moves: tuple[RecordedGitLoadedSourceMove, ...] = codemod_payload_field(
+        PayloadRecordArrayValueCodec(RecordedGitLoadedSourceMove), default=()
     )

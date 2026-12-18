@@ -7,13 +7,17 @@ selected application runtime. This is observation, not a provider sandbox.
 from __future__ import annotations
 
 import argparse
+import __future__
 import csv
 import hashlib
 import importlib
 import inspect
 import json
+import os
 import sys
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields
 from functools import cached_property
 from pathlib import Path
@@ -115,7 +119,12 @@ class BindingProbeRequest(BindingProbeInputs, ABC):
 
 
 @dataclass(frozen=True, kw_only=True)
-class ClassFrameProjection:
+class FrameProjection:
+    """String fields selecting actual runtime objects at an observation boundary."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class ClassFrameProjection(FrameProjection):
     """Names selecting producer, export and registration objects in one frame."""
 
     producer_local: str
@@ -140,7 +149,33 @@ class GeneratedBindingProbeRequest(BindingProbeRequest, ClassFrameProjection):
 @dataclass(frozen=True, kw_only=True)
 class FactoryReturnProbeRequest(BindingProbeRequest):
     def execute(self) -> tuple[GeneratedBindingObservation, ...]:
-        return FactoryReturnProbe(self).run()
+        return FactoryReturnProbe(request=self).run()
+
+
+@dataclass(frozen=True, kw_only=True)
+class LoadedSourceFrameProjection(FrameProjection):
+    """The source, namespace, returned function and input-directory selections."""
+
+    source_local: str
+    namespace_local: str
+    return_attribute: str
+    directory_attribute: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class LoadedSourceProbeRequest(BindingProbeRequest, LoadedSourceFrameProjection):
+    """A declared function loaded from captured source into a lazy namespace."""
+
+    source_file: str
+    source_sha256: str
+    source_name: str
+    directory_module: str
+    directory_factory: str
+    directory_source: str
+    directory_sha256: str
+
+    def execute(self) -> tuple[GeneratedBindingObservation, ...]:
+        return LoadedSourceProbe(request=self).run()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -219,19 +254,24 @@ class BindingProbe[RequestT: BindingProbeRequest](ABC):
     @abstractmethod
     def observations(self, module: ModuleType) -> tuple[GeneratedBindingObservation, ...]: ...
 
+    @contextmanager
+    def observed(self) -> Iterator[None]:
+        sys.setprofile(self.observe)
+        try:
+            yield
+        finally:
+            sys.setprofile(None)
+
     def run(self) -> tuple[GeneratedBindingObservation, ...]:
         sys.path[:0] = self.request.import_roots
         importlib.invalidate_caches()
         self.generator_code = self.compiled_generator()
         if self.request.module_name in sys.modules or sys.getprofile() is not None:
             raise ValueError("Generation observation requires a fresh isolated runtime")
-        sys.setprofile(self.observe)
-        try:
+        with self.observed():
             for support in self.request.support_sources:
                 ImportedModuleSource.from_argument(support).load()
             module = self.load_namespace()
-        finally:
-            sys.setprofile(None)
         require_source(module, self.request.module_source, self.request.module_sha256)
         self.require_inputs()
         observations = self.observations(module)
@@ -301,10 +341,22 @@ class GeneratedBindingProbe(BindingProbe[GeneratedBindingProbeRequest]):
         )
 
 
-@dataclass
-class FactoryReturnProbe(BindingProbe[FactoryReturnProbeRequest]):
+@dataclass(kw_only=True)
+class CapturedFunctionProbe[RequestT: BindingProbeRequest](BindingProbe[RequestT]):
+    """Function exports retaining their actual published object identities."""
+
     captured: dict[int, FunctionType] = field(default_factory=dict)
 
+    def observations(self, module: ModuleType) -> tuple[GeneratedBindingObservation, ...]:
+        return tuple(
+            GeneratedBindingObservation.from_request(self.request, name, self.request.generator_qualname)
+            for name, value in sorted(vars(module).items())
+            if id(value) in self.captured
+        )
+
+
+@dataclass(kw_only=True)
+class FactoryReturnProbe(CapturedFunctionProbe[FactoryReturnProbeRequest]):
     @cached_property
     def nested_codes(self) -> frozenset[CodeType]:
         return frozenset(self.code_scopes(self.generator_code)[1:])
@@ -317,12 +369,155 @@ class FactoryReturnProbe(BindingProbe[FactoryReturnProbeRequest]):
             raise ValueError("Factory return is not backed by its immutable nested source")
         self.captured[id(function)] = function
 
-    def observations(self, module: ModuleType) -> tuple[GeneratedBindingObservation, ...]:
-        return tuple(
-            GeneratedBindingObservation.from_request(self.request, name, self.request.generator_qualname)
-            for name, value in sorted(vars(module).items())
-            if id(value) in self.captured
-        )
+
+@dataclass(kw_only=True)
+class LoadedSourceProbe(CapturedFunctionProbe[LoadedSourceProbeRequest]):
+    """Observe actual source execution and the final published function identity.
+
+    A private standard user-data environment supplies the captured input file.
+    No registration request is replayed and no caller's persisted file is changed.
+    The owned loader must compile its source with inherited future flags and
+    execute it in the projected namespace. Its returned projection identifies
+    the export; the final lazy publication must be that same function object.
+    """
+
+    executions: dict[int, tuple[dict[str, object], FunctionType]] = field(default_factory=dict)
+    compiled_sources: dict[str, CodeType] = field(default_factory=dict)
+
+    def _completed(self, code: CodeType, offset: int, value: object) -> None:
+        if code.co_name != "<module>" and code != self.generator_code:
+            return
+        frame = sys._getframe(1)
+        if frame.f_code is not code:
+            raise ValueError("Completion callback did not identify its actual source frame")
+        self.observe(frame, "return", value)
+
+    @contextmanager
+    def observed(self) -> Iterator[None]:
+        """Observe normal returns, never exception unwinds posing as returns."""
+        monitoring = sys.monitoring
+        tool = monitoring.PROFILER_ID
+        if monitoring.get_tool(tool) is not None:
+            raise ValueError("Loaded-source observation needs a fresh monitoring tool")
+        monitoring.use_tool_id(tool, "nra-loaded-source")
+        try:
+            monitoring.register_callback(tool, monitoring.events.PY_RETURN, self._completed)
+            monitoring.set_events(tool, monitoring.events.PY_RETURN)
+            yield
+        finally:
+            monitoring.set_events(tool, 0)
+            monitoring.register_callback(tool, monitoring.events.PY_RETURN, None)
+            monitoring.free_tool_id(tool)
+
+    @cached_property
+    def source_bytes(self) -> bytes:
+        source = Path(self.request.source_file).read_bytes()
+        if hashlib.sha256(source).hexdigest() != self.request.source_sha256:
+            raise ValueError("Loaded source differs from its captured content")
+        # RecordedFunctionSource admitted the unique declaration. Rechecking
+        # the retained digest here binds that admission to these executed bytes.
+        return source
+
+    @cached_property
+    def future_flags(self) -> int:
+        mask = 0
+        for name in __future__.all_feature_names:
+            mask |= getattr(__future__, name).compiler_flag
+        return self.generator_code.co_flags & mask
+
+    def _loader_frame(self, frame: FrameType) -> FrameType | None:
+        parent = frame.f_back
+        while parent is not None:
+            if parent.f_code == self.generator_code:
+                generator = sys.modules[self.request.generator_module]
+                if parent.f_globals is not vars(generator):
+                    raise ValueError("Source loader executed in a different module namespace")
+                return parent
+            parent = parent.f_back
+        return None
+
+    def _matches_source_input(self, frame: FrameType) -> bool:
+        source = frame.f_locals[self.request.source_local]
+        return isinstance(source, str) and source.encode("utf-8") == self.source_bytes
+
+    def _compiled_source(self, filename: str) -> CodeType:
+        if filename not in self.compiled_sources:
+            self.compiled_sources[filename] = compile(
+                self.source_bytes, filename, "exec",
+                flags=self.future_flags, dont_inherit=True,
+            )
+        return self.compiled_sources[filename]
+
+    def observe(self, frame: FrameType, event: str, value: object) -> None:
+        if frame.f_code == self.generator_code:
+            if self._matches_source_input(frame):
+                super().observe(frame, event, value)
+            return
+        if event != "return" or frame.f_code.co_name != "<module>":
+            return
+        loader = self._loader_frame(frame)
+        if loader is None or not self._matches_source_input(loader):
+            return
+        if self.request.namespace_local not in loader.f_locals:
+            return
+        if frame.f_globals is not loader.f_locals[self.request.namespace_local]:
+            return
+        # Annotation eval can use these same globals. Only the complete pinned
+        # compilation supplies source provenance; other frames supply none.
+        if frame.f_code != self._compiled_source(frame.f_code.co_filename):
+            return
+        namespace = frame.f_globals
+        function = namespace[self.request.source_name]
+        if not inspect.isfunction(function):
+            raise ValueError("Captured source did not produce a Python function")
+        self.executions[id(namespace)] = (namespace, function)
+
+    def capture(self, frame: FrameType, value: object) -> None:
+        namespace = frame.f_locals[self.request.namespace_local]
+        execution = self.executions.get(id(namespace))
+        if execution is None or execution[0] is not namespace:
+            raise ValueError("Loader namespace has no captured module execution")
+        function = execution[1]
+        if namespace[self.request.source_name] is not function:
+            raise ValueError("Loader replaced the function after captured source execution")
+        exported = getattr(value, self.request.return_attribute)
+        if not inspect.isfunction(exported):
+            raise ValueError("Loader's returned projection does not identify a Python function")
+        self.captured[id(exported)] = exported
+
+    def load_namespace(self) -> ModuleType:
+        directory_module = importlib.import_module(self.request.directory_module)
+        require_source(directory_module, self.request.directory_source, self.request.directory_sha256)
+        factory: object = directory_module
+        for name in self.request.directory_factory.split("."):
+            factory = getattr(factory, name)
+        if not callable(factory):
+            raise ValueError("Recorded source directory factory is not callable")
+        inspect.signature(factory).bind()
+        directory = Path(getattr(factory(), self.request.directory_attribute)).resolve()
+        home = Path(os.environ["HOME"]).resolve()
+        if not directory.is_relative_to(home):
+            raise ValueError("Source directory factory escaped the private input home")
+        target = directory / Path(self.request.source_file).name
+        directory.mkdir(parents=True, exist_ok=True)
+        with target.open("xb") as stream:
+            stream.write(self.source_bytes)
+        module = super().load_namespace()
+        exported = getattr(module, self.request.source_name)
+        if id(exported) not in self.captured:
+            raise ValueError("Lazy namespace did not return the captured loader projection")
+        return module
+
+    def run(self) -> tuple[GeneratedBindingObservation, ...]:
+        home = Path(self.request.output_path).resolve().parent / "input-home"
+        home.mkdir()
+        os.environ.update({
+            "HOME": str(home),
+            "XDG_DATA_HOME": str(home / ".local/share"),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_CACHE_HOME": str(home / ".cache"),
+        })
+        return super().run()
 
 
 def main() -> None:
