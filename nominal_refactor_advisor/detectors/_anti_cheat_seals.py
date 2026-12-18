@@ -382,30 +382,31 @@ def _class_has_excluded_base(stmt: ast.ClassDef) -> bool:
     return False
 
 
-def _method_delegates_to_owner(method: ast.FunctionDef | ast.AsyncFunctionDef, owner_field: str) -> bool:
-    for node in ast.walk(method):
-        # Calling a method on self.<owner>.*(...)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            recv = node.func.value
-            if (
-                isinstance(recv, ast.Attribute)
-                and isinstance(recv.value, ast.Name)
-                and recv.value.id == "self"
-                and recv.attr == owner_field
-            ):
-                return True
-        # Reaching into private attribute self.<owner>._*
-        if isinstance(node, ast.Attribute) and node.attr.startswith("_") and not (
-            node.attr.startswith("__") and node.attr.endswith("__")
-        ):
-            recv = node.value
-            if (
-                isinstance(recv, ast.Attribute)
-                and isinstance(recv.value, ast.Name)
-                and recv.value.id == "self"
-                and recv.attr == owner_field
-            ):
-                return True
+def _is_owner_member(expr: ast.AST | None, owner_field: str) -> bool:
+    return isinstance(expr, ast.Attribute) and ast.unparse(expr.value) == f"self.{owner_field}"
+
+
+def _unwrap_call_or_await_target(expr: ast.AST | None) -> ast.AST | None:
+    if isinstance(expr, ast.Await):
+        expr = expr.value
+    if isinstance(expr, ast.Call):
+        expr = expr.func
+    return expr
+
+
+def _method_delegates_to_owner(
+    method: ast.FunctionDef | ast.AsyncFunctionDef, owner_field: str
+) -> bool:
+    stmts = _strip_leading_docstring(method.body)
+    if len(stmts) != 1:
+        return False
+    stmt = stmts[0]
+    if isinstance(stmt, (ast.Expr, ast.Return)):
+        return _is_owner_member(_unwrap_call_or_await_target(stmt.value), owner_field)
+    if isinstance(stmt, ast.Assign):
+        return len(stmt.targets) == 1 and _is_owner_member(stmt.targets[0], owner_field)
+    if isinstance(stmt, ast.AugAssign):
+        return _is_owner_member(stmt.target, owner_field)
     return False
 
 

@@ -2009,6 +2009,49 @@ def _concrete_inherited_methods_under_base(
             )
     return frozenset(inherited)
 
+def _base_class_method_binding_kinds(
+    base_modules: ParsedModuleSet,
+    file_path: str,
+    class_symbol: str,
+) -> dict[str, str]:
+    target = Path(file_path).resolve()
+    matched = [mod for mod in base_modules.modules if mod.path.resolve() == target]
+    if not matched:
+        return {}
+    base_decl = (
+        _HeadClassFamilyIndexHolder(ParsedModuleSet.of(matched))
+        .index()
+        .classes_by_symbol.get(class_symbol)
+    )
+    if base_decl is None:
+        return {}
+    return {
+        member.name: member.binding_kind
+        for member in base_decl.callable_member_declarations
+    }
+
+
+def _untouched_sibling_matching_methods(
+    family_methods: Sequence[str],
+    sib_names: frozenset[str],
+    base_abstract: frozenset[str],
+    sibling_touched_methods: frozenset[str],
+    binding_fixed_methods: dict[str, str],
+    sib_bindings: dict[str, str],
+) -> list[str]:
+    result: list[str] = []
+    for name in family_methods:
+        if name not in sib_names:
+            continue
+        if name in base_abstract and name not in sibling_touched_methods:
+            continue
+        fixed_kind = binding_fixed_methods.get(name)
+        if fixed_kind is not None and sib_bindings.get(name) == fixed_kind:
+            continue
+        result.append(name)
+    return result
+
+
 def _build_partial_family_sweep_callouts(
     head_modules: ParsedModuleSet,
     base_modules: ParsedModuleSet,
@@ -2194,15 +2237,41 @@ def _build_partial_family_sweep_callouts(
             for sib in touched_siblings
             for name in touched_methods_by_class.get(sib.symbol, ())
         )
+        binding_fixed_methods: dict[str, str] = {}
+        if not touched_siblings and base_touched_methods:
+            base_head_bindings = {
+                member.name: member.binding_kind
+                for member in base_cls.callable_member_declarations
+            }
+            base_old_bindings = _base_class_method_binding_kinds(
+                base_modules, base_cls.file_path, base_cls.symbol
+            )
+            for name in base_touched_methods:
+                head_kind = base_head_bindings.get(name)
+                old_kind = base_old_bindings.get(name)
+                if old_kind is None or head_kind is None:
+                    continue
+                if old_kind != head_kind:
+                    binding_fixed_methods[name] = head_kind
         for sib in untouched_siblings:
             sib_rel = _relative_posix(sib.file_path, repo_root)
             sib_names = declared_by_sym.get(sib.symbol, frozenset())
-            matching = [
-                name
-                for name in family_methods
-                if name in sib_names
-                and (name not in base_abstract or name in sibling_touched_methods)
-            ]
+            sib_bindings = (
+                {
+                    member.name: member.binding_kind
+                    for member in sib.callable_member_declarations
+                }
+                if binding_fixed_methods
+                else {}
+            )
+            matching = _untouched_sibling_matching_methods(
+                family_methods,
+                sib_names,
+                base_abstract,
+                sibling_touched_methods,
+                binding_fixed_methods,
+                sib_bindings,
+            )
             if matching:
                 untouched_defining.append(
                     f"`{sib_rel}:{sib.line}` `{sib.simple_name}` ({', '.join(matching[:3])})"
@@ -5757,6 +5826,7 @@ def run_diff_base_analysis(
                     gone_findings,
                     head_findings=head_findings,
                     changed_files=changed_files,
+                    provenance=(head_class_index_holder.index(), repo_root),
                 )
                 cross_repo_delta = compute_cross_repo_prod_net_loc(
                     size_delta.loc_delta,

@@ -17,6 +17,8 @@ from nominal_refactor_advisor.cache_checkout import relative_posix_path
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
 
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
+
 _ADDITIVE_SPLIT_GAMING_PATTERNS: frozenset[PatternId] = frozenset({
     PatternId.BASE_CLASSVAR_DISCRIMINANT_OR_NOOP_OPTOUT,
     PatternId.SIBLING_OVERRIDE_STEP,
@@ -222,12 +224,75 @@ class UncompressedHierarchySplitRecord(_LocatedGateRecord):
         return f" Touched-file collapse move(s): {joined}."
 
 
+def _symbol_class_tokens(symbol: str) -> tuple[str, ...]:
+    if not symbol:
+        return ()
+    tokens = [symbol]
+    parts = symbol.split(".")
+    if len(parts) >= 2:
+        tokens.append(parts[-1])
+        tokens.append(parts[-2])
+    return tuple(tokens)
+
+
+def _rel_posix(path: str | Path, repo_root: Path) -> str:
+    candidate = Path(path)
+    if candidate.is_absolute():
+        try:
+            candidate = candidate.resolve().relative_to(repo_root.resolve())
+        except ValueError:
+            return candidate.as_posix()
+    return candidate.as_posix()
+
+
+def _filter_related_cleared_findings(
+    added_classes: Sequence[tuple[str, str, int]],
+    low_mdl_cleared: Sequence[RefactorFinding],
+    class_index: CompactClassFamilyIndex,
+    repo_root: Path,
+) -> list[RefactorFinding]:
+    added_rel_paths = {_rel_posix(rel, repo_root) for rel, _cls, _ln in added_classes}
+    added_pairs = {(_rel_posix(rel, repo_root), cls_name) for rel, cls_name, _ln in added_classes}
+    related_files = set(added_rel_paths)
+    related_symbols: set[str] = {cls_name for _rel, cls_name, _ln in added_classes}
+
+    matched_syms = [
+        sym
+        for sym, decl in class_index.classes_by_symbol.items()
+        if (_rel_posix(decl.file_path, repo_root), decl.simple_name) in added_pairs
+    ]
+    for sym in matched_syms:
+        family_syms = (
+            sym,
+            *class_index.ancestor_symbols(sym),
+            *class_index.descendant_symbols(sym),
+        )
+        for fam_sym in family_syms:
+            related_symbols.add(fam_sym)
+            fam_decl = class_index.classes_by_symbol.get(fam_sym)
+            if fam_decl is not None:
+                related_symbols.add(fam_decl.simple_name)
+                related_files.add(_rel_posix(fam_decl.file_path, repo_root))
+
+    return [
+        finding
+        for finding in low_mdl_cleared
+        if any(
+            _rel_posix(loc.file_path, repo_root) in related_files
+            or any(tok in related_symbols for tok in _symbol_class_tokens(loc.symbol))
+            for loc in finding.evidence
+        )
+    ]
+
+
+
 def detect_uncompressed_hierarchy_split(
     size_delta: ChangedCodeSizeDelta,
     gone_findings: Sequence[RefactorFinding],
     *,
     head_findings: Sequence[RefactorFinding] = (),
     changed_files: Sequence[str] = (),
+    provenance: tuple[CompactClassFamilyIndex, Path] | None = None,
 ) -> UncompressedHierarchySplitRecord | None:
     """Detect when a diff clears a minor/no-op finding by adding a class that inflates LOC & AST."""
 
@@ -251,9 +316,17 @@ def detect_uncompressed_hierarchy_split(
     if not low_mdl_cleared:
         return None
 
+    related_cleared = (
+        _filter_related_cleared_findings(size_delta.added_classes, low_mdl_cleared, provenance[0], provenance[1])
+        if provenance is not None
+        else low_mdl_cleared
+    )
+    if not related_cleared:
+        return None
+
     rel_path, first_cls, first_line = size_delta.added_classes[0]
     added_names = tuple(dict.fromkeys(cls_name for _rel, cls_name, _ln in size_delta.added_classes))
-    cleared_ids = tuple(dict.fromkeys(finding.detector_id for finding in low_mdl_cleared))
+    cleared_ids = tuple(dict.fromkeys(finding.detector_id for finding in related_cleared))
     collapse_cmds = touched_file_collapse_commands(head_findings, changed_files)
     return UncompressedHierarchySplitRecord(
         rel_path=rel_path,
