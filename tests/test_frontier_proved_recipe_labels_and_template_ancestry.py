@@ -111,6 +111,8 @@ def test_unproved_sibling_override_step_renders_design_lead_not_1_command(
     md = report.format_markdown()
     assert "TOUCHED-FILE RECIPES:" not in md
     assert "fix [design lead" in md
+    assert "manual overhaul required — 1-command codemod skipped, not a design veto" in md
+    assert "internal signatures/call sites can change or be removed" in md
     assert "fix [1-command" not in md
 
 
@@ -294,3 +296,11 @@ def test_proved_sibling_override_step_keeps_1_command_refactor_and_touched_recip
     callout = _touched_file_recipes_callout((finding,), frontier=frontier)
     assert callout is not None
     assert "TOUCHED-FILE RECIPES:" in callout
+
+
+def test_source_change_action_challenges_internal_signature_preservation() -> None:
+    from nominal_refactor_advisor.needed_input import NeededInput
+
+    action = NeededInput.SOURCE_CHANGE.action
+    assert "internal constructor signatures or call sites" in action
+    assert "migrate or delete internal calls" in action

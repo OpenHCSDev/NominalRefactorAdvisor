@@ -207,6 +207,8 @@ class RefactorFrontierExecution(SemanticRecord):
                 continue
             prompt = record.need_prompt
             if prompt is not None:
+                if prompt.next_step:
+                    return prompt.next_step
                 prompt_lines = prompt.lines()
                 if prompt_lines:
                     return prompt_lines[0].strip()
