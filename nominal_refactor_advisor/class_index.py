@@ -28,7 +28,8 @@ from collections.abc import (
     Sequence,
 )
 from contextlib import nullcontext
-from dataclasses import MISSING, Field, dataclass, field, fields, replace
+from dataclasses import MISSING, Field, dataclass, field, replace
+from dataclasses import fields as dataclass_fields
 from enum import StrEnum
 from functools import (
     cache,
@@ -2795,10 +2796,10 @@ class CompactModuleClassProjection(
         """
 
         preserved_names = frozenset(
-            dataclass_field.name for dataclass_field in fields(preserved_type)
+            dataclass_field.name for dataclass_field in dataclass_fields(preserved_type)
         )
         values: dict[str, Any] = {}
-        for dataclass_field in fields(declaration_type):
+        for dataclass_field in dataclass_fields(declaration_type):
             if dataclass_field.name in preserved_names or not dataclass_field.init:
                 continue
             if dataclass_field.default is not MISSING:
@@ -7340,7 +7341,7 @@ class CompactModuleClassProjectionFamily(AstFreeCollectedFamily[CompactModuleCla
             CompactModuleClassProjection(
                 **{
                     declaration.name: getattr(declarations, declaration.name)
-                    for declaration in fields(CompactModuleClassHeader)
+                    for declaration in dataclass_fields(CompactModuleClassHeader)
                     if declaration.init
                 },
                 sorted_key_calls=_compact_sorted_key_calls(parsed_module),
@@ -7418,7 +7419,7 @@ class ModuleClassOverlapProjection(ParsedModuleFact):
             CompactModuleClassProjection(
                 **{
                     declaration.name: getattr(declarations, declaration.name)
-                    for declaration in fields(CompactModuleClassHeader)
+                    for declaration in dataclass_fields(CompactModuleClassHeader)
                     if declaration.init
                 },
                 class_references=_compact_class_references(parsed_module),
