@@ -696,6 +696,31 @@ class ClosureToOwnerOperation(RepositorySourceReprovedOperation):
         )
         return (carve.edits(source_path, self.rationale or f"Declare the class `{qualname}`'s closures share: `{self.owner}`."),)
 
+    def factoring_follow_ups(
+        self,
+        *,
+        net_loc_delta: int,
+        classes_delta: int,
+    ) -> tuple[str, ...]:
+        """Frame owner extraction honestly as structural prep and point to downstream state/procedure factoring."""
+        target_path = self.target.file_path
+        leads: list[str] = []
+        if net_loc_delta >= 0:
+            leads.append(
+                f"Relocation prep only (net_loc_delta={net_loc_delta:+d}, classes_delta={classes_delta:+d}): "
+                f"`{self.owner}` materializes captured state for `{self.target.qualname}`; "
+                "pair with shared state-bundle or procedure-hook factoring for net deletion."
+            )
+        leads.append(
+            f"Inspect shared state bundles and parallel procedure hooks around `{self.owner}`: "
+            f"`nra query parallel-paths --in {target_path}`"
+        )
+        leads.append(
+            f"Inspect repeated member bundles to hoist or mix in with `{self.owner}`: "
+            f"`nra query shared-members --in {target_path}`"
+        )
+        return tuple(leads)
+
 
 def _enclosing(module: ast.Module, qualname: str, where: str) -> tuple[_Enclosure, _Function]:
     """The enclosure and function `Class.method` or `function` names at module level."""

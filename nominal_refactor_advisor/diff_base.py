@@ -3366,39 +3366,17 @@ def _build_diff_refactor_frontier(
     query_index: RepositoryQueryIndex | None = None,
     analysis_cache_dir: Path | None = None,
 ) -> RefactorPlanFrontier:
-    unification = collect_horizontal_unification_candidates_for_root(
-        repo_root,
-        query_index=query_index,
-        analysis_cache_dir=analysis_cache_dir,
-    )
     unique_findings = list(
         {finding.stable_id: finding for finding in actionable_findings}.values()
     )
-    if not unique_findings:
-        return RefactorPlanFrontier.from_plans((), unification_candidates=unification)
-    covered_ids = codemod_detector_ids()
-    codemod_candidates = tuple(
-        finding
-        for finding in unique_findings
-        if finding.detector_id in covered_ids and FixAnchor.of_finding(finding) is not None
-    )
-    executions: tuple[RefactorFrontierExecution, ...] = ()
-    if codemod_candidates and head_modules.modules:
-        snapshot = CodemodSourceSnapshot.from_modules(
-            head_modules,
-            codemod_candidates,
-            writable_roots=(repo_root,),
-        )
-        executions = (
-            RefactorFrontierExecution(
-                snapshot=snapshot,
-                plan=snapshot.plan_from_findings(codemod_candidates),
-            ),
-        )
-    return RefactorPlanFrontier.from_plans(
-        build_refactor_plans(unique_findings, repo_root),
-        executions=executions,
-        unification_candidates=unification,
+    plans = build_refactor_plans(unique_findings, repo_root) if unique_findings else []
+    return RefactorPlanFrontier.from_source_context(
+        unique_findings,
+        plans,
+        repo_root,
+        modules=head_modules,
+        query_index=query_index,
+        analysis_cache_dir=analysis_cache_dir,
     )
 
 

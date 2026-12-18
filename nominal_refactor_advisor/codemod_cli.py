@@ -4989,6 +4989,18 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
             "deleted_files": list(deleted),
             "written_files": list(result.written_paths),
         }
+        follow_ups = tuple(
+            dict.fromkeys(
+                note
+                for operation in operations
+                for note in operation.factoring_follow_ups(
+                    net_loc_delta=result.net_loc_delta,
+                    classes_delta=result.classes_delta,
+                )
+            )
+        )
+        if follow_ups:
+            payload["factoring_follow_ups"] = list(follow_ups)
         if result.waves_executed:
             payload["waves_executed"] = result.waves_executed
         if result.rounds_executed:
