@@ -24,6 +24,8 @@ def main() -> None:
     parser.add_argument('--provider', type=Path, required=True)
     parser.add_argument('--provider-revision', required=True)
     parser.add_argument('--support-revision', required=True)
+    parser.add_argument('--before-support-repository', type=Path, required=True)
+    parser.add_argument('--before-support-revision', required=True)
     parser.add_argument('--before-source', type=Path, required=True)
     parser.add_argument('--before-sha256', required=True)
     parser.add_argument('--after-source', type=Path, required=True)
@@ -46,6 +48,9 @@ def main() -> None:
         str(args.provider), args.provider_revision,
         'src/arraypipe/array_callable/custom_functions/manager.py',
     )
+    before_support = GitModuleSource(
+        str(args.before_support_repository), args.before_support_revision, 'src/polystore/__init__.py'
+    )
     before_bootstrap = GitModuleSource(str(args.consumer), 'v0.8.10', 'openhcs/__init__.py')
     after_bootstrap = GitModuleSource(str(args.consumer), args.support_revision, 'openhcs/__init__.py')
     name = 'component_preserving_nuclei_3d'
@@ -56,7 +61,7 @@ def main() -> None:
             GitDeclarationSource(before_manager, 'CustomFunctionManager'), 'CustomFunctionManager'
         ),
         directory_attribute='storage_dir', source_local='code', namespace_local='namespace',
-        support_modules=(before_bootstrap,),
+        support_modules=(before_support, before_bootstrap),
     )
     after_family = GitLoadedSourceBindingFamily(
         generator=GitGeneratorFunction(after_manager, 'CustomFunctionManager._prepare_source'),

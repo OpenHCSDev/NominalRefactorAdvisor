@@ -366,6 +366,7 @@ class LoadedSourceProbe(BindingProbe[LoadedSourceProbeRequest]):
 
     executions: dict[int, tuple[dict[str, object], FunctionType]] = field(default_factory=dict)
     captured: dict[int, FunctionType] = field(default_factory=dict)
+    compiled_sources: dict[str, CodeType] = field(default_factory=dict)
 
     def _completed(self, code: CodeType, offset: int, value: object) -> None:
         if code.co_name != "<module>" and code != self.generator_code:
@@ -425,29 +426,41 @@ class LoadedSourceProbe(BindingProbe[LoadedSourceProbeRequest]):
             parent = parent.f_back
         return None
 
+    def _matches_source_input(self, frame: FrameType) -> bool:
+        source = frame.f_locals[self.request.source_local]
+        return isinstance(source, str) and source.encode("utf-8") == self.source_bytes
+
+    def _compiled_source(self, filename: str) -> CodeType:
+        if filename not in self.compiled_sources:
+            self.compiled_sources[filename] = compile(
+                self.source_bytes, filename, "exec",
+                flags=self.future_flags, dont_inherit=True,
+            )
+        return self.compiled_sources[filename]
+
     def observe(self, frame: FrameType, event: str, value: object) -> None:
-        if event == "return" and frame.f_code.co_name == "<module>":
-            loader = self._loader_frame(frame)
-            if (
-                loader is not None
-                and self.request.namespace_local in loader.f_locals
-                and frame.f_globals is loader.f_locals[self.request.namespace_local]
-            ):
-                source = loader.f_locals[self.request.source_local]
-                if not isinstance(source, str) or source.encode("utf-8") != self.source_bytes:
-                    raise ValueError("Source loader consumed different captured bytes")
-                expected = compile(
-                    self.source_bytes, frame.f_code.co_filename, "exec",
-                    flags=self.future_flags, dont_inherit=True,
-                )
-                if frame.f_code != expected:
-                    raise ValueError("Executed module is not the captured source compilation")
-                namespace = frame.f_globals
-                function = namespace[self.request.source_name]
-                if not inspect.isfunction(function):
-                    raise ValueError("Captured source did not produce a Python function")
-                self.executions[id(namespace)] = (namespace, function)
-        super().observe(frame, event, value)
+        if frame.f_code == self.generator_code:
+            if self._matches_source_input(frame):
+                super().observe(frame, event, value)
+            return
+        if event != "return" or frame.f_code.co_name != "<module>":
+            return
+        loader = self._loader_frame(frame)
+        if loader is None or not self._matches_source_input(loader):
+            return
+        if self.request.namespace_local not in loader.f_locals:
+            return
+        if frame.f_globals is not loader.f_locals[self.request.namespace_local]:
+            return
+        # Annotation eval can use these same globals. Only the complete pinned
+        # compilation supplies source provenance; other frames supply none.
+        if frame.f_code != self._compiled_source(frame.f_code.co_filename):
+            return
+        namespace = frame.f_globals
+        function = namespace[self.request.source_name]
+        if not inspect.isfunction(function):
+            raise ValueError("Captured source did not produce a Python function")
+        self.executions[id(namespace)] = (namespace, function)
 
     def capture(self, frame: FrameType, value: object) -> None:
         namespace = frame.f_locals[self.request.namespace_local]
