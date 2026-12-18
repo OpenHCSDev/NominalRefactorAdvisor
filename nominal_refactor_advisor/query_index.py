@@ -39,7 +39,7 @@ from nominal_refactor_advisor.product_flow import (
 )
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.query_external import ExternalModuleClasses, ExternalModuleSource
-from nominal_refactor_advisor.query_compilation import ModuleSummary
+from nominal_refactor_advisor.query_compilation import ForeignSyntaxSkip, ModuleSummary
 from nominal_refactor_advisor.resident_store import ResidentRepoStore
 from nominal_refactor_advisor.query_records import (
     AccessMode,
@@ -644,6 +644,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
     _summaries: Mapping[str, ModuleSummary]
     _summary_authority: _ModuleSummaries
     _source_bases: tuple[Path, ...] = ()
+    skipped_foreign_syntax: tuple[ForeignSyntaxSkip, ...] = ()
 
     def without_tests(self) -> RepositoryQueryIndex:
         """Return a production-only view of this index without reloading summaries."""
@@ -1081,21 +1082,33 @@ class RepositoryQueryIndex(_QueryIndexScope):
                 1 for preparation in preparations if not preparation.pending()
             )
             summaries.report_reads()
-            compiled = summaries.complete(preparations)
+            compiled_map, skipped = summaries.complete_with_skips(preparations)
+            if len(admitted_sources) == 1 and skipped:
+                raise ValueError(
+                    f"Cannot parse {skipped[0].format_notice()} as Python 3 syntax; "
+                    "pass --root <owned_file_or_dir> to scope to valid Python 3 sources"
+                )
+            bound_records: list[QueryModuleRecord] = []
+            bound_summaries: dict[str, ModuleSummary] = {}
+            for source, preparation in zip(admitted_sources, preparations, strict=True):
+                def _deliver(summary: ModuleSummary, _source: _QuerySource = source) -> None:
+                    item = _source.bind(summary)
+                    bound_records.append(item.record)
+                    bound_summaries[item.record.source_path] = item.summary
+
+                preparation.deliver_to(compiled_map, _deliver)
             del preparations
-            bound = tuple(
-                source.bind(summary) for source, summary in zip(admitted_sources, compiled, strict=True)
-            )
             return cls(
                 root=root,
-                modules=tuple(item.record for item in bound),
+                modules=tuple(bound_records),
                 cache_hit_count=summaries.hit_count - hits_before,
                 parsed_count=summaries.parsed_count - parsed_before,
                 load_seconds=time.perf_counter() - started,
                 include_tests=include_tests,
-                _summaries={item.record.source_path: item.summary for item in bound},
+                _summaries=bound_summaries,
                 _summary_authority=summaries,
                 _source_bases=source_bases,
+                skipped_foreign_syntax=skipped,
             )
 
     def with_parsed_modules(

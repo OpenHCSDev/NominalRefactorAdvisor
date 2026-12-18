@@ -3378,6 +3378,17 @@ class ClassDeclarationIndex(Generic[ClassDeclarationT]):
     def symbol_for(self, *, file_path: str, qualname: str) -> str | None:
         return self.symbols_by_file_and_qualname.get((file_path, qualname))
 
+    def competing_file_paths_for(self, *, file_path: str, qualname: str) -> tuple[str, ...]:
+        return tuple(
+            sorted(
+                {
+                    record.file_path
+                    for record in self.classes_by_symbol.values()
+                    if record.qualname == qualname and record.file_path != file_path
+                }
+            )
+        )
+
     def ancestor_symbols(self, class_symbol: str) -> tuple[str, ...]:
         return self.inheritance_graph.reachable_from(class_symbol)
 
