@@ -23,6 +23,7 @@ def main() -> None:
     parser.add_argument("--after", required=True)
     parser.add_argument("--python", required=True)
     parser.add_argument("--workspace", required=True)
+    parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
     before = GitModuleSource(str(args.consumer), args.before, "openhcs/core/memory/__init__.py")
     after = GitModuleSource(str(args.provider), args.after, "src/arraypipe/memory/__init__.py")
@@ -46,7 +47,7 @@ def main() -> None:
             caller_root=str(args.consumer), moves=moves, runtime=runtime,
         ),
         paths=(args.consumer / "tools/p115_assay/component_preserving_nuclei_3d.py",),
-        auto_context=False, apply=False, max_seconds=300,
+        auto_context=False, apply=args.apply, max_seconds=300,
     )
     print(result, flush=True)
     print(result.unified_diff(), flush=True)

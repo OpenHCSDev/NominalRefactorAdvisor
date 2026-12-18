@@ -31,6 +31,7 @@ def main() -> None:
     parser.add_argument("--initializer-revision", required=True)
     parser.add_argument("--python", required=True)
     parser.add_argument("--workspace", required=True)
+    parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
     namespace_before = GitModuleSource(
         str(args.provider), args.before, "src/arraypipe/config/pipeline_config.py"
@@ -94,7 +95,7 @@ def main() -> None:
     result = run_codemod(
         operation,
         paths=tuple(args.consumer / part for part in ("openhcs", "benchmark", "scripts", "tests")),
-        include_tests=True, auto_context=False, apply=False, max_seconds=300,
+        include_tests=True, auto_context=False, apply=args.apply, max_seconds=300,
     )
     print(result, flush=True)
     print(result.unified_diff(), flush=True)

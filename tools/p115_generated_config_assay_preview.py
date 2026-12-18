@@ -31,6 +31,7 @@ def main() -> None:
     parser.add_argument("--support-revision", required=True)
     parser.add_argument("--python", required=True)
     parser.add_argument("--workspace", required=True)
+    parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
     before = GitModuleSource(str(args.consumer), "v0.8.10", "openhcs/core/config/pipeline_config.py")
     after_root = GitModuleSource(str(args.provider), "b6f02ea", "src/arraypipe/config/pipeline_config.py")
@@ -81,7 +82,7 @@ def main() -> None:
             caller_root=str(args.consumer), moves=tuple(moves), runtime=runtime,
         ),
         paths=(args.consumer / "tools/p115_assay/nuclei_component_site03.py",),
-        auto_context=False, apply=False, max_seconds=300,
+        auto_context=False, apply=args.apply, max_seconds=300,
     )
     print(result, flush=True)
     print(result.unified_diff(), flush=True)
