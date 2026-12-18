@@ -138,6 +138,10 @@ from nominal_refactor_advisor.refactors.hollow_enum_collapse import (
     CollapseHollowHierarchyToEnumOperation as CollapseHollowHierarchyToEnumOperation,
     collapse_hollow_hierarchy_to_enum_operation as collapse_hollow_hierarchy_to_enum_operation,
 )
+from nominal_refactor_advisor.refactors.classitis_codemods import (
+    CollapseStatefulLeavesToEnumOperation as CollapseStatefulLeavesToEnumOperation,
+    collapse_stateful_leaves_to_enum_operation as collapse_stateful_leaves_to_enum_operation,
+)
 from nominal_refactor_advisor.refactors.collapse_wrapper import (
     CollapseSingleCallerWrapperOperation as CollapseSingleCallerWrapperOperation,
     CollapseWrapperTowerOperation as CollapseWrapperTowerOperation,

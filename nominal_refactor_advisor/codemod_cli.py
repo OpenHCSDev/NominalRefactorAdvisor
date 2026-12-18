@@ -122,6 +122,9 @@ from nominal_refactor_advisor.refactors.enum_switch_push import (
 from nominal_refactor_advisor.refactors.hollow_enum_collapse import (
     CollapseHollowHierarchyToEnumOperation,
 )
+from nominal_refactor_advisor.refactors.classitis_codemods import (
+    CollapseStatefulLeavesToEnumOperation,
+)
 from nominal_refactor_advisor.refactors.collapse_wrapper import (
     CollapseSingleCallerWrapperOperation,
     CollapseWrapperTowerOperation,
@@ -3531,6 +3534,36 @@ class CollapseHollowToEnumCodemodVerb(SingleOperationCodemodVerb):
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
         return CollapseHollowHierarchyToEnumOperation(
             target=_qualified_rewrite_target(args.target_file, args.target_class)
+        )
+
+
+class CollapseStatefulLeavesToEnumCodemodVerb(SingleOperationCodemodVerb):
+    verb_name = "collapse-stateful-leaves-to-enum"
+    help_text = (
+        "Collapse stateful thin-leaf dataclasses into one parameterized owner + Enum tag, "
+        "rewriting Union annotations, constructors, isinstance, and match sites"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target_file", help="Python file declaring the base class")
+        parser.add_argument("target_class", help="Qualname of the base class to parameterize")
+        parser.add_argument(
+            "--targets",
+            nargs="*",
+            default=[],
+            help="Optional explicit subset of `file:Class` thin leaf targets to collapse",
+        )
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        subclasses = tuple(
+            _qualified_rewrite_target(spec.rsplit(":", 1)[0], spec.rsplit(":", 1)[1])
+            for spec in (args.targets or ())
+        )
+        return CollapseStatefulLeavesToEnumOperation(
+            target=_qualified_rewrite_target(args.target_file, args.target_class),
+            subclasses=subclasses,
         )
 
 
