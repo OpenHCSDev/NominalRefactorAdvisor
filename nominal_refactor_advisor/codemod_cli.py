@@ -135,6 +135,7 @@ from nominal_refactor_advisor.refactors.collapse_wrapper import (
 from nominal_refactor_advisor.refactors.horizontal_collapse import (
     CollapseHollowSubclassesOperation,
     MergeParallelClassesOperation,
+    ParallelBoundaryReplacement,
 )
 from nominal_refactor_advisor.refactors.function_operations import InlineForwarderOperation
 from nominal_refactor_advisor.refactors.merge_fact_pair import MergeFactPairOperation
@@ -3816,6 +3817,15 @@ class MergeParallelClassesCodemodVerb(SingleOperationCodemodVerb):
             required=True,
             help="One or more duplicate classes to drop and merge into --keep, as FILE:Class",
         )
+        parser.add_argument(
+            "--replace-boundary",
+            action="append",
+            default=[],
+            help=(
+                "Retire a producer/decoder boundary function and retarget callers to a "
+                "canonical replacement, as BOUNDARY_FILE:func=REPLACEMENT_FILE:target"
+            ),
+        )
 
     @classmethod
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
@@ -3824,9 +3834,27 @@ class MergeParallelClassesCodemodVerb(SingleOperationCodemodVerb):
             _qualified_rewrite_target(spec.rsplit(":", 1)[0], spec.rsplit(":", 1)[1])
             for spec in args.drop
         )
+        boundary_replacements: list[ParallelBoundaryReplacement] = []
+        for raw_spec in args.replace_boundary:
+            if "=" not in raw_spec:
+                raise NeedsInput(
+                    f"Invalid `--replace-boundary` value `{raw_spec}`; expected "
+                    "BOUNDARY_FILE:func=REPLACEMENT_FILE:target.",
+                    NeededInput.OPERATION,
+                )
+            lhs, rhs = raw_spec.split("=", 1)
+            b_file, b_sym = lhs.rsplit(":", 1)
+            r_file, r_sym = rhs.rsplit(":", 1)
+            boundary_replacements.append(
+                ParallelBoundaryReplacement(
+                    boundary=_qualified_rewrite_target(b_file, b_sym),
+                    replacement=_qualified_rewrite_target(r_file, r_sym),
+                )
+            )
         return MergeParallelClassesOperation(
             target=_qualified_rewrite_target(keep_file, keep_cls),
             duplicates=dup_targets,
+            boundary_replacements=tuple(boundary_replacements),
         )
 
 

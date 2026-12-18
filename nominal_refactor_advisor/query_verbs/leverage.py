@@ -191,6 +191,7 @@ _NON_COLLAPSIBLE_BASE_NAMES: frozenset[str] = (
 )
 _REGISTRATION_AUTHORITY_MEMBERS: frozenset[str] = frozenset(
     {
+        "__init_subclass__",
         "__registry_key__",
         "__registry_family__",
         "__registry__",

@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import ast
+from pathlib import Path
 import builtins
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
@@ -24,7 +25,9 @@ from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.codemod_payload import (
+    CodemodPayloadRecord,
     PayloadRecordArrayValueCodec,
+    PayloadRecordValueCodec,
     codemod_payload_field,
 )
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
@@ -1700,6 +1703,221 @@ class _AbsorbedOptionalField:
     expr_nodes: tuple[ast.AST, ...]
 
 
+@dataclass(frozen=True, kw_only=True)
+class ParallelBoundaryReplacement(CodemodPayloadRecord):
+    """Declared producer/decoder boundary function retired and replaced by a canonical target."""
+
+    boundary: SourceRewriteTarget = codemod_payload_field(
+        PayloadRecordValueCodec(SourceRewriteTarget)
+    )
+    replacement: SourceRewriteTarget = codemod_payload_field(
+        PayloadRecordValueCodec(SourceRewriteTarget)
+    )
+
+    def require_file_and_symbol_pair(self) -> tuple[str, str, str, str]:
+        """Return validated (boundary_file, boundary_symbol, replacement_file, replacement_symbol)."""
+        b_file = self.boundary.file_path
+        b_sym = self.boundary.qualname
+        r_file = self.replacement.file_path
+        r_sym = self.replacement.qualname
+        if not b_file or not b_sym:
+            raise NeedsInput(
+                "`--replace-boundary` requires a non-empty BOUNDARY_FILE:func target.",
+                NeededInput.OPERATION,
+            )
+        if not r_file or not r_sym:
+            raise NeedsInput(
+                "`--replace-boundary` requires a non-empty REPLACEMENT_FILE:target.",
+                NeededInput.OPERATION,
+            )
+        return b_file, b_sym, r_file, r_sym
+
+
+def _resolve_snapshot_module(
+    parsed_by_path: Mapping[str, ParsedModule], file_path: str
+) -> ParsedModule | None:
+    """Resolve an exact, resolved-absolute, or repo-relative path to its snapshot ParsedModule."""
+    direct = parsed_by_path.get(file_path)
+    if direct is not None:
+        return direct
+    norm = file_path.replace("\\", "/").lstrip("./")
+    resolved_target = str(Path(file_path).resolve())
+    matches = [
+        mod
+        for key, mod in parsed_by_path.items()
+        if key == resolved_target
+        or key.replace("\\", "/") == norm
+        or key.replace("\\", "/").endswith(f"/{norm}")
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+@dataclass(frozen=True, slots=True)
+class _ResolvedBoundaryReplacement:
+    """Validated boundary function span to delete and canonical replacement target."""
+
+    boundary_parsed: ParsedModule
+    boundary_name: str
+    start_line: int
+    end_line: int
+    replacement_parsed: ParsedModule
+    replacement_name: str
+
+    def replacement_import_for(
+        self,
+        *,
+        parsed_file_path: str,
+        tree_mod: ast.Module,
+        rewrote_any: bool,
+    ) -> str | None:
+        """Return the replacement import line when `parsed_file_path` needs it after retargeting."""
+        if not rewrote_any:
+            return None
+        if parsed_file_path == self.replacement_parsed.file_path:
+            return None
+        repl_present = _TopLevelSymbolPresenceFinder(self.replacement_name)
+        repl_present.visit(tree_mod)
+        if repl_present.found:
+            return None
+        return f"from {self.replacement_parsed.module_name} import {self.replacement_name}"
+
+
+class _TopLevelFunctionSpanFinder(ast.NodeVisitor):
+    """Locate a module-level function definition and its full decorator-inclusive line span."""
+
+    def __init__(self, target_name: str) -> None:
+        self._target_name = target_name
+        self._span: tuple[int, int] | None = None
+
+    def visit_Module(self, node: ast.Module) -> None:
+        for stmt in node.body:
+            self.visit(stmt)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        if node.name == self._target_name and self._span is None:
+            dec_lines = [d.lineno for d in node.decorator_list]
+            self._span = (min(dec_lines, default=node.lineno), node.end_lineno or node.lineno)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        if node.name == self._target_name and self._span is None:
+            dec_lines = [d.lineno for d in node.decorator_list]
+            self._span = (min(dec_lines, default=node.lineno), node.end_lineno or node.lineno)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        return
+
+    def require_span(self, file_path: str) -> tuple[int, int]:
+        """Return the located (start_line, end_line) span or raise `NeedsInput`."""
+        if self._span is None:
+            raise NeedsInput(
+                f"Boundary function `{file_path}:{self._target_name}` not found at top level.",
+                NeededInput.OPERATION,
+            )
+        return self._span
+
+
+class _DirectNameMatcher(ast.NodeVisitor):
+    """Match a direct top-level `ast.Name` assignment target without traversing sub-expressions."""
+
+    def __init__(self, target_name: str) -> None:
+        self._target_name = target_name
+        self.matched = False
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if node.id == self._target_name:
+            self.matched = True
+
+    def generic_visit(self, node: ast.AST) -> None:
+        return
+
+
+class _TopLevelSymbolPresenceFinder(ast.NodeVisitor):
+    """Check whether a symbol is declared or imported at module top level."""
+
+    def __init__(self, target_name: str) -> None:
+        self._target_name = target_name
+        self.found = False
+
+    def visit_Module(self, node: ast.Module) -> None:
+        for stmt in node.body:
+            self.visit(stmt)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        if node.name == self._target_name:
+            self.found = True
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        if node.name == self._target_name:
+            self.found = True
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        if node.name == self._target_name:
+            self.found = True
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        matcher = _DirectNameMatcher(self._target_name)
+        for tgt in node.targets:
+            matcher.visit(tgt)
+        if matcher.matched:
+            self.found = True
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        matcher = _DirectNameMatcher(self._target_name)
+        matcher.visit(node.target)
+        if matcher.matched:
+            self.found = True
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        for alias in node.names:
+            if (alias.asname or alias.name) == self._target_name:
+                self.found = True
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            if (alias.asname or alias.name) == self._target_name:
+                self.found = True
+
+
+class _BoundaryRefRetargetVisitor(ast.NodeVisitor):
+    """Retarget non-retired references from a retired boundary function to its replacement."""
+
+    def __init__(
+        self,
+        old_name: str,
+        new_name: str,
+        retired_line_spans: tuple[tuple[int, int], ...],
+        source: str,
+    ) -> None:
+        self._source = source
+        self._old_name = old_name
+        self._new_name = new_name
+        self._retired_line_spans = retired_line_spans
+        self.span_edits: list[_TextSpanEdit] = []
+        self.unsafe_reason = ""
+        self.rewrote_any = False
+
+    def _in_retired_span(self, lineno: int) -> bool:
+        return any(lo <= lineno <= hi for lo, hi in self._retired_line_spans)
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if node.id != self._old_name or self._in_retired_span(node.lineno):
+            return
+        if not _CollapseAstProbe().is_load_ctx(node.ctx):
+            self.unsafe_reason = (
+                f"`{node.id}` is rebound at line {node.lineno} and cannot be safely retargeted."
+            )
+            return
+        self.span_edits.append(
+            _TextSpanEdit(
+                node.lineno,
+                node.col_offset,
+                node.col_offset + len(node.id),
+                self._new_name,
+            )
+        )
+        self.rewrote_any = True
+
+
 @dataclass(frozen=True, slots=True)
 class _DuplicateClassSpec(_CollapsedClassTarget):
     """One validated parallel/duplicate class ready to merge into `keep`."""
@@ -1707,6 +1925,7 @@ class _DuplicateClassSpec(_CollapsedClassTarget):
     params: tuple[_ParamSpec, ...]
     needs_positional_to_kw: bool
     absorbed_fields: tuple[_AbsorbedOptionalField, ...] = ()
+    requires_boundary_containment: bool = False
 
 
 def _extract_absorbable_optional_fields(
@@ -1892,6 +2111,7 @@ def _validate_parallel_duplicate(
     keep_members: frozenset[str],
     dup: OverlapClass,
     dup_parsed: ParsedModule,
+    allow_missing_required_via_boundary: bool = False,
 ) -> _DuplicateClassSpec:
     """Prove `dup` is structurally subsumed by `keep` and safe to merge (Theorem 4.8)."""
     index = snapshot.overlap_class_index
@@ -1941,12 +2161,15 @@ def _validate_parallel_duplicate(
     missing_required = sorted(
         p.name for p in keep_params if not p.has_default and p.name not in dup_param_names
     )
+    requires_boundary_containment = False
     if missing_required:
-        raise NeedsInput(
-            f"`{keep.qualname}` requires field/parameter(s) {', '.join(missing_required)} "
-            f"not supplied by `{dup.qualname}`.",
-            NeededInput.PROOF,
-        )
+        if not allow_missing_required_via_boundary:
+            raise NeedsInput(
+                f"`{keep.qualname}` requires field/parameter(s) {', '.join(missing_required)} "
+                f"not supplied by `{dup.qualname}`.",
+                NeededInput.PROOF,
+            )
+        requires_boundary_containment = True
     mismatched_types = [
         f"{p.name} ({p.annotation} vs {keep_p.annotation})"
         for p in dup_params
@@ -1980,6 +2203,7 @@ def _validate_parallel_duplicate(
         params=dup_params,
         needs_positional_to_kw=needs_pos_to_kw,
         absorbed_fields=absorbed_fields,
+        requires_boundary_containment=requires_boundary_containment,
     )
 
 
@@ -2043,6 +2267,7 @@ class _ParallelClassRefCollector(_ModuleRefRewriteVisitor):
         in_keep_file: bool,
         keep_lineno: int,
         has_future_annotations: bool,
+        retired_line_spans: tuple[tuple[int, int], ...] = (),
     ) -> None:
         super().__init__(excluded_node_ids, source)
         self._dups_by_name = dups_by_name
@@ -2050,6 +2275,7 @@ class _ParallelClassRefCollector(_ModuleRefRewriteVisitor):
         self._in_keep_file = in_keep_file
         self._keep_lineno = keep_lineno
         self._has_future_annotations = has_future_annotations
+        self._retired_line_spans = retired_line_spans
         self._def_depth = 0
         self._annotation_depth = 0
         self.rewrote_any = False
@@ -2101,10 +2327,21 @@ class _ParallelClassRefCollector(_ModuleRefRewriteVisitor):
             return False
         return lineno < self._keep_lineno
 
+    def _in_retired_span(self, lineno: int) -> bool:
+        return any(lo <= lineno <= hi for lo, hi in self._retired_line_spans)
+
     def visit_Call(self, node: ast.Call) -> None:
         match node.func:
             case ast.Name(id=ident) if ident in self._dups_by_name:
+                if self._in_retired_span(node.lineno):
+                    return
                 spec = self._dups_by_name[ident]
+                if spec.requires_boundary_containment:
+                    self.unsafe_reason = (
+                        f"constructor call `{ident}(...)` at line {node.lineno} escapes declared "
+                        f"`--replace-boundary`; `{self._keep_name}` requires additional field(s)."
+                    )
+                    return
                 if self._precedes_keep_at_import_time(node.lineno):
                     self.unsafe_reason = (
                         f"import-time call `{ident}(...)` at line {node.lineno} precedes "
@@ -2154,7 +2391,7 @@ class _ParallelClassRefCollector(_ModuleRefRewriteVisitor):
         self.generic_visit(node)
 
     def visit_Name(self, node: ast.Name) -> None:
-        if node.id not in self._dups_by_name:
+        if node.id not in self._dups_by_name or self._in_retired_span(node.lineno):
             return
         if not _CollapseAstProbe().is_load_ctx(node.ctx):
             self.unsafe_reason = (
@@ -2186,6 +2423,10 @@ class MergeParallelClassesOperation(RepositorySourceReprovedOperation):
         PayloadRecordArrayValueCodec(SourceRewriteTarget),
         default=(),
     )
+    boundary_replacements: tuple[ParallelBoundaryReplacement, ...] = codemod_payload_field(
+        PayloadRecordArrayValueCodec(ParallelBoundaryReplacement),
+        default=(),
+    )
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot
@@ -2210,6 +2451,7 @@ class MergeParallelClassesOperation(RepositorySourceReprovedOperation):
                 keep_members=keep_members,
                 dup=(dup_cls := OverlapClass.require(snapshot, dup_target)),
                 dup_parsed=parsed_by_path[dup_cls.file_path],
+                allow_missing_required_via_boundary=bool(self.boundary_replacements),
             )
             for dup_target in self.duplicates
         )
@@ -2227,6 +2469,51 @@ class MergeParallelClassesOperation(RepositorySourceReprovedOperation):
             f"Merges duplicate class(es) {', '.join(sorted(dups_by_name))} into canonical "
             f"`{keep.qualname}` and deletes the duplicate declarations (Paper1 Thm 4.8)."
         )
+
+        resolved_boundaries: list[_ResolvedBoundaryReplacement] = []
+        retired_spans_by_file: dict[str, list[tuple[int, int]]] = {}
+        for br in self.boundary_replacements:
+            b_file_path, b_sym, r_file_path, r_sym = br.require_file_and_symbol_pair()
+            b_parsed = _resolve_snapshot_module(parsed_by_path, b_file_path)
+            if b_parsed is None:
+                raise NeedsInput(
+                    f"Boundary file `{b_file_path}` was not found in repository snapshot.",
+                    NeededInput.OPERATION,
+                )
+            r_parsed = _resolve_snapshot_module(parsed_by_path, r_file_path)
+            if r_parsed is None:
+                raise NeedsInput(
+                    f"Replacement file `{r_file_path}` was not found in repository snapshot.",
+                    NeededInput.OPERATION,
+                )
+            b_tree = _CollapseAstProbe().as_module(b_parsed.module)
+            r_tree = _CollapseAstProbe().as_module(r_parsed.module)
+            if b_tree is None or r_tree is None:
+                raise NeedsInput(
+                    "Boundary or replacement module could not be parsed as an AST module.",
+                    NeededInput.PROOF,
+                )
+            span_finder = _TopLevelFunctionSpanFinder(b_sym)
+            span_finder.visit(b_tree)
+            b_start, b_end = span_finder.require_span(b_file_path)
+            repl_finder = _TopLevelSymbolPresenceFinder(r_sym)
+            repl_finder.visit(r_tree)
+            if not repl_finder.found:
+                raise NeedsInput(
+                    f"Replacement target `{r_file_path}:{r_sym}` not found at top level.",
+                    NeededInput.OPERATION,
+                )
+            resolved_boundaries.append(
+                _ResolvedBoundaryReplacement(
+                    boundary_parsed=b_parsed,
+                    boundary_name=b_sym,
+                    start_line=b_start,
+                    end_line=b_end,
+                    replacement_parsed=r_parsed,
+                    replacement_name=r_sym,
+                )
+            )
+            retired_spans_by_file.setdefault(b_parsed.file_path, []).append((b_start, b_end))
 
         edits: list[NominalSourceEdit] = []
         absorbed_by_name: dict[str, _AbsorbedOptionalField] = {}
@@ -2273,6 +2560,19 @@ class MergeParallelClassesOperation(RepositorySourceReprovedOperation):
                                     keep_absorbed_imports.append(imp)
         dropped_by_module: dict[str, set[str]] = defaultdict(set)
         deleted_lines_by_file: dict[str, set[int]] = defaultdict(set)
+        for rbr in resolved_boundaries:
+            deleted_lines_by_file[rbr.boundary_parsed.file_path].update(
+                range(rbr.start_line, rbr.end_line + 1)
+            )
+            edits.append(
+                SourceSpanEdit.from_replacement_lines(
+                    file_path=rbr.boundary_parsed.file_path,
+                    start_line=rbr.start_line,
+                    end_line=rbr.end_line,
+                    replacement_lines=(),
+                    rationale=rationale,
+                )
+            )
         for spec in dup_specs:
             dropped_by_module[spec.module_name].add(spec.simple_name)
             del_start, del_end = _class_line_bounds(spec.cls_obj.node)
@@ -2296,10 +2596,21 @@ class MergeParallelClassesOperation(RepositorySourceReprovedOperation):
         if non_direct_reason:
             raise NeedsInput(non_direct_reason, NeededInput.PROOF)
         all_dup_names = frozenset(dups_by_name)
+        all_boundary_names = frozenset(rbr.boundary_name for rbr in resolved_boundaries)
+        all_watch_names = all_dup_names | all_boundary_names
         keep_name = keep.facts.simple_name
 
+        combined_dropped_mut: dict[str, set[str]] = defaultdict(set)
+        for mod, names in frozen_dropped_by_mod.items():
+            combined_dropped_mut[mod].update(names)
+        for rbr in resolved_boundaries:
+            combined_dropped_mut[rbr.boundary_parsed.module_name].add(rbr.boundary_name)
+        combined_dropped_by_mod = {
+            mod: frozenset(names) for mod, names in combined_dropped_mut.items()
+        }
+
         for parsed in snapshot.parsed_modules:
-            if not any(name in parsed.source for name in all_dup_names):
+            if not any(name in parsed.source for name in all_watch_names):
                 continue
             tree_mod = _CollapseAstProbe().as_module(parsed.module)
             if tree_mod is None:
@@ -2312,46 +2623,96 @@ class MergeParallelClassesOperation(RepositorySourceReprovedOperation):
                 specs_by_name=dups_by_name,
                 dropped_by_module=frozen_dropped_by_mod,
             )
-            if not active_dups:
+            active_boundaries: list[_ResolvedBoundaryReplacement] = [
+                rbr
+                for rbr in resolved_boundaries
+                if rbr.boundary_name in parsed.source
+                and _active_targets_in_module(
+                    parsed=parsed,
+                    bindings=bindings,
+                    specs_by_name={rbr.boundary_name: rbr},
+                    dropped_by_module={
+                        rbr.boundary_parsed.module_name: frozenset({rbr.boundary_name})
+                    },
+                )
+            ]
+            if not active_dups and not active_boundaries:
                 continue
 
-            if keep_name in parsed.source:
-                id_probe = _IdentityDiscriminationProbe(keep_name, frozenset(active_dups))
-                id_probe.visit(tree_mod)
-                if id_probe.conflict_line:
+            combined_span_edits: list[_TextSpanEdit] = []
+            rewrote_keep = False
+            retired_spans = tuple(retired_spans_by_file.get(parsed.file_path, ()))
+
+            if active_dups:
+                if keep_name in parsed.source:
+                    id_probe = _IdentityDiscriminationProbe(keep_name, frozenset(active_dups))
+                    id_probe.visit(tree_mod)
+                    if id_probe.conflict_line:
+                        raise NeedsInput(
+                            f"`{parsed.file_path}:{id_probe.conflict_line}` discriminates `{keep_name}` "
+                            f"from `{id_probe.conflict_dup}` at runtime; merging would collapse distinct "
+                            "nominal identities (Paper1 Theorem 4.8).",
+                            NeededInput.PROOF,
+                        )
+
+                excluded_ids = frozenset(
+                    id(spec.cls_obj.node)
+                    for spec in active_dups.values()
+                    if spec.cls_obj.file_path == parsed.file_path
+                )
+                collector = _ParallelClassRefCollector(
+                    active_dups,
+                    excluded_ids,
+                    parsed.source,
+                    keep_name,
+                    in_keep_file=(parsed.file_path == keep.file_path),
+                    keep_lineno=keep.node.lineno,
+                    has_future_annotations=_module_has_future_annotations(tree_mod),
+                    retired_line_spans=retired_spans,
+                )
+                collector.visit(tree_mod)
+                if collector.unsafe_reason:
                     raise NeedsInput(
-                        f"`{parsed.file_path}:{id_probe.conflict_line}` discriminates `{keep_name}` "
-                        f"from `{id_probe.conflict_dup}` at runtime; merging would collapse distinct "
-                        "nominal identities (Paper1 Theorem 4.8).",
+                        f"`{parsed.file_path}`: {collector.unsafe_reason}",
                         NeededInput.PROOF,
                     )
+                combined_span_edits.extend(collector.span_edits)
+                rewrote_keep = collector.rewrote_any
 
-            excluded_ids = frozenset(
-                id(spec.cls_obj.node)
-                for spec in active_dups.values()
-                if spec.cls_obj.file_path == parsed.file_path
+            extra_imports: list[str] = (
+                list(keep_absorbed_imports) if parsed.file_path == keep.file_path else []
             )
-            collector = _ParallelClassRefCollector(
-                active_dups,
-                excluded_ids,
-                parsed.source,
-                keep_name,
-                in_keep_file=(parsed.file_path == keep.file_path),
-                keep_lineno=keep.node.lineno,
-                has_future_annotations=_module_has_future_annotations(tree_mod),
-            )
-            collector.visit(tree_mod)
-            if collector.unsafe_reason:
-                raise NeedsInput(
-                    f"`{parsed.file_path}`: {collector.unsafe_reason}",
-                    NeededInput.PROOF,
+            pruned_exports: set[str] = set(active_dups)
+            for rbr in active_boundaries:
+                b_visitor = _BoundaryRefRetargetVisitor(
+                    old_name=rbr.boundary_name,
+                    new_name=rbr.replacement_name,
+                    retired_line_spans=retired_spans,
+                    source=parsed.source,
                 )
+                b_visitor.visit(tree_mod)
+                if b_visitor.unsafe_reason:
+                    raise NeedsInput(
+                        f"`{parsed.file_path}`: {b_visitor.unsafe_reason}",
+                        NeededInput.PROOF,
+                    )
+                combined_span_edits.extend(b_visitor.span_edits)
+                imp_line = rbr.replacement_import_for(
+                    parsed_file_path=parsed.file_path,
+                    tree_mod=tree_mod,
+                    rewrote_any=b_visitor.rewrote_any,
+                )
+                if imp_line is not None and imp_line not in extra_imports:
+                    extra_imports.append(imp_line)
+                if parsed.file_path == rbr.boundary_parsed.file_path:
+                    pruned_exports.add(rbr.boundary_name)
+
             skip_lines = frozenset(deleted_lines_by_file.get(parsed.file_path, ()))
             edits.extend(
                 _coalesce_line_span_edits(
                     parsed.file_path,
                     parsed.source,
-                    collector.span_edits,
+                    combined_span_edits,
                     skip_lines,
                     rationale,
                 )
@@ -2362,25 +2723,21 @@ class MergeParallelClassesOperation(RepositorySourceReprovedOperation):
                     source=parsed.source,
                     tree_mod=tree_mod,
                     bindings=bindings,
-                    dropped_by_module=frozen_dropped_by_mod,
+                    dropped_by_module=combined_dropped_by_mod,
                     canonical_file_path=keep.file_path,
                     canonical_module=keep_parsed.module_name,
                     canonical_name=keep_name,
-                    needs_canonical_import=collector.rewrote_any,
-                    extra_import_lines=(
-                        tuple(keep_absorbed_imports)
-                        if parsed.file_path == keep.file_path
-                        else ()
-                    ),
+                    needs_canonical_import=rewrote_keep,
+                    extra_import_lines=tuple(extra_imports),
                     rationale=rationale,
                 )
             )
-            if parsed.file_path in deleted_lines_by_file:
+            if parsed.file_path in deleted_lines_by_file and pruned_exports:
                 edits.extend(
                     _prune_all_exports_edits(
                         parsed.file_path,
                         tree_mod,
-                        frozenset(active_dups),
+                        frozenset(pruned_exports),
                         rationale,
                     )
                 )
@@ -2388,7 +2745,7 @@ class MergeParallelClassesOperation(RepositorySourceReprovedOperation):
         if keep_absorbed_imports and keep.file_path not in {
             p.file_path
             for p in snapshot.parsed_modules
-            if any(name in p.source for name in all_dup_names)
+            if any(name in p.source for name in all_watch_names)
         }:
             keep_tree_imp = _CollapseAstProbe().as_module(keep_parsed.module)
             if keep_tree_imp is not None:
@@ -2414,4 +2771,5 @@ class MergeParallelClassesOperation(RepositorySourceReprovedOperation):
 __all__ = (
     "CollapseHollowSubclassesOperation",
     "MergeParallelClassesOperation",
+    "ParallelBoundaryReplacement",
 )
