@@ -523,6 +523,338 @@ class _ModulePrivateNameRefs(ParsedModuleFact):
         )
 
 
+_STATEMENT_BLOCK_ATTRS: tuple[str, ...] = ("body", "orelse", "finalbody")
+
+
+class _AstReadShapeVisitor(ast.NodeVisitor):
+    """Typed AST-node shape extractor avoiding foreign isinstance/match switches."""
+
+    def __init__(self) -> None:
+        self.name_node: ast.Name | None = None
+        self.attr_pair: tuple[ast.expr, str] | None = None
+        self.binop_bitor: tuple[ast.expr, ast.expr] | None = None
+        self.subscript_pair: tuple[ast.expr, ast.expr] | None = None
+        self.tuple_elts: tuple[ast.expr, ...] | None = None
+        self.boolop_and: tuple[ast.expr, ...] | None = None
+        self.unary_not: ast.expr | None = None
+        self.if_parts: tuple[ast.expr, list[ast.stmt], list[ast.stmt]] | None = None
+        self.for_node: ast.For | None = None
+        self.ann_assign: tuple[ast.expr, ast.expr] | None = None
+        self.call_parts: tuple[ast.expr, list[ast.expr], list[ast.keyword]] | None = None
+        self.compare_parts: tuple[ast.expr, list[ast.cmpop], list[ast.expr]] | None = None
+        self.is_continue: bool = False
+        self.is_none_const: bool = False
+        self.str_const: str | None = None
+        self.is_bitor: bool = False
+        self.is_and: bool = False
+        self.is_not: bool = False
+        self.is_in: bool = False
+        self.is_not_in: bool = False
+        self.is_is: bool = False
+        self.is_is_not: bool = False
+        self.is_eq: bool = False
+
+    def visit_Name(self, node: ast.Name) -> None:
+        self.name_node = node
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        self.attr_pair = (node.value, node.attr)
+
+    def visit_BinOp(self, node: ast.BinOp) -> None:
+        op_v = _AstReadShapeVisitor()
+        op_v.visit(node.op)
+        if op_v.is_bitor:
+            self.binop_bitor = (node.left, node.right)
+
+    def visit_BitOr(self, node: ast.BitOr) -> None:
+        self.is_bitor = True
+
+    def visit_And(self, node: ast.And) -> None:
+        self.is_and = True
+
+    def visit_Not(self, node: ast.Not) -> None:
+        self.is_not = True
+
+    def visit_In(self, node: ast.In) -> None:
+        self.is_in = True
+
+    def visit_NotIn(self, node: ast.NotIn) -> None:
+        self.is_not_in = True
+
+    def visit_Is(self, node: ast.Is) -> None:
+        self.is_is = True
+
+    def visit_IsNot(self, node: ast.IsNot) -> None:
+        self.is_is_not = True
+
+    def visit_Eq(self, node: ast.Eq) -> None:
+        self.is_eq = True
+
+    def visit_Subscript(self, node: ast.Subscript) -> None:
+        self.subscript_pair = (node.value, node.slice)
+
+    def visit_Tuple(self, node: ast.Tuple) -> None:
+        self.tuple_elts = tuple(node.elts)
+
+    def visit_BoolOp(self, node: ast.BoolOp) -> None:
+        op_v = _AstReadShapeVisitor()
+        op_v.visit(node.op)
+        if op_v.is_and:
+            self.boolop_and = tuple(node.values)
+
+    def visit_UnaryOp(self, node: ast.UnaryOp) -> None:
+        op_v = _AstReadShapeVisitor()
+        op_v.visit(node.op)
+        if op_v.is_not:
+            self.unary_not = node.operand
+
+    def visit_If(self, node: ast.If) -> None:
+        self.if_parts = (node.test, node.body, node.orelse)
+
+    def visit_For(self, node: ast.For) -> None:
+        self.for_node = node
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        self.ann_assign = (node.target, node.annotation)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self.call_parts = (node.func, node.args, node.keywords)
+
+    def visit_Compare(self, node: ast.Compare) -> None:
+        self.compare_parts = (node.left, node.ops, node.comparators)
+
+    def visit_Continue(self, node: ast.Continue) -> None:
+        self.is_continue = True
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        if node.value is None:
+            self.is_none_const = True
+        elif node.value.__class__.__name__ == "str":
+            self.str_const = str(node.value)
+
+    @classmethod
+    def name_node_of(cls, node: ast.AST) -> ast.Name | None:
+        v = cls()
+        v.visit(node)
+        return v.name_node
+
+    @classmethod
+    def name_of(cls, node: ast.AST) -> str | None:
+        name_node = cls.name_node_of(node)
+        return name_node.id if name_node is not None else None
+
+    @classmethod
+    def attr_of(cls, node: ast.AST) -> tuple[ast.expr, str] | None:
+        v = cls()
+        v.visit(node)
+        return v.attr_pair
+
+    @classmethod
+    def bitor_of(cls, node: ast.AST) -> tuple[ast.expr, ast.expr] | None:
+        v = cls()
+        v.visit(node)
+        return v.binop_bitor
+
+    @classmethod
+    def subscript_of(cls, node: ast.AST) -> tuple[ast.expr, ast.expr] | None:
+        v = cls()
+        v.visit(node)
+        return v.subscript_pair
+
+    @classmethod
+    def tuple_elts_of(cls, node: ast.AST) -> tuple[ast.expr, ...] | None:
+        v = cls()
+        v.visit(node)
+        return v.tuple_elts
+
+    @classmethod
+    def boolop_and_of(cls, node: ast.AST) -> tuple[ast.expr, ...] | None:
+        v = cls()
+        v.visit(node)
+        return v.boolop_and
+
+    @classmethod
+    def unary_not_of(cls, node: ast.AST) -> ast.expr | None:
+        v = cls()
+        v.visit(node)
+        return v.unary_not
+
+    @classmethod
+    def if_of(cls, node: ast.AST) -> tuple[ast.expr, list[ast.stmt], list[ast.stmt]] | None:
+        v = cls()
+        v.visit(node)
+        return v.if_parts
+
+    @classmethod
+    def for_of(cls, node: ast.AST) -> ast.For | None:
+        v = cls()
+        v.visit(node)
+        return v.for_node
+
+    @classmethod
+    def ann_assign_of(cls, node: ast.AST) -> tuple[ast.expr, ast.expr] | None:
+        v = cls()
+        v.visit(node)
+        return v.ann_assign
+
+    @classmethod
+    def call_of(cls, node: ast.AST) -> tuple[ast.expr, list[ast.expr], list[ast.keyword]] | None:
+        v = cls()
+        v.visit(node)
+        return v.call_parts
+
+    @classmethod
+    def str_const_of(cls, node: ast.AST) -> str | None:
+        v = cls()
+        v.visit(node)
+        return v.str_const
+
+    @classmethod
+    def is_none_const_node(cls, node: ast.AST) -> bool:
+        v = cls()
+        v.visit(node)
+        return v.is_none_const
+
+    @classmethod
+    def qualified_tail(cls, node: ast.AST) -> str | None:
+        name = cls.name_of(node)
+        if name is not None:
+            return name
+        attr = cls.attr_of(node)
+        return attr[1] if attr is not None else None
+
+    @classmethod
+    def is_single_continue(cls, stmts: Sequence[ast.stmt]) -> bool:
+        if len(stmts) != 1:
+            return False
+        v = cls()
+        v.visit(stmts[0])
+        return v.is_continue
+
+    @classmethod
+    def _single_compare(cls, node: ast.AST) -> tuple[ast.expr, _AstReadShapeVisitor, ast.expr] | None:
+        v = cls()
+        v.visit(node)
+        if v.compare_parts is None:
+            return None
+        left, ops, comps = v.compare_parts
+        if len(ops) != 1 or len(comps) != 1:
+            return None
+        op_v = cls()
+        op_v.visit(ops[0])
+        return (left, op_v, comps[0])
+
+    @classmethod
+    def dict_membership_attr(cls, node: ast.AST, dict_node: ast.AST) -> str | None:
+        """If `node` is `'attr' in <dict_node>` or `'attr' not in <dict_node>`, return `'attr'`."""
+        comp = cls._single_compare(node)
+        if comp is None:
+            return None
+        left, op_v, right = comp
+        if right is not dict_node:
+            return None
+        if not (op_v.is_in or op_v.is_not_in):
+            return None
+        return cls.str_const_of(left)
+
+    @classmethod
+    def _is_element_dict(cls, node: ast.AST, element: str) -> bool:
+        pair = cls.attr_of(node)
+        if pair is None or pair[1] != "__dict__":
+            return False
+        return cls.name_of(pair[0]) == element
+
+    @classmethod
+    def _hasattr_attr_on(cls, node: ast.AST, element: str) -> str | None:
+        call = cls.call_of(node)
+        if call is None:
+            return None
+        fn, args, kw = call
+        if kw or len(args) != 2:
+            return None
+        if cls.name_of(fn) != "hasattr" or cls.name_of(args[0]) != element:
+            return None
+        return cls.str_const_of(args[1])
+
+    @classmethod
+    def _getattr_none_attr_on(cls, node: ast.AST, element: str) -> str | None:
+        call = cls.call_of(node)
+        if call is None:
+            return None
+        fn, args, kw = call
+        if kw or len(args) != 3:
+            return None
+        if cls.name_of(fn) != "getattr" or cls.name_of(args[0]) != element:
+            return None
+        if not cls.is_none_const_node(args[2]):
+            return None
+        return cls.str_const_of(args[1])
+
+    @classmethod
+    def negated_direct_dict_attr(cls, test: ast.expr, element: str) -> str | None:
+        comp = cls._single_compare(test)
+        if comp is None:
+            return None
+        left, op_v, right = comp
+        if not op_v.is_not_in or not cls._is_element_dict(right, element):
+            return None
+        return cls.str_const_of(left)
+
+    @classmethod
+    def negated_member_attr(cls, test: ast.expr, element: str) -> str | None:
+        inner = cls.unary_not_of(test)
+        if inner is not None:
+            return cls._hasattr_attr_on(inner, element)
+        comp = cls._single_compare(test)
+        if comp is None:
+            return None
+        left, op_v, right = comp
+        if not op_v.is_is or not cls.is_none_const_node(right):
+            return None
+        return cls._getattr_none_attr_on(left, element)
+
+    @classmethod
+    def is_other_class_skip(cls, test: ast.expr, element: str) -> bool:
+        comp = cls._single_compare(test)
+        if comp is None:
+            return False
+        left, op_v, right = comp
+        if op_v.is_is:
+            return cls.name_of(left) == element and cls.name_of(right) is not None
+        if op_v.is_eq:
+            left_attr = cls.attr_of(left)
+            if left_attr is None or left_attr[1] != "__name__":
+                return False
+            return cls.name_of(left_attr[0]) == element and cls.str_const_of(right) is not None
+        return False
+
+    @classmethod
+    def positive_direct_dict_attr(cls, test: ast.expr, element: str) -> str | None:
+        comp = cls._single_compare(test)
+        if comp is None:
+            return None
+        left, op_v, right = comp
+        if not op_v.is_in or not cls._is_element_dict(right, element):
+            return None
+        return cls.str_const_of(left)
+
+    @classmethod
+    def positive_member_attr(cls, test: ast.expr, element: str) -> str | None:
+        found = cls._hasattr_attr_on(test, element)
+        if found is not None:
+            return found
+        found = cls._getattr_none_attr_on(test, element)
+        if found is not None:
+            return found
+        comp = cls._single_compare(test)
+        if comp is None:
+            return None
+        left, op_v, right = comp
+        if not op_v.is_is_not or not cls.is_none_const_node(right):
+            return None
+        return cls._getattr_none_attr_on(left, element)
+
+
 @dataclass(frozen=True)
 class ClassAttributeReaders:
     """Reads of one class attribute (`X.<attribute>`, or `vars(X)` for the
@@ -577,8 +909,13 @@ class ClassAttributeReaders:
         family, mro_family, non_type_instance, helper_bound = cached
         if non_type_instance:
             return False
+        if self.guarded_dataclass_receiver(module, read, receiver) and not self._class_may_be_dataclass(indexed):
+            return False
         if family is not None:
             return self.family_holds(family, indexed)
+        union_families = self.annotated_union_families(module, read, receiver)
+        if union_families:
+            return any(self.family_holds(union_family, indexed) for union_family in union_families)
         if mro_family is not None:
             return self.mro_universe_holds(mro_family, indexed)
         if helper_bound is not None:
@@ -692,6 +1029,168 @@ class ClassAttributeReaders:
                 case _:
                     return None
         return families.pop() if len(families) == 1 else None
+
+    @staticmethod
+    def _union_pipe_parts(expr: ast.expr) -> tuple[ast.expr, ast.expr] | None:
+        return _AstReadShapeVisitor.bitor_of(expr)
+
+    @staticmethod
+    def _union_subscript_parts(expr: ast.expr) -> tuple[ast.expr, ...] | None:
+        pair = _AstReadShapeVisitor.subscript_of(expr)
+        if pair is None or _AstReadShapeVisitor.qualified_tail(pair[0]) != "Union":
+            return None
+        elts = _AstReadShapeVisitor.tuple_elts_of(pair[1])
+        return elts if elts else None
+
+    @staticmethod
+    def _type_subscript_inner(expr: ast.expr) -> ast.expr | None:
+        pair = _AstReadShapeVisitor.subscript_of(expr)
+        if pair is None or _AstReadShapeVisitor.qualified_tail(pair[0]) not in {"type", "Type"}:
+            return None
+        return pair[1]
+
+    def _type_expr_families(
+        self, module: ParsedModule, expr: ast.expr
+    ) -> frozenset[str] | None:
+        class_index = self.snapshot.class_overlap_verdicts.class_index
+        pipe = self._union_pipe_parts(expr)
+        if pipe is not None:
+            left_fams = self._type_expr_families(module, pipe[0])
+            right_fams = self._type_expr_families(module, pipe[1])
+            if left_fams is None or right_fams is None:
+                return None
+            return left_fams | right_fams
+        sub_parts = self._union_subscript_parts(expr)
+        if sub_parts is not None:
+            union_fams: set[str] = set()
+            for elt in sub_parts:
+                part = self._type_expr_families(module, elt)
+                if part is None:
+                    return None
+                union_fams.update(part)
+            return frozenset(union_fams)
+        named = self.named(module, expr)
+        if named is None or class_index.class_for(named) is None:
+            return None
+        return frozenset((named,))
+
+    def _type_annotation_families(
+        self, module: ParsedModule, annotation: ast.expr
+    ) -> frozenset[str] | None:
+        pipe = self._union_pipe_parts(annotation)
+        if pipe is not None:
+            left_fams = self._type_annotation_families(module, pipe[0])
+            right_fams = self._type_annotation_families(module, pipe[1])
+            if left_fams is None or right_fams is None:
+                return None
+            return left_fams | right_fams
+        sub_parts = self._union_subscript_parts(annotation)
+        if sub_parts is not None:
+            union_fams: set[str] = set()
+            for elt in sub_parts:
+                part = self._type_annotation_families(module, elt)
+                if part is None:
+                    return None
+                union_fams.update(part)
+            return frozenset(union_fams)
+        held = self._type_subscript_inner(annotation)
+        if held is not None:
+            return self._type_expr_families(module, held)
+        return None
+
+    def annotated_union_families(
+        self, module: ParsedModule, read: ast.expr, receiver: ast.expr
+    ) -> tuple[str, ...]:
+        """Scanned class families when `receiver` is annotated as a union of `type[C]`
+        (e.g. `type[A | B]`, `type[A] | type[B]`, or `Union[type[A], type[B]]`)."""
+
+        receiver_name = _AstReadShapeVisitor.name_of(receiver)
+        if receiver_name is None:
+            return ()
+        scope = self._enclosing_function(module, read)
+        if scope is None:
+            return ()
+        raw_annotations: list[ast.expr | None] = [
+            argument.annotation
+            for argument in (
+                *scope.args.posonlyargs,
+                *scope.args.args,
+                *scope.args.kwonlyargs,
+            )
+            if argument.arg == receiver_name
+        ]
+        for statement in ast.walk(scope):
+            ann_pair = _AstReadShapeVisitor.ann_assign_of(statement)
+            if ann_pair is not None and _AstReadShapeVisitor.name_of(ann_pair[0]) == receiver_name:
+                raw_annotations.append(ann_pair[1])
+        if not raw_annotations:
+            return ()
+        annotations = [ann for ann in raw_annotations if ann is not None]
+        if len(annotations) != len(raw_annotations):
+            return ()
+        all_families: set[str] = set()
+        for annotation in annotations:
+            found = self._type_annotation_families(module, annotation)
+            if found is None:
+                return ()
+            all_families.update(found)
+        return tuple(sorted(all_families))
+
+    def _is_dataclass_guard_for(
+        self, module: ParsedModule, test: ast.expr, receiver_name: str
+    ) -> bool:
+        conjuncts = _AstReadShapeVisitor.boolop_and_of(test) or (test,)
+        for conjunct in conjuncts:
+            arg = self._is_dataclass_call(module, conjunct)
+            if arg is not None and _AstReadShapeVisitor.name_of(arg) == receiver_name:
+                return True
+        return False
+
+    def _prior_exiting_dataclass_guard(
+        self, module: ParsedModule, stmts: Sequence[ast.stmt], cursor: ast.AST, receiver_name: str
+    ) -> bool:
+        idx = next((i for i, stmt in enumerate(stmts) if stmt is cursor), -1)
+        if idx < 0:
+            return False
+        for prior in stmts[:idx]:
+            if_parts = _AstReadShapeVisitor.if_of(prior)
+            if if_parts is None:
+                continue
+            test, if_body, orelse = if_parts
+            if orelse or not self._stmts_always_exit(if_body):
+                continue
+            inner = _AstReadShapeVisitor.unary_not_of(test)
+            if inner is not None and self._is_dataclass_guard_for(module, inner, receiver_name):
+                return True
+        return False
+
+    def guarded_dataclass_receiver(
+        self, module: ParsedModule, read: ast.expr, receiver: ast.expr
+    ) -> bool:
+        """Whether `read` is dominated by `is_dataclass(receiver)` (positive enclosing
+        `if` or prior exiting `if not is_dataclass(receiver): return/raise`)."""
+
+        receiver_name = _AstReadShapeVisitor.name_of(receiver)
+        if receiver_name is None:
+            return False
+        scope = self._enclosing_function(module, read)
+        if scope is None:
+            return False
+        parents = module.syntax_index.parent_index
+        cursor: ast.AST = read
+        parent = parents.get(cursor)
+        while parent is not None and parent is not scope:
+            if_parts = _AstReadShapeVisitor.if_of(parent)
+            if if_parts is not None and cursor in if_parts[1]:
+                if self._is_dataclass_guard_for(module, if_parts[0], receiver_name):
+                    return True
+            for attr_name in _STATEMENT_BLOCK_ATTRS:
+                stmts = getattr(parent, attr_name, ())
+                if stmts and self._prior_exiting_dataclass_guard(module, stmts, cursor, receiver_name):
+                    return True
+            cursor = parent
+            parent = parents.get(cursor)
+        return self._prior_exiting_dataclass_guard(module, scope.body, cursor, receiver_name)
 
     def _iterable_type_family(
         self, module: ParsedModule, annotation: ast.expr | None
@@ -2073,7 +2572,7 @@ class ClassAttributeReaders:
                     )
                     if found is not None:
                         return found
-            for attr_name in ("body", "orelse", "finalbody"):
+            for attr_name in _STATEMENT_BLOCK_ATTRS:
                 stmts = getattr(parent, attr_name, None)
                 if isinstance(stmts, list) and cursor in stmts:
                     idx = stmts.index(cursor)
@@ -2319,26 +2818,55 @@ class BasesReaders(ClassAttributeReaders):
         body: Sequence[ast.stmt],
         orders: dict[str, tuple[str, ...]],
     ) -> bool:
-        """Whether leading `if <cond>: continue` guards in a `for <element> in x.__bases__:`
-        loop skip every changed base before any side effect runs."""
+        """Whether a `for <element> in cls.__bases__:` body skips every dropped base
+        via leading `if <negated-role-check>: continue` guards or a single wrapping `if`."""
 
-        for stmt in body:
-            match stmt:
-                case ast.If(test=test, body=[ast.Continue()], orelse=[]):
-                    match test:
-                        case ast.UnaryOp(op=ast.Not(), operand=inner) if self.excludes(
-                            module, inner, element, orders
-                        ):
-                            return True
-                        case ast.Compare(
-                            left=ast.Attribute(value=ast.Name(id=subject), attr="__name__"),
-                            ops=[ast.Eq()],
-                            comparators=[ast.Constant(value=str())],
-                        ) if subject == element:
-                            continue
-                case _:
-                    return False
+        for idx, stmt in enumerate(body):
+            if_parts = _AstReadShapeVisitor.if_of(stmt)
+            if if_parts is None:
+                return False
+            test, if_body, orelse = if_parts
+            if orelse:
+                return False
+            if _AstReadShapeVisitor.is_single_continue(if_body):
+                direct_attr = _AstReadShapeVisitor.negated_direct_dict_attr(test, element)
+                if direct_attr is not None:
+                    return self._no_dropped_declares_direct_member(orders, direct_attr)
+                member_attr = _AstReadShapeVisitor.negated_member_attr(test, element)
+                if member_attr is not None:
+                    return self._no_dropped_order_declares_member(orders, member_attr)
+                if _AstReadShapeVisitor.is_other_class_skip(test, element):
+                    continue
+                return False
+            if idx == len(body) - 1:
+                return self.excludes(module, test, element, orders)
+            return False
         return False
+
+    def _no_dropped_declares_direct_member(
+        self, orders: dict[str, tuple[str, ...]], attr_name: str
+    ) -> bool:
+        verdicts = self.snapshot.class_overlap_verdicts
+        for symbol in orders:
+            indexed = verdicts.ancestor(symbol)
+            if indexed is None or attr_name in indexed.direct_declared_member_names:
+                return False
+        return True
+
+    def _no_dropped_order_declares_member(
+        self, orders: dict[str, tuple[str, ...]], attr_name: str
+    ) -> bool:
+        verdicts = self.snapshot.class_overlap_verdicts
+        for order in orders.values():
+            for anc in order:
+                if (native := native_root_type(anc)) is not None:
+                    if hasattr(native, attr_name):
+                        return False
+                    continue
+                indexed = verdicts.ancestor(anc)
+                if indexed is None or attr_name in indexed.direct_declared_member_names:
+                    return False
+        return True
 
     def _orders_contain_no_dataclass(self, orders: dict[str, tuple[str, ...]]) -> bool:
         verdicts = self.snapshot.class_overlap_verdicts
@@ -2421,6 +2949,13 @@ class BasesReaders(ClassAttributeReaders):
                         symbol.rsplit(".", 1)[-1] != expected_name
                         for symbol in orders
                     ):
+                        return True
+                case _:
+                    direct_attr = _AstReadShapeVisitor.positive_direct_dict_attr(conjunct, element)
+                    if direct_attr is not None and self._no_dropped_declares_direct_member(orders, direct_attr):
+                        return True
+                    member_attr = _AstReadShapeVisitor.positive_member_attr(conjunct, element)
+                    if member_attr is not None and self._no_dropped_order_declares_member(orders, member_attr):
                         return True
         return False
 

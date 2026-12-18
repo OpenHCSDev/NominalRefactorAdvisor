@@ -32,7 +32,14 @@ from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryInd
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_records import ReadAccess, WriteAccess
 from nominal_refactor_advisor.query_report_rows import CallSiteRow, QueryPayload, QueryReportRow
-from nominal_refactor_advisor.query_verbs.base import SubtreeScopedQueryVerb
+from nominal_refactor_advisor.codemod_composed_imports import (
+    ModuleTree,
+    UnresolvedImport,
+)
+from nominal_refactor_advisor.query_verbs.base import (
+    MergedSiblingsQueryVerbMixin,
+    SubtreeScopedQueryVerb,
+)
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
@@ -691,8 +698,25 @@ class StaleReferences:
                     )
         return tuple(sorted(found, key=lambda stale: stale.location))
 
+    def unresolved_imports(self) -> tuple[UnresolvedImport, ...]:
+        """Imported names whose target module is indexed (including `--with` siblings)
+        but does not bind that name."""
 
-class StaleMembersQueryVerb(SubtreeScopedQueryVerb):
+        index = self.index
+        parsed_modules = tuple(
+            index.module_parsed_source(module_name)
+            for module_name in sorted(index.modules_by_name)
+        )
+        tree = ModuleTree(parsed_modules)
+        found: list[UnresolvedImport] = []
+        for parsed in parsed_modules:
+            found.extend(tree.unresolved(parsed))
+        return tuple(
+            sorted(found, key=lambda item: (item.file_path, item.lineno, item.module, item.name))
+        )
+
+
+class StaleMembersQueryVerb(MergedSiblingsQueryVerbMixin, SubtreeScopedQueryVerb):
     verb_name = "stale-members"
     help_text = (
         "Whole-repo reads of members no class of their receiver's family declares "
@@ -716,15 +740,22 @@ class StaleMembersQueryVerb(SubtreeScopedQueryVerb):
         missing = [
             item for item in stale.missing_arguments() if cls.in_scope(args, item.location)
         ]
+        unresolved = [
+            item
+            for item in stale.unresolved_imports()
+            if cls.in_scope(args, f"{index.relpath(item.file_path)}:{item.lineno}")
+        ]
         limit: ResultLimit = args.limit
         shown_reads = limit.take(reads)
         shown_keywords = limit.take(keywords)
         shown_missing = limit.take(missing)
+        shown_unresolved = limit.take(unresolved)
         lines = [
             cls.heading(index, args),
             (
                 f"  summary: stale_reads={len(reads)} | stale_keywords={len(keywords)}"
                 f" | missing_arguments={len(missing)}"
+                f" | unresolved_imports={len(unresolved)}"
             ),
             "",
             f"[READS OF UNDECLARED MEMBERS] ({len(reads)}):",
@@ -744,6 +775,20 @@ class StaleMembersQueryVerb(SubtreeScopedQueryVerb):
                 if missing
                 else ()
             ),
+            *(
+                (
+                    "",
+                    f"[UNRESOLVED IMPORTED NAMES] ({len(unresolved)}):",
+                    *(
+                        f"  {index.relpath(item.file_path)}:{item.lineno} "
+                        f"from {item.module} import {item.name}"
+                        for item in shown_unresolved
+                    ),
+                    *limit.more(len(unresolved), "  "),
+                )
+                if unresolved
+                else ()
+            ),
         ]
         return QueryResult.from_lines(
             lines,
@@ -756,5 +801,16 @@ class StaleMembersQueryVerb(SubtreeScopedQueryVerb):
                 "stale_keywords_total": len(keywords),
                 "missing_arguments": [item.to_payload() for item in shown_missing],
                 "missing_arguments_total": len(missing),
+                "unresolved_imports": [
+                    {
+                        "location": f"{index.relpath(item.file_path)}:{item.lineno}",
+                        "file_path": index.relpath(item.file_path),
+                        "lineno": item.lineno,
+                        "module": item.module,
+                        "name": item.name,
+                    }
+                    for item in shown_unresolved
+                ],
+                "unresolved_imports_total": len(unresolved),
             },
         )
