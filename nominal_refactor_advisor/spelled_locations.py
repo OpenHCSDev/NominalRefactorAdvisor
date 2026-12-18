@@ -350,6 +350,7 @@ def spelled_locations_written(
     base_loc_counts: Counter[Location] = Counter()
     base_env_use_counts: Counter[str] = Counter()
     base_env_read_counts: Counter[str] = Counter()
+    base_env_write_counts: Counter[str] = Counter()
     if has_base_conservation:
         for path, module in base_changed_list:
             source = module.source
@@ -369,12 +370,15 @@ def spelled_locations_written(
             for use in base_record.environment:
                 if use.key in written_env_keys:
                     base_env_use_counts[use.key] += 1
-                    if not use.writes:
+                    if use.writes:
+                        base_env_write_counts[use.key] += 1
+                    else:
                         base_env_read_counts[use.key] += 1
 
     head_loc_counts: Counter[Location] = Counter()
     head_env_use_counts: Counter[str] = Counter()
     head_env_read_counts: Counter[str] = Counter()
+    head_env_write_counts: Counter[str] = Counter()
     for changed_record in changed_sites:
         for location, _line in changed_record.locations:
             if location in written_locations:
@@ -382,7 +386,9 @@ def spelled_locations_written(
         for use in changed_record.environment:
             if use.key in written_env_keys:
                 head_env_use_counts[use.key] += 1
-                if not use.writes:
+                if use.writes:
+                    head_env_write_counts[use.key] += 1
+                else:
                     head_env_read_counts[use.key] += 1
 
     sites = list(changed_sites)
@@ -427,9 +433,18 @@ def spelled_locations_written(
                 loc_emitted += 1
     for key, uses in keyed.items():
         modules_spelling = {use.site.path for use in uses}
-        set_somewhere = any(use.writes for use in uses)
+        writer_modules = {use.site.path for use in uses if use.writes}
+        set_somewhere = bool(writer_modules)
+        is_owned_key = key.startswith(owned_prefix)
+        competing_env_fact = (
+            set_somewhere and len(modules_spelling) >= 2
+            if is_owned_key
+            else len(writer_modules) >= 2
+        )
+        head_spelled = head_env_use_counts[key] if is_owned_key else head_env_write_counts[key]
+        base_spelled = base_env_use_counts[key] if is_owned_key else base_env_write_counts[key]
         spelled_budget = (
-            max(0, head_env_use_counts[key] - base_env_use_counts[key])
+            max(0, head_spelled - base_spelled)
             if has_base_conservation
             else len(uses)
         )
@@ -443,13 +458,17 @@ def spelled_locations_written(
         for use in uses:
             if not written(use.site):
                 continue
-            if set_somewhere and len(modules_spelling) >= 2:
+            if competing_env_fact and (is_owned_key or use.writes):
                 if spelled_emitted >= spelled_budget:
                     continue
-                others = tuple(f"{o.site.path}:{o.site.line}" for o in uses if o is not use)
+                others = tuple(
+                    f"{o.site.path}:{o.site.line}"
+                    for o in uses
+                    if o is not use and (is_owned_key or o.writes)
+                )
                 findings.append(EnvironmentFactSpelledTwice(use.site, key, others))
                 spelled_emitted += 1
-            elif not set_somewhere and key.startswith(owned_prefix):
+            elif not set_somewhere and is_owned_key:
                 if read_emitted >= read_budget:
                     continue
                 findings.append(EnvironmentReadWithoutWriter(use.site, key))

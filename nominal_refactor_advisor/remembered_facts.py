@@ -25,7 +25,7 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
-from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import ExpressionReference, LoadContextProbe, ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
@@ -39,6 +39,12 @@ REVISION_NAME = re.compile(r"^_?([A-Z0-9_]*_)?(VERSION|REVISION)$")
 
 KEY_CALL = re.compile(r"key|digest|encode|hash|fingerprint", re.IGNORECASE)
 """Calls whose arguments become a key: `CacheKeyEncoder(...).encode(...)`, `digest_json(...)`."""
+
+DIAGNOSTIC_CALL = re.compile(
+    r"^(print|pprint|pformat|dumps?|format|write|writelines|log|debug|info|warning|warn|error|exception|critical)$",
+    re.IGNORECASE,
+)
+"""Calls that serialize or emit diagnostic/provenance output rather than keys."""
 
 
 class _LiteralValue(ShallowAstNodeProbe):
@@ -79,6 +85,12 @@ class RememberedFactSites(ast.NodeVisitor):
         self.versions: list[tuple[TextSite, str]] = []
         self._depth = 0
         self._storing = 0
+        self._reading = 0
+        self._in_diagnostic_call = 0
+        self._local_target = ""
+        self._scope_versions: list[list[tuple[TextSite, str, str]]] = []
+        self._scope_diag_reads: list[set[str]] = []
+        self._scope_other_reads: list[set[str]] = []
 
     @classmethod
     def of(cls, path: str, module: ParsedModule) -> RememberedFactSites:
@@ -93,7 +105,10 @@ class RememberedFactSites(ast.NodeVisitor):
         name = ExpressionReference.decoded(target).identifier or ""
         if not self._depth and _hand_written_revision(name, value):
             self.revisions.append((self.site(node), name))
+        prev_target = self._local_target
+        self._local_target = name if self._depth else ""
         self._stored(value)
+        self._local_target = prev_target
 
     def visit_Assign(self, node: ast.Assign) -> None:
         for target in node.targets:
@@ -105,8 +120,18 @@ class RememberedFactSites(ast.NodeVisitor):
 
     def _scope(self, node: ast.AST) -> None:
         self._depth += 1
+        self._scope_versions.append([])
+        self._scope_diag_reads.append(set())
+        self._scope_other_reads.append(set())
         self.generic_visit(node)
+        pending = self._scope_versions.pop()
+        diag_reads = self._scope_diag_reads.pop()
+        other_reads = self._scope_other_reads.pop()
         self._depth -= 1
+        diagnostic_only = diag_reads - other_reads
+        for site, library, target in pending:
+            if target not in diagnostic_only:
+                self.versions.append((site, library))
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self._scope(node)
@@ -123,10 +148,15 @@ class RememberedFactSites(ast.NodeVisitor):
     def _read(self, node: ast.AST) -> None:
         """Visit `node`'s parts as values that are only looked at (a message, a test, a call)."""
         saved, self._storing = self._storing, 0
+        self._reading += 1
         self.generic_visit(node)
+        self._reading -= 1
         self._storing = saved
 
     def _collected(self, node: ast.AST) -> None:
+        if self._reading:
+            self.generic_visit(node)
+            return
         self._storing += 1
         self.generic_visit(node)
         self._storing -= 1
@@ -150,17 +180,36 @@ class RememberedFactSites(ast.NodeVisitor):
         self._read(node)
 
     def visit_Call(self, node: ast.Call) -> None:
-        if KEY_CALL.search(ExpressionReference.decoded(node.func).terminal_name or ""):
+        callee = ExpressionReference.decoded(node.func).terminal_name or ""
+        if KEY_CALL.search(callee):
             self.visit(node.func)
+            prev_target = self._local_target
+            self._local_target = ""
             for argument in (*node.args, *(keyword.value for keyword in node.keywords)):
                 self._stored(argument)
+            self._local_target = prev_target
+        elif DIAGNOSTIC_CALL.search(callee):
+            self._in_diagnostic_call += 1
+            self._read(node)
+            self._in_diagnostic_call -= 1
         else:
             self._read(node)
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if self._scope_diag_reads and LoadContextProbe.is_load_context(node.ctx):
+            if self._in_diagnostic_call:
+                self._scope_diag_reads[-1].add(node.id)
+            else:
+                self._scope_other_reads[-1].add(node.id)
+        self.generic_visit(node)
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
         library = self._library_version(node)
         if library and self._storing:
-            self.versions.append((self.site(node), library))
+            if self._scope_versions:
+                self._scope_versions[-1].append((self.site(node), library, self._local_target))
+            else:
+                self.versions.append((self.site(node), library))
         self.generic_visit(node)
 
     def _library_version(self, node: ast.Attribute) -> str:
