@@ -19,6 +19,7 @@ from pathlib import Path, PurePosixPath
 from typing import ClassVar, cast
 
 from nominal_refactor_advisor.ast_field_decoders import alias_names
+from nominal_refactor_advisor.source_operand_provenance import SourceOperandOrigin
 from nominal_refactor_advisor.ast_projection import (
     ExpressionReference,
     ShallowAstNodeProbe,
@@ -2625,6 +2626,7 @@ class WholeModuleRelocationOperationABC(DestinationModuleOperationABC, RetainedC
             redirect.destinations,
             self.destination_path,
             frozenset(self.retained_calls),
+            self.target.source_inputs,
         )
 
     def source_file_deletions(self, context: CodemodSelectorContext) -> tuple[SourceFileDeletion, ...]:
@@ -3946,6 +3948,7 @@ class _ModuleIdentityStrings:
     owners: Mapping[str, str]
     successor_path: str | None
     retained_calls: frozenset[str] = frozenset()
+    source_inputs: tuple[SourceOperandOrigin, ...] = ()
 
     @property
     def module_pattern(self) -> re.Pattern[str]:
@@ -4141,6 +4144,11 @@ class _ModuleIdentityStrings:
                     self._retained_nodes(node_index or parsed.fact(ModuleNodeIndex))
                     if self.retained_calls
                     else frozenset()
+                )
+                retained = retained | frozenset(
+                    node_id
+                    for origin in self.source_inputs
+                    for node_id in origin.retained_nodes(file_path, source, matching_strings)
                 )
                 for node in matching_strings:
                     if id(node) in retained:
