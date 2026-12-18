@@ -560,11 +560,15 @@ class _ModuleSyntaxProbe(AstNodeVisitor):
 
 
 class _FirstUseIndex(_ModuleSyntaxProbe):
-    """Positioned uses of original assignment targets, collected once per module.
+    """First-use facts for every construction's bound target, across the whole module.
 
-    Uses retain the original ranking: method receiver (2), attribute receiver (1),
-    bare occurrence (0). Source intervals select a statement-list suffix without
-    visiting that suffix again, including nested definitions and decorators.
+    Only expressions whose syntax shape and weight match a registered construction's
+    assignment targets, collected once per module.
+
+    Uses retain ranking: bare statement method call (3), value-consuming method call (2),
+    attribute receiver (1), bare occurrence (0), together with the enclosing function and
+    loop nesting depth so calls deferred into nested callbacks or loops are distinguished
+    from straight-line post-construction calls.
     """
 
     def __init__(self, tree: ast.Module) -> None:
@@ -572,7 +576,10 @@ class _FirstUseIndex(_ModuleSyntaxProbe):
         self._wanted: dict[type[ast.expr], dict[int, set[str]]] = {}
         self._weights: dict[ast.AST, int] = {}
         self._labels: dict[ast.expr, str] = {}
-        self._uses: dict[str, dict[tuple[int, int], tuple[int, str, bool]]] = {}
+        self._uses: dict[str, dict[tuple[int, int], tuple[int, str, bool, int, int]]] = {}
+        self._stmt_depths: dict[tuple[int, int], tuple[int, int]] = {}
+        self._fn_depth = 0
+        self._loop_depth = 0
 
     @cached_property
     def _positions(self) -> dict[str, tuple[tuple[int, int], ...]]:
@@ -631,18 +638,62 @@ class _FirstUseIndex(_ModuleSyntaxProbe):
             return
         uses = self._uses.setdefault(bound, {})
         position = (node.lineno, node.col_offset)
-        if rank > uses.get(position, (-1, "", False))[0]:
-            uses[position] = (rank, member, call is not None and _passes_literal(call))
+        if rank > uses.get(position, (-1, "", False, 0, 0))[0]:
+            uses[position] = (
+                rank,
+                member,
+                call is not None and _passes_literal(call),
+                self._fn_depth,
+                self._loop_depth,
+            )
+
+    def _visit_fn_scope(self, node: ast.AST) -> None:
+        self._fn_depth += 1
+        try:
+            self.generic_visit(node)
+        finally:
+            self._fn_depth -= 1
+
+    def _visit_loop_scope(self, node: ast.AST) -> None:
+        self._loop_depth += 1
+        try:
+            self.generic_visit(node)
+        finally:
+            self._loop_depth -= 1
+
+    visit_FunctionDef = _visit_fn_scope
+    visit_AsyncFunctionDef = _visit_fn_scope
+    visit_Lambda = _visit_fn_scope
+    visit_ClassDef = _visit_fn_scope
+
+    visit_For = _visit_loop_scope
+    visit_AsyncFor = _visit_loop_scope
+    visit_While = _visit_loop_scope
+    visit_ListComp = _visit_loop_scope
+    visit_SetComp = _visit_loop_scope
+    visit_DictComp = _visit_loop_scope
+    visit_GeneratorExp = _visit_loop_scope
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        self._stmt_depths[(node.lineno, node.col_offset)] = (self._fn_depth, self._loop_depth)
+        self.generic_visit(node)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        self._stmt_depths[(node.lineno, node.col_offset)] = (self._fn_depth, self._loop_depth)
+        self.generic_visit(node)
 
     def visit_Expr(self, node: ast.Expr) -> None:
         call = _StatementCallProbe.of(node.value)
         if call is not None:
             method = _method_call(call)
             if method is not None:
-                self._note(method[1], 2, method[2], call)
+                self._note(method[1], 3, method[2], call)
         self.generic_visit(node)
 
     def visit_Call(self, node: ast.Call) -> None:
+        method = _method_call(node)
+        if method is not None:
+            self._note(method[1], 2, method[2], node)
         super().visit_Call(node)
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
@@ -660,6 +711,8 @@ class _FirstUseIndex(_ModuleSyntaxProbe):
         bound = self.label(target)
         positions = self._positions.get(bound, ())
         if position + 1 < len(block) and positions:
+            ctor = block[position]
+            ctor_fn, ctor_loop = self._stmt_depths.get((ctor.lineno, ctor.col_offset), (0, 0))
             first, last = block[position + 1], block[-1]
             if last.end_lineno is None or last.end_col_offset is None:
                 raise ValueError("First-use indexing requires positioned parsed statements")
@@ -667,10 +720,16 @@ class _FirstUseIndex(_ModuleSyntaxProbe):
             end = (last.end_lineno, last.end_col_offset)
             offset = bisect_left(positions, start)
             if offset < len(positions) and positions[offset] < end:
-                rank, member, literal = self._uses[bound][positions[offset]]
-                return member, literal, rank == 0
+                rank, member, literal, use_fn, use_loop = self._uses[bound][positions[offset]]
+                deferred = use_fn > ctor_fn or use_loop > ctor_loop
+                if rank == 3:
+                    return member, literal, deferred
+                if rank == 2:
+                    return member, literal, True
+                if rank == 1:
+                    return "", False, deferred
+                return "", False, True
         return "", False, not _bare_name_id(target)
-
 
 def _self_call(node: ast.expr, leading: str) -> str:
     """The method `node` calls on `self`/`cls` with `leading` as its first argument, or ""."""

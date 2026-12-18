@@ -131,18 +131,25 @@ def construction_protocols(index: RepositoryQueryIndex) -> list[ConstructionProt
     """Per class, the follow-up call most construction sites make, with the sites skipping it."""
 
     sites: dict[str, list[tuple[ConstructionSite, str, bool]]] = defaultdict(list)
+    deferred_or_value_methods: dict[str, set[str]] = defaultdict(set)
     for module in index.modules:
         path = index.relpath(module.source_path)
         for constructed, scope, line, bound, member, literal, handed_on in module.constructions:
-            if constructed in index.classes_by_fqn and not handed_on:
-                sites[constructed].append(
-                    (ConstructionSite(path, line, scope, bound), member, literal)
-                )
+            if constructed not in index.classes_by_fqn:
+                continue
+            if handed_on:
+                if member:
+                    deferred_or_value_methods[constructed].add(member)
+                continue
+            sites[constructed].append(
+                (ConstructionSite(path, line, scope, bound), member, literal)
+            )
     rows = []
     for constructed, constructed_at in sites.items():
+        blocked = deferred_or_value_methods.get(constructed, set())
         calls: dict[str, list[tuple[ConstructionSite, bool]]] = defaultdict(list)
         for site, member, literal in constructed_at:
-            if member:
+            if member and member not in blocked:
                 calls[member].append((site, literal))
         if not calls:
             continue

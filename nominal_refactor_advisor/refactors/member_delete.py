@@ -58,6 +58,7 @@ class RemainingRead:
     file_path: str
     line: int
     what: str
+    proven: bool = True
 
     def __str__(self) -> str:
         return f"{self.file_path}:{self.line} {self.what}"
@@ -169,14 +170,36 @@ class DeletedMember(FamilyMember):
     def require_no_remaining_reads(self) -> None:
         by_site: dict[tuple[str, int], RemainingRead] = {}
         for read in self.remaining_reads():
-            by_site.setdefault((read.file_path, read.line), read)
+            key = (read.file_path, read.line)
+            existing = by_site.get(key)
+            if existing is None or (read.proven and not existing.proven):
+                by_site[key] = read
         remaining = sorted(by_site.values())
-        if remaining:
-            raise NeedsInput(
-                f"{self.where} needs every read of it gone first; {len(remaining)} remain:\n"
-                + "\n".join(f"  {site}" for site in remaining),
-                NeededInput.SOURCE_CHANGE,
-            )
+        if not remaining:
+            return
+        proven = [site for site in remaining if site.proven]
+        unresolved = [site for site in remaining if not site.proven]
+        if proven and unresolved:
+            lines = [
+                f"{self.where} needs every read of it gone first; {len(remaining)} remain "
+                f"({len(proven)} proven on the family, {len(unresolved)} unresolved same-name receiver(s)):",
+                f"  proven family reads ({len(proven)}):",
+                *(f"    {site}" for site in proven),
+                f"  unresolved same-name receivers ({len(unresolved)}):",
+                *(f"    {site}" for site in unresolved),
+            ]
+        elif proven:
+            lines = [
+                f"{self.where} needs every read of it gone first; {len(proven)} proven family read(s) remain:",
+                *(f"  {site}" for site in proven),
+            ]
+        else:
+            lines = [
+                f"{self.where} needs every read of it gone first; 0 proven family reads remain, "
+                f"{len(unresolved)} unresolved same-name receiver(s) remain:",
+                *(f"  {site}" for site in unresolved),
+            ]
+        raise NeedsInput("\n".join(lines), NeededInput.SOURCE_CHANGE)
 
     def remaining_reads(self) -> Iterator[RemainingRead]:
         """Every site that still reads the member once its declarations are gone."""
@@ -222,17 +245,25 @@ class DeletedMember(FamilyMember):
                 if spellings.isdisjoint(names) or call in self.vanishing:
                     continue
                 if call.args[0] in names:
-                    yield RemainingRead(parsed.file_path, call.lineno, f"`{ast.unparse(call)}` looks it up on any receiver")
+                    yield RemainingRead(
+                        parsed.file_path,
+                        call.lineno,
+                        f"`{ast.unparse(call)}` looks it up on any receiver",
+                        proven=False,
+                    )
                 else:
                     receivers.append(TypedReceiver(parsed, call.args[0], call, f"{parsed.file_path}:{call.lineno}", None))
-        for receiver, reason in self.reaching_each(receivers):
+        for receiver, reason, proven in self.reaching_each(receivers):
             yield RemainingRead(
-                receiver.parsed.file_path, receiver.expression.lineno, f"`{ast.unparse(receiver.anchor)}` {reason}",
+                receiver.parsed.file_path,
+                receiver.expression.lineno,
+                f"`{ast.unparse(receiver.anchor)}` {reason}",
+                proven=proven,
             )
 
-    def reaching_each(self, receivers: Sequence[TypedReceiver]) -> Iterator[tuple[TypedReceiver, str]]:
-        """Each receiver the family answers or may answer, with why: typed together when every
-        one is placed, one by one when some is not, so every site is named."""
+    def reaching_each(self, receivers: Sequence[TypedReceiver]) -> Iterator[tuple[TypedReceiver, str, bool]]:
+        """Each receiver the family answers or may answer, with why and whether it is proven on
+        the family: typed together when every one is placed, one by one when some is not."""
 
         try:
             reached = self.reaching(receivers)
@@ -240,12 +271,12 @@ class DeletedMember(FamilyMember):
             for receiver in receivers:
                 try:
                     if self.reaching([receiver]):
-                        yield receiver, "reads it on the family"
+                        yield receiver, "reads it on the family", True
                 except ValueError as error:
-                    yield receiver, f"may read it on the family ({error})"
+                    yield receiver, f"may read it on the family ({error})", False
             return
         for receiver, _binding in reached:
-            yield receiver, "reads it on the family"
+            yield receiver, "reads it on the family", True
 
     def spellings(self, parsed: ParsedModule) -> Iterator[ast.Constant]:
         """Each string literal in the module that is exactly the member's name."""
