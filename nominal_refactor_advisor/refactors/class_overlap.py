@@ -2821,31 +2821,52 @@ class ComposedAncestry:
         return self.c3.linearized(self.composer.symbol, (*owner_symbols, *self.kept_bases))
 
     @cached_property
-    def restated(self) -> tuple[tuple[ast.expr, str], ...]:
+    def restated(self) -> tuple[tuple[ast.expr, str, bool], ...]:
         """Each direct base of the composer another of its bases, its owners first,
         already supplies, with that base (`DeclaredC3.restated_bases`)."""
 
         referenced = tuple(referenced_bases(self.composer.node))
         if len(referenced) != len(self.composer.node.bases):
             return ()
+        plain_flags = tuple(isinstance(node, (ast.Name, ast.Attribute)) for node, _parts in referenced)
         restated = self.c3.restated_bases(
             self.composer.symbol,
-            tuple(isinstance(node, (ast.Name, ast.Attribute)) for node, _parts in referenced),
+            plain_flags,
             tuple(owner.symbol for owner in self.owners),
         )
-        return tuple((referenced[index][0], supplier) for index, supplier in restated)
+        return tuple((referenced[index][0], supplier, plain_flags[index]) for index, supplier in restated)
 
     @cached_property
     def redundant_bases(self) -> tuple[ast.expr, ...]:
-        return tuple(node for node, _supplier in self.restated)
+        return tuple(
+            node
+            for node, _supplier, is_plain in self.restated
+            if is_plain
+        )
 
     def header_bases(self, header: ClassHeaderSpanSourceAuthority) -> tuple[str, ...]:
-        """The composer's new base list: its owners first, then every base it
+        """The composer's new base list: its owners first (preserving any generic
+        specialization from a restated base matching an owner), then every base it
         lists that is not redundant, as the header spells it."""
 
-        dropped = frozenset(id(node) for node in self.redundant_bases)
+        owner_symbols = {owner.required_symbol(self.snapshot): owner for owner in self.owners}
+        specialized_by_owner: dict[str, tuple[int, str]] = {}
+        for node, supplier, is_plain in self.restated:
+            if not is_plain and supplier in owner_symbols:
+                specialized_by_owner.setdefault(
+                    supplier, (id(node), header.item_source_in(header.source, node))
+                )
+        dropped = frozenset(
+            (*(id(node) for node in self.redundant_bases), *(entry[0] for entry in specialized_by_owner.values()))
+        )
+        owner_items = tuple(
+            specialized_by_owner[sym][1]
+            if (sym := owner.required_symbol(self.snapshot)) in specialized_by_owner
+            else owner.name
+            for owner in self.owners
+        )
         return (
-            *(owner.name for owner in self.owners),
+            *owner_items,
             *(header.item_source_in(header.source, base) for base in self.composer.node.bases if id(base) not in dropped),
         )
 
@@ -2858,7 +2879,7 @@ class ComposedAncestry:
                 *(
                     f"Drops `{ast.unparse(node)}` from `{self.composer.qualname}`'s bases: "
                     f"`{supplier.rpartition('.')[2]}` already supplies it."
-                    for node, supplier in self.restated
+                    for node, supplier, _is_plain in self.restated
                 ),
                 *(drop.rationale() for drop in self.descendant_drops),
             )
