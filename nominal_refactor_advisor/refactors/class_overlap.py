@@ -6060,7 +6060,7 @@ class CreateMixinOperation(RelocationStep, RepositorySourceReprovedOperation):
         """The mixin where the first step declares it, beside the anchor."""
 
         qualname = ".".join((*creation.anchor.qualname.split(".")[:-1], self.mixin_name))
-        return SourceRewriteTarget(file_path=self.target.file_path, qualname=qualname)
+        return SourceRewriteTarget(file_path=creation.anchor.file_path, qualname=qualname)
 
     def relocation(
         self, snapshot: CodemodSourceSnapshot
