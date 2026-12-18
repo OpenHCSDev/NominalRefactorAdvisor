@@ -120,8 +120,10 @@ class _HistoryImportBoundary(ModuleNameRedirect):
     def consumer_edits(
         self, context: CodemodSelectorContext, *, excluded_paths: frozenset[str]
     ) -> tuple[NominalSourceEdit, ...]:
-        source_name = self.source_module_name(context.module_import_graph)
+        import_graph = context.module_import_graph
+        source_name = self.source_module_name(import_graph)
         original = context.parsed_module_for_source_path(self.source_path)
+        is_package = Path(original.file_path).name == PACKAGE_INIT_FILE_NAME
         source_names = ModuleSymbolTable(
             file_path=original.file_path, source=original.source, module=original.module
         ).explicit_names
@@ -136,7 +138,16 @@ class _HistoryImportBoundary(ModuleNameRedirect):
                 for alias in statement.names:
                     if alias.name == "*":
                         raise ValueError("Historical star imports need an explicit import-order proof")
-                    if alias.name not in source_names and alias.name not in self.destinations:
+                    if (
+                        alias.name not in source_names
+                        and alias.name not in self.destinations
+                        and not (
+                            is_package
+                            and import_graph.unique_source_file_for_module_name(
+                                f"{source_name}.{alias.name}"
+                            ) is not None
+                        )
+                    ):
                         raise ValueError(
                             f"Historical import {source_name}.{alias.name} has no recorded provider binding"
                         )
