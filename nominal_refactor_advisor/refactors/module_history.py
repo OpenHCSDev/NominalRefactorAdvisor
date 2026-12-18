@@ -117,13 +117,31 @@ class _HistoryImportBoundary(ModuleNameRedirect):
     def _sorted_block_import_ids(source: str, file_path: str, module: ast.Module) -> frozenset[int]:
         return frozenset()
 
+    def requires_original_binding(self, name: str) -> bool:
+        """Selected declaration imports alone belong to this redirect."""
+        return name in self.destinations
+
+    def has_original_binding(
+        self, name: str, source_names: frozenset[str], context: CodemodSelectorContext,
+    ) -> bool:
+        """Resolve an explicit, recorded, or indexed package-child binding."""
+        if name in source_names:
+            return True
+        if name in self.destinations:
+            return True
+        original = context.parsed_module_for_source_path(self.source_path)
+        if Path(original.file_path).name != PACKAGE_INIT_FILE_NAME:
+            return False
+        graph = context.module_import_graph
+        source_name = self.source_module_name(graph)
+        return graph.unique_source_file_for_module_name(f"{source_name}.{name}") is not None
+
     def consumer_edits(
         self, context: CodemodSelectorContext, *, excluded_paths: frozenset[str]
     ) -> tuple[NominalSourceEdit, ...]:
         import_graph = context.module_import_graph
         source_name = self.source_module_name(import_graph)
         original = context.parsed_module_for_source_path(self.source_path)
-        is_package = Path(original.file_path).name == PACKAGE_INIT_FILE_NAME
         source_names = ModuleSymbolTable(
             file_path=original.file_path, source=original.source, module=original.module
         ).explicit_names
@@ -138,16 +156,9 @@ class _HistoryImportBoundary(ModuleNameRedirect):
                 for alias in statement.names:
                     if alias.name == "*":
                         raise ValueError("Historical star imports need an explicit import-order proof")
-                    if (
-                        alias.name not in source_names
-                        and alias.name not in self.destinations
-                        and not (
-                            is_package
-                            and import_graph.unique_source_file_for_module_name(
-                                f"{source_name}.{alias.name}"
-                            ) is not None
-                        )
-                    ):
+                    if not self.requires_original_binding(alias.name):
+                        continue
+                    if not self.has_original_binding(alias.name, source_names, context):
                         raise ValueError(
                             f"Historical import {source_name}.{alias.name} has no recorded provider binding"
                         )
@@ -157,6 +168,10 @@ class _HistoryImportBoundary(ModuleNameRedirect):
 @dataclass(frozen=True)
 class _HistoryModuleRedirect(_HistoryImportBoundary, WholeModuleNameRedirect):
     """A recorded whole-module move retains its original execution boundary."""
+
+    def requires_original_binding(self, name: str) -> bool:
+        """Every imported name changes owner in a whole-module move."""
+        return True
 
 
 class _CallerManifestScope:
