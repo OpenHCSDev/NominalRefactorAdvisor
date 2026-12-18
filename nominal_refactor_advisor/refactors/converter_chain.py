@@ -1,11 +1,12 @@
-"""Collapse hand-copied dataclass converter chains into `dataclasses.replace` or `project_dataclass`."""
+"""Collapse dataclass converter chains while preserving their declared constructors."""
 
 from __future__ import annotations
 
 import ast
+from abc import ABC
 import dataclasses
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import singledispatch
 import os
@@ -19,7 +20,11 @@ from nominal_refactor_advisor.ast_field_decoders import (
     import_modules,
     optional_values,
 )
-from nominal_refactor_advisor.ast_projection import LoadContextProbe
+from nominal_refactor_advisor.ast_projection import (
+    ComprehensionVisitor,
+    ForLoopVisitor,
+    LoadContextProbe,
+)
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
@@ -38,14 +43,12 @@ from nominal_refactor_advisor.codemod_payload import (
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit
+from nominal_refactor_advisor.dataclass_projectors import CONSTRUCTOR_DATACLASS_PROJECTOR
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.module_move_registration_wiring import _CallsProbe
 from nominal_refactor_advisor.refactors.sibling_override_block import _method_binding_kind
 from nominal_refactor_advisor.registration_facets import _string_constant
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
-
-_DEFAULT_CROSS_TYPE_PROJECTOR = ("python_introspect", "project_dataclass")
-_SAME_TYPE_PROJECTOR = ("dataclasses", "replace")
 
 _DC_FIELD_FN_NAME: str = dataclasses.field.__name__
 _DC_DEFAULT_KW: str = dataclasses.Field.default.__name__  # type: ignore[misc,union-attr]
@@ -464,16 +467,79 @@ def collect_scope_rebindings(nodes: Sequence[ast.AST]) -> frozenset[str]:
     return frozenset(out)
 
 
-class _LocalBindingCollector(ast.NodeVisitor):
+@singledispatch
+def _zip_input_arguments(node: ast.AST) -> tuple[ast.expr, ...] | None:
+    del node
+    return None
+
+
+@_zip_input_arguments.register
+def _zip_call_input_arguments(node: ast.Call) -> tuple[ast.expr, ...] | None:
+    if extract_pure_attr_chain(node.func) != ("zip",):
+        return None
+    if node.keywords:
+        return None
+    return tuple(node.args)
+
+
+class _ComprehensionVisitor(ComprehensionVisitor, ast.NodeVisitor, ABC):
+    """The standard AST visitor owns dispatch for all comprehension forms."""
+
+class _ComprehensionBodyFacts(_ComprehensionVisitor, _CallsProbe):
+    """Calls and binding effects in a comprehension's result and filters."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.scope_preserved = True
+        self.shadowed_names: set[str] = set()
+
+    def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
+        self.scope_preserved = False
+        self.generic_visit(node)
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        self.scope_preserved = False
+        self.generic_visit(node)
+
+    def _visit_comprehension(
+        self, generators: Sequence[ast.comprehension], payloads: Sequence[ast.expr]
+    ) -> None:
+        self.scope_preserved = False
+        for generator in generators:
+            self.shadowed_names.update(collect_scope_rebindings([generator.target]))
+            self.visit(generator.iter)
+            for condition in generator.ifs:
+                self.visit(condition)
+        for payload in payloads:
+            self.visit(payload)
+
+    def known_generator(
+        self, generators: Sequence[ast.comprehension]
+    ) -> ast.comprehension | None:
+        if not self.scope_preserved:
+            return None
+        if len(generators) != 1:
+            return None
+        generator = generators[0]
+        if generator.is_async:
+            return None
+        return generator
+
+
+class _LocalBindingCollector(ForLoopVisitor, _ComprehensionVisitor):
     """Collect local variable annotations, constructor bindings, and `for` loop element types."""
 
     def __init__(
         self,
         *,
+        module_context: _CachedModuleDefaultContext,
+        shadowed_names: frozenset[str],
         param_iterable_elems: Mapping[str, tuple[str, ...]] = {},
         self_param: str = "",
         self_field_iterable_elems: Mapping[str, tuple[str, ...]] = {},
     ) -> None:
+        self._module_context = module_context
+        self.shadowed_names = shadowed_names
         self._param_iterable_elems = dict(param_iterable_elems)
         self._self_param = self_param
         self._self_field_iterable_elems = dict(self_field_iterable_elems)
@@ -482,6 +548,7 @@ class _LocalBindingCollector(ast.NodeVisitor):
         self.assigned_calls: dict[str, tuple[str, ...]] = {}
         self.assigned_names: set[str] = set()
         self.scoped_loop_vars: dict[str, list[tuple[int, int, tuple[str, ...]]]] = defaultdict(list)
+        self.comprehension_bindings: dict[ast.Call, dict[str, tuple[str, ...]]] = {}
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self.assigned_names.add(node.name)
@@ -493,6 +560,7 @@ class _LocalBindingCollector(ast.NodeVisitor):
         self.assigned_names.add(node.name)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        self.generic_visit(node)
         target = extract_pure_attr_chain(node.target)
         if len(target) == 1:
             var_name = target[0]
@@ -505,6 +573,7 @@ class _LocalBindingCollector(ast.NodeVisitor):
                 self.annotated_iterable_elems[var_name] = elem
 
     def visit_Assign(self, node: ast.Assign) -> None:
+        self.generic_visit(node)
         for tgt in node.targets:
             self.assigned_names.update(collect_scope_rebindings([tgt]))
         if len(node.targets) != 1:
@@ -529,7 +598,7 @@ class _LocalBindingCollector(ast.NodeVisitor):
             return ()
         return self._self_field_iterable_elems.get(iter_parts[1], ())
 
-    def _visit_for_loop(self, node: ast.For | ast.AsyncFor) -> None:
+    def _loop_nodes(self, node: ast.For | ast.AsyncFor) -> Iterable[ast.AST]:
         self.assigned_names.update(collect_scope_rebindings([node.target]))
 
         extracted = _extract_for_loop_binding(node.target, node.iter)
@@ -539,16 +608,56 @@ class _LocalBindingCollector(ast.NodeVisitor):
             if elem_parts and loop_var not in collect_scope_rebindings(node.body):
                 end_ln = _node_end_line(node.body[-1]) if node.body else _node_end_line(node)
                 self.scoped_loop_vars[loop_var].append((node.lineno, end_ln, elem_parts))
-        for stmt in node.body:
-            self.visit(stmt)
-        for stmt in node.orelse:
-            self.visit(stmt)
+        yield from node.body
+        yield from node.orelse
 
-    def visit_For(self, node: ast.For) -> None:
-        self._visit_for_loop(node)
+    def _visit_comprehension(
+        self, generators: Sequence[ast.comprehension], payloads: Sequence[ast.expr]
+    ) -> None:
+        facts = _ComprehensionBodyFacts()
+        names: set[str] = set()
+        for generator in generators:
+            names.update(collect_scope_rebindings([generator.target]))
+            for condition in generator.ifs:
+                facts.visit(condition)
+        for payload in payloads:
+            facts.visit(payload)
+        names.update(facts.shadowed_names)
+        bindings: dict[str, tuple[str, ...]] = {name: () for name in names}
+        known_generator = facts.known_generator(generators)
+        if known_generator is not None:
+            self._bind_comprehension(known_generator, bindings)
+        for call in facts.calls:
+            self.comprehension_bindings[call] = bindings
 
-    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
-        self._visit_for_loop(node)
+    def _bind_comprehension(
+        self, generator: ast.comprehension, bindings: dict[str, tuple[str, ...]]
+    ) -> None:
+        arguments = _zip_input_arguments(generator.iter)
+        if arguments is None:
+            extracted = _extract_for_loop_binding(generator.target, generator.iter)
+            if extracted is not None:
+                name, parts = extracted
+                bindings[name] = self._comprehension_element_type(parts)
+            return
+        if not _is_unshadowed_module_symbol(
+            "zip", self._module_context.top_imports, self._module_context.top_defs, self.shadowed_names
+        ):
+            return
+        targets = tuple(extract_pure_attr_chain(target) for target in _tuple_elts(generator.target))
+        if len(targets) != len(arguments):
+            return
+        if any(len(target) != 1 for target in targets):
+            return
+        for target, argument in zip(targets, arguments):
+            bindings[target[0]] = self._comprehension_element_type(extract_pure_attr_chain(argument))
+
+    def _comprehension_element_type(self, parts: tuple[str, ...]) -> tuple[str, ...]:
+        if not parts:
+            return ()
+        if parts[0] in self.assigned_names:
+            return ()
+        return self._resolve_iterable_elem_parts(parts)
 
     def loop_var_type_at(self, var_name: str, lineno: int) -> tuple[str, ...]:
         candidates = [
@@ -566,6 +675,7 @@ class _LocalBindingCollector(ast.NodeVisitor):
         cls,
         fn_node: ast.FunctionDef | ast.AsyncFunctionDef,
         *,
+        module_context: _CachedModuleDefaultContext,
         self_param: str = "",
         self_field_iterable_elems: Mapping[str, tuple[str, ...]] = {},
     ) -> _LocalBindingCollector:
@@ -576,12 +686,15 @@ class _LocalBindingCollector(ast.NodeVisitor):
                 elem = extract_iterable_element_type(ann_expr)
                 if elem:
                     param_elems[param.arg] = elem
+        rebound = collect_scope_rebindings(fn_node.body)
         collector = cls(
+            module_context=module_context,
+            shadowed_names=frozenset(rebound | {param.arg for param in all_params}),
             param_iterable_elems=param_elems,
             self_param=self_param,
             self_field_iterable_elems=self_field_iterable_elems,
         )
-        collector.assigned_names.update(collect_scope_rebindings(fn_node.body))
+        collector.assigned_names.update(rebound)
         for stmt in fn_node.body:
             collector.visit(stmt)
         return collector
@@ -763,6 +876,8 @@ def _is_unshadowed_module_symbol(
     cls_locals: frozenset[str],
 ) -> bool:
     if ident in cls_locals:
+        return False
+    if "*" in top_imports:
         return False
     return ident not in top_imports and ident not in top_defs
 
@@ -967,6 +1082,7 @@ def _record_top_import_from(
         return
     for alias in stmt.names:
         if alias.name == "*":
+            top_imports[alias.name] = (f"{abs_mod}.*", f"from {abs_mod} import *")
             continue
         explicit = alias_names(alias)
         local = explicit[0] if explicit else alias.name
@@ -1423,7 +1539,6 @@ class _ProvedConverterCall:
     preserved_defaults: tuple[ResolvedFieldDefault, ...]
     projector_module: str
     projector_name: str
-    is_same_type: bool
 
 
 def _is_instance_method(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
@@ -1491,7 +1606,7 @@ def _resolve_field_type_on_class(
 def _resolve_source_dataclass(
     src_parts: tuple[str, ...],
     *,
-    call_lineno: int,
+    call_node: ast.Call,
     fn_node: ast.FunctionDef | ast.AsyncFunctionDef,
     enclosing_classes: tuple[CompactIndexedClass, ...],
     local_bindings: _LocalBindingCollector,
@@ -1505,11 +1620,18 @@ def _resolve_source_dataclass(
     root_name = src_parts[0]
     root_cls: CompactIndexedClass | None = None
     all_params = (*fn_node.args.posonlyargs, *fn_node.args.args, *fn_node.args.kwonlyargs)
-    if enclosing_classes and all_params:
+    comprehension = local_bindings.comprehension_bindings.get(call_node, {})
+    if root_name in comprehension:
+        if not comprehension[root_name]:
+            return None
+        root_cls = _resolve_symbol_from_parts(comprehension[root_name], parsed, class_index, import_bindings)
+        if root_cls is None:
+            return None
+    elif enclosing_classes and all_params:
         if root_name == all_params[0].arg and _is_instance_method(fn_node):
             root_cls = enclosing_classes[0]
     if root_cls is None:
-        loop_elem = local_bindings.loop_var_type_at(root_name, call_lineno)
+        loop_elem = local_bindings.loop_var_type_at(root_name, call_node.lineno)
         if loop_elem:
             root_cls = _resolve_symbol_from_parts(loop_elem, parsed, class_index, import_bindings)
     if root_cls is None:
@@ -1550,11 +1672,7 @@ def _format_replacement_call(
     for preserved in proved.preserved_defaults:
         override_parts.append(f"{preserved.field_name}={preserved.expr_source}")
 
-    if proved.is_same_type:
-        head_args = [proved.source_expr_src]
-    else:
-        head_args = [proved.target_expr_src, proved.source_expr_src]
-    all_args = [*head_args, *override_parts]
+    all_args = [proved.target_expr_src, proved.source_expr_src, *override_parts]
     one_line = f"{proved.projector_name}({', '.join(all_args)})"
     orig_multiline = _node_end_line(call_node) > call_node.lineno
     if not orig_multiline or len(one_line) <= 88:
@@ -1671,10 +1789,11 @@ def _find_proved_converter_calls(
     )
     local_bindings = _LocalBindingCollector.collect_for_function(
         fn_node,
+        module_context=target_mod_ctx,
         self_param=self_param,
         self_field_iterable_elems=self_field_elems,
     )
-    local_shadowed = frozenset(local_bindings.assigned_names | {arg.arg for arg in all_params})
+    local_shadowed = local_bindings.shadowed_names
 
     collector = _CallsProbe()
     for stmt in fn_node.body:
@@ -1722,7 +1841,7 @@ def _find_proved_converter_calls(
             continue
         source_cls = _resolve_source_dataclass(
             src_parts,
-            call_lineno=call.lineno,
+            call_node=call,
             fn_node=fn_node,
             enclosing_classes=enclosing_classes,
             local_bindings=local_bindings,
@@ -1801,22 +1920,20 @@ def _find_proved_converter_calls(
                 continue
             preserved_defaults = resolved_defs
 
-        if same_type:
-            proj_mod, proj_fn = _SAME_TYPE_PROJECTOR
+        if custom_projectors:
+            proj_mod, proj_fn = custom_projectors[0]
         else:
-            if custom_projectors:
-                proj_mod, proj_fn = custom_projectors[0]
-            else:
-                if has_introspect is None:
-                    has_introspect = _snapshot_has_python_introspect(snapshot)
-                if not has_introspect:
-                    reasons.append(
-                        f"line {call.lineno}: cross-type projection `{source_cls.qualname}` -> "
-                        f"`{target_cls.qualname}` requires `python_introspect.project_dataclass` "
-                        "(or pass `--projector module:fn`)"
-                    )
-                    continue
-                proj_mod, proj_fn = _DEFAULT_CROSS_TYPE_PROJECTOR
+            if has_introspect is None:
+                has_introspect = _snapshot_has_python_introspect(snapshot)
+            if not has_introspect:
+                reasons.append(
+                    f"line {call.lineno}: projection `{source_cls.qualname}` -> "
+                    f"`{target_cls.qualname}` requires "
+                    f"`{'.'.join(CONSTRUCTOR_DATACLASS_PROJECTOR)}` "
+                    "(or pass `--projector module:fn`)"
+                )
+                continue
+            proj_mod, proj_fn = CONSTRUCTOR_DATACLASS_PROJECTOR
 
         if proj_fn in local_shadowed:
             reasons.append(f"line {call.lineno}: `{proj_fn}` is shadowed by a local variable/parameter")
@@ -1843,7 +1960,6 @@ def _find_proved_converter_calls(
                 preserved_defaults=preserved_defaults,
                 projector_module=proj_mod,
                 projector_name=proj_fn,
-                is_same_type=same_type,
             )
         )
     return proved_calls, reasons
@@ -1851,7 +1967,7 @@ def _find_proved_converter_calls(
 
 @dataclass(frozen=True, kw_only=True)
 class CollapseConverterChainOperation(RepositorySourceReprovedOperation):
-    """Collapse hand-copied dataclass field projections into `replace` or `project_dataclass`."""
+    """Collapse dataclass field projections without changing their target constructors."""
 
     min_copied_fields: int = codemod_payload_field(
         RequiredIntegerPayloadValueCodec(),

@@ -12,6 +12,7 @@ from nominal_refactor_advisor.codemod_cli import run_codemod
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.query import run_query_argv
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
+from nominal_refactor_advisor.query_verbs.leverage import LeverageQueryVerb
 from nominal_refactor_advisor.query_verbs.state_shapes import (
     converter_chain_step,
     dto_overlap_hoist_steps,
@@ -200,7 +201,7 @@ def test_converter_chain_infers_sequence_loop_element_and_preserves_omitted_inhe
     tmp_path: Path,
 ) -> None:
     """82362 (part 1): `for row in rows:` (`rows: Sequence[RenderedRow]`) resolves `row -> RenderedRow`,
-    collapses the 7 copied fields into `project_dataclass(_DistillEntry, row, ...)`, preserves the 2 omitted
+    projects the 7 copied fields through the declared target constructor, preserves the 2 omitted
     inherited defaulted fields (`abstains=False, menu_abstentions=MenuAbstentions()`), and imports `MenuAbstentions`."""
     (tmp_path / "pyproject.toml").write_text(
         '[project]\nname = "demo"\ndependencies = ["python-introspect"]\n',
@@ -310,13 +311,6 @@ def _row_aligned_entries(rows: Sequence[RenderedRow]) -> list[_DistillEntry]:
     assert len(edits) >= 3
     result = run_codemod(op, tmp_path, apply=True)
     assert result.applied
-    rewritten = packing_file.read_text(encoding="utf-8")
-    assert "project_dataclass(" in rewritten
-    assert "abstains=False" in rewritten
-    assert "menu_abstentions=MenuAbstentions()" in rewritten
-    assert "from python_introspect import project_dataclass" in rewritten
-    assert "MenuAbstentions" in rewritten.split("def _row_aligned_entries", 1)[0]
-
     # Behavioral execution equivalence check: input row has NON-default `abstains=True` and
     # `menu_abstentions=MenuAbstentions(('X',))`; rewritten code must keep `_DistillEntry` defaults!
     verify_run = subprocess.run(
@@ -436,9 +430,6 @@ def test_leverage_emit_chain_excludes_non_copy_converters_82874(tmp_path: Path) 
     steps, excluding non-copy/renamed builders in 2-hop chains like `RunningAttempt.advance`
     (1 copy + method calls) and `_TelemetryAccumulator.build` (0 verbatim copies, renamed kwargs).
     """
-    from nominal_refactor_advisor.query_verbs.leverage import LeverageQueryVerb
-    from nominal_refactor_advisor.query_verbs.state_shapes import find_converter_chains
-
     (tmp_path / "pyproject.toml").write_text(
         '[project]\nname = "demo"\ndependencies = ["python-introspect"]\n',
         encoding="utf-8",

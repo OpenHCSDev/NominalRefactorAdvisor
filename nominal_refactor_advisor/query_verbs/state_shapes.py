@@ -29,12 +29,15 @@ from typing import ClassVar
 
 from metaclass_registry import AutoRegisterMeta
 
+from nominal_refactor_advisor.dataclass_projectors import CONSTRUCTOR_DATACLASS_PROJECTOR
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.ast_field_decoders import (
     declared_annotations,
     optional_values,
 )
 from nominal_refactor_advisor.refactors.converter_chain import (
+    _build_module_default_context,
+    _CachedModuleDefaultContext,
     _has_kw_splat,
     _is_class_only_local,
     _is_instance_method,
@@ -1078,7 +1081,10 @@ def _extract_file_ast_facts(source_path: str, import_name: str) -> _FileAstFacts
             for owner, (names, writers, line) in nl_visitor.found.items()
         )
 
-    conv_scanner = _RawConverterCallScanner(import_name=import_name)
+    conv_scanner = _RawConverterCallScanner(
+        import_name=import_name,
+        module_context=_build_module_default_context(source_path, import_name, tree),
+    )
     conv_scanner.visit(tree)
     return nonlocal_facts, tuple(conv_scanner.facts)
 
@@ -1168,8 +1174,15 @@ def _load_file_ast_facts_batch(
 class _RawConverterCallScanner(ast.NodeVisitor):
     """Extract pure field-forwarding constructor calls per function with local source type hints."""
 
-    def __init__(self, *, import_name: str, min_fields: int = 2) -> None:
+    def __init__(
+        self,
+        *,
+        import_name: str,
+        module_context: _CachedModuleDefaultContext,
+        min_fields: int = 2,
+    ) -> None:
         self._import_name = import_name
+        self._module_context = module_context
         self._min_fields = min_fields
         self._class_stack: list[str] = []
         self._class_node_stack: list[ast.ClassDef] = []
@@ -1178,7 +1191,9 @@ class _RawConverterCallScanner(ast.NodeVisitor):
         self._next_fn_id: int = 0
         self._self_param: str = ""
         self._param_types: dict[str, tuple[str, ...]] = {}
-        self._local_bindings: _LocalBindingCollector = _LocalBindingCollector()
+        self._local_bindings = _LocalBindingCollector(
+            module_context=module_context, shadowed_names=frozenset()
+        )
         self._local_shadowed: tuple[str, ...] = ()
         self.facts: list[_ConverterCallFact] = []
 
@@ -1225,12 +1240,12 @@ class _RawConverterCallScanner(ast.NodeVisitor):
         )
         bindings = _LocalBindingCollector.collect_for_function(
             fn,
+            module_context=self._module_context,
             self_param=self._self_param,
             self_field_iterable_elems=self_field_elems,
         )
         self._local_bindings = bindings
-        shadowed = {*(p.arg for p in all_params), *bindings.assigned_names}
-        self._local_shadowed = tuple(sorted(shadowed))
+        self._local_shadowed = tuple(sorted(bindings.shadowed_names))
 
         self.generic_visit(fn)
         (
@@ -1426,14 +1441,9 @@ def _prove_converter_call_executable(
     if not copied_set.issubset(shared_fields) or not override_set.issubset(target_init_fields):
         return (False, copy_span_loc)
 
-    same_type = source_fqn == target_fqn
-    if not same_type and not has_project_dataclass:
+    if not has_project_dataclass:
         return (False, copy_span_loc)
-    proj_mod, proj_fn = (
-        ("dataclasses", "replace")
-        if same_type
-        else ("python_introspect", "project_dataclass")
-    )
+    proj_mod, proj_fn = CONSTRUCTOR_DATACLASS_PROJECTOR
     shadowed_set = frozenset(local_shadowed)
     if proj_fn in shadowed_set:
         return (False, copy_span_loc)
@@ -1441,11 +1451,7 @@ def _prove_converter_call_executable(
     if existing_binding is not None and existing_binding != f"{proj_mod}.{proj_fn}":
         return (False, copy_span_loc)
 
-    omitted_set = (
-        target_init_fields - (copied_set | override_set)
-        if same_type
-        else shared_fields - (copied_set | override_set)
-    )
+    omitted_set = shared_fields - (copied_set | override_set)
     adjusted_loc = copy_span_loc
     if omitted_set:
         field_owners = _ordered_dataclass_field_owners_on_mro(index, target_fqn)
@@ -1518,7 +1524,11 @@ def find_converter_chains(
             except (OSError, SyntaxError, UnicodeDecodeError):
                 calls_by_path[src_path] = ()
                 continue
-            scanner = _RawConverterCallScanner(import_name=import_name, min_fields=min_copied_fields)
+            scanner = _RawConverterCallScanner(
+                import_name=import_name,
+                module_context=_build_module_default_context(src_path, import_name, tree),
+                min_fields=min_copied_fields,
+            )
             scanner.visit(tree)
             calls_by_path[src_path] = tuple(scanner.facts)
     else:

@@ -42,6 +42,7 @@ from nominal_refactor_advisor.class_index import (
     CompactIndexedClass,
     CompactModuleClassProjectionFamily,
 )
+from nominal_refactor_advisor.dataclass_projectors import DATACLASS_PROJECTOR_CALL_NAMES
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.detectors._base import (
     CompactClassIndexMultiProjectionDetector,
@@ -914,7 +915,7 @@ class IdenBoundaryModuleFamily(CollectedFamily[IdenBoundaryModuleProjection]):
                     arg_name = _base_simple_name(node.args[0])
                     if arg_name:
                         reflected_class_names.add(arg_name)
-                elif called == "project_dataclass" and node.args:
+                elif called in DATACLASS_PROJECTOR_CALL_NAMES and node.args:
                     target_name = _base_simple_name(node.args[0])
                     if target_name:
                         projected_target_names.add(target_name)
