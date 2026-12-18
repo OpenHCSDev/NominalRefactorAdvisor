@@ -5306,16 +5306,30 @@ def _parse_module_roots(
             if missing_sig_indices
             else {}
         )
+        single_file_root = root_parser.root.is_file()
         missing_hashes: list[tuple[str, str]] = []
+        skipped_foreign: list[str] = []
+        first_syntax_error: SyntaxError | None = None
         for idx, (source_module, source_signature) in enumerate(source_entries):
             scan_deadline_checkpoint("parse_python_module")
             semantic_hash = resident_hashes.get(idx) or cached_hashes.get(source_signature)
             if semantic_hash is not None:
                 parsed = source_module.lazy_parsed_module(semantic_hash=semantic_hash)
             else:
-                module = ast.parse(
-                    source_module.source, filename=str(source_module.path)
-                )
+                try:
+                    module = ast.parse(
+                        source_module.source, filename=str(source_module.path)
+                    )
+                except SyntaxError as error:
+                    if len(source_entries) == 1 or single_file_root:
+                        raise
+                    if first_syntax_error is None:
+                        first_syntax_error = error
+                    line_suffix = f":{error.lineno}" if error.lineno else ""
+                    skipped_foreign.append(
+                        f"{source_module.file_path}{line_suffix}: {error.msg}"
+                    )
+                    continue
                 if root_parser.use_parse_cache:
                     semantic_hash = semantic_python_source_hash(source_module.source)
                     cached_hashes[source_signature] = semantic_hash
@@ -5335,6 +5349,20 @@ def _parse_module_roots(
                     semantic_hash,
                 )
             modules.append(parsed)
+        if skipped_foreign:
+            if not modules and first_syntax_error is not None:
+                raise first_syntax_error
+            preview = "; ".join(skipped_foreign[:3])
+            extra = (
+                f" (+{len(skipped_foreign) - 3} more)"
+                if len(skipped_foreign) > 3
+                else ""
+            )
+            print(
+                f"nra: skipped {len(skipped_foreign)} non-Python-3 file(s) outside "
+                f"explicit targets ({preview}{extra})",
+                file=sys.stderr,
+            )
         store.store_many(missing_hashes)
     return modules
 

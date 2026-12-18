@@ -53,6 +53,13 @@ from nominal_refactor_advisor.public_exports import (
 from nominal_refactor_advisor.source_index import AstTargetDigest
 
 
+def _trimmed_surface_excerpt(text: str, *, limit: int = 120) -> str:
+    compact = " ".join(text.split())
+    if len(compact) <= limit:
+        return compact
+    return f"{compact[: limit - 3]}..."
+
+
 @dataclass(frozen=True)
 class _ModuleDynamicNameSurfaceIndex(ParsedModuleFact):
     """Lightweight per-module text, string-literal, lexical-scope, star-import,
@@ -76,6 +83,36 @@ class _ModuleDynamicNameSurfaceIndex(ParsedModuleFact):
             token.string
             for token in tokenize.generate_tokens(io.StringIO(self.source).readline)
             if token.type == tokenize.COMMENT
+        )
+
+    def format_comment_surface_error(
+        self,
+        file_path: str,
+        target_name: str,
+        name_pattern: re.Pattern[str],
+        *,
+        limit: int = 3,
+    ) -> str:
+        first_line: int | None = None
+        excerpts: list[str] = []
+        total_matches = 0
+        for token in tokenize.generate_tokens(io.StringIO(self.source).readline):
+            if token.type != tokenize.COMMENT:
+                continue
+            if target_name not in token.string or not name_pattern.search(token.string):
+                continue
+            start_line, _ = token.start
+            if first_line is None:
+                first_line = start_line
+            total_matches += 1
+            if len(excerpts) < limit:
+                excerpts.append(f"L{start_line}: {_trimmed_surface_excerpt(token.string)!r}")
+        location = f"{file_path}:{first_line}" if first_line is not None else file_path
+        extra = f" (+{total_matches - len(excerpts)} more)" if total_matches > len(excerpts) else ""
+        detail = f" ({', '.join(excerpts)}{extra})" if excerpts else ""
+        return (
+            f"{location}: declaration authority {target_name!r} has a comment name surface"
+            f"{detail}. Update or remove the comment mention and re-run."
         )
 
     @classmethod
@@ -1115,9 +1152,11 @@ class DeclarationAuthorityRenameProof:
                     and id(node) not in annotation_literal_ids
                     and id(node) not in public_export_literal_ids
                 ):
+                    excerpt = _trimmed_surface_excerpt(node.value)
                     raise ValueError(
                         f"{parsed_module.file_path}:{node.lineno}: declaration "
-                        f"authority {target_name!r} has a string name surface"
+                        f"authority {target_name!r} has a string name surface "
+                        f"({excerpt!r}). Update or remove the string mention and re-run."
                     )
             if target_name in surface.global_nonlocal_names:
                 raise ValueError(
@@ -1127,8 +1166,11 @@ class DeclarationAuthorityRenameProof:
             comments = surface.comment_text
             if comments and target_name in comments and name_pattern.search(comments):
                 raise ValueError(
-                    f"{parsed_module.file_path}: declaration authority "
-                    f"{target_name!r} has a comment name surface"
+                    surface.format_comment_surface_error(
+                        parsed_module.file_path,
+                        target_name,
+                        name_pattern,
+                    )
                 )
 
 

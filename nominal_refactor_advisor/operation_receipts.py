@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 import pickle
@@ -11,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import ClassVar
@@ -294,6 +295,7 @@ class ReceiptJournal:
     RECEIPT_ARTIFACT: ClassVar[str] = 'receipt'
     INPUT_ARTIFACT: ClassVar[str] = 'consumer-inputs'
     RESULT_PREFIX: ClassVar[str] = 'result-'
+    PREVIEW_PATCH_ARTIFACT: ClassVar[str] = 'preview-patch.json'
 
     @classmethod
     def default(cls) -> ReceiptJournal:
@@ -301,6 +303,9 @@ class ReceiptJournal:
 
     def directory(self, operation: OperationIdentity) -> Path:
         return self.home / operation.hex
+
+    def preview_patch_path(self, operation: OperationIdentity) -> Path:
+        return self.directory(operation) / self.PREVIEW_PATCH_ARTIFACT
 
     def owner(self, operation: OperationIdentity) -> RuntimeRef:
         return RuntimeRef(self.directory(operation) / 'runtime')
@@ -326,7 +331,9 @@ class ReceiptJournal:
         value: object = json.loads(output.stdout)
         if not isinstance(value, dict):
             raise TypeError('The original receipt renderer did not return a summary')
-        return {**value, 'available_results': self.available_results(operation)}
+        preview_patch = self.preview_patch_path(operation)
+        patch_meta = {'preview_patch': str(preview_patch)} if preview_patch.is_file() else {}
+        return {**value, 'available_results': self.available_results(operation), **patch_meta}
 
     def available_results(self, operation: OperationIdentity) -> tuple[dict[str, object], ...]:
         """Read completed phase results without an endpoint or a terminal answer."""
@@ -507,3 +514,150 @@ class ServerAnswered(HeavyOutcome):
 
     def result(self, own: Callable[[], int]) -> int:
         return self.answer.replay()
+
+
+def _sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class RetainedPreviewPatch:
+    """Validated codemod preview patch persisted for inspection and verified apply."""
+
+    operation_label: str
+    unified_diff: str
+    created: tuple[tuple[str, str], ...]
+    modified: tuple[tuple[str, str, str], ...]
+    deleted: tuple[tuple[str, str], ...]
+
+    @classmethod
+    def from_sources(
+        cls,
+        *,
+        operation_label: str,
+        unified_diff: str,
+        before_sources: Mapping[str, str],
+        after_sources: Mapping[str, str],
+        created_paths: tuple[str, ...],
+        modified_paths: tuple[str, ...],
+        deleted_paths: tuple[str, ...],
+    ) -> RetainedPreviewPatch:
+        created = tuple((path, after_sources[path]) for path in created_paths)
+        modified = tuple(
+            (path, _sha256_text(before_sources[path]), after_sources[path])
+            for path in modified_paths
+        )
+        deleted = tuple(
+            (path, _sha256_text(before_sources[path]))
+            for path in deleted_paths
+        )
+        return cls(
+            operation_label=operation_label,
+            unified_diff=unified_diff,
+            created=created,
+            modified=modified,
+            deleted=deleted,
+        )
+
+    def content_digest(self) -> str:
+        encoded = json.dumps(asdict(self), sort_keys=True).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
+
+    def save(self, target: Path) -> Path:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        serialized = json.dumps(asdict(self), indent=2, sort_keys=True)
+        fd, temp_name = tempfile.mkstemp(
+            prefix=".preview-patch-",
+            suffix=".tmp",
+            dir=str(target.parent),
+        )
+        temp_path = Path(temp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(serialized)
+                handle.flush()
+            os.replace(temp_path, target)
+        except Exception:
+            temp_path.unlink(missing_ok=True)
+            raise
+        return target
+
+    @classmethod
+    def load(cls, target: Path) -> RetainedPreviewPatch:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+        return cls(
+            operation_label=raw["operation_label"],
+            unified_diff=raw["unified_diff"],
+            created=tuple((path, after_source) for path, after_source in raw["created"]),
+            modified=tuple(
+                (path, before_sha256, after_source)
+                for path, before_sha256, after_source in raw["modified"]
+            ),
+            deleted=tuple((path, before_sha256) for path, before_sha256 in raw["deleted"]),
+        )
+
+    def drift_errors(self) -> tuple[str, ...]:
+        errors: list[str] = []
+        for path_str, _ in self.created:
+            path = Path(path_str)
+            if path.exists():
+                errors.append(f"{path_str}: expected new file, but path already exists")
+        for path_str, expected_sha, _ in self.modified:
+            path = Path(path_str)
+            if not path.is_file():
+                errors.append(f"{path_str}: missing file expected by preview patch")
+                continue
+            actual_sha = _sha256_text(path.read_text(encoding="utf-8"))
+            if actual_sha != expected_sha:
+                errors.append(
+                    f"{path_str}: file changed since preview "
+                    f"(expected sha256 {expected_sha[:12]}, found {actual_sha[:12]})"
+                )
+        for path_str, expected_sha in self.deleted:
+            path = Path(path_str)
+            if not path.is_file():
+                errors.append(f"{path_str}: missing file expected for deletion")
+                continue
+            actual_sha = _sha256_text(path.read_text(encoding="utf-8"))
+            if actual_sha != expected_sha:
+                errors.append(
+                    f"{path_str}: file changed since preview "
+                    f"(expected sha256 {expected_sha[:12]}, found {actual_sha[:12]})"
+                )
+        return tuple(errors)
+
+    def apply(self) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+        drift = self.drift_errors()
+        if drift:
+            detail = "; ".join(drift)
+            raise ValueError(
+                f"Refused to apply retained preview patch because source files drifted: {detail}"
+            )
+        for path_str, after_source in self.created:
+            path = Path(path_str)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            self._write_atomic(path, after_source)
+        for path_str, _, after_source in self.modified:
+            self._write_atomic(Path(path_str), after_source)
+        for path_str, _ in self.deleted:
+            Path(path_str).unlink()
+        return (
+            tuple(path for path, _ in self.created),
+            tuple(path for path, _, _ in self.modified),
+            tuple(path for path, _ in self.deleted),
+        )
+
+    @staticmethod
+    def _write_atomic(path: Path, source: str) -> None:
+        fd, temp_name = tempfile.mkstemp(
+            prefix=".nra-apply-",
+            suffix=".tmp",
+            dir=str(path.parent),
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(source)
+            os.replace(temp_name, path)
+        except BaseException:
+            Path(temp_name).unlink(missing_ok=True)
+            raise
