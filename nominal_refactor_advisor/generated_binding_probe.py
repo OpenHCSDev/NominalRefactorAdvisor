@@ -17,6 +17,8 @@ import json
 import os
 import sys
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields
 from functools import cached_property
 from pathlib import Path
@@ -241,19 +243,24 @@ class BindingProbe[RequestT: BindingProbeRequest](ABC):
     @abstractmethod
     def observations(self, module: ModuleType) -> tuple[GeneratedBindingObservation, ...]: ...
 
+    @contextmanager
+    def observed(self) -> Iterator[None]:
+        sys.setprofile(self.observe)
+        try:
+            yield
+        finally:
+            sys.setprofile(None)
+
     def run(self) -> tuple[GeneratedBindingObservation, ...]:
         sys.path[:0] = self.request.import_roots
         importlib.invalidate_caches()
         self.generator_code = self.compiled_generator()
         if self.request.module_name in sys.modules or sys.getprofile() is not None:
             raise ValueError("Generation observation requires a fresh isolated runtime")
-        sys.setprofile(self.observe)
-        try:
+        with self.observed():
             for support in self.request.support_sources:
                 ImportedModuleSource.from_argument(support).load()
             module = self.load_namespace()
-        finally:
-            sys.setprofile(None)
         require_source(module, self.request.module_source, self.request.module_sha256)
         self.require_inputs()
         observations = self.observations(module)
@@ -359,6 +366,31 @@ class LoadedSourceProbe(BindingProbe[LoadedSourceProbeRequest]):
 
     executions: dict[int, tuple[dict[str, object], FunctionType]] = field(default_factory=dict)
     captured: dict[int, FunctionType] = field(default_factory=dict)
+
+    def _completed(self, code: CodeType, offset: int, value: object) -> None:
+        if code.co_name != "<module>" and code != self.generator_code:
+            return
+        frame = sys._getframe(1)
+        if frame.f_code is not code:
+            raise ValueError("Completion callback did not identify its actual source frame")
+        self.observe(frame, "return", value)
+
+    @contextmanager
+    def observed(self) -> Iterator[None]:
+        """Observe normal returns, never exception unwinds posing as returns."""
+        monitoring = sys.monitoring
+        tool = monitoring.PROFILER_ID
+        if monitoring.get_tool(tool) is not None:
+            raise ValueError("Loaded-source observation needs a fresh monitoring tool")
+        monitoring.use_tool_id(tool, "nra-loaded-source")
+        try:
+            monitoring.register_callback(tool, monitoring.events.PY_RETURN, self._completed)
+            monitoring.set_events(tool, monitoring.events.PY_RETURN)
+            yield
+        finally:
+            monitoring.set_events(tool, 0)
+            monitoring.register_callback(tool, monitoring.events.PY_RETURN, None)
+            monitoring.free_tool_id(tool)
 
     @cached_property
     def source_bytes(self) -> bytes:

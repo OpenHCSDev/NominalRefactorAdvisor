@@ -20,6 +20,7 @@ from nominal_refactor_advisor.refactors.generated_binding_history import (
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--consumer', type=Path, required=True)
+    parser.add_argument('--caller', type=Path, required=True)
     parser.add_argument('--provider', type=Path, required=True)
     parser.add_argument('--provider-revision', required=True)
     parser.add_argument('--support-revision', required=True)
@@ -75,11 +76,11 @@ def main() -> None:
     if args.observe_only:
         return
     operation = ReconcileGitLoadedSourceImportsOperation(
-        caller_root=str(args.consumer), runtime=runtime,
+        caller_root=str(args.caller), runtime=runtime,
         moves=(RecordedGitLoadedSourceMove(before, after),),
     )
     result = run_codemod(
-        operation, paths=(args.consumer / 'tools/p115_assay',),
+        operation, paths=(args.caller,),
         auto_context=False, include_tests=False, apply=False, max_seconds=180,
     )
     print(result, flush=True)
