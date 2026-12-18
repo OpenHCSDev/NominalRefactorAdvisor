@@ -2147,14 +2147,15 @@ def collapse_phantom_abc_operation(
 def inline_forwarder_operation(
     target_path: str | Path,
     target_class: str,
-    method_name: str,
+    method_name: str | None = None,
     *,
     rationale: str = "",
 ) -> InlineForwarderOperation:
-    """Build an atomic operation inlining a forwarding method at every call site and deleting it."""
+    """Build an atomic operation inlining a forwarding method or top-level function at every call site and deleting it."""
 
+    qualname = f"{target_class}.{method_name}" if method_name is not None else target_class
     return InlineForwarderOperation(
-        target=_qualified_rewrite_target(target_path, f"{target_class}.{method_name}"),
+        target=_qualified_rewrite_target(target_path, qualname),
         rationale=rationale,
     )
 
@@ -3789,14 +3790,22 @@ class MergeTwinsCodemodVerb(CodemodCliVerb):
 class InlineForwarderCodemodVerb(SingleOperationCodemodVerb):
     verb_name = "inline-forwarder"
     help_text = (
-        "Inline a method whose body only forwards one call at every call site, then delete it"
+        "Inline a method or top-level function whose body only forwards one call at every call site, then delete it"
     )
 
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("target_file", help="Python file declaring the class")
-        parser.add_argument("target_class", help="Qualname of the declaring class")
-        parser.add_argument("method_name", help="The forwarding method to inline")
+        parser.add_argument("target_file", help="Python file declaring the class or top-level function")
+        parser.add_argument(
+            "target_class",
+            help="Qualname of the declaring class, or top-level function name (or Class.method)",
+        )
+        parser.add_argument(
+            "method_name",
+            nargs="?",
+            default=None,
+            help="The forwarding method to inline (omit for a top-level function)",
+        )
 
     @classmethod
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
