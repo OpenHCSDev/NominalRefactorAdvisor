@@ -60,6 +60,10 @@ from nominal_refactor_advisor.refactors.enum_switch_push import (
 from nominal_refactor_advisor.refactors.hollow_enum_collapse import (
     is_stateless_hollow_enum_candidate_ast,
 )
+from nominal_refactor_advisor.refactors.classitis_codemods import (
+    is_stateful_thin_leaf_enum_candidate_ast,
+    select_schema_superset_dto_pairs,
+)
 from nominal_refactor_advisor.refactors.horizontal_collapse import (
     _BOILERPLATE_DUNDER_MEMBERS,
     _node_accesses_subclasses_dunder,
@@ -433,6 +437,17 @@ class HollowEnumCollapseRow(ClassCollapseRow):
 
     def chain_step(self) -> tuple[str, ...]:
         return ("collapse-hollow-to-enum", self.file_path, self.local_qualname)
+
+
+@dataclass(frozen=True)
+class StatefulLeafEnumCollapseRow(ClassCollapseRow):
+    """Stateful thin-leaf dataclass hierarchy collapsible into one parameterized owner + `Enum` tag."""
+
+    target_specs: tuple[str, ...]
+    subclass_count: int
+
+    def chain_step(self) -> tuple[str, ...]:
+        return ("collapse-stateful-leaves-to-enum", self.file_path, self.local_qualname)
 
 
 @dataclass(frozen=True)
@@ -2713,6 +2728,140 @@ def _find_hollow_enum_collapses(
     return rows
 
 
+def _find_stateful_leaf_enum_collapses(
+    index: RepositoryQueryIndex,
+    subtrees: Sequence[str],
+    siblings: Sequence[RepositoryQueryIndex],
+    *,
+    excluded_base_fqns: frozenset[str] = frozenset(),
+) -> list[StatefulLeafEnumCollapseRow]:
+    """Find stateful thin-leaf dataclass hierarchies collapsible into one owner + `Enum` tag."""
+    sibling_used_fqns, sibling_used_names = _collect_sibling_referenced_symbols(siblings)
+    subclasses_dunder_receivers: set[str] = set()
+    df_api_receivers: set[str] = set()
+    for calls in index.call_sites_by_path.values():
+        for callee_leaf, dotted, _line, scope, _depth, _expr in calls:
+            if callee_leaf == "__subclasses__" or dotted.endswith(".__subclasses__"):
+                if dotted and "." in dotted:
+                    subclasses_dunder_receivers.add(dotted.split(".", 1)[0])
+                if scope:
+                    subclasses_dunder_receivers.add(scope.rsplit(".", 1)[0])
+                    subclasses_dunder_receivers.add(scope.rsplit(".", 1)[-1])
+            elif callee_leaf in _DECLARED_FAMILY_BLOCKING_CALLS:
+                if "." in dotted:
+                    df_api_receivers.add(dotted.split(".", 1)[0])
+
+    ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
+    rows: list[StatefulLeafEnumCollapseRow] = []
+    for base_rec in index.classes_by_fqn.values():
+        if base_rec.fqn in excluded_base_fqns:
+            continue
+        base_rel = index.relpath(index.module_source_path(base_rec.owner_module))
+        if subtrees and not matches_subtrees(base_rel, subtrees):
+            continue
+        base_mro = index.c3_mro(base_rec.fqn)
+        uses_df = False
+        blocked_anc = False
+        for anc_fqn in base_mro:
+            anc_leaf = anc_fqn.rsplit(".", 1)[-1]
+            if anc_leaf == DeclaredFamily.__name__:
+                uses_df = True
+                continue
+            if anc_leaf in _HOLLOW_ENUM_EXCLUDED_BASES:
+                blocked_anc = True
+                break
+            anc_rec = index.classes_by_fqn.get(anc_fqn)
+            if anc_rec is not None:
+                if any(
+                    m[0] in ("__init_subclass__", *(_REGISTRATION_AUTHORITY_MEMBERS)) and m[5]
+                    for m in anc_rec.members
+                ):
+                    blocked_anc = True
+                    break
+                if anc_rec.short_name in subclasses_dunder_receivers or anc_rec.fqn in subclasses_dunder_receivers:
+                    blocked_anc = True
+                    break
+                for raw_base in anc_rec.raw_bases:
+                    rleaf = raw_base.rsplit(".", 1)[-1]
+                    if rleaf == DeclaredFamily.__name__:
+                        uses_df = True
+                    elif rleaf in _HOLLOW_ENUM_EXCLUDED_BASES:
+                        blocked_anc = True
+                        break
+                if blocked_anc:
+                    break
+        if blocked_anc:
+            continue
+        if uses_df and base_rec.short_name in df_api_receivers:
+            continue
+        if base_rec.short_name in subclasses_dunder_receivers or base_rec.fqn in subclasses_dunder_receivers:
+            continue
+        direct_subs = sorted(
+            index.direct_subclasses.get(base_rec.fqn, ()),
+            key=lambda r: r.fqn,
+        )
+        if len(direct_subs) < 2:
+            continue
+        leaf_recs: list[QueryClassRecord] = []
+        all_leaves_ok = True
+        for sub_rec in direct_subs:
+            if index.direct_subclasses.get(sub_rec.fqn):
+                all_leaves_ok = False
+                break
+            if sub_rec.fqn in sibling_used_fqns or sub_rec.short_name in sibling_used_names:
+                all_leaves_ok = False
+                break
+            if uses_df and sub_rec.short_name in df_api_receivers:
+                all_leaves_ok = False
+                break
+            leaf_recs.append(sub_rec)
+        if not all_leaves_ok or len(leaf_recs) < 2:
+            continue
+
+        base_abs = str(index.module_source_path(base_rec.owner_module))
+        base_src, base_nodes = _load_class_nodes_by_line(Path(base_abs), ast_cache)
+        base_node = base_nodes.get(base_rec.start_line)
+        if base_node is None:
+            continue
+        leaf_pairs: list[tuple[ast.ClassDef, str]] = []
+        for sub_rec in leaf_recs:
+            sub_abs = str(index.module_source_path(sub_rec.owner_module))
+            sub_src, sub_nodes = _load_class_nodes_by_line(Path(sub_abs), ast_cache)
+            sub_node = sub_nodes.get(sub_rec.start_line)
+            if sub_node is None:
+                all_leaves_ok = False
+                break
+            leaf_pairs.append((sub_node, sub_src))
+        if not all_leaves_ok:
+            continue
+        if not is_stateful_thin_leaf_enum_candidate_ast(base_node, base_src, leaf_pairs):
+            continue
+
+        target_specs = tuple(
+            f"{index.module_source_path(sub.owner_module)}:{sub.local_qualname}"
+            for sub in leaf_recs
+        )
+        est_deleted_loc = sum(max(sub.stop_line - sub.start_line + 1, 2) for sub in leaf_recs)
+        rows.append(
+            StatefulLeafEnumCollapseRow(
+                location=f"{base_rel}:{base_rec.start_line}",
+                estimated_net_loc=-max(est_deleted_loc - 4, 2),
+                net_classes=-len(leaf_recs),
+                cls_fqn=base_rec.fqn,
+                local_qualname=base_rec.local_qualname,
+                file_path=base_abs,
+                command=(
+                    f"nra codemod collapse-stateful-leaves-to-enum --root {index.root} "
+                    f"{base_rel} {base_rec.local_qualname}"
+                ),
+                target_specs=target_specs,
+                subclass_count=len(leaf_recs),
+            )
+        )
+    rows.sort(key=lambda row: (row.net_classes, row.estimated_net_loc, row.cls_fqn))
+    return rows
+
+
 def _find_enum_switch_pushes(
     index: RepositoryQueryIndex,
     subtrees: Sequence[str],
@@ -2818,6 +2967,8 @@ def _find_enum_switch_pushes(
     return rows
 
 
+
+
 def _is_parallel_merge_subsumed(
     index: RepositoryQueryIndex,
     keep_rec: QueryClassRecord,
@@ -2852,6 +3003,7 @@ def _is_parallel_merge_subsumed(
     return dup_methods.issubset(keep_members)
 
 
+
 def _find_parallel_class_merges(
     index: RepositoryQueryIndex,
     subtrees: Sequence[str],
@@ -2869,11 +3021,14 @@ def _find_parallel_class_merges(
 
     candidate_groups: list[tuple[float, tuple[str, ...]]] = []
     for dto in dto_overlaps:
-        if dto.jaccard >= 0.75 and len(dto.classes) >= 2:
+        if len(dto.classes) >= 2:
             candidate_groups.append((dto.jaccard, dto.classes))
     for conv in converter_chains:
-        if conv.source_type in index.classes_by_fqn and conv.target_type in index.classes_by_fqn:
-            candidate_groups.append((0.90, (conv.target_type, conv.source_type)))
+        src_rec = index.classes_by_fqn.get(conv.source_type)
+        tgt_rec = index.classes_by_fqn.get(conv.target_type)
+        if src_rec is not None and tgt_rec is not None:
+            strict_subsumed = _is_parallel_merge_subsumed(index, tgt_rec, src_rec, sibling_used_fqns)
+            candidate_groups.append((1.0 if strict_subsumed else 0.90, (conv.target_type, conv.source_type)))
 
     rows: list[ParallelClassMergeRow] = []
     claimed_drops: set[str] = set()
@@ -2885,56 +3040,64 @@ def _find_parallel_class_merges(
         ]
         if len(recs) < 2:
             continue
+        field_maps = {r.fqn: _mro_dataclass_field_map(index, r.fqn) for r in recs}
         # Rank potential canonical owners: most fields, then most references, then deterministic FQN
         recs.sort(
             key=lambda r: (
-                -len(_mro_dataclass_field_map(index, r.fqn)),
+                -len(field_maps[r.fqn]),
                 -ref_counts.get(r.short_name, 0),
                 r.fqn,
             )
         )
-        keep_rec = recs[0]
-        keep_rel = index.relpath(index.module_source_path(keep_rec.owner_module))
-        if subtrees and not matches_subtrees(keep_rel, subtrees):
-            continue
-        drops = [
-            dup_rec
-            for dup_rec in recs[1:]
-            if dup_rec.fqn not in claimed_drops
-            and dup_rec.fqn not in sibling_used_fqns
-            and dup_rec.short_name not in sibling_used_names
-            and _is_parallel_merge_subsumed(index, keep_rec, dup_rec, sibling_used_fqns)
-        ]
-        if not drops:
-            continue
-        for dup_rec in drops:
-            claimed_drops.add(dup_rec.fqn)
-        keep_abs = str(index.module_source_path(keep_rec.owner_module))
-        drop_specs = tuple(
-            f"{index.module_source_path(d.owner_module)}:{d.local_qualname}" for d in drops
+        member_maps = {r.fqn: _mro_member_names(index, r.fqn) for r in recs}
+        method_maps = {r.fqn: _mro_non_init_callable_names(index, r.fqn) for r in recs}
+        non_collapsible = frozenset(
+            r.fqn for r in recs if _class_has_non_collapsible_ancestor(index, r)
         )
-        rel_drops = " ".join(
-            f"{index.relpath(index.module_source_path(d.owner_module))}:{d.local_qualname}"
-            for d in drops
+        selected_pairs = select_schema_superset_dto_pairs(
+            index=index,
+            recs=recs,
+            jaccard=jaccard,
+            claimed_drops=claimed_drops,
+            sibling_used_fqns=sibling_used_fqns,
+            sibling_used_names=sibling_used_names,
+            field_map_fn=field_maps,
+            member_names_fn=member_maps,
+            method_names_fn=method_maps,
+            non_collapsible_fqns=non_collapsible,
         )
-        est_deleted_loc = sum(max(d.stop_line - d.start_line + 1, 3) for d in drops)
-        rows.append(
-            ParallelClassMergeRow(
-                location=f"{keep_rel}:{keep_rec.start_line}",
-                estimated_net_loc=-est_deleted_loc,
-                net_classes=-len(drops),
-                cls_fqn=keep_rec.fqn,
-                local_qualname=keep_rec.local_qualname,
-                file_path=keep_abs,
-                command=(
-                    f"nra codemod merge-parallel-classes --root {index.root} "
-                    f"--keep {keep_rel}:{keep_rec.local_qualname} --drop {rel_drops}"
-                ),
-                drop_specs=drop_specs,
-                drop_short_names=tuple(d.short_name for d in drops),
-                jaccard=jaccard,
+        for pair in selected_pairs:
+            keep_rec = pair.keep_rec
+            keep_rel = index.relpath(index.module_source_path(keep_rec.owner_module))
+            if subtrees and not matches_subtrees(keep_rel, subtrees):
+                continue
+            drops = pair.drop_recs
+            keep_abs = str(index.module_source_path(keep_rec.owner_module))
+            drop_specs = tuple(
+                f"{index.module_source_path(d.owner_module)}:{d.local_qualname}" for d in drops
             )
-        )
+            rel_drops = " ".join(
+                f"{index.relpath(index.module_source_path(d.owner_module))}:{d.local_qualname}"
+                for d in drops
+            )
+            est_deleted_loc = sum(max(d.stop_line - d.start_line + 1, 3) for d in drops)
+            rows.append(
+                ParallelClassMergeRow(
+                    location=f"{keep_rel}:{keep_rec.start_line}",
+                    estimated_net_loc=-est_deleted_loc,
+                    net_classes=-len(drops),
+                    cls_fqn=keep_rec.fqn,
+                    local_qualname=keep_rec.local_qualname,
+                    file_path=keep_abs,
+                    command=(
+                        f"nra codemod merge-parallel-classes --root {index.root} "
+                        f"--keep {keep_rel}:{keep_rec.local_qualname} --drop {rel_drops}"
+                    ),
+                    drop_specs=drop_specs,
+                    drop_short_names=tuple(d.short_name for d in drops),
+                    jaccard=pair.jaccard,
+                )
+            )
     rows.sort(key=lambda row: (row.estimated_net_loc, row.net_classes, row.cls_fqn))
     return rows
 
@@ -3379,6 +3542,7 @@ _SUBSYSTEM_ROLLUP_KINDS: frozenset[str] = frozenset(
         "unrooted_contract",
         "shared_members",
         "collapse_hollow_to_enum",
+        "collapse_stateful_leaves_to_enum",
         "collapse_hollow_subclasses",
         "collapse_mixin",
         "collapse_phantom_abc",
@@ -4570,6 +4734,7 @@ _FAST_CHAIN_VERBS: frozenset[str] = frozenset(
         "collapse-wrapper-tower",
         "collapse-shadow-enum-strategy",
         "collapse-hollow-to-enum",
+        "collapse-stateful-leaves-to-enum",
         "collapse-hollow-subclasses",
         "push-enum-switch",
         "merge-parallel-classes",
@@ -4669,7 +4834,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 "Comma-separated subset of chain verbs for --emit-chain "
                 "(delete-dead-module,dissolve,inline-thin-module,collapse-phantom-abc,"
                 "collapse-mixin,collapse-namespace-class,collapse-single-caller-wrapper,collapse-wrapper-tower,"
-                "collapse-shadow-enum-strategy,collapse-hollow-to-enum,collapse-hollow-subclasses,"
+                "collapse-shadow-enum-strategy,collapse-hollow-to-enum,collapse-stateful-leaves-to-enum,collapse-hollow-subclasses,"
                 "push-enum-switch,push-type-switch,merge-parallel-classes,"
                 "extract-mixin,delete-member,inline-forwarder)"
             ),
@@ -4821,6 +4986,16 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         hollow_enum_collapses = (
             _find_hollow_enum_collapses(index, normalized_subtrees, siblings)
             if "collapse-hollow-to-enum" in allowed_verbs
+            else []
+        )
+        stateful_leaf_enum_collapses = (
+            _find_stateful_leaf_enum_collapses(
+                index,
+                normalized_subtrees,
+                siblings,
+                excluded_base_fqns=frozenset(he.cls_fqn for he in hollow_enum_collapses),
+            )
+            if "collapse-stateful-leaves-to-enum" in allowed_verbs
             else []
         )
         hollow_subclass_collapses = (
@@ -5011,6 +5186,19 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             )
             phase1_dropped_specs.add(f"{he.file_path}:{he.local_qualname}")
             phase1_dropped_specs.update(he.target_specs)
+        for sl in stateful_leaf_enum_collapses:
+            if f"{sl.file_path}:{sl.local_qualname}" in phase1_dropped_specs:
+                continue
+            _add_candidate(
+                1,
+                sl.chain_step(),
+                verb="collapse-stateful-leaves-to-enum",
+                net_loc=sl.estimated_net_loc,
+                net_classes=sl.net_classes,
+                confidence_bonus=13,
+            )
+            phase1_dropped_specs.add(f"{sl.file_path}:{sl.local_qualname}")
+            phase1_dropped_specs.update(sl.target_specs)
         for hc in hollow_subclass_collapses:
             if f"{hc.file_path}:{hc.local_qualname}" in phase1_dropped_specs:
                 continue
@@ -5180,6 +5368,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             "collapse-wrapper-tower": 0,
             "collapse-shadow-enum-strategy": 0,
             "collapse-hollow-to-enum": 0,
+            "collapse-stateful-leaves-to-enum": 0,
             "collapse-hollow-subclasses": 0,
             "push-enum-switch": 0,
             "push-type-switch": 0,
@@ -5292,6 +5481,12 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         wrapper_tower_collapses = _find_wrapper_tower_collapses(index, subtrees, siblings)
         shadow_enum_strategies = _find_shadow_enum_strategy_collapses(index, subtrees, siblings)
         hollow_enum_collapses = _find_hollow_enum_collapses(index, subtrees, siblings)
+        stateful_leaf_enum_collapses = _find_stateful_leaf_enum_collapses(
+            index,
+            subtrees,
+            siblings,
+            excluded_base_fqns=frozenset(he.cls_fqn for he in hollow_enum_collapses),
+        )
         hollow_subclass_collapses = _find_hollow_subclass_collapses(index, subtrees, siblings)
         enum_switch_pushes = _find_enum_switch_pushes(index, subtrees, siblings)
         phantom_specs = frozenset(
@@ -5776,6 +5971,21 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 sibling_refs=sib_refs,
                 sibling_repos=sib_repos,
             )
+        for sl in stateful_leaf_enum_collapses:
+            sib_refs, sib_repos = sibling_catalog.for_class(
+                sl.cls_fqn, sl.local_qualname.rsplit(".", 1)[-1]
+            )
+            _add_collapse(
+                "collapse_stateful_leaves_to_enum",
+                sl.local_qualname,
+                sl.location,
+                sl.estimated_net_loc,
+                sl.net_classes,
+                f"stateful thin-leaf hierarchy ({sl.subclass_count} dataclass leaves -> parameterized owner + Enum tag)",
+                sl.command,
+                sibling_refs=sib_refs,
+                sibling_repos=sib_repos,
+            )
         for esp in enum_switch_pushes:
             _add_collapse(
                 "push_enum_switch",
@@ -5862,6 +6072,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             and not wrapper_tower_collapses
             and not shadow_enum_strategies
             and not hollow_enum_collapses
+            and not stateful_leaf_enum_collapses
             and not enum_switch_pushes
             and not pure_forwarders
             and not shared_member_hoists

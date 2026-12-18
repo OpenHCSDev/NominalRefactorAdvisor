@@ -21,6 +21,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
+from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.codemod_payload import (
     PayloadRecordArrayValueCodec,
@@ -1120,6 +1121,26 @@ def _extra_imports_for_injected_exprs(
     return tuple(needed)
 
 
+def _extra_imports_for_expr_sources(
+    *,
+    exprs: Sequence[ast.AST],
+    src_bindings: _TopLevelBindingsCollector,
+    src_module: str,
+    dst_bindings: _TopLevelBindingsCollector,
+) -> tuple[str, ...]:
+    """Import any module-level symbols referenced in injected annotation/default AST nodes."""
+    needed: list[str] = []
+    for expr_node in exprs:
+        for name in sorted(_node_free_names(expr_node)):
+            if name in dst_bindings.all_bound:
+                continue
+            if name in src_bindings.all_bound:
+                line = f"from {src_module} import {name}"
+                if line not in needed:
+                    needed.append(line)
+    return tuple(needed)
+
+
 _STANDARD_INIT_SUBCLASS_PROVIDERS: frozenset[str] = frozenset(
     {
         "builtins.object",
@@ -1665,12 +1686,151 @@ def _active_targets_in_module[SpecT](
 # ---------------------------------------------------------------------------
 
 
+_MAX_ABSORBABLE_OPTIONAL_FIELDS = 2
+
+
+@dataclass(frozen=True, slots=True)
+class _AbsorbedOptionalField:
+    """One optional/defaulted dataclass field absorbed from a merged duplicate onto `keep`."""
+
+    name: str
+    normalized_type: str
+    field_line: str
+    source_file_path: str
+    expr_nodes: tuple[ast.AST, ...]
+
+
 @dataclass(frozen=True, slots=True)
 class _DuplicateClassSpec(_CollapsedClassTarget):
     """One validated parallel/duplicate class ready to merge into `keep`."""
 
     params: tuple[_ParamSpec, ...]
     needs_positional_to_kw: bool
+    absorbed_fields: tuple[_AbsorbedOptionalField, ...] = ()
+
+
+def _extract_absorbable_optional_fields(
+    *,
+    keep: OverlapClass,
+    dup: OverlapClass,
+    dup_parsed: ParsedModule,
+    dup_params: Sequence[_ParamSpec],
+    extra_on_dup: Sequence[str],
+) -> tuple[_AbsorbedOptionalField, ...]:
+    """Extract 1..2 optional/defaulted dataclass fields from `dup` that `keep` can safely absorb."""
+    if len(extra_on_dup) > _MAX_ABSORBABLE_OPTIONAL_FIELDS:
+        return ()
+    if not _has_dataclass_decorator(keep.node) or not _has_dataclass_decorator(dup.node):
+        return ()
+    dup_by_name = {p.name: p for p in dup_params}
+    if any(not dup_by_name[name].has_default for name in extra_on_dup):
+        return ()
+    visitor = _AbsorbedOptionalFieldVisitor(
+        extra_set=frozenset(extra_on_dup),
+        src_lines=dup_parsed.source.splitlines(),
+        source_file_path=dup.file_path,
+    )
+    for stmt in dup.node.body:
+        visitor.visit(stmt)
+        if visitor.multiline_abort:
+            return ()
+    if len(visitor.found) != len(extra_on_dup):
+        return ()
+    return tuple(visitor.found[name] for name in extra_on_dup)
+
+
+class _AbsorbedOptionalFieldVisitor(ast.NodeVisitor):
+    """Extract single-line defaulted optional dataclass fields from a dropped DTO."""
+
+    def __init__(
+        self,
+        *,
+        extra_set: frozenset[str],
+        src_lines: Sequence[str],
+        source_file_path: str,
+    ) -> None:
+        self._extra_set = extra_set
+        self._src_lines = src_lines
+        self._source_file_path = source_file_path
+        self.found: dict[str, _AbsorbedOptionalField] = {}
+        self.multiline_abort: bool = False
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        fname = _CollapseAstProbe().name_id(node.target)
+        if fname is None:
+            return
+        if fname not in self._extra_set:
+            return
+        opt_vals = optional_values(node)
+        if not opt_vals:
+            return
+        if node.lineno != (node.end_lineno or node.lineno):
+            self.multiline_abort = True
+            return
+        line_text = self._src_lines[node.lineno - 1].strip()
+        self.found[fname] = _AbsorbedOptionalField(
+            name=fname,
+            normalized_type=_normalize_type_expr(node.annotation),
+            field_line=line_text,
+            source_file_path=self._source_file_path,
+            expr_nodes=(node.annotation, opt_vals[0]),
+        )
+
+
+class _StringConstantProbe(ast.NodeVisitor):
+    """Detect a string literal AST Constant without isinstance."""
+
+    def __init__(self) -> None:
+        self.is_str: bool = False
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        self.is_str = str(node.value) == node.value
+
+
+class _KeepFieldInsertLineVisitor(ast.NodeVisitor):
+    """Find the last field or docstring line in a kept class body."""
+
+    def __init__(self, class_lineno: int) -> None:
+        self._class_lineno = class_lineno
+        self.insert_after_line: int = class_lineno
+
+    def visit_Expr(self, node: ast.Expr) -> None:
+        if self.insert_after_line != self._class_lineno:
+            return
+        probe = _StringConstantProbe()
+        probe.visit(node.value)
+        if probe.is_str:
+            self.insert_after_line = node.end_lineno or node.lineno
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        self.insert_after_line = node.end_lineno or node.lineno
+
+
+def _insert_absorbed_fields_into_keep_edit(
+    *,
+    keep: OverlapClass,
+    keep_source: str,
+    absorbed_fields: Sequence[_AbsorbedOptionalField],
+    rationale: str,
+) -> SourceSpanEdit:
+    """Insert absorbed optional dataclass fields at the end of `keep`'s field block."""
+    src_lines = keep_source.splitlines(keepends=True)
+    body_indent = " " * (keep.node.col_offset + 4)
+    insert_visitor = _KeepFieldInsertLineVisitor(keep.node.lineno)
+    for stmt in keep.node.body:
+        insert_visitor.visit(stmt)
+    insert_after_line = insert_visitor.insert_after_line
+    anchor_line = src_lines[insert_after_line - 1]
+    if not anchor_line.endswith("\n"):
+        anchor_line = f"{anchor_line}\n"
+    new_lines = [anchor_line, *(f"{body_indent}{f.field_line}\n" for f in absorbed_fields)]
+    return SourceSpanEdit.from_replacement_lines(
+        file_path=keep.file_path,
+        start_line=insert_after_line,
+        end_line=insert_after_line,
+        replacement_lines=tuple(new_lines),
+        rationale=rationale,
+    )
 
 
 def _non_init_member_names(node: ast.ClassDef) -> frozenset[str]:
@@ -1761,14 +1921,23 @@ def _validate_parallel_duplicate(
     keep_params_by_name = {p.name: p for p in keep_params}
     keep_param_names = set(keep_params_by_name)
     dup_param_names = {p.name for p in dup_params}
+    absorbed_fields: tuple[_AbsorbedOptionalField, ...] = ()
     if not keep_has_var_kwargs:
         extra_on_dup = sorted(dup_param_names - keep_param_names)
         if extra_on_dup:
-            raise NeedsInput(
-                f"`{dup.qualname}` accepts field/parameter(s) {', '.join(extra_on_dup)} "
-                f"missing from `{keep.qualname}`.",
-                NeededInput.PROOF,
+            absorbed_fields = _extract_absorbable_optional_fields(
+                keep=keep,
+                dup=dup,
+                dup_parsed=dup_parsed,
+                dup_params=dup_params,
+                extra_on_dup=extra_on_dup,
             )
+            if not absorbed_fields:
+                raise NeedsInput(
+                    f"`{dup.qualname}` accepts field/parameter(s) {', '.join(extra_on_dup)} "
+                    f"missing from `{keep.qualname}`.",
+                    NeededInput.PROOF,
+                )
     missing_required = sorted(
         p.name for p in keep_params if not p.has_default and p.name not in dup_param_names
     )
@@ -1810,6 +1979,7 @@ def _validate_parallel_duplicate(
         module_name=dup_parsed.module_name,
         params=dup_params,
         needs_positional_to_kw=needs_pos_to_kw,
+        absorbed_fields=absorbed_fields,
     )
 
 
@@ -2059,6 +2229,48 @@ class MergeParallelClassesOperation(RepositorySourceReprovedOperation):
         )
 
         edits: list[NominalSourceEdit] = []
+        absorbed_by_name: dict[str, _AbsorbedOptionalField] = {}
+        for spec in dup_specs:
+            for afield in spec.absorbed_fields:
+                existing = absorbed_by_name.get(afield.name)
+                if existing is not None and existing.normalized_type != afield.normalized_type:
+                    raise NeedsInput(
+                        f"Conflicting absorbed optional field `{afield.name}` types across merged duplicates.",
+                        NeededInput.PROOF,
+                    )
+                absorbed_by_name.setdefault(afield.name, afield)
+        absorbed_list = tuple(absorbed_by_name.values())
+        keep_absorbed_imports: list[str] = []
+        if absorbed_list:
+            edits.append(
+                _insert_absorbed_fields_into_keep_edit(
+                    keep=keep,
+                    keep_source=keep_parsed.source,
+                    absorbed_fields=absorbed_list,
+                    rationale=rationale,
+                )
+            )
+            keep_tree = _CollapseAstProbe().as_module(keep_parsed.module)
+            if keep_tree is not None:
+                keep_bindings = _bindings_for_parsed_module(
+                    keep_parsed, keep_parsed.module_name, keep.file_path
+                )
+                keep_bindings.collect_module(keep_tree)
+                for afield in absorbed_list:
+                    if afield.source_file_path != keep.file_path:
+                        src_p = parsed_by_path[afield.source_file_path]
+                        src_t = _CollapseAstProbe().as_module(src_p.module)
+                        if src_t is not None:
+                            src_b = _bindings_for_parsed_module(src_p, src_p.module_name, src_p.file_path)
+                            src_b.collect_module(src_t)
+                            for imp in _extra_imports_for_expr_sources(
+                                exprs=afield.expr_nodes,
+                                src_bindings=src_b,
+                                src_module=src_p.module_name,
+                                dst_bindings=keep_bindings,
+                            ):
+                                if imp not in keep_absorbed_imports:
+                                    keep_absorbed_imports.append(imp)
         dropped_by_module: dict[str, set[str]] = defaultdict(set)
         deleted_lines_by_file: dict[str, set[int]] = defaultdict(set)
         for spec in dup_specs:
@@ -2155,7 +2367,11 @@ class MergeParallelClassesOperation(RepositorySourceReprovedOperation):
                     canonical_module=keep_parsed.module_name,
                     canonical_name=keep_name,
                     needs_canonical_import=collector.rewrote_any,
-                    extra_import_lines=(),
+                    extra_import_lines=(
+                        tuple(keep_absorbed_imports)
+                        if parsed.file_path == keep.file_path
+                        else ()
+                    ),
                     rationale=rationale,
                 )
             )
@@ -2165,6 +2381,29 @@ class MergeParallelClassesOperation(RepositorySourceReprovedOperation):
                         parsed.file_path,
                         tree_mod,
                         frozenset(active_dups),
+                        rationale,
+                    )
+                )
+
+        if keep_absorbed_imports and keep.file_path not in {
+            p.file_path
+            for p in snapshot.parsed_modules
+            if any(name in p.source for name in all_dup_names)
+        }:
+            keep_tree_imp = _CollapseAstProbe().as_module(keep_parsed.module)
+            if keep_tree_imp is not None:
+                keep_b_imp = _bindings_for_parsed_module(
+                    keep_parsed, keep_parsed.module_name, keep.file_path
+                )
+                keep_b_imp.collect_module(keep_tree_imp)
+                edits.append(
+                    _append_import_lines_edit(
+                        keep.file_path,
+                        keep_parsed.source,
+                        keep_tree_imp,
+                        keep_b_imp.import_nodes,
+                        tuple(keep_absorbed_imports),
+                        frozenset(deleted_lines_by_file.get(keep.file_path, ())),
                         rationale,
                     )
                 )
