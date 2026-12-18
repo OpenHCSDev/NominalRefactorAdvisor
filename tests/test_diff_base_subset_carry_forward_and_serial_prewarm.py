@@ -121,3 +121,23 @@ def test_serial_large_repo_skips_contextual_bulk_prewarm() -> None:
     with patch("nominal_refactor_advisor.analysis._prewarm_compact_families") as mock_prewarm:
         resolver._prewarm_missing_contextual_global_detectors((entry,))
     mock_prewarm.assert_not_called()
+
+
+def test_prewarm_compact_families_skips_multi_family_serial_bulk_on_large_repo() -> None:
+    """_prewarm_compact_families itself guards all callers against bulk multi-family serial prewarm on >=128 modules."""
+    from unittest.mock import patch
+
+    from nominal_refactor_advisor.analysis import _prewarm_compact_families
+    from nominal_refactor_advisor.detectors._base import CompactModuleClassProjectionFamily
+    from nominal_refactor_advisor.analysis import ModuleReceiverTypingSummaryFamily
+
+    fake_modules = [object()] * 128
+    with patch(
+        "nominal_refactor_advisor.analysis.CollectedFamilyCacheContext.preload_families_batches"
+    ) as mock_preload:
+        _prewarm_compact_families(
+            fake_modules,  # type: ignore[arg-type]
+            (CompactModuleClassProjectionFamily, ModuleReceiverTypingSummaryFamily),
+            analysis_workers=1,
+        )
+        mock_preload.assert_not_called()
