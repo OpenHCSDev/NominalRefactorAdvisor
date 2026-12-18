@@ -4062,9 +4062,9 @@ def _build_codemod_parser() -> argparse.ArgumentParser:
             "and leaves no compatibility shims.\n\n"
             + render_sections((CHANGE,))
             + "\n\nRun multiple steps atomically over one parse (parallel disjoint waves):\n"
-            "  nra codemod chain --plan plan.json --apply --drop-failing\n"
+            "  nra codemod chain --plan plan.json --apply --skip-unproved\n"
             "  nra codemod chain --step 'extract-mixin ...' --step 'delete-dead-module ...' --apply\n"
-            "  nra codemod chain --fixpoint --apply --drop-failing"
+            "  nra codemod chain --fixpoint --apply --skip-unproved"
         ),
     )
     add_shared_codemod_flags(parser, suppress_defaults=False)

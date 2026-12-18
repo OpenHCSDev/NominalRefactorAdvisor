@@ -2831,7 +2831,7 @@ class CliArguments(ParsedAnalysisInvocation):
                 "     nra query mro <Class> . | stale-members .               # full MRO/overrides | instant dead reads\n"
                 "  2. COLLAPSE & REFACTOR ATOMICALLY (proved across every caller/importer, zero shims):\n"
                 "     nra fix --frontier --apply --drop-failing .             # apply whole-repo refactor frontier in one shot\n"
-                "     nra codemod chain --plan plan.json --apply --drop-failing\n"
+                "     nra codemod chain --plan plan.json --apply --skip-unproved\n"
                 "     nra codemod <collapse-converter-chain|collapse-hollow-to-enum|push-enum-switch|delete-member> ... --apply\n"
                 "     nra codemod <collapse-*|extract-mixin|move|extract|merge-parallel-classes> ... --apply\n"
                 "  3. VERIFY STRUCTURAL COMPRESSION BEFORE MERGE:\n"
@@ -5803,6 +5803,12 @@ def _scan_main(
     architecture_guard_report = None
     source_snapshot = None
     if source_snapshot_cache_eligibility.needs_source_snapshot:
+        if len(modules.modules) >= 128:
+            for module in modules.modules:
+                module.release_transient_ast_caches()
+                module.release_family_batches()
+            gc.collect()
+            release_process_heap_pages()
         StructuralProgress(
             f"Building source snapshot ({len(modules.modules)} modules)"
         ).publish()
@@ -6092,6 +6098,18 @@ def run_fix_argv(argv: tuple[str, ...]) -> int:
         default="",
         help="Target a specific gate/report finding by its stable_id (or unambiguous >=8-char prefix).",
     )
+    parser.add_argument(
+        "--parse-workers",
+        type=int,
+        default=None,
+        help="Worker processes for parsing Python modules (forwarded to scan).",
+    )
+    parser.add_argument(
+        "--analysis-workers",
+        type=int,
+        default=None,
+        help="Worker processes for detector analysis (0 runs serially; forwarded to scan).",
+    )
     parser.add_argument("--json", action="store_true", help="Print the plan JSON alone.")
     args = parser.parse_args(argv)
     if args.finding_id:
@@ -6135,6 +6153,10 @@ def run_fix_argv(argv: tuple[str, ...]) -> int:
         scan_argv.append("--codemod-apply")
     if args.drop_failing:
         scan_argv.append("--drop-failing")
+    if args.parse_workers is not None:
+        scan_argv.extend(("--parse-workers", str(args.parse_workers)))
+    if args.analysis_workers is not None:
+        scan_argv.extend(("--analysis-workers", str(args.analysis_workers)))
     if args.json:
         scan_argv.append("--json")
     with ScanCache.scope():
