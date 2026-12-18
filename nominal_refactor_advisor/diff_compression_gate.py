@@ -98,9 +98,11 @@ class ChangedCodeSizeDelta(CodeSizeDelta):
 
         existing_by_base: dict[str, list[_ClassShape]] = {}
         existing_thin_dc_by_rel: dict[str, list[_ClassShape]] = {}
+        shapes_by_symbol: dict[str, _ClassShape] = {}
         added_shapes: list[_ClassShape] = []
 
         for shape in all_shapes:
+            shapes_by_symbol.setdefault(shape.location.symbol, shape)
             if (shape.location.file_path, shape.location.symbol) in added_keys:
                 added_shapes.append(shape)
                 continue
@@ -115,7 +117,12 @@ class ChangedCodeSizeDelta(CodeSizeDelta):
         for shape in added_shapes:
             if shape.location.symbol in subclassed_names or not shape.is_thin_candidate:
                 continue
-            match = _match_dense_family(shape, existing_by_base, existing_thin_dc_by_rel)
+            match = _match_dense_family(
+                shape,
+                existing_by_base,
+                existing_thin_dc_by_rel,
+                shapes_by_symbol,
+            )
             if match is None:
                 continue
             family_owner, family_kind, sib_count, thin_count = match
@@ -1084,6 +1091,7 @@ _THIN_LEAF_DENSE_FAMILY_MIN_SIBLINGS = 4
 _THIN_LEAF_MIN_THIN_SIBLINGS = 2
 _THIN_LEAF_DENSE_MODULE_DATACLASS_MIN = 6
 _THIN_LEAF_MAX_DATA_FIELDS = 2
+_THIN_LEAF_MAX_COLLAPSIBLE_UNION_FIELDS = 4
 _NON_DATA_ANNOTATION_NAMES: frozenset[str] = frozenset({"ClassVar", "Literal"})
 _THIN_LEAF_EXCLUDED_BASES: frozenset[str] = frozenset(
     {
@@ -1125,6 +1133,13 @@ class _ClassShape:
     is_thin_candidate: bool
     is_standalone_thin_dataclass: bool
     data_field_count: int
+    field_names: frozenset[str] = frozenset()
+    non_trivial_method_count: int = 0
+    is_abc: bool = False
+
+    @property
+    def is_behavioral(self) -> bool:
+        return self.is_abc or self.non_trivial_method_count > 0
 
 
 class _TrivialReturnExprVisitor(ast.NodeVisitor):
@@ -1205,11 +1220,15 @@ class _ClassBodyShapeVisitor(ast.NodeVisitor):
     def __init__(self) -> None:
         self.data_field_count = 0
         self.non_trivial_method_count = 0
+        self.field_names: list[str] = []
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         if _expr_tail_name(node.annotation) in _NON_DATA_ANNOTATION_NAMES:
             return
         self.data_field_count += 1
+        field_name = _expr_tail_name(node.target)
+        if field_name:
+            self.field_names.append(field_name)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         if not _is_trivial_method_body(node.body):
@@ -1251,15 +1270,49 @@ class _ClassShapeCollector(ast.NodeVisitor):
                 is_thin_candidate=is_thin and not has_excluded_base,
                 is_standalone_thin_dataclass=is_thin and is_dc and not non_excluded,
                 data_field_count=body_visitor.data_field_count,
+                field_names=frozenset(body_visitor.field_names),
+                non_trivial_method_count=body_visitor.non_trivial_method_count,
+                is_abc="ABC" in bases or "ABCMeta" in bases,
             )
         )
         self.generic_visit(node)
+
+
+def _is_heterogeneous_sum_family(
+    shape: _ClassShape,
+    base_is_behavioral: bool,
+    siblings: Sequence[_ClassShape],
+) -> bool:
+    """Return True when `shape` is a distinct-payload or unit variant of a
+    heterogeneous/behavioral sum family (Paper 1 Thm 4.6 / Cor 4.12) that would
+    require sparse optional fields and hand-kept case/required-field rules if
+    flattened into an Enum-tagged owner."""
+    matching_thin = sum(
+        1 for sib in siblings if sib.is_thin and sib.field_names == shape.field_names
+    )
+    if shape.field_names and matching_thin >= _THIN_LEAF_MIN_THIN_SIBLINGS:
+        return False
+    family_is_behavioral = base_is_behavioral or any(
+        sib.non_trivial_method_count > 0 for sib in siblings
+    )
+    has_rich_payload_sibling = any(
+        sib.data_field_count > _THIN_LEAF_MAX_DATA_FIELDS for sib in siblings
+    )
+    union_fields: set[str] = set(shape.field_names)
+    for sib in siblings:
+        union_fields.update(sib.field_names)
+    return (
+        family_is_behavioral
+        or has_rich_payload_sibling
+        or len(union_fields) > _THIN_LEAF_MAX_COLLAPSIBLE_UNION_FIELDS
+    )
 
 
 def _match_dense_family(
     shape: _ClassShape,
     existing_by_base: Mapping[str, Sequence[_ClassShape]],
     existing_thin_dc_by_rel: Mapping[str, Sequence[_ClassShape]],
+    shapes_by_symbol: Mapping[str, _ClassShape],
 ) -> tuple[str, str, int, int] | None:
     if shape.non_excluded_bases:
         best: tuple[str, str, int, int] | None = None
@@ -1269,6 +1322,9 @@ def _match_dense_family(
                 continue
             thin_count = sum(1 for sib in siblings if sib.is_thin)
             if thin_count < _THIN_LEAF_MIN_THIN_SIBLINGS:
+                continue
+            base_is_behavioral = base in shapes_by_symbol and shapes_by_symbol[base].is_behavioral
+            if _is_heterogeneous_sum_family(shape, base_is_behavioral, siblings):
                 continue
             if best is None or len(siblings) > best[2]:
                 best = (base, "dense_subclass_family", len(siblings), thin_count)
