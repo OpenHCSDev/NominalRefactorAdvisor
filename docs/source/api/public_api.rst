@@ -311,10 +311,13 @@ stage re-proves the reference against that projected source.
 **Historical generated exports.** ``GitDeclarationSource`` remains a strict
 owned-source declaration: a generated or imported name is not admitted by its
 spelling. ``ReconcileGitGeneratedClassImportsOperation`` instead consumes
-``RecordedGitGeneratedClassMove`` records. Each endpoint names its source
-producer and ``GitGeneratedBindingFamily``: an immutable generator scope,
-registration owner, and local object projections. The observer checks the final
-namespace objects and actual producer/registration identities; transient exports
+``RecordedGitGeneratedClassMove`` records. Each endpoint explicitly names its
+``published_namespace`` separately from its owned ``producer`` declaration.
+``GitGeneratedBindingFamily`` declares an immutable generator scope,
+registration owner, and a ``ClassFrameProjection`` selecting local objects. The
+observer verifies both frozen modules, checks the producer binding in its own
+module, and matches the published value by object identity. A producer can live
+outside the facade without inventing a facade export. Transient exports
 do not become historical bindings. ``ReconcileGitFactoryReturnImportsOperation``
 uses a separate ``GitFactoryReturnBindingFamily`` witness for functions emitted
 by a factory. Returns must have nested code compiled from the recorded factory

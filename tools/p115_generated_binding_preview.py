@@ -5,6 +5,7 @@ from pathlib import Path
 
 from nominal_refactor_advisor.codemod import (
     GitDeclarationSource,
+    ClassFrameProjection,
     GitBindingInitializer,
     GitGeneratedBindingFamily,
     GitGeneratedBindingRuntime,
@@ -45,10 +46,13 @@ def main() -> None:
         ),
         "create_global_default_decorator.global_default_decorator.decorator",
     )
+    section_projection = ClassFrameProjection(
+        producer_local="actual_cls", export_local="lazy_class", registration_local="target_config_class"
+    )
     before_family = GitGeneratedBindingFamily(
         generator=generator,
         registration_owner=GitDeclarationSource(namespace_before, "GlobalPipelineConfig"),
-        producer_local="actual_cls", export_local="lazy_class", registration_local="target_config_class",
+        projection=section_projection,
         initializers=(GitBindingInitializer(
             GitDeclarationSource(GitModuleSource(
                 str(args.consumer), args.initializer_revision, "openhcs/domains/microscopy/axes.py"
@@ -66,20 +70,20 @@ def main() -> None:
             ),
             "GlobalPipelineConfig",
         ),
-        producer_local="actual_cls", export_local="lazy_class", registration_local="target_config_class",
+        projection=section_projection,
     )
     runtime = GitGeneratedBindingRuntime(args.python, args.workspace)
-    after_exports = runtime.observe(namespace_after, after_family)
+    after_exports = runtime.observe(namespace_after, after_family, namespace_after)
     print("Observed destination family:", after_exports, flush=True)
     moves = tuple(
         RecordedGitGeneratedClassMove(
             before=GitGeneratedClassBindingSource(
-                GitDeclarationSource(namespace_before, observation.producer_name),
-                before_family, observation.name,
+                producer=GitDeclarationSource(namespace_before, observation.producer_name),
+                family=before_family, name=observation.name, published_namespace=namespace_before,
             ),
             after=GitGeneratedClassBindingSource(
-                GitDeclarationSource(namespace_after, observation.producer_name),
-                after_family, observation.name,
+                producer=GitDeclarationSource(namespace_after, observation.producer_name),
+                family=after_family, name=observation.name, published_namespace=namespace_after,
             ),
         )
         for observation in after_exports

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from nominal_refactor_advisor.report_text import HeadlineReport
+
 from dataclasses import dataclass
 from functools import cached_property
 from collections.abc import Callable, Sequence
@@ -236,7 +238,7 @@ class RefactorFrontierExecution(SemanticRecord):
 
 
 @dataclass(frozen=True)
-class RefactorPlanSlice(SemanticRecord):
+class RefactorPlanSlice(SemanticRecord, HeadlineReport):
     """One disjoint, parallel-claimable connected component of refactor plans."""
 
     slice_id: str
@@ -278,7 +280,7 @@ class RefactorPlanSlice(SemanticRecord):
 
 
 @dataclass(frozen=True)
-class HorizontalUnificationCandidate(SemanticRecord):
+class HorizontalUnificationCandidate(SemanticRecord, HeadlineReport):
     """One ranked cross-module or DTO/state-shape horizontal unification opportunity."""
 
     kind: str

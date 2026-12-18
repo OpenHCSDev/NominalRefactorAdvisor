@@ -706,6 +706,9 @@ from nominal_refactor_advisor.lexical_bindings import (
     ImportFromModuleName as ImportFromModuleName,
 )
 from nominal_refactor_advisor.lexical_scopes import FunctionBindingProjection
+from nominal_refactor_advisor.generated_binding_probe import (
+    ClassFrameProjection as ClassFrameProjection,
+)
 from nominal_refactor_advisor.refactors.generated_binding_history import (
     GitBindingInitializer as GitBindingInitializer,
     GitFactoryReturnBindingFamily as GitFactoryReturnBindingFamily,

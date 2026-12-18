@@ -5,8 +5,9 @@ from __future__ import annotations
 import hashlib
 import inspect
 import subprocess
-from abc import ABC, abstractmethod
-from dataclasses import asdict, dataclass
+from abc import abstractmethod
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass, fields
 from functools import cached_property
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -16,6 +17,8 @@ from nominal_refactor_advisor.audit.repository import Repository
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
     PayloadRecordArrayValueCodec,
+    PayloadValueCodec,
+    ObjectPayloadValueCodec,
     PayloadRecordValueCodec,
     RequiredIntegerPayloadValueCodec,
     RequiredStringPayloadValueCodec,
@@ -24,12 +27,14 @@ from nominal_refactor_advisor.codemod_payload import (
 from nominal_refactor_advisor.generated_binding_probe import (
     BindingProbeInputs,
     BindingProbeRequest,
+    ClassFrameProjection,
     FactoryReturnProbeRequest,
     GeneratedBindingObservation,
     GeneratedBindingProbeRequest,
     ImportedModuleSource,
 )
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from nominal_refactor_advisor.json_reports import JsonObject, JsonValue
 from nominal_refactor_advisor.refactors.module_history import (
     GitDeclarationSource,
     GitModuleSource,
@@ -80,7 +85,7 @@ def _imported_source(source: GitModuleSource, path: Path, calls: tuple[str, ...]
 
 
 @dataclass(frozen=True, kw_only=True)
-class GitBindingWitnessFamily(CodemodPayloadRecord, ABC):
+class GitBindingWitnessFamily(CodemodPayloadRecord):
     generator: GitGeneratorFunction = codemod_payload_field(PayloadRecordValueCodec(GitGeneratorFunction))
     support_modules: tuple[GitModuleSource, ...] = codemod_payload_field(
         PayloadRecordArrayValueCodec(GitModuleSource), default=()
@@ -92,14 +97,35 @@ class GitBindingWitnessFamily(CodemodPayloadRecord, ABC):
     def additional_modules(self) -> tuple[GitModuleSource, ...]:
         return ()
 
-    def sources(self, namespace: GitModuleSource) -> tuple[GitModuleSource, ...]:
+    def sources(self, namespace: GitModuleSource, producer: GitModuleSource) -> tuple[GitModuleSource, ...]:
         return (
-            namespace, self.generator.module, *self.additional_modules(),
+            namespace, self.generator.module, producer, *self.additional_modules(),
             *self.support_modules, *(item.declaration.module for item in self.initializers),
         )
 
     @abstractmethod
-    def request(self, inputs: BindingProbeInputs, paths: tuple[Path, ...]) -> BindingProbeRequest: ...
+    def request(self, inputs: BindingProbeInputs, paths: Mapping[GitModuleSource, Path], producer: GitModuleSource) -> BindingProbeRequest: ...
+
+
+class ClassFrameProjectionCodec(PayloadValueCodec[ClassFrameProjection]):
+    """The standard-library frame record owns this boundary's exact field set."""
+
+    def read(self, payload: Mapping[str, JsonValue], field_name: str) -> ClassFrameProjection:
+        value = ObjectPayloadValueCodec().read(payload, field_name)
+        names = tuple(item.name for item in fields(ClassFrameProjection))
+        if set(value) != set(names):
+            raise ValueError("Class frame projection fields differ from their declaration")
+        return ClassFrameProjection(**{
+            name: RequiredStringPayloadValueCodec().read(value, name) for name in names
+        })
+
+    def serialize(self, value: object) -> JsonValue:
+        if not isinstance(value, ClassFrameProjection):
+            raise TypeError("Expected a class frame projection")
+        return JsonObject({
+            item.name: RequiredStringPayloadValueCodec().serialize(getattr(value, item.name))
+            for item in fields(ClassFrameProjection)
+        })
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -107,21 +133,20 @@ class GitGeneratedBindingFamily(GitBindingWitnessFamily):
     """Class exports observed with a producer and registration owner in one frame."""
 
     registration_owner: GitDeclarationSource = codemod_payload_field(PayloadRecordValueCodec(GitDeclarationSource))
-    producer_local: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    export_local: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    registration_local: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    projection: ClassFrameProjection = codemod_payload_field(ClassFrameProjectionCodec())
 
     def additional_modules(self) -> tuple[GitModuleSource, ...]:
         return (self.registration_owner.module,)
 
-    def request(self, inputs: BindingProbeInputs, paths: tuple[Path, ...]) -> BindingProbeRequest:
-        owner = _imported_source(self.registration_owner.module, paths[2])
+    def request(self, inputs: BindingProbeInputs, paths: Mapping[GitModuleSource, Path], producer: GitModuleSource) -> BindingProbeRequest:
+        owner = _imported_source(self.registration_owner.module, paths[self.registration_owner.module])
+        origin = _imported_source(producer, paths[producer])
         return GeneratedBindingProbeRequest(
             **asdict(inputs),
-            producer_local=self.producer_local, export_local=self.export_local,
-            registration_local=self.registration_local,
+            **asdict(self.projection),
             registration_module=owner.module_name, registration_name=self.registration_owner.name,
             registration_source=owner.source, registration_sha256=owner.sha256,
+            producer_module=origin.module_name, producer_source=origin.source, producer_sha256=origin.sha256,
         )
 
 
@@ -133,7 +158,7 @@ class GitFactoryReturnBindingFamily(GitBindingWitnessFamily):
     and its real module globals; an arbitrary imported function is not a witness.
     """
 
-    def request(self, inputs: BindingProbeInputs, paths: tuple[Path, ...]) -> BindingProbeRequest:
+    def request(self, inputs: BindingProbeInputs, paths: Mapping[GitModuleSource, Path], producer: GitModuleSource) -> BindingProbeRequest:
         return FactoryReturnProbeRequest(**asdict(inputs))
 
 
@@ -159,18 +184,18 @@ class GitGeneratedBindingRuntime(CodemodPayloadRecord):
 
     @cached_property
     def observations_by_family(self) -> dict[
-        tuple[GitModuleSource, GitBindingWitnessFamily], tuple[GeneratedBindingObservation, ...]
+        tuple[GitModuleSource, GitBindingWitnessFamily, GitModuleSource], tuple[GeneratedBindingObservation, ...]
     ]:
         return {}
 
-    def observe(self, namespace: GitModuleSource, family: GitBindingWitnessFamily) -> tuple[GeneratedBindingObservation, ...]:
-        key = (namespace, family)
+    def observe(self, namespace: GitModuleSource, family: GitBindingWitnessFamily, producer: GitModuleSource) -> tuple[GeneratedBindingObservation, ...]:
+        key = (namespace, family, producer)
         if key not in self.observations_by_family:
-            self.observations_by_family[key] = self.observe_uncached(namespace, family)
+            self.observations_by_family[key] = self.observe_uncached(namespace, family, producer)
         return self.observations_by_family[key]
 
-    def observe_uncached(self, namespace: GitModuleSource, family: GitBindingWitnessFamily) -> tuple[GeneratedBindingObservation, ...]:
-        sources = family.sources(namespace)
+    def observe_uncached(self, namespace: GitModuleSource, family: GitBindingWitnessFamily, producer: GitModuleSource) -> tuple[GeneratedBindingObservation, ...]:
+        sources = family.sources(namespace, producer)
         self.require_private_workspace(tuple(source.repository for source in sources))
         workspace = Path(self.workspace).resolve()
         workspace.mkdir(parents=True, exist_ok=True)
@@ -178,7 +203,7 @@ class GitGeneratedBindingRuntime(CodemodPayloadRecord):
             root = Path(temporary)
             trees: dict[str, tuple[str, Path]] = {}
             import_roots: dict[str, None] = {}
-            materialized: list[Path] = []
+            materialized: dict[GitModuleSource, Path] = {}
             for source in sources:
                 previous = trees.get(source.repository)
                 if previous is None:
@@ -191,27 +216,23 @@ class GitGeneratedBindingRuntime(CodemodPayloadRecord):
                     if revision != source.revision:
                         raise ValueError("One binding witness cannot load two revisions of a repository")
                 import_roots[str(tree / source.import_root_relative())] = None
-                materialized.append(tree / source.path)
-            first_support = 2 + len(family.additional_modules())
-            first_initializer = first_support + len(family.support_modules)
+                materialized[source] = tree / source.path
             support = tuple(
-                _imported_source(source, path).argument()
-                for source, path in zip(
-                    family.support_modules, materialized[first_support:first_initializer], strict=True
-                )
+                _imported_source(source, materialized[source]).argument()
+                for source in family.support_modules
             ) + tuple(
-                _imported_source(item.declaration.module, path, (item.qualname,)).argument()
-                for item, path in zip(family.initializers, materialized[first_initializer:], strict=True)
+                _imported_source(item.declaration.module, materialized[item.declaration.module], (item.qualname,)).argument()
+                for item in family.initializers
             )
-            target = _imported_source(namespace, materialized[0])
-            generator = _imported_source(family.generator.module, materialized[1])
+            target = _imported_source(namespace, materialized[namespace])
+            generator = _imported_source(family.generator.module, materialized[family.generator.module])
             request = family.request(BindingProbeInputs(
                 module_name=target.module_name, module_source=target.source, module_sha256=target.sha256,
                 generator_module=generator.module_name, generator_qualname=family.generator.qualname,
                 generator_source=generator.source, generator_sha256=generator.sha256,
                 output_path=str(root / "observed-exports.csv"),
                 import_roots=tuple(import_roots), support_sources=support,
-            ), tuple(materialized))
+            ), materialized, producer)
             command = (self.python_executable, "-B", inspect.getfile(generated_binding_probe), *request.arguments())
             try:
                 RuntimeBuildSettings(command_timeout=self.timeout_seconds).run(command, cwd=root)
@@ -223,7 +244,7 @@ class GitGeneratedBindingRuntime(CodemodPayloadRecord):
             return GeneratedBindingObservation.read(Path(request.output_path))
 
 
-class GitObservedBindingSource(CodemodPayloadRecord, ABC):
+class GitObservedBindingSource(CodemodPayloadRecord):
     name: str
     family: GitBindingWitnessFamily
 
@@ -235,9 +256,13 @@ class GitObservedBindingSource(CodemodPayloadRecord, ABC):
     @abstractmethod
     def producer_name(self) -> str: ...
 
+    @property
+    @abstractmethod
+    def producer_module(self) -> GitModuleSource: ...
+
     def require_binding(self, runtime: GitGeneratedBindingRuntime) -> None:
         matches = tuple(
-            observation for observation in runtime.observe(self.module, self.family)
+            observation for observation in runtime.observe(self.module, self.family, self.producer_module)
             if observation.name == self.name and observation.producer_name == self.producer_name
         )
         if len(matches) != 1:
@@ -247,14 +272,19 @@ class GitObservedBindingSource(CodemodPayloadRecord, ABC):
             )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class GitGeneratedClassBindingSource(GitObservedBindingSource):
+    published_namespace: GitModuleSource = codemod_payload_field(PayloadRecordValueCodec(GitModuleSource))
     producer: GitDeclarationSource = codemod_payload_field(PayloadRecordValueCodec(GitDeclarationSource))
     family: GitGeneratedBindingFamily = codemod_payload_field(PayloadRecordValueCodec(GitGeneratedBindingFamily))
     name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
 
     @property
     def module(self) -> GitModuleSource:
+        return self.published_namespace
+
+    @property
+    def producer_module(self) -> GitModuleSource:
         return self.producer.module
 
     @property
@@ -275,6 +305,10 @@ class GitFactoryReturnBindingSource(GitObservedBindingSource):
     @property
     def producer_name(self) -> str:
         return self.family.generator.qualname
+
+    @property
+    def producer_module(self) -> GitModuleSource:
+        return self.family.generator.module
 
 
 class RecordedObservedBindingMove(CodemodPayloadRecord):

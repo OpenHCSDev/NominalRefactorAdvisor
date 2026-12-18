@@ -18,7 +18,7 @@ from dataclasses import asdict, dataclass, field, fields
 from functools import cached_property
 from pathlib import Path
 from types import CodeType, FrameType, FunctionType, ModuleType
-from typing import ClassVar, cast
+from typing import cast
 
 
 def require_source(module: ModuleType, source: str, sha256: str) -> None:
@@ -61,14 +61,20 @@ class ImportedModuleSource:
 
 
 @dataclass(frozen=True, kw_only=True)
-class BindingProbeInputs:
+class GenerationIdentity:
+    """The published namespace and immutable generator shared by request and result."""
+
     module_name: str
+    generator_qualname: str
+    generator_sha256: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class BindingProbeInputs(GenerationIdentity):
     module_source: str
     module_sha256: str
     generator_module: str
-    generator_qualname: str
     generator_source: str
-    generator_sha256: str
     output_path: str
     import_roots: tuple[str, ...] = field(metadata={"nargs": "+"})
     support_sources: tuple[str, ...] = field(metadata={"nargs": "*"})
@@ -77,12 +83,6 @@ class BindingProbeInputs:
 @dataclass(frozen=True, kw_only=True)
 class BindingProbeRequest(BindingProbeInputs, ABC):
     """A worker protocol member owning its observer and argument schema."""
-
-    members: ClassVar[dict[str, type[BindingProbeRequest]]] = {}
-
-    def __init_subclass__(cls, **kwargs: object) -> None:
-        super().__init_subclass__(**kwargs)
-        BindingProbeRequest.members[cls.__name__] = cls
 
     def arguments(self) -> tuple[str, ...]:
         arguments: list[str] = [type(self).__name__]
@@ -97,7 +97,7 @@ class BindingProbeRequest(BindingProbeInputs, ABC):
 
     @classmethod
     def from_arguments(cls) -> BindingProbeRequest:
-        member = cls.members[sys.argv[1]]
+        member = {member.__name__: member for member in cls.__subclasses__()}[sys.argv[1]]
         parser = argparse.ArgumentParser(description=__doc__)
         for declaration in fields(member):
             parser.add_argument(
@@ -115,14 +115,23 @@ class BindingProbeRequest(BindingProbeInputs, ABC):
 
 
 @dataclass(frozen=True, kw_only=True)
-class GeneratedBindingProbeRequest(BindingProbeRequest):
+class ClassFrameProjection:
+    """Names selecting producer, export and registration objects in one frame."""
+
     producer_local: str
     export_local: str
     registration_local: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class GeneratedBindingProbeRequest(BindingProbeRequest, ClassFrameProjection):
     registration_module: str
     registration_name: str
     registration_source: str
     registration_sha256: str
+    producer_module: str
+    producer_source: str
+    producer_sha256: str
 
     def execute(self) -> tuple[GeneratedBindingObservation, ...]:
         return GeneratedBindingProbe(self).run()
@@ -134,15 +143,17 @@ class FactoryReturnProbeRequest(BindingProbeRequest):
         return FactoryReturnProbe(self).run()
 
 
-@dataclass(frozen=True)
-class GeneratedBindingObservation:
+@dataclass(frozen=True, kw_only=True)
+class GeneratedBindingObservation(GenerationIdentity):
     """A final namespace binding connected to its observed source producer."""
 
-    module_name: str
     name: str
     producer_name: str
-    generator_qualname: str
-    generator_sha256: str
+
+    @classmethod
+    def from_request(cls, request: BindingProbeInputs, name: str, producer: str) -> GeneratedBindingObservation:
+        context = {item.name: getattr(request, item.name) for item in fields(GenerationIdentity)}
+        return cls(**context, name=name, producer_name=producer)
 
     @classmethod
     def read(cls, path: Path) -> tuple[GeneratedBindingObservation, ...]:
@@ -228,27 +239,19 @@ class BindingProbe[RequestT: BindingProbeRequest](ABC):
             raise ValueError("No final namespace exports have the recorded generation witness")
         return observations
 
-    def observation(self, module: ModuleType, name: str, producer: str) -> GeneratedBindingObservation:
-        return GeneratedBindingObservation(
-            module.__name__, name, producer,
-            self.request.generator_qualname, self.request.generator_sha256,
-        )
-
-
 @dataclass(frozen=True)
 class _CapturedClassExport:
     producer: type
     exported: type
     registration: type
 
-    def belongs_to(self, request: GeneratedBindingProbeRequest, module: ModuleType) -> bool:
-        namespace = vars(module)
+    def belongs_to(self, request: GeneratedBindingProbeRequest) -> bool:
+        origin = vars(sys.modules[request.producer_module])
         return (
-            self.producer.__module__ == request.module_name
+            self.producer.__module__ == request.producer_module
             and self.registration.__module__ == request.registration_module
             and self.registration.__qualname__ == request.registration_name
-            and namespace.get(self.exported.__name__) is self.exported
-            and namespace.get(self.producer.__name__) is self.producer
+            and origin.get(self.producer.__name__) is self.producer
         )
 
 
@@ -269,6 +272,7 @@ class GeneratedBindingProbe(BindingProbe[GeneratedBindingProbeRequest]):
 
     def load_namespace(self) -> ModuleType:
         importlib.import_module(self.request.registration_module)
+        importlib.import_module(self.request.producer_module)
         return super().load_namespace()
 
     def require_inputs(self) -> None:
@@ -277,19 +281,23 @@ class GeneratedBindingProbe(BindingProbe[GeneratedBindingProbeRequest]):
             sys.modules[self.request.registration_module],
             self.request.registration_source, self.request.registration_sha256,
         )
+        require_source(
+            sys.modules[self.request.producer_module],
+            self.request.producer_source, self.request.producer_sha256,
+        )
 
     def observations(self, module: ModuleType) -> tuple[GeneratedBindingObservation, ...]:
-        captures: dict[str, _CapturedClassExport] = {}
+        captures: dict[int, _CapturedClassExport] = {}
         for capture in self.captured:
-            if not capture.belongs_to(self.request, module):
+            if not capture.belongs_to(self.request):
                 continue
-            name = capture.exported.__name__
-            previous = captures.setdefault(name, capture)
+            previous = captures.setdefault(id(capture.exported), capture)
             if previous.producer is not capture.producer:
-                raise ValueError(f"Generator produced ambiguous source producers for {name}")
+                raise ValueError("One generated object has ambiguous source producers")
         return tuple(
-            self.observation(module, name, captures[name].producer.__qualname__)
-            for name in sorted(captures)
+            GeneratedBindingObservation.from_request(self.request, name, captures[id(value)].producer.__qualname__)
+            for name, value in sorted(vars(module).items())
+            if id(value) in captures
         )
 
 
@@ -311,7 +319,7 @@ class FactoryReturnProbe(BindingProbe[FactoryReturnProbeRequest]):
 
     def observations(self, module: ModuleType) -> tuple[GeneratedBindingObservation, ...]:
         return tuple(
-            self.observation(module, name, self.request.generator_qualname)
+            GeneratedBindingObservation.from_request(self.request, name, self.request.generator_qualname)
             for name, value in sorted(vars(module).items())
             if id(value) in self.captured
         )

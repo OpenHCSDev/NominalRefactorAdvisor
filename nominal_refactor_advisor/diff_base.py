@@ -1110,7 +1110,7 @@ def _measure_changed_modules(
 
 
 @dataclass(frozen=True)
-class StructuralCouplingDelta(CodeSizeDelta, DataclassJsonReport):
+class StructuralCouplingDelta(CodeSizeDelta):
     """Honest structural-coupling deltas on changed files alongside NEW/GONE counts."""
 
     none_check_delta: int = 0

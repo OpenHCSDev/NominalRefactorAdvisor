@@ -35,7 +35,7 @@ def main() -> None:
         "_with_callable_metadata",
     ))
     runtime = GitGeneratedBindingRuntime(args.python, args.workspace)
-    observed = runtime.observe(after, after_family)
+    observed = runtime.observe(after, after_family, after_family.generator.module)
     print("Observed destination family:", observed, flush=True)
     moves = tuple(RecordedGitFactoryReturnMove(
         GitFactoryReturnBindingSource(before, before_family, item.name),

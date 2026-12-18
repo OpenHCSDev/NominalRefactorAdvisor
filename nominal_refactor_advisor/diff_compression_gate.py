@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from nominal_refactor_advisor.report_text import LineReport
+
 import ast
 import subprocess
 import tomllib
@@ -279,7 +281,7 @@ class RepoProdLocDelta(DataclassJsonReport):
 
 
 @dataclass(frozen=True)
-class CrossRepoProdNetLoc(DataclassJsonReport):
+class CrossRepoProdNetLoc(DataclassJsonReport, LineReport):
     """Combined production Python net LOC across primary repo and `--with` sibling repos."""
 
     primary_loc_delta: int
@@ -416,7 +418,7 @@ def compute_cross_repo_prod_net_loc(
 
 
 @dataclass(frozen=True, slots=True)
-class CompressionGateVerdict(DataclassJsonReport):
+class CompressionGateVerdict(DataclassJsonReport, LineReport):
     """Result of evaluating ``--require-compression`` / ``--min-net-reduction``."""
 
     passed: bool
@@ -702,7 +704,7 @@ class AutoFixPlanCoverage(DataclassJsonReport):
 
 
 @dataclass(frozen=True)
-class YieldGateVerdict(DataclassJsonReport):
+class YieldGateVerdict(DataclassJsonReport, LineReport):
     """Hard gate enforcing --min-gone or --drain-plan batch yield floors."""
 
     passed: bool

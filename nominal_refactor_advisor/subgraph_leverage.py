@@ -8,6 +8,8 @@ CompactClassFamilyIndex, and SymbolDependencyGraph:
 
 from __future__ import annotations
 
+from nominal_refactor_advisor.report_text import HeadlineReport
+
 from collections.abc import Mapping
 from nominal_refactor_advisor.stratum_contract import StratumGraph
 
@@ -80,7 +82,7 @@ def _graph_maps(
 
 
 @dataclass(frozen=True)
-class CoRelocationCluster(DataclassJsonReport):
+class CoRelocationCluster(DataclassJsonReport, HeadlineReport):
     """Closed sibling cluster left behind in source_package after moving modules to target_package."""
 
     source_package: str
@@ -508,7 +510,7 @@ def _collect_indirection_seams(tree: ast.Module) -> tuple[set[str], set[str]]:
 
 
 @dataclass(frozen=True)
-class SeamGrowthComparison(DataclassJsonReport):
+class SeamGrowthComparison(DataclassJsonReport, HeadlineReport):
     """Flags diffs that cut import edges by adding indirection seams instead of relocating."""
 
     caller_path: str

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from nominal_refactor_advisor.codemod import (
     GitDeclarationSource,
+    ClassFrameProjection,
     GitGeneratedBindingFamily,
     GitGeneratedBindingRuntime,
     GitGeneratedClassBindingSource,
@@ -46,7 +47,9 @@ def main() -> None:
         return GitGeneratedBindingFamily(
             generator=GitGeneratorFunction(generator_module, scope),
             registration_owner=GitDeclarationSource(owner, "GlobalPipelineConfig"),
-            producer_local=producer, export_local=exported, registration_local=registration,
+            projection=ClassFrameProjection(
+                producer_local=producer, export_local=exported, registration_local=registration,
+            ),
             support_modules=supports,
         )
 
@@ -64,8 +67,14 @@ def main() -> None:
         before_family = family(before, scope, producer_local, export_local, registration_local, (support,))
         after_family = family(after_root, scope, producer_local, export_local, registration_local)
         moves.append(RecordedGitGeneratedClassMove(
-            GitGeneratedClassBindingSource(GitDeclarationSource(before, producer), before_family, name),
-            GitGeneratedClassBindingSource(GitDeclarationSource(destination, producer), after_family, name),
+            GitGeneratedClassBindingSource(
+                producer=GitDeclarationSource(before, producer), family=before_family,
+                name=name, published_namespace=before,
+            ),
+            GitGeneratedClassBindingSource(
+                producer=GitDeclarationSource(destination, producer), family=after_family,
+                name=name, published_namespace=destination,
+            ),
         ))
     result = run_codemod(
         ReconcileGitGeneratedClassImportsOperation(
