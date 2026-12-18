@@ -77,8 +77,13 @@ from nominal_refactor_advisor.ast_tools import (
 from nominal_refactor_advisor.class_body import ProvedClassBodyDeclaration
 from nominal_refactor_advisor.class_index import (
     PER_CLASS_NAMES,
+    BoundNominalReference,
     ClassBodyDeclarationKind,
+    CompactClassFamilyIndex,
+    CompactDataclassFieldRole,
     CompactIndexedClass,
+    CompactNominalBinding,
+    CompactNominalBindingKind,
     module_import_aliases,
     native_identity,
 )
@@ -3158,6 +3163,110 @@ class ComposedAncestry:
         )
         return tuple(ancestry.values())
 
+    @cached_property
+    def construction_index(self) -> CompactClassFamilyIndex:
+        """Project the composed declarations through the existing constructor index."""
+
+        original = self.c3.class_index
+        declaration = self.composer.facts
+        owners = tuple(owner.symbol for owner in self.owners)
+        references = tuple(
+            BoundNominalReference(
+                (owner.name,),
+                CompactNominalBinding(
+                    owner.symbol, CompactNominalBindingKind.LOCAL_DECLARATION
+                ),
+            )
+            for owner in self.owners
+        )
+        facet = declaration.dataclass_declaration.require_standard(
+            "Composed construction requires a standard dataclass"
+        )
+        projected = replace(
+            declaration,
+            declared_base_names=(*owners, *declaration.declared_base_names),
+            base_references=(*references, *declaration.base_references),
+            resolved_base_symbols=(*owners, *declaration.resolved_base_symbols),
+            direct_base_count=len(owners) + declaration.direct_base_count,
+            base_key_type_names=(
+                *(None for _owner in owners), *declaration.base_key_type_names
+            ),
+            subscripted_base_positions=tuple(
+                position + len(owners) for position in declaration.subscripted_base_positions
+            ),
+            dataclass_declaration=replace(
+                facet,
+                fields=tuple(
+                    field for field in facet.fields if field.name not in self.deleted
+                ),
+            ),
+        )
+        return CompactClassFamilyIndex(
+            {**original.classes_by_symbol, declaration.symbol: projected}
+        )
+
+    def preserves_construction(self) -> bool:
+        """Keep positional binding when only inert keyword-only fields move.
+
+        The normal constructor authority checks every descendant, including
+        field overrides. InitVar order and default-factory execution must not
+        change merely because a class's stored field order changes.
+        """
+
+        original = self.c3.class_index
+        if any(
+            field.name in self.deleted
+            and field.role is CompactDataclassFieldRole.KEYWORD_ONLY_SENTINEL
+            for field in self.composer.facts.dataclass_declaration.fields
+        ):
+            return False
+        projected = self.construction_index
+        family = (
+            self.composer.symbol,
+            *original.descendant_symbols(self.composer.symbol),
+        )
+        for symbol in family:
+            before_mro = original.declared_mro_type(symbol)
+            after_mro = projected.declared_mro_type(symbol)
+            if before_mro is None or after_mro is None:
+                return False
+            before = original.dataclass_fields(before_mro)
+            after = projected.dataclass_fields(after_mro)
+            if {
+                name: (field.role, field.binding) for name, field in before.items()
+            } != {
+                name: (field.role, field.binding) for name, field in after.items()
+            }:
+                return False
+            if proved_construction_parameters(
+                self.snapshot, symbol
+            ) != projected.construction_parameters(symbol):
+                return False
+            if tuple(
+                name
+                for name, field in before.items()
+                if field.role is CompactDataclassFieldRole.INIT_ONLY
+            ) != tuple(
+                name
+                for name, field in after.items()
+                if field.role is CompactDataclassFieldRole.INIT_ONLY
+            ):
+                return False
+            for name in self.deleted:
+                field = before.get(name)
+                if field is None:
+                    continue
+                if field.binds_by_position(symbol):
+                    return False
+                call = field.declaration_call
+                if call is not None and (
+                    call.callee != "dataclasses.field"
+                    or call.splats
+                    or "default_factory" in call.keywords
+                ):
+                    return False
+        return True
+
     def require_super_lookups(
         self,
         subject_qualname: str,
@@ -3521,6 +3630,9 @@ class ClassComposition:
             (self.owner,),
             owner_fields,
         ):
+            return None
+        if self.composed.preserves_construction():
+            KeywordOnlyComposition(self.snapshot, restating).require_field_order_safety()
             return None
         if self.owner.option("kw_only") != "True":
             raise NeedsInput(
@@ -4193,6 +4305,15 @@ class KeywordOnlyComposition:
         )
 
     def require(self) -> None:
+        self.require_field_order_safety()
+        ClassReferenceSites(
+            self.snapshot, frozenset(self.family)
+        ).require_keyword_construction()
+        require_no_positional_self_construction(self.snapshot, self.family)
+
+    def require_field_order_safety(self) -> None:
+        """Field ordering remains unobserved even when constructor binding stays intact."""
+
         for symbol in self.family:
             member = OverlapClass.for_symbol(self.snapshot, symbol)
             if member.option("order") == "True":
@@ -4201,10 +4322,6 @@ class KeywordOnlyComposition:
                 raise NeedsInput(
                     f"`{member.qualname}` declares its own construction surface", NeededInput.PROOF
                 )
-        ClassReferenceSites(
-            self.snapshot, frozenset(self.family)
-        ).require_keyword_construction()
-        require_no_positional_self_construction(self.snapshot, self.family)
         self.require_no_field_order_digest()
         self.snapshot.class_overlap_verdicts.field_order_reads.require_unread((self.composer.symbol,))
 
