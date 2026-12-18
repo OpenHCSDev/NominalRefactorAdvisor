@@ -79,6 +79,7 @@ class AdmissionLane(ABC):
     """Scheduling lane owning slot pool, channel isolation, RAM reserve, and queue priority."""
 
     lane_name: ClassVar[str]
+    local_lock_name: ClassVar[str] = "heavy-run.lock"
     priority: ClassVar[int]
     max_jobs: ClassVar[int]
     reserve_share: ClassVar[float]
@@ -234,11 +235,12 @@ class CodemodFastLane(IsolatedWorktreeLane):
     """
 
     lane_name: ClassVar[str] = "codemod-fast"
+    local_lock_name: ClassVar[str] = "heavy-run-codemod.lock"
     channel_prefix: ClassVar[str] = "codemod"
     max_jobs: ClassVar[int] = 2
     reserve_share: ClassVar[float] = 0.12
     min_reserve_kib: ClassVar[int] = HostMemory.emergency_floor_cap_kib
-    max_forecast_kib: ClassVar[int] = 1_310_720
+    max_forecast_kib: ClassVar[int] = 1_835_008
     cold_fallback_cap_kib: ClassVar[int] = 524_288
     cold_base_kib: ClassVar[int] = 262_144
     cold_per_module_kib: ClassVar[int] = 1_280
