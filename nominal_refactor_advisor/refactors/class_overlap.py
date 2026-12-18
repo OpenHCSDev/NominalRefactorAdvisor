@@ -1219,11 +1219,7 @@ class ClassReferenceSite:
     def enclosing_statement(self) -> ast.stmt:
         """The statement in the same parsed source that contains this read."""
 
-        node: ast.AST = self.node
-        parents = self.source.parsed_module.syntax_index.parent_by_node
-        while not isinstance(node, ast.stmt):
-            node = parents[node]
-        return node
+        return self.source.parsed_module.syntax_index.enclosing_statement(self.node)
 
 
 @dataclass(frozen=True)

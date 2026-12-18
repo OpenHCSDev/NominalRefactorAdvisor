@@ -5834,6 +5834,21 @@ class ModuleSyntaxIndex:
         return frozenset(self.depth_first_nodes)
 
     @cached_property
+    def statement_nodes(self) -> frozenset[ast.stmt]:
+        """Statement membership shared by enclosing-statement queries."""
+
+        return frozenset(self.instances_of(ast.stmt))
+
+    def enclosing_statement(self, node: ast.AST) -> ast.stmt:
+        """The nearest statement containing a node from this indexed tree."""
+
+        statements = self.statement_nodes
+        parents = self.parent_by_node
+        while node not in statements:
+            node = parents[node]
+        return cast(ast.stmt, node)
+
+    @cached_property
     def named_scope_children(
         self,
     ) -> dict[ast.AST, tuple[ast.ClassDef | FunctionDefinitionNode, ...]]:
