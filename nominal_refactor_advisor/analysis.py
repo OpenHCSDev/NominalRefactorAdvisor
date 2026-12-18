@@ -299,6 +299,13 @@ def _family_retirement_schedule[DetectorItemT](
     return ordered, retire_by_index
 
 
+def _is_large_serial_prewarm(
+    modules: Sequence[ParsedModule],
+    analysis_workers: int,
+) -> bool:
+    return analysis_workers <= 1 and len(modules) >= 128
+
+
 def _prewarm_compact_families(
     modules: Sequence[ParsedModule],
     families: tuple[type[CollectedFamily], ...],
@@ -307,6 +314,8 @@ def _prewarm_compact_families(
     """Collect missing default compact family batches once across `modules`."""
 
     if not families or not modules:
+        return
+    if len(families) > 1 and _is_large_serial_prewarm(modules, analysis_workers):
         return
     CollectedFamilyCacheContext.preload_families_batches(modules, families)
     tasks: list[tuple[int, tuple[type[CollectedFamily], ...]]] = []
