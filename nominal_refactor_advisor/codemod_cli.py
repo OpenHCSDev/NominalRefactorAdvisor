@@ -2060,6 +2060,41 @@ def rename_top_level_operation(
     )
 
 
+class _FunctionLocalImportPresenceVisitor(ast.NodeVisitor):
+    """Detect whether a module contains any import statement inside a function body."""
+
+    def __init__(self) -> None:
+        self._function_depth = 0
+        self.found = False
+
+    def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        if self.found:
+            return
+        self._function_depth += 1
+        self.generic_visit(node)
+        self._function_depth -= 1
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._visit_function(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._visit_function(node)
+
+    def visit_Import(self, node: ast.Import) -> None:
+        if self._function_depth > 0:
+            self.found = True
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        if self._function_depth > 0:
+            self.found = True
+
+
+def _module_has_function_local_import(module_node: ast.Module) -> bool:
+    visitor = _FunctionLocalImportPresenceVisitor()
+    visitor.visit(module_node)
+    return visitor.found
+
+
 def promote_guarded_import_operations(
     source_path: str | Path,
     snapshot: CodemodSourceSnapshot | Path | str | None = None,
@@ -2086,6 +2121,14 @@ def promote_guarded_import_operations(
         module = ImportFromModuleName.from_node(cast(ast.ImportFrom, statement)).source
         names_by_module.setdefault(module, []).extend(alias.name for alias in statement.names)
     if not names_by_module:
+        if _module_has_function_local_import(module_node):
+            raise NeedsInput(
+                f"{resolved} has no `if TYPE_CHECKING:` guarded `from ... import` to promote, "
+                "but has function-local imports; use `promote_local_import_operations(...)` / "
+                "`PromoteLocalImportsOperation` (`nra codemod promote-local-imports`) for "
+                "cycle-checked local-import promotion",
+                NeededInput.SOURCE_CHANGE,
+            )
         raise NeedsInput(f"{resolved} has no guarded `from ... import` to promote", NeededInput.SOURCE_CHANGE)
     return tuple(
         PromoteGuardedImportOperation(
@@ -2094,6 +2137,24 @@ def promote_guarded_import_operations(
             import_names=tuple(names),
         )
         for module, names in names_by_module.items()
+    )
+
+
+def promote_local_import_operations(
+    source_path: str | Path,
+    snapshot: CodemodSourceSnapshot | Path | str | None = None,
+    *,
+    only: Iterable[str] = (),
+) -> tuple[PromoteLocalImportsOperation, ...]:
+    """Cycle-checked promotion of unconditional function-local imports to module top."""
+
+    del snapshot
+    resolved = _resolved_posix(source_path)
+    return (
+        PromoteLocalImportsOperation(
+            target=SourceRewriteTarget(file_path=resolved),
+            only=tuple(only),
+        ),
     )
 
 

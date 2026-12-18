@@ -2349,6 +2349,21 @@ class PatternId(IntEnum):
         ),
     )
 
+    MRO_DISPATCH_INCOMPATIBLE_HANDLER_RETURN = _pattern(
+        stable_id=178,
+        display_name="MroDispatch @handles Handler Returns Incompatible Type",
+        required_relation=(
+            "A class inheriting MroDispatch whose dispatch() loop is called enforces "
+            "MroDispatch.replace_value: every @handles(EventType) handler must return "
+            "None, self.DISCARD, or an instance preserving the handled event type "
+            "(BOUND-7 / IMPL-10)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.FAIL_LOUD_CONTRACTS,
+            CapabilityTag.NOMINAL_IDENTITY,
+        ),
+    )
+
     is_micro_split: bool
 
     def __new__(
