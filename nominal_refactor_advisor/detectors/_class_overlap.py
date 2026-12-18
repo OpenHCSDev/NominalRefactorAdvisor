@@ -547,10 +547,29 @@ class ClassOverlapDetectorABC(
         restating = ", ".join(
             f"`{indexed_class.qualname}`" for indexed_class in candidate.restating_classes
         )
+        inherited = tuple(
+            name for name in candidate.shared_names if name in candidate.inherited_names
+        )
+        if inherited:
+            owned = candidate.owned_shared_names
+            if owned:
+                declarations_summary = (
+                    f"{len(owned)} direct declaration(s) of `{candidate.owner.qualname}` "
+                    f"({', '.join(owned)}) plus {len(inherited)} inherited ({', '.join(inherited)})"
+                )
+            else:
+                declarations_summary = (
+                    f"{len(inherited)} inherited declaration(s) of `{candidate.owner.qualname}` "
+                    f"({', '.join(inherited)})"
+                )
+        else:
+            declarations_summary = (
+                f"{len(candidate.overlap.shared)} declaration(s) "
+                f"of `{candidate.owner.qualname}` ({', '.join(candidate.shared_names)})"
+            )
         return self.build_finding(
             (
-                f"{restating} restate {len(candidate.overlap.shared)} declaration(s) "
-                f"of `{candidate.owner.qualname}` ({', '.join(candidate.shared_names)}); "
+                f"{restating} restate {declarations_summary}; "
                 f"concept score {candidate.confidence:.2f} (uncalibrated) from: "
                 f"{concept}. Move {candidate.move.value}: "
                 + (f"refused: {refusals}." if refusals else "permitted.")

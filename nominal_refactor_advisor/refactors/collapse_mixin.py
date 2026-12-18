@@ -464,6 +464,31 @@ def _is_abstractmethod_stmt(stmt: ast.stmt) -> bool:
     return False
 
 
+def _attached_comment_start_line(
+    src_lines: list[str],
+    stmt: ast.stmt,
+    *,
+    min_line: int,
+) -> int:
+    """Walk backwards from `stmt` over contiguous `#` comment lines at the same indent."""
+    start_line = statement_start_line(stmt)
+    if start_line <= min_line or start_line > len(src_lines):
+        return start_line
+    stmt_line = src_lines[start_line - 1]
+    stmt_indent = len(stmt_line) - len(stmt_line.lstrip(" "))
+    cursor = start_line - 1
+    while cursor >= min_line:
+        candidate = src_lines[cursor - 1]
+        stripped = candidate.lstrip(" ")
+        if not stripped.startswith("#"):
+            break
+        if len(candidate) - len(stripped) != stmt_indent:
+            break
+        start_line = cursor
+        cursor -= 1
+    return start_line
+
+
 def _extract_mixin_member_lines(
     mixin_node: ast.ClassDef,
     mixin_source: str,
@@ -484,7 +509,11 @@ def _extract_mixin_member_lines(
             src_lines[lineno - 1] = updated
     field_blocks: list[list[str]] = []
     other_blocks: list[list[str]] = []
+    prev_end_line = mixin_node.lineno
     for idx, stmt in enumerate(mixin_node.body):
+        stmt_end_line = stmt.end_lineno or stmt.lineno
+        min_comment_line = prev_end_line + 1
+        prev_end_line = max(prev_end_line, stmt_end_line)
         if _is_docstring_or_pass(stmt, idx) or _is_empty_slots_stmt(stmt):
             continue
         name = _statement_name(stmt)
@@ -496,8 +525,8 @@ def _extract_mixin_member_lines(
                 continue
             if name in inherited_concrete_methods and _is_abstractmethod_stmt(stmt):
                 continue
-        start_line = statement_start_line(stmt)
-        end_line = stmt.end_lineno or stmt.lineno
+        start_line = _attached_comment_start_line(src_lines, stmt, min_line=min_comment_line)
+        end_line = stmt_end_line
         reindented = reindent_source_lines(src_lines[start_line - 1 : end_line], owner_indent)
         if not reindented:
             continue
