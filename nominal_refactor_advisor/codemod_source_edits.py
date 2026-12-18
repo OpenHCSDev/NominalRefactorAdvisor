@@ -1847,8 +1847,13 @@ class SourceTextReplacement(CodemodPayloadRecord):
             match_count += 1
             search_offset = candidate_offset + 1
         if match_count != 1:
+            excerpt = (
+                self.old_source
+                if len(self.old_source) <= 120
+                else f"{self.old_source[:117]}..."
+            )
             raise ValueError(
-                f"Expected exactly one match for source text in {subject!r}; "
+                f"Expected exactly one match for source text {excerpt!r} in {subject!r}; "
                 f"found {match_count}"
             )
         return match_offset

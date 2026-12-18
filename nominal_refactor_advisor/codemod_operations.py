@@ -114,7 +114,15 @@ class RefactorRecipeOperation(
             plan_item_declaration=type(self).__name__,
             plan_item_index=plan_item_index,
         )
-        return tuple(edit.with_origin(origin) for edit in self.source_edits(context))
+        try:
+            edits = self.source_edits(context)
+        except ValueError as error:
+            rationale_note = f", rationale={self.rationale!r}" if self.rationale else ""
+            raise ValueError(
+                f"recipe {recipe_id!r} op[{plan_item_index}] "
+                f"({type(self).__name__}{rationale_note}): {error}"
+            ) from error
+        return tuple(edit.with_origin(origin) for edit in edits)
 
     def preflight_reports(
         self,
