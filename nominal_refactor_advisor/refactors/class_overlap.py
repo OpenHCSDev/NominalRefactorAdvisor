@@ -1219,6 +1219,16 @@ class ClassReferenceSite:
     def location(self) -> str:
         return f"{self.file_path}:{self.source.line_of(self.node)}"
 
+    @property
+    def enclosing_statement(self) -> ast.stmt:
+        """The statement in the same parsed source that contains this read."""
+
+        node: ast.AST = self.node
+        parents = self.source.parsed_module.syntax_index.parent_by_node
+        while not isinstance(node, ast.stmt):
+            node = parents[node]
+        return node
+
 
 @dataclass(frozen=True)
 class KeywordBinders:
@@ -2122,7 +2132,11 @@ class ClassReferenceSites:
             raise NeedsInput(
                 f"{site.location} passes `{ast.unparse(site.node)}` on as a value"
                 + ("" if received is None else f" to `{ast.unparse(received[0].func)}`")
-                + "; how its callers bind fields is unproved", NeededInput.PROOF
+                + "; how its callers bind fields is unproved\n"
+                + f"Location basis: codemod source snapshot {self.snapshot.source_state_id}; "
+                + "the line refers to staged source, not a live-file lookup.\n"
+                + f"Enclosing statement: {ast.unparse(site.enclosing_statement)}",
+                NeededInput.PROOF,
             )
 
 
