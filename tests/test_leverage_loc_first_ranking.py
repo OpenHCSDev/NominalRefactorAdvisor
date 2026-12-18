@@ -164,6 +164,19 @@ def test_architectural_generators_and_bypass_nominal_tax(tmp_path: Path, capsys)
         )
     (sub_a / "records.py").write_text("\n".join(family_lines), encoding="utf-8")
 
+    # External nominal consumers for 4 of the thin leaves (type_test + cross-module reference)
+    (sub_b / "consumer.py").write_text(
+        """from pkg.alpha.records import LeafRecord0, LeafRecord1, LeafRecord2, LeafRecord3
+
+def check_record(obj: object) -> bool:
+    return isinstance(obj, (LeafRecord0, LeafRecord1))
+
+def keep_types() -> tuple[type, type]:
+    return (LeafRecord2, LeafRecord3)
+""",
+        encoding="utf-8",
+    )
+
     # Cross-layer unrooted contracts across pkg/alpha and pkg/beta
     for idx, folder in enumerate((sub_a, sub_b)):
         for j in range(2):
@@ -202,6 +215,10 @@ def test_architectural_generators_and_bypass_nominal_tax(tmp_path: Path, capsys)
     assert family_gen["class_count"] >= 20
     assert family_gen["estimated_loc"] >= 120
     assert "nra query mro pkg.alpha.records.RecordBase" in family_gen["next_command"]
+    assert "w/ 0 ext nominal use" in text_out
+    assert family_gen["nominal_contract_leaf_count"] >= 4
+    assert family_gen["zero_nominal_leaf_count"] >= 10
+    assert family_gen["zero_nominal_leaf_loc"] >= 80
 
     bypass_roots = payload["impl13_bypasses"]["roots"]
     assert any(
@@ -209,6 +226,8 @@ def test_architectural_generators_and_bypass_nominal_tax(tmp_path: Path, capsys)
         and r["subclass_count"] >= 20
         and r["thin_leaf_count"] >= 15
         and r["thin_leaf_loc"] >= 120
+        and r["zero_nominal_leaf_count"] >= 10
+        and r["nominal_contract_leaf_count"] >= 4
         for r in bypass_roots
     )
 
