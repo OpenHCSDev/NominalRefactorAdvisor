@@ -1537,6 +1537,12 @@ class CompactDataclassFieldRole(StrEnum):
         return self is CompactDataclassFieldRole.KEYWORD_ONLY_SENTINEL
 
     @property
+    def is_init_only(self) -> bool:
+        """Whether this field is an InitVar rather than stored instance state."""
+
+        return self is CompactDataclassFieldRole.INIT_ONLY
+
+    @property
     def has_known_field_position(self) -> bool:
         """Whether this member's place in the dataclass field order is known.
 
@@ -3638,6 +3644,59 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
     """Repository inheritance graph reconstructed from compact declarations."""
 
     _has_duplicate_symbols: bool = field(default=False, repr=False, compare=False)
+
+    def with_composed_dataclass(
+        self,
+        composer_symbol: str,
+        owner_symbols: tuple[str, ...],
+        removed_fields: frozenset[str],
+    ) -> Self:
+        """Project inherited field owners without changing the composer's decorator.
+
+        This is a declaration projection, not a construction proof. Callers
+        still compare constructor binding and establish that field order is
+        unobserved before applying the corresponding source edits.
+        """
+
+        declaration = self.classes_by_symbol[composer_symbol]
+        references = tuple(
+            BoundNominalReference(
+                (self.classes_by_symbol[symbol].simple_name,),
+                CompactNominalBinding(
+                    symbol, CompactNominalBindingKind.LOCAL_DECLARATION
+                ),
+            )
+            for symbol in owner_symbols
+        )
+        facet = declaration.dataclass_declaration.require_standard(
+            "Composed construction requires a standard dataclass"
+        )
+        projected = replace(
+            declaration,
+            declared_base_names=(*owner_symbols, *declaration.declared_base_names),
+            base_references=(*references, *declaration.base_references),
+            resolved_base_symbols=(
+                *owner_symbols, *declaration.resolved_base_symbols
+            ),
+            direct_base_count=len(owner_symbols) + declaration.direct_base_count,
+            base_key_type_names=(
+                *(None for _owner in owner_symbols), *declaration.base_key_type_names
+            ),
+            subscripted_base_positions=tuple(
+                position + len(owner_symbols)
+                for position in declaration.subscripted_base_positions
+            ),
+            dataclass_declaration=replace(
+                facet,
+                fields=tuple(
+                    field for field in facet.fields if field.name not in removed_fields
+                ),
+            ),
+        )
+        return replace(
+            self,
+            classes_by_symbol={**self.classes_by_symbol, composer_symbol: projected},
+        )
 
     @cached_property
     def creation(self) -> ClassCreationOrderProof:
