@@ -7,11 +7,14 @@ selected application runtime. This is observation, not a provider sandbox.
 from __future__ import annotations
 
 import argparse
+import ast
+import __future__
 import csv
 import hashlib
 import importlib
 import inspect
 import json
+import os
 import sys
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass, field, fields
@@ -141,6 +144,25 @@ class GeneratedBindingProbeRequest(BindingProbeRequest, ClassFrameProjection):
 class FactoryReturnProbeRequest(BindingProbeRequest):
     def execute(self) -> tuple[GeneratedBindingObservation, ...]:
         return FactoryReturnProbe(self).run()
+
+
+@dataclass(frozen=True, kw_only=True)
+class LoadedSourceProbeRequest(BindingProbeRequest):
+    """A declared function loaded from captured source into a lazy namespace."""
+
+    source_file: str
+    source_sha256: str
+    source_name: str
+    source_local: str
+    namespace_local: str
+    directory_module: str
+    directory_factory: str
+    directory_source: str
+    directory_sha256: str
+    directory_attribute: str
+
+    def execute(self) -> tuple[GeneratedBindingObservation, ...]:
+        return LoadedSourceProbe(self).run()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -323,6 +345,128 @@ class FactoryReturnProbe(BindingProbe[FactoryReturnProbeRequest]):
             for name, value in sorted(vars(module).items())
             if id(value) in self.captured
         )
+
+
+@dataclass
+class LoadedSourceProbe(BindingProbe[LoadedSourceProbeRequest]):
+    """Observe actual source execution and the final published function identity.
+
+    A private standard user-data environment supplies the captured input file.
+    No registration request is replayed and no caller's persisted file is changed.
+    The owned loader must compile its source with inherited future flags, execute
+    it in the projected namespace, and retain that resulting function there.
+    """
+
+    executions: dict[int, tuple[dict[str, object], FunctionType]] = field(default_factory=dict)
+    captured: dict[int, FunctionType] = field(default_factory=dict)
+
+    @cached_property
+    def source_bytes(self) -> bytes:
+        source = Path(self.request.source_file).read_bytes()
+        if hashlib.sha256(source).hexdigest() != self.request.source_sha256:
+            raise ValueError("Loaded source differs from its captured content")
+        tree = ast.parse(source)
+        declarations = tuple(
+            node for node in tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name == self.request.source_name
+        )
+        if len(declarations) != 1:
+            raise ValueError("Loaded source must declare the selected function exactly once")
+        return source
+
+    @cached_property
+    def future_flags(self) -> int:
+        mask = 0
+        for name in __future__.all_feature_names:
+            mask |= getattr(__future__, name).compiler_flag
+        return self.generator_code.co_flags & mask
+
+    def _loader_frame(self, frame: FrameType) -> FrameType | None:
+        parent = frame.f_back
+        while parent is not None:
+            if parent.f_code == self.generator_code:
+                generator = sys.modules[self.request.generator_module]
+                if parent.f_globals is not vars(generator):
+                    raise ValueError("Source loader executed in a different module namespace")
+                return parent
+            parent = parent.f_back
+        return None
+
+    def observe(self, frame: FrameType, event: str, value: object) -> None:
+        if event == "return" and frame.f_code.co_name == "<module>":
+            loader = self._loader_frame(frame)
+            if (
+                loader is not None
+                and self.request.namespace_local in loader.f_locals
+                and frame.f_globals is loader.f_locals[self.request.namespace_local]
+            ):
+                source = loader.f_locals[self.request.source_local]
+                if not isinstance(source, str) or source.encode("utf-8") != self.source_bytes:
+                    raise ValueError("Source loader consumed different captured bytes")
+                expected = compile(
+                    self.source_bytes, frame.f_code.co_filename, "exec",
+                    flags=self.future_flags, dont_inherit=True,
+                )
+                if frame.f_code != expected:
+                    raise ValueError("Executed module is not the captured source compilation")
+                namespace = frame.f_globals
+                function = namespace[self.request.source_name]
+                if not inspect.isfunction(function):
+                    raise ValueError("Captured source did not produce a Python function")
+                self.executions[id(namespace)] = (namespace, function)
+        super().observe(frame, event, value)
+
+    def capture(self, frame: FrameType, value: object) -> None:
+        namespace = frame.f_locals[self.request.namespace_local]
+        execution = self.executions.get(id(namespace))
+        if execution is None or execution[0] is not namespace:
+            raise ValueError("Loader namespace has no captured module execution")
+        function = execution[1]
+        if namespace[self.request.source_name] is not function:
+            raise ValueError("Loader replaced the function after captured source execution")
+        self.captured[id(function)] = function
+
+    def load_namespace(self) -> ModuleType:
+        directory_module = importlib.import_module(self.request.directory_module)
+        require_source(directory_module, self.request.directory_source, self.request.directory_sha256)
+        factory: object = directory_module
+        for name in self.request.directory_factory.split("."):
+            factory = getattr(factory, name)
+        if not callable(factory):
+            raise ValueError("Recorded source directory factory is not callable")
+        inspect.signature(factory).bind()
+        directory = Path(getattr(factory(), self.request.directory_attribute)).resolve()
+        home = Path(os.environ["HOME"]).resolve()
+        if not directory.is_relative_to(home):
+            raise ValueError("Source directory factory escaped the private input home")
+        target = directory / Path(self.request.source_file).name
+        directory.mkdir(parents=True, exist_ok=True)
+        with target.open("xb") as stream:
+            stream.write(self.source_bytes)
+        module = super().load_namespace()
+        exported = getattr(module, self.request.source_name)
+        if id(exported) not in self.captured:
+            raise ValueError("Lazy namespace did not return the captured source function")
+        return module
+
+    def observations(self, module: ModuleType) -> tuple[GeneratedBindingObservation, ...]:
+        return tuple(
+            GeneratedBindingObservation.from_request(self.request, name, self.request.generator_qualname)
+            for name, value in sorted(vars(module).items())
+            if id(value) in self.captured
+        )
+
+    def run(self) -> tuple[GeneratedBindingObservation, ...]:
+        home = Path(self.request.output_path).resolve().parent / "input-home"
+        home.mkdir()
+        os.environ.update({
+            "HOME": str(home),
+            "XDG_DATA_HOME": str(home / ".local/share"),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_CACHE_HOME": str(home / ".cache"),
+        })
+        return super().run()
 
 
 def main() -> None:
