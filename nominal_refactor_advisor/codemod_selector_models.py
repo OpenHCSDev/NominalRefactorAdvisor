@@ -80,6 +80,16 @@ class SourceRewriteTarget(
 
         return cls(file_path=os.fspath(file_path), qualname=qualname)
 
+    @classmethod
+    def from_evidence(cls, source_index: SourceIndex, evidence: SourceLocation) -> Self:
+        """Use an enclosing indexed target, or the evidence's declared symbol."""
+        enclosing = source_index.targets_by_file.smallest_enclosing_target(
+            evidence.file_path, evidence.line, evidence.line
+        )
+        if enclosing is not None:
+            return cls(target_id=enclosing.target_id)
+        return cls.for_symbol(evidence.file_path, evidence.symbol)
+
     def optional_file_path(self, source_index: SourceIndex) -> str | None:
         if self.file_path is None:
             return None

@@ -9,6 +9,9 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from functools import cache, cached_property
 from pathlib import Path, PurePosixPath
+from typing import ClassVar
+
+from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet, SourceModule
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
@@ -19,7 +22,9 @@ from nominal_refactor_advisor.public_exports import (
 from nominal_refactor_advisor.audit.repository import Repository
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
 from nominal_refactor_advisor.codemod_payload import (
+    ClassNamedDiscriminatorMixin,
     CodemodPayloadRecord,
+    DiscriminatedPayloadRecord,
     PayloadRecordArrayValueCodec,
     PayloadRecordValueCodec,
     RequiredStringPayloadValueCodec,
@@ -438,8 +443,13 @@ class GitModuleSource(CodemodPayloadRecord):
         object.__setattr__(self, "revision", revision)
         object.__setattr__(self, "path", str(path))
 
+    @cache
     def parsed_module(self) -> ParsedModule:
         return _GitPythonRevision(Repository(Path(self.repository)), self.revision).module(self.path)
+
+    @cache
+    def binding_table(self) -> ModuleSymbolTable:
+        return ModuleSymbolTable.from_parsed_module(self.parsed_module())
 
     def import_root_relative(self) -> Path:
         """The import root within a materialized copy of this Git tree."""
@@ -481,23 +491,66 @@ class ReconcileGitModuleImportsOperation(RecordedModuleImportsOperation):
 
 
 @dataclass(frozen=True)
-class GitDeclarationSource(CodemodPayloadRecord):
-    """One declaration owned by an immutable Git module, not an imported alias."""
+class GitModuleBindingSource(
+    ClassNamedDiscriminatorMixin,
+    DiscriminatedPayloadRecord,
+    metaclass=AutoRegisterMeta,
+):
+    """An immutable module and the named binding whose source is checked."""
+
+    __registry__: ClassVar[dict[str, type[GitModuleBindingSource]]] = {}
+    registry_key_suffix: ClassVar[str] = "Source"
+    discriminator_field_name: ClassVar[str] = "binding"
+    discriminator_label: ClassVar[str] = "Git module binding"
 
     module: GitModuleSource = codemod_payload_field(PayloadRecordValueCodec(GitModuleSource))
     name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
 
     def __post_init__(self) -> None:
-        parsed = self.module.parsed_module()
-        table = ModuleSymbolTable(
-            file_path=parsed.file_path, source=parsed.source, module=parsed.module
-        )
+        table = self.module.binding_table()
         if self.name not in table.declared_names:
-            raise ValueError(
-                f"Recorded declaration {self.name!r} is not owned by {parsed.module_name!r}"
-            )
-        if len(table.binding_statements(self.name)) != 1:
-            raise ValueError(f"Recorded declaration {parsed.module_name}.{self.name} is ambiguous")
+            raise ValueError(f"Recorded declaration {self.name!r} is not owned by {self.module.path!r}")
+        self.require_bindings(table.binding_statements(self.name))
+
+    @abstractmethod
+    def require_bindings(self, bindings: tuple[ast.stmt, ...]) -> None: ...
+
+
+@dataclass(frozen=True)
+class GitDeclarationSource(GitModuleBindingSource):
+    """One declaration owned by an immutable Git module, not an imported alias."""
+
+    def require_bindings(self, bindings: tuple[ast.stmt, ...]) -> None:
+        if len(bindings) != 1:
+            raise ValueError(f"Recorded declaration {self.module.path}:{self.name} is ambiguous")
+
+
+@dataclass(frozen=True)
+class GitClassDecorationBindingSource(GitModuleBindingSource):
+    """A class definition followed by explicit unary self-decoration bindings.
+
+    This records the source chain, not decorator semantics. A generated-binding
+    endpoint must still observe its pinned generator and final class identity.
+    """
+
+    def require_bindings(self, bindings: tuple[ast.stmt, ...]) -> None:
+        match bindings:
+            case (ast.ClassDef(name=declared_name), *decorations) if declared_name == self.name and decorations:
+                for statement in decorations:
+                    match statement:
+                        case ast.Assign(
+                            targets=[ast.Name(id=target)],
+                            value=ast.Call(args=[ast.Name(id=source)], keywords=[]),
+                        ) if target == source == self.name:
+                            continue
+                        case _:
+                            raise ValueError(
+                                f"Recorded class binding {self.name!r} is not a unary self-decoration chain"
+                            )
+            case _:
+                raise ValueError(
+                    f"Recorded class binding {self.name!r} needs one class definition and explicit self-decoration"
+                )
 
 
 @dataclass(frozen=True)

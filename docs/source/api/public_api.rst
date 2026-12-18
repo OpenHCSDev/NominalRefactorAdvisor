@@ -317,7 +317,11 @@ spelling. ``ReconcileGitGeneratedClassImportsOperation`` instead consumes
 registration owner, and a ``ClassFrameProjection`` selecting local objects. The
 observer verifies both frozen modules, checks the producer binding in its own
 module, and matches the published value by object identity. A producer can live
-outside the facade without inventing a facade export. Transient exports
+outside the facade without inventing a facade export. A producer explicitly
+rebound as ``X = decorator(X)`` uses ``GitClassDecorationBindingSource``: one
+class definition followed only by unary self-decoration bindings. Aliases and
+other assignments do not qualify. ``GitDeclarationSource`` keeps its single
+binding rule, and the runtime generator/object checks still apply. Transient exports
 do not become historical bindings. ``ReconcileGitFactoryReturnImportsOperation``
 uses a separate ``GitFactoryReturnBindingFamily`` witness for functions emitted
 by a factory. Returns must have nested code compiled from the recorded factory

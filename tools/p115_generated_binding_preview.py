@@ -5,7 +5,6 @@ from pathlib import Path
 
 from nominal_refactor_advisor.codemod import (
     GitDeclarationSource,
-    ClassFrameProjection,
     GitBindingInitializer,
     GitGeneratedBindingFamily,
     GitGeneratedBindingRuntime,
@@ -16,6 +15,7 @@ from nominal_refactor_advisor.codemod import (
     ReconcileGitGeneratedClassImportsOperation,
     run_codemod,
 )
+from tools.p115_generation_inputs import SECTION_CONFIG_GENERATOR
 
 
 def main() -> None:
@@ -45,15 +45,12 @@ def main() -> None:
             str(args.generator_repository), args.generator_revision,
             "src/objectstate/lazy_factory.py",
         ),
-        "create_global_default_decorator.global_default_decorator.decorator",
-    )
-    section_projection = ClassFrameProjection(
-        producer_local="actual_cls", export_local="lazy_class", registration_local="target_config_class"
+        SECTION_CONFIG_GENERATOR.qualname,
     )
     before_family = GitGeneratedBindingFamily(
         generator=generator,
         registration_owner=GitDeclarationSource(namespace_before, "GlobalPipelineConfig"),
-        projection=section_projection,
+        projection=SECTION_CONFIG_GENERATOR.projection,
         initializers=(GitBindingInitializer(
             GitDeclarationSource(GitModuleSource(
                 str(args.consumer), args.initializer_revision, "openhcs/domains/microscopy/axes.py"
@@ -71,7 +68,7 @@ def main() -> None:
             ),
             "GlobalPipelineConfig",
         ),
-        projection=section_projection,
+        projection=SECTION_CONFIG_GENERATOR.projection,
     )
     runtime = GitGeneratedBindingRuntime(args.python, args.workspace)
     after_exports = runtime.observe(namespace_after, after_family, namespace_after)
