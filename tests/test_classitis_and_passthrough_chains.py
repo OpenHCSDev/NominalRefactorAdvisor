@@ -263,3 +263,35 @@ class E6(BaseEvent):
         HorizontalSubclassExplosionDetector(),
     )
     assert findings == []
+
+
+def test_horizontal_subclass_explosion_ignores_one_method_domain_algorithms(
+    tmp_path: Path,
+) -> None:
+    """Reproduces 82985 (gate814): 9 one-method domain algorithms are NOT tiny hollow wrappers."""
+    algo_classes = []
+    for idx in range(9):
+        algo_classes.append(
+            f"""
+class DomainAlgo{idx}(BaseAlgorithm):
+    def solve(self, values: list[int]) -> int:
+        total = 0
+        for item in values:
+            if item > {idx}:
+                total += item * {idx + 1}
+        return total
+"""
+        )
+    findings = _scan(
+        tmp_path,
+        {
+            "algorithms.py": (
+                "class BaseAlgorithm:\n"
+                "    def solve(self, values: list[int]) -> int:\n"
+                "        raise NotImplementedError\n"
+                + "".join(algo_classes)
+            ),
+        },
+        HorizontalSubclassExplosionDetector(),
+    )
+    assert findings == []
