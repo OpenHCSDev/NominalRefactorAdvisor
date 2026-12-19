@@ -10,6 +10,7 @@ import importlib
 import json
 import re
 import sys
+import time
 from collections.abc import Callable, Mapping, Sequence
 from functools import lru_cache
 from pathlib import Path
@@ -282,6 +283,39 @@ def run_query_argv(argv: Sequence[str], *, use_heavy_run: bool = False) -> int:
 
     def _run_local() -> int:
         with QueryProgress.run():
+            if not resolved_with_roots:
+                fast_t0 = time.perf_counter()
+                fast_hit = verb_cls.fast_absent_result(
+                    root_path,
+                    args,
+                    include_tests=bool(args.include_tests),
+                )
+                if fast_hit is not None:
+                    fast_result, coverage = fast_hit
+                    record_ghost_hit(
+                        f"nra:query:{verb_cls.verb_name}",
+                        repo="NominalRefactorAdvisor",
+                    )
+                    if not verb_cls.suppresses_read_footer(args):
+                        fast_result = fast_result.extended(
+                            [
+                                "",
+                                f"READ: {coverage}"
+                                " (add --with ROOT to count a consumer repository's uses)",
+                            ],
+                            read_roots=[coverage],
+                        )
+                    if args.timing:
+                        print(
+                            f"[nra query] modules=0 cached=0 parsed=0 "
+                            f"load={time.perf_counter() - fast_t0:.3f}s",
+                            file=sys.stderr,
+                        )
+                    if args.json:
+                        print(json.dumps(fast_result.json_payload, indent=2, sort_keys=True))
+                    else:
+                        print(fast_result.text)
+                    return fast_result.exit_code
             cache_dir_override = (
                 ExecutionWorkingDirectory.resolve(args.cache_dir)
                 if args.cache_dir
