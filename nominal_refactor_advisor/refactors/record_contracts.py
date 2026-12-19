@@ -13,6 +13,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, astuple, dataclass, fields
 from inspect import signature
 
+from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import (
     AstFreeCollectedFamily,
@@ -176,19 +177,10 @@ class RecordDecoratorObservation(RecordContractObservation):
             )
 
 
-@dataclass
-class RecordObservationPathBuilder(ReceiverPathBuilder):
-    uncertain_globals: frozenset[str] = frozenset()
-
-    def observed_callable(self, expression: ast.expr) -> RecordCallable:
-        path = self.path_of(expression)
-        if path.reference_visible_from(self.module_name, self.uncertain_globals):
-            return ImportedRecordCallable(path)
-        return RecordCallable(path)
-
-
-class RecordSyntaxCollector(RecordObservationPathBuilder, ast.NodeVisitor):
+class RecordSyntaxCollector(ReceiverPathBuilder, ast.NodeVisitor):
     """The AST boundary; receiver/class semantics remain on their existing owners."""
+
+    uncertain_globals: frozenset[str]
 
     def __init__(self, parsed: ParsedModule) -> None:
         aliases = module_import_aliases(parsed)
@@ -200,7 +192,8 @@ class RecordSyntaxCollector(RecordObservationPathBuilder, ast.NodeVisitor):
         uncertain = frozenset(non_imports) | (frozenset(aliases) - imports.keys())
         if parsed.fact(NameBindings).starred:
             uncertain |= frozenset(aliases) | frozenset(vars(builtins))
-        super().__init__(parsed.module_name, module, aliases, parents, uncertain_globals=uncertain)
+        super().__init__(parsed.module_name, module, aliases, parents)
+        self.uncertain_globals = uncertain
         self.file_path = parsed.file_path
         self.observations: list[RecordContractObservation] = []
 
@@ -238,41 +231,44 @@ class RecordSyntaxCollector(RecordObservationPathBuilder, ast.NodeVisitor):
         ))
         self.generic_visit(node)
 
-    def observe_escape(self, node: ast.stmt | ast.expr, value: ast.expr | None, boundary: str) -> None:
-        if value is not None:
-            self.observations.append(RecordEscapeObservation(
-                self.file_path, node.lineno, (self.path_of(value),), boundary,
-            ))
-        self.generic_visit(node)
+    def observe_escape(self, node: ast.stmt | ast.expr, value: ast.expr, boundary: str) -> None:
+        self.observations.append(RecordEscapeObservation(
+            self.file_path, node.lineno, (self.path_of(value),), boundary,
+        ))
 
     def visit_Return(self, node: ast.Return) -> None:
-        self.observe_escape(node, node.value, "a returned or yielded value")
+        for value in optional_values(node):
+            self.observe_escape(node, value, "a returned or yielded value")
+        self.generic_visit(node)
 
     def visit_Yield(self, node: ast.Yield) -> None:
-        self.observe_escape(node, node.value, "a returned or yielded value")
+        for value in optional_values(node):
+            self.observe_escape(node, value, "a returned or yielded value")
+        self.generic_visit(node)
 
     def visit_YieldFrom(self, node: ast.YieldFrom) -> None:
         self.observe_escape(node, node.value, "a returned or yielded value")
+        self.generic_visit(node)
 
     def visit_FormattedValue(self, node: ast.FormattedValue) -> None:
         self.observe_escape(node, node.value, "a formatted string")
+        self.generic_visit(node)
 
     def stores_outside_local(self, node: ast.stmt, targets: Sequence[ast.expr]) -> bool:
         return self.parents.get(node) is self.module or any(
-            ExpressionReference.decoded(target).identifier is None for target in targets
+            not ExpressionReference.decoded(target).binds_local_name() for target in targets
         )
 
     def visit_Assign(self, node: ast.Assign) -> None:
         if self.stores_outside_local(node, node.targets):
             self.observe_escape(node, node.value, "nonlocal storage")
-        else:
-            self.generic_visit(node)
+        self.generic_visit(node)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         if self.stores_outside_local(node, (node.target,)):
-            self.observe_escape(node, node.value, "nonlocal storage")
-        else:
-            self.generic_visit(node)
+            for value in optional_values(node):
+                self.observe_escape(node, value, "nonlocal storage")
+        self.generic_visit(node)
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
         if node.attr in _SCHEMA_ATTRIBUTES:
@@ -280,6 +276,12 @@ class RecordSyntaxCollector(RecordObservationPathBuilder, ast.NodeVisitor):
                 self.file_path, node.lineno, (self.path_of(node.value),), node.attr,
             ))
         self.generic_visit(node)
+
+    def observed_callable(self, expression: ast.expr) -> RecordCallable:
+        path = self.path_of(expression)
+        if path.reference_visible_from(self.module_name, self.uncertain_globals):
+            return ImportedRecordCallable(path)
+        return RecordCallable(path)
 
 
 class RecordContractObservationFamily(AstFreeCollectedFamily[RecordContractObservation]):

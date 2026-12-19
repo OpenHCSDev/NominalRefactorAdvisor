@@ -268,6 +268,10 @@ class ExpressionReference(ForeignAdapter):
 
         return None
 
+    def binds_local_name(self) -> bool:
+        """Whether this target denotes one local binding rather than object storage."""
+        return False
+
     @property
     def qualified_name(self) -> str | None:
         """The complete spelling of a name or attribute expression."""
@@ -353,6 +357,9 @@ class NameReference(SpelledReference):
     @property
     def identifier(self) -> str | None:
         return self.node.id
+
+    def binds_local_name(self) -> bool:
+        return True
 
     @property
     def terminal_name(self) -> str | None:
