@@ -21,6 +21,7 @@ from nominal_refactor_advisor.codemod_arguments import (
 )
 from nominal_refactor_advisor.query_ast import member_source_span
 from nominal_refactor_advisor.query_limit import ResultLimit
+from nominal_refactor_advisor.query_fast_absent import ABSENT_SYMBOL_PRECHECK
 from nominal_refactor_advisor.query_index import (
     QueryResult,
     RepositoryQueryIndex,
@@ -185,6 +186,7 @@ class ClassQueryEvidence:
 
 class SymbolQueryVerb(_BatchTargetQueryVerb):
     verb_name = "symbol"
+    fast_absent_precheck = ABSENT_SYMBOL_PRECHECK
     help_text = (
         "Declaration (including nested functions), class bases, record fields, "
         "lexical deps, callers, and optional source"

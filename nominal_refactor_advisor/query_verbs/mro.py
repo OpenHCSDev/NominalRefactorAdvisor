@@ -11,6 +11,7 @@ from nominal_refactor_advisor.codemod_arguments import (
     AdoptMixinArguments,
     HoistBaseArguments,
 )
+from nominal_refactor_advisor.query_fast_absent import ABSENT_CLASS_PRECHECK
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_records import (
@@ -230,6 +231,7 @@ def _collect_mro_field_collisions(
 
 class MroQueryVerb(_BatchTargetQueryVerb):
     verb_name = "mro"
+    fast_absent_precheck = ABSENT_CLASS_PRECHECK
     help_text = "C3 MRO, resolved sync/async method signatures and overrides, MRO dataclass fields, and subclasses"
     target_help = "Class name or dotted qualname"
 

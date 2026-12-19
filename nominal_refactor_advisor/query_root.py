@@ -61,8 +61,14 @@ def normalize(args: argparse.Namespace) -> None:
 def resolve(positional: str | None, explicit: str | None) -> Path:
     return ExecutionWorkingDirectory.resolve(_merge_roots(positional, explicit) or '.')
 
+def is_directory(path: str) -> bool:
+    return bool(path) and ExecutionWorkingDirectory.resolve(path).is_dir()
+
+def is_file(path: str) -> bool:
+    return bool(path) and ExecutionWorkingDirectory.resolve(path).is_file()
+
 def reject_directory_as_target(verb_name: str, target: str) -> None:
-    if target and ExecutionWorkingDirectory.resolve(target).is_dir():
+    if is_directory(target):
         raise ValueError(
             f"Positional argument {target!r} is a directory, not a `{verb_name}` target; "
             f"pass both target and root: `nra query {verb_name} <TARGET> {target}` "

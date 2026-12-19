@@ -11,6 +11,7 @@ from metaclass_registry import AutoRegisterMeta, LazyDiscoveryDict, RegistryConf
 
 from nominal_refactor_advisor.command_example import CommandExamples
 from nominal_refactor_advisor.resident_store import ExecutionWorkingDirectory
+from nominal_refactor_advisor.query_fast_absent import FastAbsentPrecheck, run_fast_absent_precheck
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_options import configure
 from nominal_refactor_advisor.query_records import (
@@ -50,6 +51,28 @@ class QueryVerb(CommandExamples, metaclass=AutoRegisterMeta):
     def suppresses_read_footer(cls, args: argparse.Namespace) -> bool:
         del args
         return False
+
+    fast_absent_precheck: ClassVar[FastAbsentPrecheck | None] = None
+
+    @classmethod
+    def fast_absent_result(
+        cls,
+        root_path: Path,
+        args: argparse.Namespace,
+        *,
+        include_tests: bool,
+    ) -> tuple[QueryResult, str] | None:
+        """Optionally prove all targets absent from raw sources without compiling modules."""
+        precheck = cls.fast_absent_precheck
+        if precheck is None:
+            return None
+        return run_fast_absent_precheck(
+            precheck,
+            root_path,
+            cls.target_tokens(args),
+            subtrees=cls.scoped_subtrees(args),
+            include_tests=include_tests,
+        )
 
     @classmethod
     def configure_example_parser(cls, parser: argparse.ArgumentParser) -> None:

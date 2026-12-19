@@ -6,6 +6,7 @@ import argparse
 from collections import Counter
 
 from nominal_refactor_advisor.codemod_arguments import ReplacePatternArguments
+from nominal_refactor_advisor.query_fast_absent import ABSENT_CLASS_PRECHECK
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_records import (
@@ -18,6 +19,7 @@ from nominal_refactor_advisor.query_verbs.family_joins import attach_family_keys
 
 class FamilyKeysQueryVerb(_BatchTargetQueryVerb):
     verb_name = "family-keys"
+    fast_absent_precheck = ABSENT_CLASS_PRECHECK
     help_text = (
         "List every dict literal, frozenset/set/tuple roster, and colliding sibling "
         "DeclaredFamily/Enum/Case whose keys intersect a family's member names"
