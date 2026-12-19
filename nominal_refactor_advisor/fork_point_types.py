@@ -8,11 +8,14 @@ before its errors are published; no baseline AST server stays resident.
 from __future__ import annotations
 
 import fcntl
+import functools
 import hashlib
 import importlib
+import json
 import logging
 import os
 import pickle
+import re
 import signal
 import sys
 import threading
@@ -157,25 +160,73 @@ class ForkPointKey(ForkPointIdentity):
             mypy_options=digest.hexdigest(),
         )
 
+    _SEMANTIC_ENV_KEYS: ClassVar[tuple[str, ...]] = (
+        "implementation_name",
+        "python_version",
+        "sys_platform",
+        "platform_machine",
+    )
+
+    @staticmethod
+    @functools.lru_cache(maxsize=8)
+    def _semantic_runtime_environment_digest(
+        environment_path: Path,
+        package_name: str,
+        fallback_sha256: str,
+    ) -> str:
+        """Hash installed third-party packages and Python ABI without ephemeral runtime paths.
+
+        `environment.json` is `pip inspect` output whose `metadata_location` embeds
+        `runtimes/<hash>/lib/...`, so hashing the raw file (`environment_sha256`)
+        changes on every `nra install` even when every dependency version is identical.
+        """
+        try:
+            raw = json.loads(environment_path.read_text(encoding="utf-8"))
+            env = raw["environment"]
+            installed = raw["installed"]
+            own_package = re.sub(r"[-_.]+", "-", package_name).lower()
+            packages = sorted(
+                (
+                    re.sub(r"[-_.]+", "-", str(entry["metadata"]["name"])).lower(),
+                    str(entry["metadata"]["version"]),
+                )
+                for entry in installed
+                if re.sub(r"[-_.]+", "-", str(entry["metadata"]["name"])).lower() != own_package
+            )
+            env_values = [env.get(key) for key in ForkPointKey._SEMANTIC_ENV_KEYS]
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            return fallback_sha256
+        payload = {"environment": env_values, "packages": packages}
+        return hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+
     @staticmethod
     def _normalized_mypy_options_snapshot() -> dict[str, object]:
         """Snapshot `TypeErrors.options()` without ephemeral managed-runtime paths.
 
         Every managed `nra install` creates a fresh `/runtimes/<hash>/bin/python` path
-        even when `requirements.txt` (`environment_sha256`) and mypy are unchanged.
-        Replacing that path with the runtime's `environment_sha256` preserves exact
-        dependency sensitivity while stopping NRA code installs from busting every
-        repository's persisted mypy baseline cache and seed lineage.
+        and writes `metadata_location` paths inside `environment.json` that embed that
+        directory even when third-party dependency versions and mypy are unchanged.
+        Replacing `python_executable` with a path-independent digest of the runtime's
+        installed third-party packages preserves exact dependency sensitivity while
+        stopping NRA code installs from busting every repository's persisted mypy
+        baseline cache and seed lineage.
         """
         options = dict(TypeErrors.options().snapshot())
         runtime = RuntimeRef.running()
         if runtime.manifest_path.is_file() and options.get("python_executable") in {
             str(runtime.python),
             sys.executable,
+            str(Path(sys.executable).resolve()),
         }:
-            options["python_executable"] = (
-                f"nra-runtime-env:{runtime.manifest.environment_sha256}"
+            manifest = runtime.manifest
+            env_digest = ForkPointKey._semantic_runtime_environment_digest(
+                runtime.environment_path,
+                manifest.package,
+                manifest.environment_sha256,
             )
+            options["python_executable"] = f"nra-runtime-env:{env_digest}"
         return options
 
     @property
