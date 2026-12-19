@@ -5675,17 +5675,14 @@ def run_diff_base_analysis(
                                         ),
                                     )
                                 )
-                                prior_target_key: DiffRootBaselineKey | None = (
-                                    DiffRootBaselineKey(
-                                        commit=commit_baseline_key,
-                                        report_root=missing_labels[0],
-                                    )
-                                    if len(missing_labels) == 1 and commit_baseline_key is not None
-                                    else None
-                                )
-                                prior_lookup: tuple[Path, DiffRootBaselineKey] | None = (
-                                    (base_cache_dir, prior_target_key)
-                                    if base_cache_dir is not None and prior_target_key is not None
+                                prior_lookup: (
+                                    tuple[Path, DiffCommitBaselineKey, tuple[str | None, ...]]
+                                    | None
+                                ) = (
+                                    (base_cache_dir, commit_baseline_key, tuple(missing_labels))
+                                    if base_cache_dir is not None
+                                    and commit_baseline_key is not None
+                                    and missing_labels
                                     else None
                                 )
                                 base_carry_forward: (
@@ -5713,21 +5710,22 @@ def run_diff_base_analysis(
                                                     )
                                                 )
                                             if _prior_lookup is not None:
-                                                prior_cache_dir, prior_target = _prior_lookup
-                                                prior_entry = diff_baseline_store_load_latest_prior(
+                                                prior_cache_dir, target_commit_key, prior_roots = _prior_lookup
+                                                prior_entry = diff_baseline_store_load_shared_prior(
                                                     prior_cache_dir,
-                                                    prior_target,
+                                                    target_commit_key,
+                                                    prior_roots,
                                                 )
                                                 if prior_entry is not None:
-                                                    prior_key, prior_findings = prior_entry
+                                                    prior_commit_key, prior_findings = prior_entry
                                                     prior_modules = _project_prior_commit_modules(
                                                         repo_root,
                                                         base_modules,
                                                         missing_scope.analysis_roots,
                                                         source_policy,
-                                                        prior_commit=prior_key.commit.fork_point,
-                                                        target_commit=prior_target.commit.fork_point,
-                                                        expected_base_sources=prior_key.commit.base_sources,
+                                                        prior_commit=prior_commit_key.fork_point,
+                                                        target_commit=target_commit_key.fork_point,
+                                                        expected_base_sources=prior_commit_key.base_sources,
                                                     )
                                                     if prior_modules is not None:
                                                         try:
@@ -6367,11 +6365,11 @@ def _diff_baseline_store_latest_slot_path(
     return analysis_cache_dir / "diff-baselines" / "latest" / token[:2] / f"{token}.pkl"
 
 
-def diff_baseline_store_load_latest_prior(
+def _diff_baseline_store_load_exact_latest_prior(
     analysis_cache_dir: Path,
     target_key: DiffRootBaselineKey,
 ) -> tuple[DiffRootBaselineKey, tuple[RefactorFinding, ...]] | None:
-    """Load the most recently cached baseline from a different commit for the same report-root slot."""
+    """Load the most recently cached baseline from a different commit for an exact report-root slot."""
 
     path = _diff_baseline_store_latest_slot_path(analysis_cache_dir, target_key)
     try:
@@ -6387,6 +6385,96 @@ def diff_baseline_store_load_latest_prior(
     if findings is None:
         return None
     return (saved_key, findings)
+
+
+def diff_baseline_store_load_latest_prior(
+    analysis_cache_dir: Path,
+    target_key: DiffRootBaselineKey,
+) -> tuple[DiffRootBaselineKey, tuple[RefactorFinding, ...]] | None:
+    """Load the most recently cached prior-commit baseline for target_key or a covering ancestor."""
+
+    exact = _diff_baseline_store_load_exact_latest_prior(analysis_cache_dir, target_key)
+    if exact is not None:
+        return exact
+    return target_key.resolve_latest_prior_from_covering_root(
+        lambda covering_key: _diff_baseline_store_load_exact_latest_prior(
+            analysis_cache_dir, covering_key
+        )
+    )
+
+
+def diff_baseline_store_load_shared_prior(
+    analysis_cache_dir: Path,
+    commit_key: DiffCommitBaselineKey,
+    report_roots: Sequence[str | None],
+) -> tuple[DiffCommitBaselineKey, tuple[RefactorFinding, ...]] | None:
+    """Load a single prior commit's cached baseline covering all requested report roots."""
+
+    target_root_keys = _diff_baseline_store_root_keys(commit_key, report_roots)
+    if not target_root_keys:
+        return None
+    if len(target_root_keys) == 1:
+        single_prior = diff_baseline_store_load_latest_prior(
+            analysis_cache_dir, target_root_keys[0]
+        )
+        if single_prior is None:
+            return None
+        prior_key, prior_findings = single_prior
+        return (prior_key.commit, prior_findings)
+    latest_by_root: dict[
+        str | None, tuple[DiffRootBaselineKey, tuple[RefactorFinding, ...]]
+    ] = {}
+    candidate_commits: list[DiffCommitBaselineKey] = []
+    seen_commits: set[DiffCommitBaselineKey] = set()
+    for target_key in target_root_keys:
+        prior_entry = diff_baseline_store_load_latest_prior(
+            analysis_cache_dir, target_key
+        )
+        if prior_entry is None:
+            return None
+        prior_key, prior_findings = prior_entry
+        latest_by_root[target_key.report_root] = (prior_key, prior_findings)
+        if prior_key.commit not in seen_commits:
+            seen_commits.add(prior_key.commit)
+            candidate_commits.append(prior_key.commit)
+    ordered_roots = tuple(key.report_root for key in target_root_keys)
+    cache_dirs = (analysis_cache_dir,)
+    for candidate_commit in candidate_commits:
+        candidate_root_keys = _diff_baseline_store_root_keys(
+            candidate_commit, ordered_roots
+        )
+        resolved: dict[
+            ReuseKey[tuple[RefactorFinding, ...]], tuple[RefactorFinding, ...]
+        ] = {}
+        missing_keys: list[DiffRootBaselineKey] = []
+        for candidate_key in candidate_root_keys:
+            loaded_prior_key, loaded_prior_findings = latest_by_root[
+                candidate_key.report_root
+            ]
+            if loaded_prior_key == candidate_key:
+                resolved[candidate_key] = loaded_prior_findings
+            else:
+                missing_keys.append(candidate_key)
+        if missing_keys:
+            load_covering = _diff_baseline_store_covering_loader(
+                cache_dirs, missing_keys
+            )
+            all_covered = True
+            for candidate_key in missing_keys:
+                persisted = diff_baseline_store_load(analysis_cache_dir, candidate_key)
+                if persisted is None:
+                    persisted = candidate_key.resolve_from_covering_root(load_covering)
+                if persisted is None:
+                    all_covered = False
+                    break
+                resolved[candidate_key] = persisted
+            if not all_covered:
+                continue
+        return (
+            candidate_commit,
+            _diff_baseline_store_combine_root_findings(candidate_root_keys, resolved),
+        )
+    return None
 
 
 def diff_baseline_store_store(analysis_cache_dir: Path, key: DiffRootBaselineKey, findings: tuple[RefactorFinding, ...]) -> None:

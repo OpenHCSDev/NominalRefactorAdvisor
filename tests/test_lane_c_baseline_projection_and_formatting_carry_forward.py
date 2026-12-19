@@ -37,6 +37,7 @@ from nominal_refactor_advisor.detectors._base import DetectorConfig
 from nominal_refactor_advisor.diff_base import (
     _project_prior_commit_modules,
     diff_baseline_store_load_latest_prior,
+    diff_baseline_store_load_shared_prior,
     diff_baseline_store_store,
 )
 from nominal_refactor_advisor.diff_base_reuse import (
@@ -47,6 +48,7 @@ from nominal_refactor_advisor.diff_base_reuse import (
     carry_forward_pure_compact_detector_findings,
     relative_module_sources_digest,
 )
+from nominal_refactor_advisor.models import PatternId, RefactorFinding, SourceLocation
 from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
 
 
@@ -643,3 +645,157 @@ def test_carry_forward_fails_closed_when_both_semantic_hashes_are_none(
     }
     assert class_projection_detectors
     assert set(carried).isdisjoint(class_projection_detectors)
+
+
+
+_MULTI_FILE_ROOTS: tuple[str, ...] = ("pkg/a.py", "pkg/b.py")
+
+
+def _commit_key(tmp_path: Path, fork_point: str) -> DiffCommitBaselineKey:
+    pkg = tmp_path / "repo" / "pkg"
+    pkg.mkdir(parents=True, exist_ok=True)
+    target = pkg / "a.py"
+    if not target.exists():
+        target.write_text("x = 1\n", encoding="utf-8")
+    policy = PythonSourcePathPolicy()
+    base = DiffCommitBaselineKey.from_base_snapshot(
+        fork_point=fork_point,
+        repo_root=tmp_path / "repo",
+        base_scope=AnalysisPathScope(analysis_roots=(pkg,), report_roots=(target,)),
+        base_modules=parse_python_modules(pkg, source_policy=policy),
+        declaration_names=("pyproject.toml",),
+        config=DetectorConfig(),
+        source_policy=policy,
+        code="code_v1",
+    )
+    return replace(base, fork_point=fork_point, base_sources=f"src-{fork_point}")
+
+
+def _sample_finding(file_path: str, symbol: str) -> RefactorFinding:
+    return RefactorFinding(
+        pattern_id=next(iter(PatternId)),
+        title=f"finding {symbol}",
+        why="test reason",
+        capability_gap="test gap",
+        relation_context="test relation",
+        detector_id="test_det",
+        summary=f"finding {symbol} in {file_path}",
+        evidence=(SourceLocation(file_path=file_path, line=1, symbol=symbol),),
+    )
+
+
+def test_diff_baseline_store_load_latest_prior_falls_back_to_covering_ancestor(
+    tmp_path: Path,
+) -> None:
+    """A leaf file never audited on a prior commit slices from a cached covering ancestor."""
+    cache_dir = tmp_path / "cache"
+    commit_v1 = _commit_key(tmp_path, "commit-v1")
+    commit_v2 = _commit_key(tmp_path, "commit-v2")
+    f_a = _sample_finding("pkg/a.py", "Alpha")
+    f_b = _sample_finding("pkg/b.py", "Beta")
+    diff_baseline_store_store(
+        cache_dir,
+        DiffRootBaselineKey(commit=commit_v1, report_root="pkg"),
+        (f_a, f_b),
+    )
+
+    loaded = diff_baseline_store_load_latest_prior(
+        cache_dir,
+        DiffRootBaselineKey(commit=commit_v2, report_root="pkg/b.py"),
+    )
+    assert loaded is not None
+    prior_key, prior_findings = loaded
+    assert prior_key == DiffRootBaselineKey(commit=commit_v1, report_root="pkg/b.py")
+    assert prior_findings == (f_b,)
+
+
+def test_diff_baseline_store_load_latest_prior_ancestor_fallback_skips_same_commit(
+    tmp_path: Path,
+) -> None:
+    """Same-commit covering ancestor must never be returned as a prior-commit baseline."""
+    cache_dir = tmp_path / "cache"
+    commit_v2 = _commit_key(tmp_path, "commit-v2")
+    diff_baseline_store_store(
+        cache_dir,
+        DiffRootBaselineKey(commit=commit_v2, report_root=None),
+        (_sample_finding("pkg/b.py", "Beta"),),
+    )
+
+    assert (
+        diff_baseline_store_load_latest_prior(
+            cache_dir,
+            DiffRootBaselineKey(commit=commit_v2, report_root="pkg/b.py"),
+        )
+        is None
+    )
+
+
+def test_diff_baseline_store_load_shared_prior_resolves_mixed_recency_multi_file(
+    tmp_path: Path,
+) -> None:
+    """Multi-file prior lookup finds a single prior commit covering all requested roots."""
+    cache_dir = tmp_path / "cache"
+    commit_v1 = _commit_key(tmp_path, "commit-v1")
+    commit_v2 = _commit_key(tmp_path, "commit-v2")
+    commit_v3 = _commit_key(tmp_path, "commit-v3")
+    f_a_v1 = _sample_finding("pkg/a.py", "AlphaV1")
+    f_b_v1 = _sample_finding("pkg/b.py", "BetaV1")
+    f_c_v1 = _sample_finding("pkg/c.py", "GammaV1")
+    f_a_v2 = _sample_finding("pkg/a.py", "AlphaV2")
+
+    # commit_v1 cached whole pkg (covering pkg/a.py, pkg/b.py, pkg/c.py).
+    diff_baseline_store_store(
+        cache_dir,
+        DiffRootBaselineKey(commit=commit_v1, report_root="pkg"),
+        (f_a_v1, f_b_v1, f_c_v1),
+    )
+    # commit_v2 cached only pkg/a.py (more recent for pkg/a.py, but missing pkg/b.py).
+    diff_baseline_store_store(
+        cache_dir,
+        DiffRootBaselineKey(commit=commit_v2, report_root="pkg/a.py"),
+        (f_a_v2,),
+    )
+
+    loaded = diff_baseline_store_load_shared_prior(
+        cache_dir,
+        commit_v3,
+        _MULTI_FILE_ROOTS,
+    )
+    assert loaded is not None
+    prior_commit, prior_findings = loaded
+    assert prior_commit == commit_v1
+    assert set(prior_findings) == {f_a_v1, f_b_v1}
+
+
+def test_diff_baseline_store_load_shared_prior_fails_closed_on_uncovered_root(
+    tmp_path: Path,
+) -> None:
+    """Multi-file prior lookup fails closed when no single prior commit covers all roots."""
+    cache_dir = tmp_path / "cache"
+    commit_v1 = _commit_key(tmp_path, "commit-v1")
+    commit_v2 = _commit_key(tmp_path, "commit-v2")
+    commit_v3 = _commit_key(tmp_path, "commit-v3")
+
+    diff_baseline_store_store(
+        cache_dir,
+        DiffRootBaselineKey(commit=commit_v1, report_root="pkg/a.py"),
+        (_sample_finding("pkg/a.py", "Alpha"),),
+    )
+    diff_baseline_store_store(
+        cache_dir,
+        DiffRootBaselineKey(commit=commit_v2, report_root="pkg/b.py"),
+        (_sample_finding("pkg/b.py", "Beta"),),
+    )
+
+    assert (
+        diff_baseline_store_load_shared_prior(
+            cache_dir, commit_v3, _MULTI_FILE_ROOTS
+        )
+        is None
+    )
+    assert (
+        diff_baseline_store_load_shared_prior(
+            cache_dir, commit_v3, ("pkg/a.py", "pkg/never.py")
+        )
+        is None
+    )

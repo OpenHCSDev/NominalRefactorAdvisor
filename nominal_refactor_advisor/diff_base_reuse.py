@@ -207,6 +207,31 @@ class DiffRootBaselineKey(_DiffFindingsBaselineKey):
                 )
         return None
 
+    def resolve_latest_prior_from_covering_root(
+        self,
+        load_covering_prior: Callable[
+            [DiffRootBaselineKey],
+            tuple[DiffRootBaselineKey, Sequence[RefactorFinding]] | None,
+        ],
+    ) -> tuple[DiffRootBaselineKey, tuple[RefactorFinding, ...]] | None:
+        """Slice findings from the nearest covering ancestor or whole-commit prior baseline."""
+        if self.report_root is None:
+            return None
+        for covering_key in self.covering_keys():
+            covering_prior = load_covering_prior(covering_key)
+            if covering_prior is not None:
+                saved_covering_key, covering_findings = covering_prior
+                return (
+                    DiffRootBaselineKey(
+                        commit=saved_covering_key.commit,
+                        report_root=self.report_root,
+                    ),
+                    filter_normalized_findings_for_report_root(
+                        covering_findings, self.report_root
+                    ),
+                )
+        return None
+
     def resolve_from_whole_commit(
         self,
         load_whole_commit: Callable[[], Sequence[RefactorFinding] | None],
