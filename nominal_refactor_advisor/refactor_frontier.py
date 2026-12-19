@@ -43,6 +43,7 @@ from nominal_refactor_advisor.query_verbs.analysis import (
     _CrossModuleEdgeScope,
     _extract_scope_motifs,
     _find_parallel_method_contracts,
+    parallel_methods_input_digest,
     _find_parallel_motif_clusters,
 )
 from nominal_refactor_advisor.query_verbs.shared_members import (
@@ -476,12 +477,12 @@ def collect_horizontal_unification_candidates(
     subtrees_key = tuple(subtrees)
     if use_stage_cache:
         dto_digest = index.dto_digest()
-        classes_digest = index.classes_digest()
-        structure_digest = index.structure_digest()
+        class_members_digest = index.class_members_digest()
+        parallel_methods_digest = parallel_methods_input_digest(index, subtrees)
     else:
         dto_digest = ""
-        classes_digest = ""
-        structure_digest = ""
+        class_members_digest = ""
+        parallel_methods_digest = ""
 
     def _record(
         kind: str,
@@ -686,11 +687,11 @@ def collect_horizontal_unification_candidates(
 
     try:
         for entry in _cached_unification_stage(
-            "parallel_methods",
+            "parallel_methods_v2",
             root_text,
             code,
             subtrees_key,
-            structure_digest,
+            parallel_methods_digest,
             _method_entries,
             analysis_cache_dir=analysis_cache_dir,
         ):
@@ -815,11 +816,11 @@ def collect_horizontal_unification_candidates(
         )
 
     for entry in _cached_unification_stage(
-        f"shared_members:{limit}",
+        f"shared_members_v2:{limit}",
         root_text,
         code,
         subtrees_key,
-        classes_digest,
+        class_members_digest,
         _shared_entries,
         analysis_cache_dir=analysis_cache_dir,
     ):

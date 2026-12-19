@@ -247,3 +247,78 @@ def test_shared_locator_cache_avoids_reparsing_in_parallel_method_contracts(
         idx, (), target_filter="", min_cluster=2, locator_cache=shared_cache
     )
     assert any(row.method == "handle" for row in rows)
+
+
+def test_parallel_methods_state_shape_and_shared_members_digests_survive_free_fn_edit_and_invalidate_on_method_edit(
+    tmp_path: Path,
+) -> None:
+    """Free-function edits and line shifts preserve parallel_methods, state_shape, and class_members digests,
+    while editing a participating multi-module method body invalidates parallel_methods_input_digest."""
+    from nominal_refactor_advisor.query_index import RepositoryQueryIndex
+    from nominal_refactor_advisor.query_verbs.analysis import parallel_methods_input_digest
+
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("")
+    mod_a = pkg / "a.py"
+    mod_b = pkg / "b.py"
+    mod_c = pkg / "c.py"
+    base_a = (
+        "def helper(x: int) -> int:\n"
+        "    return x + 1\n\n"
+        "class Alpha:\n"
+        "    def __init__(self, v: int) -> None:\n"
+        "        self.value = v\n"
+        "    def render(self, fmt: str) -> str:\n"
+        "        return f'{fmt}:{self.value}'\n"
+    )
+    mod_a.write_text(base_a)
+    mod_b.write_text(
+        "class Beta:\n"
+        "    def __init__(self, v: int) -> None:\n"
+        "        self.value = v\n"
+        "    def render(self, fmt: str) -> str:\n"
+        "        return f'{fmt}:{self.value}'\n"
+    )
+    mod_c.write_text(
+        "class Gamma:\n"
+        "    def __init__(self, v: int) -> None:\n"
+        "        self.value = v\n"
+        "    def render(self, fmt: str) -> str:\n"
+        "        return f'{fmt}:{self.value}'\n"
+    )
+
+    idx1 = RepositoryQueryIndex.from_inputs(tmp_path, include_tests=False)
+    pm1 = parallel_methods_input_digest(idx1, ("pkg",))
+    ss1 = idx1.state_shape_digest()
+    cm1 = idx1.class_members_digest()
+
+    # Edit free function above Alpha (adds lines + real code, shifting Alpha's line_span)
+    mod_a.write_text(
+        "def helper(x: int) -> int:\n"
+        "    noop = x * 2\n"
+        "    return noop + 1\n\n"
+        "class Alpha:\n"
+        "    def __init__(self, v: int) -> None:\n"
+        "        self.value = v\n"
+        "    def render(self, fmt: str) -> str:\n"
+        "        return f'{fmt}:{self.value}'\n"
+    )
+    idx2 = RepositoryQueryIndex.from_inputs(tmp_path, include_tests=False)
+    assert parallel_methods_input_digest(idx2, ("pkg",)) == pm1
+    assert idx2.state_shape_digest() == ss1
+    assert idx2.class_members_digest() == cm1
+
+    # Edit participating method body -> must invalidate parallel_methods_input_digest
+    mod_a.write_text(
+        "def helper(x: int) -> int:\n"
+        "    noop = x * 2\n"
+        "    return noop + 1\n\n"
+        "class Alpha:\n"
+        "    def __init__(self, v: int) -> None:\n"
+        "        self.value = v\n"
+        "    def render(self, fmt: str) -> str:\n"
+        "        return f'{fmt}::{self.value + 99}'\n"
+    )
+    idx3 = RepositoryQueryIndex.from_inputs(tmp_path, include_tests=False)
+    assert parallel_methods_input_digest(idx3, ("pkg",)) != pm1
