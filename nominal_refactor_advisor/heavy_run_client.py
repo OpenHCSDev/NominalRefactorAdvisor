@@ -15,6 +15,7 @@ import fcntl
 from functools import wraps
 import hashlib
 import os
+import pwd
 from pathlib import Path
 import signal
 import subprocess
@@ -90,7 +91,15 @@ class HeavyRun:
 
     @classmethod
     def lock_path(cls, lock_name: str = lock_name) -> Path:
-        home = advisor_cache_layout.persistent_cache_home()
+        explicit_cache_home = os.environ.get(advisor_cache_layout.environment_cache_home_name)
+        if explicit_cache_home:
+            home = Path(explicit_cache_home)
+        else:
+            home = (
+                Path(pwd.getpwuid(os.getuid()).pw_dir)
+                / ".cache"
+                / advisor_cache_layout.application_cache_dir_name
+            )
         home.mkdir(parents=True, exist_ok=True)
         return home / lock_name
 
