@@ -448,6 +448,20 @@ def _is_field_declaration_stmt(stmt: ast.stmt) -> bool:
     return False
 
 
+def _following_attribute_docstring(
+    body: Sequence[ast.stmt],
+    index: int,
+) -> ast.stmt | None:
+    """Return the PEP 258 attribute docstring immediately after a field declaration, if any."""
+    if not _is_field_declaration_stmt(body[index]):
+        return None
+    next_index = index + 1
+    if next_index >= len(body):
+        return None
+    candidate = body[next_index]
+    return candidate if _is_string_expr_stmt(candidate) else None
+
+
 def _is_abstractmethod_stmt(stmt: ast.stmt) -> bool:
     match stmt:
         case ast.FunctionDef(decorator_list=decs) | ast.AsyncFunctionDef(decorator_list=decs):
@@ -511,23 +525,37 @@ def _extract_mixin_member_lines(
     field_blocks: list[list[str]] = []
     other_blocks: list[list[str]] = []
     prev_end_line = mixin_node.lineno
-    for idx, stmt in enumerate(mixin_node.body):
+    skip_indices: set[int] = set()
+    body = mixin_node.body
+    for idx, stmt in enumerate(body):
         stmt_end_line = stmt.end_lineno or stmt.lineno
+        if idx in skip_indices:
+            prev_end_line = max(prev_end_line, stmt_end_line)
+            continue
         min_comment_line = prev_end_line + 1
         prev_end_line = max(prev_end_line, stmt_end_line)
         if _is_docstring_or_pass(stmt, idx) or _is_empty_slots_stmt(stmt):
             continue
+        attr_doc = _following_attribute_docstring(body, idx)
         name = _statement_name(stmt)
         if name:
             if name in hoisted_owner_fields and _is_field_declaration_stmt(stmt):
                 field_blocks.append(list(hoisted_owner_fields[name]))
+                if attr_doc is not None:
+                    skip_indices.add(idx + 1)
                 continue
             if name in owner_member_names:
+                if attr_doc is not None:
+                    skip_indices.add(idx + 1)
                 continue
             if name in inherited_concrete_methods and _is_abstractmethod_stmt(stmt):
                 continue
         start_line = _attached_comment_start_line(src_lines, stmt, min_line=min_comment_line)
         end_line = stmt_end_line
+        if attr_doc is not None:
+            end_line = attr_doc.end_lineno or attr_doc.lineno
+            prev_end_line = max(prev_end_line, end_line)
+            skip_indices.add(idx + 1)
         reindented = reindent_source_lines(src_lines[start_line - 1 : end_line], owner_indent)
         if not reindented:
             continue
@@ -558,12 +586,18 @@ def _kept_mixin_body_statements(
     inherited_concrete_methods: frozenset[str],
 ) -> tuple[ast.stmt, ...]:
     kept: list[ast.stmt] = []
-    for idx, stmt in enumerate(mixin_node.body):
+    skip_indices: set[int] = set()
+    body = mixin_node.body
+    for idx, stmt in enumerate(body):
+        if idx in skip_indices:
+            continue
         if _is_docstring_or_pass(stmt, idx) or _is_empty_slots_stmt(stmt):
             continue
         name = _statement_name(stmt)
         if name:
             if name in owner_member_names:
+                if _following_attribute_docstring(body, idx) is not None:
+                    skip_indices.add(idx + 1)
                 continue
             if name in inherited_concrete_methods and _is_abstractmethod_stmt(stmt):
                 continue
@@ -3789,7 +3823,8 @@ def _dataclass_overridden_owner_fields(
     seen_kw_only = False
     hoisted_lines: dict[str, list[str]] = {}
     hoisted_stmts: list[ast.stmt] = []
-    for stmt in owner.node.body:
+    owner_body = owner.node.body
+    for idx, stmt in enumerate(owner_body):
         ann_assign = probe.as_ann_assign(stmt)
         if ann_assign is not None and probe.leaf_name(ann_assign.annotation) == "KW_ONLY":
             seen_kw_only = True
@@ -3805,8 +3840,12 @@ def _dataclass_overridden_owner_fields(
             )
         start_line = statement_start_line(stmt)
         end_line = stmt.end_lineno or stmt.lineno
-        hoisted_lines[name] = list(owner_src_lines[start_line - 1 : end_line])
         hoisted_stmts.append(stmt)
+        attr_doc = _following_attribute_docstring(owner_body, idx)
+        if attr_doc is not None:
+            end_line = attr_doc.end_lineno or attr_doc.lineno
+            hoisted_stmts.append(attr_doc)
+        hoisted_lines[name] = list(owner_src_lines[start_line - 1 : end_line])
     return hoisted_lines, tuple(hoisted_stmts)
 
 
