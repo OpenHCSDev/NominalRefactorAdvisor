@@ -1097,7 +1097,7 @@ CompactReportContextPromotionPredicate: TypeAlias = Callable[
 CompactDerivedContextT = TypeVar("CompactDerivedContextT")
 
 
-@ScanCache.cached
+@ScanCache.cached_for_families(CompactModuleClassProjectionFamily)
 def _compact_class_repository_contexts_by_ids() -> dict[
     tuple[tuple[int, ...], DetectorConfig],
     tuple[tuple[CompactModuleClassProjection, ...], CompactClassRepositoryContext],

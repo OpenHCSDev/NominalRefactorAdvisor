@@ -102,14 +102,26 @@ class ScanCache:
         return invoke
 
     @classmethod
+    def bind_to_families(
+        cls,
+        function: Callable[..., object],
+        *families: type[object],
+    ) -> None:
+        """Bind a `@ScanCache.cached` function to projection families for eviction on retirement."""
+        target = cast("Callable[..., object]", getattr(function, "__wrapped__", function))
+        for family in families:
+            bucket = cls._family_bound_functions.setdefault(family, [])
+            if target not in bucket:
+                bucket.append(target)
+
+    @classmethod
     def cached_for_families(
         cls,
         *families: type[object],
     ) -> Callable[[Callable[P, T]], Callable[P, T]]:
         """Cache `function` in the active `ScanCache` and evict it when any bound family retires."""
         def decorate(function: Callable[P, T]) -> Callable[P, T]:
-            for family in families:
-                cls._family_bound_functions.setdefault(family, []).append(function)
+            cls.bind_to_families(function, *families)
             return cls.cached(function)
 
         return decorate

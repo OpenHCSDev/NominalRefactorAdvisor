@@ -84,7 +84,7 @@ def _header_only_projection(
     )
 
 
-@ScanCache.cached
+@ScanCache.cached_for_families(ModuleClassOverlapProjectionFamily)
 def _focused_header_overlap_state(
     modules: ParsedModuleSet,
 ) -> tuple[
@@ -139,7 +139,7 @@ def _focused_header_overlap_state(
         )
 
 
-@ScanCache.cached
+@ScanCache.cached_for_families(ModuleClassOverlapProjectionFamily)
 def _warm_full_overlap_verdicts(
     modules: ParsedModuleSet,
 ) -> ClassOverlapVerdicts:
@@ -240,7 +240,7 @@ def _hydrate_overlap_verdicts(
         return verdicts
 
 
-@ScanCache.cached
+@ScanCache.cached_for_families(ModuleClassOverlapProjectionFamily)
 def _focused_reportable_candidates(
     modules: ParsedModuleSet,
     target_symbols: frozenset[str],

@@ -863,7 +863,7 @@ def _parse_annotation_expr(source: str) -> ast.expr | None:
         return None
 
 
-@ScanCache.cached
+@ScanCache.cached_for_families(CompactModuleClassProjectionFamily)
 def _from_projections_typing_cache() -> dict[
     tuple[int, tuple[int, ...], StubRoot],
     tuple[
@@ -1671,7 +1671,7 @@ class ModuleReceiverTypingSummaryFamily(
         ]
 
 
-@ScanCache.cached
+@ScanCache.cached_for_families(CompactModuleClassProjectionFamily)
 def _declared_receiver_typing_from_modules(
     modules: ParsedModuleSet,
 ) -> DeclaredReceiverTyping:
