@@ -13,6 +13,7 @@ existing owner the others fold into.
 from __future__ import annotations
 
 import ast
+import hashlib
 from functools import singledispatchmethod
 import sqlite3
 from nominal_refactor_advisor.cache_paths import default_query_index_cache_dir
@@ -1065,11 +1066,21 @@ _FileAstFacts = tuple[tuple[_NonlocalFact, ...], tuple[_ConverterCallFact, ...]]
 _FILE_AST_FACTS_MEMO: dict[tuple[str, str, int, int], _FileAstFacts] = {}
 
 
-def _extract_file_ast_facts(source_path: str, import_name: str) -> _FileAstFacts:
+def _file_ast_content_key(source_path: str, import_name: str, raw_bytes: bytes) -> str:
+    is_pkg = "1" if Path(source_path).name == "__init__.py" else "0"
+    digest = hashlib.blake2s(raw_bytes, digest_size=16).hexdigest()
+    return f"{import_name}\0{is_pkg}\0{digest}"
+
+
+def _extract_file_ast_facts_from_bytes(
+    source_path: str,
+    import_name: str,
+    raw_bytes: bytes,
+) -> _FileAstFacts:
     try:
-        source_text = Path(source_path).read_text(encoding="utf-8")
+        source_text = raw_bytes.decode("utf-8")
         tree = ast.parse(source_text)
-    except (OSError, SyntaxError, UnicodeDecodeError):
+    except (SyntaxError, UnicodeDecodeError):
         return ((), ())
 
     nonlocal_facts: tuple[_NonlocalFact, ...] = ()
@@ -1087,6 +1098,67 @@ def _extract_file_ast_facts(source_path: str, import_name: str) -> _FileAstFacts
     )
     conv_scanner.visit(tree)
     return nonlocal_facts, tuple(conv_scanner.facts)
+
+
+def _record_file_ast_facts(
+    key: tuple[str, str, int, int],
+    facts: _FileAstFacts,
+    result: dict[str, _FileAstFacts],
+) -> None:
+    if len(_FILE_AST_FACTS_MEMO) >= 8192:
+        _FILE_AST_FACTS_MEMO.clear()
+    _FILE_AST_FACTS_MEMO[key] = facts
+    result[key[0]] = facts
+
+
+def _resolve_file_ast_fact_misses(
+    conn: sqlite3.Connection,
+    misses: Sequence[tuple[str, str, int, int]],
+    result: dict[str, _FileAstFacts],
+    chunk_size: int = 500,
+) -> tuple[list[tuple[str, str, int, int, bytes]], list[tuple[str, bytes]]]:
+    pending: list[tuple[tuple[str, str, int, int], str, bytes]] = []
+    for key in misses:
+        src_path, import_name, _mtime_ns, _size = key
+        try:
+            raw_bytes = Path(src_path).read_bytes()
+        except OSError:
+            _record_file_ast_facts(key, ((), ()), result)
+            continue
+        pending.append((key, _file_ast_content_key(src_path, import_name, raw_bytes), raw_bytes))
+
+    content_rows: dict[str, bytes] = {}
+    unique_keys = list(dict.fromkeys(ckey for _, ckey, _ in pending))
+    for offset in range(0, len(unique_keys), chunk_size):
+        chunk = unique_keys[offset : offset + chunk_size]
+        placeholders = ",".join("?" for _ in chunk)
+        for ckey, blob in conn.execute(
+            f"SELECT content_key, payload FROM content_facts WHERE content_key IN ({placeholders})",
+            chunk,
+        ):
+            content_rows[ckey] = blob
+
+    to_store_files: list[tuple[str, str, int, int, bytes]] = []
+    to_store_content: list[tuple[str, bytes]] = []
+    resolved_in_batch: dict[str, tuple[_FileAstFacts, bytes]] = {}
+    for key, ckey, raw_bytes in pending:
+        src_path, import_name, mtime_ns, size = key
+        cached_batch = resolved_in_batch.get(ckey)
+        if cached_batch is not None:
+            facts, blob = cached_batch
+        else:
+            existing_blob = content_rows.get(ckey)
+            if existing_blob is not None:
+                facts = pickle.loads(existing_blob)
+                blob = existing_blob
+            else:
+                facts = _extract_file_ast_facts_from_bytes(src_path, import_name, raw_bytes)
+                blob = pickle.dumps(facts, protocol=pickle.HIGHEST_PROTOCOL)
+                to_store_content.append((ckey, blob))
+            resolved_in_batch[ckey] = (facts, blob)
+        to_store_files.append((src_path, import_name, mtime_ns, size, blob))
+        _record_file_ast_facts(key, facts, result)
+    return to_store_files, to_store_content
 
 
 def _load_file_ast_facts_batch(
@@ -1126,6 +1198,11 @@ def _load_file_ast_facts_batch(
             "size INTEGER NOT NULL, "
             "payload BLOB NOT NULL)"
         )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS content_facts ("
+            "content_key TEXT PRIMARY KEY, "
+            "payload BLOB NOT NULL)"
+        )
         paths_only = [item[0] for item in need_db]
         db_rows: dict[str, tuple[str, int, int, bytes]] = {}
         chunk_size = 500
@@ -1139,34 +1216,30 @@ def _load_file_ast_facts_batch(
             ):
                 db_rows[spath] = (imp, mt, sz, blob)
 
-        to_store: list[tuple[str, str, int, int, bytes]] = []
+        path_misses: list[tuple[str, str, int, int]] = []
         for key in need_db:
             src_path, import_name, mtime_ns, size = key
             db_row = db_rows.get(src_path)
             if db_row is not None and db_row[:3] == (import_name, mtime_ns, size):
-                facts: _FileAstFacts = pickle.loads(db_row[3])
+                _record_file_ast_facts(key, pickle.loads(db_row[3]), result)
             else:
-                facts = _extract_file_ast_facts(src_path, import_name)
-                to_store.append(
-                    (
-                        src_path,
-                        import_name,
-                        mtime_ns,
-                        size,
-                        pickle.dumps(facts, protocol=pickle.HIGHEST_PROTOCOL),
-                    )
-                )
-            if len(_FILE_AST_FACTS_MEMO) >= 8192:
-                _FILE_AST_FACTS_MEMO.clear()
-            _FILE_AST_FACTS_MEMO[key] = facts
-            result[src_path] = facts
+                path_misses.append(key)
 
-        if to_store:
-            conn.executemany(
-                "INSERT OR REPLACE INTO file_facts "
-                "(source_path, import_name, mtime_ns, size, payload) VALUES (?, ?, ?, ?, ?)",
-                to_store,
+        if path_misses:
+            to_store_files, to_store_content = _resolve_file_ast_fact_misses(
+                conn, path_misses, result, chunk_size=chunk_size
             )
+            if to_store_content:
+                conn.executemany(
+                    "INSERT OR REPLACE INTO content_facts (content_key, payload) VALUES (?, ?)",
+                    to_store_content,
+                )
+            if to_store_files:
+                conn.executemany(
+                    "INSERT OR REPLACE INTO file_facts "
+                    "(source_path, import_name, mtime_ns, size, payload) VALUES (?, ?, ?, ?, ?)",
+                    to_store_files,
+                )
             conn.commit()
     return result
 

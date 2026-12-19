@@ -341,7 +341,7 @@ def _converter_facts_digest(
     for src_path, _import_name in scoped:
         conv_facts = facts_by_path[src_path][1]
         if conv_facts:
-            hasher.update(src_path.encode("utf-8"))
+            hasher.update(index.relpath(src_path).encode("utf-8"))
             hasher.update(b"\0")
             hasher.update(
                 pickle.dumps(conv_facts, protocol=pickle.HIGHEST_PROTOCOL)
