@@ -169,6 +169,7 @@ from nominal_refactor_advisor.refactors.extract_method import (
 )
 from nominal_refactor_advisor.refactors.extract_predicate import (
     ExtractPredicateOperation,
+    ExtractPredicateToOwnerOperation,
 )
 from nominal_refactor_advisor.refactors.module_collapse import (
     DeleteDeadModuleOperation,
@@ -1711,6 +1712,27 @@ def extract_predicate_operation(
         predicate_expr=predicate_expr,
         helper_name=helper_name,
         method_names=tuple(method_names),
+    )
+
+
+def extract_predicate_to_owner_operation(
+    source_path: str | Path,
+    owner_qualname: str,
+    predicate_expr: str,
+    helper_name: str,
+    *,
+    receiver_name: str | None = None,
+    consumer_symbols: Sequence[str] = (),
+    owner_file_path: str | Path | None = None,
+) -> ExtractPredicateToOwnerOperation:
+    return ExtractPredicateToOwnerOperation(
+        target=SourceRewriteTarget(file_path=_resolved_posix(source_path)),
+        owner_qualname=owner_qualname,
+        predicate_expr=predicate_expr,
+        helper_name=helper_name,
+        receiver_name=receiver_name,
+        consumer_symbols=tuple(consumer_symbols),
+        owner_file_path=None if owner_file_path is None else _resolved_posix(owner_file_path),
     )
 
 
@@ -3282,6 +3304,52 @@ class ExtractPredicateCodemodVerb(SingleOperationCodemodVerb):
             args.predicate,
             args.helper_name,
             method_names=_split_symbol_list(args.methods),
+        )
+
+
+class ExtractPredicateToOwnerCodemodVerb(SingleOperationCodemodVerb):
+    verb_name = "extract-predicate-to-owner"
+    help_text = (
+        "Move a foreign-receiver boolean predicate onto its proved declared owner class, "
+        "preserving short-circuit order and rewriting the consumer atomically"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("source", help="Python module file path containing the consumer expression")
+        parser.add_argument(
+            "owner",
+            help="Declared owner class (module-qualified e.g. pkg.mod.Cls or unique bare class name)",
+        )
+        parser.add_argument("predicate", help="Python boolean predicate expression to move onto the owner")
+        parser.add_argument("method_name", help="Name of the new boolean method to declare on the owner class")
+        parser.add_argument(
+            "--receiver",
+            default=None,
+            help="Optional receiver variable name in the predicate (inferred from proved owner binding if omitted)",
+        )
+        parser.add_argument(
+            "--symbol",
+            action="append",
+            default=[],
+            help="Optional comma-separated or repeatable consumer function or Class.method qualnames to rewrite",
+        )
+        parser.add_argument(
+            "--owner-file",
+            default=None,
+            help="Optional explicit file path declaring the owner class",
+        )
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return extract_predicate_to_owner_operation(
+            args.source,
+            args.owner,
+            args.predicate,
+            args.method_name,
+            receiver_name=args.receiver,
+            consumer_symbols=_split_symbol_list(args.symbol),
+            owner_file_path=args.owner_file,
         )
 
 
