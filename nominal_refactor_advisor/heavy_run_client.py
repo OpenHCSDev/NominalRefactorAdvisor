@@ -462,9 +462,13 @@ class RunsHere(HeavyOutcome):
         CoordinatorLifetime.running().refreshed().require_admission()
         print(f"nra: {self.reason}; running in this process instead", file=sys.stderr, flush=True)
         journal = OperationJournal.default()
+        owner = ProcessIdentity.current()
         with HeavyRunClient._sigterm_as_interrupt(), ExitStack() as admission:
             try:
-                waiting = journal.change(self.request.operation, lambda receipt: receipt.local_waiting())
+                waiting = journal.change(
+                    self.request.operation,
+                    lambda receipt: receipt.local_waiting(owner),
+                )
                 lease = _LocalAdmissionLease.for_request(
                     self.request,
                     waiting.inputs,
@@ -476,7 +480,7 @@ class RunsHere(HeavyOutcome):
             except KeyboardInterrupt:
                 cancelled = journal.change(self.request.operation, lambda receipt: receipt.local_cancelled())
                 return cancelled.answer().replay()
-            journal.change(self.request.operation, lambda receipt: receipt.local_started())
+            journal.change(self.request.operation, lambda receipt: receipt.local_started(owner))
             with journal.read_activated_inputs(self.request.operation).activated():
                 answer = HeavyAnswer.capture(own)
             journal.change(self.request.operation, lambda receipt: receipt.local_completed(answer))

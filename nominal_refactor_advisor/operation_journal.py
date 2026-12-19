@@ -83,10 +83,12 @@ class RunReceipt:
     def submitted(self) -> RunReceipt:
         raise RuntimeError(f'Operation {self.request.operation.hex} was already submitted; not replaying it')
 
-    def local_waiting(self) -> RunReceipt:
+    def local_waiting(self, owner: ProcessIdentity | None = None) -> RunReceipt:
+        del owner
         raise RuntimeError('Only a prepared operation may start waiting for local admission')
 
-    def local_started(self) -> RunReceipt:
+    def local_started(self, owner: ProcessIdentity | None = None) -> RunReceipt:
+        del owner
         raise RuntimeError('Only an operation waiting for local admission may start locally')
 
     def local_cancelled(self) -> RunReceipt:
@@ -131,7 +133,12 @@ class RunReceipt:
             f'its retained state is {type(self).__name__}. Nothing will be submitted'
         )
 
-    def cancel(self, cancel: Callable[[str], RunReceipt]) -> RunReceipt:
+    def cancel(
+        self,
+        cancel: Callable[[str], RunReceipt],
+        cancel_local: Callable[[ProcessIdentity], RunReceipt] | None = None,
+    ) -> RunReceipt:
+        del cancel, cancel_local
         raise RuntimeError('This operation has no admitted execution to cancel; nothing will be submitted')
 
     def wait_for_terminal(self, wait: Callable[[str], ExecutionRecord]) -> ExecutionRecord | None:
@@ -163,8 +170,30 @@ class RunReceipt:
 class NoRemoteWork(RunReceipt):
     """No server work remains to cancel: a local result or a confirmed reaping."""
 
-    def cancel(self, cancel: Callable[[str], RunReceipt]) -> RunReceipt:
+    def cancel(
+        self,
+        cancel: Callable[[str], RunReceipt],
+        cancel_local: Callable[[ProcessIdentity], RunReceipt] | None = None,
+    ) -> RunReceipt:
+        del cancel, cancel_local
         return self
+
+    def local_cancelled(self) -> RunReceipt:
+        return self
+
+
+class ConfirmedReaped(NoRemoteWork):
+    """The original worker or local process is confirmed removed or reaped."""
+
+    @property
+    def execution_reaped(self) -> bool:
+        return True
+
+    def reaping_description(self) -> str:
+        return 'reaped'
+
+    def require_reaped(self) -> None:
+        return None
 
 
 
@@ -177,23 +206,61 @@ class LocalAdmissionPending(RunReceipt):
 
 
 @dataclass(frozen=True)
+class LocalProcessRun(RunReceipt):
+    """An active local-process operation whose owning process can be cancelled."""
+
+    owner: ProcessIdentity | None = None
+
+    def cancel(
+        self,
+        cancel: Callable[[str], RunReceipt],
+        cancel_local: Callable[[ProcessIdentity], RunReceipt] | None = None,
+    ) -> RunReceipt:
+        del cancel
+        if self.owner is None:
+            raise RuntimeError(
+                f'Operation {self.request.operation.hex} is a {type(self).__name__} '
+                'with no recorded local process identity to cancel; nothing will be submitted'
+            )
+        if cancel_local is None:
+            raise RuntimeError(
+                f'Operation {self.request.operation.hex} is a {type(self).__name__} '
+                f'(pid {self.owner.pid}) and requires local cancellation; nothing will be submitted'
+            )
+        return cancel_local(self.owner)
+
+    def summary(self) -> dict[str, object]:
+        base = super().summary()
+        if self.owner is None:
+            return base
+        return {**base, 'local_pid': self.owner.pid}
+
+
+@dataclass(frozen=True)
 class PreparedRun(LocalAdmissionPending):
     def submitted(self) -> RunReceipt:
         return SubmittedRun(self.request, self.inputs)
 
-    def local_waiting(self) -> RunReceipt:
-        return LocalWaitingRun(self.request, self.inputs)
+    def local_waiting(self, owner: ProcessIdentity | None = None) -> RunReceipt:
+        return LocalWaitingRun(self.request, self.inputs, owner=owner)
 
 
 @dataclass(frozen=True)
-class LocalWaitingRun(LocalAdmissionPending):
-    def local_started(self) -> RunReceipt:
-        return LocalRunningRun(self.request, self.inputs)
+class LocalWaitingRun(LocalProcessRun, LocalAdmissionPending):
+    def local_started(self, owner: ProcessIdentity | None = None) -> RunReceipt:
+        return LocalRunningRun(
+            self.request,
+            self.inputs,
+            owner=owner if owner is not None else self.owner,
+        )
 
 
 @dataclass(frozen=True)
-class LocalRunningRun(RunReceipt):
+class LocalRunningRun(LocalProcessRun):
     """Local execution began; absent a captured answer its result remains UNKNOWN."""
+
+    def local_cancelled(self) -> RunReceipt:
+        return LocalCancelledRun(self.request, self.inputs)
 
 
 @dataclass(frozen=True)
@@ -245,7 +312,12 @@ class AdmittedRun(SubmittedRun, AdmittedExecution):
     def read_capacity(self, read: Callable[[str], OriginalCapacity]) -> OriginalCapacity:
         return read(self.execution_id)
 
-    def cancel(self, cancel: Callable[[str], RunReceipt]) -> RunReceipt:
+    def cancel(
+        self,
+        cancel: Callable[[str], RunReceipt],
+        cancel_local: Callable[[ProcessIdentity], RunReceipt] | None = None,
+    ) -> RunReceipt:
+        del cancel_local
         return cancel(self.execution_id)
 
     def summary(self) -> dict[str, object]:
@@ -268,7 +340,12 @@ class AnsweredRun(RunReceipt):
 class TerminalRun(AnsweredRun, AdmittedExecution):
     record: ExecutionRecord
 
-    def cancel(self, cancel: Callable[[str], RunReceipt]) -> RunReceipt:
+    def cancel(
+        self,
+        cancel: Callable[[str], RunReceipt],
+        cancel_local: Callable[[ProcessIdentity], RunReceipt] | None = None,
+    ) -> RunReceipt:
+        del cancel_local
         return cancel(self.record.execution_id)
 
     def wait_for_terminal(self, wait: Callable[[str], ExecutionRecord]) -> ExecutionRecord:
@@ -297,18 +374,25 @@ class TerminalRun(AnsweredRun, AdmittedExecution):
         return HeavyAnswer.of(self.record)
 
 
-class ReapedRun(NoRemoteWork, TerminalRun):
+class ReapedRun(ConfirmedReaped, TerminalRun):
     """The zygote removed the queued job or reaped its active worker."""
 
-    @property
-    def execution_reaped(self) -> bool:
-        return True
 
-    def reaping_description(self) -> str:
-        return 'reaped'
+@dataclass(frozen=True)
+class LocalCancelledRun(ConfirmedReaped, AnsweredRun):
+    """Local execution was terminated and confirmed reaped; no answer was produced."""
 
-    def require_reaped(self) -> None:
-        return None
+    def admitted(self, execution_id: str) -> RunReceipt:
+        raise RuntimeError('A locally cancelled NRA operation cannot be admitted remotely')
+
+    def summary(self) -> dict[str, object]:
+        return {**super().summary(), 'outcome': 'CANCELLED'}
+
+    def answer(self) -> HeavyAnswer:
+        return HeavyAnswer.message(
+            InterruptedOutcome.exit_code,
+            f'nra: local operation {self.request.operation.hex} cancelled and reaped\n',
+        )
 
 
 @dataclass(frozen=True)

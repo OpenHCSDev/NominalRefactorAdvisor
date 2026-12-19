@@ -15,6 +15,7 @@ from typing import ClassVar
 
 from zmqruntime.execution.responses import WireResponse
 from zmqruntime.messages import (
+    ProcessIdentity,
     ExecutionRecord,
     ExecutionStatus,
     ExecutionStatusSnapshot,
@@ -151,6 +152,20 @@ class OriginalOperationClient(HeavyRunClient):
             retained.require_reaped()
             return retained
 
+    @classmethod
+    def cancel_local(
+        cls,
+        request: HeavyRequest,
+        journal: ReceiptJournal,
+        seconds: float,
+        owner: ProcessIdentity,
+    ) -> RunReceipt:
+        if not owner.terminate(timeout=seconds):
+            raise TimeoutError(
+                f'Local operation {request.operation.hex} (pid {owner.pid}) did not exit within {seconds:g}s'
+            )
+        return journal.change(request.operation, lambda receipt: receipt.local_cancelled())
+
 
 def _wait_seconds(value: str) -> float:
     seconds = float(value)
@@ -236,11 +251,21 @@ def main(argv: Sequence[str] | None = None) -> int:
                         ),
                     )
                 elif args.cancel:
-                    receipt = receipt.cancel(lambda execution_id: OriginalOperationClient.cancel_original(
-                        receipt.request, journal,
-                        args.wait if args.wait is not None else HeavyRunClient.connect_seconds,
-                        execution_id,
-                    ))
+                    wait_seconds = args.wait if args.wait is not None else HeavyRunClient.connect_seconds
+                    receipt = receipt.cancel(
+                        lambda execution_id: OriginalOperationClient.cancel_original(
+                            receipt.request,
+                            journal,
+                            wait_seconds,
+                            execution_id,
+                        ),
+                        cancel_local=lambda owner: OriginalOperationClient.cancel_local(
+                            receipt.request,
+                            journal,
+                            wait_seconds,
+                            owner,
+                        ),
+                    )
                 elif args.wait is not None:
                     observed = receipt.wait_for_terminal(
                         lambda execution_id: observation.enter_context(
