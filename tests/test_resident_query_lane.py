@@ -84,3 +84,17 @@ def test_run_query_argv_routes_through_heavy_run_when_enabled(
     assert len(captured) == 1
     assert isinstance(captured[0], QueryRequest)
     assert isinstance(captured[0].admission_lane, ResidentQueryLane)
+
+
+def test_nra_cli_query_subcommand_enables_heavy_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nominal_refactor_advisor import nra_cli, query
+
+    seen: list[tuple[tuple[str, ...], bool]] = []
+
+    def fake_run_query_argv(argv, *, use_heavy_run: bool = False) -> int:
+        seen.append((tuple(argv), use_heavy_run))
+        return 0
+
+    monkeypatch.setattr(query, "run_query_argv", fake_run_query_argv)
+    assert nra_cli._QuerySubcommand.run(("symbol", "Foo")) == 0
+    assert seen == [(("symbol", "Foo"), True)]
