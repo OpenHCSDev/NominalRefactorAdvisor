@@ -5564,9 +5564,24 @@ def run_diff_base_analysis(
                             if needs_fresh_base
                             else frozenset()
                         )
+                        deferred_head_batch_releases: tuple[ParsedModule, ...] = (
+                            tuple(
+                                module
+                                for module in head_modules.modules
+                                if id(module) not in base_shared_ids
+                            )
+                            if needs_fresh_base and head_scope is not None
+                            else ()
+                        )
+                        release_differing_head_batches_now = (
+                            needs_fresh_base and head_scope is None
+                        )
                         for module in head_modules.modules:
                             module.release_transient_ast_caches()
-                            if needs_fresh_base and id(module) not in base_shared_ids:
+                            if (
+                                release_differing_head_batches_now
+                                and id(module) not in base_shared_ids
+                            ):
                                 module.release_family_batches()
                         if needs_fresh_base:
                             ResidentRepoStore.trim_between_sides()
@@ -5609,14 +5624,18 @@ def run_diff_base_analysis(
                                     def _carry_forward_to_base() -> Mapping[
                                         str, tuple[RefactorFinding, ...]
                                     ]:
-                                        return carry_forward_pure_compact_detector_findings(
-                                            source_modules=head_modules,
-                                            target_modules=base_modules,
-                                            source_findings_raw=head_findings_raw,
-                                            source_scope=_src_head_scope,
-                                            target_scope=missing_scope,
-                                            config=config,
-                                        )
+                                        try:
+                                            return carry_forward_pure_compact_detector_findings(
+                                                source_modules=head_modules,
+                                                target_modules=base_modules,
+                                                source_findings_raw=head_findings_raw,
+                                                source_scope=_src_head_scope,
+                                                target_scope=missing_scope,
+                                                config=config,
+                                            )
+                                        finally:
+                                            for module in deferred_head_batch_releases:
+                                                module.release_family_batches()
 
                                     base_carry_forward = _carry_forward_to_base
                                 with ScanCache.isolated_scope():
@@ -5668,11 +5687,15 @@ def run_diff_base_analysis(
                                     for label, root_scope in per_root_scopes
                                 }
 
-                            normalized_base = diff_baseline_store_recall_roots(base_cache_dir, 
-                                commit_baseline_key,
-                                requested_labels,
-                                _compute_missing_base_findings,
-                            )
+                            try:
+                                normalized_base = diff_baseline_store_recall_roots(base_cache_dir, 
+                                    commit_baseline_key,
+                                    requested_labels,
+                                    _compute_missing_base_findings,
+                                )
+                            finally:
+                                for module in deferred_head_batch_releases:
+                                    module.release_family_batches()
                         base_findings = (
                             tuple(
                                 finding.with_normalized_paths(git_changes.head_path)

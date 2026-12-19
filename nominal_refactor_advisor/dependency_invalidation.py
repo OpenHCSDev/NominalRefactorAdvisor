@@ -62,11 +62,11 @@ from nominal_refactor_advisor.semantic_algebra import DirectedGraph
 
 
 def _digest_text(text: str) -> str:
-    return hashlib.blake2s(text.encode("utf-8"), digest_size=12).hexdigest()
+    return hashlib.blake2s(text.encode(), digest_size=12).hexdigest()
 
 
 def _digest_json(payload: object, *, hex_chars: int = 16) -> str:
-    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
     return hashlib.blake2s(raw, digest_size=hex_chars // 2).hexdigest()
 
 
@@ -1227,11 +1227,11 @@ def single_family_projection_digest(
         )
     )
     digest = hashlib.blake2s(digest_size=16)
-    digest.update(f"F:{family.__module__}.{family.__qualname__}\n".encode("utf-8"))
+    digest.update(f"F:{family.__module__}.{family.__qualname__}\n".encode())
     for prefix, sig in zip(prefixes, signatures, strict=True):
         if sig is None:
             return None
-        digest.update(f"{prefix}{sig}\n".encode("utf-8"))
+        digest.update(f"{prefix}{sig}\n".encode())
     return digest.hexdigest()
 
 
@@ -1243,7 +1243,9 @@ class FamilyProjectionSignatureCache:
         modules: ParsedModuleSet,
         presentation_roots: tuple[Path | str, ...] = (),
         *,
-        compute_missing_max: int = 4,
+        compute_missing_max: int = 32,
+        report_modules: ParsedModuleSet | None = None,
+        is_report_local_family: Callable[[type[CollectedFamily[object]]], bool] | None = None,
     ) -> None:
         self._modules = modules
         self._effective_roots: tuple[Path | str, ...] = (
@@ -1259,39 +1261,62 @@ class FamilyProjectionSignatureCache:
             f"{rel_path}\0{module.module_name}\0"
             for rel_path, module in zip(rel_paths, modules, strict=True)
         )
+        self._report_modules = report_modules
+        self._is_report_local_family = is_report_local_family
+        self._report_module_prefixes: tuple[str, ...] = (
+            tuple(
+                f"{rel_path}\0{module.module_name}\0"
+                for rel_path, module in zip(
+                    checkout_relative_paths(
+                        tuple(module.path for module in report_modules),
+                        self._effective_roots,
+                    ),
+                    report_modules,
+                    strict=True,
+                )
+            )
+            if report_modules is not None
+            else ()
+        )
         self._compute_missing_max = compute_missing_max
         self._by_family: dict[type[CollectedFamily[object]], str | None] = {}
+        self._by_report_family: dict[type[CollectedFamily[object]], str | None] = {}
 
     def clear_misses(self) -> None:
         """Drop memoized ``None`` misses after detector execution populates family caches."""
 
         for family in [key for key, value in self._by_family.items() if value is None]:
             del self._by_family[family]
+        for family in [key for key, value in self._by_report_family.items() if value is None]:
+            del self._by_report_family[family]
 
-    def preload_families(
+    def _preload_into_bucket(
         self,
+        modules: ParsedModuleSet,
+        prefixes: tuple[str, ...],
+        bucket: dict[type[CollectedFamily[object]], str | None],
         families: Sequence[type[CollectedFamily[object]]],
+        *,
+        prefix_tag: str,
     ) -> None:
-        """Populate cached per-family digests in one batched SQLite signature lookup."""
         uncached: list[type[CollectedFamily[object]]] = []
         seen: set[type[CollectedFamily[object]]] = set()
         for family in families:
-            if family in self._by_family or family in seen:
+            if family in bucket or family in seen:
                 continue
             seen.add(family)
             uncached.append(family)
         if not uncached:
             return
         loaded_by_family = CollectedFamilyCacheContext.load_content_signatures_multi_family(
-            self._modules,
+            modules,
             uncached,
             compute_missing_max=self._compute_missing_max,
         )
-        prefixes = self._module_prefixes
         for family in uncached:
             loaded = loaded_by_family.get(family)
             if loaded is None:
-                self._by_family[family] = None
+                bucket[family] = None
                 continue
             signatures, missing = loaded
             failed = False
@@ -1302,16 +1327,55 @@ class FamilyProjectionSignatureCache:
                     break
                 signatures[index] = computed
             if failed:
-                self._by_family[family] = None
+                bucket[family] = None
                 continue
             digest = hashlib.blake2s(digest_size=16)
-            digest.update(f"F:{family.__module__}.{family.__qualname__}\n".encode("utf-8"))
+            digest.update(f"{prefix_tag}{family.__module__}.{family.__qualname__}\n".encode())
             for prefix, sig in zip(prefixes, signatures, strict=True):
                 if sig is None:
                     failed = True
                     break
-                digest.update(f"{prefix}{sig}\n".encode("utf-8"))
-            self._by_family[family] = None if failed else digest.hexdigest()
+                digest.update(f"{prefix}{sig}\n".encode())
+            bucket[family] = None if failed else digest.hexdigest()
+
+    def preload_families(
+        self,
+        families: Sequence[type[CollectedFamily[object]]],
+    ) -> None:
+        """Populate cached per-family digests in one batched SQLite signature lookup."""
+        is_local_fn = self._is_report_local_family
+        if self._report_modules is None or is_local_fn is None:
+            self._preload_into_bucket(
+                self._modules,
+                self._module_prefixes,
+                self._by_family,
+                families,
+                prefix_tag="F:",
+            )
+            return
+        report_local: list[type[CollectedFamily[object]]] = []
+        repo_wide: list[type[CollectedFamily[object]]] = []
+        for family in families:
+            if is_local_fn(family):
+                report_local.append(family)
+            else:
+                repo_wide.append(family)
+        if report_local:
+            self._preload_into_bucket(
+                self._report_modules,
+                self._report_module_prefixes,
+                self._by_report_family,
+                report_local,
+                prefix_tag="F-local:",
+            )
+        if repo_wide:
+            self._preload_into_bucket(
+                self._modules,
+                self._module_prefixes,
+                self._by_family,
+                repo_wide,
+                prefix_tag="F:",
+            )
 
     def family_digest(
         self,
@@ -1334,6 +1398,38 @@ class FamilyProjectionSignatureCache:
         self._by_family[family] = digest
         return digest
 
+    def report_local_family_digest(
+        self,
+        family: type[CollectedFamily[object]],
+        *,
+        allow_compute_all: bool = False,
+    ) -> str | None:
+        if self._report_modules is None:
+            return self.family_digest(family, allow_compute_all=allow_compute_all)
+        if family in self._by_report_family:
+            cached = self._by_report_family[family]
+            if cached is not None or not allow_compute_all:
+                return cached
+        self._preload_into_bucket(
+            self._report_modules,
+            self._report_module_prefixes,
+            self._by_report_family,
+            (family,),
+            prefix_tag="F-local:",
+        )
+        cached = self._by_report_family.get(family)
+        if cached is not None or not allow_compute_all:
+            return cached
+        digest = single_family_projection_digest(
+            self._report_modules,
+            family,
+            self._effective_roots,
+            compute_missing_max=len(self._report_modules),
+            module_prefixes=self._report_module_prefixes,
+        )
+        self._by_report_family[family] = digest
+        return digest
+
     def context_signature(
         self,
         families: Sequence[type[CollectedFamily[object]]],
@@ -1349,7 +1445,39 @@ class FamilyProjectionSignatureCache:
                 return None
             parts.append((family.__module__, family.__qualname__, fam_digest))
         return hashlib.blake2s(
-            repr(("family-projection-context-v1", tuple(parts))).encode("utf-8"),
+            repr(("family-projection-context-v1", tuple(parts))).encode(),
+            digest_size=16,
+        ).hexdigest()
+
+    def focused_context_signature(
+        self,
+        families: Sequence[type[CollectedFamily[object]]],
+        *,
+        allow_compute_all: bool = False,
+    ) -> str | None:
+        """Context signature for focused report-scope shards using report-local digests when sound."""
+        if not families:
+            return None
+        is_local_fn = self._is_report_local_family
+        if self._report_modules is None or is_local_fn is None:
+            return self.context_signature(families, allow_compute_all=allow_compute_all)
+        has_report_local = False
+        parts: list[tuple[str, str, str]] = []
+        for family in families:
+            if is_local_fn(family):
+                has_report_local = True
+                fam_digest = self.report_local_family_digest(
+                    family, allow_compute_all=allow_compute_all
+                )
+            else:
+                fam_digest = self.family_digest(family, allow_compute_all=allow_compute_all)
+            if fam_digest is None:
+                return None
+            parts.append((family.__module__, family.__qualname__, fam_digest))
+        if not has_report_local:
+            return self.context_signature(families, allow_compute_all=allow_compute_all)
+        return hashlib.blake2s(
+            repr(("family-projection-focused-context-v1", tuple(parts))).encode(),
             digest_size=16,
         ).hexdigest()
 
@@ -1514,7 +1642,7 @@ class SerializedArtifactBundle:
         )
         hasher.update(b"\n")
         for rel_path, payload in self.entries:
-            hasher.update(rel_path.encode("utf-8"))
+            hasher.update(rel_path.encode())
             hasher.update(b"\0")
             hasher.update(hashlib.blake2s(payload, digest_size=16).digest())
         return hasher.hexdigest()
