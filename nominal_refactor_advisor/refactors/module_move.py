@@ -767,6 +767,7 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
             reader_path=request.destination_path,
             reader_bindings=reader_bindings,
             home=operation.whole_module_home(context),
+            allowed_source_module_observers=operation.allow_source_module_observers,
         )
         consumer_edits = (
             *destination_localizations,
@@ -2053,6 +2054,12 @@ class ModuleSymbolMoveOperation(DestinationModuleOperationABC):
     entry point); each runtime-imports the source so subclasses left there register,
     and, under `RegistrationAnchorImportWiring`, the destination so moved declarations
     still register once every reader of their registry is proved to load one first."""
+    allow_source_module_observers: tuple[str, ...] = codemod_payload_field(
+        StringArrayPayloadValueCodec(), default=()
+    )
+    """Consumer files, `file:line` sites, or dotted module names explicitly
+    admitted to pass or store the surviving source module object itself during
+    a partial symbol move or closure extraction."""
 
     def extra_package_inits(self, context: CodemodSelectorContext) -> tuple[str, ...]:
         return self.registration_wiring.extra_package_inits(

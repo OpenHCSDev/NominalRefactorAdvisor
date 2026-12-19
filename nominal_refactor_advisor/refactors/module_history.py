@@ -186,9 +186,10 @@ class _HistoryImportBoundary(ModuleNameRedirect):
         source_name = self.source_module_name(graph)
         return graph.unique_source_file_for_module_name(f"{source_name}.{name}") is not None
 
-    def consumer_edits(
+    def _validate_consumer_edits(
         self, context: CodemodSelectorContext, *, excluded_paths: frozenset[str]
-    ) -> tuple[NominalSourceEdit, ...]:
+    ) -> None:
+        super()._validate_consumer_edits(context, excluded_paths=excluded_paths)
         import_graph = context.module_import_graph
         source_name = self.source_module_name(import_graph)
         original = context.parsed_module_for_source_path(self.source_path)
@@ -212,7 +213,6 @@ class _HistoryImportBoundary(ModuleNameRedirect):
                         raise ValueError(
                             f"Historical import {source_name}.{alias.name} has no recorded provider binding"
                         )
-        return super().consumer_edits(context, excluded_paths=excluded_paths)
 
 
 @dataclass(frozen=True)

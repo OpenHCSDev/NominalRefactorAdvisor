@@ -91,6 +91,7 @@ class ModuleNameRedirect:
     source_path: str
     destinations: Mapping[str, str]
     destination_names: Mapping[str, str] = field(default_factory=dict, kw_only=True)
+    allowed_source_module_observers: tuple[str, ...] = field(default=(), kw_only=True)
 
     def _remapped_alias(self, alias: ast.alias) -> ast.alias:
         target_name = self.destination_names.get(alias.name, alias.name)
@@ -108,12 +109,21 @@ class ModuleNameRedirect:
         of it; a dissolve or a partial move leaves none."""
         return None
 
+    def _validate_consumer_edits(
+        self, context: CodemodSelectorContext, *, excluded_paths: frozenset[str]
+    ) -> None:
+        if self.whole_module_home is not None and self.allowed_source_module_observers:
+            raise ValueError(
+                "allow_source_module_observers cannot be used when the source module is removed whole"
+            )
+
     def consumer_edits(
         self,
         context: CodemodSelectorContext,
         *,
         excluded_paths: frozenset[str],
     ) -> tuple[NominalSourceEdit, ...]:
+        self._validate_consumer_edits(context, excluded_paths=excluded_paths)
         import_graph = context.module_import_graph
         source_module_name = self.source_module_name(import_graph)
         moved_names = frozenset(self.destinations)
@@ -206,6 +216,7 @@ class ModuleNameRedirect:
                 retargeted=retargets.bindings,
                 source_removed=self.whole_module_home is not None,
                 selector_context=context,
+                allowed_source_module_observers=self.allowed_source_module_observers,
             )
             if module_reads.names:
                 edits.extend(
@@ -1766,6 +1777,7 @@ class _SourceModuleObjectReads:
         retargeted: frozenset[str] = frozenset(),
         source_removed: bool = False,
         selector_context: CodemodSelectorContext,
+        allowed_source_module_observers: tuple[str, ...] = (),
     ) -> _SourceModuleObjectReads:
         source_parts = tuple(source_module_name.split("."))
         if not any(
@@ -1826,11 +1838,27 @@ class _SourceModuleObjectReads:
                         or cls._stored_only_for_module_metadata(
                             outermost, parents, selector_context
                         )
+                        or cls._is_admitted_observer(
+                            file_path,
+                            outermost.lineno,
+                            parsed.module_name,
+                            allowed_source_module_observers,
+                        )
                     ):
                         continue
+                    hint = (
+                        ""
+                        if source_removed
+                        else (
+                            "; if this observer intentionally references the surviving "
+                            "source module object, admit it explicitly via "
+                            f"allow_source_module_observers=({f'{file_path}:{outermost.lineno}'!r},) "
+                            "(or --allow-source-module-observer)"
+                        )
+                    )
                     raise ValueError(
                         f"{file_path}:{outermost.lineno} uses the source module object "
-                        f"{'.'.join(parts)!r} other than by reading an attribute"
+                        f"{'.'.join(parts)!r} other than by reading an attribute{hint}"
                     )
         imported = frozenset(
             name
@@ -1853,6 +1881,59 @@ class _SourceModuleObjectReads:
             cls._unread_bindings(parsed, chains, rewritten_loads),
             imported,
         )
+
+    @staticmethod
+    def _matches_observer_spec(
+        normalized_path: str,
+        consumer_module_name: str,
+        target_spec: str,
+    ) -> bool:
+        if target_spec == consumer_module_name:
+            return True
+        normalized_spec = target_spec.replace("\\", "/")
+        if normalized_path == normalized_spec:
+            return True
+        if normalized_spec.startswith("/"):
+            return False
+        relative_spec = normalized_spec.lstrip("./")
+        if not relative_spec:
+            return False
+        return normalized_path == relative_spec or normalized_path.endswith(
+            f"/{relative_spec}"
+        )
+
+    @classmethod
+    def _is_admitted_observer(
+        cls,
+        file_path: str,
+        lineno: int,
+        consumer_module_name: str,
+        allowed_observers: tuple[str, ...],
+    ) -> bool:
+        """Whether `(file_path, lineno, consumer_module_name)` matches an explicit
+        observer admission entry (`path`, `path:line`, `module.name`, or `module.name:line`)."""
+
+        if not allowed_observers:
+            return False
+        normalized_path = file_path.replace("\\", "/")
+        for raw_entry in allowed_observers:
+            entry = raw_entry.strip()
+            if not entry:
+                continue
+            target_spec = entry
+            target_line: int | None = None
+            if ":" in entry:
+                spec_part, line_part = entry.rsplit(":", 1)
+                if line_part.isdigit():
+                    target_spec = spec_part.strip()
+                    target_line = int(line_part)
+            if target_line is not None and target_line != lineno:
+                continue
+            if cls._matches_observer_spec(
+                normalized_path, consumer_module_name, target_spec
+            ):
+                return True
+        return False
 
     @staticmethod
     def _imports_source_name(
