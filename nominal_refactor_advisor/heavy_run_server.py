@@ -1041,7 +1041,7 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
     reports (`result_reuse`), so an identical gate is answered again instead of run again."""
 
     _server_type = "nra-heavy-run"
-    idle_seconds: ClassVar[float] = 180.0
+    idle_seconds: ClassVar[float] = 900.0
     interrupt_timeout_seconds: ClassVar[float] = 5.0
     wedged_interrupt_grace_seconds: ClassVar[float] = 15.0
     emergency_shed_grace_seconds: ClassVar[float] = 3.0
