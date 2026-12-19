@@ -22,7 +22,7 @@ from abc import ABC, abstractmethod
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from functools import cached_property
+from functools import singledispatch, cached_property
 from pathlib import Path
 from typing import ClassVar
 
@@ -124,6 +124,8 @@ class _NameBindingsNodeProbe(ShallowAstNodeProbe):
         self.named: set[str] = set()
         self.typed: set[str] = set()
         self.starred = False
+        self.stmt_from_counts: dict[int, Counter[str]] = {}
+        self.stmt_index: int = -1
 
     def _record_non_from_bound(self, bound_name: str) -> None:
         self.counts[bound_name] += 1
@@ -148,6 +150,7 @@ class _NameBindingsNodeProbe(ShallowAstNodeProbe):
             if is_direct_module and not alias.asname:
                 if not is_star:
                     self.from_targets[bound_name].add(f"{node.module}.{alias.name}")
+                    self.stmt_from_counts.setdefault(self.stmt_index, Counter())[bound_name] += 1
                 else:
                     self.non_from_bound.add(bound_name)
             else:
@@ -294,26 +297,31 @@ class NameBindings(ParsedModuleFact):
     def derive(cls, parsed_module: ParsedModule) -> NameBindings:
         qualified_names = parsed_module.fact(QualifiedNames)
         probe = _NameBindingsNodeProbe(qualified_names)
-        stack: list[ast.AST] = [parsed_module.module]
-        while stack:
-            node = stack.pop()
-            if isinstance(node, ast.Name):
-                probe.visit_Name(node)
-            elif isinstance(node, ast.arg):
-                probe.visit_arg(node)
-            elif isinstance(node, ast.ImportFrom):
-                probe.visit_ImportFrom(node)
-            elif isinstance(node, ast.Import):
-                probe.visit_Import(node)
-            elif isinstance(node, ast.ClassDef):
-                probe.visit_ClassDef(node)
-            elif isinstance(node, ast.FunctionDef):
-                probe.visit_FunctionDef(node)
-            elif isinstance(node, ast.AsyncFunctionDef):
-                probe.visit_AsyncFunctionDef(node)
-            elif isinstance(node, ast.AnnAssign):
-                probe.visit_AnnAssign(node)
-            stack.extend(ast.iter_child_nodes(node))
+        for index, statement in enumerate(parsed_module.module.body):
+            probe.stmt_index = index
+            stack: list[ast.AST] = [statement]
+            while stack:
+                node = stack.pop()
+                if isinstance(node, ast.Name):
+                    probe.visit_Name(node)
+                    continue
+                elif isinstance(node, ast.arg):
+                    probe.visit_arg(node)
+                elif isinstance(node, ast.ImportFrom):
+                    probe.visit_ImportFrom(node)
+                    continue
+                elif isinstance(node, ast.Import):
+                    probe.visit_Import(node)
+                    continue
+                elif isinstance(node, ast.ClassDef):
+                    probe.visit_ClassDef(node)
+                elif isinstance(node, ast.FunctionDef):
+                    probe.visit_FunctionDef(node)
+                elif isinstance(node, ast.AsyncFunctionDef):
+                    probe.visit_AsyncFunctionDef(node)
+                elif isinstance(node, ast.AnnAssign):
+                    probe.visit_AnnAssign(node)
+                stack.extend(ast.iter_child_nodes(node))
         counts = probe.counts
         imports = module_import_aliases(parsed_module)
         found: dict[str, tuple[int, str]] = {}
@@ -346,11 +354,11 @@ class NameBindings(ParsedModuleFact):
                 stmt_probe.visit(statement)
                 if stmt_probe.handled:
                     continue
-                stmt_counts = Counter(
-                    b
-                    for sub in ast.walk(statement)
-                    for b in ModuleReferenceScope.bound_names(sub)
-                    if b in uniform_names
+                raw_stmt_counts = probe.stmt_from_counts.get(index)
+                stmt_counts = (
+                    {b: c for b, c in raw_stmt_counts.items() if b in uniform_names}
+                    if raw_stmt_counts
+                    else {}
                 )
                 if stmt_counts:
                     bound_in_stmt.append((index, frozenset(stmt_counts)))
@@ -500,6 +508,95 @@ class ModuleDeclarations:
     names: NameBindings = NameBindings()
 
 
+
+
+@singledispatch
+def _is_ast_store(_ctx: ast.expr_context) -> bool:
+    return False
+
+
+@_is_ast_store.register(ast.Store)
+def _is_ast_store_true(_ctx: ast.Store) -> bool:
+    return True
+
+
+@singledispatch
+def _bare_name_id(_expr: ast.expr) -> str:
+    return ""
+
+
+@_bare_name_id.register(ast.Name)
+def _bare_name_id_name(expr: ast.Name) -> str:
+    return expr.id
+
+
+class _ModuleNameWriteScanner(ast.NodeVisitor):
+    """Collect module-wide `__name__` renames and classes that write `__name__` in one pass."""
+
+    def __init__(self, names: QualifiedNames, *, check_setattr: bool) -> None:
+        self._names = names
+        self._check_setattr = check_setattr
+        self._enclosing_classes: list[int] = []
+        self.renamed: set[str] = set()
+        self.classes_writing_name: set[int] = set()
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._enclosing_classes.append(id(node))
+        self.generic_visit(node)
+        self._enclosing_classes.pop()
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if node.attr == DeclaredIdentityFamily.NAME and _is_ast_store(node.ctx):
+            if qualified := self._names.qualified(node.value):
+                self.renamed.add(qualified)
+            self.classes_writing_name.update(self._enclosing_classes)
+        self.generic_visit(node)
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if not self._enclosing_classes or node.id != DeclaredIdentityFamily.NAME:
+            return
+        if _is_ast_store(node.ctx):
+            self.classes_writing_name.update(self._enclosing_classes)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if self._check_setattr:
+            receiver = BuiltinCall.decoded(node).setattr_receiver_for_constant_name(
+                DeclaredIdentityFamily.NAME
+            )
+            if receiver is not None:
+                if qualified := self._names.qualified(receiver):
+                    self.renamed.add(qualified)
+                self.classes_writing_name.update(self._enclosing_classes)
+        self.generic_visit(node)
+
+
+class _SelfAttributeWriteScanner(ast.NodeVisitor):
+    """Collect `own.<attr>` store targets in a method body while skipping pure value expressions."""
+
+    def __init__(self, own: str) -> None:
+        self._own = own
+        self.found: list[str] = []
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if _is_ast_store(node.ctx) and _bare_name_id(node.value) == self._own:
+            self.found.append(node.attr)
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        for target in node.targets:
+            self.visit(target)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        self.visit(node.target)
+
+    def visit_AugAssign(self, node: ast.AugAssign) -> None:
+        self.visit(node.target)
+
+    def visit_Expr(self, node: ast.Expr) -> None:
+        return
+
+    def visit_Return(self, node: ast.Return) -> None:
+        return
+
 class DeclaredIdentityFamily(ShapeFamily[ModuleDeclarations]):
     item_type = ModuleDeclarations
     focused_report_always_full_context = True
@@ -563,6 +660,18 @@ class DeclaredIdentityFamily(ShapeFamily[ModuleDeclarations]):
     def collect(cls, parsed_module: ParsedModule) -> list[ModuleDeclarations]:
         names = parsed_module.fact(QualifiedNames)
         has_name_attr = cls.NAME in parsed_module.source
+        if has_name_attr:
+            name_scanner = _ModuleNameWriteScanner(
+                names, check_setattr="setattr" in parsed_module.source
+            )
+            name_scanner.visit(parsed_module.module)
+            renamed = tuple(sorted(name_scanner.renamed))
+            classes_writing_name: frozenset[int] = frozenset(
+                name_scanner.classes_writing_name
+            )
+        else:
+            renamed = ()
+            classes_writing_name = frozenset()
         top_level = {
             id(statement)
             for statement in parsed_module.module.body
@@ -582,7 +691,7 @@ class DeclaredIdentityFamily(ShapeFamily[ModuleDeclarations]):
                         node,
                         names,
                         id(node) in top_level,
-                        check_writes_name=has_name_attr,
+                        writes_name_override=id(node) in classes_writing_name,
                     )
                     for node in class_nodes
                 ),
@@ -603,20 +712,7 @@ class DeclaredIdentityFamily(ShapeFamily[ModuleDeclarations]):
                         if count > 1
                     )
                 ),
-                renamed=(
-                    tuple(
-                        sorted(
-                            {
-                                qualified
-                                for node in ast.walk(parsed_module.module)
-                                for receiver in cls.renamed_receivers(node)
-                                if (qualified := names.qualified(receiver))
-                            }
-                        )
-                    )
-                    if has_name_attr
-                    else ()
-                ),
+                renamed=renamed,
                 imported=tuple(sorted(set(cls.imported(parsed_module)))),
                 last_import=max(
                     (
@@ -821,6 +917,7 @@ class DeclaredIdentityFamily(ShapeFamily[ModuleDeclarations]):
         top_level: bool,
         *,
         check_writes_name: bool = True,
+        writes_name_override: bool | None = None,
     ) -> DeclaredClass:
         methods = [
             statement
@@ -876,7 +973,7 @@ class DeclaredIdentityFamily(ShapeFamily[ModuleDeclarations]):
                 names.qualified(decorator) for decorator in node.decorator_list
             ),
             origins=cls._class_origins(node, names),
-            writes_name=cls.writes_name(node) if check_writes_name else False,
+            writes_name=(writes_name_override if writes_name_override is not None else (cls.writes_name(node) if check_writes_name else False)),
             class_constants=tuple(cls.class_constants(node)),
             stored_keywords=tuple(cls.stored_keywords(methods)),
         )
@@ -978,14 +1075,10 @@ class DeclaredIdentityFamily(ShapeFamily[ModuleDeclarations]):
             parameters = [*method.args.posonlyargs, *method.args.args]
             if not parameters:
                 continue
-            own = parameters[0].arg
+            scanner = _SelfAttributeWriteScanner(parameters[0].arg)
             for statement in method.body:
-                for assigned in ast.walk(statement):
-                    match assigned:
-                        case ast.Attribute(
-                            value=ast.Name(id=receiver), attr=name, ctx=ast.Store()
-                        ) if (receiver == own):
-                            yield name
+                scanner.visit(statement)
+            yield from scanner.found
 
     @staticmethod
     def is_enumerator(
