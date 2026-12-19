@@ -3370,6 +3370,7 @@ def _build_diff_refactor_frontier(
     head_modules: ParsedModuleSet,
     query_index: RepositoryQueryIndex | None = None,
     analysis_cache_dir: Path | None = None,
+    prove_recipes: bool = True,
 ) -> RefactorPlanFrontier:
     unique_findings = list(
         {finding.stable_id: finding for finding in actionable_findings}.values()
@@ -3382,6 +3383,7 @@ def _build_diff_refactor_frontier(
         modules=head_modules,
         query_index=query_index,
         analysis_cache_dir=analysis_cache_dir,
+        prove_recipes=prove_recipes,
     )
 
 
@@ -5136,6 +5138,7 @@ class DiffReportKey(
     module_sources: str
     query_readers: QueryIndexIdentity
     declarations: str
+    prove_recipes: bool = False
 
     def reused(self, value: DiffBaseReport) -> DiffBaseReport:
         print(
@@ -5171,6 +5174,7 @@ def run_diff_base_analysis(
     target_class_tokens: Sequence[str] = (),
     require_compression: bool = False,
     min_net_reduction: int | None = None,
+    prove_recipes: bool = False,
     min_gone: int | None = None,
     drain_plan: bool = False,
 ) -> DiffBaseReport:
@@ -5282,6 +5286,12 @@ def run_diff_base_analysis(
                     ),
                 )
 
+            effective_prove_recipes = bool(
+                prove_recipes
+                or require_compression
+                or (min_net_reduction is not None and min_net_reduction > 0)
+            )
+
             def _make_report_key(query_readers: QueryIndexIdentity) -> DiffReportKey:
                 return DiffReportKey(
                     submitted_git_ref=submitted.submitted_ref,
@@ -5303,6 +5313,7 @@ def run_diff_base_analysis(
                     module_sources=head_input.identity,
                     query_readers=query_readers,
                     declarations=declarations_digest,
+                    prove_recipes=effective_prove_recipes,
                     config=config,
                     source_policy=source_policy,
                     code=detector_suite_semantic_identity(),
@@ -5962,6 +5973,7 @@ def run_diff_base_analysis(
                             head_modules=head_modules,
                             query_index=head_query_index,
                             analysis_cache_dir=head_analysis_cache_dir,
+                            prove_recipes=effective_prove_recipes,
                         )
                     ),
                     autofix_coverage=_compute_autofix_plan_coverage(

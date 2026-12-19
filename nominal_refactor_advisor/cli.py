@@ -3244,6 +3244,7 @@ class DiffBaseCliCommand(NativeSourceCliCommand, CliReportCommand, DiffRequestIn
                 target_class_tokens=tuple(self.args.target_classes or ()),
                 require_compression=policy.require_compression,
                 min_net_reduction=policy.optional_min_net_reduction,
+                prove_recipes=self.args.prove_recipes,
                 min_gone=policy.optional_min_gone,
                 drain_plan=policy.drain_plan,
             )

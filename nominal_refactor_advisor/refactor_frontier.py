@@ -897,6 +897,7 @@ class RefactorPlanFrontier(SemanticRecord):
         source_snapshot: CodemodSourceSnapshot | None = None,
         query_index: RepositoryQueryIndex | None = None,
         analysis_cache_dir: Path | None = None,
+        prove_recipes: bool = True,
     ) -> Self:
         """Build a source-backed frontier with codemod assessments and unification leads."""
         unification = collect_horizontal_unification_candidates_for_root(
@@ -907,7 +908,7 @@ class RefactorPlanFrontier(SemanticRecord):
         unique_findings = list(
             {finding.stable_id: finding for finding in findings}.values()
         )
-        if not unique_findings:
+        if not unique_findings or not prove_recipes:
             return cls.from_plans(tuple(plans), unification_candidates=unification)
         covered_ids = codemod_detector_ids()
         codemod_candidates = tuple(

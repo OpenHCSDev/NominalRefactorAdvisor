@@ -208,6 +208,16 @@ DIFF_BASE_CLI_SPECS: tuple[CliArgumentSpec, ...] = (
         ),
     ),
     CliArgumentSpec(
+        flags=("--prove-recipes",),
+        action="store_true",
+        default=False,
+        help=(
+            "With --diff-base, eagerly synthesize and verify codemod recipes for "
+            "actionable findings (automatically enabled by --require-compression "
+            "and --min-net-reduction)."
+        ),
+    ),
+    CliArgumentSpec(
         flags=("--require-compression",),
         action="store_true",
         default=False,
