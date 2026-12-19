@@ -94,7 +94,7 @@ def _focused_carrier_class_indexes(
     )
 
 
-@ScanCache.cached
+@ScanCache.cached_for_families(CompactProductFlowModuleProjectionFamily)
 def _focused_product_flow_repository(
     focused_modules: tuple[ParsedModule, ...],
     all_modules: ParsedModuleSet,
@@ -127,7 +127,7 @@ def _focused_product_flow_repository(
         return repository
 
 
-@ScanCache.cached
+@ScanCache.cached_for_families(CompactProductFlowModuleProjectionFamily)
 def _cached_focused_product_flow_modules(
     modules: ParsedModuleSet,
     target_names: frozenset[str],

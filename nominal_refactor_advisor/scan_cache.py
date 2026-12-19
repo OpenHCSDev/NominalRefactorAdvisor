@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -34,6 +34,7 @@ class ScanCache:
     _active: ClassVar[ContextVar[ScanCache | None]] = ContextVar(
         "nra_scan_cache", default=None
     )
+    _family_bound_functions: ClassVar[dict[type[object], list[Callable[..., object]]]] = {}
 
     @classmethod
     def defer_child_reap(cls, pid: int) -> None:
@@ -99,6 +100,32 @@ class ScanCache:
             return cast("Callable[P, T]", cached)(*args, **kwargs)
 
         return invoke
+
+    @classmethod
+    def cached_for_families(
+        cls,
+        *families: type[object],
+    ) -> Callable[[Callable[P, T]], Callable[P, T]]:
+        """Cache `function` in the active `ScanCache` and evict it when any bound family retires."""
+        def decorate(function: Callable[P, T]) -> Callable[P, T]:
+            for family in families:
+                cls._family_bound_functions.setdefault(family, []).append(function)
+            return cls.cached(function)
+
+        return decorate
+
+    @classmethod
+    def evict_for_families(cls, families: Iterable[type[object]]) -> int:
+        """Drop active `ScanCache` entries registered for any retired projection family."""
+        active = cls._active.get()
+        if active is None:
+            return 0
+        evicted = 0
+        for family in families:
+            for function in cls._family_bound_functions.get(family, ()):
+                if active._functions.pop(function, None) is not None:
+                    evicted += 1
+        return evicted
 
     @classmethod
     @contextmanager

@@ -5490,6 +5490,7 @@ def run_diff_base_analysis(
                                 else:
                                     module.release_family_batches()
                         if preloaded_normalized_base is None and base_scope is not None:
+                            ResidentRepoStore.trim_post_job()
                             gc.collect()
                             release_process_heap_pages()
                     head_seconds = round(
@@ -5740,6 +5741,7 @@ def run_diff_base_analysis(
                     for module in base_modules.modules:
                         if _relative_posix(module.resolved_file_path, repo_root) not in base_keep_rel:
                             module.release_transient_ast_caches()
+                    gc.collect()
                     release_process_heap_pages()
                     head_query_index = _load_head_query_index()
                     deferred_query_readers.append(head_query_index.captured_identity())

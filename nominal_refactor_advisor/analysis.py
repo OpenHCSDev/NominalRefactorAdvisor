@@ -5804,8 +5804,9 @@ class IncrementalAnalysisCacheResolver:
                 keep=keep_families
             ):
                 released = True
-        if released and len(self._modules.modules) >= 64:
+        if len(self._modules.modules) >= 64:
             flush_family_sqlite_stores()
+            ResidentRepoStore.trim_post_job()
             gc.collect()
             release_process_heap_pages()
 
@@ -6452,8 +6453,10 @@ class IncrementalAnalysisCacheResolver:
                             for module in self._modules.modules:
                                 for family in retiring:
                                     module.release_family_batch(family)
-                        if large_repo and _trim_worker_transient_ast_caches(
-                            self._modules.modules
+                            ScanCache.evict_for_families(retiring)
+                        if large_repo and (
+                            bool(retiring)
+                            or _trim_worker_transient_ast_caches(self._modules.modules)
                         ):
                             gc.collect()
                             release_process_heap_pages()
@@ -7053,9 +7056,11 @@ class IncrementalAnalysisCacheResolver:
                     last_progress_at = now
                 evaluated.append(self._run_serial_contextual_global_entry(entry))
                 retired = ctx_retire_by_index.get(idx, ())
-                for family in retired:
-                    for module in self._modules.modules:
-                        module.release_family_batch(family)
+                if retired:
+                    for family in retired:
+                        for module in self._modules.modules:
+                            module.release_family_batch(family)
+                    ScanCache.evict_for_families(retired)
                 if len(self._modules.modules) >= 128 and (
                     retired
                     or _trim_worker_transient_ast_caches(self._modules.modules)
