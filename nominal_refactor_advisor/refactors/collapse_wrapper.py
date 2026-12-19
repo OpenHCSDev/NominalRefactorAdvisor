@@ -3825,7 +3825,7 @@ def _discover_single_caller_plan(
         raise NeedsInput(
             f"`{wrapper.qualname}` is referenced outside its sole construction at "
             f"{ref_file}:{ref_node.lineno}.",
-            NeededInput.PROOF,
+            NeededInput.SOURCE_CHANGE,
         )
 
     if is_mode1_shape and enc_cls is not None:

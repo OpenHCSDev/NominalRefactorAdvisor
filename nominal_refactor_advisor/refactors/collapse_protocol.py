@@ -2888,7 +2888,7 @@ class CollapseProtocolOperation(RepositorySourceReprovedOperation):
                             f"`{owner.qualname}` wraps `{contract.qualname}` via `{wrapped_field}`; "
                             f"collapsing `{contract.qualname}` into `{owner.qualname}` would make "
                             f"`{owner.qualname}.{wrapped_field}` self-referential and break structural callers.",
-                            NeededInput.PROOF,
+                            NeededInput.SOURCE_CHANGE,
                         )
                 owner_parsed = parsed_by_path[owner.file_path]
                 owner_lineage = frozenset((owner.symbol, *index.descendant_symbols(owner.symbol)))
