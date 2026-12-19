@@ -183,13 +183,13 @@ class PreparedRun(LocalAdmissionPending):
 
 
 @dataclass(frozen=True)
-class LocalWaitingRun(LocalAdmissionPending, NoRemoteWork):
+class LocalWaitingRun(LocalAdmissionPending):
     def local_started(self) -> RunReceipt:
         return LocalRunningRun(self.request, self.inputs)
 
 
 @dataclass(frozen=True)
-class LocalRunningRun(NoRemoteWork):
+class LocalRunningRun(RunReceipt):
     """Local execution began; absent a captured answer its result remains UNKNOWN."""
 
 
