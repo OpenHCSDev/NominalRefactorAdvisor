@@ -18,6 +18,7 @@ from typing import ClassVar, Protocol, cast
 from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.ghost_telemetry import record_ghost_hit
+from nominal_refactor_advisor.heavy_run_lifetime import CoordinatorDraining
 from nominal_refactor_advisor.runtime_layout import RuntimeLayout, RuntimeRef
 
 
@@ -281,10 +282,54 @@ def _exec_published_runtime_if_installed(
         os.execv(str(launcher), [str(launcher), *argv])
 
 
-def process_main() -> int:
-    """Run a fast subcommand, submit standard `--diff-base` via the thin client, or delegate to the full NRA CLI."""
-    raw_argv = tuple(sys.argv[1:])
-    running = RuntimeRef.running()
+_LAUNCHER_REFRESH_ENV = "NRA_LAUNCHER_REFRESH_COUNT"
+_MAX_LAUNCHER_REFRESHES = 2
+
+
+def _take_launcher_refresh_count() -> int:
+    raw = os.environ.pop(_LAUNCHER_REFRESH_ENV, None)
+    if raw is None:
+        return 0
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return _MAX_LAUNCHER_REFRESHES
+
+
+def _refresh_published_launcher_on_draining(
+    running: RuntimeRef,
+    argv: Sequence[str],
+    error: CoordinatorDraining,
+    refresh_count: int,
+) -> bool:
+    """Re-exec through the newly published `nra` launcher when promotion happened before submission."""
+    if refresh_count >= _MAX_LAUNCHER_REFRESHES:
+        return False
+    if not Path(__file__).resolve().is_relative_to(running.root):
+        return False
+    try:
+        published = error.published_runtime()
+    except OSError:
+        return False
+    if published.root == running.root:
+        return False
+    launcher = published.script("nra")
+    if not launcher.is_file():
+        return False
+    print(
+        f"nra: runtime changed from {running.root.name} to {published.root.name} "
+        "before submission; re-launching through the published nra launcher",
+        file=sys.stderr,
+        flush=True,
+    )
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os.environ[_LAUNCHER_REFRESH_ENV] = str(refresh_count + 1)
+    os.execv(str(launcher), [str(launcher), *argv])
+    return True
+
+
+def _dispatch_process_main(running: RuntimeRef, raw_argv: tuple[str, ...]) -> int:
     subcommand = _FastSubcommand.__registry__.get(raw_argv[0]) if raw_argv else None
     if subcommand is not None:
         subcommand.delegate_unmanaged_runtime(running, raw_argv)
@@ -316,3 +361,17 @@ def process_main() -> int:
         import_module(f"{__package__}.cli"),
     )
     return cli_module.process_main()
+
+
+def process_main() -> int:
+    """Run a fast subcommand, submit standard `--diff-base` via the thin client, or delegate to the full NRA CLI."""
+    raw_argv = tuple(sys.argv[1:])
+    refresh_count = _take_launcher_refresh_count()
+    running = RuntimeRef.running()
+    try:
+        return _dispatch_process_main(running, raw_argv)
+    except CoordinatorDraining as error:
+        if _refresh_published_launcher_on_draining(running, raw_argv, error, refresh_count):
+            return 0
+        print(f"nra: {error}", file=sys.stderr, flush=True)
+        return 1

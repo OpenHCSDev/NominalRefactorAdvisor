@@ -258,6 +258,7 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
                         submitted = client.submit_execution(request)
                         submission = ExecutionSubmissionResponse.from_wire(submitted)
                         if not submission.accepted:
+                            CoordinatorLifetime.running().refreshed().require_admission()
                             waited = ExecutionWaitResult.from_wire(submitted)
                             return HeavyOutcome.from_wait(waited, request, journal)
                         execution_id = submission.require_execution_id("Execution submission")

@@ -11,6 +11,17 @@ from nominal_refactor_advisor.runtime_layout import RuntimeLayout, RuntimeRef
 class CoordinatorDraining(RuntimeError):
     """The runtime changed before this request was submitted."""
 
+    root: Path
+    published: Path
+
+    def __init__(self, message: str, *, root: Path, published: Path) -> None:
+        super().__init__(message)
+        self.root = root
+        self.published = published
+
+    def published_runtime(self) -> RuntimeRef:
+        return RuntimeRef(self.published.resolve(strict=True))
+
 
 class CoordinatorLifetime:
     """An unmanaged development interpreter has no published generation to follow."""
@@ -58,7 +69,9 @@ class DrainingCoordinator(CoordinatorLifetime):
         raise CoordinatorDraining(
             f'NRA runtime changed from {self.root} to {self.published}; '
             'this coordinator is draining accepted work. This request was not submitted. '
-            'Start a new command through the published nra launcher.'
+            'Start a new command through the published nra launcher.',
+            root=self.root,
+            published=self.published,
         )
 
     def keep_alive(self, *, active: bool, lingering: bool) -> bool:
