@@ -99,3 +99,34 @@ def test_module_star_import_origins_prefilter(tmp_path: Path) -> None:
     )
     origins = module_star_import_origins(with_star)
     assert len(origins) == 2
+
+
+def test_instance_attributes_preserves_comprehension_store_targets_in_expressions(
+    tmp_path: Path,
+) -> None:
+    """`self.x` store targets inside comprehensions in Expr/Return/Assign/AnnAssign/AugAssign are found."""
+    mod = tmp_path / "comp_attrs.py"
+    mod.write_text(
+        """
+class C:
+    def __init__(self) -> None:
+        [None for self.in_expr in (1, 2)]
+        _a = [None for self.in_assign in (1,)]
+        _b: list[None] = [None for self.in_ann_assign in (1,)]
+        _a += [None for self.in_aug_assign in (1,)]
+
+    def make(self) -> list[None]:
+        return [None for self.in_return in (1,)]
+""",
+        encoding="utf-8",
+    )
+    parsed = parse_python_module_roots((mod,))[0]
+    decls = DeclaredIdentityFamily().collect(parsed)
+    cls_decl = next(c for c in decls[0].classes if c.name == "C")
+    assert set(cls_decl.instance_attributes) == {
+        "in_expr",
+        "in_assign",
+        "in_ann_assign",
+        "in_aug_assign",
+        "in_return",
+    }
