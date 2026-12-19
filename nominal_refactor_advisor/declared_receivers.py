@@ -183,6 +183,17 @@ class DeclaredType(ABC):
         """The scanned classes a value of this type is an instance of: none unless a class."""
         return ()
 
+    def carried_types(self) -> tuple[DeclaredType, ...]:
+        """Value types contained in a declared collection, without merging them."""
+        return ()
+
+    def carried_class_symbols(self) -> tuple[str, ...]:
+        """Classes exposed by this value, including nested collection contents."""
+        return (
+            *self.class_symbols(),
+            *(symbol for item in self.carried_types() for symbol in item.carried_class_symbols()),
+        )
+
     def class_object(self) -> DeclaredType:
         """`type[T]` for this T: the class object, when T is one scanned class."""
         return UndeclaredType(f"`type[...]` of {self.spelled()} is no scanned class object")
@@ -442,6 +453,9 @@ class DeclaredCollection(_DeclaredContainerType, _SelfSlicingDeclaredType):
     item: DeclaredType
     container: ContainerClass
 
+    def carried_types(self) -> tuple[DeclaredType, ...]:
+        return (self.item,)
+
     def element(self, typing: DeclaredReceiverTyping) -> DeclaredType:
         return self.item
 
@@ -468,6 +482,9 @@ class DeclaredTuple(DeclaredType):
     """`tuple[A, B, ...]` with one declared type per position."""
 
     items: tuple[DeclaredType, ...]
+
+    def carried_types(self) -> tuple[DeclaredType, ...]:
+        return self.items
 
     def element(self, typing: DeclaredReceiverTyping) -> DeclaredType:
         return typing.joined(self.items)
@@ -510,6 +527,9 @@ class DeclaredMapping(_DeclaredContainerType):
     key: DeclaredType
     value: DeclaredType
     container: ContainerClass
+
+    def carried_types(self) -> tuple[DeclaredType, ...]:
+        return self.key, self.value
 
     def element(self, typing: DeclaredReceiverTyping) -> DeclaredType:
         return self.key
@@ -2199,6 +2219,18 @@ class ReceiverRoot(ABC):
         """Linearized concrete receiver paths represented by this root plus `trailing_steps`."""
         return (ReceiverPath(self, trailing_steps),)
 
+    def carried_parts(self) -> tuple[ReceiverPath, ...]:
+        """Component values held by a literal container before a type join."""
+        return ()
+
+    def carried_paths(self, path: ReceiverPath) -> tuple[ReceiverPath, ...]:
+        if path.steps:
+            return (path,)
+        return (
+            path,
+            *(value for part in self.carried_parts() for value in part.carried_paths()),
+        )
+
     def called_holder_symbols(self, typing: DeclaredReceiverTyping) -> tuple[str, ...]:
         """Scanned class symbols whose method/classmethod call forms this root."""
         del typing
@@ -2399,10 +2431,26 @@ class UnionRoot(ReceiverRoot):
 
 
 @dataclass(frozen=True)
+class MappingItemsRoot(ReceiverRoot):
+    """Dictionary display components, without claiming a homogeneous type."""
+
+    parts: tuple[ReceiverPath, ...]
+
+    def carried_parts(self) -> tuple[ReceiverPath, ...]:
+        return self.parts
+
+    def declared(self, typing: DeclaredReceiverTyping) -> DeclaredType:
+        return UndeclaredType("dictionary display key/value types are not projected")
+
+
+@dataclass(frozen=True)
 class TupleDisplayRoot(ReceiverRoot):
     """`(a, b)`: a tuple with each position's own type."""
 
     items: tuple[ReceiverPath, ...]
+
+    def carried_parts(self) -> tuple[ReceiverPath, ...]:
+        return self.items
 
     def declared(self, typing: DeclaredReceiverTyping) -> DeclaredType:
         return DeclaredTuple(tuple(item.declared(typing) for item in self.items))
@@ -2414,6 +2462,9 @@ class CollectionDisplayRoot(ReceiverRoot):
 
     elements: tuple[ReceiverPath, ...]
     container: ContainerClass
+
+    def carried_parts(self) -> tuple[ReceiverPath, ...]:
+        return self.elements
 
     def declared(self, typing: DeclaredReceiverTyping) -> DeclaredType:
         return DeclaredCollection(
@@ -2438,6 +2489,9 @@ class MappingDisplayRoot(ReceiverRoot):
 
     key: ReceiverPath
     value: ReceiverPath
+
+    def carried_parts(self) -> tuple[ReceiverPath, ...]:
+        return self.key, self.value
 
     def declared(self, typing: DeclaredReceiverTyping) -> DeclaredType:
         return DeclaredMapping(
@@ -2611,6 +2665,14 @@ class ReceiverPath:
         for step in self.steps:
             declared = step.applied(declared, typing)
         return declared
+
+    def carried_paths(self) -> tuple[ReceiverPath, ...]:
+        """Keep concrete container components when heterogeneous joins are unknown."""
+        return tuple(
+            value
+            for branch in self.branch_paths_with()
+            for value in branch.root.carried_paths(branch)
+        )
 
     def branch_paths_with(
         self, trailing_steps: tuple[ReceiverStep, ...] = ()
@@ -2906,6 +2968,12 @@ class ReceiverPathBuilder:
                 return ReceiverPath(LiteralRoot(f"builtins.{type(value).__name__}"))
             case ast.JoinedStr():
                 return ReceiverPath(LiteralRoot("builtins.str"))
+            case ast.Dict(keys=keys, values=values):
+                return ReceiverPath(MappingItemsRoot(tuple(
+                    self._path(item, pending)
+                    for item in (*keys, *values)
+                    if item is not None
+                )))
             case ast.DictComp(key=key, value=value):
                 return ReceiverPath(
                     MappingDisplayRoot(self._path(key, pending), self._path(value, pending))

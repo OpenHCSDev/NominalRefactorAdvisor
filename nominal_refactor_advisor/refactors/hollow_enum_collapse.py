@@ -18,7 +18,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
-from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import (
     CodemodSourceSnapshot,
@@ -27,7 +27,10 @@ from nominal_refactor_advisor.codemod_runtime import (
 )
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit
+from nominal_refactor_advisor.codemod_source_edits import (
+    NominalSourceEdit,
+    SourceSpanEdit,
+)
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.detectors._base import IssueDetector
 from nominal_refactor_advisor.models import RefactorFinding
@@ -35,13 +38,15 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_overlap import OverlapClass
 from nominal_refactor_advisor.refactors.collapse_mixin import (
     _REGISTERING_FAMILY_BASE_NAMES,
-    _CollapseAstProbe,
-    _TopLevelBindingsCollector,
     _append_import_lines_edit,
     _bindings_for_parsed_module,
     _class_line_bounds,
+    _CollapseAstProbe,
     _declared_member_names,
     _non_direct_import_refusal_reason,
+    _open_extension_ancestor_refusal_reason,
+    _registered_family_refusal_reason,
+    _TopLevelBindingsCollector,
 )
 from nominal_refactor_advisor.refactors.collapse_protocol import (
     _AllExportFinder,
@@ -54,7 +59,6 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
 )
 from nominal_refactor_advisor.refactors.horizontal_collapse import (
     CollapseHollowSubclassesOperation,
-    _TextSpanEdit,
     _active_targets_in_module,
     _coalesce_line_span_edits,
     _find_declared_family_usage_hit,
@@ -62,10 +66,12 @@ from nominal_refactor_advisor.refactors.horizontal_collapse import (
     _node_accesses_subclasses_dunder,
     _prune_all_exports_edits,
     _prune_dropped_imports_and_add_canonical,
+    _TextSpanEdit,
 )
 from nominal_refactor_advisor.refactors.inheritance_family_recipes import (
     _registered_detectors,
 )
+from nominal_refactor_advisor.refactors.record_contracts import RecordContractIndex
 from nominal_refactor_advisor.registration_facets import _string_constant
 
 _ENUM_BASE_NAMES: frozenset[str] = frozenset(
@@ -84,9 +90,7 @@ _STANDARD_METACLASS_NAMES: frozenset[str] = frozenset({"ABCMeta", "type"})
 _REGISTRATION_MEMBER_NAMES: frozenset[str] = frozenset(
     {"__registry_config__", "__registry_key__", "__registry_family__", "__registry__"}
 )
-_STANDARD_SKIP_PROVIDERS: frozenset[str] = frozenset(
-    {"builtins.object", "typing.Generic", "abc.ABC"}
-)
+_STANDARD_SKIP_PROVIDERS: frozenset[str] = frozenset({"builtins.object"})
 _CAMEL_SPLIT_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _INDENT = "    "
 
@@ -603,6 +607,12 @@ def _validate_hollow_enum_family(
     """Validate that `base` and all concrete subclasses form a stateless Enum-collapsible hierarchy."""
     index = snapshot.overlap_class_index
     verdicts = snapshot.class_overlap_verdicts
+    for reason in (
+        _registered_family_refusal_reason(snapshot, base),
+        _open_extension_ancestor_refusal_reason(snapshot, base),
+    ):
+        if reason:
+            raise NeedsInput(reason, NeededInput.SOURCE_CHANGE)
 
     # 1. Inspect base ancestors: refuse Enum/Exception/AutoRegisterMeta/custom metaclass/__init_subclass__.
     # Allow `DeclaredFamily` ONLY when zero DeclaredFamily protocol APIs are called across the repo.
@@ -633,6 +643,12 @@ def _validate_hollow_enum_family(
             raise NeedsInput(f"`{base.qualname}` is already an `Enum` (`{leaf}`).", NeededInput.SOURCE_CHANGE)
         if leaf in _EXCEPTION_BASE_NAMES:
             raise NeedsInput(f"`{base.qualname}` is an exception hierarchy (`{leaf}`).", NeededInput.SOURCE_CHANGE)
+        if sym != base.symbol:
+            raise NeedsInput(
+                f"`{base.qualname}` inherits nominal provider `{sym}`; replacing its "
+                "bases with `Enum` would erase that ancestry and its inherited contract.",
+                NeededInput.SOURCE_CHANGE,
+            )
         if leaf == DeclaredFamily.__name__:
             uses_declared_family = True
             continue
@@ -753,6 +769,12 @@ def _validate_hollow_enum_family(
                 NeededInput.SOURCE_CHANGE,
             )
         child_obj = OverlapClass.for_symbol(snapshot, child_sym)
+        for reason in (
+            _registered_family_refusal_reason(snapshot, child_obj),
+            _open_extension_ancestor_refusal_reason(snapshot, child_obj),
+        ):
+            if reason:
+                raise NeedsInput(reason, NeededInput.SOURCE_CHANGE)
         disallowed_leaf_kws = [
             kw for kw in child_obj.node.keywords
             if not (uses_declared_family and kw.arg == "declared_name")
@@ -954,6 +976,11 @@ class CollapseHollowHierarchyToEnumOperation(RepositorySourceReprovedOperation):
         specs, schema_order, schema_annotations, base_body, _uses_df = (
             _validate_hollow_enum_family(snapshot, base, parsed_by_path)
         )
+        RecordContractIndex.from_modules(
+            ParsedModuleSet.of(snapshot.parsed_modules)
+        ).require_consumers_preserved(
+            frozenset({base.symbol, *(spec.cls_obj.symbol for spec in specs)})
+        )
 
         rationale = self.rationale_text(
             f"Collapses {len(specs)} stateless hollow subclass(es) of `{base.qualname}` "
@@ -1147,16 +1174,15 @@ def is_stateless_hollow_enum_candidate_ast(
     leaf_nodes_and_sources: Sequence[tuple[ast.ClassDef, str]],
 ) -> bool:
     """Fast AST check whether `base_node` + `leaf_nodes_and_sources` form an Enum-collapsible family."""
-    if len(leaf_nodes_and_sources) < 2 or base_node.decorator_list:
+    if (
+        len(leaf_nodes_and_sources) < 2
+        or base_node.decorator_list
+        or base_node.bases
+    ):
         return False
-    uses_declared_family = any(
-        (_CollapseAstProbe().name_id(b) or "").rsplit(".", 1)[-1] == DeclaredFamily.__name__
-        for b in base_node.bases
-    )
     if _class_keyword_refusal_reason(
         base_node,
         allow_standard_metaclass=True,
-        allow_declared_name=uses_declared_family,
     ):
         return False
     base_body = _ClassBodyAttrExtractor(base_source)
@@ -1173,7 +1199,6 @@ def is_stateless_hollow_enum_candidate_ast(
         if _class_keyword_refusal_reason(
             leaf_node,
             allow_standard_metaclass=False,
-            allow_declared_name=uses_declared_family,
         ):
             return False
         leaf_body = _ClassBodyAttrExtractor(leaf_source)
