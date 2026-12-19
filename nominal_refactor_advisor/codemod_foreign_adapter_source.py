@@ -113,7 +113,10 @@ class AdapterPropertyBodies:
 
     @cached_property
     def adapters_by_name(self) -> dict[str, type[ForeignAdapter]]:
-        return {qualified_name(adapter.adapts): adapter for adapter in self.family.adapters()}
+        return {
+            qualified_name(foreign): adapter
+            for foreign, adapter in self.family.__registry__.items()
+        }
 
     def implements(
         self, class_name: str, name: str, subject: str, expression: ast.expr
@@ -139,11 +142,11 @@ def _adapter_property_bodies(family: type[ForeignAdapter]) -> AdapterPropertyBod
 
 @cache
 def _adapter_has_mro_overlap(family: type[ForeignAdapter]) -> bool:
-    adapted = tuple(adapter.adapts for adapter in family.adapters())
+    adapted = frozenset(family.__registry__)
     return any(
-        first is not second and first in second.__mro__
-        for first in adapted
-        for second in adapted
+        ancestor is not foreign and ancestor in adapted
+        for foreign in adapted
+        for ancestor in foreign.__mro__
     )
 
 

@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import ast
 from abc import ABC
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
+from inspect import isclass
 from typing import ClassVar, Self, cast
 
 from metaclass_registry import AutoRegisterMeta
@@ -44,13 +45,13 @@ class DeclaredFamily:
 class ForeignTypeRegistration:
     """A foreign adapter registers under one class, never a group of classes."""
 
-    adapts: ClassVar[type]
+    adapts: ClassVar[type | None] = None
 
     def __init_subclass__(cls, **kwargs: object) -> None:
-        # Missing/None keys leave family roots and intermediates unregistered.
+        # None leaves family roots and intermediates unregistered.
         # This registration boundary validates the key before it is published.
-        foreign_type = getattr(cls, "adapts", None)
-        if foreign_type is not None and not isinstance(foreign_type, type):
+        foreign_type = cls.adapts
+        if foreign_type is not None and not isclass(foreign_type):
             raise TypeError(
                 f"{cls.__module__}.{cls.__qualname__}.adapts must name one foreign class; "
                 f"got {foreign_type!r}. Declare one adapter per foreign class."
@@ -68,6 +69,7 @@ class ForeignAdapter(DeclaredFamily, ForeignTypeRegistration, ABC, metaclass=Aut
     """
 
     declaration_marker = "__registry_key__"
+    __registry__: ClassVar[Mapping[type, type[ForeignAdapter]]]
     node: ast.AST
     _adapter_cache: ClassVar[dict[type, type[ForeignAdapter] | None]] = {}
 
@@ -82,7 +84,7 @@ class ForeignAdapter(DeclaredFamily, ForeignTypeRegistration, ABC, metaclass=Aut
     def adapters(cls) -> tuple[type[Self], ...]:
         """The concrete adapters of this family, in registration order."""
 
-        return tuple(cls.__registry__.values())
+        return cast(tuple[type[Self], ...], tuple(cls.__registry__.values()))
 
     @classmethod
     def member_names(cls) -> frozenset[str]:
