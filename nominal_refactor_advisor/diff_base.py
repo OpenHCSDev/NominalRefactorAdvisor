@@ -5499,20 +5499,19 @@ def run_diff_base_analysis(
                             )
                             if preloaded_normalized_base is not None or base_scope is None:
                                 head_class_index_holder.index()
+                        needs_fresh_base = (
+                            preloaded_normalized_base is None and base_scope is not None
+                        )
                         base_shared_ids = (
                             frozenset(id(module) for module in base_modules.modules)
-                            if preloaded_normalized_base is None and base_scope is not None
+                            if needs_fresh_base
                             else frozenset()
                         )
                         for module in head_modules.modules:
                             module.release_transient_ast_caches()
-                            if (
-                                preloaded_normalized_base is None
-                                and base_scope is not None
-                                and id(module) not in base_shared_ids
-                            ):
+                            if needs_fresh_base and id(module) not in base_shared_ids:
                                 module.release_family_batches()
-                        if preloaded_normalized_base is None and base_scope is not None:
+                        if needs_fresh_base:
                             ResidentRepoStore.trim_between_sides()
                             gc.collect(1)
                             release_process_heap_pages()

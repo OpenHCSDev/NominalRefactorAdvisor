@@ -21,29 +21,38 @@ from nominal_refactor_advisor.resident_store import ResidentRepoStore, ResidentW
 from nominal_refactor_advisor.result_reuse import ResultReuse, ReuseKey
 
 
-def _commit_key(fork_point: str = "abc123def456") -> DiffCommitBaselineKey:
+def _commit_key(
+    fork_point: str = "deadbeef" * 5,
+    *,
+    config: DetectorConfig | None = None,
+    source_policy: PythonSourcePathPolicy | None = None,
+    python_version: PythonVersion | None = None,
+) -> DiffCommitBaselineKey:
+    resolved_config = config if config is not None else DetectorConfig()
+    resolved_policy = source_policy if source_policy is not None else PythonSourcePathPolicy()
+    resolved_version = python_version if python_version is not None else PythonVersion.running()
     return DiffCommitBaselineKey(
-        fork_point=fork_point,
+        fork_point,
+        "suite_v1",
         analysis_roots=("pkg",),
+        config=resolved_config,
         base_sources="src_digest_1",
         declarations="decl_digest_1",
-        config=DetectorConfig(),
-        source_policy=PythonSourcePathPolicy(),
-        python_version=PythonVersion.running(),
-        code="suite_v1",
+        source_policy=resolved_policy,
+        python_version=resolved_version,
     )
 
 
 def _finding(rel_path: str, symbol: str) -> RefactorFinding:
     return RefactorFinding(
-        detector_id="test_detector",
+        "test_detector",
+        f"Summary {symbol}",
+        (SourceLocation(file_path=rel_path, line=1, symbol=symbol),),
         pattern_id=PatternId.NOMINAL_BOUNDARY,
         title=f"Finding {symbol}",
-        summary=f"Summary {symbol}",
-        why="test",
-        capability_gap="test",
-        relation_context="test",
-        evidence=(SourceLocation(file_path=rel_path, line=1, symbol=symbol),),
+        why=f"why {symbol}",
+        capability_gap=f"gap {symbol}",
+        relation_context=f"ctx {symbol}",
     )
 
 
