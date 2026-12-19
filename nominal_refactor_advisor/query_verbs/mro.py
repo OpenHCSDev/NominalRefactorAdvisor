@@ -21,6 +21,7 @@ from nominal_refactor_advisor.query_records import (
 )
 from nominal_refactor_advisor.query_report_rows import TextReportRow
 from nominal_refactor_advisor.query_verbs.base import _BatchTargetQueryVerb
+from nominal_refactor_advisor.query_verbs.family_joins import attach_mro_companion_joins
 from nominal_refactor_advisor.query_verbs.structure import ClassQueryEvidence
 
 
@@ -341,3 +342,13 @@ class MroQueryVerb(_BatchTargetQueryVerb):
         return QueryResult.from_lines(
             lines, payload, exit_code=2 if mro_conflict is not None else 0
         )
+
+    @classmethod
+    def enrich_result(
+        cls,
+        index: RepositoryQueryIndex,
+        result: QueryResult,
+        args: argparse.Namespace,
+    ) -> QueryResult:
+        del args
+        return attach_mro_companion_joins(index, result)

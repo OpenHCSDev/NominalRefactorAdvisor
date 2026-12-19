@@ -96,6 +96,17 @@ class QueryVerb(CommandExamples, metaclass=AutoRegisterMeta):
         return None
 
     @classmethod
+    def enrich_result(
+        cls,
+        index: RepositoryQueryIndex,
+        result: QueryResult,
+        args: argparse.Namespace,
+    ) -> QueryResult:
+        """Optional post-hook for verbs that attach cross-family overlays to a result."""
+        del index, args
+        return result
+
+    @classmethod
     @abstractmethod
     def execute(
         cls,
@@ -243,7 +254,7 @@ class _BatchTargetQueryVerb(SubtreeScoped):
         args: argparse.Namespace,
     ) -> QueryResult:
         targets, _root_path = cls._split_targets_and_root(args)
-        return cls.execute_targets(index, targets, args)
+        return cls.enrich_result(index, cls.execute_targets(index, targets, args), args)
 
     @classmethod
     def execute_targets(

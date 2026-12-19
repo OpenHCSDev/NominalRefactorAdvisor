@@ -13,6 +13,7 @@ from nominal_refactor_advisor.query_records import (
     normalize_subtree_prefixes,
 )
 from nominal_refactor_advisor.query_verbs.base import _BatchTargetQueryVerb
+from nominal_refactor_advisor.query_verbs.family_joins import attach_family_keys_companion_joins
 
 
 class FamilyKeysQueryVerb(_BatchTargetQueryVerb):
@@ -251,4 +252,17 @@ class FamilyKeysQueryVerb(_BatchTargetQueryVerb):
                     for item in colliding_families
                 ],
             },
+        )
+
+    @classmethod
+    def enrich_result(
+        cls,
+        index: RepositoryQueryIndex,
+        result: QueryResult,
+        args: argparse.Namespace,
+    ) -> QueryResult:
+        return attach_family_keys_companion_joins(
+            index,
+            result,
+            lambda redirected: cls.execute_one(index, redirected, args),
         )
