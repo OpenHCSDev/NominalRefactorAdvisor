@@ -92,7 +92,7 @@ from nominal_refactor_advisor.restated_fact_observations import (
     ProjectEntryPoints,
     TestCollection,
 )
-from nominal_refactor_advisor.foreign_family import AnnotatedAssignment, ClassDefinition, NameExpression
+from nominal_refactor_advisor.foreign_family import NameExpression
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.registration_facets import _string_constant
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex

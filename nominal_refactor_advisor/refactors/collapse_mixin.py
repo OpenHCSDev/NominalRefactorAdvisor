@@ -2221,7 +2221,7 @@ def _rewrite_external_mixin_references(
     rationale: str,
     *,
     rewrite_spec: _MixinRefRewriteSpec,
-) -> tuple[tuple[SourceSpanEdit, ...], dict[int, str]]:
+) -> tuple[tuple[NominalSourceEdit, ...], dict[int, str]]:
     """Rewrite safe external references from `mixin_name` to `owner_name` across the repo.
 
     Returns `(non_owner_edits, owner_updated_lines)` so edits touching `owner_file_path`
@@ -2232,7 +2232,7 @@ def _rewrite_external_mixin_references(
     promoted_base = rewrite_spec.promoted_base
     promoted_base_root = promoted_base.split(".", 1)[0]
     owner_end_lineno = owner_node.end_lineno or owner_node.lineno
-    edits: list[SourceSpanEdit] = []
+    edits: list[NominalSourceEdit] = []
     owner_updated_lines: dict[int, str] = {}
     for parsed in snapshot.parsed_modules:
         if mixin_name not in parsed.source:

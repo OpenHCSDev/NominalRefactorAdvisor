@@ -43,6 +43,7 @@ from enum import StrEnum
 from functools import cached_property
 from itertools import combinations, product
 from pathlib import Path
+from types import MethodType
 from typing import (
     ClassVar,
     Self,
@@ -5618,7 +5619,10 @@ class FindingRecipePlanBuilder:
         ).publish()
         seen_prewarms: set[object] = set()
         for det in detector_by_id.values():
-            prewarm_fn = det.prewarm_parallel_synthesis.__func__
+            prewarm = det.prewarm_parallel_synthesis
+            if not isinstance(prewarm, MethodType):
+                raise TypeError("parallel synthesis prewarm must be a classmethod")
+            prewarm_fn = prewarm.__func__
             if prewarm_fn in seen_prewarms:
                 continue
             seen_prewarms.add(prewarm_fn)

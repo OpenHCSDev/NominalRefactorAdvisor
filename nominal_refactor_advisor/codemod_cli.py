@@ -4657,6 +4657,8 @@ class CodemodInvocation(ParsedAnalysisInvocation):
                 for root in extra_roots
             )
         )
+        with _codemod_path_roots(tuple(Path(root) for root in primary_roots)):
+            protected_paths = tuple(_resolved_posix(path) for path in self.args.read_only_paths)
         return SubmittedCodemodExecutionOptions(
             roots=primary_roots,
             source_policy=PythonSourcePathPolicy(include_tests=True),
@@ -4668,10 +4670,7 @@ class CodemodInvocation(ParsedAnalysisInvocation):
             diff=bool(self.args.diff),
             context_roots=sibling_roots,
             mutate_siblings=bool(self.args.mutate_siblings),
-            read_only_paths=tuple(
-                str(inputs.normalized_path(Path(path)))
-                for path in self.args.read_only_paths
-            ),
+            read_only_paths=protected_paths,
         )
 
     @property
