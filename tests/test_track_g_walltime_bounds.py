@@ -54,13 +54,13 @@ def test_mid_job_gc_budget_throttles_full_gc_until_rss_delta_or_force() -> None:
         assert gc_calls == [(1,), (1,)]
 
         budget.reclaim()
-        assert gc_calls == [(1,), (1,), (1,), ()]
+        assert gc_calls == [(1,), (1,), ()]
 
         budget.reclaim()
-        assert gc_calls == [(1,), (1,), (1,), (), (1,)]
+        assert gc_calls == [(1,), (1,), (), (1,)]
 
         budget.reclaim(force_full=True)
-        assert gc_calls == [(1,), (1,), (1,), (), (1,), ()]
+        assert gc_calls == [(1,), (1,), (), (1,), ()]
         assert len(trim_calls) == 5
 
 

@@ -363,9 +363,14 @@ class NonExceptionExceptHandlerDetector(
             resolved.update(frontier)
             frontier_frozen = frozenset(frontier)
             next_frontier: set[str] = set()
+            frontier_class_re = re.compile(
+                r"(?:^|;)[ \t]*class[ \t]+(?:"
+                + "|".join(re.escape(name) for name in sorted(frontier_frozen))
+                + r")\b",
+                re.MULTILINE,
+            )
             for module in class_modules:
-                source = module.source
-                if not any(name in source for name in frontier_frozen):
+                if frontier_class_re.search(module.source) is None:
                     continue
                 for cls_name, bases in _class_bases_in_module(module, frontier_frozen):
                     all_defs.setdefault(cls_name, []).append(bases)

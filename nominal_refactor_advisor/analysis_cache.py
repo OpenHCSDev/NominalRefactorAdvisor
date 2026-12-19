@@ -645,6 +645,46 @@ def detector_implementation_module_names(
     return declaration_implementation_module_names((detector_type, *families))
 
 
+_PROCESS_DETECTOR_HASH_CACHE: dict[
+    tuple[str, str],
+    tuple[str, tuple[str, ...], tuple[tuple[str, int, int], ...]],
+] = {}
+
+
+def _tracked_module_stats(
+    module_names: tuple[str, ...],
+) -> tuple[tuple[str, int, int], ...] | None:
+    stats: dict[str, tuple[int, int]] = {}
+    for module_name in module_names:
+        module = sys.modules.get(module_name)
+        source_path = None if module is None else module.__dict__.get("__file__")
+        if not source_path:
+            continue
+        try:
+            resolved = str(Path(source_path).resolve())
+            stat_result = os.stat(resolved)
+        except OSError:
+            return None
+        stats[resolved] = (stat_result.st_mtime_ns, stat_result.st_size)
+    return tuple(
+        (path_text, mtime_ns, size)
+        for path_text, (mtime_ns, size) in sorted(stats.items())
+    )
+
+
+def _tracked_module_stats_valid(
+    tracked: tuple[tuple[str, int, int], ...],
+) -> bool:
+    for path_text, mtime_ns, size in tracked:
+        try:
+            stat_result = os.stat(path_text)
+        except OSError:
+            return False
+        if stat_result.st_mtime_ns != mtime_ns or stat_result.st_size != size:
+            return False
+    return True
+
+
 @ScanCache.cached
 def _verified_detector_hash_store() -> dict[tuple[str, str], str]:
     """Per-scan store seeded from stat-verified on-disk detector implementation hashes."""
@@ -705,7 +745,12 @@ class CachedDetectorRegistrySignatures:
         reached_modules: set[str] = set()
         for detector_type in detector_types:
             reached_modules.add(detector_type.__module__)
-            reached_modules.update(detector_implementation_module_names(detector_type))
+            key = (detector_type.__module__, detector_type.__qualname__)
+            cached = _PROCESS_DETECTOR_HASH_CACHE.get(key)
+            if cached is not None:
+                reached_modules.update(cached[1])
+            else:
+                reached_modules.update(detector_implementation_module_names(detector_type))
         stats: dict[str, tuple[int, int]] = {}
         for module_name in reached_modules:
             module = sys.modules.get(module_name)
@@ -743,16 +788,25 @@ def detector_implementation_hash(detector_type: type[IssueDetector]) -> str:
     on this, so an edit re-keys only the detectors whose code it reaches, not
     every family in the engine."""
 
-    verified = _verified_detector_hash_store().get(
-        (detector_type.__module__, detector_type.__qualname__)
-    )
+    key = (detector_type.__module__, detector_type.__qualname__)
+    verified = _verified_detector_hash_store().get(key)
     if verified is not None:
         return verified
+    cached = _PROCESS_DETECTOR_HASH_CACHE.get(key)
+    if cached is not None and _tracked_module_stats_valid(cached[2]):
+        _verified_detector_hash_store()[key] = cached[0]
+        return cached[0]
+    reached = tuple(sorted(detector_implementation_module_names(detector_type)))
     digest = hashlib.blake2s(digest_size=16)
-    for module_name in sorted(detector_implementation_module_names(detector_type)):
+    for module_name in reached:
         source = ImplementationSource.from_module_name(module_name)
         digest.update(f"{source.path}\0{source.source_signature}\n".encode())
-    return digest.hexdigest()
+    result = digest.hexdigest()
+    tracked = _tracked_module_stats(reached)
+    if tracked is not None:
+        _PROCESS_DETECTOR_HASH_CACHE[key] = (result, reached, tracked)
+    _verified_detector_hash_store()[key] = result
+    return result
 
 
 def _module_source_signature(module_name: str) -> SourceFileSignature:
@@ -853,6 +907,7 @@ class DetectorRegistrySignature:
                 (item.implementation_import_path, item.qualname): item.implementation_source_hash
                 for item in signature.detector_types
             }
+            _verified_detector_hash_store().update(hashes_by_detector)
             CachedDetectorRegistrySignatures.store_for_detectors(
                 storage, detector_types, hashes_by_detector
             )

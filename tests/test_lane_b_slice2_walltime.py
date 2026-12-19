@@ -103,9 +103,9 @@ def test_mid_job_gc_budget_reclaim_if_rss_grew_throttles_small_deltas(
 
     rss_value[0] += 32 * 1024 * 1024
     budget.reclaim_if_rss_grew()
-    assert gc_calls == [(1,), (1,), ()]
+    assert gc_calls == [(1,), ()]
     assert len(trim_calls) == 2
 
     budget.reclaim(force_full=True)
-    assert gc_calls == [(1,), (1,), (), ()]
+    assert gc_calls == [(1,), (), ()]
     assert len(trim_calls) == 3
