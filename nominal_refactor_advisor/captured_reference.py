@@ -793,12 +793,18 @@ class NamespaceEvidenceABC(ABC):
         """Require the original raw code whose active locals this namespace owns."""
         raise ValueError("Native creator activation remains unproved")
 
-    def require_available(
+    def _require_available_in_prefix(
         self, kernel: CapturedReferenceKernel, prefix: AdmittedExecutionPrefixABC
     ) -> None:
         raise ValueError(
             "Namespace availability at this execution cut remains unproved"
         )
+
+    def require_available(
+        self, kernel: CapturedReferenceKernel, prefix: AdmittedExecutionPrefixABC
+    ) -> None:
+        self.require_admitted(kernel.initial)
+        self._require_available_in_prefix(kernel, prefix)
 
     @property
     def initial_names(self) -> frozenset[NativeDictionaryKey]:
@@ -854,9 +860,13 @@ class NamespaceEvidenceABC(ABC):
         self.require_key(key)
         return self._member(key)
 
+    def _require_current_dictionary_contents(self) -> None:
+        raise ValueError("Native dictionary contents remain unproved")
+
     def require_dictionary_contents_current(self, initial: InitialNativeIsland) -> None:
         """Require original exact-dictionary state at a native operation boundary."""
-        raise ValueError("Native dictionary contents remain unproved")
+        self.require_admitted(initial)
+        self._require_current_dictionary_contents()
 
     @abstractmethod
     def _member(self, key: NativeDictionaryKey) -> CapturedReferenceResolution | None:
@@ -899,10 +909,9 @@ class NamespaceCreationEvidenceABC(NamespaceEvidenceABC):
     The source execution policy owns concrete entry and class creation proofs.
     """
 
-    def require_available(
+    def _require_available_in_prefix(
         self, kernel: CapturedReferenceKernel, prefix: AdmittedExecutionPrefixABC
     ) -> None:
-        self.require_admitted(kernel.initial)
         if not prefix.endpoint.frame.retains_namespace(self):
             raise ValueError("Source namespace is not retained by this active frame")
 
@@ -952,10 +961,10 @@ class CreatedNamespaceDictionary(
     def require_closed(self) -> None:
         self.require_admitted(self.initial)
 
-    def require_dictionary_contents_current(self, initial: InitialNativeIsland) -> None:
+    def _require_current_dictionary_contents(self) -> None:
         # Source creation has no analyzer dictionary to resample. The actual
         # admitted cut and mutations are independently queried by its inventory.
-        self.require_admitted(initial)
+        return
 
     def proves_same_object(self, other: CapturedReferenceResolution) -> bool:
         self.require_closed()
@@ -1015,10 +1024,10 @@ class NativeNamespace(RecordedNamespace):
         init=False, repr=False
     )
 
-    def require_available(
+    def _require_available_in_prefix(
         self, kernel: CapturedReferenceKernel, prefix: AdmittedExecutionPrefixABC
     ) -> None:
-        self.require_admitted(kernel.initial)
+        return
 
     def captured_dictionary(self) -> CapturedReferenceResolution:
         return CapturedNativeObject(self.storage)
@@ -1057,8 +1066,7 @@ class NativeNamespace(RecordedNamespace):
         ):
             raise ValueError("Native dictionary binding changed after source entry")
 
-    def require_dictionary_contents_current(self, initial: InitialNativeIsland) -> None:
-        self.require_admitted(initial)
+    def _require_current_dictionary_contents(self) -> None:
         current = self.current_entries()
         if len(current) != len(self.initial_entries) or any(
             key not in self.initial_entries or value is not self.initial_entries[key]
@@ -2247,12 +2255,20 @@ class NamespaceContentsABC(ABC):
     kernel: CapturedReferenceKernel
 
     @property
-    @abstractmethod
     def names(self) -> frozenset[NativeDictionaryKey]:
-        raise NotImplementedError
+        self.require_closed()
+        return self._content_names()
 
     @abstractmethod
+    def _content_names(self) -> frozenset[NativeDictionaryKey]:
+        raise NotImplementedError
+
     def member(self, key: NativeDictionaryKey) -> CapturedReferenceResolution | None:
+        self.require_closed()
+        return self._content_member(key)
+
+    @abstractmethod
+    def _content_member(self, key: NativeDictionaryKey) -> CapturedReferenceResolution | None:
         raise NotImplementedError
 
     @abstractmethod
@@ -2291,13 +2307,10 @@ class InitialNamespaceContents(NamespaceContentsABC):
     def require_closed(self) -> None:
         self.namespace.require_admitted(self.kernel.initial)
 
-    @property
-    def names(self) -> frozenset[NativeDictionaryKey]:
-        self.require_closed()
+    def _content_names(self) -> frozenset[NativeDictionaryKey]:
         return self.namespace.initial_names
 
-    def member(self, key: NativeDictionaryKey) -> CapturedReferenceResolution | None:
-        self.require_closed()
+    def _content_member(self, key: NativeDictionaryKey) -> CapturedReferenceResolution | None:
         return self.namespace.member(key)
 
 
@@ -2318,8 +2331,7 @@ class NamespaceMemberInventory(
     namespace: NamespaceEvidenceABC
     prefix: AdmittedExecutionPrefixABC
 
-    def member(self, key: NativeDictionaryKey) -> CapturedReferenceResolution | None:
-        self.require_closed()
+    def _content_member(self, key: NativeDictionaryKey) -> CapturedReferenceResolution | None:
         return self.kernel._namespace_resolution(
             self.namespace, key, self.prefix, frozenset()
         )
@@ -2330,7 +2342,9 @@ class NamespaceMemberInventory(
 
     @cached_property
     def names(self) -> frozenset[NativeDictionaryKey]:
-        self.require_closed()
+        return super().names
+
+    def _content_names(self) -> frozenset[NativeDictionaryKey]:
         names = set(self.prefix.entry_contents(self.kernel, self.namespace).names)
         for occurrence in self.prefix.mutation_occurrences():
             occurrence.mutation.resolve(self, (occurrence, names))
