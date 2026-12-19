@@ -33,7 +33,7 @@ from nominal_refactor_advisor.class_index import (
     import_aliases_map,
 )
 from nominal_refactor_advisor.declared_family import DECLARED_NAME
-from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.foreign_family import AssignmentStatement, FunctionDefinition
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.lexical_bindings import (
     LEXICAL_SCOPE_BINDING_AUTHORITY,
@@ -1105,16 +1105,14 @@ class TypeArgumentResolver:
     )
 
     def subject_bindings(
-        self, function: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda
+        self, function: FunctionDefinition
     ) -> ScopeBindingCollector:
         """The lexical authority's bindings, collected once per enclosing function."""
 
         key = id(function)
         if key not in self._subject_bindings:
             collector = ScopeBindingCollector()
-            body = function.body
-            statements = body if isinstance(body, list) else (body,)
-            for statement in statements:
+            for statement in function.body:
                 collector.visit(statement)
             self._subject_bindings[key] = collector
         return self._subject_bindings[key]
@@ -1128,7 +1126,7 @@ class TypeArgumentResolver:
 
     def local_assignment_at(
         self, read: ast.Name, ancestors: Sequence[ast.AST]
-    ) -> ast.Assign | ast.AnnAssign | None:
+    ) -> AssignmentStatement | None:
         """The sole simple local assignment reaching this read, when proved unique.
 
         `bound_once` owns loop-carried bindings, deferred reads and nonlocal
@@ -1155,15 +1153,13 @@ class TypeArgumentResolver:
 
     def simple_assignment_for(
         self, binding: ast.AST
-    ) -> ast.Assign | ast.AnnAssign | None:
+    ) -> AssignmentStatement | None:
         """Decode a simple name binding; destructuring and other bindings stay open."""
 
         parent = self.parsed_module.syntax_index.parent_by_node.get(binding)
-        match parent:
-            case ast.Assign(targets=[ast.Name() as target]) if target is binding:
-                return parent
-            case ast.AnnAssign(target=ast.Name() as target) if target is binding:
-                return parent
+        assignment = AssignmentStatement.decoded(parent)
+        if assignment is not None and assignment.targets == (binding,):
+            return assignment
         return None
 
     @cached_property
@@ -1781,12 +1777,11 @@ def _module_function_returns_object(
     bindings = resolver.module_bindings.binding_nodes.get(func_name, ())
     if len(bindings) != 1:
         return None
-    match bindings[0]:
-        case ast.FunctionDef() | ast.AsyncFunctionDef() as function:
-            return any(
-                _is_object_annotation(annotation, resolver, ())
-                for annotation in declared_annotations(function)
-            )
+    for function in FunctionDefinition.within(bindings):
+        return any(
+            _is_object_annotation(annotation, resolver, ())
+            for annotation in declared_annotations(function)
+        )
     return None
 
 
@@ -1839,15 +1834,17 @@ def _rebound_or_local_object_reading(
     """
 
     binding = resolver.local_assignment_at(subject, ancestors)
-    match binding:
-        case ast.AnnAssign(annotation=annotation, value=ast.Call() as call) if (
-            _is_object_annotation(annotation, resolver, ancestors)
-        ):
-            if _callee_returns_object(call, resolver, ancestors):
-                return ForeignSubject()
-            producers = _object_producer_names(call, resolver)
-            if producers:
-                return ForeignObjectProducerSubject(producers)
+    if binding is not None and any(
+        _is_object_annotation(annotation, resolver, ancestors)
+        for annotation in binding.annotations
+    ):
+        for value in binding.values:
+            for call in ExpressionReference.decoded(value).calls:
+                if _callee_returns_object(call, resolver, ancestors):
+                    return ForeignSubject()
+                producers = _object_producer_names(call, resolver)
+                if producers:
+                    return ForeignObjectProducerSubject(producers)
     functions = tuple(FunctionDefinition.within(ancestors))
     if not functions:
         return None
@@ -1889,25 +1886,26 @@ def _object_producer_names(
         return None
     active = active | {value}
     ancestors = resolver.expression_ancestors(value)
-    match value:
-        case ast.Call(func=ast.Attribute(value=receiver)):
-            return _object_producer_names(receiver, resolver, active)
-        case ast.Name():
-            function = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_parameter(value, ancestors)
-            if function is not None:
-                annotation = LEXICAL_SCOPE_BINDING_AUTHORITY.declared_annotation(
-                    function, value.id
-                )
-                outside = ancestors[: next(
-                    i for i, node in enumerate(ancestors) if node is function
-                )]
-                return (
-                    None if annotation is None
-                    else _annotation_member_names(annotation, resolver, outside)
-                )
-            binding = resolver.local_assignment_at(value, ancestors)
-            if binding is not None and binding.value is not None:
-                return _object_producer_names(binding.value, resolver, active)
+    reference = ExpressionReference.decoded(value)
+    for receiver in reference.method_receivers:
+        return _object_producer_names(receiver, resolver, active)
+    for name in reference.name_nodes:
+        function = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_parameter(name, ancestors)
+        if function is not None:
+            annotation = LEXICAL_SCOPE_BINDING_AUTHORITY.declared_annotation(
+                function, name.id
+            )
+            outside = ancestors[: next(
+                i for i, node in enumerate(ancestors) if node is function
+            )]
+            return (
+                None if annotation is None
+                else _annotation_member_names(annotation, resolver, outside)
+            )
+        binding = resolver.local_assignment_at(name, ancestors)
+        if binding is not None:
+            for assigned in binding.values:
+                return _object_producer_names(assigned, resolver, active)
     return None
 
 

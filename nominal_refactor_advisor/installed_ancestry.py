@@ -6,13 +6,15 @@ called stale."""
 
 from __future__ import annotations
 
+import abc
 import ast
-from abc import ABC
+import builtins
+import enum
+import typing
 from dataclasses import dataclass
-from enum import Enum, IntEnum, StrEnum
 from functools import lru_cache
 from pathlib import Path
-from typing import ClassVar, Generic, NamedTuple, Protocol, TypedDict
+from typing import ClassVar
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
@@ -25,8 +27,15 @@ from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.role_suffixes import NameDispatchConvention
 
 _TRIVIAL_EXTERNAL_BASES = frozenset(
-    f"{base.__module__}.{base.__qualname__}"
-    for base in (object, ABC, Generic, Protocol, NamedTuple, TypedDict, Enum, IntEnum, StrEnum)
+    f"{module.__name__}.{name}"
+    for module, markers in (
+        (builtins, (object,)),
+        (abc, (abc.ABC,)),
+        (typing, (typing.Generic, typing.Protocol, typing.NamedTuple, typing.TypedDict)),
+        (enum, (enum.Enum, enum.IntEnum, enum.StrEnum)),
+    )
+    for name, value in vars(module).items()
+    if any(value is marker for marker in markers)
 )
 
 
@@ -154,6 +163,13 @@ class InstalledAncestry:
 
         return member in self.member_names
 
+    def self_attribute_contract(
+        self, dynamic_members: frozenset[str]
+    ) -> frozenset[str] | None:
+        """Known self attributes when the namespace proves no dynamic fallback."""
+
+        return None if self.member_names & dynamic_members else self.member_names
+
     def dispatches(self, method_name: str) -> bool:
         """Whether a framework root in this ancestry calls `method_name` by name."""
 
@@ -171,6 +187,11 @@ class PartialInstalledAncestry(InstalledAncestry):
 
     def may_declare(self, member: str) -> bool:
         return True
+
+    def self_attribute_contract(
+        self, dynamic_members: frozenset[str]
+    ) -> frozenset[str] | None:
+        return None
 
 
 def installed_external_ancestry(
