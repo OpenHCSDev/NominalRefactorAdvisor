@@ -268,6 +268,30 @@ class ExpressionReference(ForeignAdapter):
 
         return None
 
+    @property
+    def name_nodes(self) -> tuple[ast.Name, ...]:
+        """The bare-name source node, when this reference is one."""
+
+        return ()
+
+    @property
+    def calls(self) -> tuple[ast.Call, ...]:
+        """The direct call source node, when this reference is one."""
+
+        return ()
+
+    @property
+    def attribute_owners(self) -> tuple[ast.expr, ...]:
+        """The owner expression of a direct attribute access."""
+
+        return ()
+
+    @property
+    def method_receivers(self) -> tuple[ast.expr, ...]:
+        """The receiver of a direct attribute call, without unwrapping factories."""
+
+        return ()
+
     def binds_in_local_scope(self, external_names: frozenset[str]) -> bool:
         """Whether this target writes a name owned by the supplied local scope."""
         return False
@@ -382,6 +406,10 @@ class NameReference(SpelledReference):
     def identifier(self) -> str | None:
         return self.node.id
 
+    @property
+    def name_nodes(self) -> tuple[ast.Name, ...]:
+        return (self.node,)
+
     def binds_in_local_scope(self, external_names: frozenset[str]) -> bool:
         return self.node.id not in external_names
 
@@ -398,6 +426,11 @@ class AttributeReference(SpelledReference):
     """An attribute access on an owner expression."""
 
     adapts = ast.Attribute
+    node: ast.Attribute
+
+    @property
+    def attribute_owners(self) -> tuple[ast.expr, ...]:
+        return (self.node.value,)
 
     @property
     def terminal_name(self) -> str | None:
@@ -439,6 +472,15 @@ class CallReference(ExpressionReference):
     """A call, read through its callee: it answers no name question itself."""
 
     adapts = ast.Call
+    node: ast.Call
+
+    @property
+    def calls(self) -> tuple[ast.Call, ...]:
+        return (self.node,)
+
+    @property
+    def method_receivers(self) -> tuple[ast.expr, ...]:
+        return ExpressionReference.decoded(self.node.func).attribute_owners
 
     @property
     def callee(self) -> ExpressionReference:

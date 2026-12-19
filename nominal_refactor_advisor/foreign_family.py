@@ -150,7 +150,7 @@ class _NamedBlockFields(_BlockFields):
     name: str
 
 
-class FunctionDefinition(ForeignFamily, _NamedBlockFields):
+class FunctionDefinition(ForeignFamily, ast.AST, _NamedBlockFields):
     """A def or async def statement.
 
     Both members store these fields; the family declares the ones its sites read.
@@ -388,6 +388,12 @@ class AssignmentStatement(ForeignAdapter):
         """The declared annotation, absent unless the statement carries one."""
 
         return None
+
+    @property
+    def annotations(self) -> tuple[ast.expr, ...]:
+        """Declared annotations, without making consumers inspect an optional field."""
+
+        return tuple(value for value in (self.annotation,) if value is not None)
 
     @property
     def single_name(self) -> str | None:

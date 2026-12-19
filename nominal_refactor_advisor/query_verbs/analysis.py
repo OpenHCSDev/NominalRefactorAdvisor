@@ -608,6 +608,7 @@ def _find_parallel_method_contracts(
                 scope_ops[site[3]].add(op)
 
     clusters: list[_ParallelMethodCluster] = []
+    method_ast_cache: dict[str, _CallableLocator] = {}
     for (m_name, params), entries in groups.items():
         if len(entries) < effective_min:
             continue
@@ -663,15 +664,15 @@ def _find_parallel_method_contracts(
         if len(root_entries) < effective_min:
             continue
 
-        method_ast_cache: dict[str, _CallableLocator] = {}
         non_literal_entries = []
         for cls_rec, member_tup, rel_f in root_entries:
-            src_p = index.module_source_path(cls_rec.owner_module)
-            loc_obj = method_ast_cache.get(src_p)
-            if loc_obj is None and src_p:
-                loc_obj = _CallableLocator.from_source_path(src_p)
-                method_ast_cache[src_p] = loc_obj
-            fn_ast = loc_obj.by_qualname.get(f"{cls_rec.local_qualname}.{m_name}") if loc_obj is not None else None
+            loc_obj = method_ast_cache.get(cls_rec.owner_module)
+            if loc_obj is None:
+                loc_obj = _CallableLocator.from_parsed_module(
+                    index.module_parsed_source(cls_rec.owner_module)
+                )
+                method_ast_cache[cls_rec.owner_module] = loc_obj
+            fn_ast = loc_obj.by_qualname.get(f"{cls_rec.local_qualname}.{m_name}")
             if fn_ast is not None and is_pure_literal_data_callable(fn_ast):
                 continue
             non_literal_entries.append((cls_rec, member_tup, rel_f))
