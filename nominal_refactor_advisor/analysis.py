@@ -5822,6 +5822,8 @@ class IncrementalAnalysisCacheResolver:
             type[IssueDetector],
             Mapping[type[CollectedFamily], frozenset[str] | None] | None,
         ] = {}
+        self._shared_class_projections: tuple[CompactModuleClassProjection, ...] | None = None
+        self._shared_class_index: CompactClassFamilyIndex | None = None
 
     def result(self) -> IncrementalAnalysisResult:
         # Reuse the per-module trim policy for the entire phase sequence. Phase
@@ -5847,9 +5849,10 @@ class IncrementalAnalysisCacheResolver:
                 released = True
         if len(self._modules.modules) >= 64:
             flush_family_sqlite_stores()
-            ResidentRepoStore.trim_post_job()
-            gc.collect()
-            release_process_heap_pages()
+            evicted = ResidentRepoStore.trim_post_job(run_gc=False)
+            if released or evicted > 0:
+                gc.collect()
+                release_process_heap_pages()
 
     def _result_without_cyclic_gc(self) -> IncrementalAnalysisResult:
         with ScanCache.isolated_scope():
@@ -5874,7 +5877,14 @@ class IncrementalAnalysisCacheResolver:
         )
         self._release_phase_caches(keep_families=global_keep_families)
         with ScanCache.isolated_scope():
+            if self._shared_class_index is not None:
+                CompactClassFamilyIndex.remember_for_modules(
+                    self._modules.modules,
+                    self._shared_class_index,
+                )
             global_findings = self._global_findings()
+        self._shared_class_projections = None
+        self._shared_class_index = None
         self._release_phase_caches(
             keep_families=frozenset((CompactModuleClassProjectionFamily,))
         )
@@ -6658,14 +6668,20 @@ class IncrementalAnalysisCacheResolver:
                     (CompactModuleClassProjectionFamily,),
                     self._analysis_workers,
                 )
-            class_projections = tuple(
-                cast(CompactModuleClassProjection, projection)
-                for module in self._modules.modules
-                for projection in collect_family_items(
-                    module, CompactModuleClassProjectionFamily
+            if self._shared_class_projections is None:
+                self._shared_class_projections = tuple(
+                    cast(CompactModuleClassProjection, projection)
+                    for module in self._modules.modules
+                    for projection in collect_family_items(
+                        module, CompactModuleClassProjectionFamily
+                    )
                 )
-            )
-            class_index = CompactClassFamilyIndex.from_modules(self._modules.modules)
+            class_projections = self._shared_class_projections
+            if self._shared_class_index is None:
+                self._shared_class_index = CompactClassFamilyIndex.from_modules(
+                    self._modules.modules
+                )
+            class_index = self._shared_class_index
             missing_target_families = tuple(
                 {
                     family

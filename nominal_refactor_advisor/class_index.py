@@ -3970,6 +3970,19 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
 
         return cast(Self, _compact_class_family_index_from_modules(modules))
 
+    @classmethod
+    def remember_for_modules(
+        cls,
+        modules: tuple[ParsedModule, ...],
+        index: CompactClassFamilyIndex,
+    ) -> None:
+        """Seed an already-built index into the active ScanCache scope."""
+
+        _remember_compact_class_family_index(
+            CompactModuleClassHeader.from_modules(modules),
+            index,
+        )
+
     def projected(
         self,
         previous_projections: Sequence[CompactModuleClassHeader],

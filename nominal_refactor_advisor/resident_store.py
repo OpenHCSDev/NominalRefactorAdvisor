@@ -809,11 +809,11 @@ class ResidentRepoStore:
         return evicted
 
     @classmethod
-    def trim_post_job(cls) -> int:
+    def trim_post_job(cls, *, run_gc: bool = True) -> int:
         """Release heavy disk-backed and per-run caches between jobs while preserving
         compact cross-job identity, shard-digest, and type-comparison caches."""
         evicted = cls._clear_heavy_caches()
-        if evicted > 0:
+        if run_gc and evicted > 0:
             gc.collect()
         return evicted
 

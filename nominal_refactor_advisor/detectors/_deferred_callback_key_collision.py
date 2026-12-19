@@ -6,10 +6,17 @@ import ast
 import re
 from collections import defaultdict
 from collections.abc import Sequence
+from dataclasses import dataclass
 from functools import singledispatch
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import ParsedModuleSet
+from nominal_refactor_advisor.ast_tools import (
+    CollectedFamily,
+    CollectedFamilyCacheContext,
+    ParsedModule,
+    ParsedModuleSet,
+    collect_family_items,
+)
 from nominal_refactor_advisor.detectors._base import (
     DetectorConfig,
     IssueDetector,
@@ -251,7 +258,6 @@ def _collect_class_method_drains_func(
 @singledispatch
 def _collect_class_method_stores(
     _stmt: ast.AST,
-    _drained_attrs: frozenset[str],
     _stores: list[_StoreSpec],
 ) -> None:
     return
@@ -261,7 +267,6 @@ def _collect_class_method_stores(
 @_collect_class_method_stores.register(ast.AsyncFunctionDef)
 def _collect_class_method_stores_func(
     stmt: ast.FunctionDef | ast.AsyncFunctionDef,
-    drained_attrs: frozenset[str],
     stores: list[_StoreSpec],
 ) -> None:
     param_indices = _method_param_indices(stmt)
@@ -271,17 +276,16 @@ def _collect_class_method_stores_func(
     for child in ast.walk(stmt):
         _collect_store_assign(child, param_indices, found_assigns)
     for dict_attr, key_name, cb_name in found_assigns:
-        if dict_attr in drained_attrs:
-            stores.append(
-                (
-                    stmt.name,
-                    dict_attr,
-                    param_indices[key_name],
-                    key_name,
-                    param_indices[cb_name],
-                    cb_name,
-                )
+        stores.append(
+            (
+                stmt.name,
+                dict_attr,
+                param_indices[key_name],
+                key_name,
+                param_indices[cb_name],
+                cb_name,
             )
+        )
 
 
 @singledispatch
@@ -454,48 +458,82 @@ def _visit_producer_stmt_func(
 
 
 _DRAIN_CALL_RE = re.compile(r"\bself\s*\.\s*[A-Za-z_]\w*\s*\.\s*(?:values|items)\s*\(")
+_STORE_SUBSCRIPT_RE = re.compile(r"\bself\s*\.\s*[A-Za-z_]\w*\s*\[")
+
+
+@dataclass(frozen=True, slots=True)
+class DeferredCallbackModuleSummary:
+    """Compact per-module drain and candidate store specs for deferred callback dicts."""
+
+    drains: tuple[tuple[str, int, str], ...]
+    stores: tuple[_StoreSpec, ...]
+
+
+class DeferredCallbackKeyCollisionModuleFamily(
+    CollectedFamily[DeferredCallbackModuleSummary]
+):
+    """Per-module cached drain and store sites for ConstantKeyDeferredCallbackOverwriteDetector."""
+
+    item_type = DeferredCallbackModuleSummary
+
+    @classmethod
+    def collect(
+        cls,
+        parsed_module: ParsedModule,
+    ) -> list[DeferredCallbackModuleSummary]:
+        source = parsed_module.source
+        if "class " not in source:
+            return []
+        has_drain = _DRAIN_CALL_RE.search(source) is not None
+        has_store = _STORE_SUBSCRIPT_RE.search(source) is not None
+        if not has_drain and not has_store:
+            return []
+        was_parsed = "module" in parsed_module.__dict__
+        file_path = str(parsed_module.path)
+        drains: list[_DrainSite] = []
+        stores: list[_StoreSpec] = []
+        for cls_node in _iter_class_defs_in_stmts(parsed_module.module.body):
+            for stmt in cls_node.body:
+                if has_drain:
+                    _collect_class_method_drains(stmt, cls_node.name, file_path, drains)
+                if has_store:
+                    _collect_class_method_stores(stmt, stores)
+        if not was_parsed:
+            parsed_module.release_transient_ast_caches()
+        if not drains and not stores:
+            return []
+        return [
+            DeferredCallbackModuleSummary(
+                drains=tuple((attr, loc.line, loc.symbol) for attr, loc in drains),
+                stores=tuple(stores),
+            ),
+        ]
 
 
 def _collect_collisions(
     modules: ParsedModuleSet,
 ) -> list[tuple[str, str, str, tuple[SourceLocation, ...], tuple[SourceLocation, ...]]]:
-    drains: list[_DrainSite] = []
+    CollectedFamilyCacheContext.preload_family_batches(
+        modules, DeferredCallbackKeyCollisionModuleFamily
+    )
+    drains_by_attr: dict[str, list[SourceLocation]] = defaultdict(list)
+    candidate_stores: list[_StoreSpec] = []
     for mod in modules:
-        source = mod.source
-        if "class " not in source or _DRAIN_CALL_RE.search(source) is None:
-            continue
-        was_parsed = "module" in mod.__dict__
         file_path = str(mod.path)
-        for cls_node in _iter_class_defs_in_stmts(mod.module.body):
-            for stmt in cls_node.body:
-                _collect_class_method_drains(stmt, cls_node.name, file_path, drains)
-        if not was_parsed:
-            mod.release_transient_ast_caches()
+        for summary in collect_family_items(
+            mod, DeferredCallbackKeyCollisionModuleFamily
+        ):
+            for dict_attr, line, symbol in summary.drains:
+                drains_by_attr[dict_attr].append(
+                    SourceLocation(file_path=file_path, line=line, symbol=symbol)
+                )
+            candidate_stores.extend(summary.stores)
 
-    if not drains:
+    if not drains_by_attr:
         return []
 
-    drains_by_attr: dict[str, list[SourceLocation]] = defaultdict(list)
-    for dict_attr, loc in drains:
-        drains_by_attr[dict_attr].append(loc)
     drained_attrs = frozenset(drains_by_attr)
-    store_attr_re = re.compile(
-        r"\bself\s*\.\s*(?:"
-        + "|".join(re.escape(attr) for attr in sorted(drained_attrs))
-        + r")\s*\["
-    )
-
-    stores: list[_StoreSpec] = []
-    for mod in modules:
-        source = mod.source
-        if "class " not in source or store_attr_re.search(source) is None:
-            continue
-        was_parsed = "module" in mod.__dict__
-        for cls_node in _iter_class_defs_in_stmts(mod.module.body):
-            for stmt in cls_node.body:
-                _collect_class_method_stores(stmt, drained_attrs, stores)
-        if not was_parsed:
-            mod.release_transient_ast_caches()
+    stores = [store for store in candidate_stores if store[1] in drained_attrs]
 
     stores_by_method: dict[str, list[_StoreSpec]] = defaultdict(list)
     for store in stores:
