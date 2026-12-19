@@ -510,9 +510,15 @@ class LiteralSentinelCoercionDetector(IssueDetector):
         for mod in modules:
             if not includes_path(mod.path):
                 continue
+            source = mod.source
+            if any(token not in source for token in ("class ", "self.")):
+                continue
+            if "None" not in source and "Optional" not in source:
+                continue
             scanner = _ClassCoercionScanner(mod.module_name, str(mod.path))
-            for stmt in mod.module.body:
-                scanner.visit(stmt)
+            with mod.transient_ast() as tree:
+                for stmt in tree.body:
+                    scanner.visit(stmt)
             hits.extend(scanner.hits)
         if not hits:
             return []

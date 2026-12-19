@@ -258,8 +258,11 @@ class StratumBoundaryViolationDetector(IssueDetector):
         for mod in modules.modules:
             if mod.module_name not in target_modules:
                 continue
+            if "import" not in mod.source:
+                continue
             collector = _AllImportSitesCollector(mod)
-            collector.visit(mod.module)
+            with mod.transient_ast() as tree:
+                collector.visit(tree)
             seen_keys: set[tuple[str, int, str]] = set()
             for site in collector.sites:
                 reason = stratum_graph.violation_reason(mod.module_name, site.target_module)
