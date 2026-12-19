@@ -36,8 +36,8 @@ def _commit_key(
         "suite_v1",
         analysis_roots=("pkg",),
         config=resolved_config,
-        base_sources="src_digest_1",
-        declarations="decl_digest_1",
+        base_sources="src_95936",
+        declarations="decl_95936",
         source_policy=resolved_policy,
         python_version=resolved_version,
     )
