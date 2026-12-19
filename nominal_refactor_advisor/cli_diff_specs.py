@@ -392,16 +392,17 @@ class DiffRequestInvocation(ParsedAnalysisInvocation):
         )
 
     def create_request(self) -> DiffAnalysisRequest:
+        diff_inputs = SubmittedDiffInputs.capture(
+            self.diff_invocation,
+            self.args.diff_base,
+            self.source_policy,
+        )
         return DiffAnalysisRequest(
             argv=self.argv,
             scope=SubmittedAnalysisPathScope.capture(self.path_scope),
-            reader_roots=self.reader_roots,
+            reader_roots=tuple(dict.fromkeys((*self.reader_roots, *diff_inputs.reader_roots))),
             execution_options=self.execution_options,
-            diff_inputs=SubmittedDiffInputs.capture(
-                self.diff_invocation,
-                self.args.diff_base,
-                self.source_policy,
-            ),
+            diff_inputs=diff_inputs,
         )
 
 

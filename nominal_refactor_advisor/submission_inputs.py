@@ -540,6 +540,15 @@ class SubmittedDiffInputs(DiffInputSelection, SubmittedDiffSelectionFields):
             changed_lines=lines, whole_files=whole,
         )
 
+    @property
+    def reader_roots(self) -> tuple[Path, ...]:
+        """Repository and diff-scope roots that diff-base execution reads from the submitted corpus."""
+        roots: list[Path] = [self.submitted_ref.repo_root, *self.context_roots]
+        if self.head_scope is not None:
+            roots.extend(self.head_scope.analysis_roots)
+            roots.extend(self.head_scope.report_roots)
+        return tuple(dict.fromkeys(roots))
+
     def resolve(
         self, invocation: DiffInvocation, base_ref: str, policy: PythonSourcePathPolicy,
     ) -> SubmittedDiffInputs:
