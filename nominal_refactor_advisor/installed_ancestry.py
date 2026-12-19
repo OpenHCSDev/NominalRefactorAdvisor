@@ -149,6 +149,11 @@ class InstalledAncestry:
     member_names: frozenset[str]
     proves_member_absence: ClassVar[bool] = True
 
+    def may_declare(self, member: str) -> bool:
+        """Whether this namespace has not proved `member` absent."""
+
+        return member in self.member_names
+
     def dispatches(self, method_name: str) -> bool:
         """Whether a framework root in this ancestry calls `method_name` by name."""
 
@@ -163,6 +168,9 @@ class PartialInstalledAncestry(InstalledAncestry):
     """Stub or unread ancestry proves known members, not a complete namespace."""
 
     proves_member_absence = False
+
+    def may_declare(self, member: str) -> bool:
+        return True
 
 
 def installed_external_ancestry(

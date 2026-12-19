@@ -894,7 +894,11 @@ def _adopted_self_attribute_contract_provided_for_order(_snapshot: CodemodSource
         ancestry = installed_external_ancestry(
             symbol, _unscanned, _installed_cache
         )
-        if ancestry is None or (ancestry.member_names & _DYNAMIC_GETATTR_MEMBERS):
+        if (
+            ancestry is None
+            or not ancestry.proves_member_absence
+            or (ancestry.member_names & _DYNAMIC_GETATTR_MEMBERS)
+        ):
             return None
         provided.update(ancestry.member_names)
     return frozenset(provided)
