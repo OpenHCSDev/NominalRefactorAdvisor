@@ -186,7 +186,6 @@ from nominal_refactor_advisor.refactors.module_move import (
     DissolveModuleOperation,
     PromoteGuardedImportOperation,
     ExtractSymbolClosureOperation,
-    RelocateModuleToNewModuleOperation,
     RelocateSymbolClosureOperation,
     WholeModuleRelocationOperationABC,
 )
@@ -1493,18 +1492,12 @@ def relocate_module_operation(
     retargets all consumers without overwriting `destination_path`.
     """
 
-    if allow_existing_destination:
-        operation: WholeModuleRelocationOperationABC = cutover_module_operation(
-            source_path,
-            destination_path,
-            rationale=rationale,
-        )
-    else:
-        operation = RelocateModuleToNewModuleOperation(
-            target=SourceRewriteTarget(file_path=_resolved_posix(source_path)),
-            destination_path=_resolved_posix(destination_path),
-            rationale=rationale,
-        )
+    operation = WholeModuleRelocationOperationABC.for_destination(
+        target=SourceRewriteTarget(file_path=_resolved_posix(source_path)),
+        destination_path=_resolved_posix(destination_path),
+        allow_existing_destination=allow_existing_destination,
+        rationale=rationale,
+    )
     return replace(operation, target=replace(
         operation.target,
         source_inputs=(*operation.target.source_inputs, *source_operand_origins(relocate_module_operation)),
@@ -3040,9 +3033,9 @@ class MoveCodemodVerb(_MovedModuleStringAuditMixin, MoveArguments, SingleOperati
 
     @classmethod
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
-        return relocate_module_operation(
-            args.source,
-            args.destination,
+        return WholeModuleRelocationOperationABC.for_destination(
+            target=SourceRewriteTarget(file_path=_resolved_posix(args.source)),
+            destination_path=_resolved_posix(args.destination),
             allow_existing_destination=bool(args.into_existing),
         )
 

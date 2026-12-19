@@ -2557,6 +2557,31 @@ class WholeModuleRelocationOperationABC(DestinationModuleOperationABC, RetainedC
     """Shared authority for deleting a whole module and retargeting every consumer
     to a destination module (either newly created or already present on disk)."""
 
+    @staticmethod
+    def for_destination(
+        *,
+        target: SourceRewriteTarget,
+        destination_path: str,
+        allow_existing_destination: bool = False,
+        rationale: str = "",
+    ) -> WholeModuleRelocationOperationABC:
+        """Build a native request with the source provenance supplied by its boundary.
+
+        A CLI request carries decoded paths; an authored Python recipe additionally
+        carries its original argument evidence. Neither boundary invents the other's
+        provenance, and both use the same destination operation and proof guards.
+        """
+        operation_type = (
+            CutoverModuleToExistingModuleOperation
+            if allow_existing_destination
+            else RelocateModuleToNewModuleOperation
+        )
+        return operation_type(
+            target=target,
+            destination_path=destination_path,
+            rationale=rationale,
+        )
+
     def require_relocation(self, context: CodemodSelectorContext) -> None:
         """Resolve the source and both module identities once; each relocation
         adds what its destination needs."""
