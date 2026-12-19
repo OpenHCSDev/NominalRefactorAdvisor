@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from nominal_refactor_advisor import ast_tools
 from nominal_refactor_advisor.analysis import (
     AnalysisPathScope,
     CompactModuleClassProjectionFamily,
@@ -18,9 +19,11 @@ from nominal_refactor_advisor.ast_tools import (
     CollectedFamilyCacheContext,
     ParsedModule,
     ParsedModuleSet,
+    ParsedModuleSourceProjection,
     parse_python_modules,
     semantic_python_source_hash,
 )
+from nominal_refactor_advisor.cache_paths import ParseCacheDirectory
 from nominal_refactor_advisor.dependency_invalidation import (
     FamilyProjectionSignatureCache,
 )
@@ -549,3 +552,94 @@ def test_carry_forward_gate_short_circuit_skips_gated_out_families_and_respects_
     )
     assert set(carried_with_exclude).isdisjoint(excluded)
     assert set(carried_with_exclude) == set(carried) - excluded
+
+
+def test_with_source_and_projection_reuse_semantic_hash_store_lazily(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Git-projected modules reuse semantic_hash_store lazily without ast.parse or structural_ast_hash."""
+    parse_cache = ParseCacheDirectory(
+        parse_cache_dir=tmp_path / "parse-cache",
+        use_parse_cache=True,
+    )
+    family_cache_dir = parse_cache.collected_family_cache_dir
+    assert family_cache_dir is not None
+    assert (
+        ParseCacheDirectory.from_collected_family_cache_dir(family_cache_dir).parse_cache_dir
+        == parse_cache.parse_cache_dir
+    )
+
+    mod_path = tmp_path / "pkg" / "mod.py"
+    new_path = tmp_path / "pkg" / "added.py"
+    original_src = "class Alpha:\n    def run(self) -> int:\n        return 1\n"
+    replacement_src = "class Alpha:\n    def run(self) -> int:\n        return 2\n"
+
+    head_module = _parsed_module(
+        mod_path,
+        "pkg.mod",
+        original_src,
+        family_cache_dir=family_cache_dir,
+    )
+    first = head_module.with_source(replacement_src, persist_cache=True)
+    expected_hash = semantic_python_source_hash(replacement_src)
+    assert first.semantic_hash == expected_hash
+    assert first.resolved_semantic_hash == expected_hash
+
+    def _forbid_parse(*args: object, **kwargs: object) -> ast.Module:
+        raise AssertionError("ast.parse must not run on warm semantic_hash_store hit")
+
+    def _forbid_structural_hash(*args: object, **kwargs: object) -> str:
+        raise AssertionError("structural_ast_hash must not run when semantic_hash is populated")
+
+    monkeypatch.setattr(ast, "parse", _forbid_parse)
+    monkeypatch.setattr(ast_tools, "structural_ast_hash", _forbid_structural_hash)
+
+    second = head_module.with_source(replacement_src, persist_cache=True)
+    assert second.semantic_hash == expected_hash
+    assert second.resolved_semantic_hash == expected_hash
+
+    projection = ParsedModuleSourceProjection(
+        modules=(head_module,),
+        source_overlay_by_file_path={str(new_path): replacement_src},
+        analysis_roots=(tmp_path,),
+        persist_cache=True,
+    )
+    created = projection.created_modules
+    assert len(created) == 1
+    assert created[0].semantic_hash == expected_hash
+    assert created[0].resolved_semantic_hash == expected_hash
+
+
+def test_carry_forward_fails_closed_when_both_semantic_hashes_are_none(
+    tmp_path: Path,
+) -> None:
+    """None == None on semantic_hash must never classify semantic edits as formatting-only."""
+    mod_path = tmp_path / "pkg" / "mod.py"
+    src_v1 = "class Alpha:\n    def old_method(self) -> int:\n        return 1\n"
+    src_v2 = "class Alpha:\n    def new_method(self) -> int:\n        return 2\n"
+    m_v1 = _parsed_module(mod_path, "pkg.mod", src_v1, family_cache_dir=None)
+    m_v2 = _parsed_module(mod_path, "pkg.mod", src_v2, family_cache_dir=None)
+    assert m_v1.semantic_hash is None
+    assert m_v2.semantic_hash is None
+
+    src_modules = ParsedModuleSet.of((m_v1,))
+    dst_modules = ParsedModuleSet.of((m_v2,))
+    scope = _single_file_scope(mod_path, tmp_path)
+
+    carried = carry_forward_pure_compact_detector_findings(
+        source_modules=src_modules,
+        target_modules=dst_modules,
+        source_findings_raw=(),
+        source_scope=scope,
+        target_scope=scope,
+        config=DetectorConfig(),
+    )
+    eligible = _eligible_carry_forward_detectors(DetectorConfig(), same_report_roots=True)
+    class_projection_detectors = {
+        detector_id
+        for detector_id, families in eligible
+        if CompactModuleClassProjectionFamily in families
+    }
+    assert class_projection_detectors
+    assert set(carried).isdisjoint(class_projection_detectors)

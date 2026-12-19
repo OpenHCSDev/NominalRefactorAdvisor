@@ -30,13 +30,29 @@ class ParseCachePolicy:
 class ParseCacheDirectory(ParseCachePolicy):
     """Filesystem authority for parse-cache backed analysis."""
 
+    _COLLECTED_FAMILY_DIR_NAME: ClassVar[str] = "collected-family-v2"
+
     parse_cache_dir: Path | None = None
+
+    @classmethod
+    def from_collected_family_cache_dir(
+        cls,
+        family_cache_dir: Path,
+    ) -> ParseCacheDirectory:
+        """Reconstruct the owning parse-cache directory from a collected-family cache path."""
+
+        parse_cache_dir = (
+            family_cache_dir.parent
+            if family_cache_dir.name == cls._COLLECTED_FAMILY_DIR_NAME
+            else family_cache_dir
+        )
+        return cls(parse_cache_dir=parse_cache_dir, use_parse_cache=True)
 
     @property
     def collected_family_cache_dir(self) -> Path | None:
         if not self.use_parse_cache or self.parse_cache_dir is None:
             return None
-        return self.parse_cache_dir / "collected-family-v2"
+        return self.parse_cache_dir / self._COLLECTED_FAMILY_DIR_NAME
 
     @property
     def inheritance_amortization_cache_dir(self) -> Path | None:

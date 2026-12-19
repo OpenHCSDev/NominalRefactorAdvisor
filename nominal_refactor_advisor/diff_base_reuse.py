@@ -383,7 +383,7 @@ def carry_forward_pure_compact_detector_findings(
         if source_module.has_same_source_identity(target_module):
             continue
         if (
-            source_module.semantic_hash == target_module.semantic_hash
+            source_module.has_same_known_semantic_hash(target_module)
             or carry_forward_formatting_hash(source_module.source)
             == carry_forward_formatting_hash(target_module.source)
         ):
