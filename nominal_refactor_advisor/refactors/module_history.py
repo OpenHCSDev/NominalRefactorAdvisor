@@ -164,7 +164,9 @@ class _HistoryImportBoundary(ModuleNameRedirect):
     """An existing caller keeps its import at the same execution boundary."""
 
     @staticmethod
-    def _sorted_block_import_ids(source: str, file_path: str, module: ast.Module) -> frozenset[int]:
+    def _sorted_block_import_ids(
+        source: str, file_path: str, module: ast.Module
+    ) -> frozenset[tuple[int, int]]:
         return frozenset()
 
     def requires_original_binding(self, name: str) -> bool:

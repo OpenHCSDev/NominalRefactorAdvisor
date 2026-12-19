@@ -2586,10 +2586,9 @@ class _OwnerRewritePolicy(_ContractRewritePolicy):
         rationale: str,
     ) -> tuple[list[NominalSourceEdit], dict[str, set[int]], dict[str, list[str]]]:
         index = snapshot.overlap_class_index
-        contract_name = contract.facts.simple_name
         owner_lineage = frozenset((self.owner.symbol, *index.descendant_symbols(self.owner.symbol)))
         edits: list[NominalSourceEdit] = []
-        excluded_bases_by_file: dict[str, set[int]] = {}
+        dropped_base_owner_lines_by_file: dict[str, set[int]] = {}
         extra_imports_by_file: dict[str, list[str]] = {}
         for desc_sym in index.descendant_symbols(contract.symbol):
             desc_facts = index.classes_by_symbol.get(desc_sym)
@@ -2610,10 +2609,10 @@ class _OwnerRewritePolicy(_ContractRewritePolicy):
                 file_imps = extra_imports_by_file.setdefault(sub_cls.file_path, [])
                 if imp_line not in file_imps:
                     file_imps.append(imp_line)
-            for base in sub_cls.node.bases:
-                if _base_simple_name(base) == contract_name:
-                    excluded_bases_by_file.setdefault(sub_cls.file_path, set()).add(id(base))
-        return edits, excluded_bases_by_file, extra_imports_by_file
+            dropped_base_owner_lines_by_file.setdefault(sub_cls.file_path, set()).add(
+                sub_cls.node.lineno
+            )
+        return edits, dropped_base_owner_lines_by_file, extra_imports_by_file
 
     def owner_file_context(self, file_path: str) -> tuple[bool, int]:
         return (file_path == self.owner.file_path, self.owner.node.lineno)
@@ -3013,10 +3012,10 @@ class CollapseProtocolOperation(RepositorySourceReprovedOperation):
         rationale = self.rationale_text(
             policy.default_rationale(contract, contract_parsed.module_name, module_emptied)
         )
-        edits, excluded_bases_by_file, extra_imports_by_file = policy.drop_subclass_bases(
+        edits, dropped_base_owner_lines_by_file, extra_imports_by_file = policy.drop_subclass_bases(
             snapshot, contract, rationale
         )
-        deleted_node_ids = frozenset(id(n) for n in deleted_class_nodes)
+        deleted_class_lines = frozenset(node.lineno for node in deleted_class_nodes)
 
         for parsed in snapshot.parsed_modules:
             if contract_name not in parsed.source:
@@ -3024,15 +3023,23 @@ class CollapseProtocolOperation(RepositorySourceReprovedOperation):
             file_path = parsed.file_path
             if module_emptied and file_path == contract.file_path:
                 continue
-            tree_mod = _CollapseAstProbe().as_module(parsed.module)
-            if tree_mod is None:
-                continue
+            syntax = parsed.syntax_index
+            tree_mod = syntax.module
             bindings = _TopLevelBindingsCollector(parsed.module_name)
-            bindings.collect_module(parsed.module)
+            bindings.collect_module(tree_mod)
 
-            excluded_ids: set[int] = set(excluded_bases_by_file.get(file_path, ()))
+            # Carry source declarations across cache eviction, then take IDs
+            # only from the exact tree visited below.
+            excluded_ids = {
+                id(base)
+                for line in dropped_base_owner_lines_by_file.get(file_path, ())
+                for base in syntax.classes_by_line[line].bases
+                if _base_simple_name(base) == contract_name
+            }
             if file_path == contract.file_path:
-                excluded_ids.update(deleted_node_ids)
+                excluded_ids.update(
+                    id(syntax.classes_by_line[line]) for line in deleted_class_lines
+                )
                 excluded_ids.update(_AllExportFinder.in_module(tree_mod).excluded_ids())
 
             top_imports, tc_import_blocks = _matching_imports_in_module(
