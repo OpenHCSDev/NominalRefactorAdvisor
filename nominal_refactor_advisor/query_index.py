@@ -762,7 +762,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
             tuple(
                 (
                     cls.fqn,
-                    cls.line_span,
+                    cls.line_span[1] - cls.line_span[0],
                     cls.raw_bases,
                     cls.resolved_bases,
                     cls.dataclass_flags,

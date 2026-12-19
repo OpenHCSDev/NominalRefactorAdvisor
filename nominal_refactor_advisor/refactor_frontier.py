@@ -12,7 +12,8 @@ import shlex
 from typing import Self
 
 from nominal_refactor_advisor.amortization import IntrospectionSource, NoTrace
-from nominal_refactor_advisor.ast_tools import _replace_atomically
+from nominal_refactor_advisor.ast_tools import _replace_atomically, suspend_cyclic_gc
+from nominal_refactor_advisor.query_verbs.family_shared_work import _CallableLocator
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.codemod_runtime import (
     CodemodSourceSnapshot,
@@ -505,19 +506,27 @@ def collect_horizontal_unification_candidates(
             )
         )
 
+    shared_locator_cache: dict[str, tuple[str, _CallableLocator]] = {}
+    precomputed_motif_profiles = (
+        _extract_scope_motifs(index, subtrees, min_ops=3) if use_stage_cache else None
+    )
+
     def _motif_entries_with_scopes() -> tuple[
         frozenset[str], tuple[tuple[str, str, int, int, str, str], ...]
     ]:
-        motif_rows = _find_parallel_motif_clusters(
-            index,
-            subtrees,
-            target_filter="",
-            min_ops=3,
-            min_similarity=0.55,
-            min_cluster=2,
-            convergent_only=False,
-            edge_scope=_CrossModuleEdgeScope,
-        )
+        with suspend_cyclic_gc():
+            motif_rows = _find_parallel_motif_clusters(
+                index,
+                subtrees,
+                target_filter="",
+                min_ops=3,
+                min_similarity=0.55,
+                min_cluster=2,
+                convergent_only=False,
+                edge_scope=_CrossModuleEdgeScope,
+                profiles=precomputed_motif_profiles,
+                locator_cache=shared_locator_cache,
+            )
         rows_out: list[tuple[str, str, int, int, str, str]] = []
         scopes_out: set[str] = set()
         for row in motif_rows:
@@ -540,7 +549,8 @@ def collect_horizontal_unification_candidates(
         return frozenset(scopes_out), tuple(rows_out)
 
     if use_stage_cache:
-        motif_profiles = _extract_scope_motifs(index, subtrees, min_ops=3)
+        assert precomputed_motif_profiles is not None
+        motif_profiles = precomputed_motif_profiles
         motif_input_digest = hashlib.blake2s(
             pickle.dumps(
                 (
@@ -549,7 +559,6 @@ def collect_horizontal_unification_candidates(
                         (
                             p.scope_fqn,
                             p.rel_file,
-                            p.line,
                             p.enclosing_cls,
                             p.method_name,
                             p.ordered_ops,
@@ -654,12 +663,14 @@ def collect_horizontal_unification_candidates(
         _record(*entry)
 
     def _method_entries() -> tuple[tuple[str, str, int, int, str, str], ...]:
-        method_rows = _find_parallel_method_contracts(
-            index,
-            subtrees,
-            target_filter="",
-            min_cluster=2,
-        )
+        with suspend_cyclic_gc():
+            method_rows = _find_parallel_method_contracts(
+                index,
+                subtrees,
+                target_filter="",
+                min_cluster=2,
+                locator_cache=shared_locator_cache,
+            )
         return tuple(
             (
                 "parallel_methods",
@@ -673,16 +684,19 @@ def collect_horizontal_unification_candidates(
             if mrow.avg_body_similarity >= 0.25
         )
 
-    for entry in _cached_unification_stage(
-        "parallel_methods",
-        root_text,
-        code,
-        subtrees_key,
-        structure_digest,
-        _method_entries,
-        analysis_cache_dir=analysis_cache_dir,
-    ):
-        _record(*entry)
+    try:
+        for entry in _cached_unification_stage(
+            "parallel_methods",
+            root_text,
+            code,
+            subtrees_key,
+            structure_digest,
+            _method_entries,
+            analysis_cache_dir=analysis_cache_dir,
+        ):
+            _record(*entry)
+    finally:
+        shared_locator_cache.clear()
 
     def _dto_entries() -> tuple[tuple[str, str, int, int, str, str], ...]:
         dto_rows = find_dto_overlap_clusters(index, subtrees, target_filter="")
@@ -902,9 +916,10 @@ def collect_horizontal_unification_candidates_for_root(
                 return _rewrite_unification_candidates_root(normalized, _UNIFICATION_ROOT_TOKEN, root_text)
         except (OSError, EOFError, pickle.UnpicklingError, AttributeError, TypeError, ValueError):
             pass
-    computed = collect_horizontal_unification_candidates(
-        prod_index, limit=limit, analysis_cache_dir=cache_root
-    )
+    with suspend_cyclic_gc():
+        computed = collect_horizontal_unification_candidates(
+            prod_index, limit=limit, analysis_cache_dir=cache_root
+        )
     normalized = _rewrite_unification_candidates_root(computed, root_text, _UNIFICATION_ROOT_TOKEN)
     ResidentRepoStore.put_unification("", prod_digest, code, limit, normalized)
     try:
