@@ -347,6 +347,42 @@ def _converter_facts_digest(
     return hasher.hexdigest()
 
 
+def _unification_stage_cache_path(
+    cache_dir: Path,
+    stage: str,
+    code: str,
+    subtrees_key: tuple[str, ...],
+    input_digest: str,
+) -> Path:
+    token = hashlib.blake2s(
+        f"unification-stage-v1\0{stage}\0{code}\0{subtrees_key!r}\0{input_digest}".encode(
+            "utf-8"
+        ),
+        digest_size=16,
+    ).hexdigest()
+    return cache_dir / "unification-stage-v1" / token[:2] / f"{token}.pkl"
+
+
+def _rewrite_stage_entries_root(
+    entries: tuple[tuple[str, str, int, int, str, str], ...],
+    old_root: str,
+    new_root: str,
+) -> tuple[tuple[str, str, int, int, str, str], ...]:
+    if old_root == new_root or not entries:
+        return entries
+    return tuple(
+        (
+            entry[0],
+            entry[1],
+            entry[2],
+            entry[3],
+            entry[4].replace(old_root, new_root) if old_root in entry[4] else entry[4],
+            entry[5],
+        )
+        for entry in entries
+    )
+
+
 def _cached_unification_stage(
     stage: str,
     root_text: str,
@@ -354,20 +390,68 @@ def _cached_unification_stage(
     subtrees_key: tuple[str, ...],
     input_digest: str,
     compute: Callable[[], tuple[tuple[str, str, int, int, str, str], ...]],
+    *,
+    analysis_cache_dir: Path | None = None,
 ) -> tuple[tuple[str, str, int, int, str, str], ...]:
-    if not ResidentRepoStore.is_enabled():
+    resident = ResidentRepoStore.is_enabled()
+    if not resident and (analysis_cache_dir is None or not input_digest):
         return compute()
-    cached: tuple[tuple[str, str, int, int, str, str], ...] | None = (
-        ResidentRepoStore.get_unification_stage(
-            stage, root_text, code, subtrees_key, input_digest
+    if resident:
+        cached: tuple[tuple[str, str, int, int, str, str], ...] | None = (
+            ResidentRepoStore.get_unification_stage(
+                stage, root_text, code, subtrees_key, input_digest
+            )
         )
+        if cached is not None:
+            return cached
+    disk_path: Path | None = (
+        _unification_stage_cache_path(
+            analysis_cache_dir, stage, code, subtrees_key, input_digest
+        )
+        if analysis_cache_dir is not None and input_digest
+        else None
     )
-    if cached is not None:
-        return cached
+    if disk_path is not None and disk_path.is_file():
+        try:
+            saved_key, saved_entries = pickle.loads(disk_path.read_bytes())
+            if saved_key == (stage, code, subtrees_key, input_digest):
+                restored = _rewrite_stage_entries_root(
+                    tuple(saved_entries), _UNIFICATION_ROOT_TOKEN, root_text
+                )
+                if resident:
+                    ResidentRepoStore.put_unification_stage(
+                        stage, root_text, code, subtrees_key, input_digest, restored
+                    )
+                return restored
+        except (
+            OSError,
+            EOFError,
+            pickle.UnpicklingError,
+            AttributeError,
+            TypeError,
+            ValueError,
+        ):
+            pass
     computed = compute()
-    ResidentRepoStore.put_unification_stage(
-        stage, root_text, code, subtrees_key, input_digest, computed
-    )
+    if resident:
+        ResidentRepoStore.put_unification_stage(
+            stage, root_text, code, subtrees_key, input_digest, computed
+        )
+    if disk_path is not None:
+        normalized = _rewrite_stage_entries_root(
+            computed, root_text, _UNIFICATION_ROOT_TOKEN
+        )
+        try:
+            disk_path.parent.mkdir(parents=True, exist_ok=True)
+            _replace_atomically(
+                disk_path,
+                pickle.dumps(
+                    ((stage, code, subtrees_key, input_digest), normalized),
+                    protocol=pickle.HIGHEST_PROTOCOL,
+                ),
+            )
+        except OSError:
+            pass
     return computed
 
 
@@ -376,6 +460,7 @@ def collect_horizontal_unification_candidates(
     *,
     subtrees: Sequence[str] = (),
     limit: int = 5,
+    analysis_cache_dir: Path | None = None,
 ) -> tuple[HorizontalUnificationCandidate, ...]:
     """Collect and rank horizontal unification opportunities by estimated removable prod LOC."""
     if limit <= 0:
@@ -384,10 +469,11 @@ def collect_horizontal_unification_candidates(
     candidates: list[HorizontalUnificationCandidate] = []
     seen: set[tuple[str, str]] = set()
     resident = ResidentRepoStore.is_enabled()
-    root_text = str(index.root) if resident else ""
-    code = unification_semantic_identity() if resident else ""
+    use_stage_cache = resident or analysis_cache_dir is not None
+    root_text = str(index.root) if use_stage_cache else ""
+    code = unification_semantic_identity() if use_stage_cache else ""
     subtrees_key = tuple(subtrees)
-    if resident:
+    if use_stage_cache:
         dto_digest = index.dto_digest()
         classes_digest = index.classes_digest()
         structure_digest = index.structure_digest()
@@ -453,7 +539,7 @@ def collect_horizontal_unification_candidates(
             )
         return frozenset(scopes_out), tuple(rows_out)
 
-    if resident:
+    if use_stage_cache:
         motif_profiles = _extract_scope_motifs(index, subtrees, min_ops=3)
         motif_input_digest = hashlib.blake2s(
             pickle.dumps(
@@ -478,27 +564,89 @@ def collect_horizontal_unification_candidates(
         ).hexdigest()
         cached_motif: tuple[
             frozenset[str], str, tuple[tuple[str, str, int, int, str, str], ...]
-        ] | None = ResidentRepoStore.get_unification_stage(
-            "parallel_motif_v2", root_text, code, subtrees_key, motif_input_digest
+        ] | None = (
+            ResidentRepoStore.get_unification_stage(
+                "parallel_motif_v2", root_text, code, subtrees_key, motif_input_digest
+            )
+            if resident
+            else None
         )
+        motif_disk_path: Path | None = (
+            _unification_stage_cache_path(
+                analysis_cache_dir,
+                "parallel_motif_v2",
+                code,
+                subtrees_key,
+                motif_input_digest,
+            )
+            if analysis_cache_dir is not None
+            else None
+        )
+        if cached_motif is None and motif_disk_path is not None:
+            try:
+                saved_key, saved_payload = pickle.loads(motif_disk_path.read_bytes())
+                if saved_key == ("parallel_motif_v2", code, subtrees_key, motif_input_digest):
+                    saved_scopes, saved_callers_digest, saved_entries = saved_payload
+                    restored_entries = _rewrite_stage_entries_root(
+                        tuple(saved_entries), _UNIFICATION_ROOT_TOKEN, root_text
+                    )
+                    cached_motif = (
+                        frozenset(saved_scopes),
+                        str(saved_callers_digest),
+                        restored_entries,
+                    )
+            except (
+                OSError,
+                EOFError,
+                pickle.UnpicklingError,
+                AttributeError,
+                TypeError,
+                ValueError,
+            ):
+                cached_motif = None
         if cached_motif is not None and (
             _callers_digest_for_scopes(index, cached_motif[0]) == cached_motif[1]
         ):
             motif_stage_entries = cached_motif[2]
+            if resident:
+                ResidentRepoStore.put_unification_stage(
+                    "parallel_motif_v2",
+                    root_text,
+                    code,
+                    subtrees_key,
+                    motif_input_digest,
+                    cached_motif,
+                )
         else:
             clustered_scopes, motif_stage_entries = _motif_entries_with_scopes()
-            ResidentRepoStore.put_unification_stage(
-                "parallel_motif_v2",
-                root_text,
-                code,
-                subtrees_key,
-                motif_input_digest,
-                (
-                    clustered_scopes,
-                    _callers_digest_for_scopes(index, clustered_scopes),
-                    motif_stage_entries,
-                ),
-            )
+            callers_digest = _callers_digest_for_scopes(index, clustered_scopes)
+            if resident:
+                ResidentRepoStore.put_unification_stage(
+                    "parallel_motif_v2",
+                    root_text,
+                    code,
+                    subtrees_key,
+                    motif_input_digest,
+                    (clustered_scopes, callers_digest, motif_stage_entries),
+                )
+            if motif_disk_path is not None:
+                normalized_motif = _rewrite_stage_entries_root(
+                    motif_stage_entries, root_text, _UNIFICATION_ROOT_TOKEN
+                )
+                try:
+                    motif_disk_path.parent.mkdir(parents=True, exist_ok=True)
+                    _replace_atomically(
+                        motif_disk_path,
+                        pickle.dumps(
+                            (
+                                ("parallel_motif_v2", code, subtrees_key, motif_input_digest),
+                                (clustered_scopes, callers_digest, normalized_motif),
+                            ),
+                            protocol=pickle.HIGHEST_PROTOCOL,
+                        ),
+                    )
+                except OSError:
+                    pass
     else:
         _, motif_stage_entries = _motif_entries_with_scopes()
 
@@ -526,7 +674,13 @@ def collect_horizontal_unification_candidates(
         )
 
     for entry in _cached_unification_stage(
-        "parallel_methods", root_text, code, subtrees_key, structure_digest, _method_entries
+        "parallel_methods",
+        root_text,
+        code,
+        subtrees_key,
+        structure_digest,
+        _method_entries,
+        analysis_cache_dir=analysis_cache_dir,
     ):
         _record(*entry)
 
@@ -557,12 +711,18 @@ def collect_horizontal_unification_candidates(
         )
 
     for entry in _cached_unification_stage(
-        "dto_overlap_v2", root_text, code, subtrees_key, dto_digest, _dto_entries
+        "dto_overlap_v2",
+        root_text,
+        code,
+        subtrees_key,
+        dto_digest,
+        _dto_entries,
+        analysis_cache_dir=analysis_cache_dir,
     ):
         _record(*entry)
 
     converter_digest = (
-        _converter_facts_digest(index, subtrees, dto_digest) if resident else ""
+        _converter_facts_digest(index, subtrees, dto_digest) if use_stage_cache else ""
     )
 
     def _converter_entries() -> tuple[tuple[str, str, int, int, str, str], ...]:
@@ -587,11 +747,17 @@ def collect_horizontal_unification_candidates(
         )
 
     for entry in _cached_unification_stage(
-        "converter_chain_v2", root_text, code, subtrees_key, converter_digest, _converter_entries
+        "converter_chain_v2",
+        root_text,
+        code,
+        subtrees_key,
+        converter_digest,
+        _converter_entries,
+        analysis_cache_dir=analysis_cache_dir,
     ):
         _record(*entry)
 
-    state_digest = index.state_shape_digest() if resident else ""
+    state_digest = index.state_shape_digest() if use_stage_cache else ""
 
     def _state_entries() -> tuple[tuple[str, str, int, int, str, str], ...]:
         return tuple(
@@ -607,7 +773,13 @@ def collect_horizontal_unification_candidates(
         )
 
     for entry in _cached_unification_stage(
-        "state_shape", root_text, code, subtrees_key, state_digest, _state_entries
+        "state_shape",
+        root_text,
+        code,
+        subtrees_key,
+        state_digest,
+        _state_entries,
+        analysis_cache_dir=analysis_cache_dir,
     ):
         _record(*entry)
 
@@ -635,6 +807,7 @@ def collect_horizontal_unification_candidates(
         subtrees_key,
         classes_digest,
         _shared_entries,
+        analysis_cache_dir=analysis_cache_dir,
     ):
         _record(*entry)
 
@@ -729,7 +902,9 @@ def collect_horizontal_unification_candidates_for_root(
                 return _rewrite_unification_candidates_root(normalized, _UNIFICATION_ROOT_TOKEN, root_text)
         except (OSError, EOFError, pickle.UnpicklingError, AttributeError, TypeError, ValueError):
             pass
-    computed = collect_horizontal_unification_candidates(prod_index, limit=limit)
+    computed = collect_horizontal_unification_candidates(
+        prod_index, limit=limit, analysis_cache_dir=cache_root
+    )
     normalized = _rewrite_unification_candidates_root(computed, root_text, _UNIFICATION_ROOT_TOKEN)
     ResidentRepoStore.put_unification("", prod_digest, code, limit, normalized)
     try:

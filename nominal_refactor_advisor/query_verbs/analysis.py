@@ -608,6 +608,7 @@ def _find_parallel_method_contracts(
                 scope_ops[site[3]].add(op)
 
     clusters: list[_ParallelMethodCluster] = []
+    method_ast_cache: dict[str, _CallableLocator] = {}
     for (m_name, params), entries in groups.items():
         if len(entries) < effective_min:
             continue
@@ -663,7 +664,6 @@ def _find_parallel_method_contracts(
         if len(root_entries) < effective_min:
             continue
 
-        method_ast_cache: dict[str, _CallableLocator] = {}
         non_literal_entries = []
         for cls_rec, member_tup, rel_f in root_entries:
             src_p = index.module_source_path(cls_rec.owner_module)
