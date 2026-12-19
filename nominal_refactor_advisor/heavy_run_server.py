@@ -73,7 +73,13 @@ from nominal_refactor_advisor.heavy_run_messages import (
 from nominal_refactor_advisor.heavy_run_lifetime import CoordinatorDraining, CoordinatorLifetime
 from nominal_refactor_advisor.heavy_run_progress import (
     HeavyRunProgress,
+    ResidentBudgetMemoryBlocker,
+    ResidentQueueBlocker,
     ResidentQueuedProgress,
+    ResidentReserveMemoryBlocker,
+    ResidentSecondSlotMemoryBlocker,
+    ResidentSlotHolder,
+    ResidentSlotsBusyBlocker,
 )
 from nominal_refactor_advisor.heavy_run_memory_cost import HeavyJobMemoryCost
 from nominal_refactor_advisor.heavy_run_reservations import HostMemory, HostMemoryReservations, ResidentDiffLane
@@ -575,6 +581,23 @@ class _ResidentSlot:
     def active_job_id(self) -> str:
         return self._active_job_id
 
+    def holder(self) -> ResidentSlotHolder | None:
+        if self._active_job_id:
+            return ResidentSlotHolder(
+                execution_id=self._active_job_id,
+                worker_pid=self.backend.pid,
+                repository=self.last_repository,
+                reclaiming=False,
+            )
+        if self._reclaiming_job_id:
+            return ResidentSlotHolder(
+                execution_id=self._reclaiming_job_id,
+                worker_pid=self.backend.pid,
+                repository=self.last_repository,
+                reclaiming=True,
+            )
+        return None
+
     def caller_is_dead(self) -> bool:
         return self.caller is not None and self.caller.is_alive() is False
 
@@ -623,7 +646,7 @@ class _ResidentPool(_WorkerTarget):
         super().__init__(server)
         self._slots = tuple(_ResidentSlot(backend=b) for b in backends)
         self._pending: deque[RunJob[HeavyRequest, HeavyAnswer]] = deque()
-        self._last_reported_ahead: dict[str, int] = {}
+        self._last_reported_progress: dict[str, ResidentQueuedProgress] = {}
 
     def has_pending(self) -> bool:
         return bool(self._pending)
@@ -631,41 +654,82 @@ class _ResidentPool(_WorkerTarget):
     def _active_count(self) -> int:
         return sum(1 for slot in self._slots if slot.is_occupied)
 
-    def _memory_permits_job(
+    def _slot_holders(self) -> tuple[ResidentSlotHolder, ...]:
+        return tuple(
+            holder
+            for slot in self._slots
+            if (holder := slot.holder()) is not None
+        )
+
+    def _memory_admission_block(
         self,
         job: RunJob[HeavyRequest, HeavyAnswer],
         slot: _ResidentSlot,
         *,
         active_count: int,
-    ) -> bool:
+    ) -> tuple[ResidentQueueBlocker | None, tuple[ResidentSlotHolder, ...]]:
         try:
             memory = HostMemory.read()
             reservations = HostMemoryReservations.here().snapshot()
         except OSError:
-            return True
+            return None, ()
         lane = job.admission_lane
         if active_count >= 1 and not lane.permits_second_slot(
             memory.available_kib, self.second_slot_min_available_kib
         ):
-            return False
+            return (
+                ResidentSecondSlotMemoryBlocker(
+                    available_kib=memory.available_kib,
+                    min_available_kib=self.second_slot_min_available_kib,
+                ),
+                (),
+            )
         forecast_kib = job.memory_cost.forecast_kib(0)
         current_pss_kib = slot.current_pss_kib()
         expected_growth_kib = max(0, forecast_kib - current_pss_kib)
         if expected_growth_kib == 0 and current_pss_kib > 0:
-            return memory.available_kib >= lane.effective_reserve_kib(memory)
-        remaining_budget_kib = lane.budget_kib(memory) - lane.reserved_growth_kib(reservations)
-        return remaining_budget_kib >= expected_growth_kib
+            reserve_kib = lane.effective_reserve_kib(memory)
+            if memory.available_kib < reserve_kib:
+                return (
+                    ResidentReserveMemoryBlocker(
+                        available_kib=memory.available_kib,
+                        reserve_kib=reserve_kib,
+                        slot_pss_kib=current_pss_kib,
+                    ),
+                    (),
+                )
+            return None, ()
+        host_budget_kib = lane.budget_kib(memory)
+        reserved_growth_kib = lane.reserved_growth_kib(reservations)
+        if host_budget_kib - reserved_growth_kib < expected_growth_kib:
+            reservation_holders = tuple(
+                ResidentSlotHolder(
+                    execution_id=reservation.execution_id,
+                    worker_pid=reservation.owner.pid,
+                    repository=reservation.repository or reservation.directory,
+                )
+                for reservation in reservations
+            )
+            return (
+                ResidentBudgetMemoryBlocker(
+                    expected_growth_kib=expected_growth_kib,
+                    host_budget_kib=host_budget_kib,
+                    reserved_growth_kib=reserved_growth_kib,
+                ),
+                reservation_holders,
+            )
+        return None, ()
 
     @staticmethod
     def _affinity_key(job: RunJob[HeavyRequest, HeavyAnswer]) -> str:
         return job.memory_workload_identity or job.directory
 
-    def _pick_idle_slot(
+    def _select_slot_or_blocker(
         self, job: RunJob[HeavyRequest, HeavyAnswer]
-    ) -> _ResidentSlot | None:
+    ) -> tuple[_ResidentSlot | None, ResidentQueueBlocker | None, tuple[ResidentSlotHolder, ...]]:
         idle = [slot for slot in self._slots if slot.is_idle]
         if not idle:
-            return None
+            return None, ResidentSlotsBusyBlocker(), ()
         affinity_key = self._affinity_key(job)
         chosen = idle[0]
         for slot in idle:
@@ -677,9 +741,18 @@ class _ResidentPool(_WorkerTarget):
                 if not slot.backend.dead:
                     chosen = slot
                     break
-        if not self._memory_permits_job(job, chosen, active_count=self._active_count()):
-            return None
-        return chosen
+        blocker, reservation_holders = self._memory_admission_block(
+            job, chosen, active_count=self._active_count()
+        )
+        if blocker is not None:
+            return None, blocker, reservation_holders
+        return chosen, None, ()
+
+    def _pick_idle_slot(
+        self, job: RunJob[HeavyRequest, HeavyAnswer]
+    ) -> _ResidentSlot | None:
+        slot, _blocker, _holders = self._select_slot_or_blocker(job)
+        return slot
 
     def _start_on_slot(
         self, slot: _ResidentSlot, job: RunJob[HeavyRequest, HeavyAnswer]
@@ -691,25 +764,37 @@ class _ResidentPool(_WorkerTarget):
             memory_cost=job.memory_cost,
             execution_timeout_seconds=job.execution_timeout_seconds,
         )
-        self._last_reported_ahead.pop(job.job_id, None)
+        self._last_reported_progress.pop(job.job_id, None)
         if not self._server._send_job_to_backend(slot.backend, self, job):
             slot.release()
 
     def _publish_queue_positions(self) -> None:
         active = self._active_count()
         total = len(self._slots)
+        slot_holders = self._slot_holders()
+        seen_slot_ids = {holder.execution_id for holder in slot_holders}
         for index, pending_job in enumerate(self._pending, start=1):
-            if self._last_reported_ahead.get(pending_job.job_id) == index:
-                continue
-            self._last_reported_ahead[pending_job.job_id] = index
-            self._server.job_progressed(
-                pending_job.job_id,
-                ResidentQueuedProgress(
-                    ahead=index,
-                    active_workers=active,
-                    worker_count=total,
-                ),
+            _slot, blocker, reservation_holders = self._select_slot_or_blocker(pending_job)
+            effective_blocker: ResidentQueueBlocker = (
+                blocker if blocker is not None else ResidentSlotsBusyBlocker()
             )
+            occupying = slot_holders + tuple(
+                holder
+                for holder in reservation_holders
+                if holder.execution_id not in seen_slot_ids
+            )
+            progress = ResidentQueuedProgress(
+                ahead=index,
+                active_workers=active,
+                worker_count=total,
+                lane=pending_job.admission_lane,
+                blocker=effective_blocker,
+                occupying=occupying,
+            )
+            if self._last_reported_progress.get(pending_job.job_id) == progress:
+                continue
+            self._last_reported_progress[pending_job.job_id] = progress
+            self._server.job_progressed(pending_job.job_id, progress)
 
     def _enqueue_pending(self, job: RunJob[HeavyRequest, HeavyAnswer]) -> None:
         priority = job.admission_lane.priority
@@ -736,7 +821,7 @@ class _ResidentPool(_WorkerTarget):
             caller = pending_job.request.caller
             if caller is not None and caller.is_alive() is False:
                 del self._pending[idx]
-                self._last_reported_ahead.pop(pending_job.job_id, None)
+                self._last_reported_progress.pop(pending_job.job_id, None)
                 self._server.record_cancel_reason(
                     pending_job.job_id, "cancelled: submitting client exited"
                 )
@@ -744,7 +829,7 @@ class _ResidentPool(_WorkerTarget):
                 removed = True
             elif pending_job.queue_expired(now):
                 del self._pending[idx]
-                self._last_reported_ahead.pop(pending_job.job_id, None)
+                self._last_reported_progress.pop(pending_job.job_id, None)
                 self._server.record_cancel_reason(
                     pending_job.job_id,
                     f"cancelled: queue deadline exceeded at position {idx + 1} "
@@ -762,7 +847,7 @@ class _ResidentPool(_WorkerTarget):
             caller_dead = caller is not None and caller.is_alive() is False
             if self._server._is_cancelled_or_done(pending_job.job_id) or caller_dead:
                 del self._pending[idx]
-                self._last_reported_ahead.pop(pending_job.job_id, None)
+                self._last_reported_progress.pop(pending_job.job_id, None)
                 if caller_dead:
                     self._server.record_cancel_reason(
                         pending_job.job_id, "cancelled: submitting client exited"
@@ -785,7 +870,7 @@ class _ResidentPool(_WorkerTarget):
                 slot.record_completed_peak()
                 slot.begin_reclaim()
                 break
-        self._last_reported_ahead.pop(execution_id, None)
+        self._last_reported_progress.pop(execution_id, None)
         self.drain()
 
     def on_worker_ready(self, execution_id: str) -> None:
@@ -810,7 +895,7 @@ class _ResidentPool(_WorkerTarget):
         for idx, pending_job in enumerate(self._pending):
             if pending_job.job_id == execution_id:
                 del self._pending[idx]
-                self._last_reported_ahead.pop(execution_id, None)
+                self._last_reported_progress.pop(execution_id, None)
                 self._server._resolve_cancelled(execution_id)
                 self._publish_queue_positions()
                 return
