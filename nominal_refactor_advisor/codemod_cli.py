@@ -163,6 +163,9 @@ from nominal_refactor_advisor.refactors.member_delete import DeleteClassMemberOp
 from nominal_refactor_advisor.refactors.member_rename import (
     RenameClassMemberOperation,
 )
+from nominal_refactor_advisor.refactors.extract_method import (
+    ExtractMethodOperation,
+)
 from nominal_refactor_advisor.refactors.extract_predicate import (
     ExtractPredicateOperation,
 )
@@ -1689,6 +1692,27 @@ def extract_predicate_operation(
     )
 
 
+def extract_method_operation(
+    source_path: str | Path,
+    owner_qualname: str,
+    method_name: str,
+    start_line: int,
+    end_line: int,
+    helper_name: str,
+    *,
+    rationale: str = "",
+) -> ExtractMethodOperation:
+    return ExtractMethodOperation(
+        target=SourceRewriteTarget(file_path=_resolved_posix(source_path)),
+        owner_qualname=owner_qualname,
+        method_name=method_name,
+        start_line=start_line,
+        end_line=end_line,
+        helper_name=helper_name,
+        rationale=rationale,
+    )
+
+
 def retarget_reexports_operation(
     source_path: str | Path,
     *,
@@ -3151,6 +3175,61 @@ class ExtractPredicateCodemodVerb(SingleOperationCodemodVerb):
             args.predicate,
             args.helper_name,
             method_names=_split_symbol_list(args.methods),
+        )
+
+
+def _parse_line_span_arg(raw: str) -> tuple[int, int]:
+    text = raw.strip()
+    if "-" in text:
+        start_s, end_s = text.split("-", 1)
+    elif ":" in text:
+        start_s, end_s = text.split(":", 1)
+    else:
+        start_s = end_s = text
+    try:
+        start_line = int(start_s.strip())
+        end_line = int(end_s.strip())
+    except ValueError as exc:
+        raise ValueError(f"invalid --lines span {raw!r}; expected START-END") from exc
+    return start_line, end_line
+
+
+class ExtractMethodCodemodVerb(SingleOperationCodemodVerb):
+    verb_name = "extract-method"
+    help_text = (
+        "Extract a bounded contiguous statement span from a method or function into a "
+        "named helper with automatic free-variable binding and live-out return handling"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("source", help="Python module file path containing the method/function")
+        parser.add_argument(
+            "symbol",
+            help="Target symbol (`Class.method`, `Outer.Inner.method`, or module-level `func`)",
+        )
+        parser.add_argument("helper_name", help="Name of the extracted helper method or function")
+        parser.add_argument(
+            "--lines",
+            required=True,
+            help="Inclusive 1-based line span of statements to extract (e.g. 650-657)",
+        )
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        symbol = str(args.symbol).strip()
+        if "." in symbol:
+            owner_qualname, method_name = symbol.rsplit(".", 1)
+        else:
+            owner_qualname, method_name = "", symbol
+        start_line, end_line = _parse_line_span_arg(str(args.lines))
+        return extract_method_operation(
+            args.source,
+            owner_qualname,
+            method_name,
+            start_line,
+            end_line,
+            args.helper_name,
         )
 
 
