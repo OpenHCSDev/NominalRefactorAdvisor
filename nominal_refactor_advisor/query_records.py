@@ -226,6 +226,8 @@ ImportEdgeTuple = tuple[str, tuple[str, ...], int, bool]
 ClassMemberTuple = tuple[str, str, int, str, bool, bool]
 MemberTypeTuple = tuple[str, str, str]
 DataclassFieldTuple = tuple[str, str, str]
+InstanceFieldTuple = tuple[str, str, int, str]
+"""(attr_name, method_name, lineno, type_meaning) for `self.<attr>` writes in methods."""
 DefaultFactoryTuple = tuple[str, int, str]
 """(field name, line of the `default_factory=` value, the factory as a dotted name, or ''
 when it is a lambda or any other expression, whose calls the index records in the class
@@ -472,6 +474,7 @@ class QueryClassRecord(QueryDeclaration):
     """Whether its `__init_subclass__` binds a name no source spells on each subclass
     (`setattr(cls, f"{prefix}_flag", ...)`), as `CreatedClassStore` reads it."""
     method_digests: tuple[tuple[str, str], ...] = ()
+    instance_fields: tuple[InstanceFieldTuple, ...] = ()
     """(method name, digest of its decorators, parameters and body without its docstring):
     two methods with one digest are one implementation written twice."""
 
