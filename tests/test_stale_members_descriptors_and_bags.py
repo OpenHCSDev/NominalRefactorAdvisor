@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
-from nominal_refactor_advisor.query_verbs.stale_members import StaleReferences
+from nominal_refactor_advisor.query_stale_references import StaleReferences
 
 
 def test_stale_members_allows_class_descriptor_attributes_and_catches_real_stale_reads(

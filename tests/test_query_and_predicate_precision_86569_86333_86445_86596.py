@@ -10,7 +10,7 @@ from nominal_refactor_advisor.detectors._mode_bag_and_sibling_predicate import (
 from nominal_refactor_advisor.detectors._base import DetectorConfig
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
-from nominal_refactor_advisor.query_verbs.stale_members import StaleReferences
+from nominal_refactor_advisor.query_stale_references import StaleReferences
 from nominal_refactor_advisor.query_verbs.structure import SymbolQueryVerb
 
 

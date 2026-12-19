@@ -39,7 +39,12 @@ def test_symbol_query_does_not_import_audit_or_leverage_verbs_91460(tmp_path: Pa
     )
     repo_root = Path(__file__).resolve().parent.parent
     env = dict(os.environ)
-    env["PYTHONPATH"] = str(repo_root)
+    existing_pythonpath = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = (
+        f"{repo_root}{os.pathsep}{existing_pythonpath}"
+        if existing_pythonpath
+        else str(repo_root)
+    )
     probe = f"""
 import json, sys
 from nominal_refactor_advisor.query import run_query_argv
@@ -64,3 +69,50 @@ print("MARKER:" + json.dumps({{"code": code, "loaded_verbs": loaded_verbs}}))
     assert "nominal_refactor_advisor.query_verbs.audit" not in data["loaded_verbs"]
     assert "nominal_refactor_advisor.query_verbs.leverage" not in data["loaded_verbs"]
     assert "nominal_refactor_advisor.query_verbs.analysis" not in data["loaded_verbs"]
+
+
+def test_symbol_query_does_not_import_audit_or_codemod_engine_100351(tmp_path: Path) -> None:
+    target = tmp_path / "sample.py"
+    target.write_text(
+        "class ObjectLabelValue:\n    value: int = 1\n",
+        encoding="utf-8",
+    )
+    repo_root = Path(__file__).resolve().parent.parent
+    env = dict(os.environ)
+    existing_pythonpath = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = (
+        f"{repo_root}{os.pathsep}{existing_pythonpath}"
+        if existing_pythonpath
+        else str(repo_root)
+    )
+    probe = f"""
+import json, sys
+from nominal_refactor_advisor.query import run_query_argv
+code = run_query_argv(["symbol", "ObjectLabelValue", "--root", {str(target)!r}, "--source", "--no-cache"])
+loaded = sorted(
+    name for name in sys.modules
+    if name.startswith("nominal_refactor_advisor.")
+)
+print("MARKER:" + json.dumps({{"code": code, "loaded": loaded}}))
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", probe],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=True,
+    )
+    marker_line = next(line for line in proc.stdout.splitlines() if line.startswith("MARKER:"))
+    data = json.loads(marker_line.removeprefix("MARKER:"))
+    loaded = set(data["loaded"])
+    assert data["code"] == 0
+    assert "nominal_refactor_advisor.query_verbs.structure" in loaded
+    assert "nominal_refactor_advisor.query_stale_references" in loaded
+    assert "nominal_refactor_advisor.query_verbs.stale_members" not in loaded
+    assert "nominal_refactor_advisor.codemod_composed_imports" not in loaded
+    assert "nominal_refactor_advisor.codemod_source_edits" not in loaded
+    assert "nominal_refactor_advisor.analysis" not in loaded
+    assert not any(
+        m == "nominal_refactor_advisor.audit" or m.startswith("nominal_refactor_advisor.audit.")
+        for m in loaded
+    )

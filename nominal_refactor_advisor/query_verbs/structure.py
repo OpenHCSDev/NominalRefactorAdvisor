@@ -10,6 +10,10 @@ from dataclasses import asdict, dataclass
 from functools import cached_property
 
 from nominal_refactor_advisor.product_flow import CompactDescriptorAccess
+from nominal_refactor_advisor.query_stale_references import (
+    SourceMemberReadCoverage,
+    StaleReferences,
+)
 from nominal_refactor_advisor.value_expression import LexicalValueReference
 
 from nominal_refactor_advisor.query_syntax import QuerySourceSnapshot
@@ -37,7 +41,6 @@ from nominal_refactor_advisor.query_records import (
     normalize_subtree_prefixes,
 )
 from nominal_refactor_advisor.query_verbs.base import _BatchTargetQueryVerb
-from nominal_refactor_advisor.query_verbs.stale_members import SourceMemberReadCoverage, StaleReferences
 
 
 @dataclass(frozen=True)
