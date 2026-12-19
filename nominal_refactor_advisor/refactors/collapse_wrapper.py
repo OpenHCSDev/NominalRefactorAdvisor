@@ -1067,21 +1067,18 @@ def _lifted_insertion_line_before_top_level_exec(
 
     probe = _WrapperAstProbe()
     caller_top_end_line = caller_edit_end_line
-    caller_top_start_line: int | None = None
-    caller_top_is_exec = False
+    caller_exec_start: int | None = None
     for stmt in caller_mod.body:
         s_ln = statement_start_line(stmt)
         e_ln = _node_end_line(stmt)
         if s_ln <= caller_edit_end_line <= e_ln:
-            caller_top_start_line = s_ln
             caller_top_end_line = e_ln
-            caller_top_is_exec = is_script_guard(stmt) or probe.is_runtime_executable_stmt(stmt)
+            if is_script_guard(stmt) or probe.is_runtime_executable_stmt(stmt):
+                caller_exec_start = s_ln
             break
     for stmt in caller_mod.body:
         s_ln = statement_start_line(stmt)
-        if is_script_guard(stmt):
-            return s_ln
-        if caller_top_is_exec and caller_top_start_line is not None and s_ln == caller_top_start_line:
+        if is_script_guard(stmt) or s_ln == caller_exec_start:
             return s_ln
         if s_ln <= caller_top_end_line:
             continue
@@ -2430,11 +2427,11 @@ class _EphemeralHelperCollapsePlan(_WrapperCollapsePlan):
         append_lifted_at_eof = insert_lifted_into_caller and insert_before_line is None
         eof_line = len(caller_lines)
         eof_handled = False
-        insert_handled = False
+        pending_insert_line = insert_before_line
         lifted_prefix: tuple[str, ...] = ()
-        if insert_before_line is not None:
+        if pending_insert_line is not None:
             leading_sep: tuple[str, ...] = ()
-            if insert_before_line > 1 and caller_lines[insert_before_line - 2].strip():
+            if pending_insert_line > 1 and caller_lines[pending_insert_line - 2].strip():
                 leading_sep = ("\n", "\n")
             lifted_block = list(combined_lifted)
             if lifted_block and not lifted_block[-1].endswith("\n"):
@@ -2442,10 +2439,10 @@ class _EphemeralHelperCollapsePlan(_WrapperCollapsePlan):
             lifted_prefix = (*leading_sep, *lifted_block, "\n", "\n")
         for s_ln, e_ln, reps in merged_ranges:
             updated = _apply_span_replacements_to_block(caller_lines[s_ln - 1 : e_ln], s_ln, reps)
-            if insert_before_line is not None and not insert_handled and s_ln <= insert_before_line <= e_ln:
-                offset = insert_before_line - s_ln
+            if pending_insert_line is not None and s_ln <= pending_insert_line <= e_ln:
+                offset = pending_insert_line - s_ln
                 updated = [*updated[:offset], *lifted_prefix, *updated[offset:]]
-                insert_handled = True
+                pending_insert_line = None
             elif append_lifted_at_eof and e_ln == eof_line:
                 updated = [*updated, "\n", "\n", *combined_lifted]
                 eof_handled = True
@@ -2458,15 +2455,15 @@ class _EphemeralHelperCollapsePlan(_WrapperCollapsePlan):
                     rationale=rationale,
                 )
             )
-        if insert_before_line is not None and not insert_handled:
+        if pending_insert_line is not None:
             edits.append(
                 SourceSpanEdit.from_replacement_lines(
                     file_path=self.caller_file_path,
-                    start_line=insert_before_line,
-                    end_line=insert_before_line,
+                    start_line=pending_insert_line,
+                    end_line=pending_insert_line,
                     replacement_lines=(
                         *lifted_prefix,
-                        caller_lines[insert_before_line - 1],
+                        caller_lines[pending_insert_line - 1],
                     ),
                     rationale=rationale,
                 )

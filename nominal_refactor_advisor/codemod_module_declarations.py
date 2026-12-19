@@ -1584,21 +1584,26 @@ def _contiguous_statement_runs(
     return tuple(runs)
 
 
-def is_script_guard(statement: ast.stmt) -> bool:
-    """`if __name__ == "__main__":`, what running the module as a script does."""
-
-    test = statement.test if isinstance(statement, ast.If) else None
-    if not isinstance(test, ast.Compare) or len(test.ops) != 1 or not isinstance(test.ops[0], ast.Eq):
-        return False
-    left, right = test.left, test.comparators[0]
-    if isinstance(left, ast.Constant) and isinstance(right, ast.Name):
-        left, right = right, left
+def _is_main_guard_operand_pair(left: ast.expr, right: ast.expr) -> bool:
     return (
         isinstance(left, ast.Name)
         and left.id == "__name__"
         and isinstance(right, ast.Constant)
         and right.value == "__main__"
     )
+
+
+def is_script_guard(statement: ast.stmt) -> bool:
+    """`if __name__ == "__main__":`, what running the module as a script does."""
+
+    test = statement.test if isinstance(statement, ast.If) else None
+    if not isinstance(test, ast.Compare):
+        return False
+    if len(test.ops) != 1 or not isinstance(test.ops[0], ast.Eq):
+        return False
+    return _is_main_guard_operand_pair(
+        test.left, test.comparators[0]
+    ) or _is_main_guard_operand_pair(test.comparators[0], test.left)
 
 
 def stays_in_shell(statement: ast.stmt, *, first: bool) -> bool:
