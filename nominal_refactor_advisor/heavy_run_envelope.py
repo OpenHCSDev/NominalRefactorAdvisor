@@ -172,8 +172,8 @@ class AdmittedInLane:
 
 
 
-def _env_queue_timeout_seconds() -> float | None:
-    raw = os.environ.get("NRA_QUEUE_TIMEOUT_SECONDS", "").strip()
+def _env_positive_float(name: str) -> float | None:
+    raw = os.environ.get(name, "").strip()
     if not raw:
         return None
     try:
@@ -193,7 +193,12 @@ class HeavyRequest(AdmittedInLane, ABC):
     code: str = field(default_factory=code_identity)
     operation: OperationIdentity = field(default_factory=OperationIdentity.new)
     caller: ProcessIdentity = field(default_factory=ProcessIdentity.current)
-    queue_timeout_seconds: float | None = field(default_factory=lambda: _env_queue_timeout_seconds())
+    queue_timeout_seconds: float | None = field(
+        default_factory=lambda: _env_positive_float("NRA_QUEUE_TIMEOUT_SECONDS")
+    )
+    execution_timeout_seconds: float | None = field(
+        default_factory=lambda: _env_positive_float("NRA_EXECUTION_TIMEOUT_SECONDS")
+    )
 
     @property
     def cancels_on_caller_exit(self) -> bool:

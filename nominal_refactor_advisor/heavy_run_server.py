@@ -506,6 +506,7 @@ class _ResidentSlot:
     caller: ProcessIdentity | None = None
     interrupted_at: float = 0.0
     active_memory_cost: HeavyJobMemoryCost | None = None
+    execution_timeout_seconds: float | None = None
 
     def current_pss_kib(self) -> int:
         if self.backend.dead:
@@ -560,6 +561,7 @@ class _ResidentSlot:
         repository: str,
         caller: ProcessIdentity | None = None,
         memory_cost: HeavyJobMemoryCost | None = None,
+        execution_timeout_seconds: float | None = None,
     ) -> None:
         self._active_job_id = execution_id
         self._reclaiming_job_id = ""
@@ -568,12 +570,19 @@ class _ResidentSlot:
         self.caller = caller
         self.interrupted_at = 0.0
         self.active_memory_cost = memory_cost
+        self.execution_timeout_seconds = execution_timeout_seconds
 
     def active_job_id(self) -> str:
         return self._active_job_id
 
     def caller_is_dead(self) -> bool:
         return self.caller is not None and self.caller.is_alive() is False
+
+    def execution_expired(self, now: float) -> bool:
+        return (
+            self.execution_timeout_seconds is not None
+            and (now - self.started_at) >= self.execution_timeout_seconds
+        )
 
     def wedged_past(self, now: float, timeout_seconds: float) -> bool:
         return self.interrupted_at > 0.0 and (now - self.interrupted_at) >= timeout_seconds
@@ -588,6 +597,7 @@ class _ResidentSlot:
         self.caller = None
         self.interrupted_at = 0.0
         self.active_memory_cost = None
+        self.execution_timeout_seconds = None
 
     def release(self) -> None:
         self._active_job_id = ""
@@ -595,6 +605,7 @@ class _ResidentSlot:
         self.caller = None
         self.interrupted_at = 0.0
         self.active_memory_cost = None
+        self.execution_timeout_seconds = None
 
 
 class _ResidentPool(_WorkerTarget):
@@ -675,6 +686,7 @@ class _ResidentPool(_WorkerTarget):
             self._affinity_key(job),
             job.request.caller,
             memory_cost=job.memory_cost,
+            execution_timeout_seconds=job.execution_timeout_seconds,
         )
         self._last_reported_ahead.pop(job.job_id, None)
         if not self._server._send_job_to_backend(slot.backend, self, job):
@@ -829,14 +841,23 @@ class _ResidentPool(_WorkerTarget):
                 slot.backend.terminate_wedged(job_id, interrupt_timeout_seconds)
                 continue
             if slot.interrupted_at == 0.0 and slot.caller_is_dead():
-                slot.mark_interrupted()
-                self._server.record_cancel_reason(
-                    job_id, "cancelled: submitting client exited"
+                self._interrupt_slot(slot, job_id, "cancelled: submitting client exited")
+            elif slot.interrupted_at == 0.0 and slot.execution_expired(now):
+                assert slot.execution_timeout_seconds is not None
+                self._interrupt_slot(
+                    slot,
+                    job_id,
+                    f"cancelled: admitted execution budget exceeded "
+                    f"({slot.execution_timeout_seconds:.1f}s)",
                 )
-                try:
-                    os.kill(slot.backend.pid, signal.SIGUSR1)
-                except ProcessLookupError:
-                    pass
+
+    def _interrupt_slot(self, slot: _ResidentSlot, job_id: str, reason: str) -> None:
+        slot.mark_interrupted()
+        self._server.record_cancel_reason(job_id, reason)
+        try:
+            os.kill(slot.backend.pid, signal.SIGUSR1)
+        except ProcessLookupError:
+            pass
 
     def terminate_wedged(self, execution_id: str, timeout_seconds: float) -> None:
         for slot in self._slots:
@@ -1497,6 +1518,7 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
             heavy.caller if heavy.cancels_on_caller_exit else None,
             admitted_receipt.inputs.module_count,
             queue_deadline=queue_deadline,
+            execution_timeout_seconds=heavy.execution_timeout_seconds,
         )
         with self._cancel_lock:
             if (
