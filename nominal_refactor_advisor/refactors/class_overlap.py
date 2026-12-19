@@ -2312,6 +2312,21 @@ def require_verdict(
     return matches[0]
 
 
+def _load_span(node: ast.Name) -> tuple[int, int, int | None, int | None]:
+    """Return a parse-independent source span for a loaded name."""
+    return (node.lineno, node.col_offset, node.end_lineno, node.end_col_offset)
+
+
+def _name_loads(roots: Iterable[ast.AST]) -> tuple[ast.Name, ...]:
+    """Collect every loaded `ast.Name` node inside `roots`."""
+    return tuple(
+        node
+        for root in roots
+        for node in ast.walk(root)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
+    )
+
+
 def obsolete_import_edits(
     snapshot: CodemodSourceSnapshot,
     file_path: str,
@@ -2320,24 +2335,17 @@ def obsolete_import_edits(
     *,
     retained_names: frozenset[str] = frozenset(),
 ) -> tuple[ModuleImportMutation, ...]:
-    """Drop `from` imports that only the deleted statements and bases read.
-
-    A name stays when anything else in the module reads it, when `__all__`
-    names it, when another module imports it from this one, or when the
-    replacement source still reads it (`retained_names`).
-    """
+    """Prune module imports whose only remaining reads live inside `deleted`."""
 
     parsed_module = snapshot.parsed_module_for_source_path(file_path)
-    deleted_nodes = frozenset(
-        id(node) for statement in deleted for node in ast.walk(statement)
+    deleted_loads = frozenset(_load_span(node) for node in _name_loads(deleted))
+    loads = _name_loads((parsed_module.module,))
+    read_by_deleted = frozenset(
+        node.id for node in loads if _load_span(node) in deleted_loads
     )
-    loads = tuple(
-        node
-        for node in ast.walk(parsed_module.module)
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
+    still_read = frozenset(
+        node.id for node in loads if _load_span(node) not in deleted_loads
     )
-    read_by_deleted = frozenset(node.id for node in loads if id(node) in deleted_nodes)
-    still_read = frozenset(node.id for node in loads if id(node) not in deleted_nodes)
     exported = frozenset(
         element.value
         for statement in parsed_module.module.body
@@ -2351,11 +2359,12 @@ def obsolete_import_edits(
         if isinstance(element, ast.Constant) and isinstance(element.value, str)
     )
     imported = frozenset(
-        alias.name
+        bound_name
         for statement in parsed_module.module.body
         if isinstance(statement, ast.ImportFrom)
         for alias in statement.names
-        if ImportBoundNameProjection(statement).alias_bound_name(alias) == alias.name
+        if alias.asname != alias.name
+        and (bound_name := ImportBoundNameProjection(statement).alias_bound_name(alias))
     )
     candidates = (read_by_deleted & imported) - still_read - exported - retained_names
     if not candidates:
