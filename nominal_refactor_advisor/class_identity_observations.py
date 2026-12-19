@@ -22,7 +22,7 @@ from abc import ABC, abstractmethod
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from functools import cache, cached_property
+from functools import cached_property
 from pathlib import Path
 from typing import ClassVar
 
@@ -39,6 +39,7 @@ from nominal_refactor_advisor.ast_projection import (
     ShallowAstNodeProbe,
     StatementValues,
 )
+from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 from nominal_refactor_advisor.ast_tools import (
     ModuleSyntaxIndex,
     ParsedModule,
@@ -506,7 +507,7 @@ class DeclaredIdentityFamily(ShapeFamily[ModuleDeclarations]):
     SUBCLASS_HOOK = "__init_subclass__"
 
     @classmethod
-    @cache
+    @sheddable_lru_cache(maxsize=2048)
     def _installed(
         cls, module_name: str, repo_root: Path | None
     ) -> ModuleDeclarations | None:

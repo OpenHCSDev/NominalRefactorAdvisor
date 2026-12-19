@@ -9915,7 +9915,7 @@ def installed_class_declarations_module(
     )
     return _module(module_name, effective_root)
 
-@cache
+@sheddable_lru_cache(maxsize=2048)
 def _stub(
     module_name: str, repo_root: Path | None
 ) -> CompactModuleClassHeader | None:
@@ -9941,7 +9941,7 @@ def installed_class_declarations_stub(
     )
     return _stub(module_name, effective_root)
 
-@cache
+@sheddable_lru_cache(maxsize=2048)
 def _import_aliases_map(
     module_name: str, repo_root: Path | None
 ) -> Mapping[str, str]:
@@ -10014,7 +10014,7 @@ def _module_lookup(
         ),
     )
 
-@cache
+@sheddable_lru_cache(maxsize=2048)
 def _stub_aliases_map(
     module_name: str, repo_root: Path | None
 ) -> Mapping[str, str]:
@@ -10058,7 +10058,7 @@ def _nested_import_froms(statements: Sequence[ast.stmt]) -> list[ast.ImportFrom]
                 pending.append(child)
     return found
 
-@cache
+@sheddable_lru_cache(maxsize=2048)
 def _lazy_getattr_aliases(
     module_name: str, repo_root: Path | None
 ) -> Mapping[str, str]:

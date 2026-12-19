@@ -5,7 +5,7 @@ from __future__ import annotations
 from ..module_node_index import ModuleNodeIndex
 
 import ast
-import functools
+from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
@@ -442,7 +442,7 @@ def _class_def_for_indexed(
     return context.parsed_module_for_source_path(anc_file_path), resolved.node
 
 
-@functools.cache
+@sheddable_lru_cache(maxsize=128)
 def _installed_module_node(file_path: str) -> ast.Module | None:
     """An installed declaration's module, parsed once; None when unreadable."""
 
