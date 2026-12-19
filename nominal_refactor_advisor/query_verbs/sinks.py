@@ -241,6 +241,7 @@ class _CudaSinkCategory(_SinkCategory):
             "max_memory_allocated",
             "mem_get_info",
             "memory_allocated",
+            "new_tensor",
             "numpy",
             "record_stream",
             "synchronize",
