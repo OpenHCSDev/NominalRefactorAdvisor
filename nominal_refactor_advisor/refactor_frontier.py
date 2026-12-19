@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from nominal_refactor_advisor.report_text import HeadlineReport
 
-from dataclasses import dataclass
+from dataclasses import replace, dataclass
 from functools import cached_property
 from collections.abc import Callable, Sequence
 import hashlib
@@ -56,7 +56,7 @@ from nominal_refactor_advisor.query_verbs.state_shapes import (
     find_state_shape_clusters,
 )
 from nominal_refactor_advisor.query_records import matches_subtrees
-from nominal_refactor_advisor.heavy_run_messages import code_identity
+from nominal_refactor_advisor.heavy_run_messages import unification_semantic_identity
 from nominal_refactor_advisor.json_reports import (
     SemanticRecord,
     json_report_field,
@@ -385,7 +385,7 @@ def collect_horizontal_unification_candidates(
     seen: set[tuple[str, str]] = set()
     resident = ResidentRepoStore.is_enabled()
     root_text = str(index.root) if resident else ""
-    code = code_identity() if resident else ""
+    code = unification_semantic_identity() if resident else ""
     subtrees_key = tuple(subtrees)
     if resident:
         dto_digest = index.dto_digest()
@@ -658,15 +658,32 @@ def collect_horizontal_unification_candidates(
     return tuple(top_slice)
 
 
+_UNIFICATION_ROOT_TOKEN = "\x00NRA_UNIFICATION_ROOT\x00"
+
+
+def _rewrite_unification_candidates_root(
+    candidates: tuple[HorizontalUnificationCandidate, ...],
+    old_root: str,
+    new_root: str,
+) -> tuple[HorizontalUnificationCandidate, ...]:
+    if old_root == new_root or not candidates:
+        return candidates
+    return tuple(
+        replace(item, command=item.command.replace(old_root, new_root))
+        if old_root in item.command
+        else item
+        for item in candidates
+    )
+
+
 def _unification_cache_path(
     cache_dir: Path,
-    root_text: str,
     prod_digest: str,
     code: str,
     limit: int,
 ) -> Path:
     token = hashlib.blake2s(
-        f"unification-v1\0{root_text}\0{prod_digest}\0{code}\0{limit}".encode("utf-8"),
+        f"unification-v2\0{prod_digest}\0{code}\0{limit}".encode("utf-8"),
         digest_size=16,
     ).hexdigest()
     return cache_dir / "unification-frontier-v2" / token[:2] / f"{token}.pkl"
@@ -689,37 +706,38 @@ def collect_horizontal_unification_candidates_for_root(
     )
     root_text = str(root.resolve())
     prod_digest = prod_index.sources_digest()
-    code = code_identity()
+    code = unification_semantic_identity()
     cached: tuple[HorizontalUnificationCandidate, ...] | None = (
-        ResidentRepoStore.get_unification(root_text, prod_digest, code, limit)
+        ResidentRepoStore.get_unification("", prod_digest, code, limit)
     )
     if cached is not None:
-        return cached
+        return _rewrite_unification_candidates_root(cached, _UNIFICATION_ROOT_TOKEN, root_text)
     cache_root = (
         analysis_cache_dir
         if analysis_cache_dir is not None
         else advisor_cache_layout.analysis_cache_dir()
     )
-    disk_path = _unification_cache_path(cache_root, root_text, prod_digest, code, limit)
+    disk_path = _unification_cache_path(cache_root, prod_digest, code, limit)
     if disk_path.is_file():
         try:
             saved_key, saved_candidates = pickle.loads(disk_path.read_bytes())
-            if saved_key == (root_text, prod_digest, code, limit):
-                candidates = tuple(saved_candidates)
+            if saved_key == (prod_digest, code, limit):
+                normalized = tuple(saved_candidates)
                 ResidentRepoStore.put_unification(
-                    root_text, prod_digest, code, limit, candidates
+                    "", prod_digest, code, limit, normalized
                 )
-                return candidates
+                return _rewrite_unification_candidates_root(normalized, _UNIFICATION_ROOT_TOKEN, root_text)
         except (OSError, EOFError, pickle.UnpicklingError, AttributeError, TypeError, ValueError):
             pass
     computed = collect_horizontal_unification_candidates(prod_index, limit=limit)
-    ResidentRepoStore.put_unification(root_text, prod_digest, code, limit, computed)
+    normalized = _rewrite_unification_candidates_root(computed, root_text, _UNIFICATION_ROOT_TOKEN)
+    ResidentRepoStore.put_unification("", prod_digest, code, limit, normalized)
     try:
         disk_path.parent.mkdir(parents=True, exist_ok=True)
         _replace_atomically(
             disk_path,
             pickle.dumps(
-                ((root_text, prod_digest, code, limit), computed),
+                ((prod_digest, code, limit), normalized),
                 protocol=pickle.HIGHEST_PROTOCOL,
             ),
         )

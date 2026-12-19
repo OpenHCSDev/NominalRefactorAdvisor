@@ -675,7 +675,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
         for mod in self.modules:
             summary = self._summaries.get(mod.source_path)
             digest_text = summary.source_text.digest if summary is not None else ""
-            hasher.update(mod.source_path.encode("utf-8"))
+            hasher.update(self.relpath(mod.source_path).encode("utf-8"))
             hasher.update(b"\0")
             hasher.update(digest_text.encode("utf-8"))
             hasher.update(b"\n")
