@@ -81,7 +81,7 @@ from nominal_refactor_advisor.module_node_index import (
     ModuleNodeIndex,
 )
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.resident_store import ExecutionCancelToken
+from nominal_refactor_advisor.resident_store import ExecutionCancelToken, ResidentRepoStore
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.scan_cache import ScanCache
@@ -1339,9 +1339,9 @@ class TypeCheckerSession(ABC):
         """Ensure receiver types are ready for `paths` before parallel synthesis forks."""
         del paths
 
-    @abstractmethod
     def stop(self) -> None:
-        raise NotImplementedError
+        """Release any process-global mypy caches no longer owned by a live session."""
+        release_mypy_process_global_caches()
 
     @property
     @abstractmethod
@@ -1673,9 +1673,6 @@ class AstAnnotationTypeChecker(TypeCheckerSession):
             )
         return answers
 
-    def stop(self) -> None:
-        """No external process or build state to release."""
-
     @property
     def status(self) -> str:
         return f"PEP 484 AST annotation fallback ({self.fallback_reason})"
@@ -1691,9 +1688,6 @@ class UnavailableTypeChecker(TypeCheckerSession):
         self, spans: Iterable[ReceiverSpan]
     ) -> Mapping[ReceiverSpan, ReceiverType]:
         return {span: FailedReceiverType(self.reason) for span in spans}
-
-    def stop(self) -> None:
-        """Nothing was started."""
 
     @property
     def status(self) -> str:
@@ -1733,6 +1727,8 @@ class DeferredTypeChecker(TypeCheckerSession):
         if self._started is not None:
             self._started.stop()
             self._started = None
+        else:
+            super().stop()
 
     @property
     def status(self) -> str:
@@ -1931,9 +1927,6 @@ class BuiltTypeChecker(TypeCheckerSession):
             if refined is not None:
                 return refined
         return FailedReceiverType(f"the build exported no type at {span.location}")
-
-    def stop(self) -> None:
-        """The build holds no process or files."""
 
     @property
     def status(self) -> str:
@@ -2296,6 +2289,56 @@ def _incremental_type_checker_slot() -> list[FineGrainedTypeChecker | None]:
     """The active fine-grained mypy engine for this ``ScanCache.scope()``, if seeded."""
 
     return [None]
+
+
+def _has_active_incremental_type_checker() -> bool:
+    return ScanCache.active() is not None and _incremental_type_checker_slot()[0] is not None
+
+
+def release_mypy_process_global_caches(*, force: bool = False) -> int:
+    """Release mypy's process-global AST and subtype-cache singletons when no
+    incremental `FineGrainedTypeChecker` is live in the active `ScanCache`."""
+    if not force and _has_active_incremental_type_checker():
+        return 0
+    released = 0
+    if "mypy.modules_state" in sys.modules:
+        import mypy.modules_state
+
+        modules_state = mypy.modules_state.modules_state
+        released += len(modules_state.modules)
+        modules_state.modules.clear()
+        if modules_state.node_fixer is not None:
+            modules_state.node_fixer = None
+            released += 1
+    if "mypy.typestate" in sys.modules:
+        import mypy.typestate
+
+        type_state = mypy.typestate.type_state
+        released += (
+            len(type_state._subtype_caches)
+            + len(type_state._negative_subtype_caches)
+            + len(type_state.bind_self_cache)
+            + len(type_state._rechecked_types)
+            + len(type_state._attempted_protocols)
+            + len(type_state._checked_against_members)
+            + (len(type_state.proto_deps) if type_state.proto_deps is not None else 0)
+            + len(type_state._assuming)
+            + len(type_state._assuming_proper)
+            + len(type_state.inferring)
+        )
+        type_state.reset_all_subtype_caches()
+        type_state.reset_protocol_deps()
+        type_state.bind_self_cache.clear()
+        type_state._rechecked_types.clear()
+        type_state._attempted_protocols.clear()
+        type_state._checked_against_members.clear()
+        type_state._assuming.clear()
+        type_state._assuming_proper.clear()
+        type_state.inferring.clear()
+    return released
+
+
+ResidentRepoStore.register_clearable(release_mypy_process_global_caches)
 
 
 
@@ -4377,12 +4420,13 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         return answers
 
     def stop(self) -> None:
-        """Keep a ScanCache-owned engine alive; release standalone tempdirs immediately."""
+        """Keep a ScanCache-owned engine alive; release standalone tempdirs and mypy globals."""
         if ScanCache.active() is not None and _incremental_type_checker_slot()[0] is self:
             return
         if self._cache_tempdir is not None:
             _cleanup_owned_tempdir(self._cache_tempdir, os.getpid())
             self._cache_tempdir = None
+        super().stop()
 
     @property
     def status(self) -> str:
