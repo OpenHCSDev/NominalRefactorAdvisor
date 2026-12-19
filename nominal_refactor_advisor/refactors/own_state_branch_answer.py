@@ -890,9 +890,9 @@ def _(parent: ast.TypeAlias, child: ast.AST, in_subscript_slice: bool) -> bool |
 def _(parent: ast.Call, child: ast.AST, in_subscript_slice: bool) -> bool | None:
     del in_subscript_slice
     arg_index = _call_type_arg_index(parent.func)
-    if arg_index is not None and len(parent.args) == 2 and parent.args[arg_index] is child:
-        return True
-    return None
+    if arg_index is None or len(parent.args) != 2:
+        return None
+    return True if parent.args[arg_index] is child else None
 
 
 @_parent_type_position.register
