@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import argparse
 import ast
+import unicodedata
 import difflib
 from contextlib import contextmanager
 from contextvars import ContextVar
 from collections.abc import Iterator, Callable, Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
-from functools import cached_property
+from functools import singledispatch, cached_property
 import gc
 import signal
 import json
@@ -158,6 +159,7 @@ from nominal_refactor_advisor.refactors.restated_bases import (
     DropRestatedBasesOperation,
 )
 from nominal_refactor_advisor.refactors.expression_pattern import (
+    _imported_binding_names,
     ReplaceExpressionPatternOperation,
 )
 from nominal_refactor_advisor.refactors.member_delete import DeleteClassMemberOperation
@@ -2848,6 +2850,115 @@ class _CodemodCliExecution:
         return replace(self, result=result)
 
 
+@singledispatch
+def _base_root_name(base: ast.expr) -> str | None:
+    """Return the root identifier of a class base expression, or None if complex."""
+    del base
+    return None
+
+
+@_base_root_name.register
+def _(base: ast.Name) -> str | None:
+    return base.id
+
+
+@_base_root_name.register
+def _(base: ast.Attribute) -> str | None:
+    return _base_root_name(base.value)
+
+
+@_base_root_name.register
+def _(base: ast.Subscript) -> str | None:
+    return _base_root_name(base.value)
+
+
+class _ClassBaseTouchVisitor(ast.NodeVisitor):
+    def __init__(self, added_names: frozenset[str]) -> None:
+        self._added_names = added_names
+        self.touched = False
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        if self.touched:
+            return
+        for base in node.bases:
+            root_name = _base_root_name(base)
+            if root_name is None or root_name in self._added_names:
+                self.touched = True
+                return
+        self.generic_visit(node)
+
+
+def _add_import_touches_class_base(
+    target_files: tuple[Path, ...],
+    add_import: str,
+) -> bool:
+    """Fail-closed check: True if `add_import` could alter any class base in `target_files`."""
+    try:
+        added_names, is_star = _imported_binding_names(add_import)
+    except SyntaxError:
+        return True
+    if is_star:
+        return True
+    if not added_names:
+        return False
+    inputs = PythonModuleInputs.current()
+    for path in target_files:
+        try:
+            tree = ast.parse(inputs.read_text(path), filename=str(path))
+        except (OSError, UnicodeDecodeError, SyntaxError):
+            return True
+        visitor = _ClassBaseTouchVisitor(added_names)
+        visitor.visit(tree)
+        if visitor.touched:
+            return True
+    return False
+
+
+def _target_file_has_no_repo_importers(
+    target_file: Path,
+    primary_roots: tuple[str, ...],
+    sibling_roots: tuple[str, ...],
+) -> bool:
+    """Fail-closed raw-byte check proving no other Python file in scope mentions `target_file`'s stem."""
+    inputs = PythonModuleInputs.current()
+    normalized_target = inputs.normalized_path(target_file)
+    if not inputs.is_file(normalized_target) or normalized_target.suffix != ".py":
+        return False
+    if normalized_target.name == "__init__.py":
+        return False
+    stem = normalized_target.stem
+    if not (stem.isascii() and stem.isidentifier()):
+        return False
+    needle = stem.encode("ascii")
+    scope = AnalysisPathScope.from_requested_roots(
+        tuple(Path(root) for root in primary_roots),
+        tuple(Path(root) for root in sibling_roots),
+        auto_context=True,
+        include_tests=True,
+    )
+    policy = PythonSourcePathPolicy(include_tests=True)
+    seen: set[Path] = set()
+    for root in scope.analysis_roots:
+        for candidate in inputs.paths(root, policy):
+            normalized = inputs.normalized_path(candidate)
+            if normalized == normalized_target or normalized in seen:
+                continue
+            seen.add(normalized)
+            try:
+                raw = inputs.read_bytes(normalized)
+            except OSError:
+                return False
+            if needle in raw:
+                return False
+            if not raw.isascii():
+                try:
+                    if stem in unicodedata.normalize("NFKC", raw.decode("utf-8")):
+                        return False
+                except UnicodeDecodeError:
+                    return False
+    return True
+
+
 class CodemodCliVerb(CodemodArguments, ABC):
     @classmethod
     def post_execution_string_outcome(
@@ -2874,6 +2985,17 @@ class CodemodCliVerb(CodemodArguments, ABC):
                 verbs.append(sub)
             verbs.extend(sub.concrete_members())
         return verbs
+
+    @classmethod
+    def narrow_execution_scope(
+        cls,
+        args: argparse.Namespace,
+        primary_roots: tuple[str, ...],
+        sibling_roots: tuple[str, ...],
+    ) -> tuple[tuple[str, ...], bool]:
+        """Return `(effective_roots, auto_context)` for admission and snapshot building."""
+        del args, sibling_roots
+        return primary_roots, True
 
     @classmethod
     def enforce_net_negative(cls, args: argparse.Namespace) -> bool:
@@ -4171,6 +4293,18 @@ class PromoteGuardedImportCodemodVerb(CodemodCliVerb):
     ) -> tuple[RefactorRecipeOperation, ...]:
         return promote_guarded_import_operations(args.target_file, snapshot)
 
+    @classmethod
+    def narrow_execution_scope(
+        cls,
+        args: argparse.Namespace,
+        primary_roots: tuple[str, ...],
+        sibling_roots: tuple[str, ...],
+    ) -> tuple[tuple[str, ...], bool]:
+        target = Path(_resolved_posix(args.target_file))
+        if _target_file_has_no_repo_importers(target, primary_roots, sibling_roots):
+            return (str(target),), False
+        return primary_roots, True
+
 
 class PromoteLocalImportsCodemodVerb(SingleOperationCodemodVerb):
     verb_name = "promote-local-imports"
@@ -4450,6 +4584,28 @@ class ReplacePatternCodemodVerb(ReplacePatternArguments, SingleOperationCodemodV
             drop_dead_del=bool(args.drop_dead_del),
         )
 
+    @classmethod
+    def narrow_execution_scope(
+        cls,
+        args: argparse.Namespace,
+        primary_roots: tuple[str, ...],
+        sibling_roots: tuple[str, ...],
+    ) -> tuple[tuple[str, ...], bool]:
+        del sibling_roots
+        inputs = PythonModuleInputs.current()
+        candidates = (
+            tuple(inputs.normalized_path(Path(_resolved_posix(path))) for path in args.file)
+            if args.file
+            else tuple(inputs.normalized_path(Path(root)) for root in primary_roots)
+        )
+        if not candidates or not all(
+            inputs.is_file(path) and path.suffix == ".py" for path in candidates
+        ):
+            return primary_roots, True
+        if args.add_import is not None and _add_import_touches_class_base(candidates, args.add_import):
+            return primary_roots, True
+        return tuple(dict.fromkeys(str(path) for path in candidates)), False
+
 
 class AddParamCodemodVerb(SingleOperationCodemodVerb):
     verb_name = "add-param"
@@ -4727,11 +4883,16 @@ class CodemodInvocation(ParsedAnalysisInvocation):
         )
         with _codemod_path_roots(tuple(Path(root) for root in primary_roots)):
             protected_paths = tuple(_resolved_posix(path) for path in self.args.read_only_paths)
+            scoped_roots, auto_context = self.verb_cls.narrow_execution_scope(
+                self.args,
+                primary_roots,
+                sibling_roots,
+            )
         return SubmittedCodemodExecutionOptions(
-            roots=primary_roots,
+            roots=scoped_roots,
             source_policy=PythonSourcePathPolicy(include_tests=True),
             verb=self.verb_cls,
-            auto_context=True,
+            auto_context=auto_context,
             exclude_paths=(),
             apply=bool(self.args.apply),
             json=bool(self.args.json),
