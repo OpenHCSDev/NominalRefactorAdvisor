@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import ast
+import re
+from pathlib import Path
 from abc import abstractmethod
 from dataclasses import dataclass
 from collections.abc import Sequence
@@ -508,18 +510,207 @@ def _find_declaration_references(
     return tuple(dict.fromkeys(refs))
 
 
+_SAFE_PURE_BINDING_CALLS = frozenset(
+    {
+        "frozenset",
+        "tuple",
+        "set",
+        "list",
+        "dict",
+        "slice",
+        "complex",
+        "bytes",
+        "range",
+        "TypeVar",
+        "ParamSpec",
+        "TypeVarTuple",
+        "NewType",
+        "re.compile",
+    }
+)
+
+
+def _call_dotted_name(func: ast.expr) -> str:
+    dotted = ast.unparse(func)
+    if dotted and all(part.isidentifier() for part in dotted.split(".")):
+        return dotted
+    return ""
+
+
+class _ModuleBindingPurityVisitor(ast.NodeVisitor):
+    """Reject import-time side effects inside a candidate module-level binding."""
+
+    def __init__(self, qualname: str) -> None:
+        self._qualname = qualname
+
+    def _reject_effect(self, node: ast.AST) -> None:
+        raise NeedsInput(
+            f"`{self._qualname}` initializer contains `{type(node).__name__}` with potential side effects",
+            NeededInput.PROOF,
+        )
+
+    def visit_Await(self, node: ast.Await) -> None:
+        self._reject_effect(node)
+
+    def visit_Yield(self, node: ast.Yield) -> None:
+        self._reject_effect(node)
+
+    def visit_YieldFrom(self, node: ast.YieldFrom) -> None:
+        self._reject_effect(node)
+
+    def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
+        self._reject_effect(node)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        callee = _call_dotted_name(node.func)
+        if callee not in _SAFE_PURE_BINDING_CALLS:
+            label = callee or ast.unparse(node.func)
+            raise NeedsInput(
+                f"`{self._qualname}` initializer calls `{label}(...)` which may have import-time side effects",
+                NeededInput.PROOF,
+            )
+        self.generic_visit(node)
+
+
+def _check_module_binding_purity(value_expr: ast.expr, qualname: str) -> None:
+    _ModuleBindingPurityVisitor(qualname).visit(value_expr)
+
+
+class _TopLevelBindingCollector(ast.NodeVisitor):
+    """Match top-level Assign, AnnAssign, or TypeAlias statements binding qualname."""
+
+    def __init__(self, target_file: str, qualname: str) -> None:
+        self._target_file = target_file
+        self._qualname = qualname
+        self.matches: list[tuple[ast.stmt, ast.expr | None]] = []
+
+    def generic_visit(self, node: ast.AST) -> None:
+        return
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        if not any(
+            self._qualname in re.findall(r"\b[A-Za-z_]\w*\b", ast.unparse(target))
+            for target in node.targets
+        ):
+            return
+        if len(node.targets) != 1 or ast.unparse(node.targets[0]) != self._qualname:
+            raise NeedsInput(
+                f"`{self._qualname}` is bound in a multi-target assignment at {self._target_file}:{node.lineno}; split or edit it directly",
+                NeededInput.PROOF,
+            )
+        self.matches.append((node, node.value))
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        if ast.unparse(node.target) == self._qualname:
+            self.matches.append((node, node.value))
+
+    def visit_TypeAlias(self, node: ast.TypeAlias) -> None:
+        if node.name.id == self._qualname:
+            self.matches.append((node, node.value))
+
+
+def _find_module_binding_statement(
+    module_body: Sequence[ast.stmt],
+    target_file: str,
+    qualname: str,
+) -> tuple[ast.stmt, ast.expr | None] | None:
+    collector = _TopLevelBindingCollector(target_file, qualname)
+    for stmt in module_body:
+        collector.visit(stmt)
+    if not collector.matches:
+        return None
+    if len(collector.matches) > 1:
+        raise NeedsInput(
+            f"`{qualname}` has {len(collector.matches)} top-level bindings in {target_file}; delete_unused_declaration requires a single unambiguous binding",
+            NeededInput.PROOF,
+        )
+    return collector.matches[0]
+
+
 @dataclass(frozen=True, kw_only=True)
 class DeleteUnusedDeclarationOperation(DeleteTargetOperation):
-    """Delete an unreferenced top-level declaration (including decorated dataclasses) after checking indexed refs and registration effects."""
+    """Delete an unreferenced top-level declaration (class, function, constant, or type alias) after checking indexed refs and side effects."""
 
     source_dependency_scope: ClassVar[CodemodSourceDependencyScope] = (
         CodemodSourceDependencyScope.REPOSITORY
     )
 
+    def _delete_module_level_binding(
+        self,
+        context: CodemodSelectorContext,
+        target_file: str,
+        qualname: str,
+    ) -> tuple[NominalSourceEdit, ...]:
+        if "." in qualname:
+            raise NeedsInput(
+                f"delete_unused_declaration requires a module-level declaration; got {qualname!r} "
+                "(use `delete-member` for class members)",
+                NeededInput.PROOF,
+            )
+        snapshot = context.execution_snapshot()
+        parsed_by_path = {mod.file_path: mod for mod in snapshot.parsed_modules}
+        resolved_path = str(Path(target_file).resolve())
+        target_parsed = parsed_by_path.get(target_file) or parsed_by_path.get(resolved_path)
+        if target_parsed is None:
+            raise ValueError(
+                f"Source rewrite target {qualname!r} in {target_file!r} did not resolve to a parsed module in snapshot"
+            )
+        binding = _find_module_binding_statement(
+            target_parsed.module.body,
+            target_parsed.file_path,
+            qualname,
+        )
+        if binding is None:
+            raise ValueError(
+                f"Source rewrite target {qualname!r} in {target_parsed.file_path!r} "
+                "did not resolve to a top-level class, function, constant, or type alias"
+            )
+        stmt, value_expr = binding
+        if value_expr is not None:
+            _check_module_binding_purity(value_expr, qualname)
+        target_symbol = f"{target_parsed.module_name}.{qualname}"
+        references = _find_declaration_references(
+            stmt,
+            target_parsed.file_path,
+            target_parsed.module_name,
+            qualname,
+            target_symbol,
+            snapshot,
+        )
+        if references:
+            sample = ", ".join(references[:5])
+            suffix = f" (+{len(references) - 5} more)" if len(references) > 5 else ""
+            raise NeedsInput(
+                f"`{qualname}` still has {len(references)} indexed reference(s): {sample}{suffix}",
+                NeededInput.PROOF,
+            )
+        deletion = SourceSpanDeletion.for_statement_node(
+            file_path=target_parsed.file_path,
+            source=context.sources_by_file_path[target_parsed.file_path],
+            statement=stmt,
+            rationale=self.rationale or f"Delete unused module-level declaration {qualname!r}.",
+        )
+        return (
+            deletion,
+            *prune_imports_for_removed_statements(
+                snapshot,
+                ((target_parsed.file_path, stmt),),
+                rationale_for_name=lambda bound_name: (
+                    f"Remove import {bound_name!r} whose only reader was deleted."
+                ),
+            ),
+        )
+
     def source_edits(
         self,
         context: CodemodSelectorContext,
     ) -> tuple[NominalSourceEdit, ...]:
+        target_identifier = self.target.optional_target_id(context.source_index)
+        if target_identifier is None:
+            target_file = self.target.file_path
+            qualname = self.target.qualname
+            if target_file is not None and qualname is not None:
+                return self._delete_module_level_binding(context, target_file, qualname)
         target_identifier, digest = self.target_digest(context)
         if "." in digest.qualname:
             raise NeedsInput(
