@@ -4843,7 +4843,7 @@ def _newly_orphaned_attribute_read_findings(
             if base in index.classes_by_fqn:
                 continue
             ancestry = installed_external_ancestry(base, unscanned, external_cache)
-            if ancestry is None or name in ancestry.member_names:
+            if ancestry is None or ancestry.may_declare(name):
                 return True
         return False
 
@@ -5039,7 +5039,7 @@ def _newly_orphaned_attribute_read_findings(
             if not r_recv or r_recv in index.classes_by_fqn:
                 continue
             ancestry = installed_external_ancestry(r_recv, unscanned, external_cache)
-            if ancestry is None or name in ancestry.member_names:
+            if ancestry is None or ancestry.may_declare(name):
                 external_owner_cache[name] = True
                 return True
         ext_imports, ext_symbol_fqns = ensure_repo_external_catalog()
@@ -5077,7 +5077,7 @@ def _newly_orphaned_attribute_read_findings(
         external_types = tuple(t for t in candidate_types if t not in index.classes_by_fqn)
         for ext_fqn in external_types:
             ancestry = installed_external_ancestry(ext_fqn, unscanned, external_cache)
-            if ancestry is None or name in ancestry.member_names:
+            if ancestry is None or ancestry.may_declare(name):
                 return ()
         if internal_types and not external_types:
             return tuple(
