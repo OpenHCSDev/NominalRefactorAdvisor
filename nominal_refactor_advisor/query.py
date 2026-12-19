@@ -10,11 +10,13 @@ import importlib
 import json
 import re
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from functools import lru_cache
 from pathlib import Path
 from typing import Never
 
+from nominal_refactor_advisor.heavy_run_client import heavy_run
+from nominal_refactor_advisor.heavy_run_messages import QueryInvocation
 from nominal_refactor_advisor.agent_tasks import UNDERSTAND, render_sections
 from nominal_refactor_advisor.cli_progress import CliProgress
 from nominal_refactor_advisor.ghost_telemetry import record_ghost_hit
@@ -28,6 +30,7 @@ from nominal_refactor_advisor.query_records import matches_subtrees, normalize_s
 from nominal_refactor_advisor.query_root import add_option, normalize
 from nominal_refactor_advisor.query_options import configure
 from nominal_refactor_advisor.query_verbs.base import QueryVerb
+from nominal_refactor_advisor.resident_store import ExecutionWorkingDirectory
 from nominal_refactor_advisor.source_identity import SourceRoot
 
 _VALUE_TAKING_GLOBAL_FLAGS: frozenset[str] = frozenset({"--root", "--cache-dir", "--with"})
@@ -230,7 +233,28 @@ def execute_query_with_index(
     )
 
 
-def run_query_argv(argv: Sequence[str]) -> int:
+def _run_query_through_heavy_server(
+    argv: tuple[str, ...],
+    root_path: Path,
+    with_roots: tuple[Path, ...],
+    local_run: Callable[[], int],
+) -> int:
+    primary_root = root_path.resolve()
+    reader_roots = tuple(dict.fromkeys((primary_root, *(root.resolve() for root in with_roots))))
+    invocation = QueryInvocation(
+        query_argv=argv,
+        primary_root=primary_root,
+        reader_roots=reader_roots,
+    )
+
+    @heavy_run
+    def _dispatch(_inv: QueryInvocation) -> int:
+        return local_run()
+
+    return _dispatch(invocation)
+
+
+def run_query_argv(argv: Sequence[str], *, use_heavy_run: bool = False) -> int:
     """Execute `nra query ...` from CLI argv and print result to stdout."""
 
     if not argv:
@@ -248,64 +272,78 @@ def run_query_argv(argv: Sequence[str]) -> int:
     try:
         normalize(args)
         root_path = verb_cls.resolve_root(args)
-        for root in (root_path, *(Path(root) for root in args.with_roots)):
+        resolved_with_roots = tuple(
+            ExecutionWorkingDirectory.resolve(root) for root in args.with_roots
+        )
+        for root in (root_path, *resolved_with_roots):
             SourceRoot.admit(root)
     except (ValueError, OSError) as error:
         parser.error(str(error))
-    with QueryProgress.run():
-        cache_dir_override = Path(args.cache_dir) if args.cache_dir else None
-        try:
-            index = RepositoryQueryIndex.load(
-                root_path,
-                include_tests=bool(args.include_tests),
-                use_cache=not bool(args.no_cache),
-                cache_dir=cache_dir_override,
+
+    def _run_local() -> int:
+        with QueryProgress.run():
+            cache_dir_override = (
+                ExecutionWorkingDirectory.resolve(args.cache_dir)
+                if args.cache_dir
+                else None
             )
-            siblings = load_sibling_indexes(
-                args.with_roots,
-                include_tests=bool(args.include_tests),
-                use_cache=not bool(args.no_cache),
-                cache_dir=cache_dir_override,
+            try:
+                index = RepositoryQueryIndex.load(
+                    root_path,
+                    include_tests=bool(args.include_tests),
+                    use_cache=not bool(args.no_cache),
+                    cache_dir=cache_dir_override,
+                )
+                siblings = load_sibling_indexes(
+                    tuple(str(root) for root in resolved_with_roots),
+                    include_tests=bool(args.include_tests),
+                    use_cache=not bool(args.no_cache),
+                    cache_dir=cache_dir_override,
+                )
+            except (ValueError, OSError, SyntaxError) as error:
+                parser.error(str(error))
+            skipped_foreign = (
+                *index.skipped_foreign_syntax,
+                *(
+                    item
+                    for sibling in siblings
+                    for item in sibling.skipped_foreign_syntax
+                ),
             )
-        except (ValueError, OSError, SyntaxError) as error:
-            parser.error(str(error))
-        skipped_foreign = (
-            *index.skipped_foreign_syntax,
-            *(
-                item
-                for sibling in siblings
-                for item in sibling.skipped_foreign_syntax
-            ),
+            if skipped_foreign:
+                print(
+                    f"[nra query] skipped {len(skipped_foreign)} non-Python-3 file(s) with foreign syntax "
+                    f"(e.g. {skipped_foreign[0].format_notice()}); "
+                    "pass --root <owned_file_or_dir> to scope to owned sources",
+                    file=sys.stderr,
+                )
+            QueryProgress.phase(f"Resolving {args.verb} query")
+            result = execute_query_with_index(index, verb_cls, args, siblings)
+
+            if args.timing:
+                print(
+                    f"[nra query] modules={len(index.modules)} "
+                    f"cached={index.cache_hit_count} parsed={index.parsed_count} "
+                    f"load={index.load_seconds:.3f}s",
+                    file=sys.stderr,
+                )
+
+            if args.json:
+                print(json.dumps(result.json_payload, indent=2, sort_keys=True))
+            else:
+                print(result.text)
+            return result.exit_code
+
+    if use_heavy_run:
+        return _run_query_through_heavy_server(
+            tuple(argv), root_path, resolved_with_roots, _run_local
         )
-        if skipped_foreign:
-            print(
-                f"[nra query] skipped {len(skipped_foreign)} non-Python-3 file(s) with foreign syntax "
-                f"(e.g. {skipped_foreign[0].format_notice()}); "
-                "pass --root <owned_file_or_dir> to scope to owned sources",
-                file=sys.stderr,
-            )
-        QueryProgress.phase(f"Resolving {args.verb} query")
-        result = execute_query_with_index(index, verb_cls, args, siblings)
-
-        if args.timing:
-            print(
-                f"[nra query] modules={len(index.modules)} "
-                f"cached={index.cache_hit_count} parsed={index.parsed_count} "
-                f"load={index.load_seconds:.3f}s",
-                file=sys.stderr,
-            )
-
-        if args.json:
-            print(json.dumps(result.json_payload, indent=2, sort_keys=True))
-        else:
-            print(result.text)
-        return result.exit_code
-
+    return _run_local()
 
 def process_main() -> int:
     """Entry point for the standalone `nra-query` console script."""
 
-    code = run_query_argv(tuple(sys.argv[1:]))
+    code = run_query_argv(tuple(sys.argv[1:]), use_heavy_run=True)
     sys.stdout.flush()
     sys.stderr.flush()
     raise SystemExit(code)

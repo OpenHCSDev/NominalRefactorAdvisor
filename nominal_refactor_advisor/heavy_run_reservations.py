@@ -285,6 +285,23 @@ class ResidentDiffLane(IsolatedWorktreeLane):
 
 
 @dataclass(frozen=True)
+class ResidentQueryLane(ResidentDiffLane):
+    """Shared resident-process lane for read-only `nra query` invocations.
+
+    Routes queries into the COW-forked `ResidentAnalyzer` pool so repeat and
+    cross-worktree queries reuse warm in-memory `ResidentRepoStore` records
+    instead of spawning an isolated 800+ MiB CLI process per query.
+    """
+
+    lane_name: ClassVar[str] = "resident-query"
+    priority: ClassVar[int] = 0
+    cold_fallback_cap_kib: ClassVar[int] = 131_072
+    cold_base_kib: ClassVar[int] = 131_072
+    cold_per_module_kib: ClassVar[int] = 256
+    cold_max_kib: ClassVar[int] = 524_288
+
+
+@dataclass(frozen=True)
 class MemoryReservation:
     execution_id: str
     repository: str
