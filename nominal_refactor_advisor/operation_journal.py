@@ -126,7 +126,10 @@ class RunReceipt:
         raise RuntimeError('This operation has no admitted execution to recover; nothing will be submitted')
 
     def read_capacity(self, read: Callable[[str], OriginalCapacity]) -> OriginalCapacity:
-        raise RuntimeError('This operation has no admitted execution to inspect; nothing will be submitted')
+        raise RuntimeError(
+            'Hosted capacity inspection is unavailable for this operation; '
+            f'its retained state is {type(self).__name__}. Nothing will be submitted'
+        )
 
     def cancel(self, cancel: Callable[[str], RunReceipt]) -> RunReceipt:
         raise RuntimeError('This operation has no admitted execution to cancel; nothing will be submitted')
