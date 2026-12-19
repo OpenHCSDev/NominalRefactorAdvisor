@@ -3009,6 +3009,10 @@ class ReceiverPathBuilder:
                 left = self._path(body, pending)
                 right = self._path(orelse, pending)
                 return left if left == right else ReceiverPath(UnionRoot((left, right)))
+            case ast.BoolOp(values=values):
+                return ReceiverPath(UnionRoot(tuple(self._path(value, pending) for value in values)))
+            case ast.NamedExpr(value=value):
+                return self._path(value, pending)
             case ast.Tuple(elts=items) if not any(
                 isinstance(item, ast.Starred) for item in items
             ):
@@ -3123,6 +3127,24 @@ class ReceiverPathBuilder:
             trail.append(current)
             current = self.parents.get(current)
         yield self.module
+
+    def assignment_targets_are_local(self, targets: Sequence[ast.expr]) -> bool:
+        """Prove storage remains in the executing function's own bindings."""
+        for target in targets:
+            if not ExpressionReference.decoded(target).binds_local_name():
+                return False
+            for scope in self.scopes(target):
+                match scope:
+                    case ast.FunctionDef() | ast.AsyncFunctionDef():
+                        _bindings, _bound, external, _parameters = self._function_scope_facts(scope)
+                        if _target_names((target,)) & external:
+                            return False
+                        break
+                    case ast.Lambda():
+                        break
+                    case ast.Module() | ast.ClassDef():
+                        return False
+        return True
 
     def _name(self, node: ast.Name, name: str, pending: Pending) -> ReceiverPath:
         for scope in self.scopes(node):

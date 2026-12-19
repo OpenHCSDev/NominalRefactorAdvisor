@@ -254,20 +254,41 @@ class RecordSyntaxCollector(ReceiverPathBuilder, ast.NodeVisitor):
         self.observe_escape(node, node.value, "a formatted string")
         self.generic_visit(node)
 
-    def stores_outside_local(self, node: ast.stmt, targets: Sequence[ast.expr]) -> bool:
-        return self.parents.get(node) is self.module or any(
-            not ExpressionReference.decoded(target).binds_local_name() for target in targets
-        )
+    def observe_binding(self, node: ast.stmt | ast.expr, targets: Sequence[ast.expr], value: ast.expr) -> None:
+        if not self.assignment_targets_are_local(targets):
+            self.observe_escape(node, value, "nonlocal storage")
 
     def visit_Assign(self, node: ast.Assign) -> None:
-        if self.stores_outside_local(node, node.targets):
-            self.observe_escape(node, node.value, "nonlocal storage")
+        self.observe_binding(node, node.targets, node.value)
         self.generic_visit(node)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if self.stores_outside_local(node, (node.target,)):
-            for value in optional_values(node):
-                self.observe_escape(node, value, "nonlocal storage")
+        for value in optional_values(node):
+            self.observe_binding(node, (node.target,), value)
+        self.generic_visit(node)
+
+    def visit_AugAssign(self, node: ast.AugAssign) -> None:
+        self.observe_binding(node, (node.target,), node.value)
+        self.generic_visit(node)
+
+    def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
+        self.observe_binding(node, (node.target,), node.value)
+        self.generic_visit(node)
+
+    def visit_For(self, node: ast.For) -> None:
+        self.observe_binding(node, (node.target,), node.iter)
+        self.generic_visit(node)
+
+    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
+        self.observe_binding(node, (node.target,), node.iter)
+        self.generic_visit(node)
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        self.observe_escape(node, node.body, "a returned or yielded value")
+        self.generic_visit(node)
+
+    def visit_Match(self, node: ast.Match) -> None:
+        self.observe_escape(node, node.subject, "pattern matching")
         self.generic_visit(node)
 
     def visit_Attribute(self, node: ast.Attribute) -> None:

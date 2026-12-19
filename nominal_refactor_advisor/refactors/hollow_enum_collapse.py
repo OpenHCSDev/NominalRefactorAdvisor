@@ -16,6 +16,7 @@ import re
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from enum import Enum, _is_sunder
 
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
@@ -620,8 +621,10 @@ def _validate_hollow_enum_family(
     lineage: list[str] = [base.symbol]
     try:
         lineage.extend(sym for sym in verdicts.linearized(base.symbol) if sym != base.symbol)
-    except (ValueError, NeedsInput):
-        lineage.extend(base.facts.resolved_base_symbols)
+    except (ValueError, NeedsInput) as error:
+        raise NeedsInput(
+            f"`{base.qualname}` has no proved MRO: {error}", NeededInput.PROOF,
+        ) from error
 
     uses_declared_family = any(
         sym.rsplit(".", 1)[-1] == DeclaredFamily.__name__
@@ -818,6 +821,12 @@ def _validate_hollow_enum_family(
 
     # Verify every leaf supplies (directly or via base default) every schema attribute.
     for attr in schema_order:
+        if attr in vars(Enum) or _is_sunder(attr):
+            raise NeedsInput(
+                f"`{base.qualname}` requires attribute `{attr}` in Enum's reserved namespace; "
+                "the generated initializer cannot preserve that attribute contract.",
+                NeededInput.SOURCE_CHANGE,
+            )
         if attr in base_body.attr_values and not base_body.attr_is_pure.get(attr, False):
             raise NeedsInput(
                 f"base `{base.qualname}` default for `{attr}` is not a pure constant.",
