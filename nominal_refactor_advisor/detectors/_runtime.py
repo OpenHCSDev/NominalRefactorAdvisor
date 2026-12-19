@@ -4312,58 +4312,63 @@ def _is_import_error_handler(handler: ast.ExceptHandler) -> bool:
 def _mirrored_import_fallback_candidates(
     module: ParsedModule,
 ) -> tuple[MirroredImportFallbackCandidate, ...]:
+    source = module.source
+    if any(token not in source for token in ("ImportError", "try", "from ")):
+        return ()
     candidates: list[MirroredImportFallbackCandidate] = []
-    for statement in statements_without_docstring(module.module.body):
-        if not isinstance(statement, ast.Try) or not statement.handlers:
-            continue
-        relative_imports = tuple(
-            (
-                signature
-                for body_statement in statement.body
-                if (signature := _import_from_signature(body_statement)) is not None
-            )
-        )
-        if not relative_imports or len(relative_imports) != len(statement.body):
-            continue
-        if not all((level > 0 for _, _, level in relative_imports)):
-            continue
-        for handler in statement.handlers:
-            if not _is_import_error_handler(handler):
+    with module.transient_ast() as tree:
+        statements = statements_without_docstring(tree.body)
+        for statement in statements:
+            if not isinstance(statement, ast.Try) or not statement.handlers:
                 continue
-            absolute_imports = tuple(
+            relative_imports = tuple(
                 (
                     signature
-                    for body_statement in handler.body
+                    for body_statement in statement.body
                     if (signature := _import_from_signature(body_statement)) is not None
                 )
             )
-            if len(absolute_imports) != len(handler.body):
+            if not relative_imports or len(relative_imports) != len(statement.body):
                 continue
-            normalized_relative = tuple(
-                (module_name, names) for module_name, names, _ in relative_imports
-            )
-            normalized_absolute = tuple(
-                (
-                    (module_name, names)
-                    for module_name, names, level in absolute_imports
-                    if level == 0
-                )
-            )
-            if normalized_relative != normalized_absolute:
+            if not all((level > 0 for _, _, level in relative_imports)):
                 continue
-            candidates.append(
-                MirroredImportFallbackCandidate(
-                    file_path=module.file_path,
-                    line=statement.lineno,
-                    imported_modules=tuple(
-                        (module_name for module_name, _, _ in relative_imports)
-                    ),
-                    imported_name_count=sum(
-                        (len(names) for _, names, _ in relative_imports)
-                    ),
+            for handler in statement.handlers:
+                if not _is_import_error_handler(handler):
+                    continue
+                absolute_imports = tuple(
+                    (
+                        signature
+                        for body_statement in handler.body
+                        if (signature := _import_from_signature(body_statement)) is not None
+                    )
                 )
-            )
-            break
+                if len(absolute_imports) != len(handler.body):
+                    continue
+                normalized_relative = tuple(
+                    (module_name, names) for module_name, names, _ in relative_imports
+                )
+                normalized_absolute = tuple(
+                    (
+                        (module_name, names)
+                        for module_name, names, level in absolute_imports
+                        if level == 0
+                    )
+                )
+                if normalized_relative != normalized_absolute:
+                    continue
+                candidates.append(
+                    MirroredImportFallbackCandidate(
+                        file_path=module.file_path,
+                        line=statement.lineno,
+                        imported_modules=tuple(
+                            (module_name for module_name, _, _ in relative_imports)
+                        ),
+                        imported_name_count=sum(
+                            (len(names) for _, names, _ in relative_imports)
+                        ),
+                    )
+                )
+                break
     return tuple(candidates)
 
 
