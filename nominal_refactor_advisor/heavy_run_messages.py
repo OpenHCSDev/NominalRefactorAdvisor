@@ -33,6 +33,9 @@ from nominal_refactor_advisor.heavy_run_envelope import (
     SubmittedInputReceipt as SubmittedInputReceipt,
     ThinCliExecutionOptions as ThinCliExecutionOptions,
     code_identity as code_identity,
+    detector_suite_semantic_identity as detector_suite_semantic_identity,
+    type_checker_semantic_identity as type_checker_semantic_identity,
+    unification_semantic_identity as unification_semantic_identity,
 )
 from nominal_refactor_advisor.heavy_run_reservations import (
     AdmissionLane,

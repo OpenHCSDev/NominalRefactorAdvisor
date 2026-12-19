@@ -8,6 +8,7 @@ compiler or parser modules.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import io
 import os
@@ -85,6 +86,80 @@ def code_identity() -> str:
         status = source.stat()
         digest.update(f"{source.relative_to(package)}:{status.st_size}:{status.st_mtime_ns}".encode())
     return digest.hexdigest()[:16]
+
+
+_DETECTOR_EXCLUDED_PREFIXES: tuple[str, ...] = (
+    "cli.py",
+    "codemod_",
+    "heavy_run_",
+    "mcp_",
+    "operation_journal.py",
+    "query_verbs/",
+    "resident_",
+    "runtime_",
+    "sdk.py",
+    "sdk_",
+)
+_TYPE_CHECKER_INCLUDED_PREFIXES: tuple[str, ...] = (
+    "basedpyright",
+    "fork_point_types.py",
+    "mypy",
+    "type_checker",
+    "type_errors",
+    "type_widening",
+    "typeshed",
+    "unresolved_names.py",
+)
+_UNIFICATION_INCLUDED_FILES: frozenset[str] = frozenset({
+    "query_ast.py",
+    "query_collector.py",
+    "query_index.py",
+    "query_records.py",
+    "query_summary_cache.py",
+    "refactor_frontier.py",
+})
+
+
+def _package_source_content_digest(
+    *,
+    excluded_prefixes: tuple[str, ...] = (),
+    included_prefixes: tuple[str, ...] = (),
+    included_files: frozenset[str] | None = None,
+) -> str:
+    """Content-addressed digest of selected package Python sources (independent of sys.prefix and mtime)."""
+    package = ChildSearchPath.package_directory()
+    digest = hashlib.sha256()
+    for source in sorted(package.rglob("*.py")):
+        rel = source.relative_to(package).as_posix()
+        if included_files is not None and rel not in included_files:
+            continue
+        if included_prefixes and not rel.startswith(included_prefixes):
+            continue
+        if excluded_prefixes and rel.startswith(excluded_prefixes):
+            continue
+        digest.update(rel.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(source.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()[:16]
+
+
+@functools.lru_cache(maxsize=1)
+def detector_suite_semantic_identity() -> str:
+    """Content-addressed identity for structural detector/analysis caches across runtimes."""
+    return _package_source_content_digest(excluded_prefixes=_DETECTOR_EXCLUDED_PREFIXES)
+
+
+@functools.lru_cache(maxsize=1)
+def type_checker_semantic_identity() -> str:
+    """Content-addressed identity for fork-point type-checker baseline caches across runtimes."""
+    return _package_source_content_digest(included_prefixes=_TYPE_CHECKER_INCLUDED_PREFIXES)
+
+
+@functools.lru_cache(maxsize=1)
+def unification_semantic_identity() -> str:
+    """Content-addressed identity for horizontal unification caches across worktrees and runtimes."""
+    return _package_source_content_digest(included_files=_UNIFICATION_INCLUDED_FILES)
 
 
 class AdmittedInLane:

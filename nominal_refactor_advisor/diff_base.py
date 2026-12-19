@@ -21,7 +21,10 @@ from typing import ClassVar
 from nominal_refactor_advisor.query_summary_cache import CapturedSourceQuerySource
 from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope
-from nominal_refactor_advisor.heavy_run_messages import code_identity
+from nominal_refactor_advisor.heavy_run_messages import (
+    detector_suite_semantic_identity,
+    type_checker_semantic_identity,
+)
 from nominal_refactor_advisor.heavy_run_progress import StructuralProgress
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.submission_inputs import (
@@ -5302,7 +5305,7 @@ def run_diff_base_analysis(
                     declarations=declarations_digest,
                     config=config,
                     source_policy=source_policy,
-                    code=code_identity(),
+                    code=detector_suite_semantic_identity(),
                 )
 
             deferred_query_readers: list[QueryIndexIdentity] = []
@@ -5374,7 +5377,7 @@ def run_diff_base_analysis(
                         repo_root=str(repo_root),
                         fork_point=base_commit,
                         base=base_state,
-                        code=code_identity(),
+                        code=type_checker_semantic_identity(),
                         baseline_inputs=baseline_inputs,
                     ),
                     baseline_inputs=baseline_inputs,
@@ -5402,7 +5405,7 @@ def run_diff_base_analysis(
                             declaration_names=_DECLARATION_FILE_NAMES,
                             config=config,
                             source_policy=source_policy,
-                            code=code_identity(),
+                            code=detector_suite_semantic_identity(),
                         )
                         root_by_label = {
                             checkout_relative_path(root, base_scope.analysis_roots): root
