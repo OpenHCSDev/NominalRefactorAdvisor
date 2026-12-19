@@ -68,7 +68,6 @@ from nominal_refactor_advisor.refactors.hollow_enum_collapse import (
     is_stateless_hollow_enum_candidate_ast,
 )
 from nominal_refactor_advisor.refactors.classitis_codemods import (
-    is_stateful_thin_leaf_enum_candidate_ast,
     partition_stateful_thin_leaf_candidates_ast,
     select_schema_superset_dto_pairs,
 )
@@ -524,6 +523,14 @@ class StatefulLeafEnumCollapseRow(ClassCollapseRow):
     def chain_step(self) -> tuple[str, ...]:
         if not self.executable:
             return ()
+        if self.total_subclass_count > self.subclass_count and self.target_specs:
+            return (
+                "collapse-stateful-leaves-to-enum",
+                self.file_path,
+                self.local_qualname,
+                "--targets",
+                *self.target_specs,
+            )
         return ("collapse-stateful-leaves-to-enum", self.file_path, self.local_qualname)
 
 
@@ -3121,12 +3128,23 @@ def _find_stateful_leaf_enum_collapses(
         leaf_recs = [loaded_recs[i] for i in qualifying_indices]
         is_full_family = len(leaf_recs) == len(direct_subs)
         uses_df_api = base_uses_df_api or has_df_api_leaf
-        is_executable = is_full_family and not (has_trivial_methods or uses_df_api)
+        is_executable = not uses_df_api
+        rel_target_specs = tuple(
+            f"{index.relpath(index.module_source_path(sub.owner_module))}:{sub.local_qualname}"
+            for sub in leaf_recs
+        )
         if is_executable:
-            cmd = (
-                f"nra codemod collapse-stateful-leaves-to-enum --root {index.root} "
-                f"{base_rel} {base_rec.local_qualname}"
-            )
+            if is_full_family:
+                cmd = (
+                    f"nra codemod collapse-stateful-leaves-to-enum --root {index.root} "
+                    f"{base_rel} {base_rec.local_qualname}"
+                )
+            else:
+                targets_arg = " ".join(rel_target_specs)
+                cmd = (
+                    f"nra codemod collapse-stateful-leaves-to-enum --root {index.root} "
+                    f"{base_rel} {base_rec.local_qualname} --targets {targets_arg}"
+                )
         else:
             retained = len(direct_subs) - len(leaf_recs)
             suffix = f" (retaining {retained} rich/external subclass(es))" if retained else ""
@@ -3140,11 +3158,12 @@ def _find_stateful_leaf_enum_collapses(
             for sub in leaf_recs
         )
         est_deleted_loc = sum(max(sub.stop_line - sub.start_line + 1, 2) for sub in leaf_recs)
+        added_variant = 0 if is_full_family else 1
         rows.append(
             StatefulLeafEnumCollapseRow(
                 location=f"{base_rel}:{base_rec.start_line}",
-                estimated_net_loc=-max(est_deleted_loc - 4, 2),
-                net_classes=-len(leaf_recs),
+                estimated_net_loc=-max(est_deleted_loc - (4 if is_full_family else 8), 2),
+                net_classes=-(len(leaf_recs) - added_variant),
                 cls_fqn=base_rec.fqn,
                 local_qualname=base_rec.local_qualname,
                 file_path=base_abs,
@@ -3282,15 +3301,24 @@ def _is_parallel_merge_subsumed(
     dup_fields = _mro_dataclass_field_map(index, dup_rec.fqn)
     if not keep_fields or not dup_fields:
         return False
-    if not set(dup_fields).issubset(set(keep_fields)):
-        return False
+    extra_on_dup = [fname for fname in dup_fields if fname not in keep_fields]
+    if extra_on_dup:
+        # Matches `MergeParallelClassesOperation._extract_absorbable_optional_fields`:
+        # at most 2 defaulted optional fields on a dataclass duplicate can be absorbed onto `keep`.
+        if not keep_rec.is_dataclass_class or len(extra_on_dup) > 2:
+            return False
+        if any(not dup_fields[fname][0] for fname in extra_on_dup):
+            return False
     if any(
         not has_def and fname not in dup_fields
         for fname, (has_def, _keep_type) in keep_fields.items()
     ):
         return False
     for fname, (_dup_def, dup_type) in dup_fields.items():
-        _keep_def, keep_type = keep_fields[fname]
+        keep_entry = keep_fields.get(fname)
+        if keep_entry is None:
+            continue
+        _keep_def, keep_type = keep_entry
         if dup_type and keep_type and dup_type != keep_type:
             return False
     keep_members = _mro_member_names(index, keep_rec.fqn)
@@ -4510,6 +4538,34 @@ def _all_consumer_modules(
     return tuple(out)
 
 
+_DEFAULT_DEAD_MODULE_BUILD_HOOKS: frozenset[str] = frozenset(
+    {"hatch_build.py", "setup.py", "conftest.py"}
+)
+_DEFAULT_DEAD_MODULE_NON_PROD_DIRS: frozenset[str] = frozenset(
+    {"docs", "examples", "benchmarks", "tools"}
+)
+
+
+def _is_default_excluded_dead_module(rel_path: str, subtrees: Sequence[str]) -> bool:
+    """Skip build hooks and non-prod trees by default unless explicitly targeted in `subtrees`."""
+    normalized = rel_path.replace("\\", "/").lstrip("./")
+    parts = normalized.split("/")
+    filename = parts[-1] if parts else normalized
+    top_dir = parts[0] if len(parts) > 1 else ""
+    is_build_hook = filename in _DEFAULT_DEAD_MODULE_BUILD_HOOKS
+    is_non_prod_dir = top_dir in _DEFAULT_DEAD_MODULE_NON_PROD_DIRS
+    if not is_build_hook and not is_non_prod_dir:
+        return False
+    if subtrees:
+        for raw_sub in subtrees:
+            sub = raw_sub.replace("\\", "/").strip("./")
+            if not sub:
+                continue
+            if normalized == sub or normalized.startswith(f"{sub}/"):
+                return False
+    return True
+
+
 def _find_dead_and_thin_modules(
     index: RepositoryQueryIndex,
     subtrees: Sequence[str],
@@ -4565,7 +4621,9 @@ def _find_dead_and_thin_modules(
             continue
         importers = importers_by_module.get(mod.import_name, set())
         if want_dead and not importers:
-            if not entry_points.protects(mod.import_name):
+            if not entry_points.protects(mod.import_name) and not _is_default_excluded_dead_module(
+                rel, subtrees
+            ):
                 dead_pre_candidates.append(mod)
         elif want_thin and len(importers) == 1:
             is_protected = (
@@ -4644,10 +4702,10 @@ def _find_dead_and_thin_modules(
                 )
                 ref_facts = cache_context.load_items(ModuleReferenceFamily)
                 if ref_facts is None:
-                    try:
-                        other_tree = ast.parse(other_text)
-                    except SyntaxError:
+                    parsed_pair = _parse_module_source_safe(other.source_path)
+                    if parsed_pair is None:
                         continue
+                    _cached_src, other_tree = parsed_pair
                     parsed_other = ParsedModule(
                         path=other_path,
                         module_name=other.import_name,
@@ -4866,10 +4924,14 @@ def _find_wrapper_tower_collapses(
         )
         module_projections = cache_context.load_items(CompactModuleClassProjectionFamily)
         if module_projections is None:
+            parsed_pair = _parse_module_source_safe(src_path)
+            if parsed_pair is None:
+                continue
+            _cached_src, parsed_tree = parsed_pair
             parsed = ParsedModule(
                 path=src_path,
                 module_name=mod.import_name,
-                module=ast.parse(source, filename=str(src_path)),
+                module=parsed_tree,
                 source=source,
             )
             module_projections = tuple(CompactModuleClassProjectionFamily.collect(parsed))

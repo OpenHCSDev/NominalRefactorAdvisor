@@ -20,7 +20,7 @@ from __future__ import annotations
 import ast
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from nominal_refactor_advisor.codemod_payload import (
@@ -55,6 +55,7 @@ from nominal_refactor_advisor.refactors.hollow_enum_collapse import (
     _extract_affix_keyword,
 )
 from nominal_refactor_advisor.refactors.horizontal_collapse import (
+    _all_mro_non_init_method_names,
     _CollapsedClassTarget,
     _active_targets_in_module,
     _annotation_is_classvar_or_initvar,
@@ -122,6 +123,31 @@ class _DataclassFieldDecl:
 
 
 @dataclass(frozen=True, slots=True)
+class _TrivialTagMethodDecl:
+    """One 1-line constant-returning method or `@property` lifted from a thin leaf."""
+
+    name: str
+    is_property: bool
+    return_type_src: str
+    normalized_return_type: str
+    return_expr_src: str
+
+
+@dataclass(frozen=True)
+class _StatefulLeafFamilyPlan:
+    """Validated collapse plan for either a full-family or subset-only stateful-leaf collapse."""
+
+    specs: tuple[_StatefulLeafSpec, ...]
+    unified_fields: tuple[_DataclassFieldDecl, ...]
+    class_attr_order: tuple[str, ...]
+    class_attr_types: Mapping[str, str]
+    trivial_method_order: tuple[str, ...]
+    trivial_method_meta: Mapping[str, tuple[bool, str, bool]]
+    uses_df: bool
+    is_subset: bool
+
+
+@dataclass(frozen=True, slots=True)
 class _StatefulLeafSpec(_CollapsedClassTarget):
     """Validated thin-leaf subclass specification for enum-tagged owner collapse."""
 
@@ -132,6 +158,7 @@ class _StatefulLeafSpec(_CollapsedClassTarget):
     class_attrs: Mapping[str, str]
     class_attr_types: Mapping[str, str]
     is_frozen: bool
+    trivial_methods: Mapping[str, _TrivialTagMethodDecl] = field(default_factory=dict)
 
 
 class _ConstantKindProbe(ast.NodeVisitor):
@@ -386,6 +413,7 @@ class _DataclassBodyFieldVisitor(ast.NodeVisitor):
         self.fields: list[_DataclassFieldDecl] = []
         self.methods: list[str] = []
         self.trivial_tag_methods: list[str] = []
+        self.trivial_tag_decls: list[_TrivialTagMethodDecl] = []
         self.unsupported: str = ""
 
     def visit_Pass(self, node: ast.Pass) -> None:
@@ -442,8 +470,10 @@ class _DataclassBodyFieldVisitor(ast.NodeVisitor):
         return
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        if _is_trivial_constant_return_method(node):
+        decl = _extract_trivial_tag_method_decl(node, self._source)
+        if decl is not None:
             self.trivial_tag_methods.append(node.name)
+            self.trivial_tag_decls.append(decl)
             return
         self.methods.append(node.name)
 
@@ -489,6 +519,7 @@ class _TrivialReturnStmtProbe(ast.NodeVisitor):
     def __init__(self) -> None:
         self.is_docstring = False
         self.is_constant_return = False
+        self.return_values: list[ast.expr] = []
 
     def generic_visit(self, node: ast.AST) -> None:
         del node
@@ -500,22 +531,36 @@ class _TrivialReturnStmtProbe(ast.NodeVisitor):
             self.is_docstring = True
 
     def visit_Return(self, node: ast.Return) -> None:
-        children = tuple(ast.iter_child_nodes(node))
-        if len(children) != 1:
+        opt_vals = optional_values(node)
+        if len(opt_vals) != 1:
             return
+        ret_val = opt_vals[0]
         probe = _ConstantReturnValueProbe()
-        probe.visit(children[0])
-        self.is_constant_return = probe.is_constant_tag
+        probe.visit(ret_val)
+        if probe.is_constant_tag:
+            self.is_constant_return = True
+            self.return_values.append(ret_val)
 
 
-def _is_trivial_constant_return_method(node: ast.FunctionDef) -> bool:
-    """Return True when `node` is a 1-line constant-returning tag method or `@property`."""
-
+def _extract_trivial_tag_method_decl(
+    node: ast.FunctionDef,
+    source: str,
+) -> _TrivialTagMethodDecl | None:
+    """Extract a 1-line constant-returning method or `@property`, or `None` if non-trivial."""
     args = node.args
     if len(args.args) != 1:
-        return False
+        return None
     if any((args.posonlyargs, args.kwonlyargs, args.vararg, args.kwarg)):
-        return False
+        return None
+    is_property = False
+    if node.decorator_list:
+        if len(node.decorator_list) != 1:
+            return None
+        probe = _CollapseAstProbe()
+        decorator_leaf = (probe.name_id(node.decorator_list[0]) or "").rsplit(".", 1)[-1]
+        if decorator_leaf != "property":
+            return None
+        is_property = True
     body = list(node.body)
     if len(body) == 2:
         doc_probe = _TrivialReturnStmtProbe()
@@ -523,10 +568,28 @@ def _is_trivial_constant_return_method(node: ast.FunctionDef) -> bool:
         if doc_probe.is_docstring:
             body = [body[1]]
     if len(body) != 1:
-        return False
+        return None
     ret_probe = _TrivialReturnStmtProbe()
     ret_probe.visit(body[0])
-    return ret_probe.is_constant_return
+    if not ret_probe.is_constant_return or len(ret_probe.return_values) != 1:
+        return None
+    ret_expr_src = _source_segment_single_line(source, ret_probe.return_values[0])
+    if not ret_expr_src:
+        return None
+    ret_ann_src = ""
+    norm_ret = ""
+    ret_anns = declared_annotations(node)
+    if ret_anns:
+        ret_ann_src = _source_segment_single_line(source, ret_anns[0])
+        if ret_ann_src:
+            norm_ret = _normalize_type_expr(ret_anns[0])
+    return _TrivialTagMethodDecl(
+        name=node.name,
+        is_property=is_property,
+        return_type_src=ret_ann_src,
+        normalized_return_type=norm_ret,
+        return_expr_src=ret_expr_src,
+    )
 
 
 def _extract_dataclass_body_parts(
@@ -547,17 +610,28 @@ def _extract_dataclass_body_parts(
     )
 
 
-def _extract_dataclass_fields_in_body(
+def _extract_dataclass_body_parts_with_decls(
     cls_node: ast.ClassDef,
     source: str,
-) -> tuple[tuple[_DataclassFieldDecl, ...], tuple[str, ...], str]:
-    """Extract dataclass fields, non-dunder method names, and any unsupported reason."""
-    fields, methods, trivial_methods, unsupported = _extract_dataclass_body_parts(
-        cls_node, source
+) -> tuple[
+    tuple[_DataclassFieldDecl, ...],
+    tuple[str, ...],
+    tuple[_TrivialTagMethodDecl, ...],
+    str,
+]:
+    """Extract dataclass fields, behavioral methods, trivial tag decls, and unsupported reason."""
+    visitor = _DataclassBodyFieldVisitor(source, _dataclass_field_is_kw_only(cls_node))
+    for stmt in cls_node.body:
+        visitor.visit(stmt)
+        if visitor.unsupported:
+            return (), (), (), visitor.unsupported
+    return (
+        tuple(visitor.fields),
+        tuple(visitor.methods),
+        tuple(visitor.trivial_tag_decls),
+        "",
     )
-    if unsupported:
-        return (), (), unsupported
-    return fields, (*methods, *trivial_methods), ""
+
 
 def _class_is_frozen_dataclass(cls_node: ast.ClassDef) -> bool:
     for dec in cls_node.decorator_list:
@@ -645,18 +719,23 @@ def _deduce_kind_names(
     return enum_name, field_name
 
 
+def _deduce_variant_class_name(base_name: str, bound_names: frozenset[str]) -> str:
+    """Pick an unused parameterized subclass name for subset-only stateful leaf collapse."""
+    for candidate in (f"{base_name}Variant", f"{base_name}Leaf", f"{base_name}Entry"):
+        if candidate not in bound_names:
+            return candidate
+    idx = 2
+    while f"{base_name}Variant{idx}" in bound_names:
+        idx += 1
+    return f"{base_name}Variant{idx}"
+
+
 def _validate_stateful_leaf_family(
     snapshot: CodemodSourceSnapshot,
     base: OverlapClass,
     parsed_by_path: Mapping[str, ParsedModule],
     explicit_targets: Sequence[SourceRewriteTarget],
-) -> tuple[
-    tuple[_StatefulLeafSpec, ...],
-    tuple[_DataclassFieldDecl, ...],
-    tuple[str, ...],
-    Mapping[str, str],
-    bool,
-]:
+) -> _StatefulLeafFamilyPlan:
     """Validate and extract a stateful thin-leaf hierarchy collapsible to enum-tagged owner."""
     index = snapshot.overlap_class_index
     base_parsed = parsed_by_path[base.file_path]
@@ -719,21 +798,24 @@ def _validate_stateful_leaf_family(
                 NeededInput.PROOF,
             )
 
+    all_direct_syms = sorted(
+        (
+            sym
+            for sym in index.children_by_symbol.get(base.symbol, ())
+            if sym != base.symbol and sym in index.classes_by_symbol
+        ),
+        key=lambda s: (
+            index.classes_by_symbol[s].file_path,
+            index.classes_by_symbol[s].line,
+        ),
+    )
     if explicit_targets:
         leaf_objs = tuple(OverlapClass.require(snapshot, tgt) for tgt in explicit_targets)
     else:
-        direct_syms = sorted(
-            (
-                sym
-                for sym in index.children_by_symbol.get(base.symbol, ())
-                if sym != base.symbol and sym in index.classes_by_symbol
-            ),
-            key=lambda s: (
-                index.classes_by_symbol[s].file_path,
-                index.classes_by_symbol[s].line,
-            ),
-        )
-        leaf_objs = tuple(OverlapClass.for_symbol(snapshot, sym) for sym in direct_syms)
+        leaf_objs = tuple(OverlapClass.for_symbol(snapshot, sym) for sym in all_direct_syms)
+    is_subset = bool(explicit_targets) and (
+        frozenset(leaf.symbol for leaf in leaf_objs) < frozenset(all_direct_syms)
+    )
 
     if len(leaf_objs) < 2:
         raise NeedsInput(
@@ -757,6 +839,7 @@ def _validate_stateful_leaf_family(
             Mapping[str, str],
             Mapping[str, str],
             bool,
+            Mapping[str, _TrivialTagMethodDecl],
         ]
     ] = []
     class_attr_order: list[str] = []
@@ -794,7 +877,7 @@ def _validate_stateful_leaf_family(
         if str_reason:
             raise NeedsInput(str_reason, NeededInput.PROOF)
 
-        fields, methods, unsupported = _extract_dataclass_fields_in_body(
+        fields, methods, trivial_decls, unsupported = _extract_dataclass_body_parts_with_decls(
             leaf.node, leaf_parsed.source
         )
         if unsupported:
@@ -805,6 +888,7 @@ def _validate_stateful_leaf_family(
                 "lift shared behavior to base before collapsing.",
                 NeededInput.PROOF,
             )
+        trivial_by_name = {d.name: d for d in trivial_decls}
         extra_fields = tuple(f for f in fields if f.name not in base_param_names)
         if len(extra_fields) > _MAX_STATEFUL_LEAF_EXTRA_FIELDS:
             raise NeedsInput(
@@ -852,6 +936,7 @@ def _validate_stateful_leaf_family(
                 leaf_class_attrs,
                 leaf_class_attr_types,
                 _class_is_frozen_dataclass(leaf.node),
+                trivial_by_name,
             )
         )
 
@@ -880,7 +965,7 @@ def _validate_stateful_leaf_family(
     specs: list[_StatefulLeafSpec] = []
     for info in raw_leaf_info:
         member_name = member_name_map[info[0].facts.simple_name]
-        leaf, leaf_parsed, extra_fields, ctor_params, c_attrs, c_types, is_frozen = info
+        leaf, leaf_parsed, extra_fields, ctor_params, c_attrs, c_types, is_frozen, triv_map = info
         specs.append(
             _StatefulLeafSpec(
                 cls_obj=leaf,
@@ -892,6 +977,7 @@ def _validate_stateful_leaf_family(
                 class_attrs=c_attrs,
                 class_attr_types=c_types,
                 is_frozen=is_frozen,
+                trivial_methods=triv_map,
             )
         )
 
@@ -950,12 +1036,45 @@ def _validate_stateful_leaf_family(
             )
         )
 
-    return (
-        tuple(specs),
-        tuple(unified_fields),
-        tuple(class_attr_order),
-        class_attr_types,
-        uses_df,
+    base_member_names = _all_mro_non_init_method_names(snapshot, base)
+    trivial_method_order: list[str] = []
+    for spec in specs:
+        for mname in spec.trivial_methods:
+            if mname not in trivial_method_order:
+                trivial_method_order.append(mname)
+    trivial_method_meta: dict[str, tuple[bool, str, bool]] = {}
+    for mname in trivial_method_order:
+        defining = [spec.trivial_methods[mname] for spec in specs if mname in spec.trivial_methods]
+        prop_flags = {d.is_property for d in defining}
+        if len(prop_flags) > 1:
+            raise NeedsInput(
+                f"Trivial method `{mname}` mixes `@property` and plain method across leaves of `{base.qualname}`.",
+                NeededInput.PROOF,
+            )
+        is_prop = next(iter(prop_flags))
+        all_define = len(defining) == len(specs)
+        if not all_define and not (is_subset and mname in base_member_names):
+            missing_leaves = [s.simple_name for s in specs if mname not in s.trivial_methods]
+            raise NeedsInput(
+                f"Trivial method `{mname}` is missing on leaf(ves) {', '.join(missing_leaves)} "
+                f"and not defined on `{base.qualname}`.",
+                NeededInput.PROOF,
+            )
+        norm_rets = {d.normalized_return_type for d in defining if d.normalized_return_type}
+        ret_ann = ""
+        if len(norm_rets) == 1:
+            ret_ann = next((d.return_type_src for d in defining if d.return_type_src), "")
+        trivial_method_meta[mname] = (is_prop, ret_ann, all_define)
+
+    return _StatefulLeafFamilyPlan(
+        specs=tuple(specs),
+        unified_fields=tuple(unified_fields),
+        class_attr_order=tuple(class_attr_order),
+        class_attr_types=class_attr_types,
+        trivial_method_order=tuple(trivial_method_order),
+        trivial_method_meta=trivial_method_meta,
+        uses_df=uses_df,
+        is_subset=is_subset,
     )
 
 
@@ -969,6 +1088,8 @@ def _render_kind_enum_and_owner_lines(
     unified_fields: Sequence[_DataclassFieldDecl],
     class_attr_order: Sequence[str],
     class_attr_types: Mapping[str, str],
+    trivial_method_order: Sequence[str],
+    trivial_method_meta: Mapping[str, tuple[bool, str, bool]],
     uses_df: bool,
 ) -> tuple[tuple[str, ...], bool]:
     """Render `<Base>Kind(Enum)` + updated `@dataclass` owner class lines.
@@ -996,6 +1117,21 @@ def _render_kind_enum_and_owner_lines(
         for spec in specs:
             out.append(f"{body_indent}        case {kind_enum_name}.{spec.enum_member}:")
             out.append(f"{body_indent}            return {spec.class_attrs[attr_name]}")
+    for mname in trivial_method_order:
+        is_prop, ret_type, all_define = trivial_method_meta[mname]
+        if not all_define:
+            continue
+        ret_ann = f" -> {ret_type}" if ret_type else ""
+        out.append("")
+        if is_prop:
+            out.append(f"{body_indent}@property")
+        out.append(f"{body_indent}def {mname}(self){ret_ann}:")
+        out.append(f"{body_indent}    match self:")
+        for spec in specs:
+            out.append(f"{body_indent}        case {kind_enum_name}.{spec.enum_member}:")
+            out.append(
+                f"{body_indent}            return {spec.trivial_methods[mname].return_expr_src}"
+            )
     out.append("")
     out.append("")
 
@@ -1068,11 +1204,140 @@ def _render_kind_enum_and_owner_lines(
         out.append(f"{body_indent}@property")
         out.append(f"{body_indent}def {attr_name}(self){ret_ann}:")
         out.append(f"{body_indent}    return self.{kind_field_name}.{attr_name}")
+    for mname in trivial_method_order:
+        is_prop, ret_type, all_define = trivial_method_meta[mname]
+        if not all_define:
+            continue
+        ret_ann = f" -> {ret_type}" if ret_type else ""
+        out.append("")
+        if is_prop:
+            out.append(f"{body_indent}@property")
+            out.append(f"{body_indent}def {mname}(self){ret_ann}:")
+            out.append(f"{body_indent}    return self.{kind_field_name}.{mname}")
+        else:
+            out.append(f"{body_indent}def {mname}(self){ret_ann}:")
+            out.append(f"{body_indent}    return self.{kind_field_name}.{mname}()")
     if other_body_lines:
         out.append("")
         out.extend(other_body_lines)
 
     return tuple(f"{line}\n" for line in out), added_dataclass
+
+
+def _render_kind_enum_and_variant_lines(
+    *,
+    base: OverlapClass,
+    base_source: str,
+    base_start: int,
+    base_end: int,
+    base_has_defaults: bool,
+    kind_enum_name: str,
+    kind_field_name: str,
+    variant_class_name: str,
+    specs: Sequence[_StatefulLeafSpec],
+    unified_fields: Sequence[_DataclassFieldDecl],
+    class_attr_order: Sequence[str],
+    class_attr_types: Mapping[str, str],
+    trivial_method_order: Sequence[str],
+    trivial_method_meta: Mapping[str, tuple[bool, str, bool]],
+) -> tuple[str, ...]:
+    """Keep `class <Base>` untouched and append `<Base>Kind(Enum)` + `<Base>Variant(<Base>)`."""
+    src_lines = base_source.splitlines()
+    base_indent = " " * base.node.col_offset
+    body_indent = base_indent + "    "
+
+    out: list[str] = list(src_lines[base_start - 1 : base_end])
+    out.append("")
+    out.append("")
+
+    out.append(f"{base_indent}class {kind_enum_name}(Enum):")
+    out.append(f'{body_indent}"""Variant tag for collapsed thin leaves of `{base.facts.simple_name}`."""')
+    out.append("")
+    for spec in specs:
+        out.append(f"{body_indent}{spec.enum_member} = {spec.tag_value!r}")
+    for attr_name in class_attr_order:
+        ret_type = class_attr_types.get(attr_name, "")
+        ret_ann = f" -> {ret_type}" if ret_type else ""
+        out.append("")
+        out.append(f"{body_indent}@property")
+        out.append(f"{body_indent}def {attr_name}(self){ret_ann}:")
+        out.append(f"{body_indent}    match self:")
+        for spec in specs:
+            out.append(f"{body_indent}        case {kind_enum_name}.{spec.enum_member}:")
+            out.append(f"{body_indent}            return {spec.class_attrs[attr_name]}")
+    for mname in trivial_method_order:
+        is_prop, ret_type, all_define = trivial_method_meta[mname]
+        if not all_define:
+            continue
+        ret_ann = f" -> {ret_type}" if ret_type else ""
+        out.append("")
+        if is_prop:
+            out.append(f"{body_indent}@property")
+        out.append(f"{body_indent}def {mname}(self){ret_ann}:")
+        out.append(f"{body_indent}    match self:")
+        for spec in specs:
+            out.append(f"{body_indent}        case {kind_enum_name}.{spec.enum_member}:")
+            out.append(
+                f"{body_indent}            return {spec.trivial_methods[mname].return_expr_src}"
+            )
+    out.append("")
+    out.append("")
+
+    all_frozen = all(spec.is_frozen for spec in specs)
+    dc_args: list[str] = []
+    if all_frozen:
+        dc_args.append("frozen=True")
+    if base_has_defaults:
+        dc_args.append("kw_only=True")
+    dc_dec = f"@dataclass({', '.join(dc_args)})" if dc_args else "@dataclass"
+    out.append(f"{base_indent}{dc_dec}")
+    out.append(f"{base_indent}class {variant_class_name}({base.facts.simple_name}):")
+    out.append(f'{body_indent}"""Parameterized thin-leaf subclass of `{base.facts.simple_name}`."""')
+    out.append("")
+    out.append(f"{body_indent}{kind_field_name}: {kind_enum_name}")
+    for ufield in unified_fields:
+        if not ufield.has_default:
+            out.append(f"{body_indent}{ufield.name}: {ufield.annotation_src}")
+    for ufield in unified_fields:
+        if ufield.has_default:
+            out.append(
+                f"{body_indent}{ufield.name}: {ufield.annotation_src} = {ufield.default_src}"
+            )
+    for attr_name in class_attr_order:
+        ret_type = class_attr_types.get(attr_name, "")
+        ret_ann = f" -> {ret_type}" if ret_type else ""
+        out.append("")
+        out.append(f"{body_indent}@property")
+        out.append(f"{body_indent}def {attr_name}(self){ret_ann}:")
+        out.append(f"{body_indent}    return self.{kind_field_name}.{attr_name}")
+    for mname in trivial_method_order:
+        is_prop, ret_type, all_define = trivial_method_meta[mname]
+        ret_ann = f" -> {ret_type}" if ret_type else ""
+        out.append("")
+        if all_define:
+            if is_prop:
+                out.append(f"{body_indent}@property")
+                out.append(f"{body_indent}def {mname}(self){ret_ann}:")
+                out.append(f"{body_indent}    return self.{kind_field_name}.{mname}")
+            else:
+                out.append(f"{body_indent}def {mname}(self){ret_ann}:")
+                out.append(f"{body_indent}    return self.{kind_field_name}.{mname}()")
+        else:
+            if is_prop:
+                out.append(f"{body_indent}@property")
+            out.append(f"{body_indent}def {mname}(self){ret_ann}:")
+            out.append(f"{body_indent}    match self.{kind_field_name}:")
+            for spec in specs:
+                if mname in spec.trivial_methods:
+                    out.append(f"{body_indent}        case {kind_enum_name}.{spec.enum_member}:")
+                    out.append(
+                        f"{body_indent}            return {spec.trivial_methods[mname].return_expr_src}"
+                    )
+            out.append(f"{body_indent}        case _:")
+            fallback = f"super().{mname}" if is_prop else f"super().{mname}()"
+            out.append(f"{body_indent}            return {fallback}")
+
+    return tuple(f"{line}\n" for line in out)
 
 
 class _StatefulLeafRefRewriter(ast.NodeVisitor):
@@ -1459,9 +1724,15 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
         parsed_by_path = {m.file_path: m for m in snapshot.parsed_modules}
         base_parsed = parsed_by_path[base.file_path]
 
-        specs, unified_fields, class_attr_order, class_attr_types, uses_df = (
-            _validate_stateful_leaf_family(snapshot, base, parsed_by_path, self.subclasses)
-        )
+        plan = _validate_stateful_leaf_family(snapshot, base, parsed_by_path, self.subclasses)
+        specs = plan.specs
+        unified_fields = plan.unified_fields
+        class_attr_order = plan.class_attr_order
+        class_attr_types = plan.class_attr_types
+        trivial_method_order = plan.trivial_method_order
+        trivial_method_meta = plan.trivial_method_meta
+        uses_df = plan.uses_df
+        is_subset = plan.is_subset
 
         base_tree = _CollapseAstProbe().as_module(base_parsed.module)
         if base_tree is None:
@@ -1482,6 +1753,14 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
             base.facts.simple_name,
             frozenset(base_bindings.all_bound),
             used_fields,
+        )
+        owner_name = (
+            _deduce_variant_class_name(
+                base.facts.simple_name,
+                frozenset(base_bindings.all_bound) | {kind_enum_name},
+            )
+            if is_subset
+            else base.facts.simple_name
         )
 
         rationale = self.rationale_text(
@@ -1526,17 +1805,38 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
 
         base_start, base_end = _class_line_bounds(base.node)
         deleted_lines_by_file[base.file_path].update(range(base_start, base_end + 1))
-        owner_lines, added_dataclass = _render_kind_enum_and_owner_lines(
-            base=base,
-            base_source=base_parsed.source,
-            kind_enum_name=kind_enum_name,
-            kind_field_name=kind_field_name,
-            specs=specs,
-            unified_fields=unified_fields,
-            class_attr_order=class_attr_order,
-            class_attr_types=class_attr_types,
-            uses_df=uses_df,
-        )
+        if is_subset:
+            owner_lines = _render_kind_enum_and_variant_lines(
+                base=base,
+                base_source=base_parsed.source,
+                base_start=base_start,
+                base_end=base_end,
+                base_has_defaults=any(p.has_default for p in base_params),
+                kind_enum_name=kind_enum_name,
+                kind_field_name=kind_field_name,
+                variant_class_name=owner_name,
+                specs=specs,
+                unified_fields=unified_fields,
+                class_attr_order=class_attr_order,
+                class_attr_types=class_attr_types,
+                trivial_method_order=trivial_method_order,
+                trivial_method_meta=trivial_method_meta,
+            )
+            added_dataclass = True
+        else:
+            owner_lines, added_dataclass = _render_kind_enum_and_owner_lines(
+                base=base,
+                base_source=base_parsed.source,
+                kind_enum_name=kind_enum_name,
+                kind_field_name=kind_field_name,
+                specs=specs,
+                unified_fields=unified_fields,
+                class_attr_order=class_attr_order,
+                class_attr_types=class_attr_types,
+                trivial_method_order=trivial_method_order,
+                trivial_method_meta=trivial_method_meta,
+                uses_df=uses_df,
+            )
         edits.append(
             SourceSpanEdit.from_replacement_lines(
                 file_path=base.file_path,
@@ -1609,7 +1909,7 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
                 all_collapsed_leaves=all_leaf_names,
                 excluded_class_ids=excluded_ids,
                 source=parsed.source,
-                base_name=base.facts.simple_name,
+                base_name=owner_name,
                 kind_enum_name=kind_enum_name,
                 kind_field_name=kind_field_name,
             )
@@ -1647,7 +1947,7 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
                     dropped_by_module=frozen_dropped_by_mod,
                     canonical_file_path=base.file_path,
                     canonical_module=base_parsed.module_name,
-                    canonical_name=base.facts.simple_name,
+                    canonical_name=owner_name,
                     needs_canonical_import=rewriter.needs_base_import,
                     extra_import_lines=tuple(extra_imps),
                     rationale=rationale,
