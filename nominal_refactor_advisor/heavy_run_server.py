@@ -634,15 +634,20 @@ class _ResidentPool(_WorkerTarget):
         remaining_budget_kib = lane.budget_kib(memory) - lane.reserved_growth_kib(reservations)
         return remaining_budget_kib >= expected_growth_kib
 
+    @staticmethod
+    def _affinity_key(job: RunJob[HeavyRequest, HeavyAnswer]) -> str:
+        return job.memory_workload_identity or job.directory
+
     def _pick_idle_slot(
         self, job: RunJob[HeavyRequest, HeavyAnswer]
     ) -> _ResidentSlot | None:
         idle = [slot for slot in self._slots if slot.is_idle]
         if not idle:
             return None
+        affinity_key = self._affinity_key(job)
         chosen = idle[0]
         for slot in idle:
-            if slot.last_repository == job.directory and not slot.backend.dead:
+            if slot.last_repository == affinity_key and not slot.backend.dead:
                 chosen = slot
                 break
         else:
@@ -659,7 +664,7 @@ class _ResidentPool(_WorkerTarget):
     ) -> None:
         slot.assign(
             job.job_id,
-            job.directory,
+            self._affinity_key(job),
             job.request.caller,
             memory_cost=job.memory_cost,
         )
@@ -916,7 +921,7 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
     kept_baselines: ClassVar[int] = 8
     resident_kept_reports: ClassVar[int] = 16
     resident_kept_baselines: ClassVar[int] = 64
-    resident_worker_count: ClassVar[int] = 2
+    resident_worker_count: ClassVar[int] = ResidentDiffLane.max_jobs
     resident_watchdog_seconds: ClassVar[float] = 1.0
     queue_threads: ClassVar[int] = 8
 
