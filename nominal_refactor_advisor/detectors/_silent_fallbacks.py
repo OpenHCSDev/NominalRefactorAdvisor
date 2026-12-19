@@ -737,6 +737,8 @@ class SilentMissingPathFallbackDetector(
         self, module: ParsedModule, config: DetectorConfig
     ) -> list[RefactorFinding]:
         del config
+        if not any(method in module.source for method in _EXISTENCE_METHODS):
+            return []
         index = module.syntax_index
         findings: list[RefactorFinding] = []
         for node_index, node in sorted(
@@ -840,6 +842,8 @@ class SilentExceptionFallbackDetector(
         self, module: ParsedModule, config: DetectorConfig
     ) -> list[RefactorFinding]:
         del config
+        if "except" not in module.source:
+            return []
         index = module.syntax_index
         findings: list[RefactorFinding] = []
         for node_index, handler in index.indexed_nodes_of_type(ast.ExceptHandler):
@@ -1054,6 +1058,9 @@ class SubclassLookupFamilyDetector(
         self, module: ParsedModule, config: DetectorConfig
     ) -> list[RefactorFinding]:
         del config
+        source = module.source
+        if any(token not in source for token in ("class ", "__subclasses__", "classmethod")):
+            return []
         index = module.syntax_index
         findings: list[RefactorFinding] = []
         for _node_index, class_node in index.indexed_nodes_of_type(ast.ClassDef):
@@ -1220,6 +1227,9 @@ class ManualWireCodecDetector(
         self, module: ParsedModule, config: DetectorConfig
     ) -> list[RefactorFinding]:
         del config
+        source = module.source
+        if any(token not in source for token in ("class ", "dataclass")):
+            return []
         index = module.syntax_index
         findings: list[RefactorFinding] = []
         for _node_index, class_node in index.indexed_nodes_of_type(ast.ClassDef):

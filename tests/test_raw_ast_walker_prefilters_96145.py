@@ -13,6 +13,19 @@ from nominal_refactor_advisor.detectors._literal_sentinel import (
 from nominal_refactor_advisor.detectors._runtime import (
     MirroredImportFallbackDetector,
 )
+from nominal_refactor_advisor.detectors._mode_bag_and_sibling_predicate import (
+    ModeBagParametersDetector,
+    RepeatedSiblingPredicateDetector,
+)
+from nominal_refactor_advisor.detectors._repeated_sequence_index import (
+    RepeatedSequenceIndexInLoopDetector,
+)
+from nominal_refactor_advisor.detectors._silent_fallbacks import (
+    ManualWireCodecDetector,
+    SilentExceptionFallbackDetector,
+    SilentMissingPathFallbackDetector,
+    SubclassLookupFamilyDetector,
+)
 from nominal_refactor_advisor.detectors._stratum_boundary import (
     StratumBoundaryViolationDetector,
 )
@@ -111,3 +124,24 @@ def test_mirrored_import_fallback_skips_nonmatching_and_preserves_hits(tmp_path:
     assert len(findings) == 1
     assert "module" not in plain.__dict__
     assert "module" not in mirrored.__dict__
+
+
+def test_per_module_detectors_skip_nonmatching_without_parsing(tmp_path: Path) -> None:
+    plain = _make_lazy_module(
+        tmp_path / "constants.py",
+        "constants",
+        "VERSION = '1.0'\nMAX_ITEMS = 100\n",
+    )
+    module_set = ParsedModuleSet((plain,))
+    config = DetectorConfig()
+    for detector in (
+        RepeatedSequenceIndexInLoopDetector(),
+        SilentMissingPathFallbackDetector(),
+        SilentExceptionFallbackDetector(),
+        SubclassLookupFamilyDetector(),
+        ManualWireCodecDetector(),
+        ModeBagParametersDetector(),
+        RepeatedSiblingPredicateDetector(),
+    ):
+        assert detector.detect(module_set, config) == []
+        assert "module" not in plain.__dict__

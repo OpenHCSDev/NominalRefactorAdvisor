@@ -361,18 +361,22 @@ class RepeatedSequenceIndexInLoopDetector(PerModuleIssueDetector):
         config: DetectorConfig,
     ) -> list[RefactorFinding]:
         del config
+        source = module.source
+        if any(token not in source for token in ("def ", "for ", ".index(")):
+            return []
         findings: list[RefactorFinding] = []
         scopes: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]] = []
-        _collect_function_scopes(module.module, "", scopes)
-        for qualname, func_node in scopes:
-            hits: list[_IndexHit] = []
-            for stmt in func_node.body:
-                _collect_loop_index_hits(stmt, frozenset(), hits)
-            if not hits:
-                continue
-            nearby_maps = _nearby_map_owners(func_node)
-            for hit in hits:
-                findings.append(
-                    self._build_hit_finding(str(module.path), qualname, hit, nearby_maps)
-                )
+        with module.transient_ast() as tree:
+            _collect_function_scopes(tree, "", scopes)
+            for qualname, func_node in scopes:
+                hits: list[_IndexHit] = []
+                for stmt in func_node.body:
+                    _collect_loop_index_hits(stmt, frozenset(), hits)
+                if not hits:
+                    continue
+                nearby_maps = _nearby_map_owners(func_node)
+                for hit in hits:
+                    findings.append(
+                        self._build_hit_finding(str(module.path), qualname, hit, nearby_maps)
+                    )
         return findings
