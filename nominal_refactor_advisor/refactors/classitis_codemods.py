@@ -48,7 +48,6 @@ from nominal_refactor_advisor.declared_receivers import (
     DeclaredInstance,
     DeclaredReceiverTyping,
 )
-from nominal_refactor_advisor.foreign_family import ClassDefinition
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import QueryClassRecord
@@ -1961,9 +1960,8 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
                 name in parsed.source for name in all_leaf_names
             ):
                 continue
-            tree_mod = _CollapseAstProbe().as_module(parsed.module)
-            if tree_mod is None:
-                continue
+            syntax_index = parsed.syntax_index
+            tree_mod = syntax_index.module
             bindings = _bindings_for_parsed_module(parsed, parsed.module_name, parsed.file_path)
             bindings.collect_module(tree_mod)
             active_specs = _active_targets_in_module(
@@ -1985,8 +1983,7 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
             # Compact class handles can outlive the AST LRU entry. Bind exclusions
             # to this visit's tree, never to object ids from an earlier parse.
             excluded_ids = frozenset(
-                id(node) for node in ClassDefinition.within(ast.walk(tree_mod))
-                if (node.lineno, node.col_offset) in excluded_positions
+                id(syntax_index.classes_by_line[line]) for line, _column in excluded_positions
             )
             rewriter = _StatefulLeafRefRewriter(
                 specs_by_leaf=active_specs,
