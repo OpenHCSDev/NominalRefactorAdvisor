@@ -56,9 +56,15 @@ from zmqruntime.messages import (
 )
 from zmqruntime.runner import serve_forever
 
+from nominal_refactor_advisor.ast_tools import release_process_heap_pages
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.detectors._base import IssueDetector
 from nominal_refactor_advisor.heavy_run_client import HeavyRun, HeavyRunConfig
+from nominal_refactor_advisor.heavy_run_envelope import (
+    detector_suite_semantic_identity,
+    type_checker_semantic_identity,
+    unification_semantic_identity,
+)
 from nominal_refactor_advisor.heavy_run_messages import (
     HeavyAnswer,
     HeavyRequest,
@@ -1228,18 +1234,30 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         target.terminate_wedged(execution_id, self.interrupt_timeout_seconds)
 
     @classmethod
+    def _warm_shared_runtime(cls) -> None:
+        """Pre-import diff-base runtime and compute immutable semantic identities before
+        `gc.freeze()` so forked workers share them via COW instead of pinning job arenas."""
+        import_module(".cli", __package__)
+        import_module(".diff_base", __package__)
+        IssueDetector.registered_detector_types()
+        detector_suite_semantic_identity()
+        type_checker_semantic_identity()
+        unification_semantic_identity()
+
+    @classmethod
     def _warm_zygote(cls) -> None:
         """Warm the CLI imports and result reuse in the zygote once before it forks workers."""
-        import_module(".cli", __package__)
-        IssueDetector.registered_detector_types()
+        cls._warm_shared_runtime()
         ResultReuse.keep(reports=cls.kept_reports, baselines=cls.kept_baselines)
         gc.collect()
+        release_process_heap_pages()
         gc.freeze()
 
     @classmethod
     def _warm_forked_resident(cls) -> None:
-        """Configure expanded result reuse in a resident forked from the already-frozen `Zygote`."""
-        ResultReuse.keep(
+        """Configure expanded result reuse in a resident forked from the already-frozen `Zygote`,
+        preserving any baseline or report entries already absorbed by the parent zygote."""
+        ResultReuse.expand(
             reports=cls.resident_kept_reports,
             baselines=cls.resident_kept_baselines,
         )
@@ -1247,13 +1265,13 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
     @classmethod
     def _warm_resident(cls) -> None:
         """Warm the CLI imports and expanded result reuse inside a standalone resident analyzer."""
-        import_module(".cli", __package__)
-        IssueDetector.registered_detector_types()
+        cls._warm_shared_runtime()
         ResultReuse.keep(
             reports=cls.resident_kept_reports,
             baselines=cls.resident_kept_baselines,
         )
         gc.collect()
+        release_process_heap_pages()
         gc.freeze()
 
     def _start_queue_worker(self) -> None:

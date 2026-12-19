@@ -81,6 +81,10 @@ class ResultMemo(ABC):
     def clear(self) -> int:
         """Release completed cached entries under host memory pressure; return evicted count."""
 
+    @abstractmethod
+    def resized(self, capacity: int) -> ResultMemo:
+        """Return a memo with at least `capacity` slots while preserving existing entries."""
+
 
 class ForgottenResults(ResultMemo):
     """A one-shot `nra` process: it answers once and exits, so it keeps nothing."""
@@ -120,6 +124,9 @@ class ForgottenResults(ResultMemo):
 
     def clear(self) -> int:
         return 0
+
+    def resized(self, capacity: int) -> ResultMemo:
+        return KeptResults(capacity)
 
 
 class KeptResults(ResultMemo):
@@ -261,6 +268,12 @@ class KeptResults(ResultMemo):
                 del self._results[stale]
             return len(finished)
 
+    def resized(self, capacity: int) -> ResultMemo:
+        with self._lock:
+            self.capacity = max(self.capacity, capacity)
+            self._trim_locked()
+        return self
+
 
 @dataclass(frozen=True)
 class ProducedReuse:
@@ -285,6 +298,12 @@ class ResultReuse:
     def keep(cls, *, reports: int, baselines: int = 256) -> None:
         cls.reports = KeptResults(reports)
         cls.baselines = KeptResults(baselines)
+
+    @classmethod
+    def expand(cls, *, reports: int, baselines: int = 256) -> None:
+        """Raise reuse capacities while preserving entries inherited across `fork()`."""
+        cls.reports = cls.reports.resized(reports)
+        cls.baselines = cls.baselines.resized(baselines)
 
     @classmethod
     def produced(cls) -> ProducedReuse:

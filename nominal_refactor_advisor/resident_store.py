@@ -779,23 +779,38 @@ class ResidentRepoStore:
         )
 
     @classmethod
-    def shed(cls) -> int:
-        """Drop resident cached entries under host memory pressure."""
-        evicted = (
-            cls._semantic_hashes.clear()
-            + cls._query_records.clear()
-            + cls._unification.clear()
-            + cls._external_members.clear()
+    def _clear_heavy_caches(cls) -> int:
+        return (
+            cls._query_records.clear()
             + cls._family_batches.clear()
             + cls._family_signatures.clear()
             + cls._family_tokens.clear()
             + cls._module_family_sigs.clear()
             + cls._class_family_indexes.clear()
             + cls._module_class_headers.clear()
-            + cls._query_shard_digests.clear()
             + cls._unification_stages.clear()
-            + cls._type_comparisons.clear()
             + sum(clear_fn() for clear_fn in cls._clearable_caches)
+        )
+
+    @classmethod
+    def trim_post_job(cls) -> int:
+        """Release heavy disk-backed and per-run caches between jobs while preserving
+        compact cross-job identity, shard-digest, and type-comparison caches."""
+        evicted = cls._clear_heavy_caches()
+        if evicted > 0:
+            gc.collect()
+        return evicted
+
+    @classmethod
+    def shed(cls) -> int:
+        """Drop all resident cached entries under host memory pressure."""
+        evicted = (
+            cls._clear_heavy_caches()
+            + cls._semantic_hashes.clear()
+            + cls._unification.clear()
+            + cls._external_members.clear()
+            + cls._query_shard_digests.clear()
+            + cls._type_comparisons.clear()
         )
         if evicted > 0:
             gc.collect()
