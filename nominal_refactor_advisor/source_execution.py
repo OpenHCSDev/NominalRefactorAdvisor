@@ -39,8 +39,10 @@ from nominal_refactor_advisor.captured_reference import (
     CapturedReferenceResolution,
     CapturedReferenceViolation,
     CapturedSlotQuery,
+    ClassArgumentTransportABC,
     ChildExecutionPrefix,
     ContextualMutation,
+    CreatedNamespaceDictionary,
     DefinitionApplicationPrefix,
     EmptyDictionaryCreation,
     FunctionInvocationPrefix,
@@ -721,7 +723,7 @@ class _UnboundEntryParameter(ParameterDefaultQuestion[CapturedReferenceResolutio
         raise ValueError("Function entry has no bound parameter value")
 
 
-class SourceFunctionActivationABC(ABC):
+class SourceFunctionActivationABC(ClassArgumentTransportABC):
     """One exact source-function activation, independent of invocation syntax."""
 
     environment: NativeReferenceEnvironment
@@ -1134,6 +1136,39 @@ class SourceDefinitionFunctionActivation(SourceFunctionActivationABC):
         self.application.require_original_application()
         _ = self.callee
 
+    def require_class_argument_transport(
+        self,
+        creation: SourceClassEntry,
+        argument: SourceCreatedClassCapture,
+        kernel: CapturedReferenceKernel,
+        prefix: AdmittedExecutionPrefixABC,
+    ) -> None:
+        if (
+            self.application.creation is not creation
+            or self.application.argument is not argument
+        ):
+            raise ValueError("Type dictionary has no original class argument transport")
+        self.require_argument_transport(argument, kernel, prefix)
+
+    def require_argument_transport(
+        self,
+        value: CapturedReferenceResolution,
+        kernel: CapturedReferenceKernel,
+        prefix: AdmittedExecutionPrefixABC,
+    ) -> None:
+        """Authenticate original argument binding, not its continued lifetime.
+
+        A separate current frame-slot query must still find the value: entry
+        binding alone cannot survive rebinding, deletion or argument release.
+        """
+        self.require_canonical_activation()
+        self.require_argument_value(value)
+        if kernel is not self.activation.kernel:
+            raise ValueError("Argument transport requires its actual callee kernel")
+        prefix.require_definition_argument_frame(self)
+        _ = self.caller_prefix
+        prefix.require_admitted(kernel.initial)
+
 
 @dataclass(frozen=True, eq=False)
 class SourceCreatedClassCapture(
@@ -1215,6 +1250,21 @@ class SourceCreatedClassCapture(
     def require_definition_application_argument(self) -> None:
         _ = self.entry.completed
         _ = self.native_construction
+
+    def proves_definition_argument_identity(
+        self, other: CapturedReferenceResolution,
+    ) -> bool:
+        """Original raw class identity, not its decorator result or final store."""
+        return other.proves_class_argument_identity(self)
+
+    def proves_class_argument_identity(self, argument: SourceCreatedClassCapture) -> bool:
+        # Preserve the original left-then-right admission order. Other capture
+        # families leave this identity unproved without admitting either side.
+        argument.require_definition_application_argument()
+        self.require_definition_application_argument()
+        # The entry owns the original native production AND its activation;
+        # matching AST, class name, compiler code or namespace shape is not enough.
+        return argument.entry is self.entry
 
     def return_continuation(self, prefix: AdmittedExecutionPrefixABC) -> NativeReturn:
         self.require_native_installation(prefix)
@@ -3368,6 +3418,14 @@ class SourceCompletionResolver(
         )
 
 
+_CreatedResultT = TypeVar(
+    "_CreatedResultT",
+    bound=SourceDefinitionResultABC,
+    default=SourceDefinitionResultABC,
+    covariant=True,
+)
+
+
 @dataclass(frozen=True, eq=False)
 class SourceClassBodyEntryABC(
     SourceDefinitionEntry[ast.ClassDef],
@@ -3379,6 +3437,7 @@ class SourceClassBodyEntryABC(
     ],
     RecordedNamespace,
     SourceNativeNamespaceABC,
+    Generic[_CreatedResultT],
 ):
     """Shared source-bound class-body and prepared-storage evidence.
 
@@ -3565,13 +3624,16 @@ class SourceClassBodyEntryABC(
         )
         return family(execution, node)
 
+    def _member(self, key: NativeDictionaryKey) -> CapturedReferenceResolution | None:
+        return self.initial_entries.get(key)
+
     @abstractmethod
-    def _created_result(self) -> SourceDefinitionResultABC:
+    def _created_result(self) -> _CreatedResultT:
         """Retain the result protocol selected by this entry's native construction."""
         raise NotImplementedError
 
     @cached_property
-    def created_result(self) -> SourceDefinitionResultABC:
+    def created_result(self) -> _CreatedResultT:
         return self._created_result()
 
     @cached_property
@@ -3750,9 +3812,6 @@ class SourceClassBodyEntryABC(
             self.require_original_operation()
             raise ValueError("Source class namespace requires its canonical entry")
 
-    def _member(self, key: NativeDictionaryKey) -> CapturedReferenceResolution | None:
-        return self.initial_entries.get(key)
-
     def prefix(
         self, position: CompactFlowPosition | None
     ) -> AdmittedExecutionPrefixABC:
@@ -3919,8 +3978,13 @@ class EntryOnlyNamespaceContinuation(PreparedNamespaceContinuationABC):
         return receipt
 
 
-class SourceClassEntry(SourceClassBodyEntryABC):
+class SourceClassEntry(SourceClassBodyEntryABC[SourceCreatedClassCapture]):
     """Ordinary native type construction over the actual prepared body."""
+
+    @cached_property
+    def type_dictionary(self) -> SourceClassDictionaryBirth:
+        """Canonical fresh copy, not prepared storage or current class contents."""
+        return SourceClassDictionaryBirth(self)
 
     def class_cell_creator(self) -> SourceClassEntry:
         return self
@@ -4005,6 +4069,7 @@ class SourceClassEntry(SourceClassBodyEntryABC):
     def _created_result(self) -> SourceCreatedClassCapture:
         return SourceCreatedClassCapture(self)
 
+
     def require_absent_native_hooks(self, hooks: tuple[NativeDeclaration, ...]) -> None:
         """Inspect admitted type-construction inputs, not a live class dictionary.
 
@@ -4061,6 +4126,149 @@ class SourceClassEntry(SourceClassBodyEntryABC):
     def construction_admission(self) -> None:
         """Complete raw native construction over actual final namespace values."""
         self.require_construction_inputs()
+
+
+@dataclass(frozen=True, eq=False)
+class SourceClassDictionaryBirth(CreatedNamespaceDictionary):
+    """Actual ordinary type_new copy at birth, before normalization/callbacks.
+
+    Fresh identity and its initial copied entries do not establish post-construction
+    contents. The existing slot-query path must not reuse this birth state as the
+    returned type's current dictionary until construction effects are proved.
+    """
+
+    entry: SourceClassEntry
+    initial = AliasProperty[InitialNativeIsland]("entry.initial")
+
+    def require_admitted(self, initial: InitialNativeIsland) -> None:
+        self.entry.require_admitted(initial)
+        if self.entry.type_dictionary is not self:
+            raise ValueError("Type dictionary requires its canonical class creator")
+        self.entry.created_result.require_definition_application_argument()
+        NativeCreationBackend.current().require_type_dictionary_copy()
+
+    @cached_property
+    def birth_contents(self) -> PreparedNamespaceContinuationABC:
+        self.require_admitted(self.initial)
+        return self.entry.native_tail
+
+    @property
+    def initial_names(self) -> frozenset[NativeDictionaryKey]:
+        self.require_admitted(self.initial)
+        return self.birth_contents.names
+
+    def _member(self, key: NativeDictionaryKey) -> CapturedReferenceResolution | None:
+        self.require_admitted(self.initial)
+        return (
+            self.birth_contents.require_member(key)
+            if key in self.initial_names
+            else None
+        )
+
+    def require_retained(
+        self, kernel: CapturedReferenceKernel, prefix: AdmittedExecutionPrefixABC,
+    ) -> None:
+        """Require a live frame slot holding the original heap type at this cut.
+
+        Analyzer ownership and the historical class binding are not witnesses.
+        The native copy belongs to its heap type; this proves lifetime only.
+        """
+        self.require_admitted(kernel.initial)
+        prefix.require_admitted(kernel.initial)
+        created = self.entry.created_result
+        if kernel is self.entry.execution.kernel:
+            created.require_available_in(prefix)
+        else:
+            # Before the definition store, only the original implicit argument
+            # can transport this raw result into its actual decorator callee.
+            # Sharing an island, source context or analyzer handle is not enough.
+            local = prefix.endpoint.frame.locals
+            local.require_class_argument_transport(self.entry, created, kernel, prefix)
+        namespaces = {
+            id(namespace): namespace
+            for namespace in prefix.endpoint.frame.namespace_values
+            if isinstance(namespace, NamespaceEvidenceABC)
+        }
+        for namespace in namespaces.values():
+            contents = NamespaceMemberInventory(kernel, namespace, prefix)
+            for key in contents.names:
+                candidate = contents.member(key)
+                if candidate is not None and created.proves_definition_argument_identity(candidate):
+                    return
+        raise ValueError("Type dictionary has no proved retained class at this cut")
+
+    @cached_property
+    def constructed_contents(self) -> SourceRootClassDictionaryContents:
+        return SourceRootClassDictionaryContents(self)
+
+    def _require_available_in_prefix(
+        self, kernel: CapturedReferenceKernel, prefix: AdmittedExecutionPrefixABC,
+    ) -> None:
+        self.require_retained(kernel, prefix)
+        self.constructed_contents.require_closed()
+
+    def entry_contents(
+        self, kernel: CapturedReferenceKernel, prefix: AdmittedExecutionPrefixABC,
+    ) -> NamespaceContentsABC:
+        # The post-construction view is not CapturedEntryContents over birth.
+        self.require_available(kernel, prefix)
+        return self.constructed_contents
+
+    def _require_current_dictionary_contents(self) -> None:
+        raise ValueError("Type dictionary contents require their actual execution cut")
+
+
+@dataclass(frozen=True, eq=False)
+class SourceRootClassDictionaryContents(NamespaceContentsABC):
+    """Native construction's contents view over the one canonical dictionary.
+
+    Only an undecorated object-root class without layout/cell work is admitted.
+    Generated descriptor/wrapper values remain explicitly OPEN, not fabricated.
+    Retention and subsequent source mutations belong to the caller's slot query.
+    """
+
+    namespace: SourceClassDictionaryBirth
+    kernel = AliasProperty[CapturedReferenceKernel]("namespace.entry.execution.kernel")
+
+    def require_closed(self) -> None:
+        self.namespace.require_admitted(self.kernel.initial)
+        entry = self.namespace.entry
+        if entry.node.bases:
+            raise ValueError("Native inherited type layout remains unproved")
+        if entry.definition.target.decorator_uses:
+            raise ValueError("Post-construction class decoration effects remain unproved")
+        _ = self.entries
+
+    @cached_property
+    def entries(self) -> Mapping[NativeDictionaryKey, CapturedReferenceResolution]:
+        self.namespace.require_admitted(self.kernel.initial)
+        copied = {}
+        fields = {}
+        for name in self.namespace.initial_names:
+            value = self.namespace.birth_contents.require_member(name)
+            value.require_closed()
+            copied[name] = value
+            fields[name] = value.native_type
+        normalization = NativeCreationBackend.current().root_type_dictionary_normalization(fields)
+        # An evidence view of the same storage, not a newly invented dictionary.
+        result = {
+            name: value for name, value in copied.items()
+            if name not in normalization.removed_names
+        }
+        for name in normalization.none_names:
+            result[name] = CapturedNativeObject(None)
+        for name in normalization.unproved_names:
+            result[name] = OpenCapturedReference(CapturedReferenceViolation.UNPROVED_ACCESS)
+        return MappingProxyType(result)
+
+    def _content_names(self) -> frozenset[NativeDictionaryKey]:
+        return frozenset(self.entries)
+
+    def _require_member_key(self, key: NativeDictionaryKey) -> None:
+        self.namespace.require_key(key)
+
+    def _content_member(self, key: NativeDictionaryKey) -> CapturedReferenceResolution | None:
+        return self.entries.get(key)
 
 
 @dataclass(frozen=True, eq=False)
@@ -4731,6 +4939,15 @@ class SourceFunctionEntry(
     """Fresh local storage for one canonical original source invocation."""
 
     activation: SourceFunctionActivationABC
+
+    def require_class_argument_transport(
+        self,
+        creation: SourceClassEntry,
+        argument: SourceCreatedClassCapture,
+        kernel: CapturedReferenceKernel,
+        prefix: AdmittedExecutionPrefixABC,
+    ) -> None:
+        self.activation.require_class_argument_transport(creation, argument, kernel, prefix)
 
     # Body observations belong to the defining source, not the caller module.
     # The caller still owns argument capture and the native admission island.

@@ -14,6 +14,7 @@ from collections.abc import (
     Hashable,
     Iterable,
     Iterator,
+    Mapping,
     Sequence,
 )
 from dataclasses import (
@@ -3795,6 +3796,17 @@ class NativeCreationBackend(ABC, metaclass=AutoRegisterMeta):
         """
         raise ValueError("Actual native type dictionary storage remains unproved")
 
+    def root_type_dictionary_normalization(
+        self, fields: Mapping[NativeDictionaryKey, type],
+    ) -> NativeTypeDictionaryNormalization:
+        """Certified changes to the copied fields of an ordinary root heap type.
+
+        The source owner separately proves object-only bases, original successful
+        construction, no decoration and current retention/interference. Unknown
+        generated member values remain present but unproved, never initial absence.
+        """
+        raise ValueError("Native root type dictionary normalization remains unproved")
+
     def require_type_dictionary_copy(self) -> None:
         """Require type_new's fresh copy of its exact prepared dictionary.
 
@@ -4722,6 +4734,20 @@ def _fast_cpython_instructions(parent: CodeType) -> list[dis.Instruction]:
     return out
 
 
+@dataclass(frozen=True)
+class NativeTypeDictionaryNormalization:
+    """Simultaneous native changes to an admitted copy, not tagged value states.
+
+    Unmentioned copied fields retain their original value identities. The three
+    name sets describe independent changes and may all be nonempty. They neither
+    identify a runtime dictionary nor manufacture a generated descriptor value.
+    """
+
+    removed_names: frozenset[NativeDictionaryKey]
+    none_names: frozenset[NativeDictionaryKey]
+    unproved_names: frozenset[NativeDictionaryKey]
+
+
 class CPythonClassConstructionField(StrEnum):
     """Native ABI fields own their operand obligations and activation witnesses.
 
@@ -4736,6 +4762,16 @@ class CPythonClassConstructionField(StrEnum):
         namespace: NamespaceCreationEvidenceABC,
     ) -> None:
         value.require_class_construction_field(self, namespace)
+
+    def _require_qualified_name(
+        self,
+        value: CapturedReferenceResolution,
+        namespace: NamespaceCreationEvidenceABC,
+    ) -> None:
+        # type_new_set_ht_name consumes the final prepared field, not merely
+        # the compiler's original prologue value. It requires Unicode text.
+        value.require_closed()
+        value.require_native_text()
 
     def _require_documentation(
         self,
@@ -4768,6 +4804,7 @@ class CPythonClassConstructionField(StrEnum):
     SLOTS = "__slots__"
     CLASS_CELL = "__classcell__"
     CLASS_DICTIONARY_CELL = "__classdictcell__"
+    QUALIFIED_NAME = "__qualname__", _require_qualified_name
     # A lone surrogate, which no text encoding accepts. Built by chr so type checkers
     # infer str: mypy 2.3 crashes writing the literal '\ud800' to its UTF-8 cache.
     DOCUMENTATION = "__doc__", _require_documentation, chr(0xD800)
@@ -5407,6 +5444,48 @@ class CPython314CreationBackend(
 
     compiler_identity = CompilerIdentity("cpython", PythonVersion(3, 14))
     application_prelude = ()
+
+    def root_type_dictionary_normalization(
+        self, fields: Mapping[NativeDictionaryKey, type],
+    ) -> NativeTypeDictionaryNormalization:
+        """CPython3.14 type_new/Type_Ready over object, without layout/cell hooks.
+
+        type_new_alloc starts Python-visible callable slots empty; readiness fills
+        root dict/weakref getsets, doc and conditional hash, then dispatch fixup.
+        Direct C wrapper allocation does not execute the stored function bodies.
+        """
+        self.require_type_dictionary_copy()
+        for name in fields:
+            self.require_dictionary_key(name)
+            if object.__getattribute__(name, "__class__") is not str:
+                raise ValueError("Native type dictionary warning effects remain unproved")
+        for value_type in fields.values():
+            self.require_inert_class_member_type(value_type)
+        if "__module__" not in fields:
+            raise ValueError("Native type module fallback remains unproved")
+        for requirement in (
+            CPythonClassConstructionField.SLOTS,
+            CPythonClassConstructionField.CLASS_CELL,
+            CPythonClassConstructionField.CLASS_DICTIONARY_CELL,
+        ):
+            if requirement.value in fields:
+                raise ValueError("Native type layout or cell update effects remain unproved")
+        unproved_names: set[NativeDictionaryKey] = {
+            name for name in self.implicit_instance_members if name not in fields
+        }
+        none_names: set[NativeDictionaryKey] = set()
+        if "__doc__" not in fields:
+            none_names.add("__doc__")
+        if "__eq__" in fields and "__hash__" not in fields:
+            none_names.add("__hash__")
+        for name in ("__new__", "__init_subclass__", "__class_getitem__"):
+            if fields.get(name) is FunctionType:
+                unproved_names.add(name)
+        return NativeTypeDictionaryNormalization(
+            frozenset((CPythonClassConstructionField.QUALIFIED_NAME.value,)),
+            frozenset(none_names),
+            frozenset(unproved_names),
+        )
 
     call_operand_order = NativeCallOperandOrder.CALLEE_NULL
 
