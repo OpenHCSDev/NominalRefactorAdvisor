@@ -247,14 +247,18 @@ class _MidJobGcBudget:
             self._last_reclaim_rss = post_rss
             self._last_full_gc_rss = post_rss
             return
-        gc.collect(1)
         current_rss = _current_process_rss_bytes()
         if current_rss is not None and (
             self._last_full_gc_rss is None
             or current_rss - self._last_full_gc_rss >= _MID_JOB_FULL_GC_RSS_DELTA_BYTES
         ):
             gc.collect()
-            self._last_full_gc_rss = _current_process_rss_bytes()
+            release_process_heap_pages()
+            post_rss = _current_process_rss_bytes()
+            self._last_reclaim_rss = post_rss
+            self._last_full_gc_rss = post_rss
+            return
+        gc.collect(1)
         release_process_heap_pages()
         self._last_reclaim_rss = current_rss
 

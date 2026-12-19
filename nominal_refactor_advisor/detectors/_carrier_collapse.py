@@ -180,7 +180,7 @@ class CarrierCollapseCandidateDetector(
         CompactModuleClassProjectionFamily,
     )
     supports_focused_report_scope = True
-    include_return_factories: ClassVar[bool] = False
+    include_return_factories: ClassVar[bool] = True
     compact_shared_group_context_builder = staticmethod(
         CompactProductFlowRepository.from_projection_groups
     )
