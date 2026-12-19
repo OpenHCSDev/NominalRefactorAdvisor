@@ -567,6 +567,7 @@ def _find_parallel_method_contracts(
     target_filter: str,
     min_cluster: int,
     siblings: Sequence[RepositoryQueryIndex] = (),
+    locator_cache: dict[str, tuple[str, _CallableLocator]] | None = None,
 ) -> list[_ParallelMethodCluster]:
     """Track A: concrete non-dunder methods with identical signatures across disjoint MRO families."""
 
@@ -608,7 +609,7 @@ def _find_parallel_method_contracts(
                 scope_ops[site[3]].add(op)
 
     clusters: list[_ParallelMethodCluster] = []
-    method_ast_cache: dict[str, _CallableLocator] = {}
+    shared_locators = locator_cache if locator_cache is not None else {}
     for (m_name, params), entries in groups.items():
         if len(entries) < effective_min:
             continue
@@ -663,14 +664,22 @@ def _find_parallel_method_contracts(
         ]
         if len(root_entries) < effective_min:
             continue
+        if (
+            not target_leaf
+            and len({cls_rec.owner_module for cls_rec, _m, _f in root_entries}) < 2
+        ):
+            continue
 
         non_literal_entries = []
         for cls_rec, member_tup, rel_f in root_entries:
             src_p = index.module_source_path(cls_rec.owner_module)
-            loc_obj = method_ast_cache.get(src_p)
-            if loc_obj is None and src_p:
+            cached_loc = shared_locators.get(src_p) if src_p else None
+            loc_obj: _CallableLocator | None
+            if cached_loc is None and src_p:
                 loc_obj = _CallableLocator.from_source_path(src_p)
-                method_ast_cache[src_p] = loc_obj
+                shared_locators[src_p] = (rel_f, loc_obj)
+            else:
+                loc_obj = cached_loc[1] if cached_loc is not None else None
             fn_ast = loc_obj.by_qualname.get(f"{cls_rec.local_qualname}.{m_name}") if loc_obj is not None else None
             if fn_ast is not None and is_pure_literal_data_callable(fn_ast):
                 continue
@@ -945,10 +954,16 @@ def _find_parallel_motif_clusters(
     min_cluster: int,
     convergent_only: bool,
     edge_scope: type[_MotifEdgeScope],
+    profiles: Sequence[_ScopeMotifProfile] | None = None,
+    locator_cache: dict[str, tuple[str, _CallableLocator]] | None = None,
 ) -> list[_MotifClusterRow]:
     """Track B: Phase-1 inverted-index IDF motif clustering + Phase-2 caller disambiguation."""
 
-    profiles = _extract_scope_motifs(index, subtrees, min_ops=min_ops)
+    profiles = (
+        list(profiles)
+        if profiles is not None
+        else _extract_scope_motifs(index, subtrees, min_ops=min_ops)
+    )
     n_scopes = len(profiles)
     if n_scopes < 2:
         return []
@@ -1101,7 +1116,9 @@ def _find_parallel_motif_clusters(
         clustered_scopes,
         (DirectCallEdge, TypedReceiverEdge, SuperCallEdge),
     )
-    region_locator_cache: dict[str, tuple[str, _CallableLocator]] = {}
+    region_locator_cache: dict[str, tuple[str, _CallableLocator]] = (
+        locator_cache if locator_cache is not None else {}
+    )
     rows: list[_MotifClusterRow] = []
     for seed_score, member_indices in raw_clusters:
         member_profs = [profiles[idx] for idx in member_indices]
