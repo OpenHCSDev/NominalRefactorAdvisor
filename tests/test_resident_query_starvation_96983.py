@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
+from zmqruntime.messages import ProcessIdentity
 
 from nominal_refactor_advisor.heavy_run_reservations import (
     HostMemory,
@@ -195,3 +196,66 @@ def test_resident_query_bypasses_second_slot_headroom_when_diff_slot_active(
     # Lightweight ResidentQueryLane job is admitted immediately onto the second slot.
     pool.dispatch(second_query)  # type: ignore[arg-type]
     assert [job_id for job_id, _ in server.started] == ["diff-1", "query-2"]
+
+
+def test_resident_query_admitted_while_diff_audit_holds_large_reservation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """98448: heavy diff-base reservations must not starve lightweight queries when RAM is healthy."""
+    available_kib = ResidentQueryLane.min_reserve_kib + 500_000
+    _patch_memory(monkeypatch, available_kib=available_kib)
+    diff_reservation = MemoryReservation(
+        execution_id="diff-1",
+        repository="/repo",
+        owner=ProcessIdentity.current(),
+        peak_kib=2_500_000,
+        remaining_kib=2_500_000,
+        lane=ResidentDiffLane(),
+    )
+    monkeypatch.setattr(
+        HostMemoryReservations,
+        "snapshot",
+        lambda self: (diff_reservation,),
+    )
+    server = _StubServer()
+    pool = _ResidentPool(server, (_StubBackend(), _StubBackend()))  # type: ignore[arg-type]
+
+    running_diff = _StubJob(
+        job_id="diff-1",
+        admission_lane=ResidentDiffLane(),
+        memory_cost=_StubMemoryCost(forecast=200_000),
+    )
+    # Mark slot 0 active directly so we test slot 1 admission under an active heavy reservation.
+    pool._start_on_slot(pool._slots[0], running_diff)  # type: ignore[arg-type]
+    assert [job_id for job_id, _ in server.started] == ["diff-1"]
+
+    queued_query = _StubJob(
+        job_id="query-1",
+        admission_lane=ResidentQueryLane(),
+        memory_cost=_StubMemoryCost(forecast=131_072),
+    )
+    pool.dispatch(queued_query)  # type: ignore[arg-type]
+    assert [job_id for job_id, _ in server.started] == ["diff-1", "query-1"]
+
+
+def test_resident_query_still_respects_own_reserve_and_query_reservations() -> None:
+    """98448: ResidentQueryLane still accounts for concurrent query reservations and reserve floor."""
+    lane = ResidentQueryLane()
+    diff_res = MemoryReservation(
+        execution_id="diff-1",
+        repository="/repo",
+        owner=ProcessIdentity.current(),
+        peak_kib=2_500_000,
+        remaining_kib=2_500_000,
+        lane=ResidentDiffLane(),
+    )
+    query_res = MemoryReservation(
+        execution_id="query-1",
+        repository="/repo",
+        owner=ProcessIdentity.current(),
+        peak_kib=262_144,
+        remaining_kib=262_144,
+        lane=ResidentQueryLane(),
+    )
+    assert lane.reserved_growth_kib((diff_res, query_res)) == 262_144
+    assert ResidentDiffLane().reserved_growth_kib((diff_res, query_res)) == 2_762_144
