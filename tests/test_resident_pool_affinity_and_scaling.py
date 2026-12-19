@@ -43,7 +43,7 @@ def test_resident_pool_routes_distinct_worktrees_of_same_repo_to_warm_slot(
     b0 = _StubBackend("ResidentAnalyzer-0", pid=1001)
     b1 = _StubBackend("ResidentAnalyzer-1", pid=1002)
     pool = _ResidentPool(server, (b0, b1))  # type: ignore[arg-type]
-    monkeypatch.setattr(pool, "_memory_permits_job", lambda *a, **kw: True)
+    monkeypatch.setattr(pool, "_memory_admission_block", lambda *a, **kw: (None, ()))
 
     req = SimpleNamespace(caller=None)
     # Warm slot 0 on repo-A (worktree-1), warm slot 1 on repo-B (worktree-1).

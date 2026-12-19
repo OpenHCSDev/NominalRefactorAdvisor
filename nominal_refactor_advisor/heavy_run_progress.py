@@ -8,10 +8,16 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import asdict, dataclass, field
+from abc import ABC, abstractmethod
+from dataclasses import asdict, dataclass, field, fields
+from pathlib import Path
 from typing import ClassVar
 
-from nominal_refactor_advisor.heavy_run_reservations import AdmissionLane, HeavyAuditLane
+from nominal_refactor_advisor.heavy_run_reservations import (
+    AdmissionLane,
+    HeavyAuditLane,
+    ResidentDiffLane,
+)
 from nominal_refactor_advisor.resident_store import ExecutionCancelToken
 
 
@@ -107,20 +113,154 @@ class QueuedProgress(HeavyRunProgress):
         return 'Waiting for repository and host memory capacity'
 
 
+class ResidentQueueBlocker(ABC):
+    """Reason a queued resident job cannot be admitted onto an idle worker slot."""
+
+    blocker_kind: ClassVar[str]
+
+    @abstractmethod
+    def describe(self) -> str:
+        """Human-readable explanation of why admission is currently blocked."""
+
+    def _extra_summary_fields(self) -> dict[str, object]:
+        return {}
+
+    def summary_fields(self) -> dict[str, object]:
+        result: dict[str, object] = {"blocker": self.blocker_kind}
+        for field_info in fields(self):  # type: ignore[arg-type]
+            result[field_info.name] = getattr(self, field_info.name)
+        result.update(self._extra_summary_fields())
+        return result
+
+
+@dataclass(frozen=True)
+class ResidentSlotsBusyBlocker(ResidentQueueBlocker):
+    """Every resident worker slot is occupied by an active or reclaiming job."""
+
+    blocker_kind: ClassVar[str] = "slots_busy"
+
+    def describe(self) -> str:
+        return "all resident slots busy"
+
+
+@dataclass(frozen=True)
+class ResidentSecondSlotMemoryBlocker(ResidentQueueBlocker):
+    """An idle slot exists, but host available RAM is below the second-slot floor."""
+
+    blocker_kind: ClassVar[str] = "second_slot_memory_floor"
+
+    available_kib: int
+    min_available_kib: int
+
+    def describe(self) -> str:
+        return (
+            f"host available memory {self.available_kib} KiB "
+            f"below second-slot floor {self.min_available_kib} KiB"
+        )
+
+
+@dataclass(frozen=True)
+class ResidentReserveMemoryBlocker(ResidentQueueBlocker):
+    """An idle warm slot exists, but host available RAM is below the lane reserve."""
+
+    blocker_kind: ClassVar[str] = "memory_reserve"
+
+    available_kib: int
+    reserve_kib: int
+    slot_pss_kib: int
+
+    def describe(self) -> str:
+        return (
+            f"host available memory {self.available_kib} KiB "
+            f"below reserve {self.reserve_kib} KiB "
+            f"(warm slot PSS {self.slot_pss_kib} KiB)"
+        )
+
+
+@dataclass(frozen=True)
+class ResidentBudgetMemoryBlocker(ResidentQueueBlocker):
+    """An idle slot exists, but expected growth exceeds remaining host budget."""
+
+    blocker_kind: ClassVar[str] = "memory_budget"
+
+    expected_growth_kib: int
+    host_budget_kib: int
+    reserved_growth_kib: int
+
+    @property
+    def shortfall_kib(self) -> int:
+        remaining_kib = self.host_budget_kib - self.reserved_growth_kib
+        return max(0, self.expected_growth_kib - remaining_kib)
+
+    def describe(self) -> str:
+        remaining_kib = self.host_budget_kib - self.reserved_growth_kib
+        return (
+            f"expected growth {self.expected_growth_kib} KiB exceeds remaining "
+            f"host budget {remaining_kib} KiB "
+            f"(budget {self.host_budget_kib} KiB, "
+            f"reservations {self.reserved_growth_kib} KiB, "
+            f"shortfall {self.shortfall_kib} KiB)"
+        )
+
+    def _extra_summary_fields(self) -> dict[str, object]:
+        return {"shortfall_kib": self.shortfall_kib}
+
+
+@dataclass(frozen=True)
+class ResidentSlotHolder:
+    """Identity of one active operation occupying a resident slot or host reservation."""
+
+    execution_id: str
+    worker_pid: int
+    repository: str = ""
+    reclaiming: bool = False
+
+    def format_inline(self) -> str:
+        parts = [f"pid {self.worker_pid}"]
+        if self.repository:
+            repo_name = Path(self.repository).name or self.repository
+            parts.append(repo_name)
+        if self.reclaiming:
+            parts.append("reclaiming")
+        return f"{self.execution_id[:8]} ({', '.join(parts)})"
+
+    def summary(self) -> dict[str, object]:
+        return asdict(self)
+
+
 @dataclass(frozen=True)
 class ResidentQueuedProgress(QueuedProgress):
-    """Waiting for an idle single-threaded resident worker slot."""
+    """Waiting for admission onto a resident worker slot."""
 
     ahead: int
     active_workers: int
     worker_count: int
+    lane: AdmissionLane = ResidentDiffLane()
+    blocker: ResidentQueueBlocker = ResidentSlotsBusyBlocker()
+    occupying: tuple[ResidentSlotHolder, ...] = ()
 
     @property
     def description(self) -> str:
-        return (
-            f"Waiting for a resident diff-base worker "
-            f"({self.ahead} ahead; {self.active_workers}/{self.worker_count} active)"
+        base = (
+            f"Waiting for a resident worker [{self.lane.lane_name}] "
+            f"({self.ahead} ahead; {self.active_workers}/{self.worker_count} active; "
+            f"{self.blocker.describe()}"
         )
+        if self.occupying:
+            holders = ", ".join(holder.format_inline() for holder in self.occupying)
+            return f"{base}; occupying: {holders})"
+        return f"{base})"
+
+    def summary(self) -> dict[str, object]:
+        return {
+            **super().summary(),
+            "lane": self.lane.lane_name,
+            "ahead": self.ahead,
+            "active_workers": self.active_workers,
+            "worker_count": self.worker_count,
+            **self.blocker.summary_fields(),
+            "occupying": [holder.summary() for holder in self.occupying],
+        }
 
 
 @dataclass(frozen=True)
