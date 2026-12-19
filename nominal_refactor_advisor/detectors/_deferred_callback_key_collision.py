@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import re
 from collections import defaultdict
 from collections.abc import Sequence
 from functools import singledispatch
@@ -217,41 +218,23 @@ def _method_param_indices(
 
 
 @singledispatch
-def _collect_class_method_facts(
+def _collect_class_method_drains(
     _stmt: ast.AST,
     _class_name: str,
     _file_path: str,
-    _stores: list[_StoreSpec],
     _drains: list[_DrainSite],
 ) -> None:
     return
 
 
-@_collect_class_method_facts.register(ast.FunctionDef)
-@_collect_class_method_facts.register(ast.AsyncFunctionDef)
-def _collect_class_method_facts_func(
+@_collect_class_method_drains.register(ast.FunctionDef)
+@_collect_class_method_drains.register(ast.AsyncFunctionDef)
+def _collect_class_method_drains_func(
     stmt: ast.FunctionDef | ast.AsyncFunctionDef,
     class_name: str,
     file_path: str,
-    stores: list[_StoreSpec],
     drains: list[_DrainSite],
 ) -> None:
-    param_indices = _method_param_indices(stmt)
-    if param_indices:
-        found_assigns: list[tuple[str, str, str]] = []
-        for child in ast.walk(stmt):
-            _collect_store_assign(child, param_indices, found_assigns)
-        for dict_attr, key_name, cb_name in found_assigns:
-            stores.append(
-                (
-                    stmt.name,
-                    dict_attr,
-                    param_indices[key_name],
-                    key_name,
-                    param_indices[cb_name],
-                    cb_name,
-                )
-            )
     for dict_attr, drain_line in _method_drains_dict_attr(stmt):
         drains.append(
             (
@@ -266,24 +249,107 @@ def _collect_class_method_facts_func(
 
 
 @singledispatch
-def _collect_module_stores_and_drains(
-    _node: ast.AST,
-    _file_path: str,
+def _collect_class_method_stores(
+    _stmt: ast.AST,
+    _drained_attrs: frozenset[str],
     _stores: list[_StoreSpec],
-    _drains: list[_DrainSite],
 ) -> None:
     return
 
 
-@_collect_module_stores_and_drains.register(ast.ClassDef)
-def _collect_module_stores_and_drains_class(
-    node: ast.ClassDef,
-    file_path: str,
+@_collect_class_method_stores.register(ast.FunctionDef)
+@_collect_class_method_stores.register(ast.AsyncFunctionDef)
+def _collect_class_method_stores_func(
+    stmt: ast.FunctionDef | ast.AsyncFunctionDef,
+    drained_attrs: frozenset[str],
     stores: list[_StoreSpec],
-    drains: list[_DrainSite],
+) -> None:
+    param_indices = _method_param_indices(stmt)
+    if not param_indices:
+        return
+    found_assigns: list[tuple[str, str, str]] = []
+    for child in ast.walk(stmt):
+        _collect_store_assign(child, param_indices, found_assigns)
+    for dict_attr, key_name, cb_name in found_assigns:
+        if dict_attr in drained_attrs:
+            stores.append(
+                (
+                    stmt.name,
+                    dict_attr,
+                    param_indices[key_name],
+                    key_name,
+                    param_indices[cb_name],
+                    cb_name,
+                )
+            )
+
+
+@singledispatch
+def _collect_class_defs_from_stmt(
+    _node: ast.AST,
+    _out: list[ast.ClassDef],
+) -> None:
+    return
+
+
+@_collect_class_defs_from_stmt.register(ast.ClassDef)
+def _collect_class_defs_from_class(
+    node: ast.ClassDef,
+    out: list[ast.ClassDef],
+) -> None:
+    out.append(node)
+    for stmt in node.body:
+        _collect_class_defs_from_stmt(stmt, out)
+
+
+@_collect_class_defs_from_stmt.register(ast.FunctionDef)
+@_collect_class_defs_from_stmt.register(ast.AsyncFunctionDef)
+@_collect_class_defs_from_stmt.register(ast.With)
+@_collect_class_defs_from_stmt.register(ast.AsyncWith)
+def _collect_class_defs_from_body(
+    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.With | ast.AsyncWith,
+    out: list[ast.ClassDef],
 ) -> None:
     for stmt in node.body:
-        _collect_class_method_facts(stmt, node.name, file_path, stores, drains)
+        _collect_class_defs_from_stmt(stmt, out)
+
+
+@_collect_class_defs_from_stmt.register(ast.If)
+@_collect_class_defs_from_stmt.register(ast.For)
+@_collect_class_defs_from_stmt.register(ast.AsyncFor)
+@_collect_class_defs_from_stmt.register(ast.While)
+def _collect_class_defs_from_branched(
+    node: ast.If | ast.For | ast.AsyncFor | ast.While,
+    out: list[ast.ClassDef],
+) -> None:
+    for stmt in node.body:
+        _collect_class_defs_from_stmt(stmt, out)
+    for stmt in node.orelse:
+        _collect_class_defs_from_stmt(stmt, out)
+
+
+@_collect_class_defs_from_stmt.register(ast.Try)
+@_collect_class_defs_from_stmt.register(ast.TryStar)
+def _collect_class_defs_from_try(
+    node: ast.Try | ast.TryStar,
+    out: list[ast.ClassDef],
+) -> None:
+    for stmt in node.body:
+        _collect_class_defs_from_stmt(stmt, out)
+    for handler in node.handlers:
+        for stmt in handler.body:
+            _collect_class_defs_from_stmt(stmt, out)
+    for stmt in node.orelse:
+        _collect_class_defs_from_stmt(stmt, out)
+    for stmt in node.finalbody:
+        _collect_class_defs_from_stmt(stmt, out)
+
+
+def _iter_class_defs_in_stmts(stmts: list[ast.stmt]) -> list[ast.ClassDef]:
+    classes: list[ast.ClassDef] = []
+    for stmt in stmts:
+        _collect_class_defs_from_stmt(stmt, classes)
+    return classes
 
 
 def _arg_for_param(call: ast.Call, arg_idx: int, param_name: str) -> ast.expr | None:
@@ -387,24 +453,53 @@ def _visit_producer_stmt_func(
         _collect_producer_calls(child, next_scope, file_path, stores_by_method, out)
 
 
+_DRAIN_CALL_RE = re.compile(r"\bself\s*\.\s*[A-Za-z_]\w*\s*\.\s*(?:values|items)\s*\(")
+
+
 def _collect_collisions(
     modules: ParsedModuleSet,
 ) -> list[tuple[str, str, str, tuple[SourceLocation, ...], tuple[SourceLocation, ...]]]:
-    stores: list[_StoreSpec] = []
     drains: list[_DrainSite] = []
     for mod in modules:
+        source = mod.source
+        if "class " not in source or _DRAIN_CALL_RE.search(source) is None:
+            continue
+        was_parsed = "module" in mod.__dict__
         file_path = str(mod.path)
-        for child in ast.walk(mod.module):
-            _collect_module_stores_and_drains(child, file_path, stores, drains)
+        for cls_node in _iter_class_defs_in_stmts(mod.module.body):
+            for stmt in cls_node.body:
+                _collect_class_method_drains(stmt, cls_node.name, file_path, drains)
+        if not was_parsed:
+            mod.release_transient_ast_caches()
+
+    if not drains:
+        return []
 
     drains_by_attr: dict[str, list[SourceLocation]] = defaultdict(list)
     for dict_attr, loc in drains:
         drains_by_attr[dict_attr].append(loc)
+    drained_attrs = frozenset(drains_by_attr)
+    store_attr_re = re.compile(
+        r"\bself\s*\.\s*(?:"
+        + "|".join(re.escape(attr) for attr in sorted(drained_attrs))
+        + r")\s*\["
+    )
+
+    stores: list[_StoreSpec] = []
+    for mod in modules:
+        source = mod.source
+        if "class " not in source or store_attr_re.search(source) is None:
+            continue
+        was_parsed = "module" in mod.__dict__
+        for cls_node in _iter_class_defs_in_stmts(mod.module.body):
+            for stmt in cls_node.body:
+                _collect_class_method_stores(stmt, drained_attrs, stores)
+        if not was_parsed:
+            mod.release_transient_ast_caches()
 
     stores_by_method: dict[str, list[_StoreSpec]] = defaultdict(list)
     for store in stores:
-        if store[1] in drains_by_attr:
-            stores_by_method[store[0]].append(store)
+        stores_by_method[store[0]].append(store)
 
     if not stores_by_method:
         return []
@@ -412,11 +507,21 @@ def _collect_collisions(
     frozen_stores = {
         method: tuple(items) for method, items in stores_by_method.items()
     }
+    producer_call_re = re.compile(
+        r"\b(?:"
+        + "|".join(re.escape(name) for name in sorted(frozen_stores))
+        + r")\s*\("
+    )
     producers: list[_ProducerSite] = []
     for mod in modules:
+        if producer_call_re.search(mod.source) is None:
+            continue
+        was_parsed = "module" in mod.__dict__
         _walk_producers_in_block(
             mod.module.body, "", str(mod.path), frozen_stores, producers
         )
+        if not was_parsed:
+            mod.release_transient_ast_caches()
 
     by_key: dict[tuple[str, str], list[SourceLocation]] = defaultdict(list)
     for method_name, key_literal, loc in producers:

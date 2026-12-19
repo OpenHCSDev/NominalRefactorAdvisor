@@ -217,6 +217,40 @@ def _collect_missing_module_families(
 _PREWARM_TRIM_INTERVAL = 128
 _PREWARM_FORK_WAVE_SIZE = 128
 _WORKER_TRANSIENT_AST_MODULE_LIMIT = 128
+_MID_JOB_FULL_GC_RSS_DELTA_BYTES = 48 * 1024 * 1024
+
+
+def _current_process_rss_bytes() -> int | None:
+    try:
+        statm = Path("/proc/self/statm").read_text(encoding="ascii").split()
+        if len(statm) >= 2:
+            return int(statm[1]) * os.sysconf("SC_PAGE_SIZE")
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+class _MidJobGcBudget:
+    """Throttle full gen-2 GC inside detector loops while preserving peak-RSS bounds."""
+
+    def __init__(self) -> None:
+        self._last_full_gc_rss = _current_process_rss_bytes()
+
+    def reclaim(self, *, force_full: bool = False) -> None:
+        if force_full:
+            gc.collect()
+            release_process_heap_pages()
+            self._last_full_gc_rss = _current_process_rss_bytes()
+            return
+        gc.collect(1)
+        current_rss = _current_process_rss_bytes()
+        if current_rss is not None and (
+            self._last_full_gc_rss is None
+            or current_rss - self._last_full_gc_rss >= _MID_JOB_FULL_GC_RSS_DELTA_BYTES
+        ):
+            gc.collect()
+            self._last_full_gc_rss = _current_process_rss_bytes()
+        release_process_heap_pages()
 
 
 def _trim_worker_transient_ast_caches(
@@ -6344,6 +6378,7 @@ class IncrementalAnalysisCacheResolver:
                         list[RefactorFinding],
                     ]
                 ]:
+                    focused_fork_gc = _MidJobGcBudget()
                     batch_out: list[
                         tuple[
                             type[IssueDetector],
@@ -6370,14 +6405,12 @@ class IncrementalAnalysisCacheResolver:
                         if large_repo and _trim_worker_transient_ast_caches(
                             module_context.modules
                         ):
-                            gc.collect()
-                            release_process_heap_pages()
+                            focused_fork_gc.reclaim()
                     if large_repo and _trim_worker_transient_ast_caches(
                         module_context.modules,
                         min_parsed_modules=1,
                     ):
-                        gc.collect()
-                        release_process_heap_pages()
+                        focused_fork_gc.reclaim(force_full=True)
                     return batch_out
 
                 StructuralProgress(
@@ -6419,6 +6452,7 @@ class IncrementalAnalysisCacheResolver:
                     lambda item: item[0],
                     pinned_focused_families,
                 )
+                serial_focused_gc = _MidJobGcBudget()
                 last_progress_at = time.monotonic()
                 total_focused = len(parallel_focused)
                 large_repo = len(self._modules.modules) >= 128
@@ -6458,14 +6492,12 @@ class IncrementalAnalysisCacheResolver:
                             bool(retiring)
                             or _trim_worker_transient_ast_caches(self._modules.modules)
                         ):
-                            gc.collect()
-                            release_process_heap_pages()
+                            serial_focused_gc.reclaim()
                     if large_repo and _trim_worker_transient_ast_caches(
                         self._modules.modules,
                         min_parsed_modules=1,
                     ):
-                        gc.collect()
-                        release_process_heap_pages()
+                        serial_focused_gc.reclaim(force_full=True)
                 _run_serial_focused()
                 focused_results.extend(serial_results)
             self._family_projection_signatures.clear_misses()
@@ -6986,6 +7018,7 @@ class IncrementalAnalysisCacheResolver:
                         bool,
                     ]
                 ] = []
+                ctx_fork_gc = _MidJobGcBudget()
                 for batch_idx, entry in enumerate(batch, start=1):
                     batch_out.append(
                         _evaluate_contextual_global_entry_readonly(
@@ -6999,14 +7032,12 @@ class IncrementalAnalysisCacheResolver:
                     if large_repo_ctx and _trim_worker_transient_ast_caches(
                         module_context.modules
                     ):
-                        gc.collect()
-                        release_process_heap_pages()
+                        ctx_fork_gc.reclaim()
                 if large_repo_ctx and _trim_worker_transient_ast_caches(
                     module_context.modules,
                     min_parsed_modules=1,
                 ):
-                    gc.collect()
-                    release_process_heap_pages()
+                    ctx_fork_gc.reclaim(force_full=True)
                 return batch_out
 
             StructuralProgress(
@@ -7043,6 +7074,7 @@ class IncrementalAnalysisCacheResolver:
                 StructuralProgress(
                     f"Running contextual global detectors ({len(ordered_parallel)} detectors)"
                 ).publish()
+            ctx_serial_gc = _MidJobGcBudget()
             last_progress_at = time.monotonic()
             total_ctx = len(ordered_parallel)
             for idx, entry in enumerate(ordered_parallel):
@@ -7069,14 +7101,12 @@ class IncrementalAnalysisCacheResolver:
                         self._modules.modules,
                         min_parsed_modules=1,
                     )
-                    gc.collect()
-                    release_process_heap_pages()
+                    ctx_serial_gc.reclaim()
             if len(self._modules.modules) >= 128 and _trim_worker_transient_ast_caches(
                 self._modules.modules,
                 min_parsed_modules=1,
             ):
-                gc.collect()
-                release_process_heap_pages()
+                ctx_serial_gc.reclaim(force_full=True)
 
         for entry in serial_entries:
             ExecutionCancelToken.check("contextual_global_serial")
