@@ -481,8 +481,13 @@ class _ModuleSummaries:
             for preparation in preparations
             for request in preparation.pending()
         }
+        scope_hint = (
+            " (for a known file, pass --root <file.py> to compile 1 module)"
+            if len(preparations) > 1 and len(requests) >= 50
+            else ""
+        )
         CliProgress.phase(
-            f"Summaries: {len(preparations)} modules; {len(requests)} need compilation"
+            f"Summaries: {len(preparations)} modules; {len(requests)} need compilation{scope_hint}"
         )
         if not requests:
             return {}, ()
