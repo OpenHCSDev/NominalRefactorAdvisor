@@ -22,7 +22,7 @@ from nominal_refactor_advisor.runtime_layout import RuntimeLayout, RuntimeRef
 
 
 class _CliQueryModule(Protocol):
-    def run_query_argv(self, argv: Sequence[str]) -> int: ...
+    def run_query_argv(self, argv: Sequence[str], *, use_heavy_run: bool = False) -> int: ...
 
 
 class _CliVerifyModule(Protocol):
@@ -82,7 +82,7 @@ class _QuerySubcommand(_FastSubcommand):
     @staticmethod
     def run(argv: Sequence[str]) -> int:
         module = cast(_CliQueryModule, import_module(f"{__package__}.query"))
-        return module.run_query_argv(tuple(argv))
+        return module.run_query_argv(tuple(argv), use_heavy_run=True)
 
 
 class _VerifySubcommand(_FastSubcommand):
