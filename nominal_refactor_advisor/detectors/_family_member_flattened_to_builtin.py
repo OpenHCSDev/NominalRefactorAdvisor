@@ -579,10 +579,9 @@ class FamilyMemberFlattenedToBuiltinDetector(CompactClassIndexMultiProjectionDet
 
         if needed_class_tokens:
             attr_pattern = re.compile(
-                r"(?:^[ \t]+|class\b[^\n]*:\s*)(?:"
+                r"(?:(?<=[ \t])|class\b[^\n]*:\s*)(?:"
                 + "|".join(re.escape(tok) for tok in sorted(needed_class_tokens))
-                + r")\s*[:=]",
-                re.MULTILINE,
+                + r")\s*[:=]"
             )
             for mod_name, source in sources_by_mod.items():
                 if (
