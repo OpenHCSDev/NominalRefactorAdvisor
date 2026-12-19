@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import os
+import tokenize
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -246,6 +248,51 @@ def _eligible_carry_forward_detectors(
     return tuple(eligible)
 
 
+def carry_forward_formatting_hash(source: str) -> str:
+    """Hash lexical structure while tolerating top-level comment and blank-line shifts.
+
+    Preserves exact column offsets, multi-line token spans, and relative line
+    deltas inside indented blocks so function/class line-span heuristics remain
+    exact while top-of-file or between-definition comments and blank lines hash
+    identically.
+    """
+
+    digest = hashlib.blake2s(digest_size=16)
+    ignored_types = {
+        tokenize.COMMENT,
+        tokenize.NL,
+        tokenize.ENDMARKER,
+        tokenize.ENCODING,
+    }
+    indent_depth = 0
+    prev_end_line: int | None = None
+    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+        if token.type in ignored_types:
+            continue
+        if token.type == tokenize.INDENT:
+            indent_depth += 1
+            payload = f"{token.type}:{len(token.string)}:{token.string}".encode()
+        elif token.type == tokenize.DEDENT:
+            indent_depth = max(0, indent_depth - 1)
+            payload = f"{token.type}:".encode()
+        else:
+            line_delta = (
+                token.start[0] - prev_end_line
+                if indent_depth > 0 and prev_end_line is not None
+                else 0
+            )
+            line_span = token.end[0] - token.start[0]
+            payload = (
+                f"{token.type}:{line_delta}:{token.start[1]}:"
+                f"{line_span}:{token.end[1]}:{len(token.string)}:"
+                f"{token.string}"
+            ).encode()
+            prev_end_line = token.end[0]
+        digest.update(len(payload).to_bytes(8, byteorder="big"))
+        digest.update(payload)
+    return digest.hexdigest()
+
+
 def _family_items_match_across_diff(
     family: type[CollectedFamily],
     differing_pairs: Sequence[tuple[ParsedModule | None, ParsedModule | None]],
@@ -308,7 +355,11 @@ def carry_forward_pure_compact_detector_findings(
             continue
         if source_module.has_same_source_identity(target_module):
             continue
-        if source_module.semantic_hash == target_module.semantic_hash:
+        if (
+            source_module.semantic_hash == target_module.semantic_hash
+            or carry_forward_formatting_hash(source_module.source)
+            == carry_forward_formatting_hash(target_module.source)
+        ):
             formatting_only_list.append((source_module, target_module))
             continue
         semantic_differing_list.append((source_module, target_module))
@@ -323,15 +374,6 @@ def carry_forward_pure_compact_detector_findings(
             for family in detector_families
         )
     )
-    if semantic_differing_pairs and families:
-        diff_modules = tuple(
-            module
-            for pair in semantic_differing_pairs
-            for module in pair
-            if module is not None
-        )
-        if diff_modules:
-            CollectedFamilyCacheContext.preload_families_batches(diff_modules, families)
     target_semantic_pairs = tuple(
         pair
         for pair in semantic_differing_pairs
@@ -341,6 +383,35 @@ def carry_forward_pure_compact_detector_findings(
             for module in pair
         )
     )
+    report_local_families = frozenset(
+        family for family in families if family.focused_report_local_only
+    )
+    if semantic_differing_pairs and families:
+        repo_wide_families = tuple(
+            family for family in families if family not in report_local_families
+        )
+        if repo_wide_families:
+            diff_modules = tuple(
+                module
+                for pair in semantic_differing_pairs
+                for module in pair
+                if module is not None
+            )
+            if diff_modules:
+                CollectedFamilyCacheContext.preload_families_batches(
+                    diff_modules, repo_wide_families
+                )
+        if report_local_families and target_semantic_pairs:
+            target_diff_modules = tuple(
+                module
+                for pair in target_semantic_pairs
+                for module in pair
+                if module is not None
+            )
+            if target_diff_modules:
+                CollectedFamilyCacheContext.preload_families_batches(
+                    target_diff_modules, tuple(report_local_families)
+                )
     semantic_clean_families = (
         frozenset(families)
         if not semantic_differing_pairs
@@ -350,7 +421,7 @@ def carry_forward_pure_compact_detector_findings(
             if _family_items_match_across_diff(
                 family,
                 target_semantic_pairs
-                if family.focused_report_local_only
+                if family in report_local_families
                 else semantic_differing_pairs,
             )
         )
