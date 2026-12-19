@@ -825,10 +825,11 @@ class _RewriteToFactoryCtor(_CalleeCtorRewrite):
 
 
 def _is_in_annotation_or_type_check(node: ast.AST, parents: AstParentIndex) -> bool:
-    """True when `node` sits inside a type annotation or the 2nd arg of `isinstance`/`issubclass`."""
+    """True when `node` sits inside a type annotation, generic base type argument, or type check."""
 
     child: ast.AST = node
     parent = parents.get(child)
+    in_subscript_slice = False
     while parent is not None:
         match parent:
             case ast.AnnAssign(annotation=ann) if ann is child:
@@ -846,9 +847,41 @@ def _is_in_annotation_or_type_check(node: ast.AST, parents: AstParentIndex) -> b
                 args=[_, second],
             ) if second is child:
                 return True
+            case ast.Call(
+                func=ast.Name(id="cast") | ast.Attribute(attr="cast"),
+                args=[first, _],
+            ) if first is child:
+                return True
+            case ast.Subscript(slice=sl) if sl is child:
+                in_subscript_slice = True
+            case ast.ClassDef(bases=bases) if in_subscript_slice and any(
+                base is child for base in bases
+            ):
+                return True
         child = parent
         parent = parents.get(child)
     return False
+
+
+def _class_attribute_binding_label(
+    node: ast.AST,
+    parents: AstParentIndex,
+) -> str | None:
+    """Return `Owner.attr` when `node` is directly bound to a class attribute (e.g. `record_type = Record`)."""
+
+    parent = parents.get(node)
+    attr_name: str | None = None
+    match parent:
+        case ast.Assign(targets=[ast.Name(id=name)], value=val) if val is node:
+            attr_name = name
+        case ast.AnnAssign(target=ast.Name(id=name), value=val) if val is node:
+            attr_name = name
+    if attr_name is None or parent is None:
+        return None
+    owner = parents.get(parent)
+    if isinstance(owner, ast.ClassDef):
+        return f"{owner.name}.{attr_name}"
+    return None
 
 
 def _replace_call_mutates_predicate_fields(
@@ -985,6 +1018,15 @@ def _collect_closed_constructions(
                         NeededInput.PROOF,
                     )
                 continue
+            binding_label = _class_attribute_binding_label(node, node_index.parents)
+            if binding_label is not None:
+                raise NeedsInput(
+                    f"{mod.file_path}:{node.lineno} binds `{record_target.qualname}` on "
+                    f"`{binding_label}`; construction sites are not closed — bind a consumer-owned "
+                    f"`{record_target.qualname}` subtype on `{binding_label}` (and any matching "
+                    "generic base/accumulator type) and move the consumer policy onto that subtype",
+                    NeededInput.PROOF,
+                )
             raise NeedsInput(
                 f"{mod.file_path}:{node.lineno} references `{record_target.qualname}` as a value; construction sites are not closed",
                 NeededInput.PROOF,
