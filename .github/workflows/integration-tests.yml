@@ -41,9 +41,6 @@ jobs:
           restore-keys: |
             nra-cache-${{ runner.os }}-py${{ matrix.python-version }}-
 
-      - name: Query NRA's own class graph
-        run: nra query mro RefactorRecipeOperation .
-
       - name: Install an isolated runtime and round-trip its MCP gateway
         run: |
           runtime_home="$RUNNER_TEMP/nra-mcp"
@@ -67,6 +64,10 @@ jobs:
           assert not call.get("isError") and "SinksQueryVerb" in text, text[:600]
           print(f"nra-mcp round trip: {len(tools)} tools, mro QueryVerb {len(text)} chars")
           PY
+
+      - name: Query NRA's own class graph
+        run: >-
+          "$RUNNER_TEMP/nra-mcp/bin/nra" query mro RefactorRecipeOperation .
 
       - name: Plan a whole-module move on NRA itself
         run: >-
