@@ -35,14 +35,16 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property, lru_cache
-from typing import ClassVar
+from typing import ClassVar, Self, cast
 
 from nominal_refactor_advisor.ast_field_decoders import (
     declared_annotations,
     variadic_parameters,
 )
-from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
-from nominal_refactor_advisor.resident_store import sheddable_lru_cache
+from nominal_refactor_advisor.ast_projection import (
+    ExpressionReference,
+    ShallowAstNodeProbe,
+)
 from nominal_refactor_advisor.ast_tools import (
     AstParentIndex,
     CollectedFamily,
@@ -53,7 +55,6 @@ from nominal_refactor_advisor.ast_tools import (
     collect_family_items,
     suspend_cyclic_gc,
 )
-from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection
 from nominal_refactor_advisor.class_index import (
     ClassMemberAnswersABC,
     CompactAnnotatedFunctionReturn,
@@ -69,12 +70,15 @@ from nominal_refactor_advisor.class_index import (
     CompactUnannotatedCallable,
     _module_type_aliases,
     _module_type_variable_names,
-    native_identity,
     build_compact_class_family_index,
     import_aliases_map,
     is_nominal_non_protocol_class,
+    native_identity,
 )
 from nominal_refactor_advisor.class_syntax_facets import CompactClassMemberDeclaration
+from nominal_refactor_advisor.declared_family import ForeignAdapter
+from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection
+from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 from nominal_refactor_advisor.typeshed_stubs import (
     AnswerT,
     StubAnswers,
@@ -182,6 +186,17 @@ class DeclaredType(ABC):
     def class_symbols(self) -> tuple[str, ...]:
         """The scanned classes a value of this type is an instance of: none unless a class."""
         return ()
+
+    def carried_types(self) -> tuple[DeclaredType, ...]:
+        """Value types contained in a declared collection, without merging them."""
+        return ()
+
+    def carried_class_symbols(self) -> tuple[str, ...]:
+        """Classes exposed by this value, including nested collection contents."""
+        return (
+            *self.class_symbols(),
+            *(symbol for item in self.carried_types() for symbol in item.carried_class_symbols()),
+        )
 
     def class_object(self) -> DeclaredType:
         """`type[T]` for this T: the class object, when T is one scanned class."""
@@ -442,6 +457,9 @@ class DeclaredCollection(_DeclaredContainerType, _SelfSlicingDeclaredType):
     item: DeclaredType
     container: ContainerClass
 
+    def carried_types(self) -> tuple[DeclaredType, ...]:
+        return (self.item,)
+
     def element(self, typing: DeclaredReceiverTyping) -> DeclaredType:
         return self.item
 
@@ -468,6 +486,9 @@ class DeclaredTuple(DeclaredType):
     """`tuple[A, B, ...]` with one declared type per position."""
 
     items: tuple[DeclaredType, ...]
+
+    def carried_types(self) -> tuple[DeclaredType, ...]:
+        return self.items
 
     def element(self, typing: DeclaredReceiverTyping) -> DeclaredType:
         return typing.joined(self.items)
@@ -510,6 +531,9 @@ class DeclaredMapping(_DeclaredContainerType):
     key: DeclaredType
     value: DeclaredType
     container: ContainerClass
+
+    def carried_types(self) -> tuple[DeclaredType, ...]:
+        return self.key, self.value
 
     def element(self, typing: DeclaredReceiverTyping) -> DeclaredType:
         return self.key
@@ -2199,6 +2223,27 @@ class ReceiverRoot(ABC):
         """Linearized concrete receiver paths represented by this root plus `trailing_steps`."""
         return (ReceiverPath(self, trailing_steps),)
 
+    def qualified_reference(self, typing: DeclaredReceiverTyping) -> str:
+        return ""
+
+    def reference_name(self) -> str:
+        return ""
+
+    def reference_visible_from(self, module: str, uncertain: frozenset[str]) -> bool:
+        return True
+
+    def carried_parts(self) -> tuple[ReceiverPath, ...]:
+        """Component values held by a literal container before a type join."""
+        return ()
+
+    def carried_paths(self, path: ReceiverPath) -> tuple[ReceiverPath, ...]:
+        if path.steps:
+            return (path,)
+        return (
+            path,
+            *(value for part in self.carried_parts() for value in part.carried_paths()),
+        )
+
     def called_holder_symbols(self, typing: DeclaredReceiverTyping) -> tuple[str, ...]:
         """Scanned class symbols whose method/classmethod call forms this root."""
         del typing
@@ -2294,6 +2339,15 @@ class ReferenceRoot(ReceiverRoot):
 
     def declared(self, typing: DeclaredReceiverTyping) -> DeclaredType:
         return typing.reference(self.module_name, self.parts)
+
+    def qualified_reference(self, typing: DeclaredReceiverTyping) -> str:
+        return typing.qualified(self.module_name, self.parts)
+
+    def reference_name(self) -> str:
+        return self.parts[-1]
+
+    def reference_visible_from(self, module: str, uncertain: frozenset[str]) -> bool:
+        return self.module_name != module or self.parts[0] not in uncertain
 
     def attribute_of(self, path: ReceiverPath, name: str) -> ReceiverPath:
         if path.steps:
@@ -2399,10 +2453,26 @@ class UnionRoot(ReceiverRoot):
 
 
 @dataclass(frozen=True)
+class MappingItemsRoot(ReceiverRoot):
+    """Dictionary display components, without claiming a homogeneous type."""
+
+    parts: tuple[ReceiverPath, ...]
+
+    def carried_parts(self) -> tuple[ReceiverPath, ...]:
+        return self.parts
+
+    def declared(self, typing: DeclaredReceiverTyping) -> DeclaredType:
+        return UndeclaredType("dictionary display key/value types are not projected")
+
+
+@dataclass(frozen=True)
 class TupleDisplayRoot(ReceiverRoot):
     """`(a, b)`: a tuple with each position's own type."""
 
     items: tuple[ReceiverPath, ...]
+
+    def carried_parts(self) -> tuple[ReceiverPath, ...]:
+        return self.items
 
     def declared(self, typing: DeclaredReceiverTyping) -> DeclaredType:
         return DeclaredTuple(tuple(item.declared(typing) for item in self.items))
@@ -2414,6 +2484,9 @@ class CollectionDisplayRoot(ReceiverRoot):
 
     elements: tuple[ReceiverPath, ...]
     container: ContainerClass
+
+    def carried_parts(self) -> tuple[ReceiverPath, ...]:
+        return self.elements
 
     def declared(self, typing: DeclaredReceiverTyping) -> DeclaredType:
         return DeclaredCollection(
@@ -2438,6 +2511,9 @@ class MappingDisplayRoot(ReceiverRoot):
 
     key: ReceiverPath
     value: ReceiverPath
+
+    def carried_parts(self) -> tuple[ReceiverPath, ...]:
+        return self.key, self.value
 
     def declared(self, typing: DeclaredReceiverTyping) -> DeclaredType:
         return DeclaredMapping(
@@ -2612,6 +2688,23 @@ class ReceiverPath:
             declared = step.applied(declared, typing)
         return declared
 
+    def qualified_reference(self, typing: DeclaredReceiverTyping) -> str:
+        return "" if self.steps else self.root.qualified_reference(typing)
+
+    def reference_name(self) -> str:
+        return "" if self.steps else self.root.reference_name()
+
+    def reference_visible_from(self, module: str, uncertain: frozenset[str]) -> bool:
+        return not self.steps and self.root.reference_visible_from(module, uncertain)
+
+    def carried_paths(self) -> tuple[ReceiverPath, ...]:
+        """Keep concrete container components when heterogeneous joins are unknown."""
+        return tuple(
+            value
+            for branch in self.branch_paths_with()
+            for value in branch.root.carried_paths(branch)
+        )
+
     def branch_paths_with(
         self, trailing_steps: tuple[ReceiverStep, ...] = ()
     ) -> tuple[ReceiverPath, ...]:
@@ -2762,6 +2855,43 @@ class _StoreOrDelContextProbe(ShallowAstNodeProbe):
         self.is_binding = True
 
 
+class AssignmentScopeReference(ForeignAdapter):
+    """The assignment contract of one foreign lexical scope."""
+
+    __registry_key__ = "adapts"
+
+    @classmethod
+    def decoded(cls, node: object) -> Self:
+        return cast(Self, super().decoded(node))
+
+    def admits_local_target(self, builder: ReceiverPathBuilder, reference: ExpressionReference) -> bool:
+        return False
+
+
+class FunctionAssignmentScope(AssignmentScopeReference):
+    adapts: ClassVar[type[ast.AST]] = ast.FunctionDef
+    node: FunctionNode
+
+    def admits_local_target(self, builder: ReceiverPathBuilder, reference: ExpressionReference) -> bool:
+        _bindings, _bound, external, _parameters = builder._function_scope_facts(self.node)
+        return reference.binds_in_local_scope(external)
+
+
+class AsyncFunctionAssignmentScope(FunctionAssignmentScope):
+    adapts = ast.AsyncFunctionDef
+
+
+class LambdaAssignmentScope(AssignmentScopeReference):
+    adapts = ast.Lambda
+
+    def admits_local_target(self, builder: ReceiverPathBuilder, reference: ExpressionReference) -> bool:
+        return reference.binds_in_local_scope(frozenset())
+
+
+class ExternalAssignmentScope(AssignmentScopeReference):
+    adapts = object
+
+
 @dataclass
 class ReceiverPathBuilder:
     """Builds receiver paths for the expressions of one module.
@@ -2865,6 +2995,12 @@ class ReceiverPathBuilder:
         return self._path(expression, frozenset())
 
     def _path(self, expression: ast.expr, pending: Pending) -> ReceiverPath:
+        reference = ExpressionReference.decoded(expression)
+        mapping_items = reference.mapping_items
+        if mapping_items is not None:
+            return ReceiverPath(MappingItemsRoot(tuple(self._path(item, pending) for item in mapping_items)))
+        if selected_values := reference.selected_values:
+            return ReceiverPath(UnionRoot(tuple(self._path(value, pending) for value in selected_values)))
         match expression:
             case ast.Name(id=name):
                 return self._name(expression, name, pending)
@@ -3028,6 +3164,15 @@ class ReceiverPathBuilder:
             trail.append(current)
             current = self.parents.get(current)
         yield self.module
+
+    def assignment_targets_are_local(self, targets: Sequence[ast.expr]) -> bool:
+        """Prove storage remains in the executing function's own bindings."""
+        return all(
+            AssignmentScopeReference.decoded(next(self.scopes(target))).admits_local_target(
+                self, ExpressionReference.decoded(target),
+            )
+            for target in targets
+        )
 
     def _name(self, node: ast.Name, name: str, pending: Pending) -> ReceiverPath:
         for scope in self.scopes(node):

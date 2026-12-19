@@ -20,9 +20,18 @@ from __future__ import annotations
 import ast
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from nominal_refactor_advisor.ast_field_decoders import (
+    PositionedAstNode,
+    declared_annotations,
+    end_column_offsets,
+    end_line_numbers,
+    optional_values,
+    variadic_parameters,
+)
+from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
 from nominal_refactor_advisor.codemod_payload import (
     PayloadRecordArrayValueCodec,
     codemod_payload_field,
@@ -30,8 +39,15 @@ from nominal_refactor_advisor.codemod_payload import (
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit
+from nominal_refactor_advisor.codemod_source_edits import (
+    NominalSourceEdit,
+    SourceSpanEdit,
+)
 from nominal_refactor_advisor.declared_family import DeclaredFamily
+from nominal_refactor_advisor.declared_receivers import (
+    DeclaredInstance,
+    DeclaredReceiverTyping,
+)
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import QueryClassRecord
@@ -55,11 +71,11 @@ from nominal_refactor_advisor.refactors.hollow_enum_collapse import (
     _extract_affix_keyword,
 )
 from nominal_refactor_advisor.refactors.horizontal_collapse import (
-    _all_mro_non_init_method_names,
-    _CollapsedClassTarget,
     _active_targets_in_module,
+    _all_mro_non_init_method_names,
     _annotation_is_classvar_or_initvar,
     _coalesce_line_span_edits,
+    _CollapsedClassTarget,
     _dataclass_field_is_kw_only,
     _dataclass_params_for_class,
     _dataclass_rhs_flags,
@@ -74,15 +90,7 @@ from nominal_refactor_advisor.refactors.horizontal_collapse import (
     _source_segment_single_line,
     _TextSpanEdit,
 )
-from nominal_refactor_advisor.ast_field_decoders import (
-    PositionedAstNode,
-    declared_annotations,
-    end_column_offsets,
-    end_line_numbers,
-    optional_values,
-    variadic_parameters,
-)
-from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.refactors.record_contracts import RecordContractIndex
 
 _MAX_STATEFUL_LEAF_EXTRA_FIELDS = 2
 _MAX_ABSORBABLE_DTO_OPTIONAL_FIELDS = 2
@@ -120,6 +128,22 @@ class _DataclassFieldDecl:
     source_line: str = ""
     source_module_path: str = ""
     source_expr_nodes: tuple[ast.AST, ...] = ()
+
+    def constructor_contract(self) -> tuple[bool, str, bool]:
+        return self.has_default, self.default_src, self.kw_only
+
+    def require_initializer_identity(self) -> None:
+        if not self.default_src:
+            return
+        try:
+            value = ast.literal_eval(self.default_src)
+            hash(value)
+        except (ValueError, TypeError) as error:
+            raise NeedsInput(
+                f"Field `{self.name}` needs the identity and descriptor/default "
+                "protocol of its initializer; equal source spelling is not a proof.",
+                NeededInput.PROOF,
+            ) from error
 
 
 @dataclass(frozen=True, slots=True)
@@ -642,22 +666,6 @@ def _class_is_frozen_dataclass(cls_node: ast.ClassDef) -> bool:
     return False
 
 
-def _widen_optional_annotation(ann_src: str, normalized_type: str) -> str:
-    """Widen `T` to `T | None` without introducing `Any` or duplicate `None`."""
-    stripped = ann_src.strip()
-    if "None" in normalized_type.split("|"):
-        return stripped
-    if stripped.endswith("| None") or stripped.startswith("Optional["):
-        return stripped
-    if len(stripped) >= 2 and stripped[0] in ("'", '"'):
-        if stripped[-1] == stripped[0]:
-            inner = stripped[1:-1].strip()
-            if inner.endswith("| None"):
-                return stripped
-            return f"{stripped[0]}{inner} | None{stripped[0]}"
-    return f"{stripped} | None"
-
-
 def _simple_subject_expr(expr: ast.expr) -> bool:
     """Return True when `expr` is a side-effect-free Name or Attribute chain."""
     visitor = _SimpleSubjectVisitor()
@@ -752,15 +760,30 @@ def _validate_stateful_leaf_family(
     if kw_refusal:
         raise NeedsInput(f"`{base.qualname}` {kw_refusal}", NeededInput.PROOF)
 
-    # Check base MRO for blocking `__subclasses__` or `__init_subclass__` (except DeclaredFamily).
-    try:
-        base_mro = snapshot.class_overlap_verdicts.linearized(base.symbol)
-    except (ValueError, NeedsInput):
-        base_mro = (base.symbol,)
+    for reason in (
+        _registered_family_refusal_reason(snapshot, base),
+        _open_extension_ancestor_refusal_reason(snapshot, base),
+    ):
+        if reason:
+            raise NeedsInput(reason, NeededInput.SOURCE_CHANGE)
+
+    # A failed MRO proof is not evidence that inherited protocols are absent.
+    base_mro = snapshot.class_overlap_verdicts.linearized(base.symbol)
     for anc_sym in base_mro:
         anc_facts = index.classes_by_symbol.get(anc_sym)
         if anc_facts is None:
-            continue
+            if anc_sym == "builtins.object":
+                continue
+            raise NeedsInput(
+                f"Inherited provider `{anc_sym}` needs its complete constructor and "
+                "record protocol before adding a tag.", NeededInput.PROOF,
+            )
+        for constructor_hook in ("__init__", "__new__", "__post_init__"):
+            if constructor_hook in anc_facts.method_names:
+                raise NeedsInput(
+                    f"`{anc_facts.qualname}.{constructor_hook}` needs its complete "
+                    "constructor binding proof before adding a tag.", NeededInput.PROOF,
+                )
         anc_leaf = anc_facts.simple_name
         if anc_leaf == DeclaredFamily.__name__:
             uses_df = True
@@ -863,13 +886,12 @@ def _validate_stateful_leaf_family(
         )
         if leaf_kw_refusal:
             raise NeedsInput(f"Leaf `{leaf.qualname}` {leaf_kw_refusal}", NeededInput.PROOF)
-        if not uses_df:
-            reg_reason = _registered_family_refusal_reason(snapshot, leaf)
-            if reg_reason:
-                raise NeedsInput(reg_reason, NeededInput.PROOF)
+        reg_reason = _registered_family_refusal_reason(snapshot, leaf)
+        if reg_reason:
+            raise NeedsInput(reg_reason, NeededInput.SOURCE_CHANGE)
         open_reason = _open_extension_ancestor_refusal_reason(snapshot, leaf)
-        if open_reason and not uses_df:
-            raise NeedsInput(open_reason, NeededInput.PROOF)
+        if open_reason:
+            raise NeedsInput(open_reason, NeededInput.SOURCE_CHANGE)
         leaf_parsed = parsed_by_path[leaf.file_path]
         str_reason = _string_import_refusal_reason(
             snapshot, leaf_parsed.module_name, leaf.facts.simple_name
@@ -889,6 +911,13 @@ def _validate_stateful_leaf_family(
                 NeededInput.PROOF,
             )
         trivial_by_name = {d.name: d for d in trivial_decls}
+        overridden = tuple(f.name for f in fields if f.name in base_param_names)
+        if overridden:
+            raise NeedsInput(
+                f"Leaf `{leaf.qualname}` overrides inherited fields {overridden}; "
+                "the renderer retains the base declarations, so their variant-specific "
+                "descriptor/default contracts need a preservation proof.", NeededInput.PROOF,
+            )
         extra_fields = tuple(f for f in fields if f.name not in base_param_names)
         if len(extra_fields) > _MAX_STATEFUL_LEAF_EXTRA_FIELDS:
             raise NeedsInput(
@@ -922,6 +951,12 @@ def _validate_stateful_leaf_family(
             if attr_name not in class_attr_order:
                 class_attr_order.append(attr_name)
 
+        if not _has_dataclass_decorator(leaf.node):
+            raise NeedsInput(
+                f"Leaf `{leaf.qualname}` needs its actual dataclass constructor, "
+                "equality and mutability metadata before tagging; annotations alone "
+                "do not declare instance fields or generated methods.", NeededInput.PROOF,
+            )
         ctor_params = (
             _dataclass_params_for_class(snapshot, leaf)
             if _has_dataclass_decorator(leaf.node)
@@ -981,7 +1016,26 @@ def _validate_stateful_leaf_family(
             )
         )
 
-    # Unify extra dataclass fields across all leaves with strict typing (zero `Any`/`cast`).
+    # A tag cannot replace per-variant field presence, order or mutability.
+    first_leaf = specs[0]
+    first_schema = tuple(decl.name for decl in first_leaf.extra_fields)
+    for spec in specs[1:]:
+        schema = tuple(decl.name for decl in spec.extra_fields)
+        if schema != first_schema:
+            raise NeedsInput(
+                f"`{first_leaf.simple_name}` declares payload fields {first_schema}, "
+                f"but `{spec.simple_name}` declares {schema}; one tagged owner would "
+                "erase per-variant field presence or order. Keep the nominal variants.",
+                NeededInput.SOURCE_CHANGE,
+            )
+        if spec.is_frozen != first_leaf.is_frozen:
+            raise NeedsInput(
+                f"`{first_leaf.simple_name}` and `{spec.simple_name}` have different "
+                "dataclass mutability contracts; one owner cannot preserve both.",
+                NeededInput.SOURCE_CHANGE,
+            )
+
+    # Only identical payload contracts can share one declaration; never widen them.
     field_order: list[str] = []
     decls_by_field: dict[str, list[tuple[_StatefulLeafSpec, _DataclassFieldDecl]]] = defaultdict(list)
     for spec in specs:
@@ -991,9 +1045,14 @@ def _validate_stateful_leaf_family(
             decls_by_field[fdecl.name].append((spec, fdecl))
 
     unified_fields: list[_DataclassFieldDecl] = []
+    receiver_types = DeclaredReceiverTyping.from_modules(
+        ParsedModuleSet.of(snapshot.parsed_modules)
+    ).scanned_instance_typing(allowed_stub_roots=frozenset({"builtins"}))
     for fname in field_order:
         entries = decls_by_field[fname]
         first_spec, first_decl = entries[0]
+        for _spec, declaration in entries:
+            declaration.require_initializer_identity()
         for other_spec, other_decl in entries[1:]:
             if first_decl.normalized_type != other_decl.normalized_type:
                 raise NeedsInput(
@@ -1002,7 +1061,37 @@ def _validate_stateful_leaf_family(
                     f"`{other_spec.simple_name}` ({other_decl.annotation_src}).",
                     NeededInput.PROOF,
                 )
-        present_on_all = len(entries) == len(specs)
+        first_type = receiver_types.member_read(
+            first_spec.cls_obj.symbol, fname, DeclaredInstance((first_spec.cls_obj.symbol,))
+        )
+        if not first_type.declared_items():
+            raise NeedsInput(
+                f"Field `{first_spec.simple_name}.{fname}` needs its declared type "
+                "identity before sharing an annotation.", NeededInput.PROOF,
+            )
+        for other_spec, other_decl in entries[1:]:
+            other_type = receiver_types.member_read(
+                other_spec.cls_obj.symbol, fname, DeclaredInstance((other_spec.cls_obj.symbol,))
+            )
+            if first_type != other_type:
+                raise NeedsInput(
+                    f"Field `{fname}` has different or unprojected declared type identities "
+                    f"on `{first_spec.simple_name}` and `{other_spec.simple_name}`; "
+                    "equal annotation spelling does not prove one field contract.", NeededInput.PROOF,
+                )
+            if other_decl.constructor_contract() != first_decl.constructor_contract():
+                raise NeedsInput(
+                    f"Field `{fname}` has different default or keyword-only contracts "
+                    f"on `{first_spec.simple_name}` and `{other_spec.simple_name}`; "
+                    "one owner cannot replace those constructor obligations.",
+                    NeededInput.SOURCE_CHANGE,
+                )
+        if first_decl.kw_only:
+            raise NeedsInput(
+                f"Field `{first_spec.simple_name}.{fname}` is keyword-only; this "
+                "owner renderer does not preserve that constructor protocol.",
+                NeededInput.SOURCE_CHANGE,
+            )
         # Find AST nodes for annotation/default so we can copy any needed imports to base's module.
         ann_finder = _FieldAnnAssignFinder(fname)
         for stmt in first_spec.cls_obj.node.body:
@@ -1011,26 +1100,9 @@ def _validate_stateful_leaf_family(
                 break
         expr_nodes = ann_finder.expr_nodes
 
-        if present_on_all and all(not d.has_default for _s, d in entries):
-            ann_src = first_decl.annotation_src
-            def_src = ""
-            has_def = False
-        elif first_decl.has_default and first_decl.default_src:
-            ann_src = first_decl.annotation_src
-            def_src = first_decl.default_src
-            has_def = True
-        else:
-            ann_src = _widen_optional_annotation(
-                first_decl.annotation_src, first_decl.normalized_type
-            )
-            def_src = "None"
-            has_def = True
         unified_fields.append(
-            _DataclassFieldDecl(
-                name=fname,
-                annotation_src=ann_src,
-                default_src=def_src,
-                has_default=has_def,
+            replace(
+                first_decl,
                 source_module_path=first_spec.cls_obj.file_path,
                 source_expr_nodes=tuple(expr_nodes),
             )
@@ -1726,6 +1798,12 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
 
         plan = _validate_stateful_leaf_family(snapshot, base, parsed_by_path, self.subclasses)
         specs = plan.specs
+        contracts = RecordContractIndex.from_modules(ParsedModuleSet.of(snapshot.parsed_modules))
+        if not plan.is_subset:
+            contracts.require_base_constructor_preserved(base.symbol)
+        contracts.require_consumers_preserved(
+            frozenset({base.symbol, *(spec.cls_obj.symbol for spec in specs)})
+        )
         unified_fields = plan.unified_fields
         class_attr_order = plan.class_attr_order
         class_attr_types = plan.class_attr_types
@@ -1746,8 +1824,10 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
             if _has_dataclass_decorator(base.node)
             else ()
         )
-        used_fields = frozenset(p.name for p in base_params) | frozenset(
-            u.name for u in unified_fields
+        used_fields = (
+            frozenset(p.name for p in base_params)
+            | frozenset(u.name for u in unified_fields)
+            | frozenset(class_attr_order)
         )
         kind_enum_name, kind_field_name = _deduce_kind_names(
             base.facts.simple_name,
@@ -1880,9 +1960,8 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
                 name in parsed.source for name in all_leaf_names
             ):
                 continue
-            tree_mod = _CollapseAstProbe().as_module(parsed.module)
-            if tree_mod is None:
-                continue
+            syntax_index = parsed.syntax_index
+            tree_mod = syntax_index.module
             bindings = _bindings_for_parsed_module(parsed, parsed.module_name, parsed.file_path)
             bindings.collect_module(tree_mod)
             active_specs = _active_targets_in_module(
@@ -1894,15 +1973,17 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
             if not active_specs and parsed.file_path != base.file_path:
                 continue
 
+            excluded_positions = {
+                (spec.cls_obj.node.lineno, spec.cls_obj.node.col_offset)
+                for spec in specs
+                if spec.cls_obj.file_path == parsed.file_path
+            }
+            if parsed.file_path == base.file_path:
+                excluded_positions.add((base.node.lineno, base.node.col_offset))
+            # Compact class handles can outlive the AST LRU entry. Bind exclusions
+            # to this visit's tree, never to object ids from an earlier parse.
             excluded_ids = frozenset(
-                [
-                    *(
-                        id(spec.cls_obj.node)
-                        for spec in specs
-                        if spec.cls_obj.file_path == parsed.file_path
-                    ),
-                    *([id(base.node)] if parsed.file_path == base.file_path else []),
-                ]
+                id(syntax_index.classes_by_line[line]) for line, _column in excluded_positions
             )
             rewriter = _StatefulLeafRefRewriter(
                 specs_by_leaf=active_specs,

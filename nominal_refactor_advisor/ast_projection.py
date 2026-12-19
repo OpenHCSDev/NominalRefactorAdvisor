@@ -268,6 +268,15 @@ class ExpressionReference(ForeignAdapter):
 
         return None
 
+    def binds_in_local_scope(self, external_names: frozenset[str]) -> bool:
+        """Whether this target writes a name owned by the supplied local scope."""
+        return False
+
+    @property
+    def selected_values(self) -> tuple[ast.expr, ...]:
+        """Values a selecting expression can return without changing their type."""
+        return ()
+
     @property
     def qualified_name(self) -> str | None:
         """The complete spelling of a name or attribute expression."""
@@ -322,6 +331,38 @@ class ExpressionReference(ForeignAdapter):
 
         return ()
 
+    @property
+    def mapping_items(self) -> tuple[ast.expr, ...] | None:
+        """The component expressions of a dictionary display, if this is one."""
+        return None
+
+
+class MappingReference(ExpressionReference):
+    adapts = ast.Dict
+    node: ast.Dict
+
+    @property
+    def mapping_items(self) -> tuple[ast.expr, ...]:
+        return tuple(item for item in (*self.node.keys, *self.node.values) if item is not None)
+
+
+class BooleanSelectionReference(ExpressionReference):
+    adapts = ast.BoolOp
+    node: ast.BoolOp
+
+    @property
+    def selected_values(self) -> tuple[ast.expr, ...]:
+        return tuple(self.node.values)
+
+
+class AssignedValueReference(ExpressionReference):
+    adapts = ast.NamedExpr
+    node: ast.NamedExpr
+
+    @property
+    def selected_values(self) -> tuple[ast.expr, ...]:
+        return (self.node.value,)
+
 
 class SpelledReference(ExpressionReference):
     """A reference whose whole spelling is its source text."""
@@ -335,10 +376,14 @@ class NameReference(SpelledReference):
     """A bare name."""
 
     adapts = ast.Name
+    node: ast.Name
 
     @property
     def identifier(self) -> str | None:
         return self.node.id
+
+    def binds_in_local_scope(self, external_names: frozenset[str]) -> bool:
+        return self.node.id not in external_names
 
     @property
     def terminal_name(self) -> str | None:
