@@ -198,12 +198,13 @@ def test_resident_query_bypasses_second_slot_headroom_when_diff_slot_active(
     assert [job_id for job_id, _ in server.started] == ["diff-1", "query-2"]
 
 
-def test_resident_query_admitted_while_diff_audit_holds_large_reservation(
+
+
+def test_resident_query_positive_growth_funds_all_live_reservations(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """98448: heavy diff-base reservations must not starve lightweight queries when RAM is healthy."""
+    """100411: positive-growth queries must still fund all live heavy future reservations."""
     available_kib = ResidentQueryLane.min_reserve_kib + 500_000
-    _patch_memory(monkeypatch, available_kib=available_kib)
     diff_reservation = MemoryReservation(
         execution_id="diff-1",
         repository="/repo",
@@ -212,11 +213,7 @@ def test_resident_query_admitted_while_diff_audit_holds_large_reservation(
         remaining_kib=2_500_000,
         lane=ResidentDiffLane(),
     )
-    monkeypatch.setattr(
-        HostMemoryReservations,
-        "snapshot",
-        lambda self: (diff_reservation,),
-    )
+    _patch_memory(monkeypatch, available_kib=available_kib, reservations=(diff_reservation,))
     server = _StubServer()
     pool = _ResidentPool(server, (_StubBackend(), _StubBackend()))  # type: ignore[arg-type]
 
@@ -225,22 +222,69 @@ def test_resident_query_admitted_while_diff_audit_holds_large_reservation(
         admission_lane=ResidentDiffLane(),
         memory_cost=_StubMemoryCost(forecast=200_000),
     )
-    # Mark slot 0 active directly so we test slot 1 admission under an active heavy reservation.
     pool._start_on_slot(pool._slots[0], running_diff)  # type: ignore[arg-type]
-    assert [job_id for job_id, _ in server.started] == ["diff-1"]
 
-    queued_query = _StubJob(
-        job_id="query-1",
+    # Cold slot (current_pss_kib == 0) has positive expected growth (131_072 KiB),
+    # which cannot fit alongside the 2.5 GiB live heavy reservation.
+    cold_query = _StubJob(
+        job_id="query-cold",
         admission_lane=ResidentQueryLane(),
         memory_cost=_StubMemoryCost(forecast=131_072),
     )
-    pool.dispatch(queued_query)  # type: ignore[arg-type]
-    assert [job_id for job_id, _ in server.started] == ["diff-1", "query-1"]
+    pool.dispatch(cold_query)  # type: ignore[arg-type]
+    assert [job_id for job_id, _ in server.started] == ["diff-1"]
+    assert [j.job_id for j in pool._pending] == ["query-cold"]
 
 
-def test_resident_query_still_respects_own_reserve_and_query_reservations() -> None:
-    """98448: ResidentQueryLane still accounts for concurrent query reservations and reserve floor."""
-    lane = ResidentQueryLane()
+def test_resident_query_zero_growth_on_warm_slot_admitted_above_reserve_floor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """100411: genuinely zero added growth on an already-warm slot bypasses other future promises."""
+    available_kib = ResidentQueryLane.min_reserve_kib + 500_000
+    diff_reservation = MemoryReservation(
+        execution_id="diff-1",
+        repository="/repo",
+        owner=ProcessIdentity.current(),
+        peak_kib=2_500_000,
+        remaining_kib=2_500_000,
+        lane=ResidentDiffLane(),
+    )
+    _patch_memory(monkeypatch, available_kib=available_kib, reservations=(diff_reservation,))
+    server = _StubServer()
+    pool = _ResidentPool(server, (_StubBackend(), _StubBackend()))  # type: ignore[arg-type]
+    monkeypatch.setattr(pool._slots[1], "current_pss_kib", lambda: 200_000)
+
+    running_diff = _StubJob(
+        job_id="diff-1",
+        admission_lane=ResidentDiffLane(),
+        memory_cost=_StubMemoryCost(forecast=200_000),
+    )
+    pool._start_on_slot(pool._slots[0], running_diff)  # type: ignore[arg-type]
+
+    # Warm slot (current_pss_kib=200_000 >= forecast=131_072) has 0 added growth.
+    warm_query = _StubJob(
+        job_id="query-warm",
+        admission_lane=ResidentQueryLane(),
+        memory_cost=_StubMemoryCost(forecast=131_072),
+    )
+    pool.dispatch(warm_query)  # type: ignore[arg-type]
+    assert [job_id for job_id, _ in server.started] == ["diff-1", "query-warm"]
+
+    # Below reserve floor, even zero-growth warm queries must wait.
+    _patch_memory(
+        monkeypatch,
+        available_kib=ResidentQueryLane.min_reserve_kib - 10_000,
+        reservations=(diff_reservation,),
+    )
+    pool2 = _ResidentPool(server, (_StubBackend(), _StubBackend()))  # type: ignore[arg-type]
+    monkeypatch.setattr(pool2._slots[1], "current_pss_kib", lambda: 200_000)
+    pool2._start_on_slot(pool2._slots[0], running_diff)  # type: ignore[arg-type]
+    pool2.dispatch(warm_query)  # type: ignore[arg-type]
+    assert [j.job_id for j in pool2._pending] == ["query-warm"]
+
+
+def test_resident_query_lane_counts_all_live_reservations() -> None:
+    """100411: AdmissionLane.reserved_growth_kib preserves all live promises for ResidentQueryLane."""
     diff_res = MemoryReservation(
         execution_id="diff-1",
         repository="/repo",
@@ -257,5 +301,4 @@ def test_resident_query_still_respects_own_reserve_and_query_reservations() -> N
         remaining_kib=262_144,
         lane=ResidentQueryLane(),
     )
-    assert lane.reserved_growth_kib((diff_res, query_res)) == 262_144
-    assert ResidentDiffLane().reserved_growth_kib((diff_res, query_res)) == 2_762_144
+    assert ResidentQueryLane().reserved_growth_kib((diff_res, query_res)) == 2_762_144

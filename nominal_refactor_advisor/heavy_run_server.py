@@ -649,7 +649,10 @@ class _ResidentPool(_WorkerTarget):
         ):
             return False
         forecast_kib = job.memory_cost.forecast_kib(0)
-        expected_growth_kib = max(0, forecast_kib - slot.current_pss_kib())
+        current_pss_kib = slot.current_pss_kib()
+        expected_growth_kib = max(0, forecast_kib - current_pss_kib)
+        if expected_growth_kib == 0 and current_pss_kib > 0:
+            return memory.available_kib >= lane.effective_reserve_kib(memory)
         remaining_budget_kib = lane.budget_kib(memory) - lane.reserved_growth_kib(reservations)
         return remaining_budget_kib >= expected_growth_kib
 
