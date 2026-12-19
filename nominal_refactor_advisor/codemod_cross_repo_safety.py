@@ -20,7 +20,7 @@ from abc import ABC, abstractmethod
 import ast
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
-from functools import lru_cache, singledispatch
+from functools import cache, lru_cache, singledispatch
 import importlib.metadata as importlib_metadata
 import json
 from pathlib import Path
@@ -866,6 +866,23 @@ class _ModulePublicSurface:
     has_dynamic_exports: bool
 
     @classmethod
+    @ScanCache.cached
+    def from_source(cls, source: str, file_path: str) -> _ModulePublicSurface:
+        """Keep only compact surface facts for this exact source in the invocation."""
+        return cls.from_ast(ast.parse(source, filename=file_path))
+
+    @staticmethod
+    def member_union(
+        surfaces: Iterable[_ModulePublicSurface],
+    ) -> dict[str, set[str]]:
+        """Index class members once rather than rescan modules for each child."""
+        members_by_name: dict[str, set[str]] = {}
+        for surface in surfaces:
+            for name, members in surface.class_members.items():
+                members_by_name.setdefault(name, set()).update(members)
+        return members_by_name
+
+    @classmethod
     def from_ast(cls, tree: ast.Module) -> _ModulePublicSurface:
         visitor = _ModuleTopLevelSurfaceVisitor()
         for stmt in tree.body:
@@ -938,6 +955,7 @@ class _RemovedPublicSurface:
         return frozenset(tokens)
 
 
+@ScanCache.scope()
 def _removed_public_surfaces_by_repo(
     before_modules: tuple[ParsedModule, ...],
     rewritten_sources_by_path: Mapping[str, str],
@@ -953,15 +971,19 @@ def _removed_public_surfaces_by_repo(
         if _is_test_path(file_path):
             continue
         try:
-            tree = ast.parse(source, filename=file_path)
+            after_surfaces[file_path] = _ModulePublicSurface.from_source(source, file_path)
         except SyntaxError:
             continue
-        after_surfaces[file_path] = _ModulePublicSurface.from_ast(tree)
 
-    members_by_class_name: dict[str, set[str]] = {}
-    for surface in after_surfaces.values():
-        for cls_name, members in surface.class_members.items():
-            members_by_class_name.setdefault(cls_name, set()).update(members)
+    members_by_class_name = _ModulePublicSurface.member_union(after_surfaces.values())
+
+    @cache
+    def unchanged_members_by_class_name() -> dict[str, set[str]]:
+        return _ModulePublicSurface.member_union(
+            _ModulePublicSurface.from_source(mod.source, mod.file_path)
+            for mod in before_modules
+            if mod.file_path not in touched_paths
+        )
 
     deleted_by_repo: dict[Path, set[str]] = {}
     symbols_by_repo: dict[Path, set[tuple[str, str]]] = {}
@@ -977,7 +999,9 @@ def _removed_public_surfaces_by_repo(
         repo_root = _enclosing_repo_root(Path(file_path))
         if repo_root is None:
             continue
-        before_surface = _ModulePublicSurface.from_ast(before_mod.module)
+        before_surface = _ModulePublicSurface.from_source(
+            before_mod.source, before_mod.file_path
+        )
         mod_name = before_mod.module_name
 
         if file_path in deleted_file_paths:
@@ -1014,12 +1038,9 @@ def _removed_public_surfaces_by_repo(
                 for base_name in added_bases:
                     hoisted.update(members_by_class_name.get(base_name, ()))
                 if missing_members - hoisted:
-                    for existing_mod in before_modules:
-                        if existing_mod.file_path in touched_paths:
-                            continue
-                        existing_surface = _ModulePublicSurface.from_ast(existing_mod.module)
-                        for base_name in added_bases:
-                            hoisted.update(existing_surface.class_members.get(base_name, ()))
+                    unchanged_members = unchanged_members_by_class_name()
+                    for base_name in added_bases:
+                        hoisted.update(unchanged_members.get(base_name, ()))
             for member in missing_members - hoisted:
                 members_by_repo.setdefault(repo_root, set()).add((mod_name, cls_name, member))
 
