@@ -189,7 +189,7 @@ def _record_name_access(
     return None
 
 
-@_record_name_access.register
+@_record_name_access.register(ast.Load)
 def _record_name_access_load(
     _ctx: ast.Load,
     name: str,

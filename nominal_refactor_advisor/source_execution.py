@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import typing_extensions
+
 import ast
 import builtins
 from abc import ABC, abstractmethod
@@ -3418,7 +3420,7 @@ class SourceCompletionResolver(
         )
 
 
-_CreatedResultT = TypeVar(
+_CreatedResultT = typing_extensions.TypeVar(
     "_CreatedResultT",
     bound=SourceDefinitionResultABC,
     default=SourceDefinitionResultABC,
