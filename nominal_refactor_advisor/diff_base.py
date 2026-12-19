@@ -5504,17 +5504,17 @@ def run_diff_base_analysis(
                             if preloaded_normalized_base is None and base_scope is not None
                             else frozenset()
                         )
-                        head_keep_shared = (CompactModuleClassProjectionFamily,)
                         for module in head_modules.modules:
                             module.release_transient_ast_caches()
-                            if preloaded_normalized_base is None and base_scope is not None:
-                                if id(module) in base_shared_ids:
-                                    module.release_family_batches(keep=head_keep_shared)
-                                else:
-                                    module.release_family_batches()
+                            if (
+                                preloaded_normalized_base is None
+                                and base_scope is not None
+                                and id(module) not in base_shared_ids
+                            ):
+                                module.release_family_batches()
                         if preloaded_normalized_base is None and base_scope is not None:
-                            ResidentRepoStore.trim_post_job()
-                            gc.collect()
+                            ResidentRepoStore.trim_between_sides()
+                            gc.collect(1)
                             release_process_heap_pages()
                     head_seconds = round(
                         head_preparation_seconds + time.perf_counter() - t_head_analysis, 3,
@@ -6196,24 +6196,45 @@ def _diff_baseline_store_root_keys(commit_key: DiffCommitBaselineKey, report_roo
     )
 
 
-def _diff_baseline_store_load_whole_commit(
+def _diff_baseline_store_covering_loader(
     analysis_cache_dirs: Sequence[Path],
-    commit_key: DiffCommitBaselineKey,
-) -> tuple[RefactorFinding, ...] | None:
-    whole_key = DiffRootBaselineKey(commit=commit_key, report_root=None)
-    in_memory = ResultReuse.baselines.peek_many((whole_key,))
-    if whole_key in in_memory:
-        return in_memory[whole_key]
-    for cache_dir in analysis_cache_dirs:
-        loaded = diff_baseline_store_load(cache_dir, whole_key)
-        if loaded is not None:
-            ResultReuse.baselines.absorb(((cast(ReuseKey[object], whole_key), loaded),))
-            return loaded
-    return None
+    candidate_keys: Sequence[DiffRootBaselineKey],
+) -> Callable[[DiffRootBaselineKey], tuple[RefactorFinding, ...] | None]:
+    """Return a memoized loader for covering ancestor / whole-commit baselines across RAM and disk."""
+    all_covering = tuple(
+        dict.fromkeys(
+            covering_key
+            for key in candidate_keys
+            for covering_key in key.covering_keys()
+        )
+    )
+    in_memory = ResultReuse.baselines.peek_many(all_covering) if all_covering else {}
+    checked: dict[DiffRootBaselineKey, tuple[RefactorFinding, ...] | None] = {
+        covering_key: in_memory[covering_key]
+        for covering_key in all_covering
+        if covering_key in in_memory
+    }
+
+    def load_covering(
+        covering_key: DiffRootBaselineKey,
+    ) -> tuple[RefactorFinding, ...] | None:
+        if covering_key in checked:
+            return checked[covering_key]
+        loaded: tuple[RefactorFinding, ...] | None = None
+        for cache_dir in analysis_cache_dirs:
+            loaded = diff_baseline_store_load(cache_dir, covering_key)
+            if loaded is not None:
+                ResultReuse.baselines.remember(
+                    ((cast(ReuseKey[object], covering_key), loaded),)
+                )
+                break
+        checked[covering_key] = loaded
+        return loaded
+
+    return load_covering
 
 
 def diff_baseline_store_peek_cached_roots(analysis_cache_dirs: tuple[Path, ...], commit_key: DiffCommitBaselineKey, report_roots: Sequence[str | None]) -> tuple[RefactorFinding, ...] | None:
-    """Return cached baseline findings if every requested root is already in RAM or on disk."""
     root_keys = _diff_baseline_store_root_keys(commit_key, report_roots)
     if not root_keys:
         return ()
@@ -6221,40 +6242,37 @@ def diff_baseline_store_peek_cached_roots(analysis_cache_dirs: tuple[Path, ...],
     resolved: dict[ReuseKey[tuple[RefactorFinding, ...]], tuple[RefactorFinding, ...]] = dict(
         recalled
     )
-    disk_hits: list[tuple[ReuseKey[object], object]] = []
-    whole_commit_checked = False
-    whole_commit_findings: tuple[RefactorFinding, ...] | None = None
-
-    def load_whole_commit() -> tuple[RefactorFinding, ...] | None:
-        nonlocal whole_commit_checked, whole_commit_findings
-        if not whole_commit_checked:
-            whole_commit_findings = _diff_baseline_store_load_whole_commit(
-                analysis_cache_dirs, commit_key
-            )
-            whole_commit_checked = True
-        return whole_commit_findings
-
-    for key in root_keys:
-        if key in resolved:
-            continue
+    missing_keys = tuple(key for key in root_keys if key not in resolved)
+    if not missing_keys:
+        return _diff_baseline_store_combine_root_findings(root_keys, resolved)
+    load_covering = _diff_baseline_store_covering_loader(
+        analysis_cache_dirs, missing_keys
+    )
+    remembered_hits: list[tuple[ReuseKey[object], object]] = []
+    for key in missing_keys:
         persisted = next(
             (loaded for cache_dir in analysis_cache_dirs if (loaded := diff_baseline_store_load(cache_dir, key)) is not None),
             None,
         )
         if persisted is None:
-            persisted = key.resolve_from_whole_commit(load_whole_commit)
+            persisted = key.resolve_from_covering_root(load_covering)
         if persisted is None:
             return None
         resolved[key] = persisted
-        disk_hits.append((cast(ReuseKey[object], key), persisted))
-    if disk_hits:
-        ResultReuse.baselines.absorb(disk_hits)
+        remembered_hits.append((cast(ReuseKey[object], key), persisted))
+    if remembered_hits:
+        ResultReuse.baselines.remember(remembered_hits)
     return _diff_baseline_store_combine_root_findings(root_keys, resolved)
 
 
-def diff_baseline_store_recall_roots(analysis_cache_dir: Path | None, commit_key: DiffCommitBaselineKey, report_roots: Sequence[str | None], compute_missing: Callable[
-            [tuple[str | None, ...]], Mapping[str | None, tuple[RefactorFinding, ...]]
-        ]) -> tuple[RefactorFinding, ...]:
+def diff_baseline_store_recall_roots(
+    analysis_cache_dir: Path | None,
+    commit_key: DiffCommitBaselineKey,
+    report_roots: Sequence[str | None],
+    compute_missing: Callable[
+        [tuple[str | None, ...]], Mapping[str | None, tuple[RefactorFinding, ...]]
+    ],
+) -> tuple[RefactorFinding, ...]:
     root_keys = _diff_baseline_store_root_keys(commit_key, report_roots)
     if not root_keys:
         return ()
@@ -6263,11 +6281,11 @@ def diff_baseline_store_recall_roots(analysis_cache_dir: Path | None, commit_key
     }
 
     def load_or_compute_missing(
-        missing_keys: tuple[ReuseKey[tuple[RefactorFinding, ...]], ...],
+        missing_reuse_keys: tuple[ReuseKey[tuple[RefactorFinding, ...]], ...],
     ) -> dict[ReuseKey[tuple[RefactorFinding, ...]], tuple[RefactorFinding, ...]]:
         resolved: dict[ReuseKey[tuple[RefactorFinding, ...]], tuple[RefactorFinding, ...]] = {}
         still_missing: list[DiffRootBaselineKey] = []
-        for reuse_key in missing_keys:
+        for reuse_key in missing_reuse_keys:
             key = root_key_by_reuse[reuse_key]
             persisted = None if analysis_cache_dir is None else diff_baseline_store_load(analysis_cache_dir, key)
             if persisted is not None:
@@ -6275,22 +6293,13 @@ def diff_baseline_store_recall_roots(analysis_cache_dir: Path | None, commit_key
             else:
                 still_missing.append(key)
         if still_missing:
-            whole_commit_checked = False
-            whole_commit_findings: tuple[RefactorFinding, ...] | None = None
-
-            def load_whole_commit() -> tuple[RefactorFinding, ...] | None:
-                nonlocal whole_commit_checked, whole_commit_findings
-                if not whole_commit_checked:
-                    cache_dirs = () if analysis_cache_dir is None else (analysis_cache_dir,)
-                    whole_commit_findings = _diff_baseline_store_load_whole_commit(
-                        cache_dirs, commit_key
-                    )
-                    whole_commit_checked = True
-                return whole_commit_findings
-
+            cache_dirs = () if analysis_cache_dir is None else (analysis_cache_dir,)
+            load_covering = _diff_baseline_store_covering_loader(
+                cache_dirs, still_missing
+            )
             remaining: list[DiffRootBaselineKey] = []
             for key in still_missing:
-                sliced = key.resolve_from_whole_commit(load_whole_commit)
+                sliced = key.resolve_from_covering_root(load_covering)
                 if sliced is None:
                     remaining.append(key)
                     continue
