@@ -52,6 +52,7 @@ from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.ast_field_decoders import (
     ParameterAnnotations,
     declared_annotations,
+    declared_type_expressions,
 )
 from nominal_refactor_advisor.builtin_calls import BuiltinCall, BuiltinCallName
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
@@ -5958,6 +5959,21 @@ class ModuleSyntaxIndex:
         if parent_index < 0:
             return None
         return self.depth_first_nodes[parent_index]
+
+    @cached_property
+    def type_expression_node_indices(self) -> frozenset[int]:
+        """Type-position subtrees, propagated once in parent-before-child order."""
+
+        indices: set[int] = set()
+        for node_index, node in enumerate(self.depth_first_nodes):
+            parent_index = self.parent_indices[node_index]
+            if parent_index < 0:
+                continue
+            if parent_index in indices or node in declared_type_expressions(
+                self.depth_first_nodes[parent_index]
+            ):
+                indices.add(node_index)
+        return frozenset(indices)
 
     def enclosing_function_name(self, node_index: int) -> str | None:
         """Return the nearest executable function owner for one indexed node."""

@@ -1009,8 +1009,9 @@ def _module_expression_shapes(
     `os.environ[...]`) and stdlib OS/platform guards (`sys.platform != 'win32'`,
     `os.name == 'nt'`) vary per host rather than restating a domain constant.
     Only composite tuples, constant-indexed subscripts over module constants,
-    and comparisons over module attributes are collected. A callee and a
-    subscript's index or type argument (`tuple[ast.expr, ...]`) are not values.
+    and comparisons over module attributes are collected. Type-position subtrees
+    (annotations, explicit aliases and type parameters), callees and subscript
+    indices or type arguments (`tuple[ast.expr, ...]`) are not runtime values.
     """
 
     module_names = module_import_names(parsed_module)
@@ -1041,6 +1042,8 @@ def _module_expression_shapes(
         )
     )
     for node_index, node in candidate_nodes:
+        if node_index in index.type_expression_node_indices:
+            continue
         attribute_reads = sum(
             isinstance(item, ast.Attribute) for item in ast.walk(node)
         )
