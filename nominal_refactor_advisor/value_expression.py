@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import sys
+
 import ast
 from abc import (
     ABC,
@@ -10,6 +12,8 @@ from collections.abc import (
     Mapping,
 )
 from dataclasses import dataclass
+
+from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 from functools import singledispatch
 from typing import (
     Generic,
@@ -174,12 +178,37 @@ class CompactValueExpression(FastSlottedState, ValueExpressionShapeABC):
         return False
 
 
-@dataclass(frozen=True, slots=True)
+@sheddable_lru_cache(maxsize=131072)
+def _intern_lexical_value_reference(
+    root_name: str,
+    attribute_path: tuple[str, ...],
+) -> LexicalValueReference:
+    obj = object.__new__(LexicalValueReference)
+    object.__setattr__(obj, "root_name", sys.intern(root_name))
+    object.__setattr__(
+        obj,
+        "attribute_path",
+        tuple(sys.intern(part) for part in attribute_path) if attribute_path else (),
+    )
+    return obj
+
+
+@dataclass(frozen=True, slots=True, init=False)
 class LexicalValueReference(CompactValueExpression):
     """An exact Name/Attribute chain rooted in one lexical binding."""
 
     root_name: str
     attribute_path: tuple[str, ...] = ()
+
+    def __new__(
+        cls,
+        root_name: str,
+        attribute_path: tuple[str, ...] = (),
+    ) -> LexicalValueReference:
+        return _intern_lexical_value_reference(root_name, attribute_path)
+
+    def __reduce__(self) -> tuple[object, tuple[str, tuple[str, ...]]]:
+        return (_intern_lexical_value_reference, (self.root_name, self.attribute_path))
 
     def resolve_mapping_key(
         self,

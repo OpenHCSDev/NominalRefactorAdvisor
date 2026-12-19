@@ -7,6 +7,8 @@ not rank or emit refactors: a call edge is evidence, not an executable change.
 
 from __future__ import annotations
 
+import sys
+
 import ast
 from abc import ABC, abstractmethod
 from collections.abc import Iterator, Mapping
@@ -44,6 +46,7 @@ from nominal_refactor_advisor.annotation_semantics import (
     NOMINAL_ANNOTATION_SOURCE_AUTHORITY,
 )
 from nominal_refactor_advisor.cache_checkout import CheckoutRelocation
+from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 from nominal_refactor_advisor.ast_tools import (
     AstFreeCollectedFamily,
     StableCacheDigest,
@@ -1211,9 +1214,22 @@ class CurrentClassCallTargetReference(CompactCallTargetReference):
         return None if path is None else LexicalValueReference(self.receiver_name, path)
 
 
-@dataclass(frozen=True, slots=True)
+@sheddable_lru_cache(maxsize=65536)
+def _intern_bare_call_target_reference(function_name: str) -> BareCallTargetReference:
+    obj = object.__new__(BareCallTargetReference)
+    object.__setattr__(obj, "function_name", sys.intern(function_name))
+    return obj
+
+
+@dataclass(frozen=True, slots=True, init=False)
 class BareCallTargetReference(LexicalCallTargetReference):
     function_name: str
+
+    def __new__(cls, function_name: str) -> BareCallTargetReference:
+        return _intern_bare_call_target_reference(function_name)
+
+    def __reduce__(self) -> tuple[object, tuple[str]]:
+        return (_intern_bare_call_target_reference, (self.function_name,))
 
     @property
     def terminal_name(self) -> str:
@@ -1355,9 +1371,24 @@ class RuntimeClassMemberMethodReference(CurrentClassMemberMethodReference):
         return resolver._runtime_class_member_method_resolution(context, self, position)
 
 
-@dataclass(frozen=True, slots=True)
+@sheddable_lru_cache(maxsize=65536)
+def _intern_qualified_call_target_reference(
+    reference: LexicalValueReference,
+) -> QualifiedCallTargetReference:
+    obj = object.__new__(QualifiedCallTargetReference)
+    object.__setattr__(obj, "reference", reference)
+    return obj
+
+
+@dataclass(frozen=True, slots=True, init=False)
 class QualifiedCallTargetReference(LexicalCallTargetReference):
     reference: LexicalValueReference
+
+    def __new__(cls, reference: LexicalValueReference) -> QualifiedCallTargetReference:
+        return _intern_qualified_call_target_reference(reference)
+
+    def __reduce__(self) -> tuple[object, tuple[LexicalValueReference]]:
+        return (_intern_qualified_call_target_reference, (self.reference,))
 
     @property
     def terminal_name(self) -> str:
@@ -1432,7 +1463,22 @@ class CompactEvaluationBranch:
     member_index: int
 
 
-@dataclass(frozen=True, slots=True)
+@sheddable_lru_cache(maxsize=131072)
+def _intern_compact_flow_position(
+    branch_path: tuple[CompactControlBranch, ...],
+    statement_index: int,
+    event_index: int,
+    evaluation_path: tuple[CompactEvaluationBranch, ...],
+) -> CompactFlowPosition:
+    obj = object.__new__(CompactFlowPosition)
+    object.__setattr__(obj, "branch_path", branch_path)
+    object.__setattr__(obj, "statement_index", statement_index)
+    object.__setattr__(obj, "event_index", event_index)
+    object.__setattr__(obj, "evaluation_path", evaluation_path)
+    return obj
+
+
+@dataclass(frozen=True, slots=True, init=False)
 class CompactFlowPosition(FastSlottedState):
     """One event position in a typed statement-suite tree."""
 
@@ -1441,6 +1487,38 @@ class CompactFlowPosition(FastSlottedState):
     event_index: int
 
     evaluation_path: tuple[CompactEvaluationBranch, ...] = ()
+
+    def __new__(
+        cls,
+        branch_path: tuple[CompactControlBranch, ...],
+        statement_index: int,
+        event_index: int,
+        evaluation_path: tuple[CompactEvaluationBranch, ...] = (),
+    ) -> CompactFlowPosition:
+        return _intern_compact_flow_position(
+            branch_path, statement_index, event_index, evaluation_path
+        )
+
+    def __reduce__(
+        self,
+    ) -> tuple[
+        object,
+        tuple[
+            tuple[CompactControlBranch, ...],
+            int,
+            int,
+            tuple[CompactEvaluationBranch, ...],
+        ],
+    ]:
+        return (
+            _intern_compact_flow_position,
+            (
+                self.branch_path,
+                self.statement_index,
+                self.event_index,
+                self.evaluation_path,
+            ),
+        )
 
     def is_proved_excluded(self, resolver: CompactBranchPredicateResolverABC) -> bool:
         """Return whether an exact enclosing branch cannot run in this activation."""
@@ -1648,9 +1726,22 @@ class CompactImportTarget(CompactLexicalBindingTargetABC):
         return f"{self.origin.module_identity.path}:{line} `{self.origin.source.strip()}`"
 
 
-@dataclass(frozen=True, slots=True)
+@sheddable_lru_cache(maxsize=65536)
+def _intern_compact_binding_target(name: str) -> CompactBindingTarget:
+    obj = object.__new__(CompactBindingTarget)
+    object.__setattr__(obj, "name", sys.intern(name))
+    return obj
+
+
+@dataclass(frozen=True, slots=True, init=False)
 class CompactBindingTarget(CompactLexicalBindingTargetABC):
     name: str
+
+    def __new__(cls, name: str) -> CompactBindingTarget:
+        return _intern_compact_binding_target(name)
+
+    def __reduce__(self) -> tuple[object, tuple[str]]:
+        return (_intern_compact_binding_target, (self.name,))
 
     bound_name = AliasProperty[str]("name")
 
