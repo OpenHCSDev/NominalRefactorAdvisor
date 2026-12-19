@@ -2458,20 +2458,14 @@ class _FineGrainedSessionDiskCache:
         options: Options,
     ) -> str:
         version_mod = importlib.import_module("mypy.version")
-        paths = sorted(path for path, _source in unique)
-        try:
-            common_root = os.path.commonpath(paths) if paths else ""
-        except ValueError:
-            common_root = ""
         top_packages = sorted({source.module.split(".", 1)[0] for _path, source in unique})
         payload = json.dumps(
             {
-                "v": 1,
+                "v": 2,
                 "mypy": str(getattr(version_mod, "__version__", "")),
                 "py": [sys.version_info.major, sys.version_info.minor],
                 "opt_py": list(options.python_version),
                 "untyped": bool(options.check_untyped_defs),
-                "root": common_root,
                 "packages": top_packages,
             },
             sort_keys=True,
@@ -2490,8 +2484,8 @@ class _FineGrainedSessionDiskCache:
     @staticmethod
     def _source_hashes(unique: Sequence[tuple[str, BuildSource]]) -> dict[str, str]:
         return {
-            path: hashlib.sha256((source.text or "").encode("utf-8")).hexdigest()
-            for path, source in unique
+            source.module: hashlib.sha256((source.text or "").encode("utf-8")).hexdigest()
+            for _path, source in unique
         }
 
     @staticmethod
@@ -2548,16 +2542,26 @@ class _FineGrainedSessionDiskCache:
         current_hashes = self._source_hashes(unique)
         mtimes: dict[str, int] = {}
         changed_count = 0
-        for path, digest_val in current_hashes.items():
-            if saved_hashes.get(path) == digest_val:
+        for path, source in unique:
+            mod = source.module
+            if saved_hashes.get(mod) == current_hashes[mod]:
                 mtimes[path] = 1
             else:
                 mtimes[path] = 2
                 changed_count += 1
-        absent_paths = frozenset(
-            path for path in saved_hashes if path not in current_hashes
+        ns_root = advisor_cache_layout.type_baseline_cache_dir() / "ns" / namespace_scope
+        absent_modules = frozenset(
+            mod for mod in saved_hashes if mod not in current_hashes
         )
-        changed_count += len(absent_paths)
+        absent_paths = frozenset(
+            candidate
+            for mod in absent_modules
+            for candidate in (
+                str(ns_root / f"{mod.replace('.', '/')}.py"),
+                str(ns_root / mod.replace(".", "/") / "__init__.py"),
+            )
+        )
+        changed_count += len(absent_modules)
         if changed_count * 4 > max(1, len(current_hashes)):
             return None
 
@@ -3033,6 +3037,7 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             allow_seed=(
                 build_scope.covers_whole_scan()
                 or len(build_sources) * 4 >= len(unique) * 3
+                or len(build_sources) >= 64
             )
             and _host_has_seed_headroom(len(unique)),
         )

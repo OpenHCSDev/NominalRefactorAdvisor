@@ -1515,37 +1515,71 @@ class ProbeOwnerQuery:
         )
 
 
+def _probe_owner_common_root(
+    file_paths: frozenset[str],
+    spans: tuple[ReceiverSpan, ...],
+) -> str | None:
+    """Common parent directory across closure files and spans for worktree-independent keys."""
+    all_paths = [
+        os.path.abspath(path)
+        for path in (*file_paths, *(span.file_path for span in spans))
+        if path
+    ]
+    if not all_paths:
+        return None
+    try:
+        common = os.path.commonpath(all_paths)
+    except ValueError:
+        return None
+    if any(path == common for path in all_paths):
+        common = os.path.dirname(common)
+    return common if common and common != os.sep else None
+
+
+def _probe_owner_rel_path(path: str, common_root: str) -> str:
+    try:
+        return os.path.relpath(os.path.abspath(path), common_root).replace(os.sep, "/")
+    except ValueError:
+        return path
+
+
 def _probe_owner_span_cache_key(
     file_paths: frozenset[str],
     spans: tuple[ReceiverSpan, ...],
     source_bytes_by_path: Mapping[str, bytes] | None = None,
 ) -> str | None:
-    """Exact content-addressed key over span coordinates + every closure file's bytes."""
+    """Exact content-addressed key over relative span coordinates + every closure file's bytes."""
+    common_root = _probe_owner_common_root(file_paths, spans)
+    if common_root is None:
+        return None
     hasher = hashlib.blake2s(digest_size=16)
     mypy_version = getattr(
         importlib.import_module("mypy.version"), "__version__", "unknown"
     )
     hasher.update(
-        f"probe-owner-spans-v1|{sys.version_info[0]}.{sys.version_info[1]}|{mypy_version}|".encode(
+        f"probe-owner-spans-v2|{sys.version_info[0]}.{sys.version_info[1]}|{mypy_version}|".encode(
             "utf-8"
         )
     )
-    for span in sorted(
-        spans,
-        key=lambda item: (
-            item.file_path,
-            item.line,
-            item.column,
-            item.end_line,
-            item.end_column,
-        ),
-    ):
-        hasher.update(
-            f"S:{span.file_path}:{span.line}:{span.column}:{span.end_line}:{span.end_column}\n".encode(
-                "utf-8"
-            )
+    rel_spans = sorted(
+        (
+            _probe_owner_rel_path(span.file_path, common_root),
+            span.line,
+            span.column,
+            span.end_line,
+            span.end_column,
         )
-    for file_path in sorted(file_paths):
+        for span in spans
+    )
+    for rel_path, line, column, end_line, end_column in rel_spans:
+        hasher.update(
+            f"S:{rel_path}:{line}:{column}:{end_line}:{end_column}\n".encode("utf-8")
+        )
+    rel_files = sorted(
+        (_probe_owner_rel_path(file_path, common_root), file_path)
+        for file_path in file_paths
+    )
+    for rel_path, file_path in rel_files:
         raw = (
             source_bytes_by_path.get(file_path)
             if source_bytes_by_path is not None
@@ -1557,7 +1591,7 @@ def _probe_owner_span_cache_key(
             except OSError:
                 return None
         file_digest = hashlib.blake2s(raw, digest_size=16).hexdigest()
-        hasher.update(f"F:{file_path}:{file_digest}\n".encode("utf-8"))
+        hasher.update(f"F:{rel_path}:{file_digest}\n".encode("utf-8"))
     return hasher.hexdigest()
 
 
@@ -1568,14 +1602,19 @@ def _probe_owner_context_cached(
 ) -> ProbeOwnerContext:
     if not query.spans:
         return ProbeOwnerContext(query.classes, {}, query.typing)
-    cache_key = _probe_owner_span_cache_key(
-        query.file_paths,
-        query.spans,
-        source_bytes_by_path,
+    common_root = _probe_owner_common_root(query.file_paths, query.spans)
+    cache_key = (
+        _probe_owner_span_cache_key(
+            query.file_paths,
+            query.spans,
+            source_bytes_by_path,
+        )
+        if common_root is not None
+        else None
     )
     cache_path: Path | None = None
-    if cache_key is not None:
-        cache_dir = advisor_cache_layout.type_baseline_cache_dir() / "probe-owner-spans-v1"
+    if common_root is not None and cache_key is not None:
+        cache_dir = advisor_cache_layout.type_baseline_cache_dir() / "probe-owner-spans-v2"
         cache_path = cache_dir / f"{cache_key}.pkl"
         if cache_path.is_file():
             try:
@@ -1584,22 +1623,45 @@ def _probe_owner_context_cached(
                     cached_answers = cast(
                         dict[ReceiverSpan, InferredReceiverType], loaded
                     )
+                    rel_to_span = {
+                        ReceiverSpan(
+                            _probe_owner_rel_path(span.file_path, common_root),
+                            span.line,
+                            span.column,
+                            span.end_line,
+                            span.end_column,
+                        ): span
+                        for span in query.spans
+                    }
                     return ProbeOwnerContext(
                         query.classes,
                         {
-                            span: answer.owner(query.classes)
-                            for span, answer in cached_answers.items()
+                            orig_span: answer.owner(query.classes)
+                            for rel_span, answer in cached_answers.items()
+                            if (orig_span := rel_to_span.get(rel_span)) is not None
                         },
                         query.typing,
                     )
             except (OSError, pickle.PickleError, EOFError, AttributeError, ValueError):
                 pass
     answers = dict(TypeCheckerSession.answers(sources, query.spans))
-    if cache_path is not None:
+    if common_root is not None and cache_path is not None:
         try:
             cache_path.parent.mkdir(parents=True, exist_ok=True)
             staged = cache_path.with_suffix(f".{os.getpid()}.tmp")
-            staged.write_bytes(pickle.dumps(answers, protocol=pickle.HIGHEST_PROTOCOL))
+            normalized_answers = {
+                ReceiverSpan(
+                    _probe_owner_rel_path(span.file_path, common_root),
+                    span.line,
+                    span.column,
+                    span.end_line,
+                    span.end_column,
+                ): answer
+                for span, answer in answers.items()
+            }
+            staged.write_bytes(
+                pickle.dumps(normalized_answers, protocol=pickle.HIGHEST_PROTOCOL)
+            )
             staged.replace(cache_path)
         except (OSError, pickle.PickleError):
             pass
