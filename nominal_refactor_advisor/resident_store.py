@@ -779,18 +779,34 @@ class ResidentRepoStore:
         )
 
     @classmethod
-    def _clear_heavy_caches(cls) -> int:
+    def _clear_side_specific_heavy_caches(cls) -> int:
         return (
             cls._query_records.clear()
-            + cls._family_batches.clear()
-            + cls._family_signatures.clear()
-            + cls._family_tokens.clear()
-            + cls._module_family_sigs.clear()
             + cls._class_family_indexes.clear()
             + cls._module_class_headers.clear()
             + cls._unification_stages.clear()
             + sum(clear_fn() for clear_fn in cls._clearable_caches)
         )
+
+    @classmethod
+    def _clear_heavy_caches(cls) -> int:
+        return (
+            cls._clear_side_specific_heavy_caches()
+            + cls._family_batches.clear()
+            + cls._family_signatures.clear()
+            + cls._family_tokens.clear()
+            + cls._module_family_sigs.clear()
+        )
+
+    @classmethod
+    def trim_between_sides(cls) -> int:
+        """Release side-specific heavy caches between head and base analysis while
+        preserving content-addressed compact projection caches shared across unchanged
+        modules."""
+        evicted = cls._clear_side_specific_heavy_caches()
+        if evicted > 0:
+            gc.collect(1)
+        return evicted
 
     @classmethod
     def trim_post_job(cls) -> int:

@@ -78,6 +78,10 @@ class ResultMemo(ABC):
         """Keep `entries` computed in a child worker so later forks inherit them."""
 
     @abstractmethod
+    def remember(self, entries: Sequence[tuple[ReuseKey[object], object]]) -> None:
+        """Keep `entries` loaded or derived in this worker and report new ones in `produced()`."""
+
+    @abstractmethod
     def clear(self) -> int:
         """Release completed cached entries under host memory pressure; return evicted count."""
 
@@ -120,6 +124,9 @@ class ForgottenResults(ResultMemo):
         return ()
 
     def absorb(self, entries: Sequence[tuple[ReuseKey[object], object]]) -> None:
+        return
+
+    def remember(self, entries: Sequence[tuple[ReuseKey[object], object]]) -> None:
         return
 
     def clear(self) -> int:
@@ -252,14 +259,28 @@ class KeptResults(ResultMemo):
             self._produced.clear()
         return entries
 
-    def absorb(self, entries: Sequence[tuple[ReuseKey[object], object]]) -> None:
+    def _store_entries(
+        self,
+        entries: Sequence[tuple[ReuseKey[object], object]],
+        *,
+        record_produced: bool,
+    ) -> None:
         with self._lock:
             for key, value in entries:
+                already_kept = key in self._results
                 kept: Future[object] = Future()
                 kept.set_result(value)
                 self._results[key] = kept
                 self._results.move_to_end(key)
+                if record_produced and not already_kept:
+                    self._produced.append((key, value))
             self._trim_locked()
+
+    def absorb(self, entries: Sequence[tuple[ReuseKey[object], object]]) -> None:
+        self._store_entries(entries, record_produced=False)
+
+    def remember(self, entries: Sequence[tuple[ReuseKey[object], object]]) -> None:
+        self._store_entries(entries, record_produced=True)
 
     def clear(self) -> int:
         with self._lock:

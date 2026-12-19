@@ -150,6 +150,42 @@ class DiffRootBaselineKey(_DiffFindingsBaselineKey):
     commit: DiffCommitBaselineKey
     report_root: str | None
 
+    def ancestor_report_roots(self) -> tuple[str | None, ...]:
+        """Return strictly broader covering report-root labels, nearest-first, ending with whole-commit `None`."""
+        if self.report_root is None:
+            return ()
+        normalized = self.report_root.replace("\\", "/").strip("/")
+        if not normalized or normalized == ".":
+            return (None,)
+        parts = [part for part in normalized.split("/") if part and part != "."]
+        ancestors: list[str | None] = [
+            "/".join(parts[:depth]) for depth in range(len(parts) - 1, 0, -1)
+        ]
+        ancestors.append(None)
+        return tuple(ancestors)
+
+    def covering_keys(self) -> tuple[DiffRootBaselineKey, ...]:
+        """Return strictly broader baseline keys on the same commit whose findings cover this root."""
+        return tuple(
+            DiffRootBaselineKey(commit=self.commit, report_root=ancestor)
+            for ancestor in self.ancestor_report_roots()
+        )
+
+    def resolve_from_covering_root(
+        self,
+        load_covering: Callable[[DiffRootBaselineKey], Sequence[RefactorFinding] | None],
+    ) -> tuple[RefactorFinding, ...] | None:
+        """Slice findings from the nearest cached covering ancestor or whole-commit baseline."""
+        if self.report_root is None:
+            return None
+        for covering_key in self.covering_keys():
+            covering_findings = load_covering(covering_key)
+            if covering_findings is not None:
+                return filter_normalized_findings_for_report_root(
+                    covering_findings, self.report_root
+                )
+        return None
+
     def resolve_from_whole_commit(
         self,
         load_whole_commit: Callable[[], Sequence[RefactorFinding] | None],
