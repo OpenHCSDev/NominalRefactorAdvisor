@@ -451,7 +451,9 @@ class ForkPointBaselineCache:
         return resolved if resolved.is_file() else None
 
     _KEEP_RECENT_NON_SEED_DBS: ClassVar[int] = 8
+    _KEEP_RECENT_SEED_SCOPES: ClassVar[int] = 16
     _PRUNE_MIN_AGE_SECONDS: ClassVar[float] = 120.0
+    _SEED_PRUNE_MIN_AGE_SECONDS: ClassVar[float] = 3600.0
 
     def _update_seed_link(self) -> None:
         link = self.seed_link_path
@@ -465,18 +467,85 @@ class ForkPointBaselineCache:
             tmp.unlink(missing_ok=True)
         self._prune_stale_baselines()
 
+    def _unlink_unlocked_seed_lock(self, lock_path: Path, now: float) -> None:
+        try:
+            if now - lock_path.stat().st_mtime < self._SEED_PRUNE_MIN_AGE_SECONDS:
+                return
+            with lock_path.open("r+b") as handle:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                try:
+                    lock_path.unlink(missing_ok=True)
+                finally:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+
+    def _unlink_stale_seed_scope(self, seeds_dir: Path, scope: str, now: float) -> None:
+        if scope == self.key.lineage_scope:
+            return
+        for path in (
+            seeds_dir / f"{scope}.db",
+            seeds_dir / f"{scope}.anchor.pickle",
+        ):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        self._unlink_unlocked_seed_lock(seeds_dir / f"{scope}.lock", now)
+
+    def _collect_active_seeds(self, seeds_dir: Path, now: float) -> set[Path]:
+        active_seeds: set[Path] = {self.db_path.resolve()}
+        active_scopes: set[str] = {self.key.lineage_scope}
+        if not seeds_dir.is_dir():
+            return active_seeds
+        other_seeds: list[tuple[float, str, Path]] = []
+        for seed_link in seeds_dir.glob("*.db"):
+            scope = seed_link.stem
+            try:
+                resolved = seed_link.resolve(strict=True)
+                mtime = resolved.stat().st_mtime
+            except OSError:
+                try:
+                    if now - seed_link.lstat().st_mtime >= self._PRUNE_MIN_AGE_SECONDS:
+                        self._unlink_stale_seed_scope(seeds_dir, scope, now)
+                except OSError:
+                    pass
+                continue
+            if scope == self.key.lineage_scope:
+                active_seeds.add(resolved)
+            else:
+                other_seeds.append((mtime, scope, resolved))
+        other_seeds.sort(reverse=True)
+        keep_others = max(0, self._KEEP_RECENT_SEED_SCOPES - 1)
+        for _mtime, scope, resolved in other_seeds[:keep_others]:
+            active_seeds.add(resolved)
+            active_scopes.add(scope)
+        for mtime, scope, resolved in other_seeds[keep_others:]:
+            if now - mtime < self._SEED_PRUNE_MIN_AGE_SECONDS:
+                active_seeds.add(resolved)
+                active_scopes.add(scope)
+            else:
+                self._unlink_stale_seed_scope(seeds_dir, scope, now)
+        for anchor_file in seeds_dir.glob("*.anchor.pickle"):
+            scope = anchor_file.name.removesuffix(".anchor.pickle")
+            if scope in active_scopes:
+                continue
+            try:
+                if now - anchor_file.stat().st_mtime >= self._SEED_PRUNE_MIN_AGE_SECONDS:
+                    anchor_file.unlink(missing_ok=True)
+            except OSError:
+                pass
+        for lock_file in seeds_dir.glob("*.lock"):
+            if lock_file.stem in active_scopes:
+                continue
+            self._unlink_unlocked_seed_lock(lock_file, now)
+        return active_seeds
+
     def _prune_stale_baselines(self) -> None:
-        """Keep every active seed DB plus the newest non-seed baselines; remove older stale DBs."""
+        """Keep bounded recent lineage seeds plus newest non-seed baselines; remove older stale DBs."""
         now = wall_time()
         try:
-            active_seeds: set[Path] = {self.db_path.resolve()}
-            seeds_dir = self.root / "seeds"
-            if seeds_dir.is_dir():
-                for seed_link in seeds_dir.glob("*.db"):
-                    try:
-                        active_seeds.add(seed_link.resolve(strict=True))
-                    except OSError:
-                        pass
+            active_seeds = self._collect_active_seeds(self.root / "seeds", now)
             non_seed_candidates: list[tuple[float, Path]] = []
             for db_file in self.root.glob("*/*.db"):
                 if db_file.parent.name == "seeds":
@@ -553,6 +622,10 @@ class ForkPointBaselineCache:
                 )
                 if advanced is not None:
                     anchor_db = Path(anchor.db_path)
+                    try:
+                        os.utime(anchor_db)
+                    except OSError:
+                        pass
                     self._write_errors(advanced, db_path=anchor_db, anchor_meta=anchor)
                     return StoredForkPointBaseline(self.key, advanced, anchor_db, anchor_meta=anchor)
             base_errors = TypeErrors.build_baseline_cache(
@@ -590,6 +663,10 @@ class ForkPointBaselineCache:
                 )
                 if advanced is not None:
                     anchor_db = Path(anchor.db_path)
+                    try:
+                        os.utime(anchor_db)
+                    except OSError:
+                        pass
                     self._write_errors(advanced, db_path=anchor_db, anchor_meta=anchor)
                     return StoredForkPointBaseline(self.key, advanced, anchor_db, anchor_meta=anchor)
             base_errors = TypeErrors.in_child_baseline(
