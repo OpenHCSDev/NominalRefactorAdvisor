@@ -28,19 +28,32 @@ def capture_names(
     return ()
 
 
-def declared_annotations(
-    node: ast.arg | ast.FunctionDef | ast.AsyncFunctionDef,
-) -> tuple[ast.expr, ...]:
-    """The annotation a parameter or function declares: none when unannotated."""
+def declared_annotations(node: ast.AST) -> tuple[ast.expr, ...]:
+    """The annotation a variable, parameter or function declares, when present."""
 
     match node:
         case (
             ast.arg(annotation=ast.expr() as annotation)
+            | ast.AnnAssign(annotation=ast.expr() as annotation)
             | ast.FunctionDef(returns=ast.expr() as annotation)
             | ast.AsyncFunctionDef(returns=ast.expr() as annotation)
         ):
             return (annotation,)
     return ()
+
+
+def declared_type_expressions(node: ast.AST) -> tuple[ast.expr, ...]:
+    """Type-position children, including explicit aliases and type parameters."""
+
+    match node:
+        case ast.TypeAlias(value=ast.expr() as value):
+            return (value,)
+        case ast.type_param():
+            return tuple(
+                value for _name, value in ast.iter_fields(node)
+                if isinstance(value, ast.expr)
+            )
+    return declared_annotations(node)
 
 
 @dataclass(frozen=True)
