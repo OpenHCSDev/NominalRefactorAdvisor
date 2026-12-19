@@ -109,7 +109,6 @@ from nominal_refactor_advisor.observation_shapes import (
     FieldOriginKind,
     LiteralDispatchObservation,
     LiteralKind,
-    RegistrationShape,
     SentinelTypeObservation,
 )
 from nominal_refactor_advisor.python_module_identity import (
@@ -137,7 +136,6 @@ from nominal_refactor_advisor.semantic_match import GuardedEffectStep, Maybe, as
 from nominal_refactor_advisor.value_graph import DeclaredPickleState, StoredDataclassState
 from typing import Any
 from nominal_refactor_advisor.semantic_match import EffectStep
-from nominal_refactor_advisor.semantic_match import U
 from nominal_refactor_advisor.semantic_match import single_compare_match
 from nominal_refactor_advisor.value_graph import _dataclass_repr_field_names
 
@@ -5895,6 +5893,15 @@ class ModuleSyntaxIndex:
         while node not in statements:
             node = parents[node]
         return cast(ast.stmt, node)
+
+    @cached_property
+    def classes_by_line(self) -> dict[int, ast.ClassDef]:
+        """Class declarations in this tree, keyed by their source header line."""
+
+        return {
+            node.lineno: node
+            for _, node in self.indexed_nodes_of_type(ast.ClassDef)
+        }
 
     @cached_property
     def named_scope_children(

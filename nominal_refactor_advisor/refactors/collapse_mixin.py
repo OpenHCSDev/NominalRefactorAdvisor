@@ -2272,17 +2272,20 @@ def _rewrite_external_mixin_references(
         if mixin_name not in parsed.source:
             continue
         file_path = parsed.file_path
-        tree = parsed.module
-        tree_mod = _CollapseAstProbe().as_module(tree)
-        if tree_mod is None:
-            continue
+        syntax = parsed.syntax_index
+        tree = syntax.module
         excluded: set[int] = set()
-        if file_path == mixin_file_path:
-            excluded.add(id(mixin_node))
-        if file_path == owner_file_path:
-            for base in owner_node.bases:
-                excluded.add(id(base))
+        owner_node_id = 0
         in_defining_files = file_path in (mixin_file_path, owner_file_path)
+        if in_defining_files:
+            # Held targets can outlive ParsedModule's AST cache. Bind exclusions
+            # and owner-body identity to the same tree the collector will visit.
+            if file_path == mixin_file_path:
+                excluded.add(id(syntax.classes_by_line[mixin_node.lineno]))
+            if file_path == owner_file_path:
+                current_owner = syntax.classes_by_line[owner_node.lineno]
+                excluded.update(id(base) for base in current_owner.bases)
+                owner_node_id = id(current_owner)
         is_package = parsed.file_path.endswith("/__init__.py") or parsed.file_path.endswith(
             "\\__init__.py"
         )
@@ -2299,11 +2302,11 @@ def _rewrite_external_mixin_references(
             can_use_promoted_base=can_use_promoted_base,
             in_owner_file=is_owner_file,
             owner_lineno=owner_node.lineno,
-            has_future_annotations=_module_has_future_annotations(tree_mod),
+            has_future_annotations=_module_has_future_annotations(tree),
             owner_end_lineno=owner_end_lineno if is_owner_file else 0,
-            owner_node_id=id(owner_node) if is_owner_file else 0,
+            owner_node_id=owner_node_id,
         )
-        collector.visit(tree_mod)
+        collector.visit(tree)
         if collector.unsafe_ref:
             detail = (
                 collector.unsafe_reason
@@ -2406,7 +2409,7 @@ def _rewrite_external_mixin_references(
                 _append_import_lines_edit(
                     file_path,
                     parsed.source,
-                    tree_mod,
+                    tree,
                     bindings.import_nodes,
                     (owner_import_line,),
                     frozenset(skip_lines),

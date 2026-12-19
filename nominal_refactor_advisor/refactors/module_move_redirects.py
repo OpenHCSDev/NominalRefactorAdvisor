@@ -178,7 +178,7 @@ class ModuleNameRedirect:
                                 scope=scope,
                             )
                         )
-                    if id(statement) in sorted_block:
+                    if (statement.lineno, statement.col_offset) in sorted_block:
                         sorted_moved_statements.append((scope, statement))
             if sorted_moved_statements:
                 moved_bound_names = frozenset(
@@ -297,20 +297,25 @@ class ModuleNameRedirect:
         return ()
 
     @staticmethod
-    def _sorted_block_import_ids(source: str, file_path: str, module: ast.Module) -> frozenset[int]:
-        """The imports a sorted block owns: the leading import block's and every
-        `TYPE_CHECKING` guard's. An import after code or in a body has none."""
+    def _sorted_block_import_ids(
+        source: str, file_path: str, module: ast.Module
+    ) -> frozenset[tuple[int, int]]:
+        """Source-position identities of imports owned by sorted blocks.
+
+        Header line and column survive AST cache eviction; process-local node
+        IDs do not. An import after code or in a body has no sorted block.
+        """
 
         return frozenset(
             (
                 *(
-                    id(statement)
+                    (statement.lineno, statement.col_offset)
                     for statement in ModuleImportInsertionPoint(
                         source, file_path, module_node=module
                     ).leading_import_statements
                 ),
                 *(
-                    id(statement)
+                    (statement.lineno, statement.col_offset)
                     for scope in ModuleImportScope
                     if scope.is_guarded
                     for statement in scope.import_statements(module)
@@ -422,7 +427,7 @@ class ModuleNameRedirect:
         identity: PythonModulePathIdentity,
         consumer_path: str,
         source_module_name: str,
-        sorted_block: frozenset[int],
+        sorted_block: frozenset[tuple[int, int]],
     ) -> tuple[tuple[ast.ImportFrom, str], ...]:
         """Every `from source import ...` naming moved names outside a sorted
         import block (in a function body, or after code), rewritten where it
@@ -450,7 +455,7 @@ class ModuleNameRedirect:
                 continue
             if any(alias.name == "*" for alias in statement.names):
                 raise ValueError(f"{consumer_path!r}:{statement.lineno} star-imports locally")
-            if id(statement) in sorted_block:
+            if (statement.lineno, statement.col_offset) in sorted_block:
                 continue
             kept = tuple(alias for alias in statement.names if alias.name not in self.destinations)
             scope = scope_by_statement.get(id(statement), ModuleImportScope.RUNTIME)

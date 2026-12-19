@@ -127,7 +127,6 @@ from nominal_refactor_advisor.ast_tools import (
     DynamicMethodInjectionObservation,
     ParsedModule,
     SourceModule,
-    RegistrationShape,
     ScopedAstObservation,
     SentinelTypeObservation,
     LiteralDispatchObservation,
