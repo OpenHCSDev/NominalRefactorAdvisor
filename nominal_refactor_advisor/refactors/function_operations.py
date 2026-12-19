@@ -568,7 +568,7 @@ class _Forwarder(ABC):
     def value_used(self, use: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> bool: ...
 
     @abstractmethod
-    def inlined(self, use: ast.expr, receiver: ast.expr, file_path: str) -> str: ...
+    def inlined(self, use: ast.expr, receiver: ast.expr, file_path: str, *, pure_local_names: frozenset[str] = frozenset()) -> str: ...
 
     def enrich_bound_method_refusal(
         self,
@@ -666,6 +666,154 @@ class _ForwarderReadProbe(_ForwarderConstantProbe):
         self.accepted = True
 
 
+class _ForwarderArgExprProbe(ast.NodeVisitor):
+    """Accept eager forwarded argument expressions without deferred scopes or short-circuiting."""
+
+    def __init__(self) -> None:
+        self.accepted = True
+
+    @classmethod
+    def accepts(cls, expression: ast.expr) -> bool:
+        probe = cls()
+        probe.visit(expression)
+        return probe.accepted
+
+    def _reject(self, node: ast.AST) -> None:
+        del node
+        self.accepted = False
+
+    visit_Lambda = _reject
+    visit_ListComp = _reject
+    visit_SetComp = _reject
+    visit_DictComp = _reject
+    visit_GeneratorExp = _reject
+    visit_NamedExpr = _reject
+    visit_Yield = _reject
+    visit_YieldFrom = _reject
+    visit_Await = _reject
+    visit_IfExp = _reject
+    visit_BoolOp = _reject
+
+
+class _StoreCtxProbe(ShallowAstNodeProbe):
+    """Detect whether an ast.Name context is ast.Store."""
+
+    is_store = False
+
+    def visit_Store(self, node: ast.Store) -> None:
+        del node
+        self.is_store = True
+
+
+class _PureLocalNameProbe(ShallowAstNodeProbe):
+    """Check whether an expression is an ast.Name bound in pure_local_names."""
+
+    matched = False
+
+    def __init__(self, pure_local_names: frozenset[str]) -> None:
+        self._pure_local_names = pure_local_names
+
+    def visit_Name(self, node: ast.Name) -> None:
+        self.matched = node.id in self._pure_local_names
+
+
+class _NestedNameCollector(ast.NodeVisitor):
+    """Collect all ast.Name identifiers referenced inside a nested scope."""
+
+    def __init__(self, names: set[str]) -> None:
+        self._names = names
+
+    def visit_Name(self, node: ast.Name) -> None:
+        self._names.add(node.id)
+
+
+class _EnclosingScopeProbe(ShallowAstNodeProbe):
+    """Collect pure locals if an AST ancestor is a function scope, or stop at non-function boundaries."""
+
+    pure_locals: frozenset[str] = frozenset()
+    stopped = False
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self.pure_locals = _EnclosingPureLocals._of_function(node)
+        self.stopped = True
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self.pure_locals = _EnclosingPureLocals._of_function(node)
+        self.stopped = True
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        del node
+        self.stopped = True
+
+    def visit_Module(self, node: ast.Module) -> None:
+        del node
+        self.stopped = True
+
+
+class _EnclosingPureLocals(ast.NodeVisitor):
+    """Collect function-local bindings that cannot be rebound by external calls or closures."""
+
+    def __init__(self) -> None:
+        self._locals: set[str] = set()
+        self._non_locals: set[str] = set()
+        self._captured: set[str] = set()
+
+    @classmethod
+    def at_call(cls, call_site: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> frozenset[str]:
+        node = parents.get(call_site)
+        while node is not None:
+            probe = _EnclosingScopeProbe()
+            probe.visit(node)
+            if probe.stopped:
+                return probe.pure_locals
+            node = parents.get(node)
+        return frozenset()
+
+    @classmethod
+    def _of_function(cls, fn: ast.FunctionDef | ast.AsyncFunctionDef) -> frozenset[str]:
+        collector = cls()
+        collector.visit(fn.args)
+        for stmt in fn.body:
+            collector.visit(stmt)
+        return frozenset(collector._locals - collector._non_locals - collector._captured)
+
+    def _record_nested(self, node: ast.AST) -> None:
+        _NestedNameCollector(self._captured).visit(node)
+
+    def visit_arg(self, node: ast.arg) -> None:
+        self._locals.add(node.arg)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._locals.add(node.name)
+        self._record_nested(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._locals.add(node.name)
+        self._record_nested(node)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._locals.add(node.name)
+        self._record_nested(node)
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        self._record_nested(node)
+
+    def visit_Global(self, node: ast.Global) -> None:
+        self._non_locals.update(node.names)
+
+    def visit_Nonlocal(self, node: ast.Nonlocal) -> None:
+        self._non_locals.update(node.names)
+
+    def visit_Name(self, node: ast.Name) -> None:
+        probe = _StoreCtxProbe()
+        probe.visit(node.ctx)
+        if probe.is_store:
+            self._locals.add(node.id)
+
+    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
+        self._locals.update(filter(None, (node.name,)))
+        self.generic_visit(node)
+
 class _ForwarderBodyProbe(ShallowAstNodeProbe):
     """Read only the top-level forwarder syntax; never descend through control flow."""
 
@@ -738,7 +886,7 @@ class _ForwarderBodyProbe(ShallowAstNodeProbe):
                 NeededInput.PROOF,
             )
         forwarded_arguments = (*self.call.args, *(keyword.value for keyword in self.call.keywords))
-        if any(not _ForwarderReadProbe.accepts(argument) for argument in forwarded_arguments):
+        if any(not _ForwarderArgExprProbe.accepts(argument) for argument in forwarded_arguments):
             raise NeedsInput(
                 f"{qualname!r} needs proof for effects or deferred bindings inside its forwarded arguments",
                 NeededInput.PROOF,
@@ -830,12 +978,22 @@ class _FixedForwarderBindings:
 
     call: ast.Call
 
+    @staticmethod
+    def _is_lookup_invariant_arg(argument: ast.expr, pure_local_names: frozenset[str]) -> bool:
+        if _ForwarderConstantProbe.accepts(argument):
+            return True
+        probe = _PureLocalNameProbe(pure_local_names)
+        probe.visit(argument)
+        return probe.matched
+
     def _inline_arguments(
         self,
         arguments: ast.arguments,
         call_site: ast.Call,
         file_path: str,
         leading: tuple[tuple[str, ast.expr], ...] = (),
+        *,
+        pure_local_names: frozenset[str] = frozenset(),
     ) -> str:
         keywords = CallKeywords.of(call_site.keywords)
         if keywords.splats or any(isinstance(arg, ast.Starred) for arg in call_site.args):
@@ -870,8 +1028,12 @@ class _FixedForwarderBindings:
             raise NeedsInput(f"{file_path}:{call_site.lineno} changes bound argument evaluation order", NeededInput.PROOF)
         if any(not _ForwarderReadProbe.accepts(argument) for argument in bound.values()):
             raise NeedsInput(f"{file_path}:{call_site.lineno} needs argument-effect proof across the forwarded callee lookup", NeededInput.PROOF)
-        if isinstance(self.call.func, ast.Attribute) and any(
-            not _ForwarderConstantProbe.accepts(argument)
+        has_derived_forwarded_arg = any(
+            not _ForwarderReadProbe.accepts(argument)
+            for argument in (*self.call.args, *(keyword.value for keyword in self.call.keywords))
+        )
+        if (isinstance(self.call.func, ast.Attribute) or has_derived_forwarded_arg) and any(
+            not self._is_lookup_invariant_arg(argument, pure_local_names)
             for argument in tuple(bound.values())[len(leading):]
         ):
             raise NeedsInput(f"{file_path}:{call_site.lineno} needs proof that callee lookup cannot change argument reads", NeededInput.PROOF)
@@ -1014,7 +1176,14 @@ class _ForwarderBody(_Forwarder, _FixedForwarderBindings):
     def parameter_names(self) -> tuple[str, ...]:
         return tuple(argument.arg for argument in (*self.method.args.args, *self.method.args.kwonlyargs))
 
-    def inlined(self, call_site: ast.Call, receiver: ast.expr, file_path: str) -> str:
+    def inlined(
+        self,
+        call_site: ast.Call,
+        receiver: ast.expr,
+        file_path: str,
+        *,
+        pure_local_names: frozenset[str] = frozenset(),
+    ) -> str:
         """The forwarded call with self and each parameter replaced by the call
         site's receiver and arguments."""
 
@@ -1023,6 +1192,7 @@ class _ForwarderBody(_Forwarder, _FixedForwarderBindings):
             call_site,
             file_path,
             ((self.method.args.args[0].arg, receiver),),
+            pure_local_names=pure_local_names,
         )
 
 
@@ -1140,8 +1310,8 @@ class _StandaloneForwarderBody(_FixedForwarderBindings):
             outer = parents.get(outer)
         return not isinstance(outer, ast.Expr)
 
-    def inline_call(self, call_site: ast.Call, file_path: str) -> str:
-        return self._inline_arguments(self.fn.args, call_site, file_path)
+    def inline_call(self, call_site: ast.Call, file_path: str, *, pure_local_names: frozenset[str] = frozenset()) -> str:
+        return self._inline_arguments(self.fn.args, call_site, file_path, pure_local_names=pure_local_names)
 
 
 class _SyncFunctionDefProbe(ShallowAstNodeProbe):
@@ -1327,8 +1497,8 @@ class _PropertyForwarderBody(_SelfExpressionForwarder):
             NeededInput.OPERATION,
         )
 
-    def inlined(self, use: ast.expr, receiver: ast.expr, file_path: str) -> str:
-        del use, file_path
+    def inlined(self, use: ast.expr, receiver: ast.expr, file_path: str, *, pure_local_names: frozenset[str] = frozenset()) -> str:
+        del use, file_path, pure_local_names
         return self._substitute_self(receiver)
 
 
@@ -1380,7 +1550,8 @@ class _MethodAttributeAliasBody(_SelfExpressionForwarder):
             return None
         return cls(sync_method, matched_attr)
 
-    def inlined(self, use: ast.expr, receiver: ast.expr, file_path: str) -> str:
+    def inlined(self, use: ast.expr, receiver: ast.expr, file_path: str, *, pure_local_names: frozenset[str] = frozenset()) -> str:
+        del pure_local_names
         args_probe = _CallArgumentPresenceProbe()
         args_probe.visit(use)
         if args_probe.has_arguments:
@@ -1483,7 +1654,12 @@ class InlineForwarderOperation(RepositorySourceReprovedOperation):
                     f"{call.where} uses the value of {method_name!r}, which returns None",
                     NeededInput.PROOF,
                 )
-            return forwarder.inlined(call.node, call.attribute.value, call.file_path)
+            return forwarder.inlined(
+                call.node,
+                call.attribute.value,
+                call.file_path,
+                pure_local_names=_EnclosingPureLocals.at_call(call.node, parents),
+            )
 
         try:
             calls = tuple(answered.answering_calls(prevalidate_use=_inlined_use_source))
@@ -1650,7 +1826,14 @@ class InlineForwarderOperation(RepositorySourceReprovedOperation):
                         NeededInput.PROOF,
                     )
                 replacements.setdefault(parsed.file_path, []).append(
-                    (call_node, forwarder.inline_call(call_node, parsed.file_path))
+                    (
+                        call_node,
+                        forwarder.inline_call(
+                            call_node,
+                            parsed.file_path,
+                            pure_local_names=_EnclosingPureLocals.at_call(call_node, parents),
+                        ),
+                    )
                 )
 
         edits: list[NominalSourceEdit] = []
