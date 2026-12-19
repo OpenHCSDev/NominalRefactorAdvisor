@@ -9,6 +9,7 @@ directly.
 from __future__ import annotations
 
 import ast
+import weakref
 import atexit
 import __future__
 from array import array
@@ -28,6 +29,7 @@ import threading
 import tokenize
 import zlib
 from abc import ABC, abstractmethod
+from collections import OrderedDict
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from enum import Enum, StrEnum
@@ -838,10 +840,26 @@ class ParsedModule(ModulePathRecord):
                 return found
         return None
 
+    _LIVE_AST_LIMIT: ClassVar[int] = 64
+    _live_ast_modules: ClassVar[OrderedDict[int, weakref.ref[ParsedModule]]] = OrderedDict()
+
+    def _track_live_ast(self) -> None:
+        live = type(self)._live_ast_modules
+        key = id(self)
+        live.pop(key, None)
+        live[key] = weakref.ref(self)
+        limit = type(self)._LIVE_AST_LIMIT
+        while len(live) > limit:
+            _, ref = live.popitem(last=False)
+            evicted = ref()
+            if evicted is not None and evicted is not self:
+                evicted.release_transient_ast_caches()
+
     def __getattr__(self, name: str) -> object:
         if name == "module":
             tree = ast.parse(self.source, filename=str(self.path))
             self.__dict__["module"] = tree
+            self._track_live_ast()
             return tree
         raise AttributeError(
             f"{type(self).__name__!r} object has no attribute {name!r}"
@@ -967,6 +985,7 @@ class ParsedModule(ModulePathRecord):
         Compact projection batches (`_family_batches`) and source identity stay intact;
         any later access to `module` or derived properties reparses on demand.
         """
+        type(self)._live_ast_modules.pop(id(self), None)
         data = self.__dict__
         for attr in self._TRANSIENT_AST_CACHE_ATTRS:
             data.pop(attr, None)
@@ -979,6 +998,7 @@ class ParsedModule(ModulePathRecord):
             yield self.module
         finally:
             if not had_module:
+                type(self)._live_ast_modules.pop(id(self), None)
                 self.__dict__.pop("module", None)
 
     def release_family_batches(
