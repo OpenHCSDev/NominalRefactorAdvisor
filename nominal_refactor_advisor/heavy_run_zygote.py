@@ -104,6 +104,7 @@ class QueuedJob[Request]:
     module_count: int = 0
     submitted_at: float = field(default_factory=time.monotonic)
     queue_deadline: float | None = None
+    execution_timeout_seconds: float | None = None
 
     def queue_expired(self, now: float) -> bool:
         return self.queue_deadline is not None and now >= self.queue_deadline

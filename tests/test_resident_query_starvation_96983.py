@@ -48,6 +48,7 @@ class _StubJob:
     directory: str = "/tmp/repo"
     memory_workload_identity: str = ""
     request: _StubRequest = field(default_factory=_StubRequest)
+    execution_timeout_seconds: float | None = None
 
 
 class _StubServer:

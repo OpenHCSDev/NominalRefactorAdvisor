@@ -45,6 +45,12 @@ from zmqruntime.messages import (
 
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
+from nominal_refactor_advisor.deadline import (
+    ScanDeadlineExceeded,
+    resume_active_scan_deadline_from_queue,
+    suspend_active_scan_deadline_for_queue,
+)
+from nominal_refactor_advisor.heavy_run_progress import QueuedProgress
 from nominal_refactor_advisor.heavy_run_lifetime import CoordinatorLifetime
 from nominal_refactor_advisor.heavy_run_envelope import (
     HeavyAnswer,
@@ -201,6 +207,10 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
     def _show_progress(self, data: dict[str, object]) -> None:
         progress = TaskProgress.from_dict(data)
         if progress.subject_id == self.request.operation.hex:
+            if progress.phase == QueuedProgress.label:
+                suspend_active_scan_deadline_for_queue()
+            else:
+                resume_active_scan_deadline_from_queue()
             print(f"nra: {progress.phase}: {progress.status}", file=sys.stderr, flush=True)
 
     @classmethod
@@ -294,6 +304,7 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
                 execution_id: str | None = None
                 try:
                     with cls._sigterm_as_interrupt():
+                        suspend_active_scan_deadline_for_queue()
                         submitted = client.submit_execution(request)
                         submission = ExecutionSubmissionResponse.from_wire(submitted)
                         if not submission.accepted:
@@ -305,6 +316,12 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
                     if execution_id is None:
                         raise
                     return cls._cancel_on_interrupt(client, execution_id, request, journal)
+                except ScanDeadlineExceeded:
+                    if execution_id is not None:
+                        cls._cancel_on_interrupt(client, execution_id, request, journal)
+                    raise
+                finally:
+                    resume_active_scan_deadline_from_queue()
                 return HeavyOutcome.from_wait(waited, request, journal)
             except OSError as error:
                 return RunsHere(f"the host's heavy NRA server socket failed ({error})", request)
@@ -454,22 +471,26 @@ class _LocalAdmissionLease:
     @contextmanager
     def held(self) -> Iterator[None]:
         announced = False
-        while not self.reservations.claim(
-            self.execution_id,
-            self.repository,
-            self.forecast_kib,
-            lane=self.lane,
-            directory=self.directory,
-        ):
-            if not announced:
-                print(
-                    f"nra: waiting for host admission slot ({self.lane.local_lock_name}, "
-                    f"repo {self.repository}); running in this process once admitted",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                announced = True
-            time.sleep(self.poll_seconds)
+        suspend_active_scan_deadline_for_queue()
+        try:
+            while not self.reservations.claim(
+                self.execution_id,
+                self.repository,
+                self.forecast_kib,
+                lane=self.lane,
+                directory=self.directory,
+            ):
+                if not announced:
+                    print(
+                        f"nra: waiting for host admission slot ({self.lane.local_lock_name}, "
+                        f"repo {self.repository}); running in this process once admitted",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    announced = True
+                time.sleep(self.poll_seconds)
+        finally:
+            resume_active_scan_deadline_from_queue()
         owner = ProcessIdentity.current()
         try:
             yield
