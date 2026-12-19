@@ -35,7 +35,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property, lru_cache
-from typing import ClassVar
+from typing import ClassVar, Self, cast
 
 from nominal_refactor_advisor.ast_field_decoders import (
     declared_annotations,
@@ -76,6 +76,7 @@ from nominal_refactor_advisor.class_index import (
     native_identity,
 )
 from nominal_refactor_advisor.class_syntax_facets import CompactClassMemberDeclaration
+from nominal_refactor_advisor.declared_family import ForeignAdapter
 from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection
 from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 from nominal_refactor_advisor.typeshed_stubs import (
@@ -2854,6 +2855,43 @@ class _StoreOrDelContextProbe(ShallowAstNodeProbe):
         self.is_binding = True
 
 
+class AssignmentScopeReference(ForeignAdapter):
+    """The assignment contract of one foreign lexical scope."""
+
+    __registry_key__ = "adapts"
+
+    @classmethod
+    def decoded(cls, node: object) -> Self:
+        return cast(Self, super().decoded(node))
+
+    def admits_local_target(self, builder: ReceiverPathBuilder, reference: ExpressionReference) -> bool:
+        return False
+
+
+class FunctionAssignmentScope(AssignmentScopeReference):
+    adapts = ast.FunctionDef
+    node: FunctionNode
+
+    def admits_local_target(self, builder: ReceiverPathBuilder, reference: ExpressionReference) -> bool:
+        _bindings, _bound, external, _parameters = builder._function_scope_facts(self.node)
+        return reference.binds_in_local_scope(external)
+
+
+class AsyncFunctionAssignmentScope(FunctionAssignmentScope):
+    adapts = ast.AsyncFunctionDef
+
+
+class LambdaAssignmentScope(AssignmentScopeReference):
+    adapts = ast.Lambda
+
+    def admits_local_target(self, builder: ReceiverPathBuilder, reference: ExpressionReference) -> bool:
+        return reference.binds_in_local_scope(frozenset())
+
+
+class ExternalAssignmentScope(AssignmentScopeReference):
+    adapts = object
+
+
 @dataclass
 class ReceiverPathBuilder:
     """Builds receiver paths for the expressions of one module.
@@ -2957,9 +2995,12 @@ class ReceiverPathBuilder:
         return self._path(expression, frozenset())
 
     def _path(self, expression: ast.expr, pending: Pending) -> ReceiverPath:
-        mapping_items = ExpressionReference.decoded(expression).mapping_items
+        reference = ExpressionReference.decoded(expression)
+        mapping_items = reference.mapping_items
         if mapping_items is not None:
             return ReceiverPath(MappingItemsRoot(tuple(self._path(item, pending) for item in mapping_items)))
+        if selected_values := reference.selected_values:
+            return ReceiverPath(UnionRoot(tuple(self._path(value, pending) for value in selected_values)))
         match expression:
             case ast.Name(id=name):
                 return self._name(expression, name, pending)
@@ -3009,10 +3050,6 @@ class ReceiverPathBuilder:
                 left = self._path(body, pending)
                 right = self._path(orelse, pending)
                 return left if left == right else ReceiverPath(UnionRoot((left, right)))
-            case ast.BoolOp(values=values):
-                return ReceiverPath(UnionRoot(tuple(self._path(value, pending) for value in values)))
-            case ast.NamedExpr(value=value):
-                return self._path(value, pending)
             case ast.Tuple(elts=items) if not any(
                 isinstance(item, ast.Starred) for item in items
             ):
@@ -3130,21 +3167,12 @@ class ReceiverPathBuilder:
 
     def assignment_targets_are_local(self, targets: Sequence[ast.expr]) -> bool:
         """Prove storage remains in the executing function's own bindings."""
-        for target in targets:
-            if not ExpressionReference.decoded(target).binds_local_name():
-                return False
-            for scope in self.scopes(target):
-                match scope:
-                    case ast.FunctionDef() | ast.AsyncFunctionDef():
-                        _bindings, _bound, external, _parameters = self._function_scope_facts(scope)
-                        if _target_names((target,)) & external:
-                            return False
-                        break
-                    case ast.Lambda():
-                        break
-                    case ast.Module() | ast.ClassDef():
-                        return False
-        return True
+        return all(
+            AssignmentScopeReference.decoded(next(self.scopes(target))).admits_local_target(
+                self, ExpressionReference.decoded(target),
+            )
+            for target in targets
+        )
 
     def _name(self, node: ast.Name, name: str, pending: Pending) -> ReceiverPath:
         for scope in self.scopes(node):

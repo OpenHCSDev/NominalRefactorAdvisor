@@ -16,7 +16,7 @@ import re
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from enum import Enum, _is_sunder
+from enum import Enum
 
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
@@ -821,7 +821,8 @@ def _validate_hollow_enum_family(
 
     # Verify every leaf supplies (directly or via base default) every schema attribute.
     for attr in schema_order:
-        if attr in vars(Enum) or _is_sunder(attr):
+        # Enum reserves single-leading/trailing-underscore ("_sunder_") names.
+        if attr in vars(Enum) or re.fullmatch(r"_[^_](?:.*[^_])?_", attr):
             raise NeedsInput(
                 f"`{base.qualname}` requires attribute `{attr}` in Enum's reserved namespace; "
                 "the generated initializer cannot preserve that attribute contract.",

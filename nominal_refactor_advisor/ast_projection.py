@@ -268,9 +268,14 @@ class ExpressionReference(ForeignAdapter):
 
         return None
 
-    def binds_local_name(self) -> bool:
-        """Whether this target denotes one local binding rather than object storage."""
+    def binds_in_local_scope(self, external_names: frozenset[str]) -> bool:
+        """Whether this target writes a name owned by the supplied local scope."""
         return False
+
+    @property
+    def selected_values(self) -> tuple[ast.expr, ...]:
+        """Values a selecting expression can return without changing their type."""
+        return ()
 
     @property
     def qualified_name(self) -> str | None:
@@ -341,6 +346,24 @@ class MappingReference(ExpressionReference):
         return tuple(item for item in (*self.node.keys, *self.node.values) if item is not None)
 
 
+class BooleanSelectionReference(ExpressionReference):
+    adapts = ast.BoolOp
+    node: ast.BoolOp
+
+    @property
+    def selected_values(self) -> tuple[ast.expr, ...]:
+        return tuple(self.node.values)
+
+
+class AssignedValueReference(ExpressionReference):
+    adapts = ast.NamedExpr
+    node: ast.NamedExpr
+
+    @property
+    def selected_values(self) -> tuple[ast.expr, ...]:
+        return (self.node.value,)
+
+
 class SpelledReference(ExpressionReference):
     """A reference whose whole spelling is its source text."""
 
@@ -358,8 +381,8 @@ class NameReference(SpelledReference):
     def identifier(self) -> str | None:
         return self.node.id
 
-    def binds_local_name(self) -> bool:
-        return True
+    def binds_in_local_scope(self, external_names: frozenset[str]) -> bool:
+        return self.node.id not in external_names
 
     @property
     def terminal_name(self) -> str | None:
