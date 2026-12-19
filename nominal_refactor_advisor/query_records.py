@@ -242,7 +242,10 @@ ParamSignatureTuple = tuple[str, tuple[str, ...], int, int, tuple[str, ...]]
 class call binds, unannotated parameter names): `self`/`cls` are bound implicitly, so a call's
 first argument fills parameter 1 through an instance and parameter 0 or 1 through the class, by
 the function's kind."""
-CallArgTuple = tuple[str, str, str, str]
+CallArgTuple = tuple[str, str, str, str, int]
+MemberBindingTuple = tuple[str, str, str]
+"""(target_key, attr_name, value_key) for deferred attribute bindings (`self.x = param` or helper
+`obj.x = val` where target/value types resolve via `inferred_param_types` or call-site pairing)."""
 """(callee owner key, callee member, argument slot, argument key). The owner key is `@C:fqn`
 for a class named directly, `@F:fqn` for a module-level callable (member empty), otherwise the
 receiver's `@T:fqn` or chain. The slot is the positional index or `kw=name`; the argument key is
@@ -657,6 +660,7 @@ class QueryModuleRecord(FastSlottedState):
     argv_builders: tuple[ArgvBuilderTuple, ...] = ()
     param_signatures: tuple[ParamSignatureTuple, ...] = ()
     call_args: tuple[CallArgTuple, ...] = ()
+    member_bindings: tuple[MemberBindingTuple, ...] = ()
     signatures: tuple[SignatureTuple, ...] = ()
     call_shapes: tuple[CallShapeTuple, ...] = ()
     class_calls: tuple[ClassCallTuple, ...] = ()

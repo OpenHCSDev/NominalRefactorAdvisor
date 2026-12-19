@@ -350,6 +350,7 @@ class StaleReferences:
                 *(member[0] for member in record.members),
                 *(field[0] for field in record.dataclass_fields),
                 *self._nested.get(cls, ()),
+                *self.index.inferred_member_types.get(cls, ()),
             )
         )
 

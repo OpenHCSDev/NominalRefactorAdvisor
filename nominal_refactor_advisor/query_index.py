@@ -1209,8 +1209,16 @@ class RepositoryQueryIndex(_QueryIndexScope):
         return out
 
     @cached_property
-    def _class_member_types_memo(self) -> dict[str, dict[str, tuple[str, str]]]:
+    def _declared_class_member_types_memo(self) -> dict[str, Mapping[str, tuple[str, str]]]:
         return {}
+
+    @cached_property
+    def _class_member_types_memo(self) -> dict[str, Mapping[str, tuple[str, str]]]:
+        return {}
+
+    @cached_property
+    def _has_member_bindings(self) -> bool:
+        return any(mod.member_bindings for mod in self.modules)
 
     @cached_property
     def _own_member_types_memo(self) -> dict[str, tuple[tuple[str, str, str], ...]]:
@@ -1241,10 +1249,10 @@ class RepositoryQueryIndex(_QueryIndexScope):
         memo[cls_fqn] = resolved
         return resolved
 
-    def class_member_types(self, cls_fqn: str) -> Mapping[str, tuple[str, str]]:
-        """MRO-resolved `{member_name: (value_type_fqn, elem_type_fqn)}` for `cls_fqn`."""
+    def _declared_class_member_types(self, cls_fqn: str) -> Mapping[str, tuple[str, str]]:
+        """MRO-resolved declared `{member_name: (value_type_fqn, elem_type_fqn)}` for `cls_fqn`."""
 
-        memo = self._class_member_types_memo
+        memo = self._declared_class_member_types_memo
         cached = memo.get(cls_fqn)
         if cached is not None:
             return cached
@@ -1258,6 +1266,35 @@ class RepositoryQueryIndex(_QueryIndexScope):
                 merged[member_name] = (bound_val or prev_val, bound_elem or prev_elem)
         return merged
 
+    def class_member_types(self, cls_fqn: str) -> Mapping[str, tuple[str, str]]:
+        """MRO-resolved `{member_name: (value_type_fqn, elem_type_fqn)}` for `cls_fqn`,
+        combining declared annotations/assignments with inferred runtime-receiver bindings."""
+
+        memo = self._class_member_types_memo
+        cached = memo.get(cls_fqn)
+        if cached is not None:
+            return cached
+        declared = self._declared_class_member_types(cls_fqn)
+        if not self._has_member_bindings:
+            memo[cls_fqn] = declared
+            return declared
+        inferred_by_cls = self.inferred_member_types
+        if not inferred_by_cls:
+            memo[cls_fqn] = declared
+            return declared
+        merged: dict[str, tuple[str, str]] = dict(declared)
+        for anc_fqn in reversed(self.c3_mro(cls_fqn)):
+            anc_inferred = inferred_by_cls.get(anc_fqn)
+            if not anc_inferred:
+                continue
+            for member_name, val_t in anc_inferred.items():
+                bound_val = cls_fqn if val_t == SELF_TYPE_SENTINEL else val_t
+                prev_val, prev_elem = merged.get(member_name, ("", ""))
+                if not prev_val and bound_val:
+                    merged[member_name] = (bound_val, prev_elem)
+        memo[cls_fqn] = merged
+        return merged
+
     def descriptor_value_type(self, cls_fqn: str) -> str:
         """What reading a class-body attribute holding a `cls_fqn` yields: the return annotation
         of the class's `__get__` when it is a descriptor (`_SubPath.__get__ -> Path` makes
@@ -1265,7 +1302,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
 
         if cls_fqn not in self.classes_by_fqn:
             return cls_fqn
-        bound, _elem = self.class_member_types(cls_fqn).get("__get__", ("", ""))
+        bound, _elem = self._declared_class_member_types(cls_fqn).get("__get__", ("", ""))
         return bound or cls_fqn
 
     @cached_property
@@ -1476,7 +1513,11 @@ class RepositoryQueryIndex(_QueryIndexScope):
         }
 
     def callee(
-        self, owner_key: str, member: str, params: Mapping[str, str] | None = None
+        self,
+        owner_key: str,
+        member: str,
+        params: Mapping[str, str] | None = None,
+        inferred_members: Mapping[str, Mapping[str, str]] | None = None,
     ) -> tuple[str, str, bool]:
         """(function fqn, receiver class, whether `self` binds implicitly) a recorded call
         reaches, with an empty function when the callee is unknown."""
@@ -1497,19 +1538,64 @@ class RepositoryQueryIndex(_QueryIndexScope):
         if owner_key.startswith("@S:"):
             found = self.method_owner(owner_key[3:], member, skip_self=True)
             return (f"{found[0].fqn}.{member}" if found else "", "", True)
-        owner_type = self._resolve_chain(owner_key, parameter_type)
+        owner_type = self._resolve_chain(owner_key, parameter_type, inferred_members)
         cls_fqn = (self._resolve_class_fqn(owner_type) if owner_type else None) or ""
         return (self._declaring_method(cls_fqn, member) if cls_fqn else "", cls_fqn, True)
 
-    @cached_property
-    def inferred_param_types(self) -> dict[str, str]:
-        """`func#param` -> the one class every call site passes for an unannotated parameter.
+    @staticmethod
+    def _split_helper_param_target(target_key: str) -> tuple[str, str] | None:
+        if not target_key.startswith("@P:") or "|" in target_key:
+            return None
+        param_ref = target_key[3:]
+        if "#" not in param_ref:
+            return None
+        func_fqn, target_param = param_ref.rsplit("#", 1)
+        return (func_fqn, target_param)
 
-        A parameter gets a type only when every production call that binds it passes an
-        argument of a resolved type and all of them agree; one unresolved or different argument
-        leaves it untyped. Test modules don't vote: they pass fixtures and doubles, and the
-        production callers define what the parameter receives. Arguments typed through other
-        inferred parameters settle over a few rounds."""
+    def _partition_member_bindings(
+        self, callers: tuple[QueryModuleRecord, ...],
+    ) -> tuple[dict[str, list[tuple[str, str, str]]], list[tuple[str, str, str]]]:
+        helper_bindings: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
+        direct_bindings: list[tuple[str, str, str]] = []
+        for mod in callers:
+            for target_key, attr_name, value_key in mod.member_bindings:
+                helper_target = self._split_helper_param_target(target_key)
+                if helper_target is not None:
+                    func_fqn, target_param = helper_target
+                    helper_bindings[func_fqn].append((target_param, attr_name, value_key))
+                else:
+                    direct_bindings.append((target_key, attr_name, value_key))
+        return helper_bindings, direct_bindings
+
+    @staticmethod
+    def _instantiate_helper_member_bindings(
+        helper_call_sites: Mapping[tuple[str, int, int], Mapping[str, str]],
+        helper_bindings: Mapping[str, list[tuple[str, str, str]]],
+    ) -> list[tuple[str, str, str]]:
+        instantiated: list[tuple[str, str, str]] = []
+        for (callee_fqn, _mod_idx, _call_id), arg_map in helper_call_sites.items():
+            prefix = f"@P:{callee_fqn}#"
+            for target_param, attr_name, value_key in helper_bindings[callee_fqn]:
+                inst_target = arg_map.get(target_param, "")
+                if not inst_target:
+                    continue
+                if value_key.startswith(prefix):
+                    head, sep, rest = value_key.partition("|")
+                    val_param = head[len(prefix):]
+                    subst = arg_map.get(val_param, "")
+                    inst_value = f"{subst}{sep}{rest}" if subst else ""
+                else:
+                    inst_value = value_key
+                if inst_value:
+                    instantiated.append((inst_target, attr_name, inst_value))
+        return instantiated
+
+    @cached_property
+    def _inferred_param_and_member_types(
+        self,
+    ) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
+        """Joint fixed-point inference of untyped parameter types and runtime-receiver
+        attribute bindings (`self._manager = manager` and helper `bind(provider, manager)`)."""
 
         callers = tuple(
             mod for mod in self.modules
@@ -1517,51 +1603,78 @@ class RepositoryQueryIndex(_QueryIndexScope):
         )
         param_sigs = self._param_signatures
         empty_params: dict[str, str] = {}
+        empty_members: dict[str, dict[str, str]] = {}
         static_callee_cache: dict[tuple[str, str], tuple[str, str, bool]] = {}
         static_arg_cache: dict[str, str] = {}
+        helper_bindings, direct_bindings = self._partition_member_bindings(callers)
+        has_bindings = bool(helper_bindings or direct_bindings)
 
-        def _param_for_callee(
+        def _slot_param_name(
             func_fqn: str, through_instance: bool, slot: str,
-        ) -> str:
+        ) -> tuple[str, bool]:
             signature = param_sigs.get(func_fqn)
             if signature is None:
-                return ""
+                return "", False
             positional, via_instance, via_class, untyped = signature
             if slot.startswith("kw="):
                 name = slot[3:]
             else:
                 position = int(slot) + (via_instance if through_instance else via_class)
                 name = positional[position] if position < len(positional) else ""
-            return f"{func_fqn}#{name}" if name in untyped else ""
+            return name, (name in untyped)
+
+        def _param_for_callee(
+            func_fqn: str, through_instance: bool, slot: str,
+        ) -> str:
+            name, is_untyped = _slot_param_name(func_fqn, through_instance, slot)
+            return f"{func_fqn}#{name}" if is_untyped else ""
 
         def _resolve_static_arg(arg_key: str) -> str:
             resolved = static_arg_cache.get(arg_key)
             if resolved is None:
-                resolved = self._resolve_chain(arg_key, empty_params.get)
+                resolved = self._resolve_chain(arg_key, empty_params.get, empty_members)
                 static_arg_cache[arg_key] = resolved
             return resolved
 
         base_votes: dict[str, set[str]] = defaultdict(set)
         dynamic_arg_sites: list[tuple[str, str]] = []
         dynamic_owner_sites: list[tuple[str, str, str, str]] = []
+        helper_call_sites: dict[tuple[str, int, int], dict[str, str]] = defaultdict(dict)
 
-        for mod in callers:
-            for owner_key, member, slot, arg_key in mod.call_args:
+        for mod_idx, mod in enumerate(callers):
+            for owner_key, member, slot, arg_key, call_id in mod.call_args:
                 if owner_key.startswith("@P:"):
                     dynamic_owner_sites.append((owner_key, member, slot, arg_key))
                     continue
                 callee_key = (owner_key, member)
                 callee_info = static_callee_cache.get(callee_key)
                 if callee_info is None:
-                    callee_info = self.callee(owner_key, member, empty_params)
+                    callee_info = self.callee(owner_key, member, empty_params, empty_members)
                     static_callee_cache[callee_key] = callee_info
-                param = _param_for_callee(callee_info[0], callee_info[2], slot)
+                callee_fqn, _ret, through_instance = callee_info
+                if callee_fqn in helper_bindings:
+                    p_name, _is_untyped = _slot_param_name(callee_fqn, through_instance, slot)
+                    if p_name:
+                        helper_call_sites[(callee_fqn, mod_idx, call_id)][p_name] = arg_key
+                param = _param_for_callee(callee_fqn, through_instance, slot)
                 if not param:
                     continue
                 if arg_key.startswith("@P:"):
                     dynamic_arg_sites.append((param, arg_key))
                 else:
-                    base_votes[param].add(_resolve_static_arg(arg_key))
+                    static_resolved = _resolve_static_arg(arg_key)
+                    if not static_resolved and "|." in arg_key:
+                        if has_bindings:
+                            dynamic_arg_sites.append((param, arg_key))
+                        else:
+                            base_votes[param].add(static_resolved)
+                    else:
+                        base_votes[param].add(static_resolved)
+
+        all_member_bindings = [
+            *direct_bindings,
+            *self._instantiate_helper_member_bindings(helper_call_sites, helper_bindings),
+        ]
 
         permanently_disqualified = frozenset(
             param
@@ -1578,6 +1691,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
         ]
 
         params: dict[str, str] = {}
+        members: dict[str, dict[str, str]] = {}
         for _round in range(4):
             votes: dict[str, set[str]] = {
                 param: {arg_type} for param, arg_type in surviving_base.items()
@@ -1589,7 +1703,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
                     continue
                 resolved = round_arg_cache.get(arg_key)
                 if resolved is None:
-                    resolved = self._resolve_chain(arg_key, params.get)
+                    resolved = self._resolve_chain(arg_key, params.get, members)
                     round_arg_cache[arg_key] = resolved
                 votes.setdefault(param, set()).add(resolved)
             if params and dynamic_owner_sites:
@@ -1598,7 +1712,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
                     callee_key = (owner_key, member)
                     callee_info = round_callee_cache.get(callee_key)
                     if callee_info is None:
-                        callee_info = self.callee(owner_key, member, params)
+                        callee_info = self.callee(owner_key, member, params, members)
                         round_callee_cache[callee_key] = callee_info
                     param = _param_for_callee(callee_info[0], callee_info[2], slot)
                     if not param or param in permanently_disqualified:
@@ -1606,10 +1720,10 @@ class RepositoryQueryIndex(_QueryIndexScope):
                     existing = votes.get(param)
                     if existing is not None and (len(existing) > 1 or "" in existing):
                         continue
-                    if arg_key.startswith("@P:"):
+                    if arg_key.startswith("@P:") or (has_bindings and "|." in arg_key):
                         resolved = round_arg_cache.get(arg_key)
                         if resolved is None:
-                            resolved = self._resolve_chain(arg_key, params.get)
+                            resolved = self._resolve_chain(arg_key, params.get, members)
                             round_arg_cache[arg_key] = resolved
                     else:
                         resolved = _resolve_static_arg(arg_key)
@@ -1619,10 +1733,36 @@ class RepositoryQueryIndex(_QueryIndexScope):
                 for param, types in votes.items()
                 if len(types) == 1 and "" not in types
             }
-            if settled == params:
+            settled_members: dict[str, dict[str, str]] = {}
+            if all_member_bindings:
+                member_votes: dict[tuple[str, str], set[str]] = defaultdict(set)
+                for target_key, attr_name, value_key in all_member_bindings:
+                    target_type = self._resolve_chain(target_key, settled.get, members)
+                    target_cls = self._resolve_class_fqn(target_type) if target_type else ""
+                    if not target_cls:
+                        continue
+                    val_type = self._resolve_chain(value_key, settled.get, members)
+                    member_votes[(target_cls, attr_name)].add(val_type)
+                for (cls_fqn, attr_name), types in member_votes.items():
+                    if len(types) == 1:
+                        only = next(iter(types))
+                        if only:
+                            settled_members.setdefault(cls_fqn, {})[attr_name] = only
+            if settled == params and settled_members == members:
                 break
             params = settled
-        return params
+            members = settled_members
+        return params, members
+
+    @property
+    def inferred_param_types(self) -> dict[str, str]:
+        """`func#param` -> the one class every call site passes for an unannotated parameter."""
+        return self._inferred_param_and_member_types[0]
+
+    @property
+    def inferred_member_types(self) -> dict[str, dict[str, str]]:
+        """Class fqn -> `{attr_name: static_class_fqn}` inferred from parameter/helper bindings."""
+        return self._inferred_param_and_member_types[1]
 
     def resolve_receiver_chain(self, chain: str) -> str:
         """Resolve a cross-module static receiver chain (`@T:...|@F:...|@P:...|.attr|.m()|[]`)."""
@@ -1644,8 +1784,26 @@ class RepositoryQueryIndex(_QueryIndexScope):
     def _container_hops(self) -> dict[str, type[_ContainerHop]]:
         return dict(_ContainerHop.__registry__)
 
+    def _inferred_member_type_for_mro(
+        self,
+        cls_fqn: str,
+        attr_name: str,
+        inferred_members: Mapping[str, Mapping[str, str]],
+    ) -> str:
+        for anc_fqn in self.c3_mro(cls_fqn):
+            anc_members = inferred_members.get(anc_fqn)
+            if not anc_members:
+                continue
+            val_t = anc_members.get(attr_name, "")
+            if val_t:
+                return cls_fqn if val_t == SELF_TYPE_SENTINEL else val_t
+        return ""
+
     def _resolve_chain(
-        self, chain: str, parameter_type: Callable[[str, str], str],
+        self,
+        chain: str,
+        parameter_type: Callable[[str, str], str],
+        inferred_members: Mapping[str, Mapping[str, str]] | None = None,
     ) -> str:
         parts = chain.split("|")
         head = parts[0]
@@ -1687,9 +1845,19 @@ class RepositoryQueryIndex(_QueryIndexScope):
                 if not is_call and attr_name in self._callable_members(resolved_cls):
                     cur_val, cur_elem = "", ""
                     break
-                next_val, next_elem = self.class_member_types(resolved_cls).get(
+                next_val, next_elem = self._declared_class_member_types(resolved_cls).get(
                     attr_name, ("", "")
                 )
+                if not next_val and not next_elem:
+                    active_inferred = (
+                        inferred_members
+                        if inferred_members is not None
+                        else (self.inferred_member_types if self._has_member_bindings else None)
+                    )
+                    if active_inferred:
+                        next_val = self._inferred_member_type_for_mro(
+                            resolved_cls, attr_name, active_inferred
+                        )
             if is_call and not (next_val or next_elem):
                 next_val, next_elem = self._guessed_call_type(resolved_cls or "", cur_val, attr_name)
             cur_val, cur_elem = next_val, next_elem
