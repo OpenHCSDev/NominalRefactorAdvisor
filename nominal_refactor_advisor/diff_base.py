@@ -15,7 +15,7 @@ import os
 from pathlib import Path
 import sys
 import time
-from typing import ClassVar
+from typing import ClassVar, cast
 
 
 from nominal_refactor_advisor.query_summary_cache import CapturedSourceQuerySource
@@ -36,14 +36,12 @@ from nominal_refactor_advisor.submission_inputs import (
     _run_git,
 )
 from nominal_refactor_advisor.planner import build_refactor_plans
-from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.detectors._near_duplicate_sibling_template import (
     TemplateBlockRecord,
 )
+from nominal_refactor_advisor.detectors._orphaned_noop_hook import _no_op
 from nominal_refactor_advisor.refactor_frontier import (
-    RefactorFrontierExecution,
     RefactorPlanFrontier,
-    collect_horizontal_unification_candidates_for_root,
     codemod_detector_ids,
 )
 from nominal_refactor_advisor.analysis import (
@@ -1389,12 +1387,11 @@ class PartialFamilySweepCallout(SiblingSweepCallout):
     untouched_defining: tuple[str, ...] = ()
     untouched_missing: tuple[str, ...] = ()
     base_touched: bool = False
+    remaining_implementation_copies: tuple[str, ...] = ()
 
     @property
     def blocks_fail_on_new(self) -> bool:
-        return self.base_touched or (
-            self.touched_sibling_count >= 2 and bool(self.untouched_defining)
-        )
+        return bool(self.remaining_implementation_copies)
 
     def render_callout_lines(self) -> tuple[str, ...]:
         methods_text = ", ".join(f"`{name}`" for name in self.touched_methods[:6])
@@ -1412,6 +1409,11 @@ class PartialFamilySweepCallout(SiblingSweepCallout):
             lines.append(
                 "  - untouched siblings missing touched/hoisted method(s): "
                 + _format_callout_preview(self.untouched_missing)
+            )
+        if self.remaining_implementation_copies:
+            lines.append(
+                "  - unchanged implementations matching the touched family's head or baseline AST: "
+                + _format_callout_preview(self.remaining_implementation_copies)
             )
         return tuple(lines)
 
@@ -1585,9 +1587,6 @@ def _build_touched_family_contexts(
         if module.resolved_file_path in changed_abs:
             rel_by_file_path[module.file_path] = changed_abs[module.resolved_file_path]
             changed_module_by_file_path[module.file_path] = module
-    method_spans_by_file: dict[
-        str, dict[tuple[int, str], dict[tuple[str, int], tuple[int, int]]]
-    ] = {}
     contexts: list[TouchedClassFamilyContext] = []
     touched_decls = [
         (sym, decl, rel_path)
@@ -2016,28 +2015,6 @@ def _concrete_inherited_methods_under_base(
             )
     return frozenset(inherited)
 
-def _base_class_method_binding_kinds(
-    base_modules: ParsedModuleSet,
-    file_path: str,
-    class_symbol: str,
-) -> dict[str, str]:
-    target = Path(file_path).resolve()
-    matched = [mod for mod in base_modules.modules if mod.path.resolve() == target]
-    if not matched:
-        return {}
-    base_decl = (
-        _HeadClassFamilyIndexHolder(ParsedModuleSet.of(matched))
-        .index()
-        .classes_by_symbol.get(class_symbol)
-    )
-    if base_decl is None:
-        return {}
-    return {
-        member.name: member.binding_kind
-        for member in base_decl.callable_member_declarations
-    }
-
-
 def _untouched_sibling_matching_methods(
     family_methods: Sequence[str],
     sib_names: frozenset[str],
@@ -2057,6 +2034,69 @@ def _untouched_sibling_matching_methods(
             continue
         result.append(name)
     return result
+
+
+class _ClassMethodImplementationCollector(ast.NodeVisitor):
+    """Index exact direct method implementations, including nested class owners."""
+
+    def __init__(self) -> None:
+        self.path: list[str] = []
+        self.implementations: dict[tuple[str, str], str] = {}
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self.path.append(node.name)
+        owner = ".".join(self.path)
+        for declaration in FunctionDefinition.within(node.body):
+            method = cast(_MethodAst, declaration)
+            if not _no_op(method):
+                self.implementations[(owner, declaration.name)] = _ast_node_digest(method)
+        self.generic_visit(node)
+        self.path.pop()
+
+    def generic_visit(self, node: ast.AST) -> None:
+        for declaration in FunctionDefinition.within((node,)):
+            self.path.append(declaration.name)
+            super().generic_visit(node)
+            self.path.pop()
+            return
+        super().generic_visit(node)
+
+
+class _FamilyImplementationIndex:
+    """Compact method evidence; parse each requested module at most once per snapshot."""
+
+    def __init__(self, modules: ParsedModuleSet) -> None:
+        self.modules = {module.file_path: module for module in modules}
+        self.implementations: dict[str, dict[tuple[str, str], str]] = {}
+        self.bindings_by_path: dict[str, dict[str, dict[str, str]]] = {}
+
+    def bindings(self, declaration: CompactIndexedClass) -> dict[str, str]:
+        path = declaration.file_path
+        if path not in self.bindings_by_path:
+            module = self.modules.get(path)
+            declarations: Mapping[str, CompactIndexedClass] = {}
+            if module is not None:
+                declarations = _HeadClassFamilyIndexHolder(
+                    ParsedModuleSet.of((module,))
+                ).index().classes_by_symbol
+            self.bindings_by_path[path] = {
+                symbol: {
+                    member.name: member.binding_kind
+                    for member in item.callable_member_declarations
+                }
+                for symbol, item in declarations.items()
+            }
+        return self.bindings_by_path[path].get(declaration.symbol, {})
+
+    def method(self, declaration: CompactIndexedClass, name: str) -> str | None:
+        path = declaration.file_path
+        if path not in self.implementations:
+            collector = _ClassMethodImplementationCollector()
+            module = self.modules.get(path)
+            if module is not None:
+                collector.visit(module.module)
+            self.implementations[path] = collector.implementations
+        return self.implementations[path].get((declaration.qualname, name))
 
 
 def _build_partial_family_sweep_callouts(
@@ -2167,6 +2207,8 @@ def _build_partial_family_sweep_callouts(
             concrete_declared_by_sym[s] = names.difference(cls_decl.abstract_method_names)
 
     callouts: list[SiblingSweepCallout] = []
+    head_implementations = _FamilyImplementationIndex(head_modules)
+    base_implementations = _FamilyImplementationIndex(base_modules)
     for base_sym, base_cls in sorted(
         candidate_bases.items(), key=lambda item: (item[1].file_path, item[1].line, item[0])
     ):
@@ -2238,6 +2280,16 @@ def _build_partial_family_sweep_callouts(
 
         untouched_defining: list[str] = []
         untouched_missing: list[str] = []
+        remaining_implementation_copies: list[str] = []
+        touched_implementations = {
+            name: {
+                implementation
+                for symbol in touching_syms_by_method[name]
+                for index in (head_implementations, base_implementations)
+                if (implementation := index.method(class_index.classes_by_symbol[symbol], name)) is not None
+            }
+            for name in family_methods
+        }
         base_abstract = frozenset(base_cls.abstract_method_names)
         sibling_touched_methods: frozenset[str] = frozenset(
             name
@@ -2250,9 +2302,7 @@ def _build_partial_family_sweep_callouts(
                 member.name: member.binding_kind
                 for member in base_cls.callable_member_declarations
             }
-            base_old_bindings = _base_class_method_binding_kinds(
-                base_modules, base_cls.file_path, base_cls.symbol
-            )
+            base_old_bindings = base_implementations.bindings(base_cls)
             for name in base_touched_methods:
                 head_kind = base_head_bindings.get(name)
                 old_kind = base_old_bindings.get(name)
@@ -2283,6 +2333,12 @@ def _build_partial_family_sweep_callouts(
                 untouched_defining.append(
                     f"`{sib_rel}:{sib.line}` `{sib.simple_name}` ({', '.join(matching[:3])})"
                 )
+                for name in matching:
+                    implementation = head_implementations.method(sib, name)
+                    if implementation is not None and implementation in touched_implementations[name]:
+                        remaining_implementation_copies.append(
+                            f"`{sib_rel}:{sib.line}` `{sib.qualname}.{name}`"
+                        )
             else:
                 inherited = _concrete_inherited_methods_under_base(
                     sib.symbol,
@@ -2309,6 +2365,7 @@ def _build_partial_family_sweep_callouts(
                 untouched_defining=tuple(untouched_defining),
                 untouched_missing=tuple(untouched_missing),
                 base_touched=bool(base_touched_methods),
+                remaining_implementation_copies=tuple(remaining_implementation_copies),
             )
         )
     callouts.extend(
