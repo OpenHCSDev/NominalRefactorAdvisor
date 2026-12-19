@@ -940,7 +940,7 @@ def _validate_stateful_leaf_family(
             ):
                 raise NeedsInput(
                     f"Leaf `{leaf.qualname}` has non-constant class attribute `{attr_name}`.",
-                    NeededInput.PROOF,
+                    NeededInput.SOURCE_CHANGE,
                 )
             leaf_class_attrs[attr_name] = attr_extractor.attr_values[attr_name]
             ann_t = attr_extractor.attr_annotations.get(attr_name, "")
@@ -1998,7 +1998,7 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
             if rewriter.unsafe_reason:
                 raise NeedsInput(
                     f"`{parsed.file_path}`: {rewriter.unsafe_reason}",
-                    NeededInput.PROOF,
+                    NeededInput.SOURCE_CHANGE,
                 )
 
             skip_lines = frozenset(deleted_lines_by_file.get(parsed.file_path, ()))

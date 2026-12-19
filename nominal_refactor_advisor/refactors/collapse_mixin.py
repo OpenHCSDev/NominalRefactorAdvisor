@@ -2092,7 +2092,7 @@ def _collect_folded_mixin_self_ref_replacements(
             collector.unsafe_reason
             or f"`{rewrite_spec.target_name}` has non-rewritable self-reference inside its folded body."
         )
-        raise NeedsInput(detail, NeededInput.PROOF)
+        raise NeedsInput(detail, NeededInput.SOURCE_CHANGE)
     return tuple(collector.span_replacements)
 
 
@@ -2312,7 +2312,7 @@ def _rewrite_external_mixin_references(
                 collector.unsafe_reason
                 or f"`{mixin_name}` has non-rewritable external reference in `{file_path}`."
             )
-            raise NeedsInput(detail, NeededInput.PROOF)
+            raise NeedsInput(detail, NeededInput.SOURCE_CHANGE)
         uses_owner_name = any(repl == owner_name for *_span, repl in collector.span_replacements)
         if in_defining_files:
             if collector.span_replacements:
@@ -3922,7 +3922,7 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
         mixin = OverlapClass.require(snapshot, self.target)
         registration_reason = _registered_family_refusal_reason(snapshot, mixin)
         if registration_reason:
-            raise NeedsInput(registration_reason, NeededInput.PROOF)
+            raise NeedsInput(registration_reason, NeededInput.SOURCE_CHANGE)
         open_ext_reason = _open_extension_ancestor_refusal_reason(snapshot, mixin)
         if open_ext_reason:
             raise NeedsInput(open_ext_reason, NeededInput.PROOF)
