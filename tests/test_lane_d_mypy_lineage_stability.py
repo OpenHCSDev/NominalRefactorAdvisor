@@ -136,3 +136,93 @@ def test_semantic_runtime_environment_digest_falls_back_when_environment_json_mi
         )
         == fallback
     )
+
+
+def test_prune_stale_baselines_caps_old_seed_scopes_and_cleans_orphans(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stale seed scopes beyond _KEEP_RECENT_SEED_SCOPES and broken/orphan seed files are pruned."""
+    import os
+    import time
+    from nominal_refactor_advisor.fork_point_types import ForkPointBaselineCache
+
+    cache_root = tmp_path / "mypy-baselines"
+    seeds_dir = cache_root / "seeds"
+    seeds_dir.mkdir(parents=True)
+
+    current_key = ForkPointKey(
+        code="test",
+        repo_root=str(tmp_path),
+        fork_point="0" * 40,
+        working_directory=tmp_path,
+        base_sources="base-sources-digest",
+        mypy_options="mypy-options-digest",
+    )
+    current_cache = ForkPointBaselineCache(current_key, cache_root)
+    current_cache.db_path.parent.mkdir(parents=True, exist_ok=True)
+    current_cache.db_path.write_bytes(b"current-db")
+
+    now = time.time()
+    monkeypatch.setattr(ForkPointBaselineCache, "_KEEP_RECENT_SEED_SCOPES", 3)
+    monkeypatch.setattr(ForkPointBaselineCache, "_KEEP_RECENT_NON_SEED_DBS", 1)
+    monkeypatch.setattr(ForkPointBaselineCache, "_SEED_PRUNE_MIN_AGE_SECONDS", 3600.0)
+    monkeypatch.setattr(ForkPointBaselineCache, "_PRUNE_MIN_AGE_SECONDS", 120.0)
+
+    def _make_seed(scope: str, shard: str, age_seconds: float) -> tuple[Path, Path]:
+        db_file = cache_root / shard / f"{scope}.db"
+        db_file.parent.mkdir(parents=True, exist_ok=True)
+        db_file.write_bytes(b"db")
+        err_file = db_file.with_suffix(".errors.pickle")
+        err_file.write_bytes(b"err")
+        ts = now - age_seconds
+        os.utime(db_file, (ts, ts))
+        os.utime(err_file, (ts, ts))
+        link = seeds_dir / f"{scope}.db"
+        os.symlink(db_file, link)
+        anchor = seeds_dir / f"{scope}.anchor.pickle"
+        anchor.write_bytes(b"anchor")
+        os.utime(anchor, (ts, ts))
+        lock = seeds_dir / f"{scope}.lock"
+        lock.write_bytes(b"")
+        os.utime(lock, (ts, ts))
+        return db_file, link
+
+    # 2 recent other scopes (within keep_others=2) -> must survive
+    keep_db_1, keep_link_1 = _make_seed("scope_keep_1", "aa", age_seconds=200.0)
+    keep_db_2, keep_link_2 = _make_seed("scope_keep_2", "ab", age_seconds=300.0)
+    # 1 extra scope beyond keep_others=2 that is still young (< 3600s) -> must survive
+    young_db, young_link = _make_seed("scope_young", "ac", age_seconds=400.0)
+    # 2 old evicted scopes (> keep_others=2 and > 3600s) -> must be pruned (keep 1 non-seed, prune oldest)
+    evict_db_1, evict_link_1 = _make_seed("scope_old_1", "ad", age_seconds=7200.0)
+    evict_db_2, evict_link_2 = _make_seed("scope_old_2", "ae", age_seconds=9000.0)
+
+    # Broken symlink + orphan anchor & lock (> 3600s old)
+    broken_link = seeds_dir / "scope_broken.db"
+    os.symlink(cache_root / "zz" / "missing.db", broken_link)
+    os.utime(broken_link, (now - 5000.0, now - 5000.0), follow_symlinks=False)
+    orphan_anchor = seeds_dir / "scope_orphan.anchor.pickle"
+    orphan_anchor.write_bytes(b"orphan")
+    os.utime(orphan_anchor, (now - 5000.0, now - 5000.0))
+    orphan_lock = seeds_dir / "scope_orphan.lock"
+    orphan_lock.write_bytes(b"")
+    os.utime(orphan_lock, (now - 5000.0, now - 5000.0))
+
+    current_cache._update_seed_link()
+
+    assert current_cache.db_path.exists()
+    assert keep_db_1.exists() and keep_link_1.is_symlink()
+    assert keep_db_2.exists() and keep_link_2.is_symlink()
+    assert young_db.exists() and young_link.is_symlink()
+
+    assert not evict_link_1.exists() and not evict_link_1.is_symlink()
+    assert not evict_link_2.exists() and not evict_link_2.is_symlink()
+    assert not (seeds_dir / "scope_old_2.anchor.pickle").exists()
+    assert not (seeds_dir / "scope_old_2.lock").exists()
+    # Oldest evicted DB is unlinked (only 1 non-seed DB kept: evict_db_1)
+    assert not evict_db_2.exists()
+    assert not evict_db_2.with_suffix(".errors.pickle").exists()
+
+    assert not broken_link.exists() and not broken_link.is_symlink()
+    assert not orphan_anchor.exists()
+    assert not orphan_lock.exists()
