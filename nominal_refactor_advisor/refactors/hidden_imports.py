@@ -141,7 +141,8 @@ class NormalizeRelativeImportsOperation(RepositorySourceReprovedOperation):
             )
         identity = source_file.module_path_identity
         parsed = snapshot.parsed_module_for_source_path(file_path)
-        source_text = snapshot.sources_by_file_path[file_path]
+        canonical_path = parsed.file_path
+        source_text = snapshot.sources_by_file_path[canonical_path]
         source_lines = source_text.splitlines()
         edits: list[NominalSourceEdit] = []
         rationale = self.rationale_text(
@@ -166,7 +167,7 @@ class NormalizeRelativeImportsOperation(RepositorySourceReprovedOperation):
             new_line = line_text[: match.start(2)] + resolved + line_text[match.end(2) :]
             edits.append(
                 SourceSpanEdit.from_replacement_lines(
-                    file_path=file_path,
+                    file_path=canonical_path,
                     start_line=node.lineno,
                     end_line=node.lineno,
                     replacement_lines=(new_line.rstrip("\r\n") + "\n",),
