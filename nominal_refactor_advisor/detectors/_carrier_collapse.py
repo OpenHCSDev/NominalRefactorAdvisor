@@ -67,7 +67,7 @@ from nominal_refactor_advisor.refactor_concepts import SemanticCarrierConcept
 from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
 
 
-@ScanCache.cached
+@ScanCache.cached_for_families(CompactProductFlowModuleProjectionFamily)
 def _focused_carrier_class_indexes(
     all_modules: ParsedModuleSet,
 ) -> tuple[
@@ -144,7 +144,7 @@ def _cached_focused_product_flow_modules(
     return tuple(module for module in modules if module.module_name in selected_names)
 
 
-@ScanCache.cached
+@ScanCache.cached_for_families(CompactProductFlowModuleProjectionFamily)
 def _header_import_bindings_by_module(
     modules: ParsedModuleSet,
 ) -> dict[str, tuple[frozenset[str], dict[str, frozenset[str]]]]:

@@ -138,7 +138,10 @@ class SemanticMirrorClassKeySourceResolver(AliasOverlapClassKeySourceResolver):
         return super().key_source_for(fact, projection, matched_token_set)
 
 
-@ScanCache.cached
+@ScanCache.cached_for_families(
+    CompactSemanticModuleProjectionFamily,
+    CompactSemanticAuthorityModuleProjectionFamily,
+)
 def _focused_semantic_descent_bundle(
     modules: ParsedModuleSet,
     target_paths: frozenset[str],

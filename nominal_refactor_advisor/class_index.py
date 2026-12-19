@@ -7419,6 +7419,24 @@ class CompactModuleClassProjectionFamily(AstFreeCollectedFamily[CompactModuleCla
         ]
 
 
+ScanCache.bind_to_families(
+    CompactModuleClassHeader.from_modules,
+    CompactModuleClassProjectionFamily,
+)
+ScanCache.bind_to_families(
+    _settled_projections_by_raw_ids,
+    CompactModuleClassProjectionFamily,
+)
+ScanCache.bind_to_families(
+    _interned_settled_projections,
+    CompactModuleClassProjectionFamily,
+)
+ScanCache.bind_to_families(
+    _base_field_decl_settlement_slot,
+    CompactModuleClassProjectionFamily,
+)
+
+
 @dataclass(frozen=True)
 class ModuleClassOverlapProjection(ParsedModuleFact):
     """Lightweight class projection holding only the facets `ClassOverlapVerdicts`
@@ -10748,7 +10766,7 @@ class CompactClassFamilyIndexBuilder:
         return None
 
 
-@ScanCache.cached
+@ScanCache.cached_for_families(CompactModuleClassProjectionFamily)
 def _compact_class_family_index_from_modules(
     modules: tuple[ParsedModule, ...],
 ) -> CompactClassFamilyIndex:
@@ -10764,7 +10782,7 @@ def _compact_class_family_index_from_modules(
         )
 
 
-@ScanCache.cached
+@ScanCache.cached_for_families(CompactModuleClassProjectionFamily)
 def _compact_class_family_index_by_projection_ids() -> dict[
     tuple[int, ...],
     tuple[tuple[CompactModuleClassHeader, ...], frozenset[int], CompactClassFamilyIndex],

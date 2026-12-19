@@ -467,7 +467,7 @@ def _is_disk_persistence_root(
     return io_sub_count >= _MIN_ORPHAN_ROOT_SUBCLASSES and bool(declared_methods)
 
 
-@ScanCache.cached
+@ScanCache.cached_for_families(DiskCacheSafetyProjectionFamily)
 def _focused_disk_cache_state(
     modules: ParsedModuleSet,
 ) -> tuple[

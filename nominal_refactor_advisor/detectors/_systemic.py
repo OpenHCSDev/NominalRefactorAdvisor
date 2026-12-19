@@ -1439,7 +1439,10 @@ def _target_has_residual_axis_evidence(
     ) or _target_has_closed_axis_branch(projections_by_family, config)
 
 
-@ScanCache.cached
+@ScanCache.cached_for_families(
+    CompactRemainingSystemicModuleProjectionFamily,
+    CompactModuleClassProjectionFamily,
+)
 def _focused_keyed_family_axis_specs(
     modules: ParsedModuleSet,
 ) -> tuple[_KeyedFamilyAxisSpec, ...]:
@@ -3430,7 +3433,10 @@ def _target_has_named_registry_projection_surface(
 CompactKeyedRegistryCandidateT = TypeVar("CompactKeyedRegistryCandidateT")
 
 
-@ScanCache.cached
+@ScanCache.cached_for_families(
+    CompactRemainingSystemicModuleProjectionFamily,
+    CompactModuleClassProjectionFamily,
+)
 def _focused_keyed_registry_state(
     modules: ParsedModuleSet,
     min_family_cases: int,
