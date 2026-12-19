@@ -6,7 +6,6 @@ import ast
 from collections import defaultdict
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
-from functools import lru_cache
 from typing import ClassVar
 
 from nominal_refactor_advisor.ast_field_decoders import (
@@ -16,6 +15,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact
 from nominal_refactor_advisor.module_node_index import ScopedImportBindings
+from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 
 
 @dataclass(frozen=True)
@@ -246,7 +246,7 @@ class _UniqueKnownSymbolSuffixIndex:
         return matches[0] if len(matches) == 1 else None
 
 
-@lru_cache(maxsize=64)
+@sheddable_lru_cache(maxsize=64)
 def _unique_known_symbol_by_suffix(
     known_symbols: frozenset[str],
 ) -> _UniqueKnownSymbolSuffixIndex:

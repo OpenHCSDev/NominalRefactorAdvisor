@@ -46,8 +46,9 @@ from nominal_refactor_advisor.worker_plan import NraHostProcesses
 class ResidentAnalyzer[Request, Answer](JobCommandTarget[Request, Answer]):
     """Single-threaded shared resident worker serving one `ResidentDiffLane` job at a time."""
 
-    _SHED_RSS_KIB = 1_200 * 1024
-    _RECYCLE_RSS_KIB = 1_400 * 1024
+    _POST_JOB_TRIM_RSS_KIB = 512 * 1024
+    _SHED_RSS_KIB = 900 * 1024
+    _RECYCLE_RSS_KIB = 1_150 * 1024
     _SHED_RECYCLE_RSS_KIB = 512 * 1024
     _IDLE_POLL_SECONDS = 2.0
 
@@ -87,7 +88,17 @@ class ResidentAnalyzer[Request, Answer](JobCommandTarget[Request, Answer]):
         self._shed_requested = False
         self._shed_caches(recycle_if_fragmented=recycle_if_fragmented)
 
+    def _trim_post_job_caches(self) -> None:
+        evicted = ResidentRepoStore.trim_post_job()
+        if evicted > 0:
+            gc.collect()
+            release_process_heap_pages()
+
     def _enforce_rss_ceiling(self) -> None:
+        rss_kib = NraHostProcesses.current_rss_kib()
+        if rss_kib <= self._POST_JOB_TRIM_RSS_KIB:
+            return
+        self._trim_post_job_caches()
         rss_kib = NraHostProcesses.current_rss_kib()
         if rss_kib <= self._SHED_RSS_KIB:
             return
