@@ -51,6 +51,7 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceNodeSpan,
     SourceTextGeometry,
 )
+from nominal_refactor_advisor.codemod_module_declarations import is_script_guard
 from nominal_refactor_advisor.codemod_spacing import SourceInsertionLayer
 from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection
 from nominal_refactor_advisor.module_node_index import ModuleImportStatements
@@ -1012,8 +1013,13 @@ def _declaration_insertion_index_and_line(
 
     geometry = SourceTextGeometry(dest_source)
     body = dest_parsed.module.body
+    first_script_guard_idx = next(
+        (idx for idx, stmt in enumerate(body) if is_script_guard(stmt)),
+        None,
+    )
+    import_scan_end = first_script_guard_idx if first_script_guard_idx is not None else len(body)
     last_required_import_idx = -1
-    for idx, stmt in enumerate(body):
+    for idx, stmt in enumerate(body[:import_scan_end]):
         if idx == 0 and _is_module_docstring(stmt):
             continue
         if _is_pure_top_level_import_stmt(stmt) and _top_level_import_stmt_matches(
@@ -1025,12 +1031,15 @@ def _declaration_insertion_index_and_line(
         ):
             last_required_import_idx = idx
     search_start = last_required_import_idx + 1 if last_required_import_idx >= 0 else 0
-    for idx in range(search_start, len(body)):
+    for idx in range(search_start, import_scan_end):
         stmt = body[idx]
         if idx == 0 and _is_module_docstring(stmt):
             continue
         if not _is_pure_top_level_import_stmt(stmt):
             return idx, geometry.node_start_line(SourceNodeSpan(stmt, Include))
+    if first_script_guard_idx is not None:
+        guard_stmt = body[first_script_guard_idx]
+        return first_script_guard_idx, geometry.node_start_line(SourceNodeSpan(guard_stmt, Include))
     return len(body), len(dest_source.splitlines()) + 1
 
 

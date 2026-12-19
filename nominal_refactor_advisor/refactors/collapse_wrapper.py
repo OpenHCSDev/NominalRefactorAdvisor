@@ -43,6 +43,7 @@ from nominal_refactor_advisor.ast_projection import CallKeywords
 from nominal_refactor_advisor.class_index import PROPERTY_DECORATOR
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
+from nominal_refactor_advisor.codemod_module_declarations import is_script_guard
 from nominal_refactor_advisor.codemod_source_edits import (
     NominalSourceEdit,
     SourceSpanEdit,
@@ -1061,19 +1062,24 @@ def _lifted_insertion_line_before_top_level_exec(
     caller_edit_end_line: int,
 ) -> int | None:
     """Return the 1-based start line of the first top-level runtime-executable statement
-    occurring after the caller's enclosing top-level statement, or `None` if appending at EOF is safe.
+    or script guard that must follow lifted definitions, or `None` if appending at EOF is safe.
     """
 
+    probe = _WrapperAstProbe()
     caller_top_end_line = caller_edit_end_line
+    caller_exec_start: int | None = None
     for stmt in caller_mod.body:
         s_ln = statement_start_line(stmt)
         e_ln = _node_end_line(stmt)
         if s_ln <= caller_edit_end_line <= e_ln:
             caller_top_end_line = e_ln
+            if is_script_guard(stmt) or probe.is_runtime_executable_stmt(stmt):
+                caller_exec_start = s_ln
             break
-    probe = _WrapperAstProbe()
     for stmt in caller_mod.body:
         s_ln = statement_start_line(stmt)
+        if is_script_guard(stmt) or s_ln == caller_exec_start:
+            return s_ln
         if s_ln <= caller_top_end_line:
             continue
         if probe.is_runtime_executable_stmt(stmt):
@@ -2421,9 +2427,23 @@ class _EphemeralHelperCollapsePlan(_WrapperCollapsePlan):
         append_lifted_at_eof = insert_lifted_into_caller and insert_before_line is None
         eof_line = len(caller_lines)
         eof_handled = False
+        pending_insert_line = insert_before_line
+        lifted_prefix: tuple[str, ...] = ()
+        if pending_insert_line is not None:
+            leading_sep: tuple[str, ...] = ()
+            if pending_insert_line > 1 and caller_lines[pending_insert_line - 2].strip():
+                leading_sep = ("\n", "\n")
+            lifted_block = list(combined_lifted)
+            if lifted_block and not lifted_block[-1].endswith("\n"):
+                lifted_block[-1] = f"{lifted_block[-1]}\n"
+            lifted_prefix = (*leading_sep, *lifted_block, "\n", "\n")
         for s_ln, e_ln, reps in merged_ranges:
             updated = _apply_span_replacements_to_block(caller_lines[s_ln - 1 : e_ln], s_ln, reps)
-            if append_lifted_at_eof and e_ln == eof_line:
+            if pending_insert_line is not None and s_ln <= pending_insert_line <= e_ln:
+                offset = pending_insert_line - s_ln
+                updated = [*updated[:offset], *lifted_prefix, *updated[offset:]]
+                pending_insert_line = None
+            elif append_lifted_at_eof and e_ln == eof_line:
                 updated = [*updated, "\n", "\n", *combined_lifted]
                 eof_handled = True
             edits.append(
@@ -2435,24 +2455,15 @@ class _EphemeralHelperCollapsePlan(_WrapperCollapsePlan):
                     rationale=rationale,
                 )
             )
-        if insert_before_line is not None:
-            leading_sep: tuple[str, ...] = ()
-            if insert_before_line > 1 and caller_lines[insert_before_line - 2].strip():
-                leading_sep = ("\n", "\n")
-            lifted_block = list(combined_lifted)
-            if lifted_block and not lifted_block[-1].endswith("\n"):
-                lifted_block[-1] = f"{lifted_block[-1]}\n"
+        if pending_insert_line is not None:
             edits.append(
                 SourceSpanEdit.from_replacement_lines(
                     file_path=self.caller_file_path,
-                    start_line=insert_before_line,
-                    end_line=insert_before_line,
+                    start_line=pending_insert_line,
+                    end_line=pending_insert_line,
                     replacement_lines=(
-                        *leading_sep,
-                        *lifted_block,
-                        "\n",
-                        "\n",
-                        caller_lines[insert_before_line - 1],
+                        *lifted_prefix,
+                        caller_lines[pending_insert_line - 1],
                     ),
                     rationale=rationale,
                 )
