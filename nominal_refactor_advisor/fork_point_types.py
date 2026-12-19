@@ -59,7 +59,7 @@ from nominal_refactor_advisor.worker_plan import ProcessTreeMemory
 
 logger = logging.getLogger(__name__)
 
-_WARM_IDLE_SECONDS = 120.0
+_WARM_IDLE_SECONDS = 600.0
 
 
 def repository_common_root(directory: str) -> str:
