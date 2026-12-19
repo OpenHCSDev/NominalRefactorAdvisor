@@ -736,11 +736,14 @@ class RepositoryQueryIndex(_QueryIndexScope):
         )
 
     @staticmethod
-    def _semantic_module_payload(mod_record: QueryModuleRecord) -> tuple[object, ...]:
+    def _semantic_module_payload(
+        mod_record: QueryModuleRecord,
+        rel_path: str,
+    ) -> tuple[object, ...]:
         """Semantic module summary payload excluding volatile filesystem `mtime_ns`/`byte_size`."""
         return (
             mod_record.import_name,
-            mod_record.source_path,
+            rel_path,
             mod_record.classes,
             mod_record.symbols,
             mod_record.type_aliases,
@@ -755,10 +758,13 @@ class RepositoryQueryIndex(_QueryIndexScope):
         )
 
     @staticmethod
-    def _dto_module_payload(mod_record: QueryModuleRecord) -> tuple[object, ...]:
+    def _dto_module_payload(
+        mod_record: QueryModuleRecord,
+        rel_path: str,
+    ) -> tuple[object, ...]:
         return (
             mod_record.import_name,
-            mod_record.source_path,
+            rel_path,
             tuple(
                 (
                     cls.fqn,
@@ -775,10 +781,13 @@ class RepositoryQueryIndex(_QueryIndexScope):
         )
 
     @staticmethod
-    def _class_hierarchy_payload(mod_record: QueryModuleRecord) -> tuple[object, ...]:
+    def _class_hierarchy_payload(
+        mod_record: QueryModuleRecord,
+        rel_path: str,
+    ) -> tuple[object, ...]:
         return (
             mod_record.import_name,
-            mod_record.source_path,
+            rel_path,
             tuple(
                 (cls.fqn, cls.raw_bases, cls.resolved_bases)
                 for cls in mod_record.classes
@@ -795,7 +804,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
                     "hdto",
                     mod_record.source_path,
                     src_digest,
-                    self._dto_module_payload(mod_record),
+                    self._dto_module_payload(mod_record, self.relpath(mod_record.source_path)),
                 )
             )
         return hasher.hexdigest()
@@ -810,7 +819,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
                     "hhier",
                     mod_record.source_path,
                     src_digest,
-                    self._class_hierarchy_payload(mod_record),
+                    self._class_hierarchy_payload(mod_record, self.relpath(mod_record.source_path)),
                 )
             )
         return hasher.hexdigest()
@@ -825,17 +834,20 @@ class RepositoryQueryIndex(_QueryIndexScope):
                     "hmod",
                     mod_record.source_path,
                     src_digest,
-                    self._semantic_module_payload(mod_record),
+                    self._semantic_module_payload(mod_record, self.relpath(mod_record.source_path)),
                 )
             )
         return hasher.hexdigest()
 
     @staticmethod
-    def _class_members_module_payload(mod_record: QueryModuleRecord) -> tuple[object, ...]:
+    def _class_members_module_payload(
+        mod_record: QueryModuleRecord,
+        rel_path: str,
+    ) -> tuple[object, ...]:
         """Line-shift-invariant class & member payload for shared-member clustering."""
         return (
             mod_record.import_name,
-            mod_record.source_path,
+            rel_path,
             tuple(
                 (
                     cls.fqn,
@@ -873,7 +885,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
                     "hcmem",
                     mod_record.source_path,
                     src_digest,
-                    self._class_members_module_payload(mod_record),
+                    self._class_members_module_payload(mod_record, self.relpath(mod_record.source_path)),
                 )
             )
         return hasher.hexdigest()
@@ -900,7 +912,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
                     "hhier",
                     path_key,
                     src_digest,
-                    self._class_hierarchy_payload(mod_record),
+                    self._class_hierarchy_payload(mod_record, self.relpath(mod_record.source_path)),
                 )
             )
             field_entries = fields_by_path.get(path_key)
