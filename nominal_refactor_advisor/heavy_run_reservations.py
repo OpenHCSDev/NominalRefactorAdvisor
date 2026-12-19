@@ -96,6 +96,10 @@ class AdmissionLane(ABC):
     cold_per_module_kib: ClassVar[int] = 0
     cold_max_kib: ClassVar[int] = 0
 
+    def permits_second_slot(self, available_kib: int, min_available_kib: int) -> bool:
+        """Whether host RAM permits opening an additional concurrent resident slot."""
+        return available_kib >= min_available_kib
+
     def cold_forecast_kib(self, module_count: int = 0) -> int:
         """Cold-workload memory forecast before a workload records its own measured peak."""
         if self.cold_per_module_kib <= 0:
@@ -294,11 +298,17 @@ class ResidentQueryLane(ResidentDiffLane):
     """
 
     lane_name: ClassVar[str] = "resident-query"
+    local_lock_name: ClassVar[str] = "query-run.lock"
     priority: ClassVar[int] = 0
+    shares_repo_peak_history: ClassVar[bool] = False
     cold_fallback_cap_kib: ClassVar[int] = 131_072
     cold_base_kib: ClassVar[int] = 131_072
     cold_per_module_kib: ClassVar[int] = 256
     cold_max_kib: ClassVar[int] = 524_288
+
+    def permits_second_slot(self, available_kib: int, min_available_kib: int) -> bool:
+        del available_kib, min_available_kib
+        return True
 
 
 @dataclass(frozen=True)

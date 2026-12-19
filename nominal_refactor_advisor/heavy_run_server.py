@@ -632,9 +632,11 @@ class _ResidentPool(_WorkerTarget):
             reservations = HostMemoryReservations.here().snapshot()
         except OSError:
             return True
-        if active_count >= 1 and memory.available_kib < self.second_slot_min_available_kib:
+        lane = job.admission_lane
+        if active_count >= 1 and not lane.permits_second_slot(
+            memory.available_kib, self.second_slot_min_available_kib
+        ):
             return False
-        lane = ResidentDiffLane()
         forecast_kib = job.memory_cost.forecast_kib(0)
         expected_growth_kib = max(0, forecast_kib - slot.current_pss_kib())
         remaining_budget_kib = lane.budget_kib(memory) - lane.reserved_growth_kib(reservations)
@@ -694,13 +696,21 @@ class _ResidentPool(_WorkerTarget):
                 ),
             )
 
+    def _enqueue_pending(self, job: RunJob[HeavyRequest, HeavyAnswer]) -> None:
+        priority = job.admission_lane.priority
+        for idx, queued in enumerate(self._pending):
+            if queued.admission_lane.priority > priority:
+                self._pending.insert(idx, job)
+                return
+        self._pending.append(job)
+
     def dispatch(self, job: RunJob[HeavyRequest, HeavyAnswer]) -> None:
         slot = self._pick_idle_slot(job)
         if slot is not None:
             self._start_on_slot(slot, job)
             return
         self._server._register_job_target(job.job_id, self)
-        self._pending.append(job)
+        self._enqueue_pending(job)
         self._publish_queue_positions()
 
     def _drop_abandoned_pending(self) -> bool:
@@ -730,24 +740,28 @@ class _ResidentPool(_WorkerTarget):
         return removed
 
     def drain(self) -> None:
-        while self._pending:
-            head = self._pending[0]
-            caller = head.request.caller
+        idx = 0
+        while idx < len(self._pending):
+            pending_job = self._pending[idx]
+            caller = pending_job.request.caller
             caller_dead = caller is not None and caller.is_alive() is False
-            if self._server._is_cancelled_or_done(head.job_id) or caller_dead:
-                self._pending.popleft()
-                self._last_reported_ahead.pop(head.job_id, None)
+            if self._server._is_cancelled_or_done(pending_job.job_id) or caller_dead:
+                del self._pending[idx]
+                self._last_reported_ahead.pop(pending_job.job_id, None)
                 if caller_dead:
                     self._server.record_cancel_reason(
-                        head.job_id, "cancelled: submitting client exited"
+                        pending_job.job_id, "cancelled: submitting client exited"
                     )
-                self._server._resolve_cancelled(head.job_id)
+                self._server._resolve_cancelled(pending_job.job_id)
                 continue
-            slot = self._pick_idle_slot(head)
+            slot = self._pick_idle_slot(pending_job)
             if slot is None:
-                break
-            self._pending.popleft()
-            self._start_on_slot(slot, head)
+                if self._active_count() >= len(self._slots):
+                    break
+                idx += 1
+                continue
+            del self._pending[idx]
+            self._start_on_slot(slot, pending_job)
         self._publish_queue_positions()
 
     def on_job_completed(self, execution_id: str) -> None:
