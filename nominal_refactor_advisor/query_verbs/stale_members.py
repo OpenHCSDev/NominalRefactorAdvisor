@@ -253,11 +253,11 @@ class _FamilyMembers:
         return not self.open_ended and member not in self.names
 
     def read_coverage(self, member: str) -> ReadCoverage:
+        if member in self.names:
+            return DeclaredFamilyReadCoverage()
         if self.open_ended:
             return OpenFamilyReadCoverage()
-        if self.lacks(member):
-            return MissingFamilyReadCoverage()
-        return DeclaredFamilyReadCoverage()
+        return MissingFamilyReadCoverage()
 
 
 @dataclass(frozen=True)
@@ -376,8 +376,12 @@ class StaleReferences:
             for ancestor in index.c3_mro(cls)
         }
         scanned = frozenset(related & index.classes_by_fqn.keys())
+        names: set[str] = {
+            *_TYPE_OBJECT_MEMBERS,
+            *(name for cls in scanned for name in self._own_static_names(cls)),
+        }
         if any(index.gains_members_outside_body(cls) for cls in scanned):
-            entry = (scanned, _FamilyMembers(frozenset(), open_ended=True))
+            entry = (scanned, _FamilyMembers(frozenset(names), open_ended=True))
             self._static_families[receiver] = entry
             return entry
         external = {
@@ -386,20 +390,17 @@ class StaleReferences:
             for base in index.classes_by_fqn[cls].resolved_bases
             if base not in index.classes_by_fqn
         }
-        names: set[str] = {
-            *_TYPE_OBJECT_MEMBERS,
-            *(name for cls in scanned for name in self._own_static_names(cls)),
-        }
+        open_ended = False
         for cls in external:
             ancestry = installed_external_ancestry(cls, self._unscanned, self._external)
-            if ancestry is None or any(
+            if ancestry is None:
+                open_ended = True
+                continue
+            names |= ancestry.member_names
+            open_ended |= not ancestry.proves_member_absence or any(
                 ancestor in _DYNAMIC_ATTRIBUTE_BAG_BASES
                 for ancestor in ancestry.qualified_names
-            ):
-                entry = (scanned, _FamilyMembers(frozenset(), open_ended=True))
-                self._static_families[receiver] = entry
-                return entry
-            names |= ancestry.member_names
+            )
             if any(
                 ancestor.rsplit(".", 1)[-1] in _ABC_BASE_SIMPLE_NAMES
                 for ancestor in ancestry.qualified_names
@@ -407,7 +408,10 @@ class StaleReferences:
                 names |= _ABC_META_MEMBERS
         entry = (
             scanned,
-            _FamilyMembers(frozenset(names), open_ended=bool(names & _DYNAMIC_ATTRIBUTE_HOOKS)),
+            _FamilyMembers(
+                frozenset(names),
+                open_ended=open_ended or bool(names & _DYNAMIC_ATTRIBUTE_HOOKS),
+            ),
         )
         self._static_families[receiver] = entry
         return entry
