@@ -296,20 +296,25 @@ def carry_forward_pure_compact_detector_findings(
         return {}
     source_by_path = {module.resolved_file_path: module for module in source_modules}
     target_by_path = {module.resolved_file_path: module for module in target_modules}
-    differing_pairs_list: list[tuple[ParsedModule | None, ParsedModule | None]] = []
+    semantic_differing_list: list[tuple[ParsedModule | None, ParsedModule | None]] = []
+    formatting_only_list: list[tuple[ParsedModule, ParsedModule]] = []
     for path in source_by_path.keys() | target_by_path.keys():
         source_module = source_by_path.get(path)
         target_module = target_by_path.get(path)
         if source_module is target_module:
             continue
         if source_module is None or target_module is None:
-            differing_pairs_list.append((source_module, target_module))
+            semantic_differing_list.append((source_module, target_module))
             continue
         if source_module.has_same_source_identity(target_module):
             continue
-        differing_pairs_list.append((source_module, target_module))
-    differing_pairs = tuple(differing_pairs_list)
-    if len(differing_pairs) > 64:
+        if source_module.semantic_hash == target_module.semantic_hash:
+            formatting_only_list.append((source_module, target_module))
+            continue
+        semantic_differing_list.append((source_module, target_module))
+    semantic_differing_pairs = tuple(semantic_differing_list)
+    formatting_only_pairs = tuple(formatting_only_list)
+    if len(semantic_differing_pairs) + len(formatting_only_pairs) > 64:
         return {}
     families = tuple(
         dict.fromkeys(
@@ -318,41 +323,45 @@ def carry_forward_pure_compact_detector_findings(
             for family in detector_families
         )
     )
-    if differing_pairs and families:
+    if semantic_differing_pairs and families:
         diff_modules = tuple(
             module
-            for pair in differing_pairs
+            for pair in semantic_differing_pairs
             for module in pair
             if module is not None
         )
         if diff_modules:
             CollectedFamilyCacheContext.preload_families_batches(diff_modules, families)
-    target_differing_pairs = tuple(
+    target_semantic_pairs = tuple(
         pair
-        for pair in differing_pairs
+        for pair in semantic_differing_pairs
         if any(
             module is not None
             and target_scope.includes_report_file_path(module.resolved_file_path)
             for module in pair
         )
     )
-    clean_families = frozenset(
-        family
-        for family in families
-        if _family_items_match_across_diff(
-            family,
-            target_differing_pairs
-            if family.focused_report_local_only
-            else differing_pairs,
+    semantic_clean_families = (
+        frozenset(families)
+        if not semantic_differing_pairs
+        else frozenset(
+            family
+            for family in families
+            if _family_items_match_across_diff(
+                family,
+                target_semantic_pairs
+                if family.focused_report_local_only
+                else semantic_differing_pairs,
+            )
         )
     )
-    unchanged_ids = frozenset(
-        detector_id
+    semantic_unchanged_by_id: dict[str, tuple[type[CollectedFamily], ...]] = {
+        detector_id: detector_families
         for detector_type, detector_families in eligible
         if (detector_id := detector_type.effective_detector_id()) is not None
-        and all(family in clean_families for family in detector_families)
-    )
-    if not unchanged_ids:
+        and all(family in semantic_clean_families for family in detector_families)
+    }
+    if not semantic_unchanged_by_id:
         return {}
     resolved_root = (
         source_findings_repo_root.resolve()
@@ -367,8 +376,12 @@ def carry_forward_pure_compact_detector_findings(
         return str((resolved_root / path_text).resolve())
 
     grouped: dict[str, list[RefactorFinding]] = defaultdict(list)
+    formatting_only_paths = frozenset(
+        str(pair[0].resolved_file_path) for pair in formatting_only_pairs
+    )
+    detectors_touching_formatting_only: set[str] = set()
     for finding in source_findings_raw:
-        if finding.detector_id not in unchanged_ids:
+        if finding.detector_id not in semantic_unchanged_by_id:
             continue
         rebased = (
             finding.with_normalized_paths(_rebase)
@@ -380,7 +393,58 @@ def carry_forward_pure_compact_detector_findings(
             for item in rebased.evidence
         ):
             continue
+        if formatting_only_paths and any(
+            str(Path(item.file_path).resolve()) in formatting_only_paths
+            for item in rebased.evidence
+        ):
+            detectors_touching_formatting_only.add(rebased.detector_id)
         grouped[rebased.detector_id].append(rebased)
+
+    unchanged_ids = set(semantic_unchanged_by_id)
+    if detectors_touching_formatting_only:
+        formatting_pairs_wide: tuple[tuple[ParsedModule | None, ParsedModule | None], ...] = (
+            formatting_only_pairs
+        )
+        target_formatting_pairs = tuple(
+            pair
+            for pair in formatting_pairs_wide
+            if any(
+                module is not None
+                and target_scope.includes_report_file_path(module.resolved_file_path)
+                for module in pair
+            )
+        )
+        families_to_verify = tuple(
+            dict.fromkeys(
+                family
+                for detector_id in detectors_touching_formatting_only
+                for family in semantic_unchanged_by_id[detector_id]
+            )
+        )
+        if families_to_verify:
+            fmt_modules = tuple(
+                module for pair in formatting_only_pairs for module in pair
+            )
+            CollectedFamilyCacheContext.preload_families_batches(
+                fmt_modules, families_to_verify
+            )
+        formatting_clean_families = frozenset(
+            family
+            for family in families_to_verify
+            if _family_items_match_across_diff(
+                family,
+                target_formatting_pairs
+                if family.focused_report_local_only
+                else formatting_pairs_wide,
+            )
+        )
+        for detector_id in detectors_touching_formatting_only:
+            if not all(
+                family in formatting_clean_families
+                for family in semantic_unchanged_by_id[detector_id]
+            ):
+                unchanged_ids.discard(detector_id)
+
     return {
         detector_id: tuple(grouped.get(detector_id, ()))
         for detector_id in unchanged_ids

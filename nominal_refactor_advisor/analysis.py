@@ -7362,20 +7362,39 @@ class IncrementalAnalysisCacheResolver:
     def _family_projection_signatures(self) -> FamilyProjectionSignatureCache:
         """Per-resolver memo of CollectedFamily projection digests across modules."""
 
+        report_modules = (
+            ParsedModuleSet(
+                tuple(
+                    module
+                    for module in self._modules
+                    if self._report_scope.includes_report_file_path(
+                        module.resolved_file_path
+                    )
+                )
+            )
+            if self._report_scope is not None
+            else None
+        )
         return FamilyProjectionSignatureCache(
             self._modules,
             self._cache_identity.presentation_roots,
+            report_modules=report_modules,
+            is_report_local_family=self._is_focused_report_local_family,
         )
 
     def _projection_cache_signature(
         self,
         detector_type: type[IssueDetector],
+        *,
+        focused: bool = False,
     ) -> str | None:
         families = detector_type.carry_forward_projection_families(
             same_report_roots=True
         )
         if not families:
             return None
+        if focused:
+            return self._family_projection_signatures.focused_context_signature(families)
         return self._family_projection_signatures.context_signature(families)
 
     def _focused_projection_cache_identity(
@@ -7384,7 +7403,7 @@ class IncrementalAnalysisCacheResolver:
     ) -> GlobalDetectorAnalysisCacheIdentity | None:
         """Focused projection cache identity that never collides with unfocused shards."""
 
-        signature = self._projection_cache_signature(detector_type)
+        signature = self._projection_cache_signature(detector_type, focused=True)
         if signature is None:
             return None
         assert self._report_scope is not None
@@ -7403,10 +7422,11 @@ class IncrementalAnalysisCacheResolver:
     ) -> GlobalDetectorAnalysisCacheIdentity | None:
         """Exact cache identity keyed strictly on `detector_type`'s CollectedFamily inputs."""
 
-        signature = self._projection_cache_signature(detector_type)
+        use_focused = has_report_filter and not detector_type.allows_unfocused_global_shard()
+        signature = self._projection_cache_signature(detector_type, focused=use_focused)
         if signature is None:
             return None
-        if has_report_filter and not detector_type.allows_unfocused_global_shard():
+        if use_focused:
             assert self._report_scope is not None
             signature = self._report_scope.focused_context_signature(signature)
         return GlobalDetectorAnalysisCacheIdentity.from_global_context(
