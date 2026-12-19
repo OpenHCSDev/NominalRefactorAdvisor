@@ -2869,7 +2869,7 @@ class AssignmentScopeReference(ForeignAdapter):
 
 
 class FunctionAssignmentScope(AssignmentScopeReference):
-    adapts = ast.FunctionDef
+    adapts: ClassVar[type[ast.AST]] = ast.FunctionDef
     node: FunctionNode
 
     def admits_local_target(self, builder: ReceiverPathBuilder, reference: ExpressionReference) -> bool:

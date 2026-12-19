@@ -376,6 +376,7 @@ class NameReference(SpelledReference):
     """A bare name."""
 
     adapts = ast.Name
+    node: ast.Name
 
     @property
     def identifier(self) -> str | None:
