@@ -385,6 +385,7 @@ class _DataclassBodyFieldVisitor(ast.NodeVisitor):
         self._cls_kw_only = cls_kw_only
         self.fields: list[_DataclassFieldDecl] = []
         self.methods: list[str] = []
+        self.trivial_tag_methods: list[str] = []
         self.unsupported: str = ""
 
     def visit_Pass(self, node: ast.Pass) -> None:
@@ -405,6 +406,8 @@ class _DataclassBodyFieldVisitor(ast.NodeVisitor):
         if field_name.startswith("__") and field_name.endswith("__"):
             return
         ann_src = _source_segment_single_line(self._source, node.annotation)
+        if _is_classvar_annotation_text(ann_src):
+            return
         if not ann_src:
             self.unsupported = f"multiline annotation on field `{field_name}`"
             return
@@ -439,6 +442,9 @@ class _DataclassBodyFieldVisitor(ast.NodeVisitor):
         return
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        if _is_trivial_constant_return_method(node):
+            self.trivial_tag_methods.append(node.name)
+            return
         self.methods.append(node.name)
 
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
@@ -448,17 +454,110 @@ class _DataclassBodyFieldVisitor(ast.NodeVisitor):
         self.unsupported = f"unsupported statement `{type(node).__name__}` in class body"
 
 
+def _is_classvar_annotation_text(ann_src: str) -> bool:
+    """Return True when `ann_src` denotes a `ClassVar` tag annotation."""
+    if not ann_src:
+        return False
+    return ann_src == "ClassVar" or ann_src.startswith("ClassVar[") or ".ClassVar[" in ann_src
+
+
+class _ConstantReturnValueProbe(ast.NodeVisitor):
+    """Check whether an expression is a constant literal or non-self dotted attribute/name."""
+
+    def __init__(self) -> None:
+        self.is_constant_tag = False
+
+    def generic_visit(self, node: ast.AST) -> None:
+        del node
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        del node
+        self.is_constant_tag = True
+
+    def visit_Name(self, node: ast.Name) -> None:
+        self.is_constant_tag = node.id not in ("self", "cls")
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        root_probe = _ConstantReturnValueProbe()
+        root_probe.visit(node.value)
+        self.is_constant_tag = root_probe.is_constant_tag and _simple_subject_expr(node)
+
+
+class _TrivialReturnStmtProbe(ast.NodeVisitor):
+    """Check whether a statement is `return <constant/tag>` or a leading docstring."""
+
+    def __init__(self) -> None:
+        self.is_docstring = False
+        self.is_constant_return = False
+
+    def generic_visit(self, node: ast.AST) -> None:
+        del node
+
+    def visit_Expr(self, node: ast.Expr) -> None:
+        probe = _ConstantReturnValueProbe()
+        probe.visit(node.value)
+        if probe.is_constant_tag:
+            self.is_docstring = True
+
+    def visit_Return(self, node: ast.Return) -> None:
+        children = tuple(ast.iter_child_nodes(node))
+        if len(children) != 1:
+            return
+        probe = _ConstantReturnValueProbe()
+        probe.visit(children[0])
+        self.is_constant_return = probe.is_constant_tag
+
+
+def _is_trivial_constant_return_method(node: ast.FunctionDef) -> bool:
+    """Return True when `node` is a 1-line constant-returning tag method or `@property`."""
+
+    args = node.args
+    if len(args.args) != 1:
+        return False
+    if any((args.posonlyargs, args.kwonlyargs, args.vararg, args.kwarg)):
+        return False
+    body = list(node.body)
+    if len(body) == 2:
+        doc_probe = _TrivialReturnStmtProbe()
+        doc_probe.visit(body[0])
+        if doc_probe.is_docstring:
+            body = [body[1]]
+    if len(body) != 1:
+        return False
+    ret_probe = _TrivialReturnStmtProbe()
+    ret_probe.visit(body[0])
+    return ret_probe.is_constant_return
+
+
+def _extract_dataclass_body_parts(
+    cls_node: ast.ClassDef,
+    source: str,
+) -> tuple[tuple[_DataclassFieldDecl, ...], tuple[str, ...], tuple[str, ...], str]:
+    """Extract dataclass fields, behavioral methods, trivial tag methods, and any unsupported reason."""
+    visitor = _DataclassBodyFieldVisitor(source, _dataclass_field_is_kw_only(cls_node))
+    for stmt in cls_node.body:
+        visitor.visit(stmt)
+        if visitor.unsupported:
+            return (), (), (), visitor.unsupported
+    return (
+        tuple(visitor.fields),
+        tuple(visitor.methods),
+        tuple(visitor.trivial_tag_methods),
+        "",
+    )
+
+
 def _extract_dataclass_fields_in_body(
     cls_node: ast.ClassDef,
     source: str,
 ) -> tuple[tuple[_DataclassFieldDecl, ...], tuple[str, ...], str]:
     """Extract dataclass fields, non-dunder method names, and any unsupported reason."""
-    visitor = _DataclassBodyFieldVisitor(source, _dataclass_field_is_kw_only(cls_node))
-    for stmt in cls_node.body:
-        visitor.visit(stmt)
-        if visitor.unsupported:
-            return (), (), visitor.unsupported
-    return tuple(visitor.fields), tuple(visitor.methods), ""
+    fields, methods, trivial_methods, unsupported = _extract_dataclass_body_parts(
+        cls_node, source
+    )
+    if unsupported:
+        return (), (), unsupported
+    return fields, (*methods, *trivial_methods), ""
 
 def _class_is_frozen_dataclass(cls_node: ast.ClassDef) -> bool:
     for dec in cls_node.decorator_list:
@@ -1581,14 +1680,19 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
         return tuple(edits)
 
 
-def is_stateful_thin_leaf_enum_candidate_ast(
+def partition_stateful_thin_leaf_candidates_ast(
     base_node: ast.ClassDef,
     base_source: str,
     leaf_nodes_and_sources: Sequence[tuple[ast.ClassDef, str]],
-) -> bool:
-    """Fast AST check whether `base_node` + dataclass leaves form a collapsible stateful family."""
+) -> tuple[tuple[int, ...], bool]:
+    """Partition `leaf_nodes_and_sources` into collapsible thin stateful leaves.
+
+    Returns `(qualifying_indices, has_trivial_tag_methods)` so families mixing thin
+    stateful leaves with rich behavioral subclasses collapse the qualifying subset
+    rather than rejecting the entire family.
+    """
     if len(leaf_nodes_and_sources) < 2:
-        return False
+        return (), False
     uses_df = any(
         (_CollapseAstProbe().name_id(b) or "").rsplit(".", 1)[-1] == DeclaredFamily.__name__
         for b in base_node.bases
@@ -1598,38 +1702,61 @@ def is_stateful_thin_leaf_enum_candidate_ast(
         allow_standard_metaclass=True,
         allow_declared_name=uses_df,
     ):
-        return False
-    base_fields, _base_methods, _base_unsupported = _extract_dataclass_fields_in_body(
+        return (), False
+    base_fields, _base_methods, _base_trivial, _base_unsupported = _extract_dataclass_body_parts(
         base_node, base_source
     )
     base_field_names = {f.name for f in base_fields}
 
     field_types: dict[str, str] = {}
+    qualifying: list[int] = []
     any_dataclass_or_stateful = _has_dataclass_decorator(base_node)
-    for leaf_node, leaf_source in leaf_nodes_and_sources:
+    has_trivial_tag_methods = False
+    for idx, (leaf_node, leaf_source) in enumerate(leaf_nodes_and_sources):
         if len(leaf_node.bases) != 1:
-            return False
+            continue
         if _class_keyword_refusal_reason(
             leaf_node,
             allow_standard_metaclass=False,
             allow_declared_name=uses_df,
         ):
-            return False
-        if _has_dataclass_decorator(leaf_node):
-            any_dataclass_or_stateful = True
-        fields, methods, unsupported = _extract_dataclass_fields_in_body(leaf_node, leaf_source)
+            continue
+        fields, methods, trivial_methods, unsupported = _extract_dataclass_body_parts(
+            leaf_node, leaf_source
+        )
         if unsupported or methods:
-            return False
+            continue
         extra = [f for f in fields if f.name not in base_field_names]
         if len(extra) > _MAX_STATEFUL_LEAF_EXTRA_FIELDS:
-            return False
-        for fdecl in extra:
+            continue
+        type_conflict = any(
+            field_types.get(fdecl.name) not in (None, fdecl.normalized_type)
+            for fdecl in extra
+        )
+        if type_conflict:
+            continue
+        if _has_dataclass_decorator(leaf_node) or extra:
             any_dataclass_or_stateful = True
-            prev = field_types.get(fdecl.name)
-            if prev is not None and prev != fdecl.normalized_type:
-                return False
+        if trivial_methods:
+            has_trivial_tag_methods = True
+        for fdecl in extra:
             field_types[fdecl.name] = fdecl.normalized_type
-    return any_dataclass_or_stateful
+        qualifying.append(idx)
+    if len(qualifying) < 2 or not any_dataclass_or_stateful:
+        return (), False
+    return tuple(qualifying), has_trivial_tag_methods
+
+
+def is_stateful_thin_leaf_enum_candidate_ast(
+    base_node: ast.ClassDef,
+    base_source: str,
+    leaf_nodes_and_sources: Sequence[tuple[ast.ClassDef, str]],
+) -> bool:
+    """Fast AST check whether every leaf in `leaf_nodes_and_sources` is a pure thin stateful leaf."""
+    qualifying, has_trivial_methods = partition_stateful_thin_leaf_candidates_ast(
+        base_node, base_source, leaf_nodes_and_sources
+    )
+    return not has_trivial_methods and len(qualifying) == len(leaf_nodes_and_sources)
 
 
 # ---------------------------------------------------------------------------
@@ -1769,5 +1896,6 @@ __all__ = [
     "collapse_stateful_leaves_to_enum_operation",
     "is_schema_superset_dto_merge_compatible",
     "is_stateful_thin_leaf_enum_candidate_ast",
+    "partition_stateful_thin_leaf_candidates_ast",
     "select_schema_superset_dto_pairs",
 ]
