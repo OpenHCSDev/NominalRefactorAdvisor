@@ -11,6 +11,7 @@ and deletes (or, when non-branching data reads remain, constantizes) the derived
 from __future__ import annotations
 
 import ast
+from functools import singledispatch
 import builtins
 import copy
 import keyword as keyword_module
@@ -824,31 +825,165 @@ class _RewriteToFactoryCtor(_CalleeCtorRewrite):
         return True
 
 
+@singledispatch
+def _call_type_arg_index(func: ast.AST) -> int | None:
+    del func
+    return None
+
+
+@_call_type_arg_index.register
+def _(func: ast.Name) -> int | None:
+    if func.id in {"isinstance", "issubclass"}:
+        return 1
+    if func.id == "cast":
+        return 0
+    return None
+
+
+@_call_type_arg_index.register
+def _(func: ast.Attribute) -> int | None:
+    return 0 if func.attr == "cast" else None
+
+
+@singledispatch
+def _parent_type_position(
+    parent: ast.AST,
+    child: ast.AST,
+    in_subscript_slice: bool,
+) -> bool | None:
+    """Return True if `child` is in a type-only position, False to mark subscript-slice descent, else None."""
+    del parent, child, in_subscript_slice
+    return None
+
+
+@_parent_type_position.register
+def _(parent: ast.AnnAssign, child: ast.AST, in_subscript_slice: bool) -> bool | None:
+    del in_subscript_slice
+    return True if parent.annotation is child else None
+
+
+@_parent_type_position.register
+def _(parent: ast.arg, child: ast.AST, in_subscript_slice: bool) -> bool | None:
+    del in_subscript_slice
+    return True if parent.annotation is child else None
+
+
+@_parent_type_position.register
+def _(parent: ast.FunctionDef, child: ast.AST, in_subscript_slice: bool) -> bool | None:
+    del in_subscript_slice
+    return True if parent.returns is child else None
+
+
+@_parent_type_position.register
+def _(parent: ast.AsyncFunctionDef, child: ast.AST, in_subscript_slice: bool) -> bool | None:
+    del in_subscript_slice
+    return True if parent.returns is child else None
+
+
+@_parent_type_position.register
+def _(parent: ast.TypeAlias, child: ast.AST, in_subscript_slice: bool) -> bool | None:
+    del in_subscript_slice
+    return True if parent.value is child else None
+
+
+@_parent_type_position.register
+def _(parent: ast.Call, child: ast.AST, in_subscript_slice: bool) -> bool | None:
+    del in_subscript_slice
+    arg_index = _call_type_arg_index(parent.func)
+    if arg_index is None or len(parent.args) != 2:
+        return None
+    return True if parent.args[arg_index] is child else None
+
+
+@_parent_type_position.register
+def _(parent: ast.Subscript, child: ast.AST, in_subscript_slice: bool) -> bool | None:
+    del in_subscript_slice
+    return False if parent.slice is child else None
+
+
+@_parent_type_position.register
+def _(parent: ast.ClassDef, child: ast.AST, in_subscript_slice: bool) -> bool | None:
+    if in_subscript_slice and any(base is child for base in parent.bases):
+        return True
+    return None
+
+
 def _is_in_annotation_or_type_check(node: ast.AST, parents: AstParentIndex) -> bool:
-    """True when `node` sits inside a type annotation or the 2nd arg of `isinstance`/`issubclass`."""
+    """True when `node` sits inside a type annotation, generic base type argument, or type check."""
 
     child: ast.AST = node
     parent = parents.get(child)
+    in_subscript_slice = False
     while parent is not None:
-        match parent:
-            case ast.AnnAssign(annotation=ann) if ann is child:
-                return True
-            case ast.arg(annotation=ann) if ann is child:
-                return True
-            case (
-                ast.FunctionDef(returns=ret) | ast.AsyncFunctionDef(returns=ret)
-            ) if ret is child:
-                return True
-            case ast.TypeAlias(value=val) if val is child:
-                return True
-            case ast.Call(
-                func=ast.Name(id="isinstance" | "issubclass"),
-                args=[_, second],
-            ) if second is child:
-                return True
+        pos = _parent_type_position(parent, child, in_subscript_slice)
+        if pos is True:
+            return True
+        if pos is False:
+            in_subscript_slice = True
         child = parent
         parent = parents.get(child)
     return False
+
+
+@singledispatch
+def _simple_name_id(node: ast.AST) -> str | None:
+    del node
+    return None
+
+
+@_simple_name_id.register
+def _(node: ast.Name) -> str | None:
+    return node.id
+
+
+@singledispatch
+def _assigned_attr_name(stmt: ast.AST, value: ast.AST) -> str | None:
+    del stmt, value
+    return None
+
+
+@_assigned_attr_name.register
+def _(stmt: ast.Assign, value: ast.AST) -> str | None:
+    if stmt.value is value and len(stmt.targets) == 1:
+        return _simple_name_id(stmt.targets[0])
+    return None
+
+
+@_assigned_attr_name.register
+def _(stmt: ast.AnnAssign, value: ast.AST) -> str | None:
+    if stmt.value is value:
+        return _simple_name_id(stmt.target)
+    return None
+
+
+@singledispatch
+def _enclosing_class_name(node: ast.AST) -> str | None:
+    del node
+    return None
+
+
+@_enclosing_class_name.register
+def _(node: ast.ClassDef) -> str | None:
+    return node.name
+
+
+def _class_attribute_binding_label(
+    node: ast.AST,
+    parents: AstParentIndex,
+) -> str | None:
+    """Return `Owner.attr` when `node` is directly bound to a class attribute (e.g. `record_type = Record`)."""
+
+    parent = parents.get(node)
+    if parent is None:
+        return None
+    attr_name = _assigned_attr_name(parent, node)
+    if attr_name is None:
+        return None
+    owner = parents.get(parent)
+    if owner is None:
+        return None
+    owner_name = _enclosing_class_name(owner)
+    return f"{owner_name}.{attr_name}" if owner_name is not None else None
 
 
 def _replace_call_mutates_predicate_fields(
@@ -985,6 +1120,15 @@ def _collect_closed_constructions(
                         NeededInput.PROOF,
                     )
                 continue
+            binding_label = _class_attribute_binding_label(node, node_index.parents)
+            if binding_label is not None:
+                raise NeedsInput(
+                    f"{mod.file_path}:{node.lineno} binds `{record_target.qualname}` on "
+                    f"`{binding_label}`; construction sites are not closed — bind a consumer-owned "
+                    f"`{record_target.qualname}` subtype on `{binding_label}` (and any matching "
+                    "generic base/accumulator type) and move the consumer policy onto that subtype",
+                    NeededInput.PROOF,
+                )
             raise NeedsInput(
                 f"{mod.file_path}:{node.lineno} references `{record_target.qualname}` as a value; construction sites are not closed",
                 NeededInput.PROOF,
