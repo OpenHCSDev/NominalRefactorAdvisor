@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from typing import ClassVar, Self
 
 from zmqruntime.config import ZMQConfig
@@ -36,6 +37,7 @@ from zmqruntime.messages import (
     ExecuteRequest,
     ExecuteResponse,
     MessageFields,
+    ProcessIdentity,
     ResponseType,
     TaskProgress,
 )
@@ -49,8 +51,21 @@ from nominal_refactor_advisor.heavy_run_envelope import (
     HeavyRequestOwner,
     code_identity,
 )
+from nominal_refactor_advisor.heavy_run_memory_cost import (
+    HeavyJobMemoryCost,
+    WorkloadMemoryCost,
+    repository_of,
+)
+from nominal_refactor_advisor.heavy_run_reservations import (
+    AdmissionLane,
+    HostMemoryReservations,
+)
 from nominal_refactor_advisor.operation_identity import OperationIdentity
-from nominal_refactor_advisor.operation_journal import HeavyOutcome, OperationJournal
+from nominal_refactor_advisor.operation_journal import (
+    HeavyOutcome,
+    OperationJournal,
+    SubmittedInputReceipt,
+)
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
 
 
@@ -381,10 +396,83 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
 
 
 @dataclass(frozen=True)
+class _LocalAdmissionLease:
+    """Host memory-ledger reservation held by a local `RunsHere` process (`--from` or fallback).
+
+    Uses the same `HostMemoryReservations` owner as `HeavyRunServer` so local `--from` audits
+    wait for busy repos or host memory pressure and publish their own lease so admitted server
+    workers do not overlap them.
+    """
+
+    reservations: HostMemoryReservations
+    execution_id: str
+    repository: str
+    directory: str
+    lane: AdmissionLane
+    forecast_kib: int
+    poll_seconds: ClassVar[float] = 0.5
+
+    @classmethod
+    def for_request(
+        cls,
+        request: HeavyRequest,
+        receipt_inputs: SubmittedInputReceipt,
+        reservations: HostMemoryReservations,
+    ) -> _LocalAdmissionLease:
+        directory = request.resource_directory
+        repository = repository_of(directory)
+        lane = request.admission_lane
+        memory_identity = request.memory_workload_identity(lambda: receipt_inputs)
+        memory_cost: HeavyJobMemoryCost = (
+            WorkloadMemoryCost.for_workload(
+                repository,
+                memory_identity,
+                lane=lane,
+                module_count=receipt_inputs.module_count,
+            )
+            if memory_identity
+            else HeavyJobMemoryCost.at(repository)
+        )
+        return cls(
+            reservations=reservations,
+            execution_id=request.operation.hex,
+            repository=repository,
+            directory=directory,
+            lane=lane,
+            forecast_kib=memory_cost.forecast_kib(0),
+        )
+
+    @contextmanager
+    def held(self) -> Iterator[None]:
+        announced = False
+        while not self.reservations.claim(
+            self.execution_id,
+            self.repository,
+            self.forecast_kib,
+            lane=self.lane,
+            directory=self.directory,
+        ):
+            if not announced:
+                print(
+                    f"nra: waiting for host admission slot ({self.lane.local_lock_name}, "
+                    f"repo {self.repository}); running in this process once admitted",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                announced = True
+            time.sleep(self.poll_seconds)
+        owner = ProcessIdentity.current()
+        try:
+            yield
+        finally:
+            self.reservations.release(self.execution_id, owner)
+
+
+@dataclass(frozen=True)
 class RunsHere(HeavyOutcome):
     """No server of this code answered. The run executes in this process, queued behind any other
-    heavy run, and says so: a server that silently failed would put every concurrent gate back
-    in its own 1-3 GB process."""
+    heavy run through the shared host memory reservation ledger, and says so: a server that
+    silently failed would put every concurrent gate back in its own 1-3 GB process."""
 
     reason: str
     request: HeavyRequest
@@ -393,8 +481,14 @@ class RunsHere(HeavyOutcome):
         CoordinatorLifetime.running().refreshed().require_admission()
         print(f"nra: {self.reason}; running in this process instead", file=sys.stderr, flush=True)
         journal = OperationJournal.default()
-        journal.change(self.request.operation, lambda receipt: receipt.submitted())
+        submitted = journal.change(self.request.operation, lambda receipt: receipt.submitted())
+        lease = _LocalAdmissionLease.for_request(
+            self.request,
+            submitted.inputs,
+            HostMemoryReservations.here(),
+        )
         with (
+            lease.held(),
             HeavyRun.held(self.request.admission_lane.local_lock_name),
             journal.read_activated_inputs(self.request.operation).activated(),
         ):
