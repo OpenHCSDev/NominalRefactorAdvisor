@@ -9,7 +9,7 @@ import dataclasses
 from abc import ABC, abstractmethod
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from functools import cache
+from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 
 from nominal_refactor_advisor.foreign_family import NestedScope
 from nominal_refactor_advisor.audit.family import Family
@@ -404,7 +404,7 @@ class BaseListReads(ParsedModuleSetFact):
                     yield node
 
 
-@cache
+@sheddable_lru_cache(maxsize=64)
 def of(package: str) -> tuple[tuple[ParsedModule, ast.expr, ast.AST | None], ...]:
     located = InstalledModule.source_path(package)
     if located is None:

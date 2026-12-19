@@ -309,7 +309,7 @@ class _DependencyGraph:
         return _DependencyNode(value, tuple(module_names), filtered)
 
 
-@cache
+@sheddable_lru_cache(maxsize=16)
 def _dependency_graph(expansion_roots: frozenset[str]) -> _DependencyGraph:
     """Process-cached dependency graph: reads only imported declarations, which
     cannot change during a live Python process."""

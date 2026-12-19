@@ -34,7 +34,7 @@ import types
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from functools import cache, cached_property, lru_cache
+from functools import cached_property, lru_cache
 from typing import ClassVar
 
 from nominal_refactor_advisor.ast_field_decoders import (
@@ -42,6 +42,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
     variadic_parameters,
 )
 from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
+from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 from nominal_refactor_advisor.ast_tools import (
     AstParentIndex,
     CollectedFamily,
@@ -1993,7 +1994,7 @@ _STUB_DEMAND_SIGNATURE = (
 )
 
 
-@cache
+@sheddable_lru_cache(maxsize=2048)
 def stub_projection(stub: ParsedModule) -> CompactModuleClassProjection:
     """A stub module's class declarations, projected once per process and cached on disk."""
 

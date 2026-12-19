@@ -22,6 +22,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import cache, cached_property
+from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 from pathlib import Path
 from typing import Generic, TypeVar, cast
 
@@ -98,7 +99,7 @@ class InstalledStubRoot(StubRoot):
             paths[".".join(parts)] = path
         return paths
 
-    @cache
+    @sheddable_lru_cache(maxsize=512)
     def decoded(self, module_name: str) -> ParsedModule:
         """The stub module, its branches resolved lazily for the running interpreter."""
 

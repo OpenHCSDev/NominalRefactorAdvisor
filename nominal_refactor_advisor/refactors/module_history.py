@@ -10,6 +10,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from functools import cache, cached_property
+from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 from pathlib import Path, PurePosixPath
 from typing import ClassVar
 
@@ -483,11 +484,11 @@ class GitModuleSource(CodemodPayloadRecord):
         object.__setattr__(self, "revision", revision)
         object.__setattr__(self, "path", str(path))
 
-    @cache
+    @sheddable_lru_cache(maxsize=128)
     def parsed_module(self) -> ParsedModule:
         return _GitPythonRevision(Repository(Path(self.repository)), self.revision).module(self.path)
 
-    @cache
+    @sheddable_lru_cache(maxsize=128)
     def binding_table(self) -> ModuleSymbolTable:
         return ModuleSymbolTable.from_parsed_module(self.parsed_module())
 
