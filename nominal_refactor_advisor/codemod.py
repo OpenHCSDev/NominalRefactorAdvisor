@@ -39,6 +39,9 @@ from nominal_refactor_advisor.refactors.module_move_registration_wiring import (
     RegistrationAnchorImportWiring as RegistrationAnchorImportWiring,
     SourceImportRegistrationWiring as SourceImportRegistrationWiring,
 )
+from nominal_refactor_advisor.refactors.member_delete import (
+    DeleteClassMemberOperation as DeleteClassMemberOperation,
+)
 from nominal_refactor_advisor.refactors.target_deletion import (
     DeleteTargetOperation as DeleteTargetOperation,
     DeleteUnusedDeclarationOperation as DeleteUnusedDeclarationOperation,
@@ -330,6 +333,8 @@ from nominal_refactor_advisor.codemod_cli import (
     cutover_module as cutover_module,
     cutover_module_operation as cutover_module_operation,
     delete_unused_base as delete_unused_base,
+    delete_class_member as delete_class_member,
+    delete_class_member_operation as delete_class_member_operation,
     delete_unused_declaration as delete_unused_declaration,
     delete_unused_declaration_operation as delete_unused_declaration_operation,
     delete_unused_base_operation as delete_unused_base_operation,

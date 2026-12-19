@@ -3310,6 +3310,9 @@ class ClassDeclarationIndex(Generic[ClassDeclarationT]):
     """One declaration map with lazily derived identity and inheritance views."""
 
     classes_by_symbol: dict[str, ClassDeclarationT]
+    duplicate_file_paths_by_qualname: Mapping[str, tuple[str, ...]] = field(
+        default_factory=dict, repr=False, compare=False
+    )
 
     @cached_property
     def known_symbols(self) -> frozenset[str]:
@@ -3385,6 +3388,11 @@ class ClassDeclarationIndex(Generic[ClassDeclarationT]):
                     record.file_path
                     for record in self.classes_by_symbol.values()
                     if record.qualname == qualname and record.file_path != file_path
+                }
+                | {
+                    path
+                    for path in self.duplicate_file_paths_by_qualname.get(qualname, ())
+                    if path != file_path
                 }
             )
         )
@@ -10686,13 +10694,25 @@ class CompactClassFamilyIndexBuilder:
             )
             for record in records
         }
+        has_duplicates = len(raw_records) != len(records)
+        duplicate_file_paths_by_qualname: dict[str, tuple[str, ...]] = {}
+        if has_duplicates:
+            by_qualname: dict[str, set[str]] = {}
+            for record in raw_records:
+                if record.symbol not in known_symbols:
+                    by_qualname.setdefault(record.qualname, set()).add(record.file_path)
+            duplicate_file_paths_by_qualname = {
+                qualname: tuple(sorted(paths))
+                for qualname, paths in by_qualname.items()
+            }
         return CompactClassFamilyIndex(
             classes_by_symbol=RegisteringMetaclassAuthority(
                 classes_by_symbol,
                 CompactRepositoryPublicExposureIndex(tuple(self.projections)),
                 _suffix_index=unique_symbols_by_suffix,
             ).resolved(),
-            _has_duplicate_symbols=len(raw_records) != len(records),
+            duplicate_file_paths_by_qualname=duplicate_file_paths_by_qualname,
+            _has_duplicate_symbols=has_duplicates,
         )
 
     @staticmethod

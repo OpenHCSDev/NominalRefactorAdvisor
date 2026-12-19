@@ -2372,6 +2372,37 @@ def delete_class_member_operation(
     )
 
 
+def delete_class_member(
+    target_path: str | Path,
+    target_class: str,
+    member_name: str,
+    *,
+    paths: str | Path | Iterable[str | Path] = ".",
+    apply: bool = False,
+    include_tests: bool = True,
+    auto_context: bool = True,
+    context_roots: Iterable[str | Path] = (),
+    exclude_paths: Iterable[str | Path] = (),
+    snapshot: CodemodSourceSnapshot | None = None,
+) -> CodemodExecutionResult:
+    """Delete a class member across its family and dataclass kwargs after proving zero remaining readers."""
+
+    return run_codemod(
+        delete_class_member_operation(
+            target_path,
+            target_class,
+            member_name,
+        ),
+        paths=paths,
+        apply=apply,
+        include_tests=include_tests,
+        auto_context=auto_context,
+        context_roots=context_roots,
+        exclude_paths=exclude_paths,
+        snapshot=snapshot,
+    )
+
+
 def rename_class_member(
     target_path: str | Path,
     target_class: str,
