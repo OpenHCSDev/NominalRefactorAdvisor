@@ -571,7 +571,7 @@ class _ModuleNameWriteScanner(ast.NodeVisitor):
 
 
 class _SelfAttributeWriteScanner(ast.NodeVisitor):
-    """Collect `own.<attr>` store targets in a method body while skipping pure value expressions."""
+    """Collect all `own.<attr>` store targets in a method body, including comprehension targets."""
 
     def __init__(self, own: str) -> None:
         self._own = own
@@ -580,21 +580,12 @@ class _SelfAttributeWriteScanner(ast.NodeVisitor):
     def visit_Attribute(self, node: ast.Attribute) -> None:
         if _is_ast_store(node.ctx) and _bare_name_id(node.value) == self._own:
             self.found.append(node.attr)
+        self.generic_visit(node)
 
-    def visit_Assign(self, node: ast.Assign) -> None:
-        for target in node.targets:
-            self.visit(target)
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        self.visit(node.target)
-
-    def visit_AugAssign(self, node: ast.AugAssign) -> None:
-        self.visit(node.target)
-
-    def visit_Expr(self, node: ast.Expr) -> None:
+    def visit_Constant(self, _node: ast.Constant) -> None:
         return
 
-    def visit_Return(self, node: ast.Return) -> None:
+    def visit_Name(self, _node: ast.Name) -> None:
         return
 
 class DeclaredIdentityFamily(ShapeFamily[ModuleDeclarations]):
