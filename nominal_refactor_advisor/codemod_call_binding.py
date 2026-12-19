@@ -1204,9 +1204,10 @@ class ChangedCallBindingProof:
         dynamic attribute lookup in the snapshot."""
         if not self.changed_symbols or not changed_leaf_names:
             return frozenset()
-        for symbol in self.changed_symbols:
-            declaration = self.after.function_declarations_by_symbol.get(symbol)
-            if declaration is None or declaration.binding_kind.implicit_parameter_count != 1:
+        for change in self.changes:
+            if len(change.after) != 1:
+                return frozenset()
+            if change.after[0].binding_kind.implicit_parameter_count != 1:
                 return frozenset()
         if any(name.startswith("__") and name.endswith("__") for name in changed_leaf_names):
             return frozenset()
@@ -1348,10 +1349,10 @@ class ChangedCallBindingProof:
         bound_source_symbols: set[str] = set()
         # A missing nominal candidate is not an exclusion proof. Every invocation
         # that can reach a changed symbol must bind or name its unsupported premise.
-        for resolution in self.after.function_call_resolutions:
+        for resolution in self.after.iter_function_call_resolutions(
+            file_paths=reachable_files
+        ):
             context, call = resolution.context, resolution.call
-            if context.file_path not in reachable_files:
-                continue
             module = modules[context.file_path]
             if self._is_pre_declaration_module_call(
                 module.module_name,
