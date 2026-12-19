@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import difflib
 from contextlib import contextmanager
 from contextvars import ContextVar
 from collections.abc import Iterator, Callable, Iterable, Mapping, Sequence
@@ -402,6 +403,17 @@ class CodemodExecutionResult:
             path for path in self.changed_file_paths if path not in excluded
         )
 
+    @property
+    def write_paths(self) -> tuple[str, ...]:
+        """Complete source write set proved by this simulation, even during a preview."""
+        return tuple(sorted({*self.changed_file_paths, *self.deleted_file_paths}))
+
+    def publish(self) -> CodemodExecutionResult:
+        """Apply this already-proved simulation once, retaining its evidence and counters."""
+        if self.applied:
+            return self
+        return replace(self, applied=True, written_paths=self.simulation.apply())
+
     def unified_diff(self) -> str:
         return self.simulation.unified_diff(self.snapshot.sources_by_file_path)
 
@@ -523,6 +535,7 @@ def snapshot_from_paths(
     context_roots: Iterable[str | Path] = (),
     exclude_paths: Iterable[str | Path] = (),
     mutate_siblings: bool = False,
+    read_only_paths: Iterable[str | Path] = (),
 ) -> CodemodSourceSnapshot:
     """Parse one or more repo paths into a `CodemodSourceSnapshot` using the disk cache."""
 
@@ -577,7 +590,13 @@ def snapshot_from_paths(
         auto_context=auto_context,
         mutate_siblings=mutate_siblings,
     )
-    return CodemodSourceSnapshot.from_modules(modules, writable_roots=writable_roots)
+    return CodemodSourceSnapshot.from_modules(
+        modules,
+        writable_roots=writable_roots,
+        read_only_paths=tuple(dict.fromkeys(
+            inputs.normalized_path(Path(path)) for path in read_only_paths
+        )),
+    )
 
 
 def _as_sequence(
@@ -1155,6 +1174,7 @@ def run_codemod(
     skip_unproved: bool = False,
     max_seconds: float | None = None,
     mutate_siblings: bool = False,
+    read_only_paths: Iterable[str | Path] = (),
 ) -> CodemodExecutionResult:
     """Simulate (or apply) typed codemod operations directly in Python with zero JSON.
 
@@ -1183,6 +1203,15 @@ def run_codemod(
             exclude_paths=exclude_paths,
             mutate_siblings=mutate_siblings,
         )
+    )
+    inputs = PythonModuleInputs.current()
+    protected = tuple(dict.fromkeys((
+        *resolved_snapshot.read_only_paths,
+        *(inputs.normalized_path(Path(path)) for path in read_only_paths),
+    )))
+    resolved_snapshot = resolved_snapshot.with_writable_roots(
+        resolved_snapshot.writable_roots,
+        read_only_paths=protected,
     )
     # The proof reads bases installed outside the scan through the repository's venv, as a
     # scan does; without its root an editable dependency's classes are never found.
@@ -2728,13 +2757,12 @@ def _execution_result(
     budget_exhausted: bool = False,
     remaining_step_count: int = 0,
 ) -> CodemodExecutionResult:
-    written_paths = simulation.apply() if apply else ()
-    return CodemodExecutionResult(
+    result = CodemodExecutionResult(
         snapshot=snapshot,
         sequence=sequence,
         simulation=simulation,
-        applied=apply,
-        written_paths=written_paths,
+        applied=False,
+        written_paths=(),
         skipped_steps=skipped_steps,
         internal_errors=internal_errors,
         waves_executed=waves_executed,
@@ -2742,6 +2770,7 @@ def _execution_result(
         budget_exhausted=budget_exhausted,
         remaining_step_count=remaining_step_count,
     )
+    return result.publish() if apply else result
 
 
 @dataclass(frozen=True)
@@ -2750,6 +2779,49 @@ class _CodemodCliExecution:
     result: CodemodExecutionResult
     skipped_steps: tuple[SkippedCodemodStep, ...] = ()
     internal_errors: tuple[SkippedCodemodStep, ...] = ()
+    string_outcome: StringRewriteOutcome = field(default_factory=StringRewriteOutcome)
+
+    @cached_property
+    def write_paths(self) -> tuple[str, ...]:
+        return tuple(sorted({*self.result.write_paths, *self.string_outcome.rewritten_files}))
+
+    @cached_property
+    def before_sources(self) -> Mapping[str, str]:
+        native = self.result.snapshot.sources_by_file_path
+        strings = self.string_outcome.before_sources
+        created = frozenset(self.result.created_file_paths)
+        return {path: native[path] if path in native else strings[path]
+                for path in self.write_paths if path not in created}
+
+    @cached_property
+    def after_sources(self) -> Mapping[str, str]:
+        native = self.result.simulation.simulation.rewritten_sources
+        strings = self.string_outcome.rewritten_sources
+        deleted = frozenset(self.result.deleted_file_paths)
+        return {path: strings[path] if path in strings else native[path]
+                for path in self.write_paths if path not in deleted}
+
+    @cached_property
+    def unified_diff(self) -> str:
+        before = self.before_sources
+        after = self.after_sources
+        return "".join(
+            line for path in self.write_paths
+            for line in difflib.unified_diff(
+                before[path].splitlines(keepends=True) if path in before else (),
+                after[path].splitlines(keepends=True) if path in after else (),
+                fromfile=path, tofile=path,
+            )
+        )
+
+    @cached_property
+    def net_loc_delta(self) -> int:
+        return _diff_net_loc_delta(self.unified_diff)
+
+    def publish(self) -> _CodemodCliExecution:
+        result = self.result.publish()
+        self.string_outcome.publish()
+        return replace(self, result=result)
 
 
 class CodemodCliVerb(CodemodArguments, ABC):
@@ -4543,6 +4615,7 @@ class SubmittedCodemodExecutionOptions(NativeExecutionOptions):
     diff: bool
     context_roots: tuple[str, ...] = ()
     mutate_siblings: bool = False
+    read_only_paths: tuple[str, ...] = ()
 
     @property
     def admission_lane(self) -> AdmissionLane:
@@ -4591,6 +4664,10 @@ class CodemodInvocation(ParsedAnalysisInvocation):
             diff=bool(self.args.diff),
             context_roots=sibling_roots,
             mutate_siblings=bool(self.args.mutate_siblings),
+            read_only_paths=tuple(
+                str(inputs.normalized_path(Path(path)))
+                for path in self.args.read_only_paths
+            ),
         )
 
     @property
@@ -5262,17 +5339,31 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
                 context_roots=options.context_roots,
                 exclude_paths=options.exclude_paths,
                 mutate_siblings=options.mutate_siblings,
+                read_only_paths=options.read_only_paths,
             )
             CodemodProgress.phase(f"parsed {len(snapshot.parsed_modules)} modules; proving `{args.verb}`")
             execution = verb_cls.execute_on_snapshot(
                 args,
                 snapshot,
-                apply=options.apply,
+                apply=False,
             )
             operations = execution.operations
             result = execution.result
             skipped_steps = execution.skipped_steps
             internal_errors = execution.internal_errors
+            string_outcome = verb_cls.post_execution_string_outcome(
+                args=args, snapshot=snapshot, result=result, roots=roots,
+            )
+            execution = replace(execution, string_outcome=string_outcome)
+            write_report = snapshot.read_only_write_report(
+                execution.write_paths,
+                (verb_cls.verb_name,),
+            )
+            if write_report is not None:
+                raise CodemodOperationPreflightError(write_report)
+            if options.apply:
+                execution = execution.publish()
+                result = execution.result
     except (
         CodemodOperationPreflightError,
         CodemodPlanPreflightError,
@@ -5299,12 +5390,6 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
     created = result.created_file_paths
     modified = result.modified_file_paths
     deleted = result.deleted_file_paths
-    string_outcome = verb_cls.post_execution_string_outcome(
-        args=args,
-        snapshot=snapshot,
-        result=result,
-        roots=roots,
-    )
     string_refs = string_outcome.remaining_references
     active_operation = HeavyRun.active_operation()
     preview_patch_path: Path | None = None
@@ -5318,11 +5403,14 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
         )
         preview_patch = RetainedPreviewPatch.from_sources(
             operation_label=preview_label,
-            unified_diff=result.unified_diff(),
-            before_sources=result.snapshot.sources_by_file_path,
-            after_sources=result.simulation.simulation.rewritten_sources,
+            unified_diff=execution.unified_diff,
+            before_sources=execution.before_sources,
+            after_sources=execution.after_sources,
             created_paths=created,
-            modified_paths=modified,
+            modified_paths=tuple(sorted({
+                *modified,
+                *(path for path in string_outcome.rewritten_files if path not in created),
+            })),
             deleted_paths=deleted,
         )
         if active_operation is not None:
@@ -5346,11 +5434,12 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
             ),
             "proved_step_count": len(operations),
             "classes_delta": result.classes_delta,
-            "net_loc_delta": result.net_loc_delta,
+            "net_loc_delta": execution.net_loc_delta,
             "created_files": list(created),
             "modified_files": list(modified),
             "deleted_files": list(deleted),
             "written_files": list(result.written_paths),
+            "write_paths": list(execution.write_paths),
         }
         follow_ups = tuple(
             dict.fromkeys(
@@ -5389,7 +5478,7 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
         if active_operation is not None:
             payload["operation"] = active_operation.hex
         if options.diff:
-            payload["unified_diff"] = result.unified_diff()
+            payload["unified_diff"] = execution.unified_diff
         print(json.dumps(payload, indent=2))
         return 0 if result.is_clean else 1
 
@@ -5406,7 +5495,7 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
     print(
         f"{mode_label} {operation_label}: "
         f"{len(created)} created, {len(modified)} modified, {len(deleted)} deleted | "
-        f"classes {result.classes_delta:+d} | net LOC {result.net_loc_delta:+d}"
+        f"classes {result.classes_delta:+d} | net LOC {execution.net_loc_delta:+d}"
     )
     for path in created:
         print(f"  + {_relative_display(path, cwd)}")
@@ -5457,7 +5546,7 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
         else:
             print("Re-run with --apply to write these edits.")
     if options.diff:
-        diff_text = result.unified_diff()
+        diff_text = execution.unified_diff
         if diff_text:
             print(diff_text, end="" if diff_text.endswith("\n") else "\n")
     return 0 if result.is_clean else 1

@@ -18,6 +18,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
+from nominal_refactor_advisor.codemod_source_edits import PresentFileText, TextFileRewrite
 
 _CONFIG_SUFFIXES: frozenset[str] = frozenset(
     {".toml", ".yaml", ".yml", ".json", ".ini", ".cfg"}
@@ -54,11 +55,35 @@ class StringModuleReference:
 
 @dataclass(frozen=True)
 class StringRewriteOutcome:
-    """Summary of opt-in string/config rewrites plus any remaining references."""
+    """The complete string/config write plan and its remaining references."""
 
-    rewritten_files: tuple[str, ...] = ()
+    rewrites: tuple[TextFileRewrite, ...] = ()
     rewritten_count: int = 0
     remaining_references: tuple[StringModuleReference, ...] = ()
+
+    @property
+    def rewritten_files(self) -> tuple[str, ...]:
+        return tuple(sorted(rewrite.file_path for rewrite in self.rewrites))
+
+    @property
+    def before_sources(self) -> Mapping[str, str]:
+        return {path: text for rewrite in self.rewrites
+                for path, text in rewrite.before.sources(rewrite.file_path).items()}
+
+    @property
+    def rewritten_sources(self) -> Mapping[str, str]:
+        return {path: text for rewrite in self.rewrites
+                for path, text in rewrite.after.sources(rewrite.file_path).items()}
+
+    def publish(self) -> None:
+        """Write this already-collected plan without rescanning the repository."""
+        for rewrite in self.rewrites:
+            path = Path(rewrite.file_path)
+            if path.read_text(encoding="utf-8") != rewrite.before.required_text(path):
+                raise ValueError(f"String/config source changed after preview: {path}")
+        for rewrite in self.rewrites:
+            path = Path(rewrite.file_path)
+            path.write_text(rewrite.after.required_text(path), encoding="utf-8")
 
 
 @dataclass(frozen=True)
@@ -400,7 +425,7 @@ def rewrite_and_audit_moved_module_strings(
         Path(p).resolve().as_posix(): text
         for p, text in rewritten_text_by_path.items()
     }
-    rewritten_files: list[str] = []
+    rewrites: list[TextFileRewrite] = []
     rewritten_count = 0
 
     if rewrite_strings:
@@ -422,10 +447,10 @@ def rewrite_and_audit_moved_module_strings(
             updated, count = _rewrite_python_string_literals(py_path, text, effective_map, pattern)
             if count > 0 and updated != text:
                 working_texts[py_path] = updated
-                rewritten_files.append(py_path)
+                rewrites.append(TextFileRewrite(
+                    file_path=py_path, before=PresentFileText(text), after=PresentFileText(updated),
+                ))
                 rewritten_count += count
-                if apply:
-                    Path(py_path).write_text(updated, encoding="utf-8")
 
     if rewrite_configs:
         for cfg_path in _iter_project_files(roots, suffixes=_CONFIG_SUFFIXES):
@@ -439,10 +464,10 @@ def rewrite_and_audit_moved_module_strings(
             updated, count = pattern.subn(lambda m: effective_map[m.group(1)], text)
             if count > 0 and updated != text:
                 working_texts[key] = updated
-                rewritten_files.append(key)
+                rewrites.append(TextFileRewrite(
+                    file_path=key, before=PresentFileText(text), after=PresentFileText(updated),
+                ))
                 rewritten_count += count
-                if apply:
-                    cfg_path.write_text(updated, encoding="utf-8")
 
     remaining = audit_remaining_module_string_refs(
         tuple(effective_map),
@@ -451,11 +476,14 @@ def rewrite_and_audit_moved_module_strings(
         deleted_paths=deleted_resolved,
         max_results=max_results,
     )
-    return StringRewriteOutcome(
-        rewritten_files=tuple(sorted(set(rewritten_files))),
+    outcome = StringRewriteOutcome(
+        rewrites=tuple(rewrites),
         rewritten_count=rewritten_count,
         remaining_references=remaining,
     )
+    if apply:
+        outcome.publish()
+    return outcome
 
 
 def _display_path(file_path: str, cwd: Path) -> str:

@@ -32,6 +32,16 @@ class NeededInput(StrEnum):
         ),
         True,
     )
+    WRITE_SCOPE = (
+        "write_scope",
+        "caller: permitted write paths",
+        "write_scope",
+        (
+            "Choose an operation whose complete write set stays inside the declared "
+            "writable paths, or explicitly change those boundaries. Protected paths "
+            "remain readable for proofs; --mutate-siblings never overrides them."
+        ),
+    )
     SOURCE_CHANGE = (
         "source_change",
         "target repository source overhaul",

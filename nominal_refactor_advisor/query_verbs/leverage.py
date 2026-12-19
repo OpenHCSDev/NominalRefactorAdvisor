@@ -890,7 +890,7 @@ class NetNegativeCollapseItem(CollapseImpactRow, _ProposedDesignMixin):
 
     @property
     def readiness_label(self) -> str:
-        return "preview proved" if self.executable else "needs design"
+        return "native preview available" if self.executable else "needs design"
 
     def rank_key(self) -> tuple[bool, int, int, bool, str]:
         return (
@@ -904,7 +904,8 @@ class NetNegativeCollapseItem(CollapseImpactRow, _ProposedDesignMixin):
     def to_payload(self) -> dict[str, object]:
         base = super().to_payload()
         base["readiness"] = self.readiness_label
-        base["measured_net_loc"] = self.estimated_net_loc if self.executable else None
+        base["measured_net_loc"] = None
+        base["write_paths"] = None
         base["estimated_net_loc"] = self.estimated_net_loc
         base["shared_work_loc"] = -self.estimated_net_loc
         if not self.executable:
@@ -6935,7 +6936,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         lines.append(
             f"1. NET-NEGATIVE COLLAPSE TARGETS — DO THESE FIRST "
             f"(ranked by -net LOC, -cls tiebreaker; {len(collapse_items)} total: "
-            f"{spec_total} needs design, {exec_total} preview proved):"
+            f"{spec_total} needs design, {exec_total} native previews available):"
         )
 
         def _render_collapse_row(item: NetNegativeCollapseItem) -> None:
@@ -6983,7 +6984,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             if proved_items:
                 cls_summary = f", {proved_total_net_cls:+d} cls" if proved_total_net_cls < 0 else ""
                 lines.append(
-                    f"  [preview proved] {exec_total} preview-proved fast target(s) "
+                    f"  [native preview available] {exec_total} unproved fast target(s) "
                     f"(~{proved_total_net_loc:+d} total net LOC{cls_summary}) -> {fast_chain_cmd}"
                 )
                 for item in proved_headline_items:
@@ -7122,7 +7123,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 "suggested_parent_root": str(zoom_out_root) if zoom_out_root is not None else "",
                 "architectural_generators": [row.to_payload() for row in shown.take(arch_generators)],
                 "collapse_targets": [item.to_payload() for item in shown.take(collapse_items)],
-                "preview_proved_rollup": {
+                "native_recipe_rollup": {
                     "count": exec_total,
                     "total_estimated_net_loc": proved_total_net_loc,
                     "total_net_classes": proved_total_net_cls,

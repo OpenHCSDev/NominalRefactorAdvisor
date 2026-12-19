@@ -106,7 +106,7 @@ def use_{i}(v: int) -> int:
     sec1 = text_out[sec1_start:sec2_start]
 
     assert "[needs design] [unrooted_contract]" in sec1
-    assert "preview-proved fast target(s)" in sec1
+    assert "unproved fast target(s)" in sec1
     assert "--emit-chain --fast-only | nra codemod chain" in sec1
     # Small (<50 LOC) proved namespace classes must NOT steal individual headline rows in Section 1
     assert "[collapse_namespace_class]" not in sec1
@@ -114,7 +114,7 @@ def use_{i}(v: int) -> int:
     # JSON payload includes rollup metadata and puts higher -LOC targets ahead of tiny proved ones
     assert run_query_argv(["leverage", "--json", str(tmp_path)]) == 0
     payload = json.loads(capsys.readouterr().out)
-    rollup = payload["preview_proved_rollup"]
+    rollup = payload["native_recipe_rollup"]
     assert rollup["count"] >= 5
     assert rollup["total_estimated_net_loc"] < 0
     assert rollup["headline_min_loc"] == 50
