@@ -2364,6 +2364,62 @@ class PatternId(IntEnum):
         ),
     )
 
+    PSEUDO_ABSTRACT_METHOD = _pattern(
+        stable_id=179,
+        display_name="Pseudo-Abstract Method Without Enforced ABC Contract",
+        required_relation=(
+            "Abstract contract methods must inherit ABC (or ABCMeta) and be decorated with "
+            "@abstractmethod so missing implementations fail at instantiation time instead of "
+            "raising NotImplementedError at runtime."
+        ),
+        witness_capabilities=(
+            CapabilityTag.FAIL_LOUD_CONTRACTS,
+            CapabilityTag.NOMINAL_IDENTITY,
+        ),
+    )
+
+    DATACLASS_FACTORY_OMITS_DEFAULTED_FIELD = _pattern(
+        stable_id=180,
+        display_name="Same-Type Dataclass Factory Silently Drops Defaulted Field",
+        required_relation=(
+            "A dataclass factory or transform returning its own type must explicitly forward or "
+            "populate declared defaulted fields (or use dataclasses.replace) rather than silently "
+            "reverting them to defaults."
+        ),
+        witness_capabilities=(
+            CapabilityTag.FAIL_LOUD_CONTRACTS,
+            CapabilityTag.AUTHORITATIVE_DISPATCH,
+        ),
+    )
+
+    INTRA_CLASS_NEAR_DUPLICATE_SIBLING_METHODS = _pattern(
+        stable_id=181,
+        display_name="Intra-Class Near-Duplicate Sibling Methods",
+        required_relation=(
+            "Sibling methods on the same class executing the same multi-step state machine with "
+            "minor input differences must share one parameterized helper instead of duplicating "
+            "the control-flow body."
+        ),
+        witness_capabilities=(
+            CapabilityTag.AUTHORITATIVE_DISPATCH,
+            CapabilityTag.NOMINAL_IDENTITY,
+        ),
+    )
+
+    SPLIT_PREDICATE_FEATURE_ENVY = _pattern(
+        stable_id=182,
+        display_name="Split-Predicate Feature-Envy Invariant Check",
+        required_relation=(
+            "Callers that repeatedly extract multiple scalar bounds from the same owner object "
+            "and re-implement the same boolean bound check inline must delegate to one predicate "
+            "method owned by that object."
+        ),
+        witness_capabilities=(
+            CapabilityTag.AUTHORITATIVE_DISPATCH,
+            CapabilityTag.NOMINAL_IDENTITY,
+        ),
+    )
+
     is_micro_split: bool
 
     def __new__(
