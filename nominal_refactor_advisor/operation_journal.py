@@ -83,6 +83,15 @@ class RunReceipt:
     def submitted(self) -> RunReceipt:
         raise RuntimeError(f'Operation {self.request.operation.hex} was already submitted; not replaying it')
 
+    def local_waiting(self) -> RunReceipt:
+        raise RuntimeError('Only a prepared operation may start waiting for local admission')
+
+    def local_started(self) -> RunReceipt:
+        raise RuntimeError('Only an operation waiting for local admission may start locally')
+
+    def local_cancelled(self) -> RunReceipt:
+        raise RuntimeError('Only an operation that has not started may cancel before admission')
+
     def admitted(self, execution_id: str) -> RunReceipt:
         return AdmittedRun(self.request, self.inputs, execution_id, QueuedProgress())
 
@@ -157,10 +166,31 @@ class NoRemoteWork(RunReceipt):
 
 
 
+class LocalAdmissionPending(RunReceipt):
+    """Local execution has not started; interruption here needs no worker reaping."""
+
+    def local_cancelled(self) -> RunReceipt:
+        return CancelledBeforeAdmission(self.request, self.inputs)
+
+
 @dataclass(frozen=True)
-class PreparedRun(RunReceipt):
+class PreparedRun(LocalAdmissionPending):
     def submitted(self) -> RunReceipt:
         return SubmittedRun(self.request, self.inputs)
+
+    def local_waiting(self) -> RunReceipt:
+        return LocalWaitingRun(self.request, self.inputs)
+
+
+@dataclass(frozen=True)
+class LocalWaitingRun(LocalAdmissionPending, NoRemoteWork):
+    def local_started(self) -> RunReceipt:
+        return LocalRunningRun(self.request, self.inputs)
+
+
+@dataclass(frozen=True)
+class LocalRunningRun(NoRemoteWork):
+    """Local execution began; absent a captured answer its result remains UNKNOWN."""
 
 
 @dataclass(frozen=True)
@@ -276,6 +306,27 @@ class ReapedRun(NoRemoteWork, TerminalRun):
 
     def require_reaped(self) -> None:
         return None
+
+
+@dataclass(frozen=True)
+class CancelledBeforeAdmission(AnsweredRun, NoRemoteWork):
+    """The local admission wait ended before any operation code started."""
+
+    def admitted(self, execution_id: str) -> RunReceipt:
+        raise RuntimeError('An operation cancelled before admission cannot be admitted')
+
+    def require_reaped(self) -> None:
+        """There was no admitted execution to remove or reap."""
+
+    def summary(self) -> dict[str, object]:
+        return {**super().summary(), 'outcome': 'CANCELLED_BEFORE_ADMISSION'}
+
+    def answer(self) -> HeavyAnswer:
+        return HeavyAnswer(
+            InterruptedOutcome.exit_code, '',
+            f'nra: operation {self.request.operation.hex} cancelled before admission; '
+            'no execution started\n',
+        )
 
 
 @dataclass(frozen=True)

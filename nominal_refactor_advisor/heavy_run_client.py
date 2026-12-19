@@ -8,7 +8,7 @@ importing the server's detector registry, zygote, or resident analyzer.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 import fcntl
@@ -511,20 +511,24 @@ class RunsHere(HeavyOutcome):
         CoordinatorLifetime.running().refreshed().require_admission()
         print(f"nra: {self.reason}; running in this process instead", file=sys.stderr, flush=True)
         journal = OperationJournal.default()
-        submitted = journal.change(self.request.operation, lambda receipt: receipt.submitted())
-        lease = _LocalAdmissionLease.for_request(
-            self.request,
-            submitted.inputs,
-            HostMemoryReservations.here(),
-        )
-        with (
-            lease.held(),
-            HeavyRun.held(self.request.admission_lane.local_lock_name),
-            journal.read_activated_inputs(self.request.operation).activated(),
-        ):
-            answer = HeavyAnswer.capture(own)
-        journal.change(self.request.operation, lambda receipt: receipt.local_completed(answer))
-        return answer.replay()
+        with HeavyRunClient._sigterm_as_interrupt(), ExitStack() as admission:
+            try:
+                waiting = journal.change(self.request.operation, lambda receipt: receipt.local_waiting())
+                lease = _LocalAdmissionLease.for_request(
+                    self.request,
+                    waiting.inputs,
+                    HostMemoryReservations.here(),
+                )
+                admission.enter_context(lease.held())
+                admission.enter_context(HeavyRun.held(self.request.admission_lane.local_lock_name))
+            except KeyboardInterrupt:
+                cancelled = journal.change(self.request.operation, lambda receipt: receipt.local_cancelled())
+                return cancelled.answer().replay()
+            journal.change(self.request.operation, lambda receipt: receipt.local_started())
+            with journal.read_activated_inputs(self.request.operation).activated():
+                answer = HeavyAnswer.capture(own)
+            journal.change(self.request.operation, lambda receipt: receipt.local_completed(answer))
+            return answer.replay()
 
 
 def heavy_run[Invocation: HeavyRequestOwner](
