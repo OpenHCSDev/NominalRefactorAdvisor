@@ -17,6 +17,7 @@ from typing import ClassVar, Self
 
 from metaclass_registry import AutoRegisterMeta
 
+from nominal_refactor_advisor.declared_family import ForeignTypeRegistration
 from nominal_refactor_advisor.value_graph import FastSlottedState
 
 _PACKAGE_IMPORT = re.compile(r"^\s*(?:from|import)\s+(nominal_refactor_advisor(?:\.\w+)*)", re.M)
@@ -615,10 +616,9 @@ class ReadAccess(UseAccess):
 
 
 @dataclass(frozen=True)
-class ForeignValueAdapter(ABC, metaclass=AutoRegisterMeta):
+class ForeignValueAdapter(ForeignTypeRegistration, ABC, metaclass=AutoRegisterMeta):
     """Shared MRO-dispatched value adapter base; each family root declares `__registry_key__ = 'adapts'`."""
 
-    adapts: ClassVar[type]
     value: object
 
     @classmethod

@@ -41,8 +41,25 @@ class DeclaredFamily:
         return f"{cls.__module__}.{cls.__qualname__}"
 
 
+class ForeignTypeRegistration:
+    """A foreign adapter registers under one class, never a group of classes."""
+
+    adapts: ClassVar[type]
+
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        # Missing/None keys leave family roots and intermediates unregistered.
+        # This registration boundary validates the key before it is published.
+        foreign_type = getattr(cls, "adapts", None)
+        if foreign_type is not None and not isinstance(foreign_type, type):
+            raise TypeError(
+                f"{cls.__module__}.{cls.__qualname__}.adapts must name one foreign class; "
+                f"got {foreign_type!r}. Declare one adapter per foreign class."
+            )
+        super().__init_subclass__(**kwargs)
+
+
 @dataclass(frozen=True)
-class ForeignAdapter(DeclaredFamily, ABC, metaclass=AutoRegisterMeta):
+class ForeignAdapter(DeclaredFamily, ForeignTypeRegistration, ABC, metaclass=AutoRegisterMeta):
     """A foreign node decoded once into the family that answers questions about it.
 
     A family root declares ``__registry_key__ = "adapts"`` and so owns exactly
@@ -51,7 +68,6 @@ class ForeignAdapter(DeclaredFamily, ABC, metaclass=AutoRegisterMeta):
     """
 
     declaration_marker = "__registry_key__"
-    adapts: ClassVar[type]
     node: ast.AST
     _adapter_cache: ClassVar[dict[type, type[ForeignAdapter] | None]] = {}
 
