@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import shutil
 import sys
+import time
 from typing import BinaryIO, ClassVar, overload
 
 
@@ -212,13 +213,16 @@ class RuntimeLayout:
         writer: RuntimeWrite,
         *,
         keep_newest: int = 2,
+        journal_retention_seconds: float = 3600.0,
     ) -> tuple[Path, ...]:
-        """Remove retired runtime directories with zero live /proc readers.
+        """Remove retired runtime directories with zero live /proc or journal readers.
 
         Preserves `current`, the `keep_newest` newest runtimes, the running
         interpreter's own prefix, any runtime referenced by any process in
-        `/proc` (`exe`, `cwd`, `maps`, `fd`), and any directory containing a
-        nested mountpoint. Fails closed (deletes nothing) if `/proc` is absent.
+        `/proc` (`exe`, `cwd`, `maps`, `fd`), any runtime referenced by
+        operation journal entries within `journal_retention_seconds` (pass
+        `math.inf` to retain all), and any directory containing a nested
+        mountpoint. Fails closed (deletes nothing) if `/proc` is absent.
         """
         writer.require(self)
         if not self.runtimes.is_dir():
@@ -230,6 +234,13 @@ class RuntimeLayout:
         referenced = _referenced_runtime_names(proc_root, runtimes_root)
         mountpoints = _active_mountpoints(proc_root)
         protected: set[str] = set(referenced)
+        protected.update(
+            _journal_referenced_runtime_names(
+                self.operations,
+                runtimes_root,
+                max_age_seconds=journal_retention_seconds,
+            )
+        )
         if self.current.exists():
             try:
                 cur_resolved = self.current.resolve(strict=True)
@@ -278,6 +289,51 @@ class RuntimeLayout:
                 flush=True,
             )
         return tuple(removed)
+
+
+def _operation_newest_mtime(operation_dir: Path) -> float | None:
+    newest: float | None = None
+    for candidate in (operation_dir, operation_dir / "receipt"):
+        try:
+            mtime = candidate.stat().st_mtime
+        except OSError:
+            continue
+        if newest is None or mtime > newest:
+            newest = mtime
+    return newest
+
+
+def _journal_referenced_runtime_names(
+    operations_root: Path,
+    runtimes_root: Path,
+    *,
+    max_age_seconds: float,
+) -> set[str]:
+    """Return runtime directory names still referenced by retained operation journals."""
+    if not operations_root.is_dir():
+        return set()
+    now = time.time()
+    names: set[str] = set()
+    try:
+        entries = list(operations_root.iterdir())
+    except OSError:
+        return names
+    for entry in entries:
+        if not entry.is_dir():
+            continue
+        newest = _operation_newest_mtime(entry)
+        if newest is None or (now - newest) > max_age_seconds:
+            continue
+        for link_name in ("runtime", "source"):
+            try:
+                resolved = (entry / link_name).resolve(strict=True)
+            except OSError:
+                continue
+            if resolved.is_relative_to(runtimes_root):
+                rel_parts = resolved.relative_to(runtimes_root).parts
+                if rel_parts:
+                    names.add(rel_parts[0])
+    return names
 
 
 def _referenced_runtime_names(proc_root: Path, runtimes_root: Path) -> set[str]:
