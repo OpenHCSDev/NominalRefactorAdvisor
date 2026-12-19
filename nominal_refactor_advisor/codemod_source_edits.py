@@ -1537,7 +1537,7 @@ class AbsentFileText(FileText):
 
 @dataclass(frozen=True, kw_only=True)
 class TextFileRewrite:
-    """One file outside the Python source index, before and after a codemod."""
+    """One file's text before and after a codemod, including auxiliary config changes."""
 
     file_path: str
     before: FileText

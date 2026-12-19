@@ -325,9 +325,9 @@ def _prune_dropped_imports_and_add_canonical(
     needs_canonical_import: bool,
     extra_import_lines: Sequence[str],
     rationale: str,
-) -> list[SourceSpanEdit]:
+) -> list[NominalSourceEdit]:
     """Prune dropped symbols from `ImportFrom`s and insert canonical + extra imports without conflicts."""
-    edits: list[SourceSpanEdit] = []
+    edits: list[NominalSourceEdit] = []
     skip_lines: set[int] = set()
     first_matching_imp: ast.ImportFrom | None = None
     first_matching_src_mod = ""

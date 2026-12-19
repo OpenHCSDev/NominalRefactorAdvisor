@@ -32,6 +32,7 @@ from collections.abc import (
     Hashable,
     Iterable,
     Mapping,
+    Sequence,
 )
 from dataclasses import (
     dataclass,
@@ -42,6 +43,7 @@ from enum import StrEnum
 from functools import cached_property
 from itertools import combinations, product
 from pathlib import Path
+from types import MethodType
 from typing import (
     ClassVar,
     Self,
@@ -211,7 +213,6 @@ from nominal_refactor_advisor.source_index import (
     SourceIndex,
     SourceIndexBuildArtifacts,
     build_lazy_source_index_artifacts,
-    build_source_index_artifacts,
 )
 
 from nominal_refactor_advisor.product_flow_authority import (
@@ -269,9 +270,12 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
     """When non-empty, only files under these roots may be edited, created, or deleted.
     Set automatically when `--with` sibling context roots are read-only."""
 
+    read_only_paths: tuple[Path, ...] = field(default=(), repr=False, compare=False)
+    """Files or directory trees that remain readable but cannot be changed by any stage."""
+
     def read_only_violation_paths(self, file_paths: Iterable[str]) -> tuple[str, ...]:
-        """Sorted file paths that lie outside this snapshot's writable roots."""
-        if not self.writable_roots:
+        """Writes outside the allowed roots or inside an explicitly protected path."""
+        if not self.writable_roots and not self.read_only_paths:
             return ()
         return tuple(
             sorted(
@@ -279,6 +283,10 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
                     file_path
                     for file_path in file_paths
                     if not path_within_writable_roots(file_path, self.writable_roots)
+                    or (
+                        self.read_only_paths
+                        and path_within_writable_roots(file_path, self.read_only_paths)
+                    )
                 }
             )
         )
@@ -288,7 +296,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
         file_paths: Iterable[str],
         recipe_ids: tuple[str, ...] = (),
     ) -> CodemodOperationPreflightReport | None:
-        """Return a failed preflight report when any planned write targets a read-only `--with` sibling."""
+        """Fail the whole operation when any planned write crosses its declared boundaries."""
         violations = self.read_only_violation_paths(file_paths)
         if not violations:
             return None
@@ -298,26 +306,29 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
         if extra > 0:
             shown = f"{shown} (+{extra} more)"
         message = (
-            f"applying {recipe_label} would modify read-only --with sibling file(s): "
-            f"{shown}. Pass --mutate-siblings to apply lockstep cross-repo edits."
+            f"applying {recipe_label} would modify read-only source path(s): "
+            f"{shown}. Choose an operation whose complete write set stays writable."
         )
         return CodemodOperationPreflightReport(
-            operation="read_only_sibling_guard",
+            operation="read_only_write_guard",
             status=CodemodPreflightStatus.FAILED,
             message=message,
             detail=RecipeEditConflictPreflightDetail(
                 recipe_id=recipe_label,
                 conflict_reason=message,
             ),
-            needs=(NeededInput.OPERATION,),
+            needs=(NeededInput.WRITE_SCOPE,),
         )
 
     def with_writable_roots(
         self,
         writable_roots: tuple[Path, ...],
+        *,
+        read_only_paths: tuple[Path, ...] | None = None,
     ) -> CodemodSourceSnapshot:
-        """This state with `writable_roots` bounding every write, creation, and deletion."""
-        if writable_roots == self.writable_roots:
+        """This state with allowed roots and protected paths bounding every source change."""
+        protected = self.read_only_paths if read_only_paths is None else read_only_paths
+        if writable_roots == self.writable_roots and protected == self.read_only_paths:
             return self
         cls = type(self)
         product_flow_attr = cast(
@@ -338,6 +349,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
             parent_snapshot=self._parent_snapshot,
             changed_from_parent=self._changed_from_parent,
             writable_roots=writable_roots,
+            read_only_paths=protected,
         )
         for cached_prop in (
             cast(cached_property[object], cls.compact_class_projections),
@@ -433,6 +445,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
             parent_snapshot=self._parent_snapshot,
             changed_from_parent=self._changed_from_parent,
             writable_roots=self.writable_roots,
+            read_only_paths=self.read_only_paths,
         )
         for cached_prop in (
             cast(cached_property[object], cls.compact_class_projections),
@@ -457,6 +470,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
             text_files=text_files,
             previous_compact_class_state=self._compact_class_predecessor(),
             writable_roots=self.writable_roots,
+            read_only_paths=self.read_only_paths,
         )
 
     _retained_product_flow_repository: SourceProductFlowRepository | None = field(
@@ -1026,6 +1040,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
         findings: Iterable[RefactorFinding] = (),
         *,
         writable_roots: tuple[Path, ...] = (),
+        read_only_paths: tuple[Path, ...] = (),
     ) -> CodemodSourceSnapshot:
         """A snapshot of one module set; `ClassFamilyIndex` is reused if already derived or built lazily on demand."""
 
@@ -1034,6 +1049,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
             modules.existing_fact(ClassFamilyIndex),
             build_lazy_source_index_artifacts(modules.modules, tuple(findings)),
             writable_roots=writable_roots,
+            read_only_paths=read_only_paths,
         )
 
     @classmethod
@@ -1050,6 +1066,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
         parent_snapshot: CodemodSourceSnapshot | None = None,
         changed_from_parent: frozenset[str] = frozenset(),
         writable_roots: tuple[Path, ...] = (),
+        read_only_paths: tuple[Path, ...] = (),
     ) -> CodemodSourceSnapshot:
         """Build from source and semantic indexes proved for that exact source."""
 
@@ -1072,6 +1089,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
             _changed_from_parent=changed_from_parent,
             text_files={} if text_files is None else text_files,
             writable_roots=writable_roots,
+            read_only_paths=read_only_paths,
         )
         snapshot._parsed_modules_by_file_path.update(
             (module.file_path, module) for module in modules
@@ -1136,6 +1154,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
                 module.file_path for module in projection.changed_modules
             ),
             writable_roots=self.writable_roots,
+            read_only_paths=self.read_only_paths,
         )
 
     @cached_property
@@ -1231,6 +1250,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
             parent_snapshot=parent_snapshot,
             changed_from_parent=changed_from_parent,
             writable_roots=self.writable_roots,
+            read_only_paths=self.read_only_paths,
         )
 
     def modules_with_source_overlay(
@@ -5599,7 +5619,10 @@ class FindingRecipePlanBuilder:
         ).publish()
         seen_prewarms: set[object] = set()
         for det in detector_by_id.values():
-            prewarm_fn = det.prewarm_parallel_synthesis.__func__
+            prewarm = det.prewarm_parallel_synthesis
+            if not isinstance(prewarm, MethodType):
+                raise TypeError("parallel synthesis prewarm must be a classmethod")
+            prewarm_fn = prewarm.__func__
             if prewarm_fn in seen_prewarms:
                 continue
             seen_prewarms.add(prewarm_fn)

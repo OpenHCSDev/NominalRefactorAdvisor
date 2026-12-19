@@ -41,6 +41,7 @@ from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_targ
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
 from nominal_refactor_advisor.codemod_source_edits import (
     NominalSourceEdit,
+    SourceInsertion,
     SourceSpanEdit,
 )
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
@@ -1910,30 +1911,19 @@ def _append_import_lines_edit(
     new_lines: tuple[str, ...],
     skip_lines: frozenset[int],
     rationale: str,
-) -> SourceSpanEdit:
+) -> SourceInsertion:
     src_lines = source.splitlines(keepends=True)
     insert_after = _import_insertion_line(tree, import_nodes, skip_lines)
     formatted = tuple(f"{line}\n" for line in new_lines)
-    if insert_after <= 0:
-        target_line = 1
-        while target_line in skip_lines and target_line < len(src_lines):
-            target_line += 1
-        anchor = src_lines[target_line - 1] if src_lines else ""
-        return SourceSpanEdit.from_replacement_lines(
-            file_path=file_path,
-            start_line=target_line,
-            end_line=target_line,
-            replacement_lines=(*formatted, anchor) if anchor else formatted,
-            rationale=rationale,
-        )
-    anchor_line = src_lines[insert_after - 1]
-    if not anchor_line.endswith("\n"):
-        anchor_line = f"{anchor_line}\n"
-    return SourceSpanEdit.from_replacement_lines(
+    prefix = (
+        ("\n",)
+        if insert_after > 0 and not src_lines[insert_after - 1].endswith("\n")
+        else ()
+    )
+    return SourceInsertion(
         file_path=file_path,
-        start_line=insert_after,
-        end_line=insert_after,
-        replacement_lines=(anchor_line, *formatted),
+        insertion_line=insert_after + 1,
+        inserted_lines=(*prefix, *formatted),
         rationale=rationale,
     )
 
@@ -2231,7 +2221,7 @@ def _rewrite_external_mixin_references(
     rationale: str,
     *,
     rewrite_spec: _MixinRefRewriteSpec,
-) -> tuple[tuple[SourceSpanEdit, ...], dict[int, str]]:
+) -> tuple[tuple[NominalSourceEdit, ...], dict[int, str]]:
     """Rewrite safe external references from `mixin_name` to `owner_name` across the repo.
 
     Returns `(non_owner_edits, owner_updated_lines)` so edits touching `owner_file_path`
@@ -2242,7 +2232,7 @@ def _rewrite_external_mixin_references(
     promoted_base = rewrite_spec.promoted_base
     promoted_base_root = promoted_base.split(".", 1)[0]
     owner_end_lineno = owner_node.end_lineno or owner_node.lineno
-    edits: list[SourceSpanEdit] = []
+    edits: list[NominalSourceEdit] = []
     owner_updated_lines: dict[int, str] = {}
     for parsed in snapshot.parsed_modules:
         if mixin_name not in parsed.source:
