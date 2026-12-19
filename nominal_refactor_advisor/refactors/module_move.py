@@ -126,7 +126,10 @@ from nominal_refactor_advisor.codemod_preflight import (
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.codemod_selector_models import SourcePathPayloadValueCodec
+from nominal_refactor_advisor.codemod_selector_models import (
+    SourcePathPayloadValueCodec,
+    SourceRewriteTarget,
+)
 from nominal_refactor_advisor.codemod_semantics import (
     CodemodPreflightStatus,
     CodemodSourceDependencyScope,
