@@ -5815,6 +5815,13 @@ class IncrementalAnalysisCacheResolver:
             default_detector_types_for_analysis()
         )
         self._detector_partition = DetectorTypePartition(self._detector_types)
+        self._focused_target_items_by_family: dict[
+            type[CollectedFamily], tuple[object, ...]
+        ] = {}
+        self._focused_narrowing_by_detector: dict[
+            type[IssueDetector],
+            Mapping[type[CollectedFamily], frozenset[str] | None] | None,
+        ] = {}
 
     def result(self) -> IncrementalAnalysisResult:
         # Reuse the per-module trim policy for the entire phase sequence. Phase
@@ -6267,6 +6274,20 @@ class IncrementalAnalysisCacheResolver:
 
         if focused_missing:
             assert self._report_scope is not None
+            focused_narrowings = self._focused_narrowings_for_detectors(
+                tuple(detector_type for detector_type, _, _ in focused_missing)
+            )
+            if focused_narrowings:
+                focused_missing = [
+                    item
+                    for item in focused_missing
+                    if not (
+                        (narrowing := focused_narrowings.get(item[0])) is not None
+                        and len(narrowing) == 0
+                    )
+                ]
+        if focused_missing:
+            assert self._report_scope is not None
             focused_detector_types = tuple(
                 detector_type for detector_type, _, _ in focused_missing
             )
@@ -6598,6 +6619,102 @@ class IncrementalAnalysisCacheResolver:
     ) -> bool:
         return self._analysis_workers <= 1 and len(module_context) >= 128
 
+    def _focused_narrowings_for_detectors(
+        self,
+        detector_types: Sequence[type[IssueDetector]],
+    ) -> dict[
+        type[IssueDetector],
+        Mapping[type[CollectedFamily], frozenset[str] | None] | None,
+    ]:
+        report_scope = self._report_scope
+        if report_scope is None or not report_scope.has_report_filter:
+            return {}
+        narrowing_detectors = tuple(
+            detector_type
+            for detector_type in detector_types
+            if detector_type.narrows_focused_context
+        )
+        if not narrowing_detectors:
+            return {}
+        uncached = tuple(
+            detector_type
+            for detector_type in narrowing_detectors
+            if detector_type not in self._focused_narrowing_by_detector
+        )
+        if uncached:
+            local_modules = self._local_detector_modules()
+            if local_modules is None or not local_modules.modules:
+                return {}
+            if any(
+                not module.has_family_batch(CompactModuleClassProjectionFamily)
+                for module in self._modules.modules
+            ):
+                CollectedFamilyCacheContext.preload_families_batches(
+                    self._modules,
+                    (CompactModuleClassProjectionFamily,),
+                )
+                _prewarm_compact_families(
+                    self._modules,
+                    (CompactModuleClassProjectionFamily,),
+                    self._analysis_workers,
+                )
+            class_projections = tuple(
+                cast(CompactModuleClassProjection, projection)
+                for module in self._modules.modules
+                for projection in collect_family_items(
+                    module, CompactModuleClassProjectionFamily
+                )
+            )
+            class_index = CompactClassFamilyIndex.from_modules(self._modules.modules)
+            missing_target_families = tuple(
+                {
+                    family
+                    for detector_type in uncached
+                    for family in detector_type.compact_projection_families()
+                    if family not in self._focused_target_items_by_family
+                }
+            )
+            if missing_target_families:
+                CollectedFamilyCacheContext.preload_families_batches(
+                    local_modules,
+                    missing_target_families,
+                )
+                for family in missing_target_families:
+                    self._focused_target_items_by_family[family] = tuple(
+                        item
+                        for module in local_modules.modules
+                        for item in collect_family_items(module, family)
+                    )
+            scope_context = FocusedCompactScopeContext(
+                class_index=class_index,
+                class_projections=class_projections,
+                target_module_names=frozenset(
+                    module.module_name for module in local_modules.modules
+                ),
+                target_file_paths=frozenset(
+                    module.file_path for module in local_modules.modules
+                ),
+                sources_by_mod={
+                    module.module_name: module.source
+                    for module in self._modules.modules
+                },
+                file_path_by_mod={
+                    module.module_name: module.file_path
+                    for module in self._modules.modules
+                },
+                target_items_by_family=self._focused_target_items_by_family,
+                config=self._config,
+                roots=report_scope.analysis_roots,
+            )
+            for detector_type in uncached:
+                self._focused_narrowing_by_detector[detector_type] = (
+                    detector_type.focused_context_modules_by_family(scope_context)
+                )
+        return {
+            detector_type: self._focused_narrowing_by_detector[detector_type]
+            for detector_type in narrowing_detectors
+        }
+
     def _prewarm_focused_detector_families(
         self,
         detector_types: Sequence[type[IssueDetector]],
@@ -6612,19 +6729,38 @@ class IncrementalAnalysisCacheResolver:
             return
         report_scope = self._report_scope
         report_modules: tuple[ParsedModule, ...] | None = None
+        narrowings = (
+            self._focused_narrowings_for_detectors(detector_types)
+            if report_scope is not None and report_scope.has_report_filter
+            else {}
+        )
         full_context_users_by_family: dict[type[CollectedFamily], int] = {}
+        narrowed_modules_by_family: dict[type[CollectedFamily], set[str]] = {}
         for detector_type in detector_types:
+            detector_narrowing = narrowings.get(detector_type)
             for family in detector_type.compact_projection_families():
                 if family in skip_families or self._is_focused_report_local_family(
                     family
                 ):
                     continue
+                req_mods = (
+                    None
+                    if detector_narrowing is None
+                    else detector_narrowing.get(family)
+                )
+                if req_mods is not None:
+                    narrowed_modules_by_family.setdefault(family, set()).update(
+                        req_mods
+                    )
+                    continue
                 full_context_users_by_family[family] = (
                     full_context_users_by_family.get(family, 0) + 1
                 )
         full_context_families: list[type[CollectedFamily]] = []
+        narrowed_context_families: list[type[CollectedFamily]] = []
         report_local_families: list[type[CollectedFamily]] = []
         seen_full: set[type[CollectedFamily]] = set()
+        seen_narrowed: set[type[CollectedFamily]] = set()
         seen_local: set[type[CollectedFamily]] = set()
         for family in extra_full_context_families:
             if family not in skip_families and family not in seen_full:
@@ -6634,11 +6770,16 @@ class IncrementalAnalysisCacheResolver:
             for family in detector_type.compact_projection_families():
                 if family in skip_families or family in seen_full:
                     continue
+                full_users = full_context_users_by_family.get(family, 0)
+                is_report_local = self._is_focused_report_local_family(family)
+                if full_users == 0 and family in narrowed_modules_by_family:
+                    if not is_report_local and family not in seen_narrowed:
+                        seen_narrowed.add(family)
+                        narrowed_context_families.append(family)
+                    continue
                 needs_full_context = (
                     not self._is_focused_report_local_family(family)
-                    and family.prewarm_full_context_in_focused_scope(
-                        full_context_users_by_family.get(family, 0)
-                    )
+                    and family.prewarm_full_context_in_focused_scope(full_users)
                 )
                 if needs_full_context:
                     seen_full.add(family)
@@ -6646,22 +6787,52 @@ class IncrementalAnalysisCacheResolver:
                 elif family not in seen_local:
                     seen_local.add(family)
                     report_local_families.append(family)
-        report_local_families = [f for f in report_local_families if f not in seen_full]
+        narrowed_context_families = [
+            f for f in narrowed_context_families if f not in seen_full
+        ]
+        report_local_families = [
+            f
+            for f in report_local_families
+            if f not in seen_full and f not in seen_narrowed
+        ]
         if full_context_families:
             CollectedFamilyCacheContext.preload_families_batches(
                 module_context,
                 tuple(full_context_families),
             )
-        if report_local_families and report_scope is not None:
+        if report_scope is not None and (
+            report_local_families or narrowed_context_families
+        ):
             report_modules = tuple(
                 module
                 for module in module_context
                 if report_scope.includes_report_path(module.path)
             )
-            if report_modules:
+            if report_modules and report_local_families:
                 CollectedFamilyCacheContext.preload_families_batches(
                     report_modules,
                     tuple(report_local_families),
+                )
+        target_module_names = (
+            frozenset(module.module_name for module in report_modules)
+            if report_modules is not None
+            else frozenset()
+        )
+        narrowed_module_sets: dict[type[CollectedFamily], frozenset[str]] = {}
+        for family in narrowed_context_families:
+            allowed_names = (
+                frozenset(narrowed_modules_by_family[family]) | target_module_names
+            )
+            narrowed_module_sets[family] = allowed_names
+            narrowed_mods = tuple(
+                module
+                for module in module_context
+                if module.module_name in allowed_names
+            )
+            if narrowed_mods:
+                CollectedFamilyCacheContext.preload_families_batches(
+                    narrowed_mods,
+                    (family,),
                 )
         report_module_ids = (
             {id(module) for module in report_modules}
@@ -6676,6 +6847,14 @@ class IncrementalAnalysisCacheResolver:
                 for family in full_context_families
                 if not module.has_family_batch(family)
             ]
+            if narrowed_context_families:
+                mod_name = module.module_name
+                needed.extend(
+                    family
+                    for family in narrowed_context_families
+                    if mod_name in narrowed_module_sets[family]
+                    and not module.has_family_batch(family)
+                )
             if id(module) in report_module_ids:
                 needed.extend(
                     family
@@ -6952,6 +7131,25 @@ class IncrementalAnalysisCacheResolver:
                     ),
                 )
             )
+
+        if missing_entries and has_report_filter:
+            ctx_narrowings = self._focused_narrowings_for_detectors(
+                tuple(
+                    entry.detector_type
+                    for entry in missing_entries
+                    if entry.focused_scope_detector
+                )
+            )
+            if ctx_narrowings:
+                missing_entries = [
+                    entry
+                    for entry in missing_entries
+                    if not (
+                        entry.focused_scope_detector
+                        and (narrowing := ctx_narrowings.get(entry.detector_type)) is not None
+                        and len(narrowing) == 0
+                    )
+                ]
 
         if not missing_entries:
             cache_status = AnalysisCacheStatus.from_reused_item_count(hit_count)
