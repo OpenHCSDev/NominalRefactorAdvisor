@@ -570,6 +570,13 @@ class _TestModuleFakeFlow:
             for node_index, node in enumerate(self.module.syntax_index.depth_first_nodes)
         }
 
+    @cached_property
+    def name_indices_by_span(self) -> dict[tuple[int, int, str], int]:
+        return {
+            (node.lineno, node.col_offset, node.id): node_index
+            for node_index, node in self.module.syntax_index.indexed_nodes_of_type(ast.Name)
+        }
+
     def owner_index(self, node: ast.AST) -> int:
         """The class, function or module whose own variables `node` binds."""
 
@@ -610,8 +617,15 @@ class _TestModuleFakeFlow:
     def binding_key(self, name: ast.Name) -> tuple[int, str] | None:
         """The scope binding a read of `name`: its own, then each enclosing function's, then the module's."""
 
+        node_index = self.node_indices.get(name)
+        if node_index is None:
+            node_index = self.name_indices_by_span.get(
+                (name.lineno, name.col_offset, name.id)
+            )
+            if node_index is None:
+                return None
         index = self.module.syntax_index
-        scope = index.scopes[index.scope_ids[self.node_indices[name]]]
+        scope = index.scopes[index.scope_ids[node_index]]
         for owner in dict.fromkeys(
             (scope.owner_node_index, *reversed(scope.function_node_indices), 0)
         ):
