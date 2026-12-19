@@ -1110,6 +1110,14 @@ class ParsedModule(ModulePathRecord):
             other.module_name,
         )
 
+    def has_same_known_semantic_hash(self, other: ParsedModule) -> bool:
+        """Return whether both modules carry the same precomputed semantic hash."""
+
+        return (
+            self.semantic_hash is not None
+            and self.semantic_hash == other.semantic_hash
+        )
+
     def family_batch(
         self,
         family: type[CollectedFamily[ShapeItemT]],
@@ -1186,11 +1194,18 @@ class ParsedModule(ModulePathRecord):
     def with_source(self, source: str, *, persist_cache: bool = True) -> ParsedModule:
         """Parse replacement source while preserving this module's identity."""
 
-        return SourceModule.from_path_identity(
+        source_module = SourceModule.from_path_identity(
             self.module_path_identity,
             source,
             family_cache_dir=self.family_cache_dir if persist_cache else None,
-        ).parse()
+        )
+        if persist_cache and self.family_cache_dir is not None:
+            return source_module.parse_in(
+                ParseCacheDirectory.from_collected_family_cache_dir(
+                    self.family_cache_dir,
+                )
+            )
+        return source_module.parse()
 
 
 class ParsedModuleSetFact(ABC):
@@ -1566,16 +1581,28 @@ class ParsedModuleSourceProjection:
                 if candidate is not None:
                     family_cache_dir = candidate
                     break
+        parse_cache = (
+            ParseCacheDirectory.from_collected_family_cache_dir(family_cache_dir)
+            if self.persist_cache and family_cache_dir is not None
+            else None
+        )
         return tuple(
-            self.module_path_authority.source_module(
-                Path(file_path),
-                source,
-                family_cache_dir=family_cache_dir,
-            ).parse()
+            (
+                source_module.parse_in(parse_cache)
+                if parse_cache is not None
+                else source_module.parse()
+            )
             for resolved_file_path, (file_path, source) in sorted(
                 self.source_overlay_by_resolved_file_path.items()
             )
             if resolved_file_path not in self.known_resolved_file_paths
+            for source_module in (
+                self.module_path_authority.source_module(
+                    Path(file_path),
+                    source,
+                    family_cache_dir=family_cache_dir,
+                ),
+            )
         )
 
     @cached_property
