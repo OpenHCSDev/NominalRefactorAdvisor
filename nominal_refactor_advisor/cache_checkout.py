@@ -594,10 +594,17 @@ def checkout_identity_text(path: Path | str) -> str:
     return str(path) if checkout is None else checkout.relative_text(path)
 
 
+_PROJECT_ROOT_MARKERS: tuple[str, ...] = ("pyproject.toml", "setup.cfg", "setup.py")
+
+
 @ScanCache.cached
 def _checkout_containing(directory_text: str) -> CheckoutRelocation | None:
     directory = Path(directory_text)
-    for candidate in (directory, *directory.parents):
+    ancestors = (directory, *directory.parents)
+    for candidate in ancestors:
         if (candidate / ".git").exists():
+            return CheckoutRelocation(candidate)
+    for candidate in ancestors:
+        if any((candidate / marker).exists() for marker in _PROJECT_ROOT_MARKERS):
             return CheckoutRelocation(candidate)
     return None

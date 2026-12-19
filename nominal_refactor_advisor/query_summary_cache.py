@@ -396,6 +396,16 @@ class _ModuleSummaries:
     def external_classes(self, source: ExternalModuleSource) -> ExternalModuleClasses | None:
         return source.compile()
 
+    def external_classes_batch(
+        self, sources: Sequence[ExternalModuleSource]
+    ) -> dict[str, ExternalModuleClasses]:
+        results: dict[str, ExternalModuleClasses] = {}
+        for source in sources:
+            compiled = self.external_classes(source)
+            if compiled is not None:
+                results[source.inputs.identity.import_name] = compiled
+        return results
+
     def syntax_for(self, inputs: QuerySyntaxInput) -> bytes:
         """Recover the original positioned syntax only when context changes."""
         return self._syntax[inputs.cache_key]
@@ -679,29 +689,62 @@ class _CachedModuleSummaries(_ModuleSummaries):
             self._pending_store_rows = []
 
     def external_classes(self, source: ExternalModuleSource) -> ExternalModuleClasses | None:
-        raw = self._read_record("external-v2", source.inputs.cache_token, ExternalModuleClasses)
-        if raw is not None:
-            if raw.inputs != source.inputs:
-                raise ValueError(f"External module input mismatch for {source.inputs.cache_token}")
-            if raw.source_text.digest != source.inputs.source_digest:
-                raise ValueError(f"External module source mismatch for {source.inputs.cache_token}")
-            if self._backfill_rows:
-                store_many(self.directory, self._backfill_rows)
-                self._backfill_rows = []
-            return raw
-        compiled = super().external_classes(source)
-        if compiled is not None:
-            store_many(
-                self.directory,
-                (
+        batch = self.external_classes_batch((source,))
+        return batch.get(source.inputs.identity.import_name)
+
+    def external_classes_batch(
+        self, sources: Sequence[ExternalModuleSource]
+    ) -> dict[str, ExternalModuleClasses]:
+        if not sources:
+            return {}
+        unique_sources: dict[str, ExternalModuleSource] = {}
+        for source in sources:
+            unique_sources.setdefault(source.inputs.cache_token, source)
+        keys = tuple(("external-v2", token) for token in unique_sources)
+        blobs = load_many(self.directory, keys)
+        results: dict[str, ExternalModuleClasses] = {}
+        pending_store: list[tuple[str, str, bytes]] = []
+        evict_keys: list[tuple[str, str]] = []
+        for token, source in unique_sources.items():
+            key = ("external-v2", token)
+            raw: ExternalModuleClasses | None = None
+            blob = blobs.get(key)
+            if blob is not None:
+                try:
+                    raw = self._decode_record(blob, ExternalModuleClasses, f"sqlite:external-v2:{token}")
+                except (pickle.UnpicklingError, EOFError, ValueError, TypeError, AttributeError):
+                    evict_keys.append(key)
+            if raw is None:
+                path = _sharded_cache_path(self.directory, "external-v2", token)
+                try:
+                    raw_bytes = path.read_bytes()
+                except FileNotFoundError:
+                    raw_bytes = None
+                if raw_bytes is not None:
+                    raw = self._decode_record(raw_bytes, ExternalModuleClasses, path)
+                    pending_store.append(("external-v2", token, raw_bytes))
+            if raw is not None:
+                if raw.inputs != source.inputs:
+                    raise ValueError(f"External module input mismatch for {token}")
+                if raw.source_text.digest != source.inputs.source_digest:
+                    raise ValueError(f"External module source mismatch for {token}")
+                results[source.inputs.identity.import_name] = raw
+                continue
+            compiled = super().external_classes(source)
+            if compiled is not None:
+                pending_store.append(
                     (
                         "external-v2",
-                        source.inputs.cache_token,
+                        token,
                         pickle.dumps(compiled, protocol=pickle.HIGHEST_PROTOCOL),
-                    ),
-                ),
-            )
-        return compiled
+                    )
+                )
+                results[source.inputs.identity.import_name] = compiled
+        if evict_keys:
+            _evict_keys(self.directory, evict_keys)
+        if pending_store:
+            store_many(self.directory, pending_store)
+        return results
 
     def _root_path(self, root: Path, include_tests: bool) -> Path:
         identity = (

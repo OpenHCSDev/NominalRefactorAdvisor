@@ -2427,26 +2427,6 @@ class RepositoryQueryIndex(_QueryIndexScope):
         """Dependency lookup uses the repository, even for a file or subtree query."""
         return DeclaredRoot.enclosing_repo_root(self.root) or self.root
 
-    def _load_external_module_classes(
-        self,
-        module_name: str,
-        parsed_cache: dict[str, ExternalModuleClasses],
-    ) -> ExternalModuleClasses | None:
-        cached = parsed_cache.get(module_name)
-        if cached is not None:
-            return cached
-        src_path = InstalledModule.source_path(module_name, repo_root=self._external_repo_root)
-        if src_path is None:
-            return None
-        source = ExternalModuleSource.capture(src_path, module_name)
-        if source is None:
-            return None
-        entry = self._summary_authority.external_classes(source)
-        if entry is None:
-            return None
-        parsed_cache[module_name] = entry
-        return entry
-
     @cached_property
     def _external_module_sources(self) -> dict[str, ExternalModuleClasses]:
         return {}
@@ -2471,34 +2451,62 @@ class RepositoryQueryIndex(_QueryIndexScope):
         loaded: dict[str, tuple[QueryClassRecord, str]] = {}
         queue: deque[str] = deque(sorted(seed_refs))
         visited: set[str] = set()
+        attempted_modules: set[str] = set(parsed_cache)
 
         while queue:
-            ref = queue.popleft()
-            if ref in visited or "." not in ref:
-                continue
-            visited.add(ref)
-            mod_name, cls_name = ref.rsplit(".", 1)
-            if cls_name in _EXTERNAL_BASE_SKIP_NAMES:
-                continue
-            parsed = self._load_external_module_classes(mod_name, parsed_cache)
-            if parsed is None:
-                continue
-            src_path = parsed.inputs.identity.path.as_posix()
-            ext_cls = parsed.classes.get(cls_name)
-            if ext_cls is None:
-                reexported = parsed.top_bindings.get(cls_name, "")
-                if reexported and reexported not in visited:
-                    if "." in reexported:
-                        queue.append(reexported)
-                continue
-            loaded[ext_cls.fqn] = (ext_cls, src_path)
-            if ref != ext_cls.fqn:
-                loaded[ref] = (ext_cls, src_path)
-            for parent_ref in ext_cls.resolved_bases:
-                if "." in parent_ref and parent_ref not in visited:
-                    parent_tail = parent_ref.rsplit(".", 1)[-1]
-                    if parent_tail not in _EXTERNAL_BASE_SKIP_NAMES:
-                        queue.append(parent_ref)
+            wave: list[tuple[str, str, str]] = []
+            pending_mod_names: list[str] = []
+            while queue:
+                ref = queue.popleft()
+                if ref in visited or "." not in ref:
+                    continue
+                visited.add(ref)
+                mod_name, cls_name = ref.rsplit(".", 1)
+                if cls_name in _EXTERNAL_BASE_SKIP_NAMES:
+                    continue
+                wave.append((ref, mod_name, cls_name))
+                if mod_name not in attempted_modules:
+                    attempted_modules.add(mod_name)
+                    pending_mod_names.append(mod_name)
+            if pending_mod_names:
+                pending_sources: list[ExternalModuleSource] = []
+                for mod_name in pending_mod_names:
+                    src_path_obj = InstalledModule.source_path(
+                        mod_name, repo_root=self._external_repo_root
+                    )
+                    if src_path_obj is None:
+                        continue
+                    source = ExternalModuleSource.capture(src_path_obj, mod_name)
+                    if source is None:
+                        continue
+                    pending_sources.append(source)
+                if pending_sources:
+                    fetched = self._summary_authority.external_classes_batch(pending_sources)
+                    for source in pending_sources:
+                        mod_name = source.inputs.identity.import_name
+                        entry = fetched.get(mod_name)
+                        if entry is not None:
+                            parsed_cache[mod_name] = entry
+            for ref, mod_name, cls_name in wave:
+                parsed = parsed_cache.get(mod_name)
+                if parsed is None:
+                    continue
+                src_path = parsed.inputs.identity.path.as_posix()
+                ext_cls = parsed.classes.get(cls_name)
+                if ext_cls is None:
+                    reexported = parsed.top_bindings.get(cls_name, "")
+                    if reexported and reexported not in visited:
+                        if "." in reexported:
+                            queue.append(reexported)
+                    continue
+                loaded[ext_cls.fqn] = (ext_cls, src_path)
+                if ref != ext_cls.fqn:
+                    loaded[ref] = (ext_cls, src_path)
+                for parent_ref in ext_cls.resolved_bases:
+                    if "." in parent_ref and parent_ref not in visited:
+                        parent_tail = parent_ref.rsplit(".", 1)[-1]
+                        if parent_tail not in _EXTERNAL_BASE_SKIP_NAMES:
+                            queue.append(parent_ref)
         return loaded
 
     @cached_property

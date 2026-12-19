@@ -7,8 +7,11 @@ import ast
 import builtins
 from abc import abstractmethod
 from collections import Counter, defaultdict
-from collections.abc import Sequence, Callable
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import wraps
 import json
 from pathlib import Path
 import re
@@ -302,41 +305,96 @@ class DeadPrivateMethodCollapseRow(ClassCollapseRow):
         return ("delete-member", self.file_path, self.local_qualname, self.member_name)
 
 
+class _RuntimeValueRefCollector(ast.NodeVisitor):
+    """Collect identifier names loaded in runtime value expressions (skipping annotations/bases)."""
+
+    def __init__(self) -> None:
+        self.found: set[str] = set()
+
+    def visit_Name(self, node: ast.Name) -> None:
+        self.found.add(node.id)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        for dec in node.decorator_list:
+            self.visit(dec)
+        for stmt in node.body:
+            self.visit(stmt)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        for dec in node.decorator_list:
+            self.visit(dec)
+        for default in node.args.defaults:
+            self.visit(default)
+        for kw_default in node.args.kw_defaults:
+            if kw_default:
+                self.visit(kw_default)
+        for stmt in node.body:
+            self.visit(stmt)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        for dec in node.decorator_list:
+            self.visit(dec)
+        for default in node.args.defaults:
+            self.visit(default)
+        for kw_default in node.args.kw_defaults:
+            if kw_default:
+                self.visit(kw_default)
+        for stmt in node.body:
+            self.visit(stmt)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        if node.value:
+            self.visit(node.value)
+
+
+type _LeverageAstCache = tuple[
+    dict[str, tuple[str, ast.Module] | None],
+    dict[str, tuple[str, dict[int, ast.ClassDef]]],
+    dict[str, frozenset[str]],
+]
+
+_ACTIVE_LEVERAGE_AST_SESSION: ContextVar[_LeverageAstCache | None] = ContextVar(
+    "_ACTIVE_LEVERAGE_AST_SESSION", default=None
+)
+
+
+@contextmanager
+def _leverage_ast_session() -> Iterator[_LeverageAstCache]:
+    existing = _ACTIVE_LEVERAGE_AST_SESSION.get()
+    if existing is not None:
+        yield existing
+        return
+    session: _LeverageAstCache = ({}, {}, {})
+    token = _ACTIVE_LEVERAGE_AST_SESSION.set(session)
+    try:
+        yield session
+    finally:
+        _ACTIVE_LEVERAGE_AST_SESSION.reset(token)
+
+
+def _with_leverage_ast_session[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
+    @wraps(fn)
+    def _wrapped(*args: P.args, **kwargs: P.kwargs) -> R:
+        with _leverage_ast_session():
+            return fn(*args, **kwargs)
+    return _wrapped
+
+
+def _class_defs_by_line(tree: ast.Module) -> dict[int, ast.ClassDef]:
+    """Index all ClassDef nodes by 1-based start line."""
+    by_line: dict[int, ast.ClassDef] = {}
+    for node in ast.walk(tree):
+        match node:
+            case ast.ClassDef() as cls_node:
+                by_line[cls_node.lineno] = cls_node
+    return by_line
+
+
 def _collect_runtime_value_refs(tree: ast.AST) -> frozenset[str]:
     """Collect identifier names loaded in runtime value expressions (skipping annotations/bases)."""
-    found: set[str] = set()
-
-    def _walk(node: ast.AST) -> None:
-        for name_node in NameExpression.within((node,)):
-            found.add(name_node.id)
-            return
-        for cls_node in ClassDefinition.within((node,)):
-            for dec in cls_node.decorator_list:
-                _walk(dec)
-            for stmt in cls_node.body:
-                _walk(stmt)
-            return
-        for fn_node in FunctionDefinition.within((node,)):
-            for dec in fn_node.decorator_list:
-                _walk(dec)
-            for default in fn_node.args.defaults:
-                _walk(default)
-            for kw_default in fn_node.args.kw_defaults:
-                if kw_default:
-                    _walk(kw_default)
-            for stmt in fn_node.body:
-                _walk(stmt)
-            return
-        for ann_node in AnnotatedAssignment.within((node,)):
-            value = ann_node.value
-            if value:
-                _walk(value)
-            return
-        for child in ast.iter_child_nodes(node):
-            _walk(child)
-
-    _walk(tree)
-    return frozenset(found)
+    collector = _RuntimeValueRefCollector()
+    collector.visit(tree)
+    return frozenset(collector.found)
 
 
 from nominal_refactor_advisor.refactors.sibling_override_block import MethodBindingKind
@@ -370,11 +428,20 @@ def _module_runtime_value_names(
     cached = cache.get(abs_path)
     if cached is not None:
         return cached
+    session = _ACTIVE_LEVERAGE_AST_SESSION.get()
+    if session is not None:
+        runtime_cache = session[2]
+        session_hit = runtime_cache.get(abs_path)
+        if session_hit is not None:
+            cache[abs_path] = session_hit
+            return session_hit
+        parsed = _parse_module_source_safe(abs_path)
+        result = _collect_runtime_value_refs(parsed[1]) if parsed is not None else frozenset()
+        runtime_cache[abs_path] = result
+        cache[abs_path] = result
+        return result
     parsed = _parse_module_source_safe(abs_path)
-    if parsed is None:
-        result: frozenset[str] = frozenset()
-    else:
-        result = _collect_runtime_value_refs(parsed[1])
+    result = _collect_runtime_value_refs(parsed[1]) if parsed is not None else frozenset()
     cache[abs_path] = result
     return result
 
@@ -2469,19 +2536,21 @@ def _load_class_nodes_by_line(
     cached = cache.get(key)
     if cached is not None:
         return cached
-    try:
-        source = Path(file_path).read_text(encoding="utf-8")
-        tree = ast.parse(source)
-    except (OSError, SyntaxError):
+    session = _ACTIVE_LEVERAGE_AST_SESSION.get()
+    if session is not None:
+        class_cache = session[1]
+        session_hit = class_cache.get(key)
+        if session_hit is not None:
+            cache[key] = session_hit
+            return session_hit
+    parsed = _parse_module_source_safe(file_path)
+    if parsed is None:
         result: tuple[str, dict[int, ast.ClassDef]] = ("", {})
-        cache[key] = result
-        return result
-    by_line: dict[int, ast.ClassDef] = {}
-    for node in ast.walk(tree):
-        match node:
-            case ast.ClassDef() as cls_node:
-                by_line[cls_node.lineno] = cls_node
-    result = (source, by_line)
+    else:
+        source, tree = parsed
+        result = (source, _class_defs_by_line(tree))
+    if session is not None:
+        session[1][key] = result
     cache[key] = result
     return result
 
@@ -3145,12 +3214,10 @@ def _find_enum_switch_pushes(
             consumer_abs = str((index.root / rel_path).resolve())
             cached = parsed_tree_cache.get(consumer_abs)
             if cached is None:
-                try:
-                    c_src = Path(consumer_abs).read_text(encoding="utf-8")
-                    c_tree = ast.parse(c_src)
-                except (OSError, SyntaxError):
+                parsed_pair = _parse_module_source_safe(consumer_abs)
+                if parsed_pair is None:
                     continue
-                cached = (c_src, c_tree)
+                cached = parsed_pair
                 parsed_tree_cache[consumer_abs] = cached
             c_src, c_tree = cached
             if enum_short not in c_src:
@@ -4255,12 +4322,21 @@ _THIN_MODULE_MAX_SYMBOLS = 6
 
 
 def _parse_module_source_safe(path: str | Path) -> tuple[str, ast.Module] | None:
+    key = str(path)
+    session = _ACTIVE_LEVERAGE_AST_SESSION.get()
+    if session is not None and key in session[0]:
+        return session[0][key]
     try:
         text = Path(path).read_text(encoding="utf-8")
-        tree = ast.parse(text, filename=str(path))
+        tree = ast.parse(text, filename=key)
     except (OSError, SyntaxError, UnicodeDecodeError):
+        if session is not None:
+            session[0][key] = None
         return None
-    return text, tree
+    result = (text, tree)
+    if session is not None:
+        session[0][key] = result
+    return result
 
 
 def _classify_module_tree(tree: ast.Module) -> _TopLevelStatementClassifier:
@@ -4887,10 +4963,10 @@ def _find_single_caller_wrapper_collapses(
         cached = parsed_trees.get(path_str)
         if cached is not None:
             return cached
-        try:
-            tree = ast.parse(Path(path_str).read_text(encoding="utf-8"))
-        except (OSError, SyntaxError):
+        parsed_pair = _parse_module_source_safe(path_str)
+        if parsed_pair is None:
             return None
+        tree = parsed_pair[1]
         by_line = top_level_class_defs_by_line(tree)
         parsed_trees[path_str] = (tree, by_line)
         return tree, by_line
@@ -5405,6 +5481,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         )
 
     @classmethod
+    @_with_leverage_ast_session
     def collect_chain_plan(
         cls,
         index: RepositoryQueryIndex,
@@ -5928,6 +6005,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         return cls._execute(index, args)
 
     @classmethod
+    @_with_leverage_ast_session
     def _execute(
         cls,
         index: RepositoryQueryIndex,
