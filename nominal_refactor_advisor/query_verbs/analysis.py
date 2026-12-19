@@ -625,7 +625,7 @@ def parallel_methods_input_digest(
     method_consumers: list[tuple[str, tuple[tuple[str, str, str], ...]]] = []
     for m_name in sorted(candidate_methods):
         consumers = sorted(
-            (src_path, caller_scope, owner_hint)
+            (index.relpath(src_path), caller_scope, owner_hint)
             for (
                 src_path,
                 _lineno,
