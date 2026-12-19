@@ -304,3 +304,97 @@ class LoggedRetryableBufferedFileStream(RetryableBufferedFileStream):
     plan = LeverageQueryVerb.collect_chain_plan(index, subtrees=(), siblings=())
     verbs = [step[0] for step in plan.steps]
     assert "collapse-wrapper-tower" in verbs, f"Expected collapse-wrapper-tower in {plan.steps}"
+
+
+def test_pure_composition_decorator_chain_detected_and_collapsed(tmp_path: Path) -> None:
+    from nominal_refactor_advisor.query_index import RepositoryQueryIndex
+    from nominal_refactor_advisor.query_verbs.leverage import LeverageQueryVerb
+
+    src = """\
+class FileStream:
+    def read(self) -> bytes:
+        return b"ok"
+
+
+class Buffered:
+    def flush(self) -> None:
+        pass
+
+
+class Retryable:
+    def retry(self) -> None:
+        pass
+
+
+class Logged:
+    def log(self) -> None:
+        pass
+
+
+class BufferedFileStream:
+    def __init__(self) -> None:
+        self._inner = FileStream()
+        self._buf = Buffered()
+
+    def read(self) -> bytes:
+        return self._inner.read()
+
+    def flush(self) -> None:
+        return self._buf.flush()
+
+
+class RetryableBufferedFileStream:
+    def __init__(self) -> None:
+        self._inner = BufferedFileStream()
+        self._retry = Retryable()
+
+    def read(self) -> bytes:
+        return self._inner.read()
+
+    def flush(self) -> None:
+        return self._inner.flush()
+
+    def retry(self) -> None:
+        return self._retry.retry()
+
+
+class LoggedRetryableBufferedFileStream:
+    def __init__(self) -> None:
+        self._inner = RetryableBufferedFileStream()
+        self._log = Logged()
+
+    def read(self) -> bytes:
+        return self._inner.read()
+
+    def flush(self) -> None:
+        return self._inner.flush()
+
+    def retry(self) -> None:
+        return self._inner.retry()
+
+    def log(self) -> None:
+        return self._log.log()
+"""
+    streams_py = tmp_path / "streams.py"
+    streams_py.write_text(src, encoding="utf-8")
+
+    # 1. Detector + leverage chain plan both surface it
+    index = RepositoryQueryIndex.load(tmp_path, use_cache=False)
+    plan = LeverageQueryVerb.collect_chain_plan(index, subtrees=(), siblings=())
+    assert "collapse-wrapper-tower" in [step[0] for step in plan.steps]
+
+    # 2. CollapseWrapperTowerOperation flattens it to flat MI
+    snapshot = CodemodSourceSnapshot.from_modules(parse_python_modules(streams_py))
+    op = CollapseWrapperTowerOperation(
+        target=SourceRewriteTarget(
+            file_path=streams_py,
+            qualname="LoggedRetryableBufferedFileStream",
+        )
+    )
+    edits = op.source_edits_from_snapshot(snapshot)
+    assert edits, "Expected edits for pure-composition decorator chain"
+    updated = "".join(edits[0].replacement_lines)
+    ast.parse(updated)
+    assert "class LoggedRetryableBufferedFileStream(FileStream, Buffered, Retryable, Logged):" in updated
+    assert "class BufferedFileStream" not in updated
+    assert "class RetryableBufferedFileStream" not in updated
