@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import ast
 from abc import ABC
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
+from inspect import isclass
 from typing import ClassVar, Self, cast
 
 from metaclass_registry import AutoRegisterMeta
@@ -41,8 +42,25 @@ class DeclaredFamily:
         return f"{cls.__module__}.{cls.__qualname__}"
 
 
+class ForeignTypeRegistration:
+    """A foreign adapter registers under one class, never a group of classes."""
+
+    adapts: ClassVar[type | None] = None
+
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        # None leaves family roots and intermediates unregistered.
+        # This registration boundary validates the key before it is published.
+        foreign_type = cls.adapts
+        if foreign_type is not None and not isclass(foreign_type):
+            raise TypeError(
+                f"{cls.__module__}.{cls.__qualname__}.adapts must name one foreign class; "
+                f"got {foreign_type!r}. Declare one adapter per foreign class."
+            )
+        super().__init_subclass__(**kwargs)
+
+
 @dataclass(frozen=True)
-class ForeignAdapter(DeclaredFamily, ABC, metaclass=AutoRegisterMeta):
+class ForeignAdapter(DeclaredFamily, ForeignTypeRegistration, ABC, metaclass=AutoRegisterMeta):
     """A foreign node decoded once into the family that answers questions about it.
 
     A family root declares ``__registry_key__ = "adapts"`` and so owns exactly
@@ -51,7 +69,7 @@ class ForeignAdapter(DeclaredFamily, ABC, metaclass=AutoRegisterMeta):
     """
 
     declaration_marker = "__registry_key__"
-    adapts: ClassVar[type]
+    __registry__: ClassVar[Mapping[type, type[ForeignAdapter]]]
     node: ast.AST
     _adapter_cache: ClassVar[dict[type, type[ForeignAdapter] | None]] = {}
 
@@ -66,7 +84,7 @@ class ForeignAdapter(DeclaredFamily, ABC, metaclass=AutoRegisterMeta):
     def adapters(cls) -> tuple[type[Self], ...]:
         """The concrete adapters of this family, in registration order."""
 
-        return tuple(cls.__registry__.values())
+        return cast(tuple[type[Self], ...], tuple(cls.__registry__.values()))
 
     @classmethod
     def member_names(cls) -> frozenset[str]:
