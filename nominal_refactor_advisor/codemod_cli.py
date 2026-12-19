@@ -1280,6 +1280,7 @@ def extract_symbol_closure_operation(
     extract_base_below_subclasses: bool = False,
     registration_wiring: type[DestinationRegistrationWiring] | None = None,
     registration_anchors: Iterable[str | Path] = (),
+    allow_source_module_observers: Iterable[str | Path] = (),
     rationale: str = "",
 ) -> DependencyClosureModuleSymbolSelectionOperationABC:
     """Build the canonical closure-move operation for carving symbols out of a module.
@@ -1299,6 +1300,13 @@ def extract_symbol_closure_operation(
         raise ValueError("roots must contain at least one top-level symbol name")
     stop_names = tuple(dict.fromkeys(stop_at))
     resolved_anchors = tuple(_resolved_posix(anchor) for anchor in registration_anchors)
+    normalized_observers = tuple(
+        dict.fromkeys(
+            str(observer).strip()
+            for observer in allow_source_module_observers
+            if str(observer).strip()
+        )
+    )
     resolved_wiring = (
         registration_wiring
         if registration_wiring is not None
@@ -1323,6 +1331,7 @@ def extract_symbol_closure_operation(
             destination_docstring=destination_docstring,
             registration_wiring=resolved_wiring,
             registration_anchors=resolved_anchors,
+            allow_source_module_observers=normalized_observers,
             rationale=rationale,
         )
     return RelocateSymbolClosureOperation(
@@ -1334,6 +1343,7 @@ def extract_symbol_closure_operation(
         destination_docstring=destination_docstring,
         registration_wiring=resolved_wiring,
         registration_anchors=resolved_anchors,
+        allow_source_module_observers=normalized_observers,
         prune_source_exports=prune_source_exports,
         rationale=rationale,
     )
@@ -1355,6 +1365,7 @@ def extract_symbol_closure(
     extract_base_below_subclasses: bool = False,
     registration_anchors: Iterable[str | Path] = (),
     registration_wiring: type[DestinationRegistrationWiring] | None = None,
+    allow_source_module_observers: Iterable[str | Path] = (),
     paths: str | Path | Iterable[str | Path] = ".",
     apply: bool = False,
     include_tests: bool = True,
@@ -1380,6 +1391,7 @@ def extract_symbol_closure(
         extract_base_below_subclasses=extract_base_below_subclasses,
         registration_anchors=registration_anchors,
         registration_wiring=registration_wiring,
+        allow_source_module_observers=allow_source_module_observers,
     )
     return run_codemod(
         operation,
@@ -2801,6 +2813,17 @@ class SingleOperationCodemodVerb(CodemodCliVerb):
 
 
 class ExtractCodemodVerb(ExtractArguments, SingleOperationCodemodVerb):
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        super().configure_parser(parser)
+        parser.add_argument(
+            "--allow-source-module-observer",
+            dest="allow_source_module_observers",
+            action="append",
+            default=[],
+            help="Consumer file, file:line site, or dotted module name explicitly admitted to pass or store the surviving source module object itself during a partial symbol move or closure extraction. Repeatable",
+        )
+
 
     @classmethod
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
@@ -2818,6 +2841,7 @@ class ExtractCodemodVerb(ExtractArguments, SingleOperationCodemodVerb):
             existing_destination_owner=bool(args.existing_destination_owner),
             extract_base_below_subclasses=bool(args.extract_base_below_subclasses),
             registration_anchors=tuple(args.registration_anchors),
+            allow_source_module_observers=tuple(args.allow_source_module_observers),
         )
 
 
