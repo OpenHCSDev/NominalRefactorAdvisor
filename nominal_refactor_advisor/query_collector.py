@@ -79,6 +79,7 @@ from nominal_refactor_advisor.query_records import (
     FamilyRosterTuple,
     FieldAccessTuple,
     SignatureTuple,
+    MemberBindingTuple,
     MemberTypeTuple,
     ParamSignatureTuple,
     ReferenceSiteTuple,
@@ -1017,20 +1018,30 @@ def _bind_target_var_or_self_field(
     if ident:
         collector._bind_var_type(ident, inferred_type, elem_type, expr_chain)
         return
-    if not inferred_type and not elem_type:
+    if not any((inferred_type, elem_type, expr_chain)):
         return
     attr_probe = _AttrAccessProbe()
     attr_probe.visit(target)
+    value_key = f"@T:{inferred_type}" if inferred_type else expr_chain
     for owner, attr in attr_probe.matches:
         if _bare_name_id(owner) == "self":
             cur_cls = collector._current_class_fqn()
-            if cur_cls:
+            if not cur_cls:
+                continue
+            if inferred_type or elem_type:
                 member_map = collector._class_member_types.setdefault(cur_cls, {})
                 existing = member_map.get(attr, ("", ""))
                 member_map[attr] = (
                     existing[0] or inferred_type,
                     existing[1] or elem_type,
                 )
+            elif value_key:
+                collector.member_bindings.append((f"@T:{cur_cls}", attr, value_key))
+        elif value_key:
+            owner_type, owner_chain = collector._receiver_type_and_chain(owner)
+            target_key = f"@T:{owner_type}" if owner_type else owner_chain
+            if target_key:
+                collector.member_bindings.append((target_key, attr, value_key))
 
 
 class _FormattedPartProbe(ShallowAstNodeProbe):
@@ -1130,6 +1141,8 @@ class _ReferenceAndFieldCollector(ForLoopVisitor, ComprehensionVisitor, AstNodeV
         self.module_func_types: dict[str, tuple[str, str]] = {}
         self.param_signatures: list[ParamSignatureTuple] = []
         self.call_args: list[CallArgTuple] = []
+        self._next_call_id: int = 0
+        self.member_bindings: list[MemberBindingTuple] = []
         self.signatures: list[SignatureTuple] = []
         self.call_shapes: list[CallShapeTuple] = []
         self.class_calls: list[ClassCallTuple] = []
@@ -2189,11 +2202,13 @@ class _ReferenceAndFieldCollector(ForLoopVisitor, ComprehensionVisitor, AstNodeV
         slots = [
             (str(position), arg) for position, arg in enumerate(_leading_positional_args(node))
         ] + [(f"kw={keyword.arg}", keyword.value) for keyword in node.keywords if keyword.arg]
+        call_id = self._next_call_id
+        self._next_call_id += 1
         for slot, arg in slots:
             arg_type, arg_chain = self._receiver_type_and_chain(arg)
             arg_key = f"@T:{arg_type}" if arg_type else arg_chain
             if arg_key:
-                self.call_args.append((owner_key, member, slot, arg_key))
+                self.call_args.append((owner_key, member, slot, arg_key, call_id))
 
     def _callee_key_with_receiver(self, func: ast.expr) -> tuple[str, str, bool]:
         """`super().name(...)` keys `@S:` with the enclosing class: it reaches the next class in

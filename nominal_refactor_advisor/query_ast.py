@@ -1714,6 +1714,7 @@ def _summarize_module(
         namespace_dests=tuple(filter(None, collector.namespace_dests)),
         param_signatures=tuple(collector.param_signatures),
         call_args=tuple(collector.call_args),
+        member_bindings=tuple(collector.member_bindings),
         signatures=tuple(collector.signatures),
         call_shapes=tuple(collector.call_shapes),
         class_calls=tuple(collector.class_calls),
