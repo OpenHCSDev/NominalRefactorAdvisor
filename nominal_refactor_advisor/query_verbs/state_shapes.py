@@ -1807,9 +1807,22 @@ def _select_provable_dto_hoist_group(
                 common.append(fname)
         return tuple(common)
 
+    def _resolve_valid_fields(
+        group_cls: tuple[str, ...],
+        fields: tuple[str, ...],
+    ) -> tuple[str, ...]:
+        if _valid_for_group(group_cls, fields):
+            return fields
+        if len(fields) < min_shared:
+            return ()
+        non_default = tuple(fn for fn in fields if not sigs_by_cls[group_cls[0]][fn][3])
+        if _valid_for_group(group_cls, non_default):
+            return non_default
+        return ()
+
     all_tuple = tuple(eligible)
-    all_fields = _common_identical_fields(all_tuple)
-    if _valid_for_group(all_tuple, all_fields):
+    all_fields = _resolve_valid_fields(all_tuple, _common_identical_fields(all_tuple))
+    if all_fields:
         return (all_tuple, all_fields)
 
     best_pair_or_group: tuple[tuple[int, int], tuple[str, ...], tuple[str, ...]] | None = None
@@ -1823,15 +1836,43 @@ def _select_provable_dto_hoist_group(
             for c in eligible
             if all(sigs_by_cls[c].get(fn) == sig_a[fn] for fn in shared_ab)
         )
-        if not _valid_for_group(expanded, shared_ab):
+        valid_fields = _resolve_valid_fields(expanded, shared_ab)
+        if not valid_fields:
             continue
-        score = (len(shared_ab) * (len(expanded) - 1), len(expanded))
+        score = (len(valid_fields) * (len(expanded) - 1), len(expanded))
         if best_pair_or_group is None or score > best_pair_or_group[0]:
-            best_pair_or_group = (score, expanded, shared_ab)
+            best_pair_or_group = (score, expanded, valid_fields)
 
     if best_pair_or_group is None:
         return None
     return (best_pair_or_group[1], best_pair_or_group[2])
+
+
+def _find_pure_dto_owner(
+    index: RepositoryQueryIndex,
+    group_tuple: tuple[str, ...],
+    shared_set: frozenset[str],
+    import_cache: dict[str, frozenset[str]],
+) -> str | None:
+    for fqn in group_tuple:
+        rec = index.classes_by_fqn[fqn]
+        own_non_dunder = frozenset(
+            m[0] for m in rec.members if not (m[0].startswith("__") and m[0].endswith("__"))
+        )
+        if own_non_dunder != shared_set:
+            continue
+        other_mods = {
+            index.classes_by_fqn[other].owner_module for other in group_tuple if other != fqn
+        } - {rec.owner_module}
+        if other_mods and (
+            SharedDeclarations.transitive_internal_imports_for(
+                index, rec.owner_module, import_cache
+            )
+            & other_mods
+        ):
+            continue
+        return fqn
+    return None
 
 
 def dto_overlap_hoist_steps(
@@ -1844,13 +1885,14 @@ def dto_overlap_hoist_steps(
 ) -> list[tuple[DtoOverlapCluster, str, tuple[str, ...]]]:
     results: list[tuple[DtoOverlapCluster, str, tuple[str, ...]]] = []
     claimed_classes: set[str] = set()
+    net_positive_floor = min(min_shared, 2)
     for dto in dto_overlaps:
         candidate_names = tuple(
             label.split(":", 1)[0].strip()
             for label in dto.shared_fields
             if label.split(":", 1)[0].strip()
         )
-        if len(candidate_names) < min_shared:
+        if len(candidate_names) < net_positive_floor:
             continue
         candidate_set = frozenset(candidate_names)
         by_dc_mode: dict[tuple[bool, bool], list[str]] = defaultdict(list)
@@ -1863,45 +1905,42 @@ def dto_overlap_hoist_steps(
             if not rec.is_dataclass_class or "." in rec.local_qualname:
                 continue
             own_field_names = {df[0] for df in rec.dataclass_fields}
-            if len(own_field_names & candidate_set) < min_shared:
+            if len(own_field_names & candidate_set) < net_positive_floor:
                 continue
             by_dc_mode[(rec.is_frozen, rec.kw_only_default)].append(cls_fqn)
 
+        ordered_buckets = [
+            bucket for bucket in sorted(by_dc_mode.values(), key=len, reverse=True) if len(bucket) >= 2
+        ]
         selected_group: tuple[tuple[str, ...], tuple[str, ...]] | None = None
-        for bucket in sorted(by_dc_mode.values(), key=len, reverse=True):
-            if len(bucket) < 2:
-                continue
+        pure_owner: str | None = None
+        for bucket in ordered_buckets:
             picked = _select_provable_dto_hoist_group(
                 index, bucket, candidate_names, min_shared=min_shared
             )
             if picked is not None:
                 selected_group = picked
+                pure_owner = _find_pure_dto_owner(
+                    index, picked[0], frozenset(picked[1]), import_cache
+                )
                 break
+        if selected_group is None and net_positive_floor < min_shared:
+            for bucket in ordered_buckets:
+                picked = _select_provable_dto_hoist_group(
+                    index, bucket, candidate_names, min_shared=net_positive_floor
+                )
+                if picked is None:
+                    continue
+                owner = _find_pure_dto_owner(
+                    index, picked[0], frozenset(picked[1]), import_cache
+                )
+                if owner is not None or len(picked[0]) >= 3:
+                    selected_group = picked
+                    pure_owner = owner
+                    break
         if selected_group is None:
             continue
         group_tuple, shared_names = selected_group
-        shared_set = frozenset(shared_names)
-
-        pure_owner: str | None = None
-        for fqn in group_tuple:
-            rec = index.classes_by_fqn[fqn]
-            own_non_dunder = frozenset(
-                m[0] for m in rec.members if not (m[0].startswith("__") and m[0].endswith("__"))
-            )
-            if own_non_dunder != shared_set:
-                continue
-            other_mods = {
-                index.classes_by_fqn[other].owner_module for other in group_tuple if other != fqn
-            } - {rec.owner_module}
-            if other_mods and (
-                SharedDeclarations.transitive_internal_imports_for(
-                    index, rec.owner_module, import_cache
-                )
-                & other_mods
-            ):
-                continue
-            pure_owner = fqn
-            break
         if pure_owner is not None:
             owner_rec = index.classes_by_fqn[pure_owner]
             owner_sel = f"{index.module_source_path(owner_rec.owner_module)}:{owner_rec.local_qualname}"
