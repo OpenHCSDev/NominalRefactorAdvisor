@@ -18,6 +18,10 @@ import time
 from typing import ClassVar, cast
 
 
+from nominal_refactor_advisor.query_stale_references import (
+    DeletedMemberRead,
+    StaleReferences,
+)
 from nominal_refactor_advisor.query_summary_cache import CapturedSourceQuerySource
 from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope
@@ -163,10 +167,6 @@ from nominal_refactor_advisor.query_records import ReadAccess, WriteAccess
 from nominal_refactor_advisor.query_verbs.construction_protocols import (
     SkippedSetupCall,
     construction_protocols,
-)
-from nominal_refactor_advisor.query_verbs.stale_members import (
-    DeletedMemberRead,
-    StaleReferences,
 )
 from nominal_refactor_advisor.taxonomy import (
     CapabilityTag,
