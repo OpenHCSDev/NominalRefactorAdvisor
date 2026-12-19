@@ -1873,39 +1873,41 @@ def _rebound_or_local_object_reading(
 def _object_producer_names(
     value: ast.expr,
     resolver: TypeArgumentResolver,
-    active: frozenset[ast.expr] = frozenset(),
 ) -> tuple[str, ...] | None:
     """Follow a call's receiver to a resolved declaration without inventing a type.
 
     Simple local aliases use the same read-point proof as the tested value.
     Unresolved, multiply bound and cyclic origins supply no boundary evidence.
+    Each origin is visited once; long alias chains copy no growing path sets.
     Whether a resolved origin belongs to this scan is decided by the reading.
     """
 
-    if value in active:
-        return None
-    active = active | {value}
-    ancestors = resolver.expression_ancestors(value)
-    reference = ExpressionReference.decoded(value)
-    for receiver in reference.method_receivers:
-        return _object_producer_names(receiver, resolver, active)
-    for name in reference.name_nodes:
-        function = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_parameter(name, ancestors)
-        if function is not None:
-            annotation = LEXICAL_SCOPE_BINDING_AUTHORITY.declared_annotation(
-                function, name.id
-            )
-            outside = ancestors[: next(
-                i for i, node in enumerate(ancestors) if node is function
-            )]
-            return (
-                None if annotation is None
-                else _annotation_member_names(annotation, resolver, outside)
-            )
-        binding = resolver.local_assignment_at(name, ancestors)
-        if binding is not None:
-            for assigned in binding.values:
-                return _object_producer_names(assigned, resolver, active)
+    pending = [value]
+    seen: set[ast.expr] = set()
+    while pending:
+        current = pending.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        ancestors = resolver.expression_ancestors(current)
+        reference = ExpressionReference.decoded(current)
+        pending.extend(reference.method_receivers)
+        for name in reference.name_nodes:
+            function = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_parameter(name, ancestors)
+            if function is not None:
+                annotation = LEXICAL_SCOPE_BINDING_AUTHORITY.declared_annotation(
+                    function, name.id
+                )
+                outside = ancestors[: next(
+                    i for i, node in enumerate(ancestors) if node is function
+                )]
+                return (
+                    None if annotation is None
+                    else _annotation_member_names(annotation, resolver, outside)
+                )
+            binding = resolver.local_assignment_at(name, ancestors)
+            if binding is not None:
+                pending.extend(binding.values)
     return None
 
 
