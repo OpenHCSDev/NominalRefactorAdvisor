@@ -173,9 +173,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument('--wait', type=_wait_seconds, metavar='SECONDS', help='Bound original observation or cancellation to SECONDS; never submit a request')
     args = parser.parse_args(argv)
     journal = ReceiptJournal(args.receipt_home)
-    owner = journal.owner(args.operation)
-    source = journal.source(args.operation)
-    if owner != RuntimeRef.running():
+    binding = journal.recorded_runtime(args.operation)
+    if binding.needs_reexec():
         arguments = [args.operation.hex, '--receipt-home', str(args.receipt_home)]
         if args.show_output:
             arguments.append('--show-output')
@@ -193,12 +192,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             arguments.extend(('--wait', str(args.wait)))
         # Keep the current observer, but use the interpreter that owns the original receipt.
         # No receipt fields or original request/source artifacts are rewritten.
-        command = ChildSearchPath.this_package().isolated_argv(
-            f'from {main.__module__} import {main.__name__}; raise SystemExit({main.__name__}())',
-            *arguments,
-        )
-        command[0] = str(owner.python)
-        return subprocess.run(command).returncode
+        return binding.run_recovery_subprocess(main.__module__, main.__name__, arguments)
     if args.show_diff:
         try:
             patch = RetainedPreviewPatch.load(journal.preview_patch_path(args.operation))
@@ -272,8 +266,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             **summary,
             'operation': args.operation.hex,
             **({'capacity': asdict(capacity)} if capacity is not None else {}),
-            'runtime': str(owner.root),
-            'source_directory': str(source),
+            **binding.metadata_fields(),
             'observer_source_directory': str(ChildSearchPath.package_directory()),
         }, sort_keys=True), flush=True)
         return observer_exit

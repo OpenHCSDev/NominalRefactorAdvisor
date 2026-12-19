@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Self, ClassVar
@@ -292,6 +292,153 @@ class LocalCompletedRun(AnsweredRun, NoRemoteWork):
         return self.result
 
 
+def _recorded_link_target(path: Path) -> Path:
+    try:
+        return Path(os.readlink(path))
+    except OSError:
+        return path
+
+
+class RecordedRuntime(ABC):
+    """Recorded runtime binding for a journaled operation, whether live or pruned."""
+
+    @abstractmethod
+    def needs_reexec(self) -> bool:
+        """Return whether recovery should re-execute under the recorded interpreter."""
+
+    @abstractmethod
+    def run_recovery_subprocess(
+        self, module_name: str, entry_name: str, arguments: Sequence[str]
+    ) -> int:
+        """Execute the recovery entrypoint under the recorded interpreter."""
+
+    @abstractmethod
+    def render_summary(
+        self,
+        journal: OperationJournal,
+        operation: OperationIdentity,
+    ) -> dict[str, object]:
+        """Render the operation receipt summary as a JSON-compatible mapping."""
+
+    @abstractmethod
+    def render_completed_summary(
+        self,
+        journal: OperationJournal,
+        operation: OperationIdentity,
+        observed: ExecutionRecord,
+    ) -> dict[str, object]:
+        """Render the operation receipt summary folded with a terminal observed record."""
+
+    @abstractmethod
+    def metadata_fields(self) -> dict[str, object]:
+        """Return JSON metadata describing the operation's recorded runtime."""
+
+
+@dataclass(frozen=True)
+class LiveRecordedRuntime(RecordedRuntime):
+    """A journaled operation whose recorded runtime and source still exist on disk."""
+
+    owner: RuntimeRef
+    source: Path
+
+    def needs_reexec(self) -> bool:
+        return self.owner != RuntimeRef.running()
+
+    def run_recovery_subprocess(
+        self, module_name: str, entry_name: str, arguments: Sequence[str]
+    ) -> int:
+        command = ChildSearchPath.this_package().isolated_argv(
+            f'from {module_name} import {entry_name}; raise SystemExit({entry_name}())',
+            *arguments,
+        )
+        command[0] = str(self.owner.python)
+        return subprocess.run(command).returncode
+
+    def _invoke_summary_helper(
+        self,
+        journal: OperationJournal,
+        operation: OperationIdentity,
+        observed_payload: str,
+    ) -> dict[str, object]:
+        helper = Path(__file__).with_name('operation_receipt_summary.py')
+        command = ChildSearchPath((self.source.parent,)).isolated_argv(
+            f'import runpy; runpy.run_path({str(helper)!r}, run_name="__main__")',
+            operation.hex, '--receipt-home', str(journal.home),
+        )
+        command[0] = str(self.owner.python)
+        output = subprocess.run(
+            command, check=True, stdout=subprocess.PIPE, text=True,
+            input=observed_payload,
+        )
+        value: object = json.loads(output.stdout)
+        if not isinstance(value, dict):
+            raise TypeError('The original receipt renderer did not return a summary')
+        return value
+
+    def render_summary(
+        self,
+        journal: OperationJournal,
+        operation: OperationIdentity,
+    ) -> dict[str, object]:
+        return self._invoke_summary_helper(journal, operation, 'null')
+
+    def render_completed_summary(
+        self,
+        journal: OperationJournal,
+        operation: OperationIdentity,
+        observed: ExecutionRecord,
+    ) -> dict[str, object]:
+        return self._invoke_summary_helper(
+            journal, operation, json.dumps(observed.to_dict()),
+        )
+
+    def metadata_fields(self) -> dict[str, object]:
+        return {
+            'runtime': str(self.owner.root),
+            'source_directory': str(self.source),
+        }
+
+
+@dataclass(frozen=True)
+class MissingRecordedRuntime(RecordedRuntime):
+    """A journaled operation whose recorded runtime directory was already pruned."""
+
+    recorded_runtime: Path
+    recorded_source: Path
+
+    def needs_reexec(self) -> bool:
+        return False
+
+    def run_recovery_subprocess(
+        self, module_name: str, entry_name: str, arguments: Sequence[str]
+    ) -> int:
+        del module_name, entry_name, arguments
+        raise FileNotFoundError(self.recorded_runtime)
+
+    def render_summary(
+        self,
+        journal: OperationJournal,
+        operation: OperationIdentity,
+    ) -> dict[str, object]:
+        return journal.render_retained_summary(operation)
+
+    def render_completed_summary(
+        self,
+        journal: OperationJournal,
+        operation: OperationIdentity,
+        observed: ExecutionRecord,
+    ) -> dict[str, object]:
+        return journal.render_retained_completed_summary(operation, observed)
+
+    def metadata_fields(self) -> dict[str, object]:
+        return {
+            'runtime': str(self.recorded_runtime),
+            'source_directory': str(self.recorded_source),
+            'runtime_missing': True,
+            'recovered_with_runtime': str(RuntimeRef.running().root),
+        }
+
+
 @dataclass(frozen=True)
 class OperationJournal:
     """One atomic receipt per operation, with a pinned interpreter owning its format."""
@@ -318,24 +465,44 @@ class OperationJournal:
     def source(self, operation: OperationIdentity) -> Path:
         return (self.directory(operation) / 'source').resolve(strict=True)
 
+    def recorded_runtime(self, operation: OperationIdentity) -> RecordedRuntime:
+        """Resolve the operation's recorded runtime or fall back cleanly if it was pruned."""
+        op_dir = self.directory(operation)
+        if not op_dir.is_dir():
+            raise FileNotFoundError(op_dir)
+        try:
+            return LiveRecordedRuntime(
+                owner=self.owner(operation),
+                source=self.source(operation),
+            )
+        except FileNotFoundError:
+            return MissingRecordedRuntime(
+                recorded_runtime=_recorded_link_target(op_dir / 'runtime'),
+                recorded_source=_recorded_link_target(op_dir / 'source'),
+            )
+
+    def render_retained_summary(self, operation: OperationIdentity) -> dict[str, object]:
+        """Render retained receipt state in the current interpreter when its old runtime is gone."""
+        return self.read(operation).summary()
+
+    def render_retained_completed_summary(
+        self, operation: OperationIdentity, observed: ExecutionRecord,
+    ) -> dict[str, object]:
+        """Render retained receipt state folded with a terminal observed record."""
+        if observed.subject_id != operation.hex:
+            raise ValueError('The observed result belongs to another operation')
+        return self.read(operation).completed(observed).summary()
+
     def summary(
         self, operation: OperationIdentity, observed: ExecutionRecord | None = None,
     ) -> dict[str, object]:
         """Render historical state under its own declarations; never rewrite its artifacts."""
-        source = self.source(operation)
-        helper = Path(__file__).with_name('operation_receipt_summary.py')
-        command = ChildSearchPath((source.parent,)).isolated_argv(
-            f'import runpy; runpy.run_path({str(helper)!r}, run_name="__main__")',
-            operation.hex, '--receipt-home', str(self.home),
+        binding = self.recorded_runtime(operation)
+        value = (
+            binding.render_summary(self, operation)
+            if observed is None
+            else binding.render_completed_summary(self, operation, observed)
         )
-        command[0] = str(self.owner(operation).python)
-        output = subprocess.run(
-            command, check=True, stdout=subprocess.PIPE, text=True,
-            input=json.dumps(observed.to_dict() if observed is not None else None),
-        )
-        value: object = json.loads(output.stdout)
-        if not isinstance(value, dict):
-            raise TypeError('The original receipt renderer did not return a summary')
         preview_patch = self.preview_patch_path(operation)
         patch_meta = {'preview_patch': str(preview_patch)} if preview_patch.is_file() else {}
         return {**value, 'available_results': self.available_results(operation), **patch_meta}
