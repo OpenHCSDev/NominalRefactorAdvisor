@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
-from functools import cached_property
 import hashlib
 import os
+from collections import defaultdict
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 
 from nominal_refactor_advisor.analysis import (
@@ -17,13 +17,12 @@ from nominal_refactor_advisor.analysis import (
 from nominal_refactor_advisor.analysis_cache import PythonVersion
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope
 from nominal_refactor_advisor.ast_tools import (
-    CollectedFamilyCacheContext,
     CollectedFamily,
+    CollectedFamilyCacheContext,
     ParsedModule,
     ParsedModuleSet,
 )
 from nominal_refactor_advisor.cache_checkout import (
-    checkout_relative_path,
     checkout_relative_paths,
     semantic_root_labels,
 )
@@ -87,7 +86,7 @@ def relative_declaration_files_digest(
             )
     digest = hashlib.blake2s(digest_size=16)
     for label, content_digest in sorted(entries):
-        digest.update(f"{label}\0".encode("utf-8"))
+        digest.update(f"{label}\0".encode())
         digest.update(content_digest)
     return digest.hexdigest()
 
@@ -133,11 +132,8 @@ class DiffCommitBaselineKey(
 
 
 @dataclass(frozen=True)
-class DiffRootBaselineKey(ReuseKey[tuple[RefactorFinding, ...]]):
-    """Per-report-root merge-base baseline identity so adding/removing changed files reuses cached roots."""
-
-    commit: DiffCommitBaselineKey
-    report_root: str | None
+class _DiffFindingsBaselineKey(ReuseKey[tuple[RefactorFinding, ...]]):
+    """Shared merge-base findings key with deterministic blake2s token and identity reuse."""
 
     @cached_property
     def cache_token(self) -> str:
@@ -145,6 +141,56 @@ class DiffRootBaselineKey(ReuseKey[tuple[RefactorFinding, ...]]):
 
     def reused(self, value: tuple[RefactorFinding, ...]) -> tuple[RefactorFinding, ...]:
         return value
+
+
+@dataclass(frozen=True)
+class DiffRootBaselineKey(_DiffFindingsBaselineKey):
+    """Per-report-root merge-base baseline identity so adding/removing changed files reuses cached roots."""
+
+    commit: DiffCommitBaselineKey
+    report_root: str | None
+
+    def resolve_from_whole_commit(
+        self,
+        load_whole_commit: Callable[[], Sequence[RefactorFinding] | None],
+    ) -> tuple[RefactorFinding, ...] | None:
+        if self.report_root is None:
+            return None
+        whole_commit_findings = load_whole_commit()
+        if whole_commit_findings is None:
+            return None
+        return filter_normalized_findings_for_report_root(
+            whole_commit_findings, self.report_root
+        )
+
+
+@dataclass(frozen=True)
+class DiffDetectorBaselineKey(_DiffFindingsBaselineKey):
+    """Per-detector merge-base baseline identity keyed on commit + detector + report root."""
+
+    commit: DiffCommitBaselineKey
+    detector_id: str
+    report_root: str | None = None
+
+
+def filter_normalized_findings_for_report_root(
+    findings: Sequence[RefactorFinding],
+    report_root: str,
+) -> tuple[RefactorFinding, ...]:
+    """Slice normalized repo-relative findings for a single report-root label."""
+
+    normalized_root = report_root.replace("\\", "/").strip("/")
+    if not normalized_root or normalized_root == ".":
+        return tuple(findings)
+    prefix = f"{normalized_root}/"
+    matched: list[RefactorFinding] = []
+    for finding in findings:
+        for item in finding.evidence:
+            candidate = item.file_path.replace("\\", "/").lstrip("./")
+            if candidate == normalized_root or candidate.startswith(prefix):
+                matched.append(finding)
+                break
+    return tuple(matched)
 
 
 
