@@ -31,7 +31,7 @@ class HardwareEnvelope(HardwareEnvelopeCapabilityMixin):
     unrelated_cwd.mkdir()
     monkeypatch.chdir(unrelated_cwd)
 
-    with HeavyRun.held():
+    with HeavyRun.entered():
         rc = run_codemod_argv(
             [
                 "chain",

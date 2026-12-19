@@ -15,10 +15,12 @@ import hashlib
 import os
 from pathlib import Path
 import pickle
+import sys
 from typing import Any, ClassVar
 
 from zmqruntime.messages import ProcessIdentity
 
+from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.runtime_layout import RuntimeLayout
 
 
@@ -79,7 +81,6 @@ class AdmissionLane(ABC):
     """Scheduling lane owning slot pool, channel isolation, RAM reserve, and queue priority."""
 
     lane_name: ClassVar[str]
-    local_lock_name: ClassVar[str] = "heavy-run.lock"
     priority: ClassVar[int]
     aging_promotion_seconds: ClassVar[float] = 0.0
     max_jobs: ClassVar[int]
@@ -95,6 +96,11 @@ class AdmissionLane(ABC):
     cold_base_kib: ClassVar[int] = 0
     cold_per_module_kib: ClassVar[int] = 0
     cold_max_kib: ClassVar[int] = 0
+
+    @contextmanager
+    def local_guard(self) -> Iterator[None]:
+        """The shared ledger already admits ordinary local work; no second capacity gate."""
+        yield
 
     def permits_second_slot(self, available_kib: int, min_available_kib: int) -> bool:
         """Whether host RAM permits opening an additional concurrent resident slot."""
@@ -245,7 +251,7 @@ class CodemodFastLane(IsolatedWorktreeLane):
     """
 
     lane_name: ClassVar[str] = "codemod-fast"
-    local_lock_name: ClassVar[str] = "heavy-run-codemod.lock"
+    mutation_lock_name: ClassVar[str] = "heavy-run-codemod.lock"
     channel_prefix: ClassVar[str] = "codemod"
     max_jobs: ClassVar[int] = 2
     reserve_share: ClassVar[float] = 0.12
@@ -255,6 +261,24 @@ class CodemodFastLane(IsolatedWorktreeLane):
     cold_base_kib: ClassVar[int] = 262_144
     cold_per_module_kib: ClassVar[int] = 1_280
     cold_max_kib: ClassVar[int] = 2_621_440
+
+    @contextmanager
+    def local_guard(self) -> Iterator[None]:
+        """Keep codemod mutation isolation across fast/heavy memory-pool promotion."""
+        path = advisor_cache_layout.host_cache_home() / self.mutation_lock_name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a+b") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print(
+                    f"nra: waiting for codemod mutation serialization at {path}; "
+                    "host capacity is already reserved",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
 
     def effective_for(self, forecast_kib: int) -> AdmissionLane:
         if forecast_kib > self.max_forecast_kib:
@@ -298,7 +322,6 @@ class ResidentQueryLane(ResidentDiffLane):
     """
 
     lane_name: ClassVar[str] = "resident-query"
-    local_lock_name: ClassVar[str] = "query-run.lock"
     priority: ClassVar[int] = 0
     shares_repo_peak_history: ClassVar[bool] = False
     cold_fallback_cap_kib: ClassVar[int] = 131_072
@@ -332,7 +355,7 @@ class HostMemoryReservations:
 
     @classmethod
     def here(cls) -> HostMemoryReservations:
-        return cls(RuntimeLayout.default().admissions)
+        return cls(RuntimeLayout.host_default().admissions)
 
     @contextmanager
     def _locked(self) -> Iterator[None]:

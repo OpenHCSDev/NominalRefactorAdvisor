@@ -16,6 +16,7 @@ from typing import ClassVar
 
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.interpreter import PythonVersion
+from nominal_refactor_advisor.runtime_layout import RuntimeLayout
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -257,10 +258,22 @@ class AdvisorCacheLayout:
     """Every checkout's entries live here together: they are keyed by content
     and checkout-relative paths, so a new worktree reads what another paid for."""
 
+    def configured_cache_home(self) -> Path | None:
+        """Decode the explicit cache override once for both cache-home policies."""
+        value = os.environ.get(self.environment_cache_home_name)
+        return Path(value) if value else None
+
+    def host_cache_home(self) -> Path:
+        """Host coordination ignores shell HOME/XDG overrides, except the explicit override."""
+        explicit = self.configured_cache_home()
+        if explicit is not None:
+            return explicit
+        return RuntimeLayout.actual_user_home() / ".cache" / self.application_cache_dir_name
+
     def persistent_cache_home(self) -> Path:
-        explicit_cache_home = os.environ.get(self.environment_cache_home_name)
-        if explicit_cache_home:
-            return Path(explicit_cache_home)
+        explicit_cache_home = self.configured_cache_home()
+        if explicit_cache_home is not None:
+            return explicit_cache_home
         xdg_cache_home = os.environ.get(self.xdg_cache_home_name)
         if xdg_cache_home:
             return Path(xdg_cache_home) / self.application_cache_dir_name

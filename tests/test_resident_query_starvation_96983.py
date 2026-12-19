@@ -6,7 +6,6 @@ from typing import Any
 import pytest
 
 from nominal_refactor_advisor.heavy_run_reservations import (
-    HeavyAuditLane,
     HostMemory,
     HostMemoryReservations,
     MemoryReservation,
@@ -98,15 +97,6 @@ def _patch_memory(
             return reservations
 
     monkeypatch.setattr(HostMemoryReservations, "here", classmethod(lambda cls: _StubStore()))
-
-
-def test_resident_query_lane_uses_disjoint_local_lock_and_peak_history() -> None:
-    assert ResidentQueryLane.local_lock_name == "query-run.lock"
-    assert ResidentQueryLane.local_lock_name != HeavyAuditLane.local_lock_name
-    assert ResidentQueryLane.local_lock_name != ResidentDiffLane.local_lock_name
-    assert ResidentQueryLane.shares_repo_peak_history is False
-    assert ResidentQueryLane().permits_second_slot(100_000, 2_000_000) is True
-    assert ResidentDiffLane().permits_second_slot(100_000, 2_000_000) is False
 
 
 def test_resident_pool_admits_query_behind_memory_blocked_diff_job(

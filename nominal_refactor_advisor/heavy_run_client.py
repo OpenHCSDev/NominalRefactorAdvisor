@@ -1,4 +1,4 @@
-"""Thin client and host lock for submitting heavy NRA runs to `HeavyRunServer`.
+"""Thin client and admitted-run context for submitting NRA work to `HeavyRunServer`.
 
 Kept separate from `heavy_run_server.py` so client processes (`nra --diff-base`,
 `nra codemod`, `nra operation`, `nra sdk`) connect and submit over ZMQ without
@@ -11,11 +11,9 @@ from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-import fcntl
 from functools import wraps
 import hashlib
 import os
-import pwd
 from pathlib import Path
 import signal
 import subprocess
@@ -77,37 +75,17 @@ from nominal_refactor_advisor.runtime_layout import RuntimeRef
 
 
 class HeavyRun:
-    """The host-wide lock a heavy run holds while it works, in its own process when no server
-    admitted it.
+    """This context's already-admitted run, shared by local and server entry points.
 
-    Each heavy run holds 1-3 GB; several agents starting them at once filled a 16 GB host and got
-    other sessions' work killed (Tristan, #nra 30879). A run already holding the lock re-enters it
-    (a plan that scans), and children it forks share its descriptor. A child that execs a new NRA
-    process does not: the lock file is opened close-on-exec, so a heavy run that starts another
-    heavy `nra` and waits for it would wait forever. No heavy run does today (nra-forge, #nra
-    30923, checked every spawn)."""
-
-    lock_name: ClassVar[str] = "heavy-run.lock"
+    HostMemoryReservations owns capacity and lane/channel isolation. Nested heavy
+    entry points run inline while preserving the outer operation identity.
+    """
     _depth: ClassVar[ContextVar[int]] = ContextVar("nra_heavy_run_depth", default=0)
     """Heavy runs this thread/process is inside: a heavy entry point called within one runs inline."""
     _operation: ClassVar[ContextVar[OperationIdentity | None]] = ContextVar(
         "nra_heavy_run_operation",
         default=None,
     )
-
-    @classmethod
-    def lock_path(cls, lock_name: str = lock_name) -> Path:
-        explicit_cache_home = os.environ.get(advisor_cache_layout.environment_cache_home_name)
-        if explicit_cache_home:
-            home = Path(explicit_cache_home)
-        else:
-            home = (
-                Path(pwd.getpwuid(os.getuid()).pw_dir)
-                / ".cache"
-                / advisor_cache_layout.application_cache_dir_name
-            )
-        home.mkdir(parents=True, exist_ok=True)
-        return home / lock_name
 
     @classmethod
     def holding(cls) -> bool:
@@ -120,7 +98,7 @@ class HeavyRun:
     @classmethod
     @contextmanager
     def entered(cls, *, operation: OperationIdentity | None = None) -> Iterator[None]:
-        """Inside a heavy run already admitted: the server's worker, or the holder of `held`."""
+        """Inside an already-admitted local or server run."""
         token = cls._depth.set(cls._depth.get() + 1)
         op_token = cls._operation.set(operation) if operation is not None else None
         try:
@@ -129,34 +107,6 @@ class HeavyRun:
             if op_token is not None:
                 cls._operation.reset(op_token)
             cls._depth.reset(token)
-
-    @classmethod
-    @contextmanager
-    def held(cls, lock_name: str = lock_name) -> Iterator[None]:
-        """The host lock for `lock_name`, for a heavy run no server admitted (`RunsHere`)."""
-        if cls._depth.get() > 0:
-            with cls.entered():
-                yield
-            return
-        with cls.lock_path(lock_name).open("a+", encoding="utf-8") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                lock.seek(0)
-                print(
-                    f"nra: queued behind the heavy NRA run held by PID {lock.read().strip() or '?'} "
-                    "(one heavy run per host)",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                fcntl.flock(lock, fcntl.LOCK_EX)
-            lock.seek(0)
-            lock.truncate()
-            lock.write(str(os.getpid()))
-            lock.flush()
-            with cls.entered():
-                yield
-
 
 @dataclass(frozen=True)
 class HeavyRunConfig(ZMQConfig):
@@ -240,7 +190,7 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
     @staticmethod
     def log_path() -> Path:
         """The server's log: a file in the cache home, which the sweep never removes."""
-        return HeavyRun.lock_path().with_name("heavy-run-server.log")
+        return advisor_cache_layout.host_cache_home() / "heavy-run-server.log"
 
     def _spawn_server_process(self) -> subprocess.Popen[bytes]:
         log_path = self.log_path()
@@ -482,7 +432,7 @@ class _LocalAdmissionLease:
             ):
                 if not announced:
                     print(
-                        f"nra: waiting for host admission slot ({self.lane.local_lock_name}, "
+                        f"nra: waiting for host admission slot ({self.lane.lane_name}, "
                         f"repo {self.repository}); running in this process once admitted",
                         file=sys.stderr,
                         flush=True,
@@ -520,7 +470,8 @@ class RunsHere(HeavyOutcome):
                     HostMemoryReservations.here(),
                 )
                 admission.enter_context(lease.held())
-                admission.enter_context(HeavyRun.held(self.request.admission_lane.local_lock_name))
+                admission.enter_context(self.request.admission_lane.local_guard())
+                admission.enter_context(HeavyRun.entered(operation=self.request.operation))
             except KeyboardInterrupt:
                 cancelled = journal.change(self.request.operation, lambda receipt: receipt.local_cancelled())
                 return cancelled.answer().replay()

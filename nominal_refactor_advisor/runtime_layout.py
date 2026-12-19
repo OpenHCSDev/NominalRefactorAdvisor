@@ -15,6 +15,7 @@ from importlib.metadata import Distribution, distributions
 import json
 import os
 from pathlib import Path
+import pwd
 import shutil
 import sys
 import time
@@ -173,10 +174,24 @@ class RuntimeLayout:
     launcher_dir: Path
     application_name: ClassVar[str] = "nominal-refactor-advisor"
 
+    @staticmethod
+    def actual_user_home() -> Path:
+        """The OS account home, independent of a caller's HOME override."""
+        return Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+    @classmethod
+    def from_home(cls, home: Path) -> RuntimeLayout:
+        local = home / ".local"
+        return cls(local / "share" / cls.application_name, local / "bin")
+
+    @classmethod
+    def host_default(cls) -> RuntimeLayout:
+        """One shared host-admission namespace for every runtime and shell home."""
+        return cls.from_home(cls.actual_user_home())
+
     @classmethod
     def default(cls) -> RuntimeLayout:
-        local = Path.home() / ".local"
-        return cls(local / "share" / cls.application_name, local / "bin")
+        return cls.from_home(Path.home())
 
     runtimes: ClassVar[_HomePath] = _HomePath()
     current: ClassVar[_HomePath] = _HomePath()
