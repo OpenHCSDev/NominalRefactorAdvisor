@@ -19,7 +19,7 @@ from nominal_refactor_advisor.query_records import (
     matches_subtrees,
     normalize_subtree_prefixes,
 )
-from nominal_refactor_advisor.query_report_rows import TextReportRow
+from nominal_refactor_advisor.query_report_rows import QueryReportRow, TextReportRow
 from nominal_refactor_advisor.query_verbs.base import _BatchTargetQueryVerb
 from nominal_refactor_advisor.query_verbs.family_joins import attach_mro_companion_joins
 from nominal_refactor_advisor.query_verbs.structure import ClassQueryEvidence
@@ -34,6 +34,198 @@ class ExternalAncestorMember(TextReportRow):
 
     def lines(self) -> list[str]:
         return [f"    {self.symbol} ({self.location})", f"      {self.signature}"]
+
+
+_FIELD_MEMBER_KINDS = frozenset({"field", "attr", "slot", "property", "classvar"})
+
+
+@dataclass(frozen=True)
+class FieldCollisionOwner(QueryReportRow):
+    """One class in an MRO that declares or writes a colliding field name."""
+
+    owner: str
+    origin: str
+    method: str
+    type_meaning: str
+    additional_writes: tuple[str, ...] = ()
+    is_external: bool = False
+
+    def render_line(self) -> str:
+        meaning = f" -> {self.type_meaning}" if self.type_meaning else ""
+        extra = f" (also {', '.join(self.additional_writes)})" if self.additional_writes else ""
+        return f"      {self.owner}.{self.method} ({self.location}) [{self.origin}]{meaning}{extra}"
+
+
+@dataclass(frozen=True)
+class MroFieldCollision(TextReportRow):
+    """A field/attribute name owned by multiple conflicting classes in a class's MRO."""
+
+    field: str
+    kind: str
+    owners: tuple[FieldCollisionOwner, ...]
+
+    def lines(self) -> list[str]:
+        header = f"    {self.field} [{self.kind}] ({len(self.owners)} owners):"
+        return [header, *(owner.render_line() for owner in self.owners)]
+
+
+def _field_site_priority(method: str, type_meaning: str) -> tuple[int, int]:
+    is_init = 0 if (method == "__init__" or method.startswith("init_")) else (1 if method in ("<class>", "@property") else 2)
+    has_meaning = 0 if (type_meaning and type_meaning != "None") else 1
+    return (is_init, has_meaning)
+
+
+def _normalize_type_meaning(raw: str) -> str:
+    return "".join(raw.split())
+
+
+def _extract_class_field_owners(
+    cls_rec: QueryClassRecord,
+    is_external: bool,
+    source_file: str,
+    method_filter: str,
+) -> dict[str, FieldCollisionOwner]:
+    sites_by_attr: dict[str, list[tuple[str, int, str]]] = defaultdict(list)
+    for member_name, kind, lineno, sig, _is_abs, _is_fn in cls_rec.members:
+        if member_name.startswith("__") and member_name.endswith("__"):
+            continue
+        if method_filter and member_name != method_filter:
+            continue
+        if kind in _FIELD_MEMBER_KINDS:
+            method_label = "@property" if kind == "property" else "<class>"
+            sites_by_attr[member_name].append((method_label, lineno, sig))
+    for attr_name, method_name, lineno, type_meaning in cls_rec.instance_fields:
+        if attr_name.startswith("__") and attr_name.endswith("__"):
+            continue
+        if method_filter and attr_name != method_filter:
+            continue
+        sites_by_attr[attr_name].append((method_name, lineno, type_meaning))
+
+    result: dict[str, FieldCollisionOwner] = {}
+    for attr_name, sites in sites_by_attr.items():
+        ordered = sorted(sites, key=lambda item: (*_field_site_priority(item[0], item[2]), item[1]))
+        primary_method, primary_line, primary_meaning = ordered[0]
+        extras: list[str] = []
+        seen_extra: set[tuple[str, str]] = {(primary_method, primary_meaning)}
+        for m_name, m_line, m_meaning in ordered[1:]:
+            key = (m_name, m_meaning)
+            if key in seen_extra:
+                continue
+            seen_extra.add(key)
+            suffix = f" -> {m_meaning}" if m_meaning else ""
+            extras.append(f"{m_name}:{m_line}{suffix}")
+        result[attr_name] = FieldCollisionOwner(
+            location=f"{source_file}:{primary_line}",
+            owner=cls_rec.fqn,
+            origin="external" if is_external else "repo",
+            is_external=is_external,
+            method=primary_method,
+            type_meaning=primary_meaning,
+            additional_writes=tuple(extras[:3]),
+        )
+    return result
+
+
+def _has_external_field_conflict(
+    attr_name: str,
+    owners: list[FieldCollisionOwner],
+) -> bool:
+    repo_owners = [o for o in owners if not o.is_external]
+    ext_owners = [o for o in owners if o.is_external]
+    if not repo_owners or not ext_owners:
+        return False
+    if attr_name.startswith("_"):
+        return True
+    if any(o.method == "@property" for o in ext_owners):
+        return True
+    repo_meanings = {
+        _normalize_type_meaning(o.type_meaning)
+        for o in repo_owners
+        if o.type_meaning and o.type_meaning != "None"
+    }
+    ext_meanings = {
+        _normalize_type_meaning(o.type_meaning)
+        for o in ext_owners
+        if o.type_meaning and o.type_meaning != "None"
+    }
+    return bool(repo_meanings and ext_meanings and repo_meanings.isdisjoint(ext_meanings))
+
+
+def _collect_mro_field_collisions(
+    index: RepositoryQueryIndex,
+    target: QueryClassRecord,
+    method_filter: str,
+) -> list[MroFieldCollision]:
+    ancestors_by_fqn: dict[str, set[str]] = {}
+    owners_by_field: dict[str, list[FieldCollisionOwner]] = defaultdict(list)
+    seen_cls: set[str] = set()
+
+    for anc_fqn in index.c3_mro(target.fqn):
+        anc_cls = index.classes_by_fqn.get(anc_fqn)
+        if anc_cls is None or anc_fqn in seen_cls:
+            continue
+        seen_cls.add(anc_fqn)
+        anc_set: set[str] = set(index.c3_mro(anc_fqn))
+        for base_ref in anc_cls.resolved_bases:
+            if base_ref in index.classes_by_fqn:
+                continue
+            ext_entries = index.find_external_classes(base_ref)
+            if not ext_entries:
+                ext_entries = index.find_external_classes(base_ref.rsplit(".", 1)[-1])
+            for ext_cls, _ext_src in ext_entries:
+                for ext_anc, ext_src in index.external_mro(ext_cls.fqn):
+                    anc_set.add(ext_anc.fqn)
+                    if ext_anc.fqn not in seen_cls:
+                        seen_cls.add(ext_anc.fqn)
+                        ancestors_by_fqn[ext_anc.fqn] = {
+                            parent.fqn for parent, _ in index.external_mro(ext_anc.fqn)
+                        }
+                        for attr, owner_row in _extract_class_field_owners(
+                            ext_anc, True, ext_src, method_filter
+                        ).items():
+                            owners_by_field[attr].append(owner_row)
+        ancestors_by_fqn[anc_fqn] = anc_set
+        rel_file = index.relpath(index.module_source_path(anc_cls.owner_module))
+        for attr, owner_row in _extract_class_field_owners(
+            anc_cls, False, rel_file, method_filter
+        ).items():
+            owners_by_field[attr].append(owner_row)
+
+    collisions: list[MroFieldCollision] = []
+    for attr_name, owners in sorted(owners_by_field.items()):
+        if len(owners) < 2:
+            continue
+        has_incomparable = False
+        for i, first in enumerate(owners):
+            first_ancs = ancestors_by_fqn.get(first.owner, {first.owner})
+            for second in owners[i + 1 :]:
+                second_ancs = ancestors_by_fqn.get(second.owner, {second.owner})
+                if first.owner not in second_ancs and second.owner not in first_ancs:
+                    has_incomparable = True
+                    break
+            if has_incomparable:
+                break
+
+        kind = ""
+        if has_incomparable:
+            kind = "multiple_inheritance"
+        elif _has_external_field_conflict(attr_name, owners):
+            kind = "external_ancestor"
+
+        if not kind:
+            continue
+        collisions.append(
+            MroFieldCollision(
+                location=owners[0].location,
+                field=attr_name,
+                kind=kind,
+                owners=tuple(owners),
+            )
+        )
+
+    collisions.sort(key=lambda c: (0 if c.kind == "multiple_inheritance" else 1, c.field))
+    return collisions
+
 
 
 class MroQueryVerb(_BatchTargetQueryVerb):
@@ -237,6 +429,12 @@ class MroQueryVerb(_BatchTargetQueryVerb):
             for member_row in external_members:
                 lines.extend(member_row.lines())
 
+        field_collisions = _collect_mro_field_collisions(index, target, args.method or '')
+        if field_collisions:
+            lines.append(f"  field collisions ({len(field_collisions)}):")
+            for collision_row in field_collisions:
+                lines.extend(collision_row.lines())
+
         inherited_methods = {
             f"{owner_entries[0][0]}.{name}": index.classes_by_fqn[owner_entries[0][0]]
             for name in selected_names
@@ -324,6 +522,7 @@ class MroQueryVerb(_BatchTargetQueryVerb):
             },
             "external_member_scope": external_member_scope,
             "external_ancestor_members": [row.to_payload() for row in external_members],
+            "field_collisions": [row.to_payload() for row in field_collisions],
             "inherited_factory_observation_scope": receiver_call_scope,
             "inherited_receiver_calls": [call.payload() for call in receiver_calls],
             "subclasses": [

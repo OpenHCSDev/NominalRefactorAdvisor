@@ -68,6 +68,7 @@ from nominal_refactor_advisor.query_records import (
     DataclassFieldTuple,
     DefaultFactoryTuple,
     FamilyKeySpecTuple,
+    InstanceFieldTuple,
     FunctionDecl,
     ImportEdgeTuple,
     QueryClassRecord,
@@ -475,6 +476,184 @@ def _field_declaration_digest(node: ast.AnnAssign) -> str:
 def _assign_declaration_digest(value: ast.expr) -> str:
     return hashlib.sha256(ast.dump(value).encode()).hexdigest()[:16]
 
+
+
+
+class _SelfAttrNameProbe(ShallowAstNodeProbe):
+    """Extract `<attr>` when an expression is `<self_name>.<attr>`."""
+
+    def __init__(self, self_name: str) -> None:
+        self._self_name = self_name
+        self.attr_name = ""
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if _bare_name_id(node.value) == self._self_name:
+            self.attr_name = node.attr
+
+
+def _read_self_attr(node: ast.AST) -> str:
+    probe = _SelfAttrNameProbe("self")
+    probe.visit(node)
+    return probe.attr_name
+
+
+_CONSTANT_TYPE_NAMES: dict[type[object], str] = {
+    type(None): "None",
+    bool: "bool",
+    int: "int",
+    float: "float",
+    str: "str",
+    bytes: "bytes",
+}
+
+
+class _ValueMeaningProbe(ShallowAstNodeProbe):
+    """Best-effort compact type/value meaning for an instance attribute RHS."""
+
+    def __init__(self) -> None:
+        self.meaning = ""
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        self.meaning = _CONSTANT_TYPE_NAMES.get(type(node.value), "")
+
+    def visit_List(self, node: ast.List) -> None:
+        self.meaning = "list"
+
+    def visit_Dict(self, node: ast.Dict) -> None:
+        self.meaning = "dict"
+
+    def visit_Set(self, node: ast.Set) -> None:
+        self.meaning = "set"
+
+    def visit_Tuple(self, node: ast.Tuple) -> None:
+        self.meaning = "tuple"
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self.meaning = ast.unparse(node.func)
+
+
+def _read_value_meaning(node: ast.AST) -> str:
+    probe = _ValueMeaningProbe()
+    probe.visit(node)
+    return probe.meaning
+
+
+class _MethodStmtFieldProbe(ShallowAstNodeProbe):
+    """Collect ``self.<attr>`` writes inside a method body, skipping nested scopes."""
+
+    def __init__(self, method_name: str) -> None:
+        self._method_name = method_name
+        self.pending: list[ast.stmt] = []
+        self.writes: list[InstanceFieldTuple] = []
+        self._seen: dict[str, int] = {}
+
+    def _record(self, attr_name: str, lineno: int, meaning: str) -> None:
+        existing_idx = self._seen.get(attr_name)
+        if existing_idx is not None:
+            prev_attr, prev_method, prev_line, prev_meaning = self.writes[existing_idx]
+            if meaning and (not prev_meaning or prev_meaning == "None"):
+                self.writes[existing_idx] = (prev_attr, prev_method, prev_line, meaning)
+            return
+        self._seen[attr_name] = len(self.writes)
+        self.writes.append((attr_name, self._method_name, lineno, meaning))
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        attr_name = _read_self_attr(node.target)
+        if not attr_name:
+            return
+        meaning = ast.unparse(node.annotation)
+        self._record(attr_name, node.lineno, meaning)
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        meaning = _read_value_meaning(node.value)
+        lineno = node.lineno
+        for target in node.targets:
+            attr_name = _read_self_attr(target)
+            if attr_name:
+                self._record(attr_name, lineno, meaning)
+
+    def visit_AugAssign(self, node: ast.AugAssign) -> None:
+        attr_name = _read_self_attr(node.target)
+        if attr_name:
+            self._record(attr_name, node.lineno, "")
+
+    def visit_If(self, node: ast.If) -> None:
+        self.pending.extend(node.body)
+        self.pending.extend(node.orelse)
+
+    def visit_For(self, node: ast.For) -> None:
+        self.pending.extend(node.body)
+        self.pending.extend(node.orelse)
+
+    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
+        self.pending.extend(node.body)
+        self.pending.extend(node.orelse)
+
+    def visit_While(self, node: ast.While) -> None:
+        self.pending.extend(node.body)
+        self.pending.extend(node.orelse)
+
+    def visit_With(self, node: ast.With) -> None:
+        self.pending.extend(node.body)
+
+    def visit_AsyncWith(self, node: ast.AsyncWith) -> None:
+        self.pending.extend(node.body)
+
+    def visit_Try(self, node: ast.Try) -> None:
+        self.pending.extend(node.body)
+        for handler in node.handlers:
+            self.pending.extend(handler.body)
+        self.pending.extend(node.orelse)
+        self.pending.extend(node.finalbody)
+
+    def visit_TryStar(self, node: ast.TryStar) -> None:
+        self.pending.extend(node.body)
+        for handler in node.handlers:
+            self.pending.extend(handler.body)
+        self.pending.extend(node.orelse)
+        self.pending.extend(node.finalbody)
+
+    def visit_Match(self, node: ast.Match) -> None:
+        for case in node.cases:
+            self.pending.extend(case.body)
+
+
+class _ClassInstanceFieldProbe(ShallowAstNodeProbe):
+    """Extract instance attribute writes from a class body method."""
+
+    def __init__(self) -> None:
+        self.writes: list[InstanceFieldTuple] = []
+
+    def _visit_method(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        decorators = {
+            ast.unparse(d).rsplit(".", 1)[-1]
+            for d in node.decorator_list
+        }
+        if "staticmethod" in decorators or "classmethod" in decorators:
+            return
+        probe = _MethodStmtFieldProbe(node.name)
+        probe.pending.extend(node.body)
+        idx = 0
+        while idx < len(probe.pending):
+            probe.visit(probe.pending[idx])
+            idx += 1
+        self.writes = probe.writes
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._visit_method(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._visit_method(node)
+
+
+def _extract_instance_fields(cls_node: ast.ClassDef) -> tuple[InstanceFieldTuple, ...]:
+    """Extract ``self.<attr>`` writes across all instance methods on ``cls_node``."""
+    out: list[InstanceFieldTuple] = []
+    for stmt in cls_node.body:
+        probe = _ClassInstanceFieldProbe()
+        probe.visit(stmt)
+        out.extend(probe.writes)
+    return tuple(out)
 
 def _extract_class_members(class_node: ast.ClassDef) -> tuple[ClassMemberTuple, ...]:
     members: list[ClassMemberTuple] = []
@@ -1396,6 +1575,7 @@ def _build_class_record(
                 is_frozen = is_frozen or frz
                 kw_only = kw_only or kwo
     members = _extract_class_members(cls_node)
+    instance_fields = _extract_instance_fields(cls_node)
     dc_fields, dc_factories, dc_init_vars, dc_class_vars = (
         _extract_dataclass_fields(cls_node) if is_dc else ((), (), (), ())
     )
@@ -1427,6 +1607,7 @@ def _build_class_record(
         member_types=member_types,
         subclass_hook_computes=subclass_hook_computes,
         method_digests=method_digests,
+        instance_fields=instance_fields,
     )
 
 
