@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from abc import ABC, abstractmethod
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import ClassVar
 
@@ -114,29 +114,40 @@ class QueuedProgress(HeavyRunProgress):
 
 
 class ResidentQueueBlocker(ABC):
-    """Nominal reason a queued resident job could not be admitted onto a slot."""
+    """Reason a queued resident job cannot be admitted onto an idle worker slot."""
+
+    blocker_kind: ClassVar[str]
 
     @abstractmethod
-    def describe(self) -> str: ...
+    def describe(self) -> str:
+        """Human-readable explanation of why admission is currently blocked."""
 
-    @abstractmethod
-    def summary_fields(self) -> dict[str, object]: ...
+    def _extra_summary_fields(self) -> dict[str, object]:
+        return {}
+
+    def summary_fields(self) -> dict[str, object]:
+        result: dict[str, object] = {"blocker": self.blocker_kind}
+        for field_info in fields(self):  # type: ignore[arg-type]
+            result[field_info.name] = getattr(self, field_info.name)
+        result.update(self._extra_summary_fields())
+        return result
 
 
 @dataclass(frozen=True)
 class ResidentSlotsBusyBlocker(ResidentQueueBlocker):
-    """All resident worker slots are currently occupied."""
+    """Every resident worker slot is occupied by an active or reclaiming job."""
+
+    blocker_kind: ClassVar[str] = "slots_busy"
 
     def describe(self) -> str:
         return "all resident slots busy"
-
-    def summary_fields(self) -> dict[str, object]:
-        return {"blocker": "slots_busy"}
 
 
 @dataclass(frozen=True)
 class ResidentSecondSlotMemoryBlocker(ResidentQueueBlocker):
     """An idle slot exists, but host available RAM is below the second-slot floor."""
+
+    blocker_kind: ClassVar[str] = "second_slot_memory_floor"
 
     available_kib: int
     min_available_kib: int
@@ -147,17 +158,12 @@ class ResidentSecondSlotMemoryBlocker(ResidentQueueBlocker):
             f"below second-slot floor {self.min_available_kib} KiB"
         )
 
-    def summary_fields(self) -> dict[str, object]:
-        return {
-            "blocker": "second_slot_memory_floor",
-            "available_kib": self.available_kib,
-            "min_available_kib": self.min_available_kib,
-        }
-
 
 @dataclass(frozen=True)
 class ResidentReserveMemoryBlocker(ResidentQueueBlocker):
     """An idle warm slot exists, but host available RAM is below the lane reserve."""
+
+    blocker_kind: ClassVar[str] = "memory_reserve"
 
     available_kib: int
     reserve_kib: int
@@ -170,44 +176,34 @@ class ResidentReserveMemoryBlocker(ResidentQueueBlocker):
             f"(warm slot PSS {self.slot_pss_kib} KiB)"
         )
 
-    def summary_fields(self) -> dict[str, object]:
-        return {
-            "blocker": "memory_reserve",
-            "available_kib": self.available_kib,
-            "reserve_kib": self.reserve_kib,
-            "slot_pss_kib": self.slot_pss_kib,
-        }
-
 
 @dataclass(frozen=True)
 class ResidentBudgetMemoryBlocker(ResidentQueueBlocker):
     """An idle slot exists, but expected growth exceeds remaining host budget."""
 
+    blocker_kind: ClassVar[str] = "memory_budget"
+
     expected_growth_kib: int
     host_budget_kib: int
     reserved_growth_kib: int
 
+    @property
+    def shortfall_kib(self) -> int:
+        remaining_kib = self.host_budget_kib - self.reserved_growth_kib
+        return max(0, self.expected_growth_kib - remaining_kib)
+
     def describe(self) -> str:
         remaining_kib = self.host_budget_kib - self.reserved_growth_kib
-        shortfall_kib = max(0, self.expected_growth_kib - remaining_kib)
         return (
             f"expected growth {self.expected_growth_kib} KiB exceeds remaining "
             f"host budget {remaining_kib} KiB "
             f"(budget {self.host_budget_kib} KiB, "
             f"reservations {self.reserved_growth_kib} KiB, "
-            f"shortfall {shortfall_kib} KiB)"
+            f"shortfall {self.shortfall_kib} KiB)"
         )
 
-    def summary_fields(self) -> dict[str, object]:
-        remaining_kib = self.host_budget_kib - self.reserved_growth_kib
-        shortfall_kib = max(0, self.expected_growth_kib - remaining_kib)
-        return {
-            "blocker": "memory_budget",
-            "expected_growth_kib": self.expected_growth_kib,
-            "host_budget_kib": self.host_budget_kib,
-            "reserved_growth_kib": self.reserved_growth_kib,
-            "shortfall_kib": shortfall_kib,
-        }
+    def _extra_summary_fields(self) -> dict[str, object]:
+        return {"shortfall_kib": self.shortfall_kib}
 
 
 @dataclass(frozen=True)
@@ -229,12 +225,7 @@ class ResidentSlotHolder:
         return f"{self.execution_id[:8]} ({', '.join(parts)})"
 
     def summary(self) -> dict[str, object]:
-        return {
-            "execution_id": self.execution_id,
-            "worker_pid": self.worker_pid,
-            "repository": self.repository,
-            "reclaiming": self.reclaiming,
-        }
+        return asdict(self)
 
 
 @dataclass(frozen=True)
