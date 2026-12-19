@@ -5783,14 +5783,11 @@ class IncrementalAnalysisCacheResolver:
         self._detector_partition = DetectorTypePartition(self._detector_types)
 
     def result(self) -> IncrementalAnalysisResult:
-        cyclic_gc_was_enabled = gc.isenabled()
-        if cyclic_gc_was_enabled:
-            gc.disable()
-        try:
+        # Reuse the per-module trim policy for the entire phase sequence. Phase
+        # collections still reclaim newly allocated cycles; the pre-existing
+        # heap returns to the collector when the owning freeze scope exits.
+        with frozen_gc_scope(), suspend_cyclic_gc():
             return self._result_without_cyclic_gc()
-        finally:
-            if cyclic_gc_was_enabled:
-                gc.enable()
 
     def _release_phase_caches(
         self,

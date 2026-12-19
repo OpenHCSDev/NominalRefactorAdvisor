@@ -1108,17 +1108,23 @@ class ProductFlowRepository(
                     unproved_nonlocals.add((writer.module_name, name))
         return self.ScopedBindingWrites(frozenset(writes), frozenset(unproved_nonlocals))
 
-    def iter_product_projections(self) -> Iterator[CompactProductFlowModuleProjection]:
-        """Visit retained projections; source repositories supply their original demand."""
-        yield from self.product_projections
+    def iter_product_projections(
+        self, *, file_paths: frozenset[str] | None = None,
+    ) -> Iterator[CompactProductFlowModuleProjection]:
+        """Visit original projections within the caller's declared file demand."""
+        for projection in self.product_projections:
+            if file_paths is None or projection.file_path in file_paths:
+                yield projection
 
     def iter_cross_scope_binding_contexts(self) -> Iterator[CompactFlowContext]:
         """Visit contexts that can declare global or nonlocal binding stores."""
         yield from self.iter_flow_contexts()
 
-    def iter_flow_contexts(self) -> Iterator[CompactFlowContext]:
+    def iter_flow_contexts(
+        self, *, file_paths: frozenset[str] | None = None,
+    ) -> Iterator[CompactFlowContext]:
         """Visit original contexts without materializing unrequested module graphs."""
-        for projection in self.iter_product_projections():
+        for projection in self.iter_product_projections(file_paths=file_paths):
             yield from projection.flow_contexts
 
     def iter_product_runtime_failures(
@@ -1706,13 +1712,17 @@ class ProductFlowRepository(
         """Resolve one exact class-object reference without crossing a local rebind."""
         return context._class_for_reference(reference, self, line)
 
+    def iter_function_call_resolutions(
+        self, *, file_paths: frozenset[str] | None = None,
+    ) -> Iterator[CompactFunctionCallResolution]:
+        """Resolve original calls only after applying the consumer's file demand."""
+        for context in self.iter_flow_contexts(file_paths=file_paths):
+            for call in context.flow.calls:
+                yield self.resolve_function_call(context, call)
+
     @cached_property
     def function_call_resolutions(self) -> tuple[CompactFunctionCallResolution, ...]:
-        return tuple(
-            self.resolve_function_call(context, call)
-            for context in self.flow_contexts
-            for call in context.flow.calls
-        )
+        return tuple(self.iter_function_call_resolutions())
 
     @cached_property
     def resolved_function_calls(self) -> tuple[CompactResolvedFunctionCall, ...]:
@@ -3247,10 +3257,13 @@ class SourceProductFlowRepository(RepositoryModuleBindingProof, ProductFlowRepos
             )
         )
 
-    def iter_product_projections(self) -> Iterator[CompactProductFlowModuleProjection]:
-        """Preserve every original module without projecting unrequested successors."""
+    def iter_product_projections(
+        self, *, file_paths: frozenset[str] | None = None,
+    ) -> Iterator[CompactProductFlowModuleProjection]:
+        """Filter original module identities before collecting their source graphs."""
         for module in self.modules:
-            yield self.source_projection(module).compact
+            if file_paths is None or module.file_path in file_paths:
+                yield self.source_projection(module).compact
 
     def iter_cross_scope_binding_contexts(self) -> Iterator[CompactFlowContext]:
         """Only declaration-bearing source can populate cross-scope binding names.
