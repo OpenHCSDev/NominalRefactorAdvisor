@@ -6055,7 +6055,7 @@ def run_diff_base_analysis(
                 head_class_index_holder.release()
                 del base_import_graph, head_import_graph
                 ScanCache.clear_active()
-                ResidentRepoStore.trim_post_job()
+                ResidentRepoStore.trim_post_job(run_gc=False)
                 gc.collect()
                 release_process_heap_pages()
 
@@ -6070,7 +6070,7 @@ def run_diff_base_analysis(
                 for module in head_modules:
                     module.release_transient_ast_caches()
                 ScanCache.clear_active()
-                ResidentRepoStore.trim_post_job()
+                ResidentRepoStore.trim_post_job(run_gc=False)
                 gc.collect()
                 release_process_heap_pages()
 

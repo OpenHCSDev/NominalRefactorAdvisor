@@ -830,6 +830,54 @@ class RepositoryQueryIndex(_QueryIndexScope):
             )
         return hasher.hexdigest()
 
+    @staticmethod
+    def _class_members_module_payload(mod_record: QueryModuleRecord) -> tuple[object, ...]:
+        """Line-shift-invariant class & member payload for shared-member clustering."""
+        return (
+            mod_record.import_name,
+            mod_record.source_path,
+            tuple(
+                (
+                    cls.fqn,
+                    cls.short_name,
+                    cls.line_span[1] - cls.line_span[0],
+                    cls.raw_bases,
+                    cls.resolved_bases,
+                    cls.dataclass_flags,
+                    cls.is_nominal_family,
+                    cls.is_abstract,
+                    tuple((m[0], m[1], m[3], m[4], m[5]) for m in cls.members),
+                    cls.dataclass_fields,
+                    cls.dataclass_init_enabled,
+                    cls.dataclass_init_vars,
+                    cls.dataclass_class_vars,
+                    cls.family_key_spec,
+                    tuple((df[0], df[2]) for df in cls.default_factories),
+                    cls.enum_member_values,
+                    cls.member_types,
+                    cls.subclass_hook_computes,
+                    cls.method_digests,
+                    tuple((f[0], f[1], f[3]) for f in cls.instance_fields),
+                )
+                for cls in mod_record.classes
+            ),
+        )
+
+    def class_members_digest(self) -> str:
+        """Line-shift-invariant content digest over indexed class hierarchies and members."""
+        hasher = hashlib.blake2s(digest_size=16)
+        for mod_record in self.modules:
+            src_digest = self._module_source_digest(mod_record.source_path)
+            hasher.update(
+                self._cached_shard_digest(
+                    "hcmem",
+                    mod_record.source_path,
+                    src_digest,
+                    self._class_members_module_payload(mod_record),
+                )
+            )
+        return hasher.hexdigest()
+
     def structure_digest(self) -> str:
         """Content digest over semantic module records plus refs/fields/call_sites shards."""
         hasher = hashlib.blake2s(digest_size=16)
@@ -857,7 +905,11 @@ class RepositoryQueryIndex(_QueryIndexScope):
             )
             field_entries = fields_by_path.get(path_key)
             if field_entries is not None:
-                self_sites = tuple(site for site in field_entries if site[4] == "self")
+                self_sites = tuple(
+                    (site[0], site[2], site[3], site[4], site[5], site[6], site[7])
+                    for site in field_entries
+                    if site[4] == "self"
+                )
                 if self_sites:
                     hasher.update(
                         self._cached_shard_digest("sfields", path_key, src_digest, self_sites)

@@ -8,6 +8,8 @@ import math
 import statistics
 import re
 from abc import ABC, abstractmethod
+import hashlib
+import pickle
 from collections import Counter, defaultdict
 from itertools import combinations
 from operator import itemgetter
@@ -558,6 +560,95 @@ def _extract_scope_motifs(
             )
         )
     return profiles
+
+
+def parallel_methods_input_digest(
+    index: RepositoryQueryIndex,
+    subtrees: Sequence[str] = (),
+    *,
+    min_classes: int = 3,
+) -> str:
+    """Semantic, line-shift-invariant digest of the inputs read by `_find_parallel_method_contracts`."""
+    groups: dict[tuple[str, tuple[str, ...]], list[tuple[QueryClassRecord, str]]] = defaultdict(list)
+    class_entries: list[tuple[object, ...]] = []
+    for mod in index.modules:
+        rel_file = index.relpath(mod.source_path)
+        if subtrees and not matches_subtrees(rel_file, subtrees):
+            continue
+        for cls_rec in mod.classes:
+            digest_map = dict(cls_rec.method_digests)
+            eligible: list[tuple[str, str, str]] = []
+            for member in cls_rec.members:
+                m_name, _m_kind, _m_line, m_sig, is_abs, is_call = member
+                if is_abs or not is_call:
+                    continue
+                if not is_non_dunder_method(m_name):
+                    continue
+                params = _parse_signature_param_names(m_sig)
+                if not params:
+                    continue
+                eligible.append((m_name, m_sig, digest_map.get(m_name, "")))
+                groups[(m_name, params)].append((cls_rec, m_name))
+            if eligible:
+                class_entries.append(
+                    (
+                        cls_rec.fqn,
+                        cls_rec.local_qualname,
+                        cls_rec.owner_module,
+                        cls_rec.line_span[1] - cls_rec.line_span[0],
+                        tuple(eligible),
+                    )
+                )
+
+    candidate_methods: set[str] = set()
+    candidate_scopes: set[str] = set()
+    for (m_name, _params), entries in groups.items():
+        if len(entries) < min_classes:
+            continue
+        if len({cls_rec.owner_module for cls_rec, _ in entries}) < 2:
+            continue
+        candidate_methods.add(m_name)
+        for cls_rec, _ in entries:
+            candidate_scopes.add(f"{cls_rec.fqn}.{m_name}")
+
+    scope_ops: dict[str, set[str]] = defaultdict(set)
+    if candidate_scopes:
+        for sites in index.call_sites_by_path.values():
+            for site in sites:
+                scope = site[3]
+                if scope in candidate_scopes:
+                    op = site[0]
+                    if op and op not in _PLUMBING_CALL_OPS:
+                        scope_ops[scope].add(op)
+
+    use_accesses = index.accesses_by_name(UseAccess) if candidate_methods else {}
+    method_consumers: list[tuple[str, tuple[tuple[str, str, str], ...]]] = []
+    for m_name in sorted(candidate_methods):
+        consumers = sorted(
+            (src_path, caller_scope, owner_hint)
+            for (
+                src_path,
+                _lineno,
+                caller_scope,
+                _mode,
+                owner_hint,
+                _loop_depth,
+                _recv_type,
+            ) in use_accesses.get(m_name, ())
+            if not subtrees or matches_subtrees(index.relpath(src_path), subtrees)
+        )
+        method_consumers.append((m_name, tuple(consumers)))
+
+    payload = (
+        index.class_hierarchy_digest(),
+        tuple(sorted(class_entries, key=lambda item: str(item[0]))),
+        tuple((scope, tuple(sorted(scope_ops.get(scope, ())))) for scope in sorted(candidate_scopes)),
+        tuple(method_consumers),
+    )
+    return hashlib.blake2s(
+        pickle.dumps(payload, protocol=pickle.HIGHEST_PROTOCOL),
+        digest_size=16,
+    ).hexdigest()
 
 
 def _find_parallel_method_contracts(
