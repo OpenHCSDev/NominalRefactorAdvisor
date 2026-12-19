@@ -4461,12 +4461,19 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
                 )
         return ()
 
-    def _dataclass_fields_with_owners(
-        self, mro: DeclarationMroType[CompactIndexedClass]
-    ) -> dict[str, tuple[str, CompactDataclassFieldDeclaration]]:
-        """The `__dataclass_fields__` a class with this MRO reads, paired with each
-        field's declaring class symbol, as `dataclasses` builds it."""
+    @cached_property
+    def _dataclass_fields_with_owners_cache(
+        self,
+    ) -> dict[str, tuple[tuple[str, tuple[str, CompactDataclassFieldDeclaration]], ...]]:
+        return {}
 
+    def _cached_dataclass_fields_with_owners(
+        self, mro: DeclarationMroType[CompactIndexedClass]
+    ) -> tuple[tuple[str, tuple[str, CompactDataclassFieldDeclaration]], ...]:
+        cache_key = mro.declaration.symbol
+        cached = self._dataclass_fields_with_owners_cache.get(cache_key)
+        if cached is not None:
+            return cached
         owner = next(
             (
                 entry
@@ -4476,22 +4483,39 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
             None,
         )
         if owner is None:
-            return {}
+            self._dataclass_fields_with_owners_cache[cache_key] = ()
+            return ()
+        owner_symbol = owner.declaration.symbol
+        if owner_symbol != cache_key:
+            owner_cached = self._dataclass_fields_with_owners_cache.get(owner_symbol)
+            if owner_cached is not None:
+                self._dataclass_fields_with_owners_cache[cache_key] = owner_cached
+                return owner_cached
         declaration = owner.declaration.dataclass_declaration.require_standard(
-            f"`{owner.declaration.symbol}` is no standard dataclass"
+            f"`{owner_symbol}` is no standard dataclass"
         )
         for failure in declaration.failures:
             if failure.violation.hides_fields:
                 raise ValueError(
-                    f"`{owner.declaration.symbol}`'s fields are not in its source: "
+                    f"`{owner_symbol}`'s fields are not in its source: "
                     f"{failure.violation.explanation}"
                 )
         fields: dict[str, tuple[str, CompactDataclassFieldDeclaration]] = {}
         for base in reversed(owner.declared_base_entries):
-            fields.update(self._dataclass_fields_with_owners(base))
-        owner_symbol = owner.declaration.symbol
+            fields.update(self._cached_dataclass_fields_with_owners(base))
         fields.update((field.name, (owner_symbol, field)) for field in declaration.fields)
-        return fields
+        result = tuple(fields.items())
+        self._dataclass_fields_with_owners_cache[owner_symbol] = result
+        self._dataclass_fields_with_owners_cache[cache_key] = result
+        return result
+
+    def _dataclass_fields_with_owners(
+        self, mro: DeclarationMroType[CompactIndexedClass]
+    ) -> dict[str, tuple[str, CompactDataclassFieldDeclaration]]:
+        """The `__dataclass_fields__` a class with this MRO reads, paired with each
+        field's declaring class symbol, as `dataclasses` builds it."""
+
+        return dict(self._cached_dataclass_fields_with_owners(mro))
 
     def dataclass_fields(
         self, mro: DeclarationMroType[CompactIndexedClass]

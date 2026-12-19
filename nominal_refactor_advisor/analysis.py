@@ -217,6 +217,7 @@ def _collect_missing_module_families(
 _PREWARM_TRIM_INTERVAL = 128
 _PREWARM_FORK_WAVE_SIZE = 128
 _WORKER_TRANSIENT_AST_MODULE_LIMIT = 128
+_MID_JOB_GEN1_GC_RSS_DELTA_BYTES = 16 * 1024 * 1024
 _MID_JOB_FULL_GC_RSS_DELTA_BYTES = 48 * 1024 * 1024
 
 
@@ -231,16 +232,20 @@ def _current_process_rss_bytes() -> int | None:
 
 
 class _MidJobGcBudget:
-    """Throttle full gen-2 GC inside detector loops while preserving peak-RSS bounds."""
+    """Throttle mid-loop GC inside detector loops while preserving peak-RSS bounds."""
 
     def __init__(self) -> None:
-        self._last_full_gc_rss = _current_process_rss_bytes()
+        initial_rss = _current_process_rss_bytes()
+        self._last_reclaim_rss = initial_rss
+        self._last_full_gc_rss = initial_rss
 
     def reclaim(self, *, force_full: bool = False) -> None:
         if force_full:
             gc.collect()
             release_process_heap_pages()
-            self._last_full_gc_rss = _current_process_rss_bytes()
+            post_rss = _current_process_rss_bytes()
+            self._last_reclaim_rss = post_rss
+            self._last_full_gc_rss = post_rss
             return
         gc.collect(1)
         current_rss = _current_process_rss_bytes()
@@ -251,6 +256,22 @@ class _MidJobGcBudget:
             gc.collect()
             self._last_full_gc_rss = _current_process_rss_bytes()
         release_process_heap_pages()
+        self._last_reclaim_rss = current_rss
+
+    def _rss_growth_below(self, limit_bytes: int) -> bool:
+        current_rss = _current_process_rss_bytes()
+        if current_rss is None or self._last_reclaim_rss is None:
+            return False
+        return current_rss - self._last_reclaim_rss < limit_bytes
+
+    def reclaim_if_rss_grew(
+        self,
+        *,
+        min_delta_bytes: int = _MID_JOB_GEN1_GC_RSS_DELTA_BYTES,
+    ) -> None:
+        if self._rss_growth_below(min_delta_bytes):
+            return
+        self.reclaim()
 
 
 def _trim_worker_transient_ast_caches(
@@ -6519,16 +6540,16 @@ class IncrementalAnalysisCacheResolver:
                                 for family in retiring:
                                     module.release_family_batch(family)
                             ScanCache.evict_for_families(retiring)
-                        if large_repo and (
-                            bool(retiring)
-                            or _trim_worker_transient_ast_caches(self._modules.modules)
-                        ):
-                            serial_focused_gc.reclaim()
-                    if large_repo and _trim_worker_transient_ast_caches(
-                        self._modules.modules,
-                        min_parsed_modules=1,
-                    ):
-                        serial_focused_gc.reclaim(force_full=True)
+                        if large_repo:
+                            if _trim_worker_transient_ast_caches(self._modules.modules):
+                                serial_focused_gc.reclaim()
+                            elif retiring:
+                                serial_focused_gc.reclaim_if_rss_grew()
+                    if large_repo:
+                        _trim_worker_transient_ast_caches(
+                            self._modules.modules,
+                            min_parsed_modules=1,
+                        )
                 _run_serial_focused()
                 focused_results.extend(serial_results)
             self._family_projection_signatures.clear_misses()
@@ -7307,20 +7328,21 @@ class IncrementalAnalysisCacheResolver:
                         for module in self._modules.modules:
                             module.release_family_batch(family)
                     ScanCache.evict_for_families(retired)
-                if len(self._modules.modules) >= 128 and (
-                    retired
-                    or _trim_worker_transient_ast_caches(self._modules.modules)
-                ):
-                    _trim_worker_transient_ast_caches(
-                        self._modules.modules,
-                        min_parsed_modules=1,
-                    )
-                    ctx_serial_gc.reclaim()
-            if len(self._modules.modules) >= 128 and _trim_worker_transient_ast_caches(
-                self._modules.modules,
-                min_parsed_modules=1,
-            ):
-                ctx_serial_gc.reclaim(force_full=True)
+                if len(self._modules.modules) >= 128:
+                    trimmed_asts = _trim_worker_transient_ast_caches(self._modules.modules)
+                    if trimmed_asts:
+                        ctx_serial_gc.reclaim()
+                    elif retired:
+                        _trim_worker_transient_ast_caches(
+                            self._modules.modules,
+                            min_parsed_modules=1,
+                        )
+                        ctx_serial_gc.reclaim_if_rss_grew()
+            if len(self._modules.modules) >= 128:
+                _trim_worker_transient_ast_caches(
+                    self._modules.modules,
+                    min_parsed_modules=1,
+                )
 
         for entry in serial_entries:
             ExecutionCancelToken.check("contextual_global_serial")
