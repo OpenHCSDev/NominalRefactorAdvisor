@@ -6060,15 +6060,6 @@ class IncrementalAnalysisCacheResolver:
         if not detector_types:
             return IncrementalAnalysisResult([], Miss)
 
-        self._family_projection_signatures.preload_families(
-            [
-                family
-                for detector_type in detector_types
-                if (det_id := detector_type.effective_detector_id()) is None
-                or det_id not in self._carried_detector_findings
-                for family in detector_type.compact_projection_families()
-            ]
-        )
         findings: list[RefactorFinding] = []
         hit_count = 0
         missing_detector_types: list[type[IssueDetector]] = []
@@ -6090,6 +6081,7 @@ class IncrementalAnalysisCacheResolver:
         has_report_filter = (
             self._report_scope is not None and self._report_scope.has_report_filter
         )
+        local_modules = self._local_detector_modules() if has_report_filter else None
         context_signature = unfocused_context_signature
         if has_report_filter:
             assert self._report_scope is not None
@@ -6097,11 +6089,23 @@ class IncrementalAnalysisCacheResolver:
                 unfocused_context_signature
             )
         presentation_roots = self._cache_identity.presentation_roots
+        exact_misses: list[
+            tuple[
+                type[IssueDetector],
+                GlobalDetectorAnalysisCacheIdentity,
+                GlobalDetectorAnalysisCacheIdentity | None,
+            ]
+        ] = []
         for detector_type in detector_types:
             det_id = detector_type.effective_detector_id()
             if det_id is not None and det_id in self._carried_detector_findings:
                 hit_count += 1
                 findings.extend(self._carried_detector_findings[det_id])
+                continue
+            if local_modules is not None and not detector_type.report_scope_can_promote(
+                local_modules, self._config
+            ):
+                # Provably empty in the selected report scope; do not write unfocused shards.
                 continue
             unfocused_identity: GlobalDetectorAnalysisCacheIdentity | None = None
             if has_report_filter and detector_type.allows_unfocused_global_shard():
@@ -6127,6 +6131,17 @@ class IncrementalAnalysisCacheResolver:
                 hit_count += 1
                 findings.extend(cache_lookup.findings)
                 continue
+            exact_misses.append((detector_type, identity, unfocused_identity))
+
+        if exact_misses:
+            self._family_projection_signatures.preload_families(
+                [
+                    family
+                    for detector_type, _, _ in exact_misses
+                    for family in detector_type.compact_projection_families()
+                ]
+            )
+        for detector_type, identity, unfocused_identity in exact_misses:
             if has_report_filter and detector_type.allows_unfocused_global_shard():
                 unfocused_projection_identity = self._projection_cache_identity(
                     detector_type,
@@ -6725,22 +6740,22 @@ class IncrementalAnalysisCacheResolver:
         if not detector_types:
             return IncrementalAnalysisResult([], Miss)
 
-        self._family_projection_signatures.preload_families(
-            [
-                family
-                for detector_type in detector_types
-                if (det_id := detector_type.effective_detector_id()) is None
-                or det_id not in self._carried_detector_findings
-                for family in detector_type.compact_projection_families()
-            ]
-        )
         findings: list[RefactorFinding] = []
         hit_count = 0
         has_report_filter = (
             self._report_scope is not None and self._report_scope.has_report_filter
         )
-        local_modules = self._local_detector_modules()
+        local_modules = self._local_detector_modules() if has_report_filter else None
         missing_entries: list[_MissingContextualGlobalDetector] = []
+        exact_misses: list[
+            tuple[
+                type[IssueDetector],
+                GlobalDetectorAnalysisCacheIdentity,
+                bool,
+                bool,
+                bool,
+            ]
+        ] = []
         for detector_type in detector_types:
             det_id = detector_type.effective_detector_id()
             if det_id is not None and det_id in self._carried_detector_findings:
@@ -6755,6 +6770,11 @@ class IncrementalAnalysisCacheResolver:
                     f"{detector_type.__name__} declares contextual-global caching "
                     "without inheriting ContextualGlobalCacheContract"
                 )
+            if local_modules is not None and not detector_type.report_scope_can_promote(
+                local_modules, self._config
+            ):
+                # This proves only the selected report empty, not the full cache shard.
+                continue
             semantic_detector = detector_type().uses_semantic_descent_graph()
             # A repository semantic-source token is an exact, conservative
             # identity for every contextual-global detector.  Resolve the cache
@@ -6793,6 +6813,47 @@ class IncrementalAnalysisCacheResolver:
                         )
                     )
                     continue
+                context_signature = self._report_scope.focused_context_signature(
+                    context_signature
+                )
+            identity = GlobalDetectorAnalysisCacheIdentity.from_global_context(
+                self._config,
+                detector_type,
+                context_signature,
+                self._cache_identity.presentation_roots,
+            )
+            cache_lookup = self._analysis_cache.load(identity)
+            if cache_lookup.status.is_hit:
+                hit_count += 1
+                findings.extend(cache_lookup.findings)
+                continue
+            exact_misses.append(
+                (
+                    detector_type,
+                    identity,
+                    semantic_detector,
+                    focused_semantic_detector,
+                    focused_scope_detector,
+                )
+            )
+
+        if exact_misses:
+            self._family_projection_signatures.preload_families(
+                [
+                    family
+                    for detector_type, _, _, _, _ in exact_misses
+                    for family in detector_type.compact_projection_families()
+                ]
+            )
+        for (
+            detector_type,
+            identity,
+            semantic_detector,
+            focused_semantic_detector,
+            focused_scope_detector,
+        ) in exact_misses:
+            if focused_semantic_detector or focused_scope_detector:
+                assert self._report_scope is not None
                 unfocused_projection_identity = self._projection_cache_identity(
                     detector_type,
                     has_report_filter=False,
@@ -6819,25 +6880,6 @@ class IncrementalAnalysisCacheResolver:
                             )
                         )
                         continue
-                context_signature = self._report_scope.focused_context_signature(
-                    context_signature
-                )
-            identity = GlobalDetectorAnalysisCacheIdentity.from_global_context(
-                self._config,
-                detector_type,
-                context_signature,
-                self._cache_identity.presentation_roots,
-            )
-            cache_lookup = self._analysis_cache.load(identity)
-            if cache_lookup.status.is_hit:
-                hit_count += 1
-                findings.extend(cache_lookup.findings)
-                continue
-            if has_report_filter and not detector_type.report_scope_can_promote(
-                local_modules, self._config
-            ):
-                # This proves only the selected report empty, not the full cache shard.
-                continue
             if focused_scope_detector:
                 focused_projection_identity = self._focused_projection_cache_identity(
                     detector_type

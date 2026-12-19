@@ -6133,6 +6133,22 @@ def _diff_baseline_store_root_keys(commit_key: DiffCommitBaselineKey, report_roo
     )
 
 
+def _diff_baseline_store_load_whole_commit(
+    analysis_cache_dirs: Sequence[Path],
+    commit_key: DiffCommitBaselineKey,
+) -> tuple[RefactorFinding, ...] | None:
+    whole_key = DiffRootBaselineKey(commit=commit_key, report_root=None)
+    in_memory = ResultReuse.baselines.peek_many((whole_key,))
+    if whole_key in in_memory:
+        return in_memory[whole_key]
+    for cache_dir in analysis_cache_dirs:
+        loaded = diff_baseline_store_load(cache_dir, whole_key)
+        if loaded is not None:
+            ResultReuse.baselines.absorb(((cast(ReuseKey[object], whole_key), loaded),))
+            return loaded
+    return None
+
+
 def diff_baseline_store_peek_cached_roots(analysis_cache_dirs: tuple[Path, ...], commit_key: DiffCommitBaselineKey, report_roots: Sequence[str | None]) -> tuple[RefactorFinding, ...] | None:
     """Return cached baseline findings if every requested root is already in RAM or on disk."""
     root_keys = _diff_baseline_store_root_keys(commit_key, report_roots)
@@ -6143,6 +6159,18 @@ def diff_baseline_store_peek_cached_roots(analysis_cache_dirs: tuple[Path, ...],
         recalled
     )
     disk_hits: list[tuple[ReuseKey[object], object]] = []
+    whole_commit_checked = False
+    whole_commit_findings: tuple[RefactorFinding, ...] | None = None
+
+    def load_whole_commit() -> tuple[RefactorFinding, ...] | None:
+        nonlocal whole_commit_checked, whole_commit_findings
+        if not whole_commit_checked:
+            whole_commit_findings = _diff_baseline_store_load_whole_commit(
+                analysis_cache_dirs, commit_key
+            )
+            whole_commit_checked = True
+        return whole_commit_findings
+
     for key in root_keys:
         if key in resolved:
             continue
@@ -6150,6 +6178,8 @@ def diff_baseline_store_peek_cached_roots(analysis_cache_dirs: tuple[Path, ...],
             (loaded for cache_dir in analysis_cache_dirs if (loaded := diff_baseline_store_load(cache_dir, key)) is not None),
             None,
         )
+        if persisted is None:
+            persisted = key.resolve_from_whole_commit(load_whole_commit)
         if persisted is None:
             return None
         resolved[key] = persisted
@@ -6181,6 +6211,30 @@ def diff_baseline_store_recall_roots(analysis_cache_dir: Path | None, commit_key
                 resolved[key] = persisted
             else:
                 still_missing.append(key)
+        if still_missing:
+            whole_commit_checked = False
+            whole_commit_findings: tuple[RefactorFinding, ...] | None = None
+
+            def load_whole_commit() -> tuple[RefactorFinding, ...] | None:
+                nonlocal whole_commit_checked, whole_commit_findings
+                if not whole_commit_checked:
+                    cache_dirs = () if analysis_cache_dir is None else (analysis_cache_dir,)
+                    whole_commit_findings = _diff_baseline_store_load_whole_commit(
+                        cache_dirs, commit_key
+                    )
+                    whole_commit_checked = True
+                return whole_commit_findings
+
+            remaining: list[DiffRootBaselineKey] = []
+            for key in still_missing:
+                sliced = key.resolve_from_whole_commit(load_whole_commit)
+                if sliced is None:
+                    remaining.append(key)
+                    continue
+                if analysis_cache_dir is not None:
+                    diff_baseline_store_store(analysis_cache_dir, key, sliced)
+                resolved[key] = sliced
+            still_missing = remaining
         if still_missing:
             computed = compute_missing(tuple(key.report_root for key in still_missing))
             for key in still_missing:
