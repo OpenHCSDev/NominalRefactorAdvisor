@@ -66,6 +66,7 @@ from nominal_refactor_advisor.refactors.hollow_enum_collapse import (
 )
 from nominal_refactor_advisor.refactors.classitis_codemods import (
     is_stateful_thin_leaf_enum_candidate_ast,
+    partition_stateful_thin_leaf_candidates_ast,
     select_schema_superset_dto_pairs,
 )
 from nominal_refactor_advisor.refactors.horizontal_collapse import (
@@ -450,8 +451,12 @@ class StatefulLeafEnumCollapseRow(ClassCollapseRow):
 
     target_specs: tuple[str, ...]
     subclass_count: int
+    total_subclass_count: int = 0
+    executable: bool = True
 
     def chain_step(self) -> tuple[str, ...]:
+        if not self.executable:
+            return ()
         return ("collapse-stateful-leaves-to-enum", self.file_path, self.local_qualname)
 
 
@@ -2978,13 +2983,15 @@ def _find_stateful_leaf_enum_collapses(
                 break
             anc_rec = index.classes_by_fqn.get(anc_fqn)
             if anc_rec is not None:
-                if any(
+                anc_is_df = anc_rec.short_name == DeclaredFamily.__name__ or any(
+                    rb.rsplit(".", 1)[-1] == DeclaredFamily.__name__ for rb in anc_rec.raw_bases
+                )
+                if anc_is_df:
+                    uses_df = True
+                elif any(
                     m[0] in ("__init_subclass__", *(_REGISTRATION_AUTHORITY_MEMBERS)) and m[5]
                     for m in anc_rec.members
                 ):
-                    blocked_anc = True
-                    break
-                if anc_rec.short_name in subclasses_dunder_receivers or anc_rec.fqn in subclasses_dunder_receivers:
                     blocked_anc = True
                     break
                 for raw_base in anc_rec.raw_bases:
@@ -2998,9 +3005,7 @@ def _find_stateful_leaf_enum_collapses(
                     break
         if blocked_anc:
             continue
-        if uses_df and base_rec.short_name in df_api_receivers:
-            continue
-        if base_rec.short_name in subclasses_dunder_receivers or base_rec.fqn in subclasses_dunder_receivers:
+        if base_rec.fqn in subclasses_dunder_receivers or base_rec.short_name in subclasses_dunder_receivers:
             continue
         direct_subs = sorted(
             index.direct_subclasses.get(base_rec.fqn, ()),
@@ -3008,20 +3013,20 @@ def _find_stateful_leaf_enum_collapses(
         )
         if len(direct_subs) < 2:
             continue
-        leaf_recs: list[QueryClassRecord] = []
-        all_leaves_ok = True
+        base_uses_df_api = uses_df and (
+            base_rec.short_name in df_api_receivers or base_rec.fqn in df_api_receivers
+        )
+        candidate_recs: list[QueryClassRecord] = []
+        has_df_api_leaf = False
         for sub_rec in direct_subs:
             if index.direct_subclasses.get(sub_rec.fqn):
-                all_leaves_ok = False
-                break
-            if sub_rec.fqn in sibling_used_fqns or sub_rec.short_name in sibling_used_names:
-                all_leaves_ok = False
-                break
+                continue
+            if sub_rec.fqn in sibling_used_fqns:
+                continue
             if uses_df and sub_rec.short_name in df_api_receivers:
-                all_leaves_ok = False
-                break
-            leaf_recs.append(sub_rec)
-        if not all_leaves_ok or len(leaf_recs) < 2:
+                has_df_api_leaf = True
+            candidate_recs.append(sub_rec)
+        if len(candidate_recs) < 2:
             continue
 
         base_abs = str(index.module_source_path(base_rec.owner_module))
@@ -3029,19 +3034,37 @@ def _find_stateful_leaf_enum_collapses(
         base_node = base_nodes.get(base_rec.start_line)
         if base_node is None:
             continue
+        loaded_recs: list[QueryClassRecord] = []
         leaf_pairs: list[tuple[ast.ClassDef, str]] = []
-        for sub_rec in leaf_recs:
+        for sub_rec in candidate_recs:
             sub_abs = str(index.module_source_path(sub_rec.owner_module))
             sub_src, sub_nodes = _load_class_nodes_by_line(Path(sub_abs), ast_cache)
             sub_node = sub_nodes.get(sub_rec.start_line)
             if sub_node is None:
-                all_leaves_ok = False
-                break
+                continue
+            loaded_recs.append(sub_rec)
             leaf_pairs.append((sub_node, sub_src))
-        if not all_leaves_ok:
+        qualifying_indices, has_trivial_methods = partition_stateful_thin_leaf_candidates_ast(
+            base_node, base_src, leaf_pairs
+        )
+        if len(qualifying_indices) < 2:
             continue
-        if not is_stateful_thin_leaf_enum_candidate_ast(base_node, base_src, leaf_pairs):
-            continue
+        leaf_recs = [loaded_recs[i] for i in qualifying_indices]
+        is_full_family = len(leaf_recs) == len(direct_subs)
+        uses_df_api = base_uses_df_api or has_df_api_leaf
+        is_executable = is_full_family and not (has_trivial_methods or uses_df_api)
+        if is_executable:
+            cmd = (
+                f"nra codemod collapse-stateful-leaves-to-enum --root {index.root} "
+                f"{base_rel} {base_rec.local_qualname}"
+            )
+        else:
+            retained = len(direct_subs) - len(leaf_recs)
+            suffix = f" (retaining {retained} rich/external subclass(es))" if retained else ""
+            cmd = (
+                f"# [needs design] collapse {len(leaf_recs)}/{len(direct_subs)} thin leaves under "
+                f"{base_rec.local_qualname} into Enum-tagged owner{suffix}"
+            )
 
         target_specs = tuple(
             f"{index.module_source_path(sub.owner_module)}:{sub.local_qualname}"
@@ -3056,12 +3079,11 @@ def _find_stateful_leaf_enum_collapses(
                 cls_fqn=base_rec.fqn,
                 local_qualname=base_rec.local_qualname,
                 file_path=base_abs,
-                command=(
-                    f"nra codemod collapse-stateful-leaves-to-enum --root {index.root} "
-                    f"{base_rel} {base_rec.local_qualname}"
-                ),
+                command=cmd,
                 target_specs=target_specs,
                 subclass_count=len(leaf_recs),
+                total_subclass_count=len(direct_subs),
+                executable=is_executable,
             )
         )
     rows.sort(key=lambda row: (row.net_classes, row.estimated_net_loc, row.cls_fqn))
@@ -6061,7 +6083,10 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         suppressed_motif_count = 0
         pure_forwarders: list[PureForwarderRow] = []
         shared_member_hoists = []
-        dto_overlaps: list[DtoOverlapCluster] = []
+        dto_overlaps = timer.measure(
+            "dto_overlaps",
+            lambda: find_dto_overlap_clusters(index, subtrees, target_filter=""),
+        )
         converter_chains: list[ConverterChainRow] = []
         parallel_class_merges: list[ParallelClassMergeRow] = []
         bypasses: list[BypassRoot] = []
@@ -6141,7 +6166,6 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 )
                 if block.estimated_net_loc <= -6
             ]
-            dto_overlaps = timer.measure("dto_overlaps", lambda: find_dto_overlap_clusters(index, subtrees, target_filter=""))
             converter_chains = timer.measure("converter_chains", lambda: find_converter_chains(index, subtrees, target_filter=""))
             parallel_class_merges = timer.measure("parallel_class_merges", lambda: _find_parallel_class_merges(index, subtrees, siblings, dto_overlaps, converter_chains))
             bypasses, family_generators = timer.measure("family_tax_and_bypasses", lambda: _collect_family_tax_and_bypasses(index, subtrees))
@@ -6529,14 +6553,21 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             sib_refs, sib_repos = sibling_catalog.for_class(
                 sl.cls_fqn, sl.local_qualname.rsplit(".", 1)[-1]
             )
+            total_subs = sl.total_subclass_count or sl.subclass_count
+            subset_label = (
+                f"{sl.subclass_count} dataclass leaves"
+                if sl.subclass_count == total_subs
+                else f"{sl.subclass_count}/{total_subs} thin leaves"
+            )
             _add_collapse(
                 "collapse_stateful_leaves_to_enum",
                 sl.local_qualname,
                 sl.location,
                 sl.estimated_net_loc,
                 sl.net_classes,
-                f"stateful thin-leaf hierarchy ({sl.subclass_count} dataclass leaves -> parameterized owner + Enum tag)",
+                f"stateful thin-leaf hierarchy ({subset_label} -> parameterized owner + Enum tag)",
                 sl.command,
+                executable=sl.executable,
                 sibling_refs=sib_refs,
                 sibling_repos=sib_repos,
             )
