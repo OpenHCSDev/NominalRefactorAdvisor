@@ -1529,6 +1529,9 @@ class _HeadClassFamilyIndexHolder:
             )
         return self._built[0]
 
+    def release(self) -> None:
+        self._built = ()
+
 
 def _has_touched_non_test_class(
     head_modules: ParsedModuleSet,
@@ -5944,6 +5947,54 @@ def run_diff_base_analysis(
                         stratum_graph=DeclaredRoot.stratum_graph_for(repo_root),
                     )
                 )
+                next_related_batch = _build_next_related_unedited_batch(
+                    unchanged_findings=unchanged_findings,
+                    gone_findings=gone_findings,
+                    changed_files=changed_files,
+                    touched_family_contexts=touched_family_contexts,
+                    head_import_graph=head_import_graph,
+                    repo_root=repo_root,
+                )
+                co_relocation_clusters = compute_co_relocation_clusters(
+                    head_import_graph=head_import_graph,
+                    base_import_graph=base_import_graph,
+                    repo_root=repo_root,
+                    changed_files=changed_files,
+                )
+                seam_growth_comparisons = compute_seam_growth_comparisons(
+                    head_modules=head_modules,
+                    base_modules=base_modules,
+                    head_import_graph=head_import_graph,
+                    base_import_graph=base_import_graph,
+                    repo_root=repo_root,
+                    changed_files=changed_files,
+                )
+                # Shed baseline/detector caches and transient ASTs before recipe proving
+                # so `_build_diff_refactor_frontier` does not stack onto the diff heap.
+                for module in (*head_modules, *base_modules):
+                    module.release_transient_ast_caches()
+                head_class_index_holder.release()
+                del base_import_graph, head_import_graph
+                ScanCache.clear_active()
+                ResidentRepoStore.trim_post_job()
+                gc.collect()
+                release_process_heap_pages()
+
+                diff_frontier = _build_diff_refactor_frontier(
+                    (*new_findings, *partial_class_survivors, *touched_symbol_existing),
+                    repo_root,
+                    head_modules=head_modules,
+                    query_index=head_query_index,
+                    analysis_cache_dir=head_analysis_cache_dir,
+                    prove_recipes=effective_prove_recipes,
+                )
+                for module in head_modules:
+                    module.release_transient_ast_caches()
+                ScanCache.clear_active()
+                ResidentRepoStore.trim_post_job()
+                gc.collect()
+                release_process_heap_pages()
+
                 return DiffBaseReport(
                     base_ref=base_ref,
                     base_commit=base_commit,
@@ -5964,41 +6015,13 @@ def run_diff_base_analysis(
                     omitted_changed_files=diff_scope.omitted_changed_files,
                     partial_class_survivors=partial_class_survivors,
                     unrelated_class_survivor_count=unrelated_class_survivor_count,
-                    next_related_batch=_build_next_related_unedited_batch(
-                        unchanged_findings=unchanged_findings,
-                        gone_findings=gone_findings,
-                        changed_files=changed_files,
-                        touched_family_contexts=touched_family_contexts,
-                        head_import_graph=head_import_graph,
-                        repo_root=repo_root,
-                    ),
-                    co_relocation_clusters=compute_co_relocation_clusters(
-                        head_import_graph=head_import_graph,
-                        base_import_graph=base_import_graph,
-                        repo_root=repo_root,
-                        changed_files=changed_files,
-                    ),
+                    next_related_batch=next_related_batch,
+                    co_relocation_clusters=co_relocation_clusters,
                     clean_sibling_clusters=proactive_clean_clusters,
                     transitive_taint_reports=proactive_taint_reports,
-                    seam_growth_comparisons=compute_seam_growth_comparisons(
-                        head_modules=head_modules,
-                        base_modules=base_modules,
-                        head_import_graph=head_import_graph,
-                        base_import_graph=base_import_graph,
-                        repo_root=repo_root,
-                        changed_files=changed_files,
-                    ),
-                unlocked_cascade_findings=unlocked_cascade_findings,
-                    refactor_frontier=(
-                        diff_frontier := _build_diff_refactor_frontier(
-                            (*new_findings, *partial_class_survivors, *touched_symbol_existing),
-                            repo_root,
-                            head_modules=head_modules,
-                            query_index=head_query_index,
-                            analysis_cache_dir=head_analysis_cache_dir,
-                            prove_recipes=effective_prove_recipes,
-                        )
-                    ),
+                    seam_growth_comparisons=seam_growth_comparisons,
+                    unlocked_cascade_findings=unlocked_cascade_findings,
+                    refactor_frontier=diff_frontier,
                     autofix_coverage=_compute_autofix_plan_coverage(
                         gone_findings=gone_findings,
                         remaining_findings=(*unchanged_findings, *new_findings),

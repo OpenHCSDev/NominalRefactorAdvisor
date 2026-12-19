@@ -128,6 +128,16 @@ class ScanCache:
         return evicted
 
     @classmethod
+    def clear_active(cls) -> int:
+        """Drop all cached function tables from the active `ScanCache` scope."""
+        active = cls._active.get()
+        if active is None:
+            return 0
+        count = len(active._functions)
+        active._functions.clear()
+        return count
+
+    @classmethod
     @contextmanager
     def scope(cls) -> Iterator[None]:
         if cls._active.get() is not None:
