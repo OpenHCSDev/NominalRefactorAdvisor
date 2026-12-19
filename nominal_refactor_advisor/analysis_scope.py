@@ -153,6 +153,15 @@ _INVOCATION_SCOPE: ContextVar[InvocationScope] = ContextVar(
 
 
 @dataclass(frozen=True)
+class UncoveredContextRoot:
+    """One enclosing or sibling context root omitted from `analysis_roots`, with provenance."""
+
+    root: Path
+    relation: str
+    triggered_by: tuple[Path, ...]
+
+
+@dataclass(frozen=True)
 class AnalysisPathScope:
     """Resolve global analysis roots and optional focused reporting roots."""
 
@@ -265,21 +274,48 @@ class AnalysisPathScope:
     def has_report_filter(self) -> bool:
         return bool(self.report_roots)
 
-    def uncovered_context_roots(self) -> tuple[Path, ...]:
-        """Enclosing package/context roots not covered by `analysis_roots`."""
+    def uncovered_context_root_details(self) -> tuple[UncoveredContextRoot, ...]:
+        """Enclosing/sibling context roots not covered by `analysis_roots`, with provenance."""
         inputs = PythonModuleInputs.current()
-        context_roots = AnalysisContextRootResolver(self.analysis_roots).context_roots()
+        resolver = AnalysisContextRootResolver(self.analysis_roots)
         selection = ReportRootSelection(
             tuple(
                 ReportRoot.for_path(inputs.normalized_path(root))
                 for root in self.analysis_roots
             )
         )
+        origins_by_root: dict[Path, list[Path]] = {}
+        relations_by_root: dict[Path, str] = {}
+        ordered_roots: list[Path] = []
+        for source_root in self.analysis_roots:
+            enclosing_root = resolver.context_root_for_path(source_root)
+            for ctx_root in resolver.context_roots_for_path(
+                source_root,
+                include_tests=resolver.include_tests,
+            ):
+                if ctx_root not in origins_by_root:
+                    origins_by_root[ctx_root] = []
+                    ordered_roots.append(ctx_root)
+                if source_root not in origins_by_root[ctx_root]:
+                    origins_by_root[ctx_root].append(source_root)
+                if ctx_root == enclosing_root:
+                    relations_by_root[ctx_root] = "enclosing_package"
+                else:
+                    relations_by_root.setdefault(ctx_root, "sibling_package")
+        deduped = resolver._dedupe(ordered_roots)
         return tuple(
-            ctx_root
-            for ctx_root in context_roots
+            UncoveredContextRoot(
+                root=ctx_root,
+                relation=relations_by_root.get(ctx_root, "sibling_package"),
+                triggered_by=tuple(origins_by_root.get(ctx_root, ())),
+            )
+            for ctx_root in deduped
             if not selection.includes(inputs.normalized_path(ctx_root))
         )
+
+    def uncovered_context_roots(self) -> tuple[Path, ...]:
+        """Enclosing package/context roots not covered by `analysis_roots`."""
+        return tuple(item.root for item in self.uncovered_context_root_details())
 
     def filter_findings(
         self,
@@ -625,11 +661,41 @@ class AnalysisContextRootResolver:
                 continue
             if (child / ".git").exists():
                 continue
+            if cls._is_src_layout_container(child, container=container, repo_root=repo_root):
+                siblings.extend(
+                    cls._discover_container_siblings(
+                        child,
+                        skip=skip,
+                        repo_root=repo_root,
+                        include_tests=include_tests,
+                    )
+                )
+                continue
             if (child / PACKAGE_INIT_FILE_NAME).is_file() or find_cfg.includes(name):
                 siblings.append(child)
             elif name.isidentifier() and _contains_python_sources(child):
                 siblings.append(child)
         return siblings
+
+    @staticmethod
+    def _is_src_layout_container(
+        child: Path,
+        *,
+        container: Path,
+        repo_root: Path,
+    ) -> bool:
+        """Whether `child` is a PEP-517 `src/` package container rather than a Python package."""
+        if container != repo_root or child.name != "src":
+            return False
+        if (child / PACKAGE_INIT_FILE_NAME).is_file():
+            return False
+        try:
+            has_direct_py = any(
+                entry.is_file() and entry.suffix == ".py" for entry in child.iterdir()
+            )
+        except OSError:
+            return False
+        return not has_direct_py
 
     @classmethod
     def _sibling_package_roots(

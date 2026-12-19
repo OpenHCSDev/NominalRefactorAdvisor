@@ -2566,6 +2566,17 @@ class UnverifiedZeroCallerCandidate(DataclassJsonReport):
 
 
 @dataclass(frozen=True)
+class UncoveredContextRootDetail(DataclassJsonReport):
+    """Actionable provenance and `--with` flag for an uncovered context root."""
+
+    root: str
+    relation: str
+    triggered_by: tuple[str, ...]
+    suggested_with: str
+    reason: str
+
+
+@dataclass(frozen=True)
 class RelatedUneditedBatchCallout(DataclassJsonReport):
     """Largest remaining related batch outside the diff, rendered right beside `NEW: 0`."""
 
@@ -2777,6 +2788,7 @@ class DiffBaseReport(DataclassJsonReport):
     class_complete: ClassCompleteAuditReport | None = None
     unverified_zero_caller_candidates: tuple[UnverifiedZeroCallerCandidate, ...] = ()
     uncovered_context_roots: tuple[str, ...] = ()
+    uncovered_context_root_details: tuple[UncoveredContextRootDetail, ...] = ()
     compression_gate: CompressionGateVerdict | None = None
     cross_repo_net_loc: CrossRepoProdNetLoc | None = None
     autofix_coverage: AutoFixPlanCoverage | None = None
@@ -3045,6 +3057,12 @@ class DiffBaseReport(DataclassJsonReport):
         if self.unverified_zero_caller_candidates:
             scanned_n = self.unverified_zero_caller_candidates[0].scanned_module_count
             roots_label = ", ".join(f"`{root}`" for root in self.uncovered_context_roots)
+            with_flags = " ".join(
+                detail.suggested_with for detail in self.uncovered_context_root_details
+            )
+            verify_hint = (
+                f"pass `{with_flags}`" if with_flags else "pass `--context-root`"
+            )
             lines.append("")
             lines.append(
                 f"## UNVERIFIED ZERO-CALLER CHECK (partial scope: {scanned_n} scanned module(s))"
@@ -3053,10 +3071,12 @@ class DiffBaseReport(DataclassJsonReport):
                 f"Skipped `zero_caller_capability_method` gate because caller scope did not cover "
                 f"enclosing context root(s) {roots_label}:"
             )
+            for detail in self.uncovered_context_root_details:
+                lines.append(f"  - `{detail.root}`: {detail.reason}")
             for cand in self.unverified_zero_caller_candidates:
                 lines.append(
                     f"- `{cand.symbol}` (`{cand.location}`) — 0 callers in scanned subset; "
-                    f"run `nra query symbol {cand.symbol}` or pass `--context-root` to verify repo-wide callers."
+                    f"run `nra query symbol {cand.symbol}` or {verify_hint} to verify repo-wide callers."
                 )
         if self.class_complete is not None:
             lines.extend(self.class_complete.format_markdown_lines(frontier=self.refactor_frontier))
@@ -5831,7 +5851,8 @@ def run_diff_base_analysis(
                     )
                 )
                 StructuralProgress('Checking implementation adoption and factories').publish()
-                uncovered_roots = anchor_scope.uncovered_context_roots()
+                uncovered_root_entries = anchor_scope.uncovered_context_root_details()
+                uncovered_roots = tuple(entry.root for entry in uncovered_root_entries)
                 adoption_gate_findings, unverified_zero_callers = (
                     _newly_introduced_adoption_and_factory_findings(
                         head_modules,
@@ -5999,6 +6020,23 @@ def run_diff_base_analysis(
                     unverified_zero_caller_candidates=unverified_zero_callers,
                     uncovered_context_roots=tuple(
                         _relative_posix(str(root), repo_root) for root in uncovered_roots
+                    ),
+                    uncovered_context_root_details=tuple(
+                        UncoveredContextRootDetail(
+                            root=_relative_posix(str(entry.root), repo_root),
+                            relation=entry.relation,
+                            triggered_by=tuple(
+                                _relative_posix(str(src), repo_root)
+                                for src in entry.triggered_by
+                            ),
+                            suggested_with=f"--with {_relative_posix(str(entry.root), repo_root)}",
+                            reason=(
+                                f"{'enclosing package' if entry.relation == 'enclosing_package' else 'sibling package'} "
+                                f"of {', '.join(_relative_posix(str(src), repo_root) for src in entry.triggered_by)}; "
+                                f"pass `--with {_relative_posix(str(entry.root), repo_root)}`"
+                            ),
+                        )
+                        for entry in uncovered_root_entries
                     ),
                     inputs=DiffInputReceipt(
                         invocation=invocation, environment=environment,
