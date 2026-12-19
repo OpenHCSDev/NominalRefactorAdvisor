@@ -56,7 +56,9 @@ _ABC_META_MEMBERS = frozenset(
 )
 """Non-dunder members `abc.ABCMeta` provides on every `ABC` class object (e.g. `register`)."""
 
-_ABC_BASE_SIMPLE_NAMES = frozenset({"ABC", "ABCMeta"})
+_ABC_BASE_QUALIFIED_NAMES = frozenset(
+    f"{base.__module__}.{base.__qualname__}" for base in (ABC, ABCMeta)
+)
 
 _DYNAMIC_ATTRIBUTE_BAG_BASES = frozenset(
     {"argparse.Namespace", "types.SimpleNamespace"}
@@ -252,10 +254,12 @@ class _FamilyMembers:
     def lacks(self, member: str) -> bool:
         return not self.open_ended and member not in self.names
 
-    def read_coverage(self, member: str) -> ReadCoverage:
-        if member in self.names:
+    def read_coverage(
+        self, member: str, *, assigned: bool = False, dynamic: bool = False,
+    ) -> ReadCoverage:
+        if member in self.names or assigned:
             return DeclaredFamilyReadCoverage()
-        if self.open_ended:
+        if self.open_ended or dynamic:
             return OpenFamilyReadCoverage()
         return MissingFamilyReadCoverage()
 
@@ -410,7 +414,7 @@ class StaleReferences:
                 for ancestor in ancestry.qualified_names
             )
             if any(
-                ancestor.rsplit(".", 1)[-1] in _ABC_BASE_SIMPLE_NAMES
+                ancestor in _ABC_BASE_QUALIFIED_NAMES
                 for ancestor in ancestry.qualified_names
             ):
                 names |= _ABC_META_MEMBERS
@@ -431,15 +435,25 @@ class StaleReferences:
 
     def _family(self, receiver: str) -> _FamilyMembers:
         static = self._static_family(receiver)
-        if static.members.open_ended:
-            return static.members
         assigned_names = {
             name for cls in static.scanned for name in self._assigned.get(cls, ())
         }
         if not assigned_names:
             return static.members
         merged = static.members.names | assigned_names
-        return _FamilyMembers(merged, open_ended=bool(merged & _DYNAMIC_ATTRIBUTE_HOOKS))
+        return _FamilyMembers(
+            merged,
+            open_ended=static.members.open_ended or bool(merged & _DYNAMIC_ATTRIBUTE_HOOKS),
+        )
+
+    def _family_read_coverage(self, receiver: str, name: str) -> ReadCoverage:
+        """Combine static and per-name write evidence without copying a namespace per read."""
+        static = self._static_family(receiver)
+        return static.members.read_coverage(
+            name,
+            assigned=not static.scanned.isdisjoint(self._assigned_receivers_for_name(name)),
+            dynamic=self._has_dynamic_assigned_hook(static.scanned),
+        )
 
     def _assigned_receivers_for_name(self, name: str) -> frozenset[str]:
         """Resolve only the `WriteAccess` sites for `name`, avoiding a full-repo write scan."""
@@ -531,7 +545,7 @@ class StaleReferences:
                 if self._is_class_descriptor_member_read(hint, name):
                     coverage = DeclaredFamilyReadCoverage()
                 else:
-                    coverage = self.family(receiver).read_coverage(name)
+                    coverage = self._family_read_coverage(receiver, name)
                 mro = index.c3_mro(receiver)
             reads.append(MemberReadCoverage(
                 location=f"{index.relpath(path)}:{line}", scope=scope,
