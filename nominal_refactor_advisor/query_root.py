@@ -16,7 +16,10 @@ class _RootOption(argparse.Action):
         if not text:
             raise argparse.ArgumentError(self, 'a repository root must be a path')
         previous = getattr(namespace, self.dest, None)
-        if previous is not None and Path(previous).resolve() != Path(text).resolve():
+        if previous is not None and (
+            ExecutionWorkingDirectory.resolve(previous).resolve()
+            != ExecutionWorkingDirectory.resolve(text).resolve()
+        ):
             raise argparse.ArgumentError(self, f'conflicting repository roots: {previous!r} and {text!r}')
         setattr(namespace, self.dest, text)
 

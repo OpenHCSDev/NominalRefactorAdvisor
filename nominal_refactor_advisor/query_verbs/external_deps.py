@@ -4,6 +4,8 @@ import argparse
 from collections import defaultdict, deque
 from pathlib import Path
 
+from nominal_refactor_advisor.resident_store import ExecutionWorkingDirectory
+
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_root import resolve
 from nominal_refactor_advisor.query_verbs.base import UnscopedQueryVerb
@@ -40,7 +42,7 @@ class ExternalDepsQueryVerb(UnscopedQueryVerb):
             return False
         if args.root is not None or args.root_override is not None:
             return False
-        return Path(args.target).is_dir()
+        return ExecutionWorkingDirectory.resolve(args.target).is_dir()
 
     @classmethod
     def resolve_root(cls, args: argparse.Namespace) -> Path:

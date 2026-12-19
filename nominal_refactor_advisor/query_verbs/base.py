@@ -10,6 +10,7 @@ from typing import ClassVar
 from metaclass_registry import AutoRegisterMeta, LazyDiscoveryDict, RegistryConfig
 
 from nominal_refactor_advisor.command_example import CommandExamples
+from nominal_refactor_advisor.resident_store import ExecutionWorkingDirectory
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_options import configure
 from nominal_refactor_advisor.query_records import (
@@ -202,7 +203,11 @@ class _BatchTargetQueryVerb(SubtreeScoped):
         if root_override:
             # An explicit root disambiguates directory-shaped target names; retain every target.
             return raw_targets, resolve(None, root_override)
-        positional = raw_targets[-1] if len(raw_targets) >= 2 and Path(raw_targets[-1]).is_dir() else None
+        positional = (
+            raw_targets[-1]
+            if len(raw_targets) >= 2 and ExecutionWorkingDirectory.resolve(raw_targets[-1]).is_dir()
+            else None
+        )
         if positional is not None:
             return raw_targets[:-1], resolve(positional, None)
         cls.require_implicit_root_targets(raw_targets)
@@ -214,7 +219,7 @@ class _BatchTargetQueryVerb(SubtreeScoped):
             reject_directory_as_target(cls.verb_name, targets[0])
         file_targets: list[str] = []
         for target in targets:
-            if Path(target).is_file():
+            if ExecutionWorkingDirectory.resolve(target).is_file():
                 file_targets.append(target)
         if file_targets:
             raise ValueError(
@@ -309,7 +314,7 @@ class _OptionalTargetQueryVerb(SubtreeScoped):
         raw_target = str(args.target or "").strip()
         if has_root(args.root, args.root_override):
             return raw_target, resolve(args.root, args.root_override)
-        if raw_target and Path(raw_target).is_dir():
+        if raw_target and ExecutionWorkingDirectory.resolve(raw_target).is_dir():
             return "", resolve(raw_target, None)
         return raw_target, resolve(None, None)
 
