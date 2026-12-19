@@ -6,7 +6,7 @@ import hashlib
 import io
 import os
 import tokenize
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
@@ -151,6 +151,25 @@ class DiffRootBaselineKey(_DiffFindingsBaselineKey):
 
     commit: DiffCommitBaselineKey
     report_root: str | None
+
+    def latest_slot_identity(self) -> tuple[object, ...]:
+        """Commit-agnostic identity shared across `origin/main` moves for the same report root."""
+        return (
+            self.commit.analysis_roots,
+            self.commit.declarations,
+            self.commit.config,
+            self.commit.source_policy,
+            self.commit.python_version,
+            self.commit.code,
+            self.report_root,
+        )
+
+    @cached_property
+    def latest_slot_token(self) -> str:
+        return hashlib.blake2s(
+            repr(self.latest_slot_identity()).encode("utf-8"),
+            digest_size=16,
+        ).hexdigest()
 
     def ancestor_report_roots(self) -> tuple[str | None, ...]:
         """Return strictly broader covering report-root labels, nearest-first, ending with whole-commit `None`."""
@@ -320,6 +339,7 @@ def carry_forward_pure_compact_detector_findings(
     target_scope: AnalysisPathScope,
     config: DetectorConfig,
     source_findings_repo_root: Path | None = None,
+    exclude_detector_ids: frozenset[str] = frozenset(),
 ) -> Mapping[str, tuple[RefactorFinding, ...]]:
     """Carry forward exact findings for pure compact detectors whose input families did not change.
 
@@ -339,6 +359,13 @@ def carry_forward_pure_compact_detector_findings(
     eligible = _eligible_carry_forward_detectors(
         config, same_report_roots=same_report_roots
     )
+    if exclude_detector_ids:
+        eligible = tuple(
+            (detector_type, detector_families)
+            for detector_type, detector_families in eligible
+            if (detector_id := detector_type.effective_detector_id()) is not None
+            and detector_id not in exclude_detector_ids
+        )
     if not eligible:
         return {}
     source_by_path = {module.resolved_file_path: module for module in source_modules}
@@ -386,49 +413,90 @@ def carry_forward_pure_compact_detector_findings(
     report_local_families = frozenset(
         family for family in families if family.focused_report_local_only
     )
-    if semantic_differing_pairs and families:
-        repo_wide_families = tuple(
-            family for family in families if family not in report_local_families
-        )
-        if repo_wide_families:
-            diff_modules = tuple(
-                module
-                for pair in semantic_differing_pairs
-                for module in pair
-                if module is not None
+    if not semantic_differing_pairs:
+        semantic_clean_families: set[type[CollectedFamily]] = set(families)
+        surviving_eligible = eligible
+    else:
+        semantic_clean_families = set()
+        if report_local_families:
+            if not target_semantic_pairs:
+                semantic_clean_families.update(report_local_families)
+            else:
+                target_diff_modules = tuple(
+                    module
+                    for pair in target_semantic_pairs
+                    for module in pair
+                    if module is not None
+                )
+                if target_diff_modules:
+                    CollectedFamilyCacheContext.preload_families_batches(
+                        target_diff_modules, tuple(report_local_families)
+                    )
+                for family in report_local_families:
+                    if _family_items_match_across_diff(family, target_semantic_pairs):
+                        semantic_clean_families.add(family)
+        surviving_eligible = tuple(
+            (detector_type, detector_families)
+            for detector_type, detector_families in eligible
+            if all(
+                family in semantic_clean_families
+                for family in detector_families
+                if family in report_local_families
             )
+        )
+        diff_modules = tuple(
+            module
+            for pair in semantic_differing_pairs
+            for module in pair
+            if module is not None
+        )
+        # Gate on the highest-fan-out repo-wide family first so a mismatch
+        # immediately eliminates gated-out detectors before preloading or
+        # collecting their exclusive families.
+        checked_repo_wide: set[type[CollectedFamily]] = set()
+        repo_wide_fanout: Counter[type[CollectedFamily]] = Counter(
+            family
+            for _, detector_families in surviving_eligible
+            for family in detector_families
+            if family not in report_local_families
+        )
+        if repo_wide_fanout and diff_modules:
+            gate_family, gate_count = repo_wide_fanout.most_common(1)[0]
+            if gate_count >= 8:
+                CollectedFamilyCacheContext.preload_families_batches(
+                    diff_modules, (gate_family,)
+                )
+                checked_repo_wide.add(gate_family)
+                if _family_items_match_across_diff(
+                    gate_family, semantic_differing_pairs
+                ):
+                    semantic_clean_families.add(gate_family)
+                else:
+                    surviving_eligible = tuple(
+                        (detector_type, detector_families)
+                        for detector_type, detector_families in surviving_eligible
+                        if gate_family not in detector_families
+                    )
+        remaining_repo_wide = tuple(
+            dict.fromkeys(
+                family
+                for _, detector_families in surviving_eligible
+                for family in detector_families
+                if family not in report_local_families
+                and family not in checked_repo_wide
+            )
+        )
+        if remaining_repo_wide:
             if diff_modules:
                 CollectedFamilyCacheContext.preload_families_batches(
-                    diff_modules, repo_wide_families
+                    diff_modules, remaining_repo_wide
                 )
-        if report_local_families and target_semantic_pairs:
-            target_diff_modules = tuple(
-                module
-                for pair in target_semantic_pairs
-                for module in pair
-                if module is not None
-            )
-            if target_diff_modules:
-                CollectedFamilyCacheContext.preload_families_batches(
-                    target_diff_modules, tuple(report_local_families)
-                )
-    semantic_clean_families = (
-        frozenset(families)
-        if not semantic_differing_pairs
-        else frozenset(
-            family
-            for family in families
-            if _family_items_match_across_diff(
-                family,
-                target_semantic_pairs
-                if family in report_local_families
-                else semantic_differing_pairs,
-            )
-        )
-    )
+            for family in remaining_repo_wide:
+                if _family_items_match_across_diff(family, semantic_differing_pairs):
+                    semantic_clean_families.add(family)
     semantic_unchanged_by_id: dict[str, tuple[type[CollectedFamily], ...]] = {
         detector_id: detector_families
-        for detector_type, detector_families in eligible
+        for detector_type, detector_families in surviving_eligible
         if (detector_id := detector_type.effective_detector_id()) is not None
         and all(family in semantic_clean_families for family in detector_families)
     }

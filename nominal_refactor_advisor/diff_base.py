@@ -37,6 +37,7 @@ from nominal_refactor_advisor.submission_inputs import (
     DiffInputSelection,
     SubmittedSourceCorpus,
     _GitPythonDiffChanges,
+    _git_show_batch,
     _run_git,
 )
 from nominal_refactor_advisor.planner import build_refactor_plans
@@ -78,7 +79,12 @@ from nominal_refactor_advisor.cache_checkout import (
     checkout_relative_path,
     relative_posix_path,
 )
-from nominal_refactor_advisor.diff_base_reuse import DiffCommitBaselineKey, carry_forward_pure_compact_detector_findings
+from nominal_refactor_advisor.diff_base_reuse import (
+    DiffCommitBaselineKey,
+    DiffRootBaselineKey,
+    carry_forward_pure_compact_detector_findings,
+    relative_module_sources_digest,
+)
 from nominal_refactor_advisor.resident_store import (
     ExecutionWorkingDirectory,
     ResidentRepoStore,
@@ -5168,6 +5174,61 @@ directory and every directory above it, up to the filesystem root, as the neares
 walk goes."""
 
 
+_MAX_PRIOR_BASELINE_DIFF_FILES = 32
+
+
+def _project_prior_commit_modules(
+    repo_root: Path,
+    base_modules: ParsedModuleSet,
+    analysis_roots: tuple[Path, ...],
+    source_policy: PythonSourcePathPolicy,
+    *,
+    prior_commit: str,
+    target_commit: str,
+    expected_base_sources: str,
+    max_changed_files: int = _MAX_PRIOR_BASELINE_DIFF_FILES,
+) -> ParsedModuleSet | None:
+    """Reconstruct a prior baseline commit's ParsedModuleSet in O(changed_files) from `base_modules`."""
+
+    try:
+        changes = _GitPythonDiffChanges.from_commit_range(
+            repo_root,
+            prior_commit,
+            target_commit,
+        )
+    except (OSError, RuntimeError, ValueError):
+        return None
+    touched_count = len(
+        set(changes.restore_from_base) | set(changes.added_since_base)
+    )
+    if touched_count == 0 or touched_count > max_changed_files:
+        return None
+    try:
+        prior_sources = _git_show_batch(
+            repo_root,
+            prior_commit,
+            changes.restore_from_base,
+        )
+    except (OSError, RuntimeError, ValueError):
+        return None
+    prior_modules = _project_base_modules(
+        repo_root,
+        base_modules,
+        analysis_roots,
+        source_policy,
+        git_changes=changes,
+        untracked_paths=(),
+        base_sources=prior_sources,
+    )
+    if relative_module_sources_digest(prior_modules, analysis_roots) != expected_base_sources:
+        base_ids = frozenset(id(module) for module in base_modules.modules)
+        for module in prior_modules.modules:
+            if id(module) not in base_ids:
+                module.release_family_batches()
+        return None
+    return prior_modules
+
+
 def _module_sources_digest(modules: ParsedModuleSet) -> str:
     """Which modules a scan read and what each said: their paths (resolved, and as a build
     names them), module names, and the source signatures the parse cache computes for them."""
@@ -5614,25 +5675,79 @@ def run_diff_base_analysis(
                                         ),
                                     )
                                 )
+                                prior_target_key: DiffRootBaselineKey | None = (
+                                    DiffRootBaselineKey(
+                                        commit=commit_baseline_key,
+                                        report_root=missing_labels[0],
+                                    )
+                                    if len(missing_labels) == 1 and commit_baseline_key is not None
+                                    else None
+                                )
+                                prior_lookup: tuple[Path, DiffRootBaselineKey] | None = (
+                                    (base_cache_dir, prior_target_key)
+                                    if base_cache_dir is not None and prior_target_key is not None
+                                    else None
+                                )
                                 base_carry_forward: (
                                     Callable[[], Mapping[str, tuple[RefactorFinding, ...]]]
                                     | None
                                 ) = None
-                                if head_scope is not None:
+                                if head_scope is not None or prior_lookup is not None:
                                     _src_head_scope = head_scope
+                                    _prior_lookup = prior_lookup
 
                                     def _carry_forward_to_base() -> Mapping[
                                         str, tuple[RefactorFinding, ...]
                                     ]:
+                                        carried: dict[str, tuple[RefactorFinding, ...]] = {}
                                         try:
-                                            return carry_forward_pure_compact_detector_findings(
-                                                source_modules=head_modules,
-                                                target_modules=base_modules,
-                                                source_findings_raw=head_findings_raw,
-                                                source_scope=_src_head_scope,
-                                                target_scope=missing_scope,
-                                                config=config,
-                                            )
+                                            if _src_head_scope is not None:
+                                                carried.update(
+                                                    carry_forward_pure_compact_detector_findings(
+                                                        source_modules=head_modules,
+                                                        target_modules=base_modules,
+                                                        source_findings_raw=head_findings_raw,
+                                                        source_scope=_src_head_scope,
+                                                        target_scope=missing_scope,
+                                                        config=config,
+                                                    )
+                                                )
+                                            if _prior_lookup is not None:
+                                                prior_cache_dir, prior_target = _prior_lookup
+                                                prior_entry = diff_baseline_store_load_latest_prior(
+                                                    prior_cache_dir,
+                                                    prior_target,
+                                                )
+                                                if prior_entry is not None:
+                                                    prior_key, prior_findings = prior_entry
+                                                    prior_modules = _project_prior_commit_modules(
+                                                        repo_root,
+                                                        base_modules,
+                                                        missing_scope.analysis_roots,
+                                                        source_policy,
+                                                        prior_commit=prior_key.commit.fork_point,
+                                                        target_commit=prior_target.commit.fork_point,
+                                                        expected_base_sources=prior_key.commit.base_sources,
+                                                    )
+                                                    if prior_modules is not None:
+                                                        try:
+                                                            carried.update(
+                                                                carry_forward_pure_compact_detector_findings(
+                                                                    source_modules=prior_modules,
+                                                                    target_modules=base_modules,
+                                                                    source_findings_raw=prior_findings,
+                                                                    source_scope=missing_scope,
+                                                                    target_scope=missing_scope,
+                                                                    config=config,
+                                                                    source_findings_repo_root=repo_root,
+                                                                    exclude_detector_ids=frozenset(carried),
+                                                                )
+                                                            )
+                                                        finally:
+                                                            for module in prior_modules.modules:
+                                                                if id(module) not in base_shared_ids:
+                                                                    module.release_family_batches()
+                                            return carried
                                         finally:
                                             for module in deferred_head_batch_releases:
                                                 module.release_family_batches()
@@ -6244,11 +6359,46 @@ def diff_baseline_store_load(analysis_cache_dir: Path, key: DiffRootBaselineKey)
         return None
 
 
+def _diff_baseline_store_latest_slot_path(
+    analysis_cache_dir: Path,
+    key: DiffRootBaselineKey,
+) -> Path:
+    token = key.latest_slot_token
+    return analysis_cache_dir / "diff-baselines" / "latest" / token[:2] / f"{token}.pkl"
+
+
+def diff_baseline_store_load_latest_prior(
+    analysis_cache_dir: Path,
+    target_key: DiffRootBaselineKey,
+) -> tuple[DiffRootBaselineKey, tuple[RefactorFinding, ...]] | None:
+    """Load the most recently cached baseline from a different commit for the same report-root slot."""
+
+    path = _diff_baseline_store_latest_slot_path(analysis_cache_dir, target_key)
+    try:
+        saved_key: DiffRootBaselineKey = pickle.loads(path.read_bytes())
+        if (
+            saved_key.latest_slot_identity() != target_key.latest_slot_identity()
+            or saved_key.commit.fork_point == target_key.commit.fork_point
+        ):
+            return None
+    except (OSError, EOFError, pickle.UnpicklingError, AttributeError, TypeError, ValueError):
+        return None
+    findings = diff_baseline_store_load(analysis_cache_dir, saved_key)
+    if findings is None:
+        return None
+    return (saved_key, findings)
+
+
 def diff_baseline_store_store(analysis_cache_dir: Path, key: DiffRootBaselineKey, findings: tuple[RefactorFinding, ...]) -> None:
     path = _diff_baseline_store_entry_path(analysis_cache_dir, key)
     path.parent.mkdir(parents=True, exist_ok=True)
     _replace_atomically(
         path, pickle.dumps((key, findings), protocol=pickle.HIGHEST_PROTOCOL)
+    )
+    latest_path = _diff_baseline_store_latest_slot_path(analysis_cache_dir, key)
+    latest_path.parent.mkdir(parents=True, exist_ok=True)
+    _replace_atomically(
+        latest_path, pickle.dumps(key, protocol=pickle.HIGHEST_PROTOCOL)
     )
 
 
