@@ -315,7 +315,7 @@ class ModeBagParametersDetector(PerModuleIssueDetector):
         self, module: ParsedModule, config: DetectorConfig
     ) -> list[RefactorFinding]:
         del config
-        if is_test_module_path(module.file_path):
+        if is_test_module_path(module.file_path) or "def " not in module.source:
             return []
         candidates: list[_ModeBagSignature] = []
         for definition in scoped_definitions(module):
@@ -428,7 +428,7 @@ class RepeatedSiblingPredicateDetector(PerModuleIssueDetector):
         self, module: ParsedModule, config: DetectorConfig
     ) -> list[RefactorFinding]:
         del config
-        if is_test_module_path(module.file_path):
+        if is_test_module_path(module.file_path) or "class " not in module.source:
             return []
         collector = _ClassBodyCollector()
         collector.visit(module.module)
