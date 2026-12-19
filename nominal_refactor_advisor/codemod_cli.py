@@ -3028,7 +3028,9 @@ class MoveCodemodVerb(_MovedModuleStringAuditMixin, MoveArguments, SingleOperati
         roots: Sequence[str],
     ) -> dict[str, str]:
         old_names = moved_module_names_for_result(snapshot, result.deleted_file_paths)
-        new_name = infer_module_name_for_path(Path(_resolved_posix(args.destination)), roots)
+        new_name = result.simulation.final_snapshot.module_import_graph.module_name_for_file_path(
+            _resolved_posix(args.destination)
+        )
         return {old_name: new_name for old_name in old_names if new_name}
 
     @classmethod
@@ -5332,7 +5334,10 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
     verb_cls = options.verb
     roots = options.roots
     try:
-        with CodemodProgress.run():
+        with (
+            CodemodProgress.run(),
+            _codemod_path_roots(_normalize_roots(roots)),
+        ):
             CodemodProgress.phase(f"parsing {', '.join(map(str, roots))}")
             snapshot = snapshot_from_paths(
                 roots,
