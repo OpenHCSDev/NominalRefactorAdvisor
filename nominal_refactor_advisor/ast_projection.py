@@ -322,6 +322,20 @@ class ExpressionReference(ForeignAdapter):
 
         return ()
 
+    @property
+    def mapping_items(self) -> tuple[ast.expr, ...] | None:
+        """The component expressions of a dictionary display, if this is one."""
+        return None
+
+
+class MappingReference(ExpressionReference):
+    adapts = ast.Dict
+    node: ast.Dict
+
+    @property
+    def mapping_items(self) -> tuple[ast.expr, ...]:
+        return tuple(item for item in (*self.node.keys, *self.node.values) if item is not None)
+
 
 class SpelledReference(ExpressionReference):
     """A reference whose whole spelling is its source text."""

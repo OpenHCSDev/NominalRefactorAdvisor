@@ -41,8 +41,10 @@ from nominal_refactor_advisor.ast_field_decoders import (
     declared_annotations,
     variadic_parameters,
 )
-from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
-from nominal_refactor_advisor.resident_store import sheddable_lru_cache
+from nominal_refactor_advisor.ast_projection import (
+    ExpressionReference,
+    ShallowAstNodeProbe,
+)
 from nominal_refactor_advisor.ast_tools import (
     AstParentIndex,
     CollectedFamily,
@@ -53,7 +55,6 @@ from nominal_refactor_advisor.ast_tools import (
     collect_family_items,
     suspend_cyclic_gc,
 )
-from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection
 from nominal_refactor_advisor.class_index import (
     ClassMemberAnswersABC,
     CompactAnnotatedFunctionReturn,
@@ -69,12 +70,14 @@ from nominal_refactor_advisor.class_index import (
     CompactUnannotatedCallable,
     _module_type_aliases,
     _module_type_variable_names,
-    native_identity,
     build_compact_class_family_index,
     import_aliases_map,
     is_nominal_non_protocol_class,
+    native_identity,
 )
 from nominal_refactor_advisor.class_syntax_facets import CompactClassMemberDeclaration
+from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection
+from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 from nominal_refactor_advisor.typeshed_stubs import (
     AnswerT,
     StubAnswers,
@@ -2219,6 +2222,15 @@ class ReceiverRoot(ABC):
         """Linearized concrete receiver paths represented by this root plus `trailing_steps`."""
         return (ReceiverPath(self, trailing_steps),)
 
+    def qualified_reference(self, typing: DeclaredReceiverTyping) -> str:
+        return ""
+
+    def reference_name(self) -> str:
+        return ""
+
+    def reference_visible_from(self, module: str, uncertain: frozenset[str]) -> bool:
+        return True
+
     def carried_parts(self) -> tuple[ReceiverPath, ...]:
         """Component values held by a literal container before a type join."""
         return ()
@@ -2326,6 +2338,15 @@ class ReferenceRoot(ReceiverRoot):
 
     def declared(self, typing: DeclaredReceiverTyping) -> DeclaredType:
         return typing.reference(self.module_name, self.parts)
+
+    def qualified_reference(self, typing: DeclaredReceiverTyping) -> str:
+        return typing.qualified(self.module_name, self.parts)
+
+    def reference_name(self) -> str:
+        return self.parts[-1]
+
+    def reference_visible_from(self, module: str, uncertain: frozenset[str]) -> bool:
+        return self.module_name != module or self.parts[0] not in uncertain
 
     def attribute_of(self, path: ReceiverPath, name: str) -> ReceiverPath:
         if path.steps:
@@ -2666,6 +2687,15 @@ class ReceiverPath:
             declared = step.applied(declared, typing)
         return declared
 
+    def qualified_reference(self, typing: DeclaredReceiverTyping) -> str:
+        return "" if self.steps else self.root.qualified_reference(typing)
+
+    def reference_name(self) -> str:
+        return "" if self.steps else self.root.reference_name()
+
+    def reference_visible_from(self, module: str, uncertain: frozenset[str]) -> bool:
+        return not self.steps and self.root.reference_visible_from(module, uncertain)
+
     def carried_paths(self) -> tuple[ReceiverPath, ...]:
         """Keep concrete container components when heterogeneous joins are unknown."""
         return tuple(
@@ -2927,6 +2957,9 @@ class ReceiverPathBuilder:
         return self._path(expression, frozenset())
 
     def _path(self, expression: ast.expr, pending: Pending) -> ReceiverPath:
+        mapping_items = ExpressionReference.decoded(expression).mapping_items
+        if mapping_items is not None:
+            return ReceiverPath(MappingItemsRoot(tuple(self._path(item, pending) for item in mapping_items)))
         match expression:
             case ast.Name(id=name):
                 return self._name(expression, name, pending)
@@ -2968,12 +3001,6 @@ class ReceiverPathBuilder:
                 return ReceiverPath(LiteralRoot(f"builtins.{type(value).__name__}"))
             case ast.JoinedStr():
                 return ReceiverPath(LiteralRoot("builtins.str"))
-            case ast.Dict(keys=keys, values=values):
-                return ReceiverPath(MappingItemsRoot(tuple(
-                    self._path(item, pending)
-                    for item in (*keys, *values)
-                    if item is not None
-                )))
             case ast.DictComp(key=key, value=value):
                 return ReceiverPath(
                     MappingDisplayRoot(self._path(key, pending), self._path(value, pending))

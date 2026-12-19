@@ -1,4 +1,4 @@
-"""Value consumers a record-to-tagged-owner conversion must preserve.
+"""Value consumers a representation-changing class conversion must preserve.
 
 Constructor agreement does not establish serialized layout or nominal identity.
 Project value observations once, then join their declared classes to each plan.
@@ -9,10 +9,11 @@ import ast
 import builtins
 from abc import ABC, abstractmethod
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, astuple, dataclass, fields
 from inspect import signature
 
+from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import (
     AstFreeCollectedFamily,
     ParsedModule,
@@ -25,7 +26,6 @@ from nominal_refactor_advisor.declared_receivers import (
     DeclaredReceiverTyping,
     ReceiverPath,
     ReceiverPathBuilder,
-    ReferenceRoot,
 )
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
@@ -40,37 +40,6 @@ _SCHEMA_ATTRIBUTES = frozenset(
 _DATACLASS_DEFAULTS = {
     name: parameter.default for name, parameter in signature(dataclass).parameters.items()
 }
-
-
-class DataclassOption(ABC):
-    @abstractmethod
-    def require_renderer_support(self) -> None: ...
-
-
-@dataclass(frozen=True)
-class BooleanDataclassOption(DataclassOption):
-    name: str
-    value: bool
-
-    def require_renderer_support(self) -> None:
-        # Frozen is copied by the renderer; the other options use stdlib defaults.
-        if self.name != "frozen" and self.value != _DATACLASS_DEFAULTS[self.name]:
-            raise NeedsInput(
-                f"The owner renderer drops dataclass option `{self.name}={self.value}`; "
-                "keep the variants until that declared protocol is preserved.",
-                NeededInput.SOURCE_CHANGE,
-            )
-
-
-@dataclass(frozen=True)
-class UnprojectedDataclassOption(DataclassOption):
-    source: str
-
-    def require_renderer_support(self) -> None:
-        raise NeedsInput(
-            f"Dataclass option `{self.source}` needs its actual declared value before tagging.",
-            NeededInput.PROOF,
-        )
 
 
 @dataclass(frozen=True)
@@ -117,11 +86,7 @@ class RecordCallable:
 @dataclass(frozen=True)
 class ImportedRecordCallable(RecordCallable):
     def qualified_native(self, typing: DeclaredReceiverTyping) -> str:
-        if not self.path.steps:
-            match self.path.root:
-                case ReferenceRoot(module_name=module, parts=parts):
-                    return typing.qualified(module, parts)
-        return ""
+        return self.path.qualified_reference(typing)
 
 
 @dataclass(frozen=True)
@@ -179,29 +144,36 @@ class RecordLayoutObservation(RecordContractObservation):
 class RecordDecoratorObservation(RecordContractObservation):
     class_symbol: str
     callee: RecordCallable
-    options: tuple[DataclassOption, ...]
     positional_count: int
+    changed_options: tuple[str, ...]
+    unprojected_options: tuple[str, ...]
 
     def carried_symbols(self, typing: DeclaredReceiverTyping) -> frozenset[str]:
         return frozenset({self.class_symbol})
 
     def require_boundary_preserved(self, typing: DeclaredReceiverTyping) -> None:
-        match self.callee.path:
-            case ReceiverPath(root=ReferenceRoot(parts=parts), steps=()):
-                if self.callee.qualified_native(typing) == native_identity(dataclass):
-                    if parts[-1] != dataclass.__name__ or self.positional_count:
-                        raise NeedsInput(
-                            f"`{self.file_path}:{self.line}` needs normalized dataclass "
-                            "constructor/decorator binding before tagging.", NeededInput.PROOF,
-                        )
-                    for option in self.options:
-                        option.require_renderer_support()
-                    return
-        raise NeedsInput(
-            f"`{self.file_path}:{self.line}` has an uncaptured class decorator; "
-            "its constructor and record protocols must be preserved before tagging.",
-            NeededInput.PROOF,
-        )
+        if self.callee.qualified_native(typing) != native_identity(dataclass):
+            raise NeedsInput(
+                f"`{self.file_path}:{self.line}` has an uncaptured class decorator; "
+                "its constructor and record protocols must be preserved before tagging.",
+                NeededInput.PROOF,
+            )
+        if self.callee.path.reference_name() != dataclass.__name__ or self.positional_count:
+            raise NeedsInput(
+                f"`{self.file_path}:{self.line}` needs normalized dataclass "
+                "constructor/decorator binding before tagging.", NeededInput.PROOF,
+            )
+        if self.changed_options:
+            raise NeedsInput(
+                f"The owner renderer drops dataclass options {self.changed_options}; "
+                "keep the variants until those declared protocols are preserved.",
+                NeededInput.SOURCE_CHANGE,
+            )
+        if self.unprojected_options:
+            raise NeedsInput(
+                f"Dataclass options {self.unprojected_options} need their actual "
+                "declared values before tagging.", NeededInput.PROOF,
+            )
 
 
 @dataclass
@@ -210,11 +182,104 @@ class RecordObservationPathBuilder(ReceiverPathBuilder):
 
     def observed_callable(self, expression: ast.expr) -> RecordCallable:
         path = self.path_of(expression)
-        match path.root:
-            case ReferenceRoot(module_name=module, parts=(head, *_)) if module == self.module_name:
-                if head in self.uncertain_globals:
-                    return RecordCallable(path)
-        return ImportedRecordCallable(path)
+        if path.reference_visible_from(self.module_name, self.uncertain_globals):
+            return ImportedRecordCallable(path)
+        return RecordCallable(path)
+
+
+class RecordSyntaxCollector(RecordObservationPathBuilder, ast.NodeVisitor):
+    """The AST boundary; receiver/class semantics remain on their existing owners."""
+
+    def __init__(self, parsed: ParsedModule) -> None:
+        aliases = module_import_aliases(parsed)
+        module = parsed.module
+        parents = parsed.syntax_index.parent_index
+        if parents.root is not module:
+            raise NeedsInput("Record observations need one coherent module parse.", NeededInput.PROOF)
+        non_imports, imports = LEXICAL_SCOPE_BINDING_AUTHORITY.import_only_bindings(module.body)
+        uncertain = frozenset(non_imports) | (frozenset(aliases) - imports.keys())
+        if parsed.fact(NameBindings).starred:
+            uncertain |= frozenset(aliases) | frozenset(vars(builtins))
+        super().__init__(parsed.module_name, module, aliases, parents, uncertain_globals=uncertain)
+        self.file_path = parsed.file_path
+        self.observations: list[RecordContractObservation] = []
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        for decorator in node.decorator_list:
+            reference = ExpressionReference.decoded(decorator)
+            changed: list[str] = []
+            unprojected: list[str] = []
+            for keyword in reference.keywords.entries:
+                if not keyword.names or keyword.names[0] not in _DATACLASS_DEFAULTS:
+                    unprojected.append(keyword.source())
+                    continue
+                try:
+                    value = ast.literal_eval(keyword.value)
+                except (ValueError, TypeError):
+                    unprojected.append(keyword.source())
+                    continue
+                if value is not True and value is not False:
+                    unprojected.append(keyword.source())
+                elif keyword.names[0] != "frozen" and value != _DATACLASS_DEFAULTS[keyword.names[0]]:
+                    changed.append(keyword.source())
+            self.observations.append(RecordDecoratorObservation(
+                self.file_path, decorator.lineno, (),
+                f"{self.module_name}.{self.class_qualnames[id(node)]}",
+                self.observed_callable(reference.callee.referenced),
+                len(reference.arguments), tuple(changed), tuple(unprojected),
+            ))
+        self.generic_visit(node)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self.observations.append(RecordCallObservation(
+            self.file_path, node.lineno,
+            tuple(self.path_of(argument) for argument in (*node.args, *(kw.value for kw in node.keywords))),
+            self.observed_callable(node.func),
+        ))
+        self.generic_visit(node)
+
+    def observe_escape(self, node: ast.stmt | ast.expr, value: ast.expr | None, boundary: str) -> None:
+        if value is not None:
+            self.observations.append(RecordEscapeObservation(
+                self.file_path, node.lineno, (self.path_of(value),), boundary,
+            ))
+        self.generic_visit(node)
+
+    def visit_Return(self, node: ast.Return) -> None:
+        self.observe_escape(node, node.value, "a returned or yielded value")
+
+    def visit_Yield(self, node: ast.Yield) -> None:
+        self.observe_escape(node, node.value, "a returned or yielded value")
+
+    def visit_YieldFrom(self, node: ast.YieldFrom) -> None:
+        self.observe_escape(node, node.value, "a returned or yielded value")
+
+    def visit_FormattedValue(self, node: ast.FormattedValue) -> None:
+        self.observe_escape(node, node.value, "a formatted string")
+
+    def stores_outside_local(self, node: ast.stmt, targets: Sequence[ast.expr]) -> bool:
+        return self.parents.get(node) is self.module or any(
+            ExpressionReference.decoded(target).identifier is None for target in targets
+        )
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        if self.stores_outside_local(node, node.targets):
+            self.observe_escape(node, node.value, "nonlocal storage")
+        else:
+            self.generic_visit(node)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        if self.stores_outside_local(node, (node.target,)):
+            self.observe_escape(node, node.value, "nonlocal storage")
+        else:
+            self.generic_visit(node)
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if node.attr in _SCHEMA_ATTRIBUTES:
+            self.observations.append(RecordLayoutObservation(
+                self.file_path, node.lineno, (self.path_of(node.value),), node.attr,
+            ))
+        self.generic_visit(node)
 
 
 class RecordContractObservationFamily(AstFreeCollectedFamily[RecordContractObservation]):
@@ -222,78 +287,9 @@ class RecordContractObservationFamily(AstFreeCollectedFamily[RecordContractObser
 
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[RecordContractObservation]:
-        aliases = module_import_aliases(parsed_module)
-        module = parsed_module.module
-        parents = parsed_module.syntax_index.parent_index
-        if parents.root is not module:
-            raise NeedsInput("Record observations need one coherent module parse.", NeededInput.PROOF)
-        non_imports, imports = LEXICAL_SCOPE_BINDING_AUTHORITY.import_only_bindings(module.body)
-        uncertain_globals = frozenset(non_imports) | (frozenset(aliases) - imports.keys())
-        if parsed_module.fact(NameBindings).starred:
-            uncertain_globals |= frozenset(aliases) | frozenset(vars(builtins))
-        builder = RecordObservationPathBuilder(
-            parsed_module.module_name, module, aliases, parents,
-            uncertain_globals=uncertain_globals,
-        )
-        observations: list[RecordContractObservation] = []
-        for node in ast.walk(module):
-            match node:
-                case ast.ClassDef(decorator_list=decorators):
-                    for decorator in decorators:
-                        options: list[DataclassOption] = []
-                        callee = decorator
-                        positional_count = 0
-                        match decorator:
-                            case ast.Call(func=callee, args=args, keywords=keywords):
-                                positional_count = len(args)
-                                for keyword in keywords:
-                                    match keyword:
-                                        case ast.keyword(arg=str() as option_name, value=ast.Constant(value=bool() as option_value)):
-                                            options.append(BooleanDataclassOption(option_name, option_value))
-                                        case _:
-                                            options.append(UnprojectedDataclassOption(ast.unparse(keyword)))
-                        observations.append(RecordDecoratorObservation(
-                            parsed_module.file_path, decorator.lineno, (),
-                            f"{parsed_module.module_name}.{builder.class_qualnames[id(node)]}",
-                            builder.observed_callable(callee), tuple(options), positional_count,
-                        ))
-                case ast.Call(args=args, keywords=keywords):
-                    values = tuple(
-                        builder.path_of(argument)
-                        for argument in (*args, *(keyword.value for keyword in keywords))
-                    )
-                    observations.append(RecordCallObservation(
-                        parsed_module.file_path, node.lineno, values, builder.observed_callable(node.func)
-                    ))
-                case ast.FormattedValue(value=value):
-                    observations.append(RecordEscapeObservation(
-                        parsed_module.file_path, node.lineno, (builder.path_of(value),),
-                        "a formatted string",
-                    ))
-                case ast.Return(value=value) | ast.Yield(value=value) | ast.YieldFrom(value=value) if value is not None:
-                    observations.append(RecordEscapeObservation(
-                        parsed_module.file_path, node.lineno, (builder.path_of(value),),
-                        "a returned or yielded value",
-                    ))
-                case ast.Assign(targets=targets, value=value):
-                    if isinstance(parents.get(node), ast.Module) or any(
-                        not isinstance(target, ast.Name) for target in targets
-                    ):
-                        observations.append(RecordEscapeObservation(
-                            parsed_module.file_path, node.lineno, (builder.path_of(value),),
-                            "nonlocal storage",
-                        ))
-                case ast.AnnAssign(target=target, value=value) if value is not None:
-                    if isinstance(parents.get(node), ast.Module) or not isinstance(target, ast.Name):
-                        observations.append(RecordEscapeObservation(
-                            parsed_module.file_path, node.lineno, (builder.path_of(value),),
-                            "nonlocal storage",
-                        ))
-                case ast.Attribute(value=value, attr=attribute) if attribute in _SCHEMA_ATTRIBUTES:
-                    observations.append(RecordLayoutObservation(
-                        parsed_module.file_path, node.lineno, (builder.path_of(value),), attribute
-                    ))
-        return observations
+        collector = RecordSyntaxCollector(parsed_module)
+        collector.visit(collector.module)
+        return collector.observations
 
 
 @dataclass(frozen=True)

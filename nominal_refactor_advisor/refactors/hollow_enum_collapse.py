@@ -1174,11 +1174,9 @@ def is_stateless_hollow_enum_candidate_ast(
     leaf_nodes_and_sources: Sequence[tuple[ast.ClassDef, str]],
 ) -> bool:
     """Fast AST check whether `base_node` + `leaf_nodes_and_sources` form an Enum-collapsible family."""
-    if (
-        len(leaf_nodes_and_sources) < 2
-        or base_node.decorator_list
-        or base_node.bases
-    ):
+    if len(leaf_nodes_and_sources) < 2:
+        return False
+    if base_node.decorator_list or base_node.bases:
         return False
     if _class_keyword_refusal_reason(
         base_node,

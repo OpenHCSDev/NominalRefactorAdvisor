@@ -48,6 +48,7 @@ from nominal_refactor_advisor.declared_receivers import (
     DeclaredInstance,
     DeclaredReceiverTyping,
 )
+from nominal_refactor_advisor.foreign_family import ClassDefinition
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import QueryClassRecord
@@ -128,6 +129,22 @@ class _DataclassFieldDecl:
     source_line: str = ""
     source_module_path: str = ""
     source_expr_nodes: tuple[ast.AST, ...] = ()
+
+    def constructor_contract(self) -> tuple[bool, str, bool]:
+        return self.has_default, self.default_src, self.kw_only
+
+    def require_initializer_identity(self) -> None:
+        if not self.default_src:
+            return
+        try:
+            value = ast.literal_eval(self.default_src)
+            hash(value)
+        except (ValueError, TypeError) as error:
+            raise NeedsInput(
+                f"Field `{self.name}` needs the identity and descriptor/default "
+                "protocol of its initializer; equal source spelling is not a proof.",
+                NeededInput.PROOF,
+            ) from error
 
 
 @dataclass(frozen=True, slots=True)
@@ -1035,6 +1052,8 @@ def _validate_stateful_leaf_family(
     for fname in field_order:
         entries = decls_by_field[fname]
         first_spec, first_decl = entries[0]
+        for _spec, declaration in entries:
+            declaration.require_initializer_identity()
         for other_spec, other_decl in entries[1:]:
             if first_decl.normalized_type != other_decl.normalized_type:
                 raise NeedsInput(
@@ -1061,11 +1080,7 @@ def _validate_stateful_leaf_family(
                     f"on `{first_spec.simple_name}` and `{other_spec.simple_name}`; "
                     "equal annotation spelling does not prove one field contract.", NeededInput.PROOF,
                 )
-            if (
-                other_decl.has_default != first_decl.has_default
-                or other_decl.default_src != first_decl.default_src
-                or other_decl.kw_only != first_decl.kw_only
-            ):
+            if other_decl.constructor_contract() != first_decl.constructor_contract():
                 raise NeedsInput(
                     f"Field `{fname}` has different default or keyword-only contracts "
                     f"on `{first_spec.simple_name}` and `{other_spec.simple_name}`; "
@@ -1970,9 +1985,8 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
             # Compact class handles can outlive the AST LRU entry. Bind exclusions
             # to this visit's tree, never to object ids from an earlier parse.
             excluded_ids = frozenset(
-                id(node) for node in ast.walk(tree_mod)
-                if isinstance(node, ast.ClassDef)
-                and (node.lineno, node.col_offset) in excluded_positions
+                id(node) for node in ClassDefinition.within(ast.walk(tree_mod))
+                if (node.lineno, node.col_offset) in excluded_positions
             )
             rewriter = _StatefulLeafRefRewriter(
                 specs_by_leaf=active_specs,
