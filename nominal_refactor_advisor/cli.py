@@ -6192,7 +6192,7 @@ def main(
 ) -> int:
     """Parse once, then apply the selected declaration's scan budget policy."""
     if (query_argv := ExecutionArgv.subcommand_tail("query")) is not None:
-        return run_query_argv(query_argv)
+        return run_query_argv(query_argv, use_heavy_run=True)
     if (codemod_argv := ExecutionArgv.subcommand_tail("codemod")) is not None:
         sub = codemod_argv[0] if codemod_argv and not codemod_argv[0].startswith("-") else "help"
         record_ghost_hit(f"nra:codemod:{sub}", repo="NominalRefactorAdvisor")

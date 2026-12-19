@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
+from importlib import import_module
 import pickle
 from abc import ABC, abstractmethod
 from collections.abc import Callable
@@ -22,7 +24,7 @@ from nominal_refactor_advisor.analysis_scope import (
 )
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.installed_source import InstalledModule
-from nominal_refactor_advisor.resident_store import ExecutionCancelled
+from nominal_refactor_advisor.resident_store import ExecutionCancelled, ExecutionWorkingDirectory
 from nominal_refactor_advisor.heavy_run_envelope import (
     AdmittedInLane as AdmittedInLane,
     ExecutionOptions as ExecutionOptions,
@@ -37,9 +39,11 @@ from nominal_refactor_advisor.heavy_run_envelope import (
     type_checker_semantic_identity as type_checker_semantic_identity,
     unification_semantic_identity as unification_semantic_identity,
 )
+from nominal_refactor_advisor.sdk_environment import with_virtual_env
 from nominal_refactor_advisor.heavy_run_reservations import (
     AdmissionLane,
     ResidentDiffLane,
+    ResidentQueryLane,
 )
 from nominal_refactor_advisor.submission_inputs import (
     SubmittedDiffInputs,
@@ -127,6 +131,49 @@ class DiffAnalysisRequest(AnalysisRequest):
     def invoke(self) -> int:
         with self.diff_inputs.activated():
             return super().invoke()
+
+
+@dataclass(frozen=True)
+class QueryInvocation(HeavyRequestOwner):
+    """Nominal `HeavyRequestOwner` for a validated `nra query` CLI invocation."""
+
+    query_argv: tuple[str, ...]
+    primary_root: Path
+    reader_roots: tuple[Path, ...]
+
+    @property
+    def heavy_request(self) -> HeavyRequest:
+        return QueryRequest(
+            argv=("query", *self.query_argv),
+            cwd=str(ExecutionWorkingDirectory.current()),
+            virtual_env=os.environ.get("VIRTUAL_ENV"),
+            reader_roots=self.reader_roots,
+            invocation=self,
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class QueryRequest(CapturedSourceRequest):
+    """A read-only `nra query` request executed inside the shared resident pool."""
+
+    invocation: QueryInvocation
+
+    @property
+    def cancels_on_caller_exit(self) -> bool:
+        return True
+
+    @property
+    def resource_directory(self) -> str:
+        return str(self.invocation.primary_root)
+
+    @property
+    def admission_lane(self) -> AdmissionLane:
+        return ResidentQueryLane()
+
+    def invoke(self) -> int:
+        with with_virtual_env(self.virtual_env):
+            query_mod = import_module(".query", __package__)
+            return int(query_mod.run_query_argv(self.invocation.query_argv))
 
 
 class AnalysisInvocation(HeavyRequestOwner):

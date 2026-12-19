@@ -4,6 +4,8 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+from nominal_refactor_advisor.resident_store import ExecutionWorkingDirectory
+
 
 class _RootOption(argparse.Action):
     def __call__(
@@ -44,9 +46,9 @@ def _merge_roots(*roots: str | None) -> str | None:
     if not present:
         return None
     chosen = present[0]
-    chosen_resolved = Path(chosen).resolve()
+    chosen_resolved = ExecutionWorkingDirectory.resolve(chosen).resolve()
     for other in present[1:]:
-        if Path(other).resolve() != chosen_resolved:
+        if ExecutionWorkingDirectory.resolve(other).resolve() != chosen_resolved:
             raise ValueError(f'Conflicting repository roots: {chosen!r} and {other!r}')
     return present[-1]
 
@@ -54,10 +56,10 @@ def normalize(args: argparse.Namespace) -> None:
     args.root_override = _merge_roots(args.root_before_verb, args.root_override)
 
 def resolve(positional: str | None, explicit: str | None) -> Path:
-    return Path(_merge_roots(positional, explicit) or '.')
+    return ExecutionWorkingDirectory.resolve(_merge_roots(positional, explicit) or '.')
 
 def reject_directory_as_target(verb_name: str, target: str) -> None:
-    if target and Path(target).is_dir():
+    if target and ExecutionWorkingDirectory.resolve(target).is_dir():
         raise ValueError(
             f"Positional argument {target!r} is a directory, not a `{verb_name}` target; "
             f"pass both target and root: `nra query {verb_name} <TARGET> {target}` "
