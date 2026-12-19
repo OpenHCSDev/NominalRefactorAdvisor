@@ -525,13 +525,26 @@ class ModuleSymbolTable:
             if scope.is_guarded
             for guard in TypeCheckingGuardProjection.from_module(self.module).guards
         )
-        return max(
+        candidate = max(
             (
                 import_boundary,
                 *(line_number + 1 for line_number in binding_end_lines),
                 *(line_number + 1 for line_number in guarded_import_end_lines),
             )
         )
+        script_guard_line = self.first_script_guard_start_line()
+        if script_guard_line is not None and candidate > script_guard_line:
+            return script_guard_line
+        return candidate
+
+    def first_script_guard_start_line(self) -> int | None:
+        """Return the 1-based start line of the first top-level ``if __name__ == "__main__":`` guard."""
+
+        geometry = SourceTextGeometry(self.source)
+        for statement in self.module.body:
+            if is_script_guard(statement):
+                return geometry.node_start_line(SourceNodeSpan(statement, Include))
+        return None
 
     @staticmethod
     def bound_names_for_statement(statement: ast.stmt) -> tuple[str, ...]:
@@ -1575,14 +1588,16 @@ def is_script_guard(statement: ast.stmt) -> bool:
     """`if __name__ == "__main__":`, what running the module as a script does."""
 
     test = statement.test if isinstance(statement, ast.If) else None
+    if not isinstance(test, ast.Compare) or len(test.ops) != 1 or not isinstance(test.ops[0], ast.Eq):
+        return False
+    left, right = test.left, test.comparators[0]
+    if isinstance(left, ast.Constant) and isinstance(right, ast.Name):
+        left, right = right, left
     return (
-        isinstance(test, ast.Compare)
-        and isinstance(test.left, ast.Name)
-        and test.left.id == "__name__"
-        and len(test.ops) == 1
-        and isinstance(test.ops[0], ast.Eq)
-        and isinstance(test.comparators[0], ast.Constant)
-        and test.comparators[0].value == "__main__"
+        isinstance(left, ast.Name)
+        and left.id == "__name__"
+        and isinstance(right, ast.Constant)
+        and right.value == "__main__"
     )
 
 
