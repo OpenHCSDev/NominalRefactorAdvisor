@@ -598,10 +598,36 @@ def _winner_reads_own_namespace(_snapshot: CodemodSourceSnapshot, _adopter: Reso
     )
 
 
-def _winner_reads_described(_snapshot: CodemodSourceSnapshot, _adopter: ResolvedClassTarget, _lineage: tuple[str, ...], _proofs: dict[str, tuple[MroResolvedMember, ...]], _resolving: dict[str, tuple[str, ...]], member: str, dropped: bool) -> str:
+_NARROW_RECEIVER_SUFFIX = "; it needs a narrowed or family-typed receiver"
+
+
+def _clean_mro_read_reason(reason: str) -> str:
+    if reason.endswith(_NARROW_RECEIVER_SUFFIX):
+        return reason[: -len(_NARROW_RECEIVER_SUFFIX)]
+    return reason
+
+
+def _owner_transition(before_owner: str | None, after_owner: str | None) -> str:
+    return f"{before_owner!r} -> {after_owner!r}" if before_owner != after_owner else ""
+
+
+def _winner_reads_described(
+    _snapshot: CodemodSourceSnapshot,
+    _adopter: ResolvedClassTarget,
+    _lineage: tuple[str, ...],
+    _proofs: dict[str, tuple[MroResolvedMember, ...]],
+    _resolving: dict[str, tuple[str, ...]],
+    member: str,
+    dropped: bool,
+    transition: str,
+) -> str:
     if dropped:
-        return repr(member)
-    return f"{member!r} (resolved through the MRO: {_winner_reads_resolving(_snapshot, _adopter, _lineage, _proofs, _resolving, member)[0]})"
+        return f"{member!r} ({transition})" if transition else repr(member)
+    read_reason = _clean_mro_read_reason(
+        _winner_reads_resolving(_snapshot, _adopter, _lineage, _proofs, _resolving, member)[0]
+    )
+    detail = f"{transition}; resolved through the MRO: {read_reason}" if transition else f"resolved through the MRO: {read_reason}"
+    return f"{member!r} ({detail})"
 
 
 def _parse_replace_members(
@@ -985,6 +1011,9 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
     replace_members: tuple[str, ...] = codemod_payload_field(
         StringArrayPayloadValueCodec(), default=()
     )
+    allow_dispatch_change_members: tuple[str, ...] = codemod_payload_field(
+        StringArrayPayloadValueCodec(), default=()
+    )
 
     def current_source_authority_claims(
         self,
@@ -1023,6 +1052,14 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
         _self_attr_contract__unscanned = CompactRepositoryPublicExposureIndex(())
         _self_attr_contract__installed_cache: dict[str, InstalledAncestry | None] = {}
         offered = resolver.offered_members(mixin_order)
+        admitted_dispatch_changes = frozenset(self.allow_dispatch_change_members)
+        unknown_admitted = sorted(admitted_dispatch_changes - offered)
+        if unknown_admitted:
+            raise NeedsInput(
+                f"allow_dispatch_change_members names member(s) not offered by {mixin_symbol!r}: "
+                + ", ".join(repr(name) for name in unknown_admitted),
+                NeededInput.PROOF,
+            )
         placements: dict[str, type[MixinPlacement]] = {}
         for adopter_class, adopter_symbol, own_members in adopters:
             kept_bases = tuple(
@@ -1039,6 +1076,7 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
             _reads__proofs: dict[str, tuple[MroResolvedMember, ...]] = {}
             _reads__resolving: dict[str, tuple[str, ...]] = {}
             refusals: list[str] = []
+            dispatch_change_refused = False
             for placement in MixinPlacement.ordered():
                 overrides = {
                     adopter_symbol: placement.placed(mixin_symbol, kept_bases)
@@ -1108,13 +1146,30 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
                 observed = tuple(
                     member
                     for member in moved
-                    if member in drop_members or _winner_reads_resolving(snapshot, adopter_class, _reads__lineage, _reads__proofs, _reads__resolving, member)
+                    if member in drop_members
+                    or (
+                        member not in admitted_dispatch_changes
+                        and _winner_reads_resolving(snapshot, adopter_class, _reads__lineage, _reads__proofs, _reads__resolving, member)
+                    )
                 )
                 if observed:
+                    dispatch_change_refused = True
                     refusals.append(
                         f"{placement.label}: changes which class answers "
                         + ", ".join(
-                            _winner_reads_described(snapshot, adopter_class, _reads__lineage, _reads__proofs, _reads__resolving, member, member in drop_members)
+                            _winner_reads_described(
+                                snapshot,
+                                adopter_class,
+                                _reads__lineage,
+                                _reads__proofs,
+                                _reads__resolving,
+                                member,
+                                member in drop_members,
+                                _owner_transition(
+                                    resolver.answer(member, old_order, own_members),
+                                    resolver.answer(member, new_order, kept_members),
+                                ),
+                            )
                             for member in observed
                         )
                     )
@@ -1138,6 +1193,13 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
                     )
                     continue
                 for member in moved:
+                    if member in admitted_dispatch_changes:
+                        CodemodProgress.phase(
+                            f"{member!r} changes MRO winner on {adopter_symbol!r} "
+                            f"({placement.label}) and was explicitly admitted via "
+                            "allow_dispatch_change_members"
+                        )
+                        continue
                     CodemodProgress.phase(
                         f"{member!r} changes MRO winner on {adopter_symbol!r} "
                         f"({placement.label}), but every reader reads each class's "
@@ -1160,10 +1222,19 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
                 placements[adopter_symbol] = placement
                 break
             else:
+                boundary_note = (
+                    " (AdoptMixinOperation preserves existing member dispatch by default; "
+                    "if this dispatch change is an intentional feature change, pass "
+                    "allow_dispatch_change_members=(...) "
+                    "or edit the class directly)"
+                    if dispatch_change_refused
+                    else ""
+                )
                 raise NeedsInput(
                     f"Adopting {mixin_symbol!r} onto {adopter_symbol!r} has no "
                     "placement that keeps C3 and every member's owner: "
-                    + "; ".join(refusals),
+                    + "; ".join(refusals)
+                    + boundary_note,
                     NeededInput.PROOF,
                 )
         return placements

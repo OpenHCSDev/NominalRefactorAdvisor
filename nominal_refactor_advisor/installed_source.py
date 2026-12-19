@@ -5,12 +5,12 @@ from __future__ import annotations
 import ast
 import os
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
 from nominal_refactor_advisor.sdk_environment import ACTIVE_VIRTUAL_ENV
 from functools import lru_cache
-from importlib.machinery import PathFinder
+from importlib.machinery import ModuleSpec, PathFinder
 from pathlib import Path
 from typing import ClassVar, TypeVar, cast
 
@@ -216,6 +216,9 @@ class InstalledModule:
         path = Path(raw)
         if path.suffix in (".py", STUB_SUFFIX) and path.is_file():
             return path
+        sibling_stub = path.with_name(f"{module_name.rpartition('.')[2]}{STUB_SUFFIX}")
+        if sibling_stub.is_file():
+            return sibling_stub
         return None
 
     @staticmethod
@@ -243,26 +246,35 @@ class InstalledModule:
         return common_git.parent if common_git.name == ".git" else None
 
     @staticmethod
+    def _collect_site_packages(lib_dirs: Iterable[Path]) -> tuple[str, ...]:
+        found: list[str] = []
+        seen: set[str] = set()
+        for lib_dir in lib_dirs:
+            if not lib_dir.is_dir():
+                continue
+            for site_packages in sorted(lib_dir.glob("python*/site-packages"), reverse=True):
+                if not site_packages.is_dir():
+                    continue
+                for directory in (site_packages, *InstalledModule._pth_directories(site_packages)):
+                    text = str(directory)
+                    if text not in seen:
+                        seen.add(text)
+                        found.append(text)
+        return tuple(found)
+
+    @staticmethod
     @lru_cache(maxsize=32)
     def _repo_venv_site_packages(repo_root: Path) -> tuple[str, ...]:
         roots = [repo_root]
         main_root = InstalledModule._linked_worktree_main_root(repo_root)
         if main_root is not None and main_root != repo_root:
             roots.append(main_root)
-        found: list[str] = []
-        seen: set[str] = set()
-        for root in roots:
-            venv_lib = root / ".venv" / "lib"
-            if not venv_lib.is_dir():
-                continue
-            for site_packages in sorted(venv_lib.glob("python*/site-packages")):
-                if site_packages.is_dir():
-                    for directory in (site_packages, *InstalledModule._pth_directories(site_packages)):
-                        text = str(directory)
-                        if text not in seen:
-                            seen.add(text)
-                            found.append(text)
-        return tuple(found)
+        lib_dirs = tuple(
+            root / venv_name / "lib"
+            for root in roots
+            for venv_name in (".venv", "venv")
+        )
+        return InstalledModule._collect_site_packages(lib_dirs)
 
     @staticmethod
     def _pth_directories(site_packages: Path) -> Iterator[Path]:
@@ -283,55 +295,52 @@ class InstalledModule:
     @staticmethod
     @lru_cache(maxsize=16)
     def _virtual_env_site_packages(virtual_env: str) -> tuple[str, ...]:
-        venv_lib = Path(virtual_env) / "lib"
-        if not venv_lib.is_dir():
-            return ()
-        found: list[str] = []
-        seen: set[str] = set()
-        for site_packages in sorted(venv_lib.glob("python*/site-packages")):
-            if site_packages.is_dir():
-                for directory in (site_packages, *InstalledModule._pth_directories(site_packages)):
-                    text = str(directory)
-                    if text not in seen:
-                        seen.add(text)
-                        found.append(text)
-        return tuple(found)
+        return InstalledModule._collect_site_packages((Path(virtual_env) / "lib",))
 
     @staticmethod
-    def source_path(module_name: str, repo_root: Path | None = None) -> Path | None:
-        """The file a module name selects: a sibling package inside the enclosing
-        repository root (for non-stdlib names), or the top package through
-        `PathFinder`, each submodule under its package's directories. A `.py`
-        file, or the `.pyi` stub of a module that has no `.py`."""
+    @lru_cache(maxsize=1)
+    def _user_site_packages() -> tuple[str, ...]:
+        return InstalledModule._collect_site_packages((Path.home() / ".local" / "lib",))
 
-        top, *rest = module_name.split(".")
-        raw_root = repo_root if repo_root is not None else InstalledModule._repo_root.get()
-        effective_root = (
-            None if raw_root is None else DeclaredRoot.enclosing_repo_root(raw_root)
-        )
-        spec = None
-        if top not in sys.stdlib_module_names:
-            if effective_root is not None:
-                sibling = DeclaredRoot.module_file(effective_root, module_name)
-                if sibling is not None:
-                    return sibling
-                venv_paths = InstalledModule._repo_venv_site_packages(effective_root)
-                if venv_paths:
-                    spec = PathFinder.find_spec(top, venv_paths)
-            if spec is None or (spec.origin is None and not spec.submodule_search_locations):
-                active_venv = InstalledModule.current_virtual_env()
-                if active_venv:
-                    active_paths = InstalledModule._virtual_env_site_packages(active_venv)
-                    if active_paths:
-                        spec = PathFinder.find_spec(top, active_paths)
-        if spec is None or (spec.origin is None and not spec.submodule_search_locations):
-            spec = PathFinder.find_spec(top)
-        if spec is None or spec.origin is None and not spec.submodule_search_locations:
-            return InstalledModule._loaded_module_source_path(module_name)
+    @staticmethod
+    def _spec_has_location(spec: ModuleSpec) -> bool:
+        return spec.origin is not None or bool(spec.submodule_search_locations)
+
+    @staticmethod
+    def _find_package_spec(
+        package_name: str,
+        venv_paths: tuple[str, ...],
+        *,
+        is_stdlib: bool,
+    ) -> ModuleSpec | None:
+        if not is_stdlib:
+            if venv_paths:
+                spec = PathFinder.find_spec(package_name, venv_paths)
+                if spec is not None and InstalledModule._spec_has_location(spec):
+                    return spec
+            active_venv = InstalledModule.current_virtual_env()
+            if active_venv:
+                active_paths = InstalledModule._virtual_env_site_packages(active_venv)
+                if active_paths:
+                    spec = PathFinder.find_spec(package_name, active_paths)
+                    if spec is not None and InstalledModule._spec_has_location(spec):
+                        return spec
+        spec = PathFinder.find_spec(package_name)
+        if spec is not None and InstalledModule._spec_has_location(spec):
+            return spec
+        if not is_stdlib:
+            user_paths = InstalledModule._user_site_packages()
+            if user_paths:
+                user_spec = PathFinder.find_spec(package_name, user_paths)
+                if user_spec is not None and InstalledModule._spec_has_location(user_spec):
+                    return user_spec
+        return None
+
+    @staticmethod
+    def _resolve_under_spec(spec: ModuleSpec, top: str, rest: list[str]) -> Path | None:
         found = None if spec.origin is None else Path(spec.origin)
-        locations = [
-            Path(location) for location in spec.submodule_search_locations or ()
-        ]
+        locations = [Path(location) for location in spec.submodule_search_locations or ()]
+        stub_init_name = f"__init__{STUB_SUFFIX}"
         for part in rest:
             found = next(
                 (
@@ -339,6 +348,7 @@ class InstalledModule:
                     for location in locations
                     for candidate in (
                         location / part / PACKAGE_INIT_FILE_NAME,
+                        location / part / stub_init_name,
                         location / f"{part}.py",
                         location / f"{part}{STUB_SUFFIX}",
                     )
@@ -347,11 +357,65 @@ class InstalledModule:
                 None,
             )
             if found is None:
-                return InstalledModule._loaded_module_source_path(module_name)
-            locations = [found.parent] if source_path_is_package_init(found) else []
-        if found is None or found.suffix not in (".py", STUB_SUFFIX):
-            return InstalledModule._loaded_module_source_path(module_name)
-        return found
+                return None
+            locations = (
+                [found.parent]
+                if source_path_is_package_init(found) or found.name == stub_init_name
+                else []
+            )
+        if found is None and locations:
+            found = next(
+                (
+                    candidate
+                    for location in locations
+                    for candidate in (location / stub_init_name,)
+                    if candidate.is_file()
+                ),
+                None,
+            )
+        if found is None:
+            return None
+        if found.suffix in (".py", STUB_SUFFIX):
+            return found
+        if not rest:
+            sibling_stub = found.with_name(f"{top}{STUB_SUFFIX}")
+            if sibling_stub.is_file():
+                return sibling_stub
+        return None
+
+    @staticmethod
+    def source_path(module_name: str, repo_root: Path | None = None) -> Path | None:
+        """The file a module name selects: a sibling package inside the enclosing
+        repository root (for non-stdlib names), or the top package (or its PEP 561
+        `-stubs` package) through `PathFinder`, each submodule under its package's
+        directories. A `.py` file, or the `.pyi` stub of a module that has no `.py`."""
+
+        top, *rest = module_name.split(".")
+        raw_root = repo_root if repo_root is not None else InstalledModule._repo_root.get()
+        effective_root = (
+            None if raw_root is None else DeclaredRoot.enclosing_repo_root(raw_root)
+        )
+        is_stdlib = top in sys.stdlib_module_names
+        venv_paths: tuple[str, ...] = ()
+        if not is_stdlib and effective_root is not None:
+            sibling = DeclaredRoot.module_file(effective_root, module_name)
+            if sibling is not None:
+                return sibling
+            venv_paths = InstalledModule._repo_venv_site_packages(effective_root)
+        spec = InstalledModule._find_package_spec(top, venv_paths, is_stdlib=is_stdlib)
+        if spec is not None:
+            resolved = InstalledModule._resolve_under_spec(spec, top, rest)
+            if resolved is not None:
+                return resolved
+        if not is_stdlib:
+            stub_spec = InstalledModule._find_package_spec(
+                f"{top}-stubs", venv_paths, is_stdlib=False
+            )
+            if stub_spec is not None:
+                resolved_stub = InstalledModule._resolve_under_spec(stub_spec, top, rest)
+                if resolved_stub is not None:
+                    return resolved_stub
+        return InstalledModule._loaded_module_source_path(module_name)
 
     @staticmethod
     def stub_path(module_name: str, repo_root: Path | None = None) -> Path | None:

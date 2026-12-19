@@ -1831,6 +1831,7 @@ def adopt_mixin_operation(
     *,
     drop_methods: Iterable[str] = (),
     replace_methods: Iterable[str] = (),
+    allow_dispatch_change_members: Iterable[str] = (),
     snapshot: CodemodSourceSnapshot | None = None,
     rationale: str = "",
 ) -> AdoptMixinOperation:
@@ -1848,6 +1849,7 @@ def adopt_mixin_operation(
         adopters=resolved_targets,
         drop_members=tuple(dict.fromkeys(drop_methods)),
         replace_members=tuple(dict.fromkeys(replace_methods)),
+        allow_dispatch_change_members=tuple(dict.fromkeys(allow_dispatch_change_members)),
         rationale=rationale,
     )
 
@@ -1858,6 +1860,7 @@ def adopt_mixin(
     *,
     drop_methods: Iterable[str] = (),
     replace_methods: Iterable[str] = (),
+    allow_dispatch_change_members: Iterable[str] = (),
     paths: str | Path | Iterable[str | Path] = ".",
     apply: bool = False,
     include_tests: bool = True,
@@ -1887,6 +1890,7 @@ def adopt_mixin(
             target_specs,
             drop_methods=drop_methods,
             replace_methods=replace_methods,
+            allow_dispatch_change_members=allow_dispatch_change_members,
             snapshot=resolved_snapshot,
         ),
         apply=apply,

@@ -52,7 +52,9 @@ class DeclaredC3(ABC):
         indexed = self.ancestor(symbol)
         if indexed is None:
             raise NeedsInput(
-                f"`{symbol}` has no declaration the scan or an installed `.py` source holds",
+                f"`{symbol}` has no declaration the scan or an installed `.py`/`.pyi` source holds "
+                "(searched repo `.venv`, `VIRTUAL_ENV`, `sys.path`, and user site-packages; "
+                "install the package or its `.pyi` stubs in the repo `.venv` or set `VIRTUAL_ENV`/`PYTHONPATH`)",
                 NeededInput.PROOF,
             )
         return indexed
