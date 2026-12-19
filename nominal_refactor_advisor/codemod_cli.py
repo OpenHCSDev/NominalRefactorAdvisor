@@ -2786,6 +2786,15 @@ class _CodemodCliExecution:
         return tuple(sorted({*self.result.write_paths, *self.string_outcome.rewritten_files}))
 
     @cached_property
+    def modified_file_paths(self) -> tuple[str, ...]:
+        excluded = frozenset((*self.result.created_file_paths, *self.result.deleted_file_paths))
+        return tuple(path for path in self.write_paths if path not in excluded)
+
+    @property
+    def written_paths(self) -> tuple[str, ...]:
+        return self.write_paths if self.result.applied else ()
+
+    @cached_property
     def before_sources(self) -> Mapping[str, str]:
         native = self.result.snapshot.sources_by_file_path
         strings = self.string_outcome.before_sources
@@ -5388,7 +5397,7 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
 
     cwd = Path.cwd().resolve()
     created = result.created_file_paths
-    modified = result.modified_file_paths
+    modified = execution.modified_file_paths
     deleted = result.deleted_file_paths
     string_refs = string_outcome.remaining_references
     active_operation = HeavyRun.active_operation()
@@ -5407,10 +5416,7 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
             before_sources=execution.before_sources,
             after_sources=execution.after_sources,
             created_paths=created,
-            modified_paths=tuple(sorted({
-                *modified,
-                *(path for path in string_outcome.rewritten_files if path not in created),
-            })),
+            modified_paths=modified,
             deleted_paths=deleted,
         )
         if active_operation is not None:
@@ -5438,7 +5444,7 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
             "created_files": list(created),
             "modified_files": list(modified),
             "deleted_files": list(deleted),
-            "written_files": list(result.written_paths),
+            "written_files": list(execution.written_paths),
             "write_paths": list(execution.write_paths),
         }
         follow_ups = tuple(
