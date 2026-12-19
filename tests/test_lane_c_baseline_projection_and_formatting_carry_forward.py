@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import subprocess
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -9,6 +10,7 @@ import pytest
 
 from nominal_refactor_advisor.analysis import (
     AnalysisPathScope,
+    CompactModuleClassProjectionFamily,
     default_detector_types_for_analysis,
 )
 from nominal_refactor_advisor.ast_tools import (
@@ -16,6 +18,7 @@ from nominal_refactor_advisor.ast_tools import (
     CollectedFamilyCacheContext,
     ParsedModule,
     ParsedModuleSet,
+    parse_python_modules,
     semantic_python_source_hash,
 )
 from nominal_refactor_advisor.dependency_invalidation import (
@@ -28,10 +31,20 @@ from nominal_refactor_advisor.detectors._anti_cheat_seals import (
     _AntiCheatSealDetector,
 )
 from nominal_refactor_advisor.detectors._base import DetectorConfig
+from nominal_refactor_advisor.diff_base import (
+    _project_prior_commit_modules,
+    diff_baseline_store_load_latest_prior,
+    diff_baseline_store_store,
+)
 from nominal_refactor_advisor.diff_base_reuse import (
+    DiffCommitBaselineKey,
+    DiffRootBaselineKey,
+    _eligible_carry_forward_detectors,
     carry_forward_formatting_hash,
     carry_forward_pure_compact_detector_findings,
+    relative_module_sources_digest,
 )
+from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
 
 
 def _parsed_module(
@@ -309,3 +322,230 @@ def test_carry_forward_skips_report_local_preload_when_only_non_target_files_dif
     assert preloaded_families
     for fam_batch in preloaded_families:
         assert report_local_sample.isdisjoint(fam_batch)
+
+
+def test_diff_baseline_store_latest_prior_round_trip_and_isolation(tmp_path: Path) -> None:
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "target.py").write_text("x = 1\n", encoding="utf-8")
+    policy = PythonSourcePathPolicy()
+    base_commit = DiffCommitBaselineKey.from_base_snapshot(
+        fork_point="1111111111111111111111111111111111111111",
+        repo_root=tmp_path,
+        base_scope=AnalysisPathScope(analysis_roots=(pkg,), report_roots=(pkg / "target.py",)),
+        base_modules=parse_python_modules(pkg, source_policy=policy),
+        declaration_names=("pyproject.toml",),
+        config=DetectorConfig(),
+        source_policy=policy,
+        code="code_v1",
+    )
+
+    def _make_key(
+        fork_point: str,
+        *,
+        base_sources: str = "src_a",
+        declarations: str = "decl_a",
+        report_root: str | None = "pkg/target.py",
+    ) -> DiffRootBaselineKey:
+        return DiffRootBaselineKey(
+            commit=replace(
+                base_commit,
+                fork_point=fork_point,
+                base_sources=base_sources,
+                declarations=declarations,
+            ),
+            report_root=report_root,
+        )
+
+    cache_dir = tmp_path / "cache"
+    key_c1 = _make_key("1111111111111111111111111111111111111111", base_sources="src_c1")
+    key_c2 = _make_key("2222222222222222222222222222222222222222", base_sources="src_c2")
+    diff_baseline_store_store(cache_dir, key_c1, ())
+
+    loaded = diff_baseline_store_load_latest_prior(cache_dir, key_c2)
+    assert loaded is not None
+    saved_key, saved_findings = loaded
+    assert saved_key == key_c1
+    assert saved_findings == ()
+
+    # Same fork_point must not return itself as a prior commit.
+    assert diff_baseline_store_load_latest_prior(cache_dir, key_c1) is None
+    # Different declarations or report_root must isolate to separate latest slots.
+    assert (
+        diff_baseline_store_load_latest_prior(
+            cache_dir,
+            _make_key("2222222222222222222222222222222222222222", declarations="decl_b"),
+        )
+        is None
+    )
+    assert (
+        diff_baseline_store_load_latest_prior(
+            cache_dir,
+            _make_key("2222222222222222222222222222222222222222", report_root="pkg/other.py"),
+        )
+        is None
+    )
+
+
+def test_cross_commit_baseline_carry_forward_reuses_prior_commit_when_unrelated_file_changes(
+    tmp_path: Path,
+) -> None:
+    def _git(*args: str) -> str:
+        res = subprocess.run(
+            ("git", "-C", str(tmp_path), *args),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return res.stdout.strip()
+
+    _git("init")
+    _git("config", "user.email", "test@example.com")
+    _git("config", "user.name", "Test User")
+
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    target = pkg / "target.py"
+    other = pkg / "other.py"
+    target.write_text("def alpha(x: int) -> int:\n    return x + 1\n", encoding="utf-8")
+    other.write_text("def beta(y: int) -> int:\n    return y + 2\n", encoding="utf-8")
+    _git("add", ".")
+    _git("commit", "-m", "c1")
+    c1 = _git("rev-parse", "HEAD")
+
+    policy = PythonSourcePathPolicy()
+    c1_modules = parse_python_modules(pkg, source_policy=policy)
+    c1_digest = relative_module_sources_digest(c1_modules, (pkg,))
+
+    # Move origin/main to c2 by editing only unrelated `other.py`.
+    other.write_text(
+        "def beta(y: int) -> int:\n    return y + 99\n\ndef gamma(z: int) -> int:\n    return z * 2\n",
+        encoding="utf-8",
+    )
+    _git("add", ".")
+    _git("commit", "-m", "c2")
+    c2 = _git("rev-parse", "HEAD")
+
+    c2_modules = parse_python_modules(pkg, source_policy=policy)
+    projected_c1 = _project_prior_commit_modules(
+        tmp_path,
+        c2_modules,
+        (pkg,),
+        policy,
+        prior_commit=c1,
+        target_commit=c2,
+        expected_base_sources=c1_digest,
+    )
+    assert projected_c1 is not None
+    assert relative_module_sources_digest(projected_c1, (pkg,)) == c1_digest
+
+    # Mismatched expected digest must fail closed.
+    assert (
+        _project_prior_commit_modules(
+            tmp_path,
+            c2_modules,
+            (pkg,),
+            policy,
+            prior_commit=c1,
+            target_commit=c2,
+            expected_base_sources="wrong_digest",
+        )
+        is None
+    )
+
+    scope = AnalysisPathScope(analysis_roots=(pkg,), report_roots=(target,))
+    carried = carry_forward_pure_compact_detector_findings(
+        source_modules=projected_c1,
+        target_modules=c2_modules,
+        source_findings_raw=(),
+        source_scope=scope,
+        target_scope=scope,
+        config=DetectorConfig(),
+        source_findings_repo_root=tmp_path,
+    )
+    assert AmbientGlobalRngMutationDetector.effective_detector_id() in carried
+
+
+
+
+def _single_file_scope(root: Path, target: Path) -> AnalysisPathScope:
+    return AnalysisPathScope(analysis_roots=(root,), report_roots=(target,))
+
+def test_carry_forward_gate_short_circuit_skips_gated_out_families_and_respects_excludes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When the highest-fan-out repo-wide family mismatches, carry-forward must
+    not preload families exclusive to gated-out detectors, and exclude_detector_ids
+    must omit already-carried detectors."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    target_code = "def keep() -> int:\n    return 1\n"
+    (repo / "target.py").write_text(target_code, encoding="utf-8")
+    (repo / "other.py").write_text("class Alpha:\n    x: int = 1\n", encoding="utf-8")
+    src_modules = parse_python_modules(repo)
+
+    (repo / "other.py").write_text("class Beta:\n    y: str = 'b'\n", encoding="utf-8")
+    dst_modules = parse_python_modules(repo)
+
+    src_scope = _single_file_scope(repo, repo / "target.py")
+    dst_scope = src_scope
+
+    eligible = _eligible_carry_forward_detectors(DetectorConfig(), same_report_roots=True)
+    cmp_exclusive_families = {
+        family
+        for _, fams in eligible
+        if CompactModuleClassProjectionFamily in fams
+        for family in fams
+        if family is not CompactModuleClassProjectionFamily
+    } - {
+        family
+        for _, fams in eligible
+        if CompactModuleClassProjectionFamily not in fams
+        for family in fams
+    }
+    assert cmp_exclusive_families
+
+    preloaded_batches: list[tuple[type[CollectedFamily], ...]] = []
+    orig_preload = CollectedFamilyCacheContext.preload_families_batches
+
+    def _recording_preload(
+        modules: Sequence[ParsedModule] | ParsedModuleSet,
+        families: Sequence[type[CollectedFamily]],
+    ) -> None:
+        preloaded_batches.append(tuple(families))
+        orig_preload(modules, families)
+
+    monkeypatch.setattr(
+        CollectedFamilyCacheContext,
+        "preload_families_batches",
+        staticmethod(_recording_preload),
+    )
+
+    carried = carry_forward_pure_compact_detector_findings(
+        source_modules=src_modules,
+        target_modules=dst_modules,
+        source_findings_raw=(),
+        source_scope=src_scope,
+        target_scope=dst_scope,
+        config=DetectorConfig(),
+    )
+    assert carried
+    assert preloaded_batches[0] == (CompactModuleClassProjectionFamily,)
+    all_preloaded = {fam for batch in preloaded_batches for fam in batch}
+    assert all_preloaded.isdisjoint(cmp_exclusive_families)
+
+    excluded = frozenset(list(carried)[:3])
+    carried_with_exclude = carry_forward_pure_compact_detector_findings(
+        source_modules=src_modules,
+        target_modules=dst_modules,
+        source_findings_raw=(),
+        source_scope=src_scope,
+        target_scope=dst_scope,
+        config=DetectorConfig(),
+        exclude_detector_ids=excluded,
+    )
+    assert set(carried_with_exclude).isdisjoint(excluded)
+    assert set(carried_with_exclude) == set(carried) - excluded

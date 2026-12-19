@@ -219,11 +219,11 @@ class _GitPythonDiffChanges:
         return pairs
 
     @classmethod
-    def from_repo(cls, repo_root: Path, base_commit: str) -> _GitPythonDiffChanges:
-        output = _run_git(
-            repo_root,
-            ("diff", "--no-renames", "--name-status", base_commit, "--", "*.py"),
-        )
+    def _from_diff_output(
+        cls,
+        output: str,
+        renamed: Mapping[str, str],
+    ) -> _GitPythonDiffChanges:
         present: list[str] = []
         restore: list[str] = []
         added: list[str] = []
@@ -239,8 +239,29 @@ class _GitPythonDiffChanges:
             present_in_head=tuple(sorted(set(present))),
             restore_from_base=tuple(sorted(set(restore))),
             added_since_base=tuple(sorted(set(added))),
-            renamed=cls.renames(repo_root, base_commit),
+            renamed=renamed,
         )
+
+    @classmethod
+    def from_repo(cls, repo_root: Path, base_commit: str) -> _GitPythonDiffChanges:
+        output = _run_git(
+            repo_root,
+            ("diff", "--no-renames", "--name-status", base_commit, "--", "*.py"),
+        )
+        return cls._from_diff_output(output, cls.renames(repo_root, base_commit))
+
+    @classmethod
+    def from_commit_range(
+        cls,
+        repo_root: Path,
+        base_commit: str,
+        head_commit: str,
+    ) -> _GitPythonDiffChanges:
+        output = _run_git(
+            repo_root,
+            ("diff", "--no-renames", "--name-status", base_commit, head_commit, "--", "*.py"),
+        )
+        return cls._from_diff_output(output, {})
 
 
 def _git_untracked_python_paths(repo_root: Path) -> tuple[str, ...]:
