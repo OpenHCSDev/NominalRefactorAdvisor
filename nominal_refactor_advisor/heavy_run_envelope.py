@@ -325,9 +325,14 @@ class HeavyAnswer:
         return cls(code, out.getvalue(), err.getvalue())
 
     @classmethod
+    def message(cls, exit_code: int, text: str) -> HeavyAnswer:
+        """A known client outcome with a diagnostic and no captured command output."""
+        return cls(exit_code, "", text)
+
+    @classmethod
     def failed(cls, reason: str) -> HeavyAnswer:
         """The answer for a job whose worker died before answering."""
-        return cls(1, "", f"nra: the heavy-run worker failed: {reason}\n")
+        return cls.message(1, f"nra: the heavy-run worker failed: {reason}\n")
 
     @classmethod
     def of(cls, record: ExecutionRecord) -> HeavyAnswer:

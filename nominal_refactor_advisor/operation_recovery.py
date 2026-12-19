@@ -241,7 +241,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                         args.wait if args.wait is not None else HeavyRunClient.connect_seconds,
                         execution_id,
                     ))
-                    receipt.require_reaped()
                 elif args.wait is not None:
                     observed = receipt.wait_for_terminal(
                         lambda execution_id: observation.enter_context(

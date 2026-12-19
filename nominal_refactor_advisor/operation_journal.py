@@ -315,15 +315,12 @@ class CancelledBeforeAdmission(AnsweredRun, NoRemoteWork):
     def admitted(self, execution_id: str) -> RunReceipt:
         raise RuntimeError('An operation cancelled before admission cannot be admitted')
 
-    def require_reaped(self) -> None:
-        """There was no admitted execution to remove or reap."""
-
     def summary(self) -> dict[str, object]:
         return {**super().summary(), 'outcome': 'CANCELLED_BEFORE_ADMISSION'}
 
     def answer(self) -> HeavyAnswer:
-        return HeavyAnswer(
-            InterruptedOutcome.exit_code, '',
+        return HeavyAnswer.message(
+            InterruptedOutcome.exit_code,
             f'nra: operation {self.request.operation.hex} cancelled before admission; '
             'no execution started\n',
         )
