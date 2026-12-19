@@ -775,25 +775,58 @@ class _CallableLocator(ast.NodeVisitor):
         locator.visit(tree)
         return locator
 
+    def generic_visit(self, node: ast.AST) -> None:
+        """Skip expressions and leaf statements: classes and functions only live in statement suites."""
+        return
+
+    def _visit_suite(self, stmts: Sequence[ast.stmt]) -> None:
+        for stmt in stmts:
+            self.visit(stmt)
+
+    def _visit_body_only(self, node: ast.Module | ast.With | ast.AsyncWith) -> None:
+        self._visit_suite(node.body)
+
+    def _visit_body_orelse(
+        self, node: ast.If | ast.For | ast.AsyncFor | ast.While
+    ) -> None:
+        self._visit_suite(node.body)
+        self._visit_suite(node.orelse)
+
+    def _visit_try(self, node: ast.Try | ast.TryStar) -> None:
+        self._visit_suite(node.body)
+        for handler in node.handlers:
+            self._visit_suite(handler.body)
+        self._visit_suite(node.orelse)
+        self._visit_suite(node.finalbody)
+
+    def visit_Match(self, node: ast.Match) -> None:
+        for case in node.cases:
+            self._visit_suite(case.body)
+
+    visit_Module = _visit_body_only
+    visit_With = _visit_body_only
+    visit_AsyncWith = _visit_body_only
+    visit_If = _visit_body_orelse
+    visit_For = _visit_body_orelse
+    visit_AsyncFor = _visit_body_orelse
+    visit_While = _visit_body_orelse
+    visit_Try = _visit_try
+    visit_TryStar = _visit_try
+
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self._stack.append(node.name)
-        for stmt in node.body:
-            self.visit(stmt)
+        self._visit_suite(node.body)
         self._stack.pop()
 
     def _visit_fn(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         self._stack.append(node.name)
         qn = ".".join(self._stack)
         self.by_qualname.setdefault(qn, node)
-        for stmt in node.body:
-            self.visit(stmt)
+        self._visit_suite(node.body)
         self._stack.pop()
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_fn(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._visit_fn(node)
+    visit_FunctionDef = _visit_fn
+    visit_AsyncFunctionDef = _visit_fn
 
 
 def resolve_common_family_owner(
