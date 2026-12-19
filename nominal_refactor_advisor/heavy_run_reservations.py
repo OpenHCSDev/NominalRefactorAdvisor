@@ -333,6 +333,14 @@ class ResidentQueryLane(ResidentDiffLane):
         del available_kib, min_available_kib
         return True
 
+    def reserved_growth_kib(self, reservations: tuple[MemoryReservation, ...]) -> int:
+        """Count only same-lane query reservations so heavy audit forecasts do not starve warm queries."""
+        return sum(
+            item.remaining_kib
+            for item in reservations
+            if self.shares_slot_pool_with(item.lane)
+        )
+
 
 @dataclass(frozen=True)
 class MemoryReservation:
