@@ -15,7 +15,6 @@ from typing import ClassVar
 
 from zmqruntime.execution.responses import WireResponse
 from zmqruntime.messages import (
-    ProcessIdentity,
     ExecutionRecord,
     ExecutionStatus,
     ExecutionStatusSnapshot,
@@ -27,6 +26,7 @@ from zmqruntime.timeouts import OperationDeadline
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.heavy_run_messages import HeavyAnswer, HeavyRequest
 from nominal_refactor_advisor.heavy_run_client import HeavyRunClient, HeavyRunConfig
+from nominal_refactor_advisor.local_operation_cancellation import LocalOperationCancellation
 from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.operation_receipts import (
     RetainedPreviewPatch,
@@ -158,13 +158,9 @@ class OriginalOperationClient(HeavyRunClient):
         request: HeavyRequest,
         journal: ReceiptJournal,
         seconds: float,
-        owner: ProcessIdentity,
     ) -> RunReceipt:
-        if not owner.terminate(timeout=seconds):
-            raise TimeoutError(
-                f'Local operation {request.operation.hex} (pid {owner.pid}) did not exit within {seconds:g}s'
-            )
-        return journal.change(request.operation, lambda receipt: receipt.local_cancelled())
+        acknowledged = LocalOperationCancellation(request.operation).request(seconds)
+        return journal.read(request.operation).after_local_cancellation(acknowledged)
 
 
 def _wait_seconds(value: str) -> float:
@@ -259,11 +255,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                             wait_seconds,
                             execution_id,
                         ),
-                        cancel_local=lambda owner: OriginalOperationClient.cancel_local(
+                        cancel_local=lambda: OriginalOperationClient.cancel_local(
                             receipt.request,
                             journal,
                             wait_seconds,
-                            owner,
                         ),
                     )
                 elif args.wait is not None:

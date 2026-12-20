@@ -136,10 +136,17 @@ class RunReceipt:
     def cancel(
         self,
         cancel: Callable[[str], RunReceipt],
-        cancel_local: Callable[[ProcessIdentity], RunReceipt] | None = None,
+        cancel_local: Callable[[], RunReceipt] | None = None,
     ) -> RunReceipt:
         del cancel, cancel_local
         raise RuntimeError('This operation has no admitted execution to cancel; nothing will be submitted')
+
+    def after_local_cancellation(self, acknowledged: bool) -> RunReceipt:
+        detail = 'control acknowledged' if acknowledged else 'no completion acknowledgment'
+        raise TimeoutError(
+            f'Local operation {self.request.operation.hex} remains {type(self).__name__} '
+            f'({detail}); its caller process was not signalled'
+        )
 
     def wait_for_terminal(self, wait: Callable[[str], ExecutionRecord]) -> ExecutionRecord | None:
         raise RuntimeError(
@@ -173,9 +180,13 @@ class NoRemoteWork(RunReceipt):
     def cancel(
         self,
         cancel: Callable[[str], RunReceipt],
-        cancel_local: Callable[[ProcessIdentity], RunReceipt] | None = None,
+        cancel_local: Callable[[], RunReceipt] | None = None,
     ) -> RunReceipt:
         del cancel, cancel_local
+        return self
+
+    def after_local_cancellation(self, acknowledged: bool) -> RunReceipt:
+        del acknowledged
         return self
 
     def local_cancelled(self) -> RunReceipt:
@@ -183,7 +194,7 @@ class NoRemoteWork(RunReceipt):
 
 
 class ConfirmedReaped(NoRemoteWork):
-    """The original worker or local process is confirmed removed or reaped."""
+    """The original queued job was removed or its dedicated worker was reaped."""
 
     @property
     def execution_reaped(self) -> bool:
@@ -207,27 +218,22 @@ class LocalAdmissionPending(RunReceipt):
 
 @dataclass(frozen=True)
 class LocalProcessRun(RunReceipt):
-    """An active local-process operation whose owning process can be cancelled."""
+    """A local operation; its caller identity is observation, not kill authority."""
 
     owner: ProcessIdentity | None = None
 
     def cancel(
         self,
         cancel: Callable[[str], RunReceipt],
-        cancel_local: Callable[[ProcessIdentity], RunReceipt] | None = None,
+        cancel_local: Callable[[], RunReceipt] | None = None,
     ) -> RunReceipt:
         del cancel
-        if self.owner is None:
-            raise RuntimeError(
-                f'Operation {self.request.operation.hex} is a {type(self).__name__} '
-                'with no recorded local process identity to cancel; nothing will be submitted'
-            )
         if cancel_local is None:
             raise RuntimeError(
-                f'Operation {self.request.operation.hex} is a {type(self).__name__} '
-                f'(pid {self.owner.pid}) and requires local cancellation; nothing will be submitted'
+                f'Operation {self.request.operation.hex} requires operation-scoped '
+                'local cancellation; its caller process must not be signalled'
             )
-        return cancel_local(self.owner)
+        return cancel_local()
 
     def summary(self) -> dict[str, object]:
         base = super().summary()
@@ -315,7 +321,7 @@ class AdmittedRun(SubmittedRun, AdmittedExecution):
     def cancel(
         self,
         cancel: Callable[[str], RunReceipt],
-        cancel_local: Callable[[ProcessIdentity], RunReceipt] | None = None,
+        cancel_local: Callable[[], RunReceipt] | None = None,
     ) -> RunReceipt:
         del cancel_local
         return cancel(self.execution_id)
@@ -343,7 +349,7 @@ class TerminalRun(AnsweredRun, AdmittedExecution):
     def cancel(
         self,
         cancel: Callable[[str], RunReceipt],
-        cancel_local: Callable[[ProcessIdentity], RunReceipt] | None = None,
+        cancel_local: Callable[[], RunReceipt] | None = None,
     ) -> RunReceipt:
         del cancel_local
         return cancel(self.record.execution_id)
@@ -379,8 +385,11 @@ class ReapedRun(ConfirmedReaped, TerminalRun):
 
 
 @dataclass(frozen=True)
-class LocalCancelledRun(ConfirmedReaped, AnsweredRun):
-    """Local execution was terminated and confirmed reaped; no answer was produced."""
+class LocalCancelledRun(AnsweredRun, NoRemoteWork):
+    """The local operation stopped and released admission; its caller stays alive."""
+
+    def reaping_description(self) -> str:
+        return 'local operation stopped; caller process retained'
 
     def admitted(self, execution_id: str) -> RunReceipt:
         raise RuntimeError('A locally cancelled NRA operation cannot be admitted remotely')
@@ -391,7 +400,7 @@ class LocalCancelledRun(ConfirmedReaped, AnsweredRun):
     def answer(self) -> HeavyAnswer:
         return HeavyAnswer.message(
             InterruptedOutcome.exit_code,
-            f'nra: local operation {self.request.operation.hex} cancelled and reaped\n',
+            f'nra: local operation {self.request.operation.hex} cancelled; caller process retained\n',
         )
 
 

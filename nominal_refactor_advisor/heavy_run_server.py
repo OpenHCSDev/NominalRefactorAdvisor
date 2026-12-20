@@ -73,6 +73,7 @@ from nominal_refactor_advisor.heavy_run_messages import (
 from nominal_refactor_advisor.heavy_run_lifetime import CoordinatorDraining, CoordinatorLifetime
 from nominal_refactor_advisor.heavy_run_progress import (
     HeavyRunProgress,
+    ResidentAdmissionUnavailableBlocker,
     ResidentBudgetMemoryBlocker,
     ResidentQueueBlocker,
     ResidentQueuedProgress,
@@ -671,8 +672,8 @@ class _ResidentPool(_WorkerTarget):
         try:
             memory = HostMemory.read()
             reservations = HostMemoryReservations.here().snapshot()
-        except OSError:
-            return None, ()
+        except OSError as error:
+            return ResidentAdmissionUnavailableBlocker(error=repr(error)), ()
         lane = job.admission_lane
         if active_count >= 1 and not lane.permits_second_slot(
             memory.available_kib, self.second_slot_min_available_kib
@@ -1557,8 +1558,8 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         self._lifetime = self._lifetime.refreshed()
         try:
             self._lifetime.require_admission()
-        except CoordinatorDraining as error:
-            return ExecuteResponse(ResponseType.ERROR, error=str(error)).to_dict()
+        except CoordinatorDraining as draining:
+            return dict(ExecuteResponse(ResponseType.ERROR, error=str(draining)).to_dict())
         request, error = self._validate_and_parse(message, ExecuteRequest)
         if error:
             return error
