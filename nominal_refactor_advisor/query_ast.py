@@ -1415,9 +1415,12 @@ class _LexicalSymbolProbe(SourceLineSegmentAuthority, ShallowAstNodeProbe):
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._record_function(node)
 
+    def _ignores_binding(self, name: str) -> bool:
+        return not name or name in self._seen
+
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         name = _bare_name_id(node.target)
-        if not name or name in self._seen:
+        if self._ignores_binding(name):
             return
         self._seen.add(name)
         self._symbols.append(
@@ -1433,7 +1436,7 @@ class _LexicalSymbolProbe(SourceLineSegmentAuthority, ShallowAstNodeProbe):
 
     def visit_TypeAlias(self, node: ast.TypeAlias) -> None:
         name = _bare_name_id(node.name)
-        if not name or name in self._seen:
+        if self._ignores_binding(name):
             return
         self._seen.add(name)
         val_src = _extract_field_default(node.value)
@@ -1451,7 +1454,7 @@ class _LexicalSymbolProbe(SourceLineSegmentAuthority, ShallowAstNodeProbe):
     def visit_Assign(self, node: ast.Assign) -> None:
         for target in node.targets:
             name = _bare_name_id(target)
-            if not name or name in self._seen:
+            if self._ignores_binding(name):
                 continue
             self._seen.add(name)
             val_src = _extract_field_default(node.value)
