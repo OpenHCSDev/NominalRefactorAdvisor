@@ -3473,10 +3473,7 @@ def _build_diff_refactor_frontier(
     query_index: RepositoryQueryIndex | None = None,
     analysis_cache_dir: Path | None = None,
     prove_recipes: bool = True,
-    include_unification: bool = False,
 ) -> RefactorPlanFrontier:
-    if not actionable_findings and not include_unification:
-        return _EMPTY_FRONTIER
     unique_findings = list(
         {finding.stable_id: finding for finding in actionable_findings}.values()
     )
@@ -3489,7 +3486,6 @@ def _build_diff_refactor_frontier(
         query_index=query_index,
         analysis_cache_dir=analysis_cache_dir,
         prove_recipes=prove_recipes,
-        include_unification=include_unification,
     )
 
 
@@ -6133,12 +6129,11 @@ def run_diff_base_analysis(
                     analysis_cache_dir=head_analysis_cache_dir,
                     prove_recipes=effective_prove_recipes,
                 )
-                if diff_frontier is not _EMPTY_FRONTIER:
-                    for module in head_modules:
-                        module.release_transient_ast_caches()
-                    ScanCache.clear_active()
-                    ResidentRepoStore.trim_post_job(run_gc=False)
-                    _reclaim_diff_base_memory()
+                for module in head_modules:
+                    module.release_transient_ast_caches()
+                ScanCache.clear_active()
+                ResidentRepoStore.trim_post_job(run_gc=False)
+                _reclaim_diff_base_memory()
 
                 return DiffBaseReport(
                     base_ref=base_ref,

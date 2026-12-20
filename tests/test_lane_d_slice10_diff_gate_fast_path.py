@@ -1,4 +1,4 @@
-"""Lane D Slice 10 tests: diff-gate fast path & per-callable statement-region cache keys."""
+"""Lane D Slice 10 tests: RSS-gated GC, per-callable statement-region cache keys, and unification parity."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ import pytest
 from nominal_refactor_advisor import diff_base, refactor_frontier
 from nominal_refactor_advisor.analysis import parse_python_modules
 from nominal_refactor_advisor.diff_base import (
-    _EMPTY_FRONTIER,
     _build_diff_refactor_frontier,
     _reclaim_diff_base_memory,
 )
@@ -19,34 +18,33 @@ from nominal_refactor_advisor.query_verbs.family_shared_work import (
 )
 
 
-def test_diff_refactor_frontier_skips_unification_by_default_and_short_circuits_empty(
+def test_diff_refactor_frontier_preserves_unification_collection(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[Path] = []
 
-    def fail_if_called(root: Path, **kwargs: object) -> tuple[object, ...]:
+    def record_call(root: Path, **kwargs: object) -> tuple[object, ...]:
         calls.append(root)
-        raise AssertionError("unification scan must not run in default diff-base frontier")
+        return ()
 
     monkeypatch.setattr(
         refactor_frontier,
         "collect_horizontal_unification_candidates_for_root",
-        fail_if_called,
+        record_call,
     )
 
     mod_path = tmp_path / "sample.py"
     mod_path.write_text("def alpha() -> int:\n    return 1\n", encoding="utf-8")
     modules = parse_python_modules(tmp_path)
 
-    frontier = _build_diff_refactor_frontier(
+    _build_diff_refactor_frontier(
         (),
         tmp_path,
         head_modules=modules,
         prove_recipes=True,
     )
-    assert frontier is _EMPTY_FRONTIER
-    assert calls == []
+    assert calls == [tmp_path]
 
 
 def test_reclaim_diff_base_memory_gates_back_to_back_full_gc_on_rss_growth(
